@@ -17,6 +17,13 @@
  *      With `--model <alias>`, which STEP 4 lets a conductor add, the stub is a
  *      Claude Code already past that dialog: at its input box, which
  *      write_to_terminal's submit waits for, types into, and sends with Enter.
+ *   4. MOCK_CLAUDE_RELAY=<dir> (auto-relay.spec.ts, AUTORELAY 1.63.6): a Claude Code session
+ *      that keeps a transcript <dir>/<session id>.jsonl the way the real CLI does and runs the
+ *      memory hook Termpolis registered in the profile (TERMPOLIS_TEST_AGENT_HOME) at session
+ *      start, on each prompt and after `/compact-e2e`, which stands in for a compaction. A
+ *      prompt that asks for memory_write writes a handoff note over MCP and replies with its id.
+ *      `--resume <id>` continues that session. Ctrl+C quits. Each start, note and exit is
+ *      logged to <dir>/log.jsonl for the spec.
  *
  * In mode 2, MOCK_CLAUDE_RECORD=<file> writes the argv and prompt received there
  * as JSON, so a spec can check what the conductor was actually handed.
@@ -128,6 +135,7 @@ function readPrompt(args, at) {
 // Interactive stub (preserves existing swarm-integration.spec.ts behavior)
 // ───────────────────────────────────────────────────────────────────────────
 function runInteractive() {
+  if (process.env.MOCK_CLAUDE_RELAY) return runRelaySession();
   if (argv.includes('--model')) return runAtInputBox();
   const readline = require('readline');
 
@@ -239,6 +247,171 @@ function runAtInputBox() {
         typed += ch;
         out(ch);
       }
+    }
+  });
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// A Claude Code session with a transcript and the memory hook (AUTORELAY, 1.63.6)
+// ───────────────────────────────────────────────────────────────────────────
+// What the automatic fresh session reads is Claude Code's own data, so this stub writes it the way the
+// real CLI does (the shapes relayRealClaude.test.ts checks against real transcripts) and runs the hook
+// Termpolis registered, unchanged, with the same stdin JSON Claude Code gives it:
+//   - SessionStart (source startup, or resume with --resume): the hook's additionalContext is written
+//     as the hook_additional_context attachment the receipt looks for.
+//   - each prompt: a user line, the UserPromptSubmit hook (which tells the app this pane's transcript),
+//     then an assistant line that ends the turn.
+//   - `/compact-e2e`: an automatic compaction mid-turn: the boundary and the summary, the PostCompact
+//     hook, then the turn carries on and ends.
+// The hook finds the app through its data dir, which it reads from APPDATA (Windows), XDG_CONFIG_HOME
+// (Linux) or HOME (macOS); the spec puts the app's --user-data-dir where those point.
+function runRelaySession() {
+  const { spawnSync } = require('child_process');
+  const crypto = require('crypto');
+  const dir = process.env.MOCK_CLAUDE_RELAY;
+  const log = (o) => fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify({ at: Date.now(), ...o }) + '\n');
+  const out = (s) => process.stdout.write(s);
+
+  const valueOpts = new Set(['--model', '--resume', '-r', '--effort', '--permission-mode', '--session-id', '--settings']);
+  let resume = null;
+  let firstPrompt = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (valueOpts.has(a)) {
+      if (a === '--resume' || a === '-r') resume = argv[i + 1] || null;
+      i += 1;
+      continue;
+    }
+    if (a.startsWith('-')) continue;
+    if (firstPrompt === null) firstPrompt = a;
+  }
+  const sid = resume || crypto.randomUUID();
+  const transcript = path.join(dir, `${sid}.jsonl`);
+  const cwd = process.cwd();
+  const line = (o) => fs.appendFileSync(transcript, JSON.stringify({ sessionId: sid, cwd, timestamp: new Date().toISOString(), uuid: crypto.randomUUID(), ...o }) + '\n');
+
+  // The hook script, from the SessionStart command Termpolis wrote into the profile.
+  let script = null;
+  try {
+    const settings = JSON.parse(fs.readFileSync(path.join(process.env.TERMPOLIS_TEST_AGENT_HOME || '', '.claude', 'settings.json'), 'utf8'));
+    for (const group of (settings.hooks && settings.hooks.SessionStart) || []) {
+      for (const h of (group && group.hooks) || []) {
+        const m = typeof h.command === 'string' && h.command.match(/([^"'\s]*memory-primer-hook\.cjs)/);
+        if (m && !script) script = m[1];
+      }
+    }
+  } catch { /* logged below */ }
+
+  // The app's data dir as the hook works it out, pointed at the spec's --user-data-dir.
+  const userData = process.env.TERMPOLIS_TEST_USER_DATA_DIR || '';
+  const hookEnv = { ...process.env };
+  let dataDirOk = path.basename(userData) === 'termpolis';
+  if (process.platform === 'win32') hookEnv.APPDATA = path.dirname(userData);
+  else if (process.platform === 'darwin') {
+    const tail = path.join('Library', 'Application Support', 'termpolis');
+    dataDirOk = userData.endsWith(path.sep + tail);
+    hookEnv.HOME = userData.slice(0, userData.length - tail.length - 1);
+  } else hookEnv.XDG_CONFIG_HOME = path.dirname(userData);
+  let port = '';
+  try { port = fs.readFileSync(path.join(userData, 'mcp-port'), 'utf8').trim(); } catch { /* logged below */ }
+
+  const runHook = (input) => {
+    if (!script) return '';
+    const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd, ...input }), env: hookEnv, encoding: 'utf8', timeout: 20000 });
+    log({ ev: 'hook', event: input.hook_event_name, status: r.status, out: (r.stdout || '').length });
+    try { return JSON.parse(r.stdout || '{}').hookSpecificOutput.additionalContext || ''; } catch { return ''; }
+  };
+  const endTurn = (text) => {
+    line({ type: 'assistant', message: { id: `msg_${crypto.randomBytes(8).toString('hex')}`, role: 'assistant', model: 'claude-mock-e2e', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { input_tokens: 10, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0, output_tokens: 20 } } });
+  };
+  const prompt = (text) => {
+    line({ type: 'user', message: { role: 'user', content: text } });
+    runHook({ hook_event_name: 'UserPromptSubmit', prompt: text });
+  };
+
+  log({ ev: 'start', sid, resume, firstPrompt, nonce: process.env.TERMPOLIS_RELAY_NONCE || null, terminal: process.env.TERMPOLIS_TERMINAL_ID || null, script, dataDirOk, port });
+  if (!script || !dataDirOk || port !== '9315') out(`mock-claude relay: cannot reach the app (hook ${script}, data dir ${dataDirOk}, port ${port || 'none'})\r\n`);
+
+  const source = resume ? 'resume' : 'startup';
+  const context = runHook({ hook_event_name: 'SessionStart', source });
+  line({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', hookName: `SessionStart:${source}`, content: context ? [context] : [] } });
+
+  const RULE = '─'.repeat(60);
+  const drawBox = () => out(`${RULE}\r\n❯ `);
+  out(`Claude Code v1.0.0 (mock relay) session ${sid}\r\n\r\n`);
+  if (firstPrompt) {
+    prompt(firstPrompt);
+    endTurn('Carrying on from the handoff.');
+    out(`● Carrying on: ${firstPrompt}\r\n\r\n`);
+  }
+  drawBox();
+
+  const stdin = process.stdin;
+  if (stdin.setRawMode) stdin.setRawMode(true);
+  stdin.resume();
+  stdin.on('end', () => process.exit(0));
+  let typed = '';
+  let busy = false;
+  const submit = async (text) => {
+    busy = true;
+    out('\r\n✢ Working… (esc to interrupt)');
+    try {
+      if (text === '/compact-e2e') {
+        line({ type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'auto', preTokens: 160000 } });
+        line({ type: 'user', isCompactSummary: true, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } });
+        runHook({ hook_event_name: 'PostCompact', trigger: 'auto' });
+        endTurn('Compacted, carrying on.');
+        out('\r\x1b[2K● Context summarised (e2e)\r\n\r\n');
+      } else if (text.includes('memory_write')) {
+        prompt(text);
+        const mcp = mcpClient({ hostname: '127.0.0.1', port: 9315, token: fs.readFileSync(path.join(userData, 'mcp-token'), 'utf8').trim() });
+        const e = await mcp('memory_write', { agentId: 'claude', kind: 'note', content: `Handoff from session ${sid}. Goal: the e2e relay. Done: the first part. Next step: check the receipt. Files: e2e/auto-relay.spec.ts.` });
+        const id = e && e.id;
+        log({ ev: 'note', sid, id: id || null });
+        endTurn(String(id));
+        out(`\r\x1b[2K● ${id}\r\n\r\n`);
+      } else {
+        prompt(text);
+        endTurn(`On it: ${text}`);
+        out(`\r\x1b[2K● On it: ${text}\r\n\r\n`);
+      }
+    } catch (err) {
+      log({ ev: 'error', sid, message: String(err && err.message) });
+      out(`\r\x1b[2K● error: ${err && err.message}\r\n\r\n`);
+    }
+    drawBox();
+    busy = false;
+  };
+  let pasting = false;
+  stdin.on('data', (buf) => {
+    let s = buf.toString('utf8');
+    if (s.includes('\x03')) { log({ ev: 'exit', sid }); process.exit(0); } // Ctrl+C
+    if (busy) return;
+    // A bracketed paste goes into the box as text, Enter and all, and waits for a real Enter.
+    while (s) {
+      if (pasting) {
+        const end = s.indexOf('\x1b[201~');
+        typed += (end === -1 ? s : s.slice(0, end)).replace(/[\r\n]+/g, ' ');
+        if (end === -1) return;
+        pasting = false;
+        s = s.slice(end + 6);
+        continue;
+      }
+      const start = s.indexOf('\x1b[200~');
+      const keys = start === -1 ? s : s.slice(0, start);
+      for (const ch of keys.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b./g, '')) {
+        if (ch === '\r' || ch === '\n') {
+          const text = typed.trim();
+          typed = '';
+          if (text) { void submit(text); return; }
+          continue;
+        }
+        if (ch === '\x7f') { typed = typed.slice(0, -1); continue; }
+        if (ch >= ' ') { typed += ch; out(ch); }
+      }
+      if (start === -1) return;
+      pasting = true;
+      s = s.slice(start + 6);
     }
   });
 }
