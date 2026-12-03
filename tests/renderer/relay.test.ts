@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, type RelayIO } from '../../src/renderer/src/lib/relay'
 import { RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
+import { QUIT_PRESS_GAP_MS } from '../../src/renderer/src/lib/modelRelaunch'
 
 const ID = 'mem-1762600000000-3-a1b2c3'
 const NONCE = 'a1'.repeat(16)
@@ -213,9 +214,17 @@ describe('quitClaude', () => {
     const dialog = fakeIo({ alone: [false], output: () => 'Background work is running' })
     expect(await quitClaude(dialog)).toBe('busy')
     expect(dialog.writes).toEqual(['\x03', '\x1b'])
+    // answered at once, with no wait for an exit the dialog is holding back
+    expect(dialog.now?.()).toBe(QUIT_PRESS_GAP_MS)
     const stuck = fakeIo({ alone: [false] })
     expect(await quitClaude(stuck)).toBe('stuck')
     expect(stuck.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
+  })
+
+  it('AUTORELAY: an OS that cannot say whether Claude is gone never counts as an exit', async () => {
+    const io = fakeIo({ alone: [null] })
+    expect(await quitClaude(io)).toBe('stuck')
+    expect(io.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
   })
 })
 

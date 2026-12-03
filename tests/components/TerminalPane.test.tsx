@@ -1910,6 +1910,30 @@ describe('TerminalPane', () => {
       expect(api.relayReady).toHaveBeenCalledTimes(4)
     })
 
+    it('a fresh session opens the bands that Not now closed in the old one, with no compaction between', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-7-abcdef'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi()
+      const depth = depthFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await tick()
+      fireEvent.click(screen.getByTestId('model-relay-notnow'))
+      await tick(1_000)
+      // a bigger band relays
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 200, savingPct: 70 }))
+      await runAll()
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      // the new session's first band, the size the old one closed: offered
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await tick()
+      expect(relayPhase()).toBe('countdown')
+      expect(api.relayReady).toHaveBeenCalledTimes(3)
+    })
+
     it('no depth offer reaches a pane that is not running Claude', () => {
       const feed = depthFeed()
       withClaudeTerminal(undefined)
