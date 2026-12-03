@@ -31,7 +31,7 @@ let project: string
 test.beforeAll(async () => {
   ensureE2eBuild()
   project = makeRepo('gpustuck', PROJECT_FILES)
-  const launched = await launchWorldApp({ env: { TERMPOLIS_TEST_WORLD_HANG: '1' }, init: [GPU_STUCK] })
+  const launched = await launchWorldApp({ env: { TERMPOLIS_TEST_WORLD_HANG: '1' }, init: [GPU_STUCK], webglAnswer: false })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir

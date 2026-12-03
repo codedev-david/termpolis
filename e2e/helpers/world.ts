@@ -120,6 +120,26 @@ export interface WorldAppOptions {
   extraArgs?: string[]
   /** Scripts run in the page before its own, from its first byte (e.g. world-gpu-stuck.spec.ts's stuck GPU). */
   init?: string[]
+  /** false: return without waiting for the page's WebGL answer (waitWebglAnswer), for a spec that holds the probe
+   *  on purpose (world-gpu-stuck, terminal-gpu-stuck). On by default. */
+  webglAnswer?: boolean
+}
+
+/**
+ * Waits up to 60 s for the page's WebGL answer (the probe worker's, asked at app launch): window.__termpolis_webgl_answer,
+ * under the World probe flag. It waits for an answer, yes or no, and asserts neither, so no-WebGL and forced-2D runs
+ * work the same. OF-8 holds a yes that comes after a world showed on the 2D map, so a world opened before the answer
+ * stays on the 2D map by design; a spec that waits for the 3D map opens its world after this.
+ */
+export async function waitWebglAnswer(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => {
+    const get = (window as unknown as { __termpolis_webgl_answer?: () => { any: boolean | null } }).__termpolis_webgl_answer
+    return get ? get().any : null
+  }), {
+    message: "the page's WebGL answer (the probe worker's) did not come in 60 s",
+    timeout: 60_000,
+    intervals: [100, 250, 500],
+  }).not.toBeNull()
 }
 
 export interface WorldApp {
@@ -177,6 +197,7 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
       await page.locator('button:has-text("Skip tour")').first().click({ force: true }).catch(() => {})
       await onboardDialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
     }
+    if (opts.webglAnswer !== false) await waitWebglAnswer(page)
     return { app, page, userDataDir }
   } catch (error) {
     // A launch that failed may also fail to close (a recording window that never loaded hangs app.close()): the
