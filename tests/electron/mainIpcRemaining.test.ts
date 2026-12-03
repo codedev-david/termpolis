@@ -2336,4 +2336,39 @@ describe('a quit re-issued from will-quit', () => {
       errSpy.mockRestore()
     }
   })
+
+  it('counts that bound from the first held will-quit: a later will-quit that holds again does not re-arm it', async () => {
+    // A shell started after the first will-quit makes the re-issued quit hold a second time. The bound still ends the
+    // quit 7 s after the first will-quit, once: a second timer would exit twice, and a re-armed one would add the time
+    // the first hold took.
+    const app = await freshInstance()
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers(QUIT_TIMERS)
+    try {
+      await withPlatform('linux', async () => {
+        const willQuit = await appCallback('will-quit')
+        ;(await appCallback('before-quit'))()
+        willQuit({ preventDefault: vi.fn() })
+        await vi.advanceTimersByTimeAsync(1)
+        expect(app.quit).toHaveBeenCalledTimes(1)
+        M.runningShellCount.mockReturnValue(1)
+        M.whenTerminalsExit.mockImplementation(() => new Promise<void>(() => {}))
+        ;(await appCallback('before-quit'))()
+        const second = { preventDefault: vi.fn() }
+        willQuit(second)
+        expect(second.preventDefault).toHaveBeenCalledTimes(1)
+        await vi.advanceTimersByTimeAsync(6998)
+        expect(exitSpy).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(exitSpy).toHaveBeenCalledTimes(1)
+        expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('stalled after "terminals exiting"'))
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(exitSpy).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      M.runningShellCount.mockReturnValue(0)
+      M.whenTerminalsExit.mockImplementation(() => Promise.resolve())
+      errSpy.mockRestore()
+    }
+  })
 })
