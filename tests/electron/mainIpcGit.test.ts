@@ -1990,3 +1990,82 @@ describe('git:watch', () => {
     await invoke('git:unwatch', { cwd: '/scoped-repo/sub' })
   })
 })
+
+// ---------------------------------------------------------------------------
+// git:watch / git:unwatch keep the renderer's order for one cwd (GITUNWATCH)
+// ---------------------------------------------------------------------------
+// The renderer sends one watch and one unwatch per cwd per mount. A pane that remounts while main is still
+// resolving its first watch sends watch, unwatch, watch back to back. Main must apply them in that order and
+// count them: an unwatch that finds nothing because its watch is still resolving, followed by a second watch
+// that ALSO adds a ref, leaves a ref nobody will ever remove, and the repository's handles open for the life of
+// the app. Two windows on one cwd hold two refs: one window leaving must not take the other's events away.
+describe('git:watch / git:unwatch ordering (GITUNWATCH)', () => {
+  type Opened = { path: string; close: ReturnType<typeof vi.fn> }
+  const handlesOf = (root: string): Opened[] => {
+    const calls = H.fs.watch.mock.calls as unknown as Array<[string]>
+    const results = H.fs.watch.mock.results as Array<{ value: { close: ReturnType<typeof vi.fn> } }>
+    return calls
+      .map((c, i) => ({ path: H.norm(c[0]), close: results[i].value.close }))
+      .filter((w) => w.path === root || w.path === `${root}/.git`)
+  }
+  /** Run `fn`, then wait (real time: main's module has timers of its own that fake timers would catch) past
+   *  any grace period main keeps a released root's handles open for, and the turns it closes them on. */
+  async function settle(fn: () => Promise<unknown>): Promise<void> {
+    await fn()
+    await new Promise<void>((r) => setTimeout(r, 2400))
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r))
+  }
+
+  it('a cwd whose rev-parse answers nothing is not watched: git:watch and git:unwatch both answer null', async () => {
+    gitAsync((argv) => (argv[0] === 'rev-parse' ? '\n' : ''))
+    H.fs.watch.mockClear()
+    const w = await invoke('git:watch', { cwd: '/no-root' })
+    expect(w.success).toBe(true)
+    expect(w.data).toBeNull()
+    expect(H.fs.watch).not.toHaveBeenCalled()
+    const u = await invoke('git:unwatch', { cwd: '/no-root' })
+    expect(u.success).toBe(true)
+    expect(u.data).toBeNull()
+  })
+
+  it('a watch still resolving, its unwatch, then the next watch leave ONE ref: the last unwatch closes every handle exactly once', async () => {
+    gitAsync((argv) => (argv[0] === 'rev-parse' ? '/race-repo\n' : ''))
+    H.fs.watch.mockClear()
+    // Not awaited one by one: this is the remount racing the first watch's rev-parse.
+    const first = invoke('git:watch', { cwd: '/race-repo' })
+    const gone = invoke('git:unwatch', { cwd: '/race-repo' })
+    const again = invoke('git:watch', { cwd: '/race-repo' })
+    await Promise.all([first, gone, again])
+    expect(handlesOf('/race-repo').length, 'the repository was watched').toBeGreaterThanOrEqual(2)
+    await settle(() => invoke('git:unwatch', { cwd: '/race-repo' }))
+    const opened = handlesOf('/race-repo')
+    expect(opened.map((w) => w.close.mock.calls.length), 'every handle opened is closed exactly once').toEqual(opened.map(() => 1))
+  })
+
+  it('git:unwatch closes no OS handle while it runs: the handles close later (one per turn: gitWatcherRelease.test.ts)', async () => {
+    // On macOS each close waits on the main thread for fseventsd (GITUNWATCH: 10-36 ms per pane remount).
+    gitAsync((argv) => (argv[0] === 'rev-parse' ? '/no-block\n' : ''))
+    H.fs.watch.mockClear()
+    await invoke('git:watch', { cwd: '/no-block' })
+    const opened = handlesOf('/no-block')
+    expect(opened).toHaveLength(2)
+    await invoke('git:unwatch', { cwd: '/no-block' })
+    expect(opened.map((w) => w.close.mock.calls.length), 'nothing closed inside the handler').toEqual([0, 0])
+    await settle(async () => {})
+    expect(opened.map((w) => w.close.mock.calls.length), 'closed later, each exactly once').toEqual([1, 1])
+  })
+
+  it('two watches of one cwd hold two refs: the first unwatch closes nothing, the second closes every handle once', async () => {
+    gitAsync((argv) => (argv[0] === 'rev-parse' ? '/two-panes\n' : ''))
+    H.fs.watch.mockClear()
+    await invoke('git:watch', { cwd: '/two-panes' })
+    await invoke('git:watch', { cwd: '/two-panes' })
+    const opened = handlesOf('/two-panes')
+    expect(opened.length, 'one set of handles for both').toBe(2)
+    await settle(() => invoke('git:unwatch', { cwd: '/two-panes' }))
+    expect(opened.map((w) => w.close.mock.calls.length), 'the other window still listens').toEqual([0, 0])
+    await settle(() => invoke('git:unwatch', { cwd: '/two-panes' }))
+    expect(opened.map((w) => w.close.mock.calls.length)).toEqual([1, 1])
+    expect(handlesOf('/two-panes').length, 'nothing reopened').toBe(2)
+  })
+})
