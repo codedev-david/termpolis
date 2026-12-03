@@ -17,7 +17,7 @@ import { createGitWatcherRegistry, type GitWatcherDeps, type WatchHandle } from 
 type Listener = (event: string, filename: string | Buffer | null) => void
 interface Opened { path: string; listener: Listener; closed: number; handle: WatchHandle }
 
-function rig(opts: { throwOnClose?: (path: string) => boolean; detachable?: number } = {}) {
+function rig(opts: { throwOnClose?: (path: string) => boolean; extra?: Partial<GitWatcherDeps> } = {}) {
   const opened: Opened[] = []
   const timers: Array<{ fn: () => void; ms: number; cleared: boolean; ran: boolean }> = []
   const turns: Array<() => void> = []
@@ -47,6 +47,7 @@ function rig(opts: { throwOnClose?: (path: string) => boolean; detachable?: numb
     clearTimer: clearTimer as unknown as GitWatcherDeps['clearTimer'],
     throttleMs: 400,
     yieldTurn: (fn: () => void) => { turns.push(fn) },
+    ...opts.extra,
   }
   const reg = createGitWatcherRegistry(deps)
   return {
@@ -124,6 +125,19 @@ describe('releasing a root off the main loop (GITUNWATCH)', () => {
     r.fireGraces()
     for (const o of r.opened) o.listener('change', 'HEAD') // released, handles not all closed yet
     expect(r.onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('a parked root asks the disk nothing: an event below a new directory starts no nested-repository probe', async () => {
+    const probeNested = vi.fn(async () => false)
+    const r = rig({ extra: { probeNested } })
+    r.reg.add('/repo')
+    r.opened[1].listener('change', 'live/a.ts')
+    await Promise.resolve()
+    expect(probeNested, 'a watched root does probe (the check below is not vacuous)').toHaveBeenCalledTimes(1)
+    r.reg.remove('/repo')
+    r.opened[1].listener('rename', 'parked/a.ts')
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    expect(probeNested).toHaveBeenCalledTimes(1)
   })
 
   it('an add while the old handles are still being closed opens a FRESH watch; the old ones still close once', () => {
