@@ -46,9 +46,22 @@ try {
     recordVideo: { dir: path.join(OUT, 'video'), size: { width: 1280, height: 800 } },
     timeout: 90_000,
   })
+  const appLog = fs.createWriteStream(path.join(OUT, 'app.log'))
+  app.process().stdout?.on('data', (d) => appLog.write(d))
+  app.process().stderr?.on('data', (d) => appLog.write(d))
   summary.appVersion = await app.evaluate(({ app }) => app.getVersion()).catch((e) => `unknown: ${e.message}`)
-  page = await app.firstWindow({ timeout: 90_000 })
-  await page.waitForLoadState('domcontentloaded')
+  // The renderer window: wait for one whose document has loaded and has the preload API, logging what is seen.
+  summary.windowsSeen = []
+  page = await until(async () => {
+    for (const w of app.windows()) {
+      const info = await w.evaluate(() => ({ url: location.href, ready: document.readyState, api: !!window.termpolis })).catch((e) => ({ url: w.url(), err: String(e.message).slice(0, 120) }))
+      const key = JSON.stringify(info)
+      if (!summary.windowsSeen.includes(key)) summary.windowsSeen.push(key)
+      if (info.api && info.ready !== 'loading') return w
+    }
+    return null
+  }, 120_000, 1000)
+  if (!page) throw new Error(`no renderer window with the preload API in 120 s; seen: ${summary.windowsSeen.join(' | ')}`)
   await page.setViewportSize({ width: 1280, height: 800 }).catch(() => {})
   await sleep(2000)
   check('app_launched', true, summary.appVersion)
