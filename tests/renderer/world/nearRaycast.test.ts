@@ -526,7 +526,7 @@ describe('nearRaycast: the pick stamp (OPENDIFF R6)', () => {
     expect(stampHolds(s, w.objs)).toBe(false)
   })
 
-  it('holds when three's own updates leave world matrices owed with nothing moved, under a root that composes its own matrix', () => {
+  it('holds when three\'s own updates leave world matrices owed with nothing moved, under a root that composes its own matrix', () => {
     const w = world()
     const s = pickStamp(w.objs)
     const v = new THREE.Vector3()
