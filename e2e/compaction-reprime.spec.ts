@@ -449,7 +449,7 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
       if (base === null) return { result: 'no-baseline' as const, sightings: [] as object[] }
       const before = new Set(base)
       const t0 = performance.now()
-      await api.writeToTerminal(id, 'cmd /c exit & %SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r') // SHELLFLAKE :425 DECOY (decoy branch only, never lands): a short-lived cmd.exe on the console first. Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
+      await api.writeToTerminal(id, 'cmd /c exit\r%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r') // SHELLFLAKE :425 DECOY D2 (decoy branch only, never lands): a short-lived cmd.exe on its own line first. Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
       const sightings: object[] = []
       const seen = new Set<number>()
       let last: boolean | null = null
