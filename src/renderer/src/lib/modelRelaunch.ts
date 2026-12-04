@@ -44,6 +44,7 @@ import type { IpcResponse } from '../types'
 import { providerForCommand, relaunchCommandFor, type ModelCatalog, type ModelProvider } from './modelCatalog'
 import { hasStrictResumeHint, resumeTargetFrom, unsureResumeTarget } from './agentResume'
 import { stripAnsi } from './exportTerminal'
+import { cursorMovesAsText } from './ptyText'
 
 const CTRL_C = '\x03'
 
@@ -282,10 +283,10 @@ export function terminalRelaunchIo(terminalId: string): Omit<RelaunchIO, 'write'
       // Output that fell out of the buffer between the mark and now is output that was never
       // read: not conclusive, so report it as unreadable.
       if (mark !== null && res.data.missed > 0) return null
-      // A cursor-forward is how a TUI draws a space: keep it as one, or the words of the exit
-      // line run together. A jump to another place on the screen starts new text: keep it as a line
-      // break, or what is drawn there runs into what came before (Claude's spinner word after its reply).
-      return stripAnsi(res.data.output.replace(/\x1b\[\d*C/g, ' ').replace(/\x1b\[\d*(?:;\d*)?[Hf]/g, '\n'))
+      // A move along the row is how a TUI draws a space (Claude Code 2.1.336 on Linux and macOS draws
+      // every word gap as a move to a column), and a jump to a row starts new text: ptyText.ts turns both
+      // into text, the same way for every reader, before the other escapes are stripped.
+      return stripAnsi(cursorMovesAsText(res.data.output))
     },
   }
 }
