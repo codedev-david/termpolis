@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# bench-run <name> [--image IMG] [--mount H:C ...]   Put the existing login volume <name>-home on
+# IMG (same volume, new container, no new sign-in) and print STATUS. Exit as bench-login --status;
+# 4 = the volume is held by another container (lock).
+exec "$(dirname "$(readlink -f "$0")")/bench-login" "${1:?usage: bench-run <name> [--image IMG] [--mount H:C]}" --use "${@:2}"

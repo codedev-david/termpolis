@@ -9,24 +9,33 @@
 #   bench-login <name> --code CODE     paste the code into the waiting headless login
 #   bench-login <name> --status        which account the container is signed in to (from .claude.json)
 #   bench-login <name> --create-only   create the container and stop
+#   bench-login <name> --use           create, or move the login to --image, then print STATUS
+#                                      (bench-run <name> --image IMG is this mode)
 #   bench-login <name> --rm            TEARDOWN: delete the container AND its login volume
 #
 #   create options: --image bench:<tag> (default bench:b)  --mount HOSTDIR:CTRDIR (read-only, repeatable)
 #
 # The login lands only in the named volume <name>-home mounted at /home/bench inside the container.
+# The volume is independent of the image: asking for another --image (or other --mount list) than
+# the container has replaces the CONTAINER and mounts the same volume, so no new sign-in is needed.
+# LOCK: a login volume is never mounted in two containers at once (the refresh token rotates on
+# use). Any other container, running or stopped, that holds the volume makes this script refuse
+# (exit 4); the check and the create run under a host flock.
 # No host HOME, ~/.claude or credential file is ever mounted, copied, printed or read by this script.
 set -euo pipefail
 name="${1:?usage: bench-login <name> [--remote|--code CODE|--status|--create-only|--rm] [--image IMG] [--mount H:C]}"; shift
 case "$name" in *[!a-z0-9-]*|-*) echo "name must be lower-case letters, digits and dashes" >&2; exit 2 ;; esac
-image="bench:b"; mode="interactive"; code=""; mounts=()
+image="bench:b"; image_set=0; mode="interactive"; code=""; mounts=(); mount_spec=""
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --image) image="$2"; shift 2 ;;
-    --mount) mounts+=(-v "$2:ro"); shift 2 ;;
+    --image) image="$2"; image_set=1; shift 2 ;;
+    --mount) mounts+=(-v "$2:ro"); mount_spec="${mount_spec}${mount_spec:+,}$2"; shift 2 ;;
     --remote) mode="remote"; shift ;;
     --code) mode="code"; code="$2"; shift 2 ;;
     --status) mode="status"; shift ;;
     --create-only) mode="create"; shift ;;
+    --use) mode="use"; shift ;;
     --rm) mode="rm"; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -44,12 +53,33 @@ if [ "$mode" = rm ]; then
   exit 0
 fi
 
-if ! timeout 20 docker container inspect "$name" >/dev/null 2>&1; then
-  timeout 120 docker run -d --name "$name" --hostname "$name" --init --shm-size=2g \
-    --label bench.login=1 -v "$vol:/home/bench" ${mounts[@]+"${mounts[@]}"} "$image" >/dev/null
+mkdir -p "$HOME/.cache/bench/locks"
+exec 9>"$HOME/.cache/bench/locks/$vol.lock"
+flock -w 120 9 || { echo "LOCKED: another bench-login holds $vol" >&2; exit 4; }
+# Refuse if any OTHER container holds this login volume (running or stopped).
+others="$(timeout 20 docker ps -a --filter "volume=$vol" --format '{{.Names}} {{.State}}' | awk -v n="$name" '$1 != n')"
+if [ -n "$others" ]; then
+  echo "REFUSED: login volume $vol is already mounted in another container: $others" >&2
+  echo "Two containers on one login would race the rotating refresh token. Remove that container first." >&2
+  exit 4
+fi
+create() {
+  timeout 120 docker run -d --name "$name" --hostname "$name" --init --shm-size=2g     --label bench.login=1 --label "bench.mounts=$mount_spec" -v "$vol:/home/bench" ${mounts[@]+"${mounts[@]}"} "$image" >/dev/null
   echo "created container $name from $image ($(docker image inspect -f '{{.Id}}' "$image")) with volume $vol"
-elif [ "$(docker container inspect -f '{{.State.Running}}' "$name")" != true ]; then
-  timeout 60 docker start "$name" >/dev/null
+}
+if ! timeout 20 docker container inspect "$name" >/dev/null 2>&1; then
+  create
+else
+  have_img="$(docker container inspect -f '{{.Image}}' "$name")"
+  have_mounts="$(docker container inspect -f '{{index .Config.Labels "bench.mounts"}}' "$name")"
+  want_img="$(timeout 20 docker image inspect -f '{{.Id}}' "$image")"
+  if { [ "$image_set" = 1 ] && [ "$have_img" != "$want_img" ]; } || { [ -n "$mount_spec" ] && [ "$have_mounts" != "$mount_spec" ]; }; then
+    echo "moving login volume $vol: container $name ($have_img) -> $image; the volume and its login are kept"
+    timeout 60 docker rm -f "$name" >/dev/null
+    create
+  elif [ "$(docker container inspect -f '{{.State.Running}}' "$name")" != true ]; then
+    timeout 60 docker start "$name" >/dev/null
+  fi
 fi
 dx mkdir -p /home/bench/login
 
@@ -68,6 +98,7 @@ status() {
 
 case "$mode" in
   create) exit 0 ;;
+  use) status; exit $? ;;
   status) status; exit $? ;;
   interactive)
     echo "Sign in with Claude Code's own login. Choose the Claude subscription account, open the URL,"
