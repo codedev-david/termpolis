@@ -11,7 +11,10 @@
 #   4. the OTEL sink, then session.py (A: tmux; B: Playwright under Xvfb with the x11grab video)
 #   5. harvest by explicit path into <outdir> (transcripts, OTEL, turns, result, the src tree;
 #      B: relay-log, proxy-totals, display.mp4, IMAGE_INFO). The login file is never touched.
-# Env: BENCH_SPECS (~/bench/specs), BENCH_CACHE (~/bench/cache), CAP_USD, CAP_SEC, QUIET_SEC.
+# Env: BENCH_SPECS (~/bench/specs), BENCH_CACHE (~/bench/cache), CAP_USD, CAP_SEC, QUIET_SEC, STALL_SEC.
+# Startup check only (pilot.py check, not a pilot session): TURNS_JSON='["..."]' replaces the turn set,
+# CAPTURE=1 saves every distinct screen to run/screens/, NO_SKIP=1 leaves out the two dialog-skipping
+# settings so the first-run dialogs show and can be captured verbatim.
 set -uo pipefail
 C="${1:?container}"; ARM="${2:?arm}"; TASK="${3:?task}"; REP="${4:?repeat}"; OUT="${5:?outdir}"; MOCK=0
 [ "${6:-}" = "--mock" ] && MOCK=1
@@ -58,13 +61,17 @@ tstage="$stage/.tools"; mkdir -p "$tstage"; for t in "${tools[@]}"; do cp "$here
 tar -C "$tstage" -c . | dxi bash -c 'cd ~/run/tools && tar -x && chmod +x turn-mark.sh && ls | tr "
 " " "'; echo
 ( cd "$here" && sha256sum "${tools[@]}" ) > "$OUT/tools.sha256"
-dx bash -c 'set -e
+if [ "${NO_SKIP:-0}" = 1 ]; then dx bash -c 'set -e
+  mkdir -p ~/.claude
+  jq -n "{hooks: {Stop: [{hooks: [{type: \"command\", command: \"/home/bench/run/tools/turn-mark.sh Stop\"}]}]}}" > ~/.claude/settings.json'
+else dx bash -c 'set -e
   mkdir -p ~/.claude
   jq -n "{skipDangerousModePermissionPrompt: true,
           hooks: {Stop: [{hooks: [{type: \"command\", command: \"/home/bench/run/tools/turn-mark.sh Stop\"}]}]}}" > ~/.claude/settings.json
   if [ -f ~/.claude.json ]; then
     jq ".projects[\"/home/bench/work\"].hasTrustDialogAccepted = true" ~/.claude.json > ~/.claude.json.new && mv ~/.claude.json.new ~/.claude.json
   else echo "{\"projects\":{\"/home/bench/work\":{\"hasTrustDialogAccepted\":true}}}" > ~/.claude.json; fi'
+fi
 {
   echo 'export CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json'
   echo 'export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 OTEL_LOGS_EXPORT_INTERVAL=5000'
@@ -75,9 +82,11 @@ launch="$(jq -r .launch "$here/harness/tasks/turns.json")"
 line="cd ~/work && . ~/run/env.sh && $launch; echo \"\$(date +%s) BENCH-EXIT \$?\" >> ~/run/turns.log"
 jq -n --arg arm "$ARM" --arg task "$TASK" --arg line "$line" --argjson mock "$MOCK" \
   --arg pkg "$pkg" --arg src "$src" --slurpfile T "$here/harness/tasks/turns.json" --arg set "$set_name" \
-  --arg cu "${CAP_USD:-40}" --arg cs "${CAP_SEC:-10800}" --arg q "${QUIET_SEC:-20}" \
+  --arg cu "${CAP_USD:-40}" --arg cs "${CAP_SEC:-10800}" --arg q "${QUIET_SEC:-20}" --arg st "${STALL_SEC:-600}" \
+  --argjson over "${TURNS_JSON:-null}" --argjson cap "${CAPTURE:-0}" \
   '{arm:$arm, task:$task, launch:$line, mock:($mock==1), cap_usd:($cu|tonumber), cap_sec:($cs|tonumber), quiet_sec:($q|tonumber),
-    turns: [$T[0][$set][] | gsub("\\{pkg\\}"; $pkg) | gsub("\\{src\\}"; $src)]}' | dxi bash -c 'cat > ~/run/session.json'
+    stall_sec:($st|tonumber), capture:($cap==1),
+    turns: ($over // [$T[0][$set][] | gsub("\\{pkg\\}"; $pkg) | gsub("\\{src\\}"; $src)])}' | dxi bash -c 'cat > ~/run/session.json'
 
 # 4. Sink, then the session.
 docker exec -d -u bench "$C" bash -c 'exec python3 ~/run/tools/otel_sink.py ~/run/otel.jsonl >> ~/run/otel_sink.log 2>&1'
@@ -96,7 +105,7 @@ docker exec -u bench "$C" pkill -f otel_sink.py
 # 5. Harvest by explicit path. ~/.claude is taken as projects/ only: the login file is not read.
 T=600 dx bash -c "cd ~ && tar -c --ignore-failed-read .claude/projects run/otel.jsonl run/otel.jsonl.rejects run/turns.log \
   run/result.json run/session.log run/session.json run/driver_b.err run/app.log run/relay-log.jsonl run/proxy-totals.json \
-  run/display.mp4 run/final.png .claude/settings.json work/$src work/my_tests work/PLAN.md 2>/dev/null" | tar -x -C "$OUT"
+  run/display.mp4 run/final.png run/screens .claude/settings.json work/$src work/my_tests work/PLAN.md 2>/dev/null" | tar -x -C "$OUT"
 [ "$ARM" = B ] && { dx cat /opt/bench/IMAGE_INFO > "$OUT/IMAGE_INFO" 2>/dev/null; dx sha256sum /opt/Termpolis/termpolis > "$OUT/binary.sha256"; }
 docker inspect -f '{{.Image}}' "$C" > "$OUT/image.id"
 jq -c '{status, reason, turns_planned, turns_done: ([.turns[] | select(.settled)] | length), cost_usd_live, elapsed_sec, dialogs}' "$OUT/run/result.json" 2>/dev/null \

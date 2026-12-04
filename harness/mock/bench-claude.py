@@ -11,7 +11,11 @@ SessionStart hooks from ~/.claude/settings.json with the documented stdin JSON.
 Knobs (env): MOCK_TURN_SEC (3), MOCK_SCALE (1.0, token multiplier), MOCK_LIMIT_AT_TURN (n: show a
 usage-limit message instead of answering turn n), MOCK_WEEK_PCT / MOCK_5H_PCT (what /usage shows),
 MOCK_DIALOG=trust (show the folder-trust dialog first), MOCK_HANG_AT_TURN (n: never end turn n),
-MOCK_WRITE_FROM=<dir> (on the first turn copy <dir>/* into the cwd: lets a test plant a src tree).
+MOCK_WRITE_FROM=<dir> (on the first turn copy <dir>/* into the cwd: lets a test plant a src tree),
+MOCK_DIALOG=unknown (show a dialog the harness does not know, then ignore all input),
+MOCK_EXIT_AT_TURN (n: exit with no answer on turn n), MOCK_RELAY_PREPARED=1 (with MOCK_EXIT_AT_TURN:
+first log a relay "prepared" event to ~/.config/termpolis/relay-log.jsonl, a relay that never came
+back), MOCK_ERROR_AT_TURN=n:text (turn n gets a <synthetic> error row with that text, then Stop).
 """
 import datetime
 import json
@@ -96,6 +100,10 @@ def box():
 
 
 print(f"Claude Code (bench mock) model={model} session={sid}", flush=True)
+if env("MOCK_DIALOG") == "unknown":
+    print("Choose the text style that looks best with your terminal\n❯ 1. Dark mode\n  2. Light mode", flush=True)
+    while True:
+        sys.stdin.readline() or time.sleep(0.5)
 if env("MOCK_DIALOG") == "trust":
     print("Do you trust the files in this folder?\n❯ 1. Yes, proceed\n  2. No, exit", flush=True)
     sys.stdin.readline()
@@ -125,6 +133,25 @@ try:
             print("● Claude usage limit reached. Your limit will reset at 5am (America/New_York).", flush=True)
             box()
             continue
+        exit_now = bool(env("MOCK_EXIT_AT_TURN")) and int(env("MOCK_EXIT_AT_TURN")) == turn
+        if env("MOCK_ERROR_AT_TURN") and int(env("MOCK_ERROR_AT_TURN").split(":", 1)[0]) == turn:
+            etext = env("MOCK_ERROR_AT_TURN").split(":", 1)[1]
+            write({"type": "assistant", "sessionId": sid, "timestamp": now_iso(), "isApiErrorMessage": True,
+                   "message": {"model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": etext}],
+                               "usage": usage_block(0, 0, 0, 0)}})
+            print(f"● {etext}", flush=True)
+            if not exit_now:  # an error row and then an exit on the same turn: infrastructure evidence
+                hooks("Stop", {"stop_hook_active": False})
+                box()
+                continue
+        if exit_now:
+            if env("MOCK_RELAY_PREPARED"):
+                d = os.path.expanduser("~/.config/termpolis")
+                os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, "relay-log.jsonl"), "a") as fh:
+                    fh.write(json.dumps({"event": "prepared", "terminalId": "t1", "oldSessionId": sid, "context": 0, "calls": turn}) + "\n")
+            print("[mock] exiting mid-turn", flush=True)
+            sys.exit(0)
         if env("MOCK_WRITE_FROM") and turn == 1:
             shutil.copytree(env("MOCK_WRITE_FROM"), cwd, dirs_exist_ok=True)
         if env("MOCK_HANG_AT_TURN") and int(env("MOCK_HANG_AT_TURN")) == turn:

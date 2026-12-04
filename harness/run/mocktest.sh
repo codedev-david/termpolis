@@ -37,6 +37,20 @@ if [ "$which" != b ]; then
   ok a_cost_cap '[ "$(res a-cap .status)" = capped ]'
   MOCK_ENV="MOCK_TURN_SEC=4 MOCK_LIMIT_AT_TURN=2" "$run/run-session.sh" bench-mock-a A cachetools 1 "$R/a-limit" --mock > "$R/a-limit.log" 2>&1
   ok a_limit_void '[ "$(res a-limit .status)" = void-limit ]'
+  # Section 13 amendment (2026-12-04): exits, infrastructure evidence, unrecognized screens.
+  ms() { local n="$1" arm="$2" c="$3"; shift 3; MOCK_ENV="MOCK_TURN_SEC=4 $*" "$run/run-session.sh" "$c" "$arm" cachetools 1 "$R/$n" --mock > "$R/$n.log" 2>&1; }
+  ms a-exit A bench-mock-a MOCK_EXIT_AT_TURN=2
+  ok a_exit_unexplained '[ "$(res a-exit .status)" = unexplained-exit ] && [ "$(res a-exit ".evidence.relay_events_this_turn|tojson")" = "[]" ]'
+  ms a-exit-infra A bench-mock-a MOCK_EXIT_AT_TURN=2 "MOCK_ERROR_AT_TURN='2:API Error: 529 overloaded'"
+  ok a_exit_with_api_error_void_infra '[ "$(res a-exit-infra .status)" = void-infra ] && [ "$(res a-exit-infra ".api_errors|length")" = 1 ]'
+  ms a-api-err A bench-mock-a "MOCK_ERROR_AT_TURN='2:API Error: 500 Internal server error'"
+  ok a_api_error_recorded_no_exit '[ "$(res a-api-err .status)" = complete ] && [ "$(res a-api-err ".api_errors[0].turn")" = 2 ]'
+  ms a-err-unknown A bench-mock-a "MOCK_ERROR_AT_TURN='2:Something odd happened here'"
+  ok a_unknown_error_row_unrecognized '[ "$(res a-err-unknown .status)" = unrecognized ] && [ "$(res a-err-unknown .evidence.error_row)" = "Something odd happened here" ]'
+  STALL_SEC=40 ms a-hang A bench-mock-a MOCK_HANG_AT_TURN=2
+  ok a_hang_unrecognized '[ "$(res a-hang .status)" = unrecognized ] && ls "$R"/a-hang/run/screens/*at-stop-unrecognized.txt >/dev/null'
+  STALL_SEC=40 ms a-dialog A bench-mock-a MOCK_DIALOG=unknown
+  ok a_unknown_dialog_unrecognized '[ "$(res a-dialog .status)" = unrecognized ] && grep -q "Dark mode" "$R"/a-dialog/run/screens/*at-stop-unrecognized.txt'
 fi
 if [ "$which" != a ]; then
   mk bench-mock-b bench:b
@@ -46,6 +60,25 @@ if [ "$which" != a ]; then
   ok b_router_off_integration '[ "$(res b-full .driver.agentIntegration)" = true ]'
   ok b_video '[ -s "$R/b-full/run/display.mp4" ]'
   ok b_binary_hash '[ -s "$R/b-full/binary.sha256" ]'
+  ms() { local n="$1" arm="$2" c="$3"; shift 3; MOCK_ENV="MOCK_TURN_SEC=4 $*" "$run/run-session.sh" "$c" "$arm" cachetools 1 "$R/$n" --mock > "$R/$n.log" 2>&1; }
+  ms b-exit B bench-mock-b MOCK_EXIT_AT_TURN=2
+  ok b_exit_no_relay_unexplained '[ "$(res b-exit .status)" = unexplained-exit ]'
+  ms b-relay B bench-mock-b MOCK_EXIT_AT_TURN=2 MOCK_RELAY_PREPARED=1
+  ok b_exit_in_relay_relay_failure '[ "$(res b-relay .status)" = relay-failure ] && [ "$(res b-relay ".evidence.relay_events_this_turn|tojson")" = "[\"prepared\"]" ]'
+  STALL_SEC=40 ms b-hang B bench-mock-b MOCK_HANG_AT_TURN=2
+  ok b_hang_unrecognized '[ "$(res b-hang .status)" = unrecognized ]'
+fi
+if [ "$which" = all ]; then  # pilot.py: flags, held slots, the startup check
+  P="$R/pilot"; rm -rf "$P"-*; py() { BENCH_PILOT="$P-$1" python3 "$run/pilot.py" "${@:2}" --mock; }
+  MOCK_ENV="MOCK_TURN_SEC=4 MOCK_ERROR_AT_TURN='1:Something odd happened here'" py held run --max 2 > "$R/pilot-held.log" 2>&1
+  ok pilot_unrecognized_holds_slot '[ "$(jq -r ".queue[]|select(.slot==1)|.status" "$P-held-mock/state.json")" = held ] && [ "$(jq ".nights[0].sessions|length" "$P-held-mock/state.json")" = 1 ] && grep -q "unrecognized" "$P-held-mock/REPORT.txt"'
+  MOCK_ENV="MOCK_TURN_SEC=4" py held run --max 1 > "$R/pilot-held2.log" 2>&1
+  ok pilot_refuses_while_held 'grep -q "STOP: slot(s) \[1\] held" "$R/pilot-held2.log" && [ "$(jq ".nights[1].sessions|length" "$P-held-mock/state.json")" = 0 ]'
+  py held release 1 > /dev/null; ok pilot_release '[ "$(jq -r ".queue[]|select(.slot==1)|.status" "$P-held-mock/state.json")" = pending ]'
+  MOCK_ENV="MOCK_TURN_SEC=4 MOCK_EXIT_AT_TURN=2" py flag run --max 1 > "$R/pilot-flag.log" 2>&1
+  ok pilot_exit_scored_and_flagged '[ "$(jq -r ".queue[]|select(.slot==1)|.status" "$P-flag-mock/state.json")" = done ] && [ "$(jq -r ".queue[]|select(.slot==1)|.tries[0].score.passed" "$P-flag-mock/state.json")" = 153 ] && grep -q "FLAG slot 1 .*unexplained-exit" "$P-flag-mock/REPORT.txt"'
+  MOCK_ENV="MOCK_TURN_SEC=4" py check check > "$R/pilot-check.log" 2>&1
+  ok pilot_startup_check 'grep -q "CHECK PASS" "$R/pilot-check.log" && [ "$(jq ".checks|length" "$P-check-mock/state.json")" = 4 ] && [ "$(jq "[.checks[]|.stop_marks]" -c "$P-check-mock/state.json")" = "[0,1,0,1]" ] && [ "$(jq ".spent_usd > 0" "$P-check-mock/state.json")" = true ]'
 fi
 for c in bench-mock-a bench-mock-b; do
   docker inspect "$c" >/dev/null 2>&1 || continue

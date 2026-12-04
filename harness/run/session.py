@@ -10,8 +10,19 @@ Turn loop (pre-reg section 7): type turn i, wait for a new Stop line in run/turn
 quiet_sec with no growth in turns.log or any transcript (and, in B, the relay chip settled), then
 type turn i+1. Every 60 s the live list-price cost is computed with analysis/usage.py over the
 transcripts and the OTEL sink; past cap_usd or cap_sec the session is stopped (Ctrl+C x3) and
-marked capped. A usage-limit message makes it void; a login prompt makes it login-lapsed (the
-night stops). Writes run/result.json; the transport (tmux or Playwright) is the only arm difference.
+marked capped. Writes run/result.json; the transport (tmux or Playwright) is the only arm difference.
+
+Statuses (pre-reg section 13, 2026-12-04 amendment):
+  complete          every turn ended
+  capped            time or cost cap (a failure, scored as such)
+  relay-failure     B: Claude exited during a relay and nothing followed in 90 s (scored as-is, reported)
+  unexplained-exit  Claude exited, no relay, no infrastructure evidence, nothing in 90 s (scored as-is, reported)
+  void-infra        infrastructure trouble WITH recorded evidence (API 5xx/overload text, harness crash)
+  void-limit        a usage-limit message (void; the night stops)
+  login-lapsed      a login prompt (the night stops; never re-sign)
+  unrecognized      a screen or message the harness does not know: an error row it cannot classify,
+                    no ready screen in 180 s, or screen and files unchanged for stall_sec (the night
+                    stops and the lead is told; never voided or continued silently)
 """
 import json
 import os
@@ -34,6 +45,9 @@ LIMIT_RE = re.compile(r"usage limit reached|you've hit your (?:usage )?limit|you
 LOGIN_RE = re.compile(r"please run /login|invalid api key|not logged in|log ?in again|session expired", re.I)
 DLG_TRUST = re.compile(r"trust the files in this folder|do you trust", re.I)
 DLG_BYPASS = re.compile(r"bypass permissions mode.*accept|yes, i accept", re.I | re.S)
+INFRA_RE = re.compile(r"api error:? *5\d\d|\b5\d\d\b.*(?:error|overload)|overloaded|internal server error|"
+                      r"connection error|econnreset|econnrefused|etimedout|fetch failed|network error|socket hang up", re.I)
+BENIGN_RE = re.compile(r"^\s*no response requested\.?\s*$", re.I)
 
 
 def log(msg):
@@ -112,6 +126,9 @@ class Tmux:
     def phase(self):
         return None
 
+    def relay(self):
+        return []
+
     def stop(self):
         self.tm("kill-server")
         return {}
@@ -156,6 +173,9 @@ class Playwright:
     def phase(self):
         return self.call("phase").get("phase")
 
+    def relay(self):
+        return self.call("relay").get("events") or []
+
     def stop(self):
         try:
             return self.call("stop")
@@ -170,12 +190,24 @@ def main():
     cfg = json.load(open(sys.argv[1], encoding="utf-8"))
     arm = cfg["arm"].upper()
     cap_usd, cap_sec, quiet = float(cfg.get("cap_usd", 40)), float(cfg.get("cap_sec", 10800)), float(cfg.get("quiet_sec", 20))
+    stall_sec = float(cfg.get("stall_sec", 600))
     res = {"arm": arm, "task": cfg["task"], "mock": bool(cfg.get("mock")), "status": "error", "reason": "",
            "turns_planned": len(cfg["turns"]), "turns": [], "dialogs": [], "exits": 0}
     t0 = time.time()
     res["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0))
     tr = Tmux() if arm == "A" else Playwright(cfg.get("mock"))
     last_cost = [0.0, 0.0]  # value, when
+    st = {"screen": None, "screen_at": time.time(), "act": -1, "act_at": time.time(), "turn": 0,
+          "relay0": 0, "phases": set(), "api": []}
+    os.makedirs(f"{RUN}/screens", exist_ok=True)
+
+    def save_screen(name, text=None):
+        try:
+            text = ANSI.sub("", tr.screen()) if text is None else text
+            with open(f"{RUN}/screens/{len(os.listdir(RUN + '/screens')):02d}-{name}.txt", "w", encoding="utf-8") as fh:
+                fh.write(text)
+        except Exception as e:
+            log(f"screen save failed: {e}")
 
     def cost(force=False):
         if force or time.time() - last_cost[1] >= 60:
@@ -187,28 +219,58 @@ def main():
         return last_cost[0]
 
     def problems():
-        """void / login / cap / dead, else None. The screen check looks at the bottom lines only."""
-        tail = "\n".join([l for l in ANSI.sub("", tr.screen()).splitlines() if l.strip()][-15:])
-        syn = "\n".join(synthetic_texts())
-        if LIMIT_RE.search(syn) or LIMIT_RE.search(tail):
+        """A (status, reason) that ends the session, else None. The screen check looks at the bottom lines."""
+        scr = ANSI.sub("", tr.screen())
+        tail = "\n".join([l for l in scr.splitlines() if l.strip()][-15:])
+        syn = synthetic_texts()
+        joined = "\n".join(syn)
+        if LIMIT_RE.search(joined) or LIMIT_RE.search(tail):
             return "void-limit", "usage limit message"
-        if LOGIN_RE.search(syn) or LOGIN_RE.search(tail):
+        if LOGIN_RE.search(joined) or LOGIN_RE.search(tail):
             return "login-lapsed", "login prompt"
+        for t in syn:  # every error row must be one the harness knows
+            if INFRA_RE.search(t):
+                if t[:200] not in [a["text"] for a in st["api"]]:
+                    st["api"].append({"turn": st["turn"], "text": t[:200]})
+                    res["api_errors"] = st["api"]
+                    log(f"API error row (turn {st['turn']}): {t[:120]}")
+            elif not BENIGN_RE.search(t):
+                res["evidence"] = {"error_row": t[:300]}
+                return "unrecognized", "an error row the harness does not know"
         if time.time() - t0 > cap_sec:
             return "capped", f"time cap {cap_sec:.0f} s"
         c = cost()
         if c > cap_usd:
             return "capped", f"cost cap ${c:.2f} > ${cap_usd:g}"
+        a = activity()
+        if a != st["act"]:
+            st["act"], st["act_at"] = a, time.time()
+        if scr != st["screen"]:
+            st["screen"], st["screen_at"] = scr, time.time()
         exits = sum(1 for m in marks() if len(m) > 1 and m[1] == "BENCH-EXIT")
         if exits > res["exits"]:
             res["exits"] = exits
             res.setdefault("exit_seen_at", time.time())
-            res["exit_activity"] = activity()
-        if "exit_seen_at" in res:  # B's relay restarts Claude in the pane: dead only if nothing follows
-            if activity() != res["exit_activity"]:
+            res["exit_activity"] = a
+        if "exit_seen_at" in res:  # a normal B relay restarts Claude in the pane within 90 s: not an event
+            if a != res["exit_activity"]:
                 res.pop("exit_seen_at")
             elif time.time() - res["exit_seen_at"] > 90:
-                return "error", "claude exited and nothing followed in 90 s"
+                api_now = [x for x in st["api"] if x["turn"] == st["turn"]]
+                if api_now or INFRA_RE.search(tail):
+                    res["evidence"] = {"api_errors_this_turn": api_now, "screen_infra": bool(INFRA_RE.search(tail))}
+                    return "void-infra", "claude exited after an API/network error and nothing followed in 90 s"
+                ev = tr.relay()
+                relay_new = ev[st["relay0"]:]
+                phases = sorted(p for p in st["phases"] if p)
+                if arm == "B" and (relay_new or phases):
+                    res["evidence"] = {"relay_events_this_turn": relay_new, "chip_phases_this_turn": phases}
+                    return "relay-failure", "claude exited during a relay and no new session followed in 90 s"
+                res["evidence"] = {"relay_events_this_turn": relay_new, "chip_phases_this_turn": phases}
+                return "unexplained-exit", "claude exited, no relay or infrastructure evidence, nothing in 90 s"
+            return None
+        if time.time() - max(st["act_at"], st["screen_at"]) > stall_sec:
+            return "unrecognized", f"screen unchanged and nothing written for {stall_sec:.0f} s"
         return None
 
     def answer_dialogs():
@@ -226,6 +288,7 @@ def main():
     try:
         info = tr.start(cfg["launch"])
         res["driver"] = {k: v for k, v in (info or {}).items() if k != "ok"}
+        seen = set()
         # Ready: the screen has been non-empty and unchanged for 5 s (no hook is needed for this).
         end, prev, same_since = time.time() + 180, None, time.time()
         while time.time() < end:
@@ -234,13 +297,17 @@ def main():
                 time.sleep(2)
                 continue
             s = ANSI.sub("", tr.screen()).strip()
+            if cfg.get("capture") and s and s not in seen and len(seen) < 40:
+                seen.add(s)
+                save_screen("startup", s)
             if s != prev:
                 prev, same_since = s, time.time()
             elif s and time.time() - same_since >= 5 and len(s.splitlines()) >= 3:
                 break
             time.sleep(1)
         else:
-            raise RuntimeError("Claude Code did not settle in 180 s")
+            res["status"], res["reason"] = "unrecognized", "no settled screen in 180 s"
+            raise StopIteration
         p = problems()
         if p:
             res["status"], res["reason"] = p
@@ -249,6 +316,7 @@ def main():
             n_stop = sum(1 for m in marks() if len(m) > 1 and m[1] == "Stop")
             rec = {"i": i + 1, "sent": time.time()}
             res["turns"].append(rec)
+            st["turn"], st["phases"], st["relay0"] = i + 1, set(), len(tr.relay())
             tr.type(text)
             log(f"turn {i + 1}/{len(cfg['turns'])} sent ({len(text)} chars)")
             stop_at, act, act_at = None, activity(), time.time()
@@ -266,19 +334,29 @@ def main():
                     stop_at = time.time()
                     rec["stop"] = stop_at
                 ph = tr.phase()
+                if ph and ph != "idle":
+                    st["phases"].add(ph)
+                    rec.setdefault("phases", [])
+                    ph in rec["phases"] or rec["phases"].append(ph)
                 settled = ph in (None, "done", "failed", "error", "idle")
                 if stop_at and settled and time.time() - act_at >= quiet:
                     rec["settled"] = time.time()
                     rec["cost_after"] = cost(force=True)
                     log(f"turn {i + 1} ended (stop +{stop_at - rec['sent']:.0f} s), cost ${rec['cost_after']:.2f}")
+                    if cfg.get("capture"):
+                        save_screen(f"turn{i + 1}")
                     break
         res["status"], res["reason"] = "complete", f"{len(cfg['turns'])} turns"
     except StopIteration:
         log(f"session stopped: {res['status']} ({res['reason']})")
-    except Exception as e:
-        res["status"], res["reason"] = "error", f"{type(e).__name__}: {e}"
+    except Exception as e:  # the harness itself failed: infrastructure, with the traceback as evidence
+        import traceback
+        res["status"], res["reason"] = "void-infra", f"harness crash: {type(e).__name__}: {e}"
+        res["evidence"] = {"traceback": traceback.format_exc()[-1500:]}
         log(f"session error: {res['reason']}")
     finally:
+        if res["status"] != "complete":
+            save_screen(f"at-stop-{res['status']}")
         # Quit Claude Code: Ctrl+C three times (never Ctrl+D), then wait for its exit marker.
         try:
             for _ in range(3):

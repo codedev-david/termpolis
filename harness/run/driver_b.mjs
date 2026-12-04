@@ -6,6 +6,7 @@
 //   key {key}       press a key (Control+C, Enter, 2)
 //   screen          the pane's buffer, ANSI stripped, last 120 lines
 //   phase           the relay chip's data-phase, or null when there is no chip
+//   relay           the event names in the app's relay-log.jsonl so far (names only, never a note)
 //   stop            copy relay-log, proxy-totals and the settings check to run/, close the app
 // BENCH_MOCK=1 puts the bench mock Claude first on PATH (harness tests only).
 import { createRequire } from 'module'
@@ -109,6 +110,12 @@ async function phase() {
   if ((await chip.count()) === 0) return null
   return chip.first().getAttribute('data-phase', { timeout: 1000 }).catch(() => null)
 }
+function relayEvents() {
+  try {
+    return fs.readFileSync(path.join(userData, 'relay-log.jsonl'), 'utf8').split('\n').filter(Boolean)
+      .map((l) => { try { return String(JSON.parse(l).event || '') } catch { return '?' } })
+  } catch { return [] }
+}
 async function stop() {
   const copy = (src, dst) => { try { fs.cpSync(src, path.join(RUN, dst)); return true } catch { return false } }
   info.relayLog = copy(path.join(userData, 'relay-log.jsonl'), 'relay-log.jsonl')
@@ -131,6 +138,7 @@ rl.on('line', (line) => {
       else if (cmd.op === 'key') { await focus(); await page.keyboard.press(cmd.key); say({ ok: true }) }
       else if (cmd.op === 'screen') say({ ok: true, text: await screen() })
       else if (cmd.op === 'phase') say({ ok: true, phase: await phase() })
+      else if (cmd.op === 'relay') say({ ok: true, events: relayEvents() })
       else if (cmd.op === 'stop') { const r = await stop(); say({ ok: true, ...r }); setTimeout(() => process.exit(0), 200) }
       else say({ ok: false, error: `unknown op ${cmd.op}` })
     } catch (e) {

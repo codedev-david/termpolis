@@ -3,13 +3,24 @@
 
     python3 pilot.py run   [--mock] [--ignore-hours] [--max N]   run sessions until a stop rule
     python3 pilot.py status                                        print the state
+    python3 pilot.py check [--mock]    the startup check before session 1 (lead ruling 2026-12-04):
+                                       per arm, Claude Code started with no prompt and every screen
+                                       captured, then ONE prompt "reply with the word ok"; same hours,
+                                       budget, pins and gates; cost counted in spent_usd; not results
+    python3 pilot.py release <slot>    after the lead rules on a held slot: queue it again
 
 State: $BENCH_PILOT (~/bench/pilot)/state.json. Session dirs: <pilot>/sessions/<slot>-<task>-<arm><rep>-<try>.
 Stop rules, in order before every session: hours (01:00-07:00 ET, no start after 05:00), budget
 (no start at >= $360 cumulative list cost, void sessions included), pins (any blank stops), the
-account gate (/usage in the arm's container). After a session: login lapse stops the night; a
-void (usage limit, infrastructure fault, B validity) is queued again for a later night, and the
-same slot void twice stops the night. Capped = failure with its cost. Only numbers leave this host.
+account gate (/usage in the arm's container), and no slot held for a lead ruling. After a session
+(statuses: session.py; pre-reg section 13, 2026-12-04 amendment):
+  complete, capped                     done (capped = failure with its cost)
+  relay-failure, unexplained-exit      done, scored as-is, FLAGGED for the lead the same night
+  void-infra, void-validity            queued again for a later night (evidence recorded); twice = stop
+  void-limit                           queued again; the night stops
+  login-lapsed                         the night stops (never re-sign)
+  unrecognized (or anything unknown)   slot HELD, the night stops, the lead rules (then: release)
+Flags and stops go to <pilot>/REPORT.txt. Only numbers leave this host.
 With --mock: containers bench-mock-a / bench-mock-b (no login), the bench mock Claude, no pins,
 state under <pilot>-mock. Label: harness-test, never results.
 """
@@ -34,6 +45,10 @@ TABLE = [("simpy", "B", 1), ("cachetools", "A", 1), ("pyjwt", "B", 1), ("pyjwt",
          ("marshmallow", "B", 1), ("marshmallow", "A", 1), ("simpy", "A", 1), ("simpy", "A", 2), ("cachetools", "B", 2),
          ("cachetools", "A", 2), ("simpy", "B", 2), ("pyjwt", "A", 2), ("marshmallow", "A", 2), ("marshmallow", "B", 2),
          ("pyjwt", "B", 2)]
+
+
+SCORED = ("complete", "relay-failure", "unexplained-exit")
+VOIDS = ("void-infra", "void-validity", "void-limit")
 
 
 def seeded_order():
@@ -128,6 +143,52 @@ def validity(d, pin):
         return {"valid": False, "error": r.stderr[-300:]}
 
 
+def report(line):
+    """A line the lead must see tonight (flags and stops)."""
+    with open(os.path.join(PILOT, "REPORT.txt"), "a") as fh:
+        fh.write(f"{now_et().isoformat(timespec='seconds')} {line}\n")
+    print(f"REPORT: {line}", flush=True)
+
+
+def preflight(st, arm, c, pn, n_tonight, max_n):
+    """The registered stop rules before any start. Returns a reason to stop, or None."""
+    t = now_et()
+    if "--ignore-hours" not in ARGS and not MOCK:
+        if not (1 <= t.hour < 7):
+            return "outside 01:00-07:00 ET"
+        if t.hour >= 5:
+            return "no start after 05:00 ET"
+    if st["spent_usd"] >= BUDGET_NO_START:
+        return f"budget: ${st['spent_usd']:.2f} >= ${BUDGET_NO_START:.0f}"
+    if n_tonight >= max_n:
+        return f"--max {max_n} reached"
+    held = [x["slot"] for x in st["queue"] if x["status"] == "held"]
+    if held:
+        return f"slot(s) {held} held for a lead ruling (then: pilot.py release <slot>)"
+    if not MOCK:
+        need = ["IMAGE_A", "IMAGE_B", "DEB_SHA256", "HARNESS_COMMIT"]
+        blank = [k for k in need if not pn.get(k)]
+        if blank:
+            return f"pins blank: {blank}"
+        img = sh(["docker", "inspect", "-f", "{{.Image}}", c], timeout=30).stdout.strip()
+        if img != pn[f"IMAGE_{arm}"]:
+            return f"{c} runs {img[:19]}, pinned {pn[f'IMAGE_{arm}'][:19]}"
+        head = sh(["git", "-C", ROOT, "rev-parse", "HEAD"]).stdout.strip()
+        if head != pn["HARNESS_COMMIT"]:
+            return f"harness at {head[:12]}, pinned {pn['HARNESS_COMMIT'][:12]}"
+    return None
+
+
+def session_result(d, rc):
+    f = os.path.join(d, "run", "result.json")
+    if os.path.exists(f):
+        return json.load(open(f))
+    # run-session.sh stopped before session.py wrote a result: wipe, docker or prepare failure
+    return {"status": "void-infra", "reason": f"no result.json (run-session exit {rc})",
+            "evidence": {"run_session_exit": rc, "log_tail": open(os.path.join(d, "run-session.log")).read()[-800:]
+                         if os.path.exists(os.path.join(d, "run-session.log")) else ""}}
+
+
 def run():
     assert seeded_order() == TABLE, "seeded order differs from the pre-reg table"
     st = load()
@@ -137,38 +198,24 @@ def run():
     max_n = int(ARGS[ARGS.index("--max") + 1]) if "--max" in ARGS else 99
     today = now_et().date().isoformat()
 
-    def stop(why):
+    def stop(why, tell=False):
         night["stop"] = why
         save(st)
         print(f"STOP: {why}")
+        if tell:
+            report(f"night stopped: {why}")
 
     while True:
-        t = now_et()
-        if "--ignore-hours" not in ARGS and not MOCK:
-            if not (1 <= t.hour < 7):
-                return stop("outside 01:00-07:00 ET")
-            if t.hour >= 5:
-                return stop("no start after 05:00 ET")
-        if st["spent_usd"] >= BUDGET_NO_START:
-            return stop(f"budget: ${st['spent_usd']:.2f} >= ${BUDGET_NO_START:.0f}")
-        if len(night["sessions"]) >= max_n:
-            return stop(f"--max {max_n} reached")
         todo = [s for s in st["queue"] if s["status"] == "pending" and (MOCK or s.get("not_before", "") <= today)]
+        if not todo and not [x for x in st["queue"] if x["status"] == "held"]:
+            return stop("nothing left to run tonight")
+        s = todo[0] if todo else st["queue"][0]
+        arm, c = s["arm"], container(s["arm"])
+        why = preflight(st, arm, c, pn, len(night["sessions"]), max_n)
+        if why:
+            return stop(why, tell=why.startswith("slot("))
         if not todo:
             return stop("nothing left to run tonight")
-        s = todo[0]
-        arm, c = s["arm"], container(s["arm"])
-        if not MOCK:
-            need = ["IMAGE_A", "IMAGE_B", "DEB_SHA256", "HARNESS_COMMIT"]
-            blank = [k for k in need if not pn.get(k)]
-            if blank:
-                return stop(f"pins blank: {blank}")
-            img = sh(["docker", "inspect", "-f", "{{.Image}}", c], timeout=30).stdout.strip()
-            if img != pn[f"IMAGE_{arm}"]:
-                return stop(f"{c} runs {img[:19]}, pinned {pn[f'IMAGE_{arm}'][:19]}")
-            head = sh(["git", "-C", ROOT, "rev-parse", "HEAD"]).stdout.strip()
-            if head != pn["HARNESS_COMMIT"]:
-                return stop(f"harness at {head[:12]}, pinned {pn['HARNESS_COMMIT'][:12]}")
         g = gate(c)
         if not g.get("ok"):
             night["gate_fail"] = g
@@ -179,20 +226,25 @@ def run():
         env = dict(os.environ)
         r = subprocess.run([os.path.join(HERE, "run-session.sh"), c, arm, s["task"], str(s["rep"]), d,
                             *(["--mock"] if MOCK else [])], env=env)
-        res = json.load(open(os.path.join(d, "run", "result.json"))) if os.path.exists(os.path.join(d, "run", "result.json")) else {"status": "error", "reason": f"no result (exit {r.returncode})"}
+        res = session_result(d, r.returncode)
         json.dump(g, open(os.path.join(d, "usage-before.json"), "w"))
         json.dump(gate(c), open(os.path.join(d, "usage-after.json"), "w"))
         u = usage_of(d, arm)
         cost = float(u.get("cost_usd") or res.get("cost_usd_live") or 0.0)
         st["spent_usd"] = round(st["spent_usd"] + cost, 4)
         tr = {"dir": os.path.basename(d), "status": res["status"], "reason": res.get("reason"), "cost_usd": cost,
-              "otel_only_share": u.get("otel_only_share"), "elapsed_sec": res.get("elapsed_sec")}
-        if arm == "B" and res["status"] in ("complete", "capped"):
+              "otel_only_share": u.get("otel_only_share"), "elapsed_sec": res.get("elapsed_sec"),
+              "evidence": res.get("evidence"), "api_errors": len(res.get("api_errors") or [])}
+        if arm == "B" and res["status"] in SCORED + ("capped",):
             v = validity(d, pn.get("IMAGE_B"))
-            tr["valid"] = v.get("valid")
-            if not v.get("valid") and not MOCK:  # a mock cannot meet the pins or use the proxy
-                tr["status"], tr["reason"] = "void-validity", [k2 for k2, c2 in (v.get("checks") or {}).items() if not c2["ok"]]
-        if tr["status"] == "complete":
+            # a relay that never came back cannot pass checks 2-3 (its new session does not exist):
+            # for a relay failure only the measurement checks (binary, proxy coverage, video) count
+            skip = ("2_relay_ids_in_transcripts", "3_handoff_marker") if res["status"] == "relay-failure" else ()
+            bad = [k2 for k2, c2 in (v.get("checks") or {}).items() if not c2["ok"] and k2 not in skip]
+            tr["valid"] = not bad and bool(v.get("checks"))
+            if not tr["valid"] and not MOCK:  # a mock cannot meet the pins or use the proxy
+                tr["status"], tr["reason"] = "void-validity", bad or ["no validity result"]
+        if tr["status"] in SCORED:
             sc = subprocess.run([os.path.join(HERE, "score.sh"), s["task"], d], capture_output=True, text=True)
             try:
                 tr["score"] = json.load(open(os.path.join(d, "score", "score.json")))
@@ -201,26 +253,94 @@ def run():
         s["tries"].append(tr)
         night["sessions"].append({"slot": s["slot"], **{k3: tr[k3] for k3 in ("status", "cost_usd")}})
         st_ = tr["status"]
-        if st_ == "complete":
-            s["status"] = "done"
-        elif st_ == "capped":
-            s["status"] = "done"  # failure with its cost (section 9)
+        label = f"slot {s['slot']} {s['task']} {arm}{s['rep']} try {k}"
+        if st_ in ("complete", "capped"):
+            s["status"] = "done"  # capped: failure with its cost (section 9)
+        elif st_ in ("relay-failure", "unexplained-exit"):
+            s["status"] = "done"  # scored as-is (section 13 amendment), flagged tonight
+            sc = tr.get("score") or {}
+            report(f"FLAG {label}: {st_} ({tr['reason']}); lift={sc.get('lift')} success={sc.get('success_primary')} "
+                   f"cost=${cost:.2f}; evidence={json.dumps(tr.get('evidence'))[:300]}")
         elif st_ == "login-lapsed":
             s["status"] = "pending"
             save(st)
-            return stop("login lapsed: report, never re-sign automatically")
-        else:  # void: usage limit, infrastructure fault, B validity
+            return stop(f"login lapsed in {label}: never re-sign automatically", tell=True)
+        elif st_ not in VOIDS:  # unrecognized, or a status this runner does not know: never void, never go on
+            s["status"] = "held"
+            save(st)
+            return stop(f"{label} {st_}: {tr['reason']}; evidence={json.dumps(tr.get('evidence'))[:300]}; "
+                        f"screens in {d}/run/screens", tell=True)
+        else:  # void: usage limit, infrastructure fault with evidence, B validity
             voids = sum(1 for x in s["tries"] if x["status"] not in ("complete", "capped"))
             st["queue"].remove(s)
             s["not_before"] = (now_et().date() + datetime.timedelta(days=1)).isoformat()
             st["queue"].append(s)
             save(st)
             if voids >= 2:
-                return stop(f"slot {s['slot']} void twice")
+                return stop(f"slot {s['slot']} void twice ({st_}: {tr['reason']})", tell=True)
             if st_ == "void-limit":
-                return stop("usage limit reached")
+                return stop(f"usage limit reached in {label}", tell=True)
         save(st)
         print(f"   -> {tr['status']} ${cost:.2f} spent ${st['spent_usd']:.2f}", flush=True)
+
+
+def release():
+    st = load()
+    slot = int(ARGS[1])
+    for s in st["queue"]:
+        if s["slot"] == slot and s["status"] == "held":
+            s["status"] = "pending"
+            s.setdefault("released", []).append(now_et().isoformat())
+            save(st)
+            print(f"slot {slot} queued again")
+            return
+    print(f"slot {slot} is not held")
+
+
+CHECK_PROMPT = "reply with the word ok"
+
+
+def check():
+    """Startup check: per arm, (1) no prompt, every screen captured, first-run dialogs left on;
+    (2) one prompt, the registered settings. Same gates; cost counted toward the pilot budget."""
+    st = load()
+    pn = pins()
+    st.setdefault("checks", [])
+    for arm in ("A", "B"):
+        c = container(arm)
+        for step, env_add in (("startup", {"TURNS_JSON": "[]", "CAPTURE": "1", "NO_SKIP": "1"}),
+                              ("one-prompt", {"TURNS_JSON": json.dumps([CHECK_PROMPT]), "CAPTURE": "1"})):
+            why = preflight(st, arm, c, pn, 0, 99)
+            if why:
+                print(f"STOP: {why}")
+                return save(st)
+            g = gate(c)
+            if not g.get("ok"):
+                print(f"STOP: account gate: {g}")
+                return save(st)
+            d = os.path.join(PILOT, "checks", f"{now_et().strftime('%Y%m%d-%H%M')}-{arm}-{step}")
+            print(f"== check {arm} {step} -> {d}", flush=True)
+            r = subprocess.run([os.path.join(HERE, "run-session.sh"), c, arm, "cachetools", "0", d,
+                                *(["--mock"] if MOCK else [])], env={**os.environ, **env_add})
+            res = session_result(d, r.returncode)
+            json.dump(g, open(os.path.join(d, "usage-before.json"), "w"))
+            u = usage_of(d, arm)
+            cost = float(u.get("cost_usd") or res.get("cost_usd_live") or 0.0)
+            st["spent_usd"] = round(st["spent_usd"] + cost, 4)
+            marks_ = open(os.path.join(d, "run", "turns.log")).read().split() if os.path.exists(os.path.join(d, "run", "turns.log")) else []
+            row = {"arm": arm, "step": step, "dir": d, "status": res["status"], "reason": res.get("reason"),
+                   "dialogs": res.get("dialogs"), "stop_marks": marks_.count("Stop"), "exit_marks": marks_.count("BENCH-EXIT"),
+                   "turns_settled": sum(1 for t in res.get("turns", []) if t.get("settled")), "cost_usd": cost,
+                   "screens": sorted(os.listdir(os.path.join(d, "run", "screens"))) if os.path.isdir(os.path.join(d, "run", "screens")) else []}
+            st["checks"].append(row)
+            save(st)
+            print(json.dumps({k: v for k, v in row.items() if k != "screens"}), flush=True)
+            want_turns = 0 if step == "startup" else 1
+            if res["status"] != "complete" or row["turns_settled"] != want_turns or row["stop_marks"] != want_turns:
+                report(f"startup check {arm} {step} did not pass: {res['status']} ({res.get('reason')}); screens in {d}/run/screens")
+                print("CHECK FAIL")
+                return
+    print(f"CHECK PASS  spent ${st['spent_usd']:.2f}")
 
 
 def status():
@@ -234,4 +354,4 @@ def status():
 
 
 if __name__ == "__main__":
-    {"run": run, "status": status}.get(ARGS[0] if ARGS else "status", status)()
+    {"run": run, "status": status, "check": check, "release": release}.get(ARGS[0] if ARGS else "status", status)()
