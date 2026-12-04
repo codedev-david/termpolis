@@ -192,7 +192,7 @@ describe('the context trigger', () => {
   type Usage = { input_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
   /** A request of a long session: every field of the sum is non-zero, so leaving any one out falls short. */
   const AT: Usage = { input_tokens: 1, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 19_999 }
-  const turn = (id: string, usage: Usage, stop = 'end_turn'): unknown => ({ type: 'assistant', message: { id, model: 'claude-opus-5-5', stop_reason: stop, usage: { ...usage, output_tokens: 50 } } })
+  const turn = (id: string, usage: Usage, stop: string | null = 'end_turn'): unknown => ({ type: 'assistant', message: { id, model: 'claude-opus-5-5', stop_reason: stop, usage: { ...usage, output_tokens: 50 } } })
   const user = (content: unknown): unknown => ({ type: 'user', message: { content } })
   let sent: Array<[string, unknown]>
   const send = (channel: string, payload: unknown): void => { sent.push([channel, payload]) }
@@ -244,6 +244,19 @@ describe('the context trigger', () => {
     // Its notification comes in and Claude ends that turn too: a clean point.
     appendFileSync(f, jl(user('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>'), turn('m3', AT)))
     expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+  })
+
+  it('a request of 120,000 tokens partway through a turn waits for the turn to end, though nothing else runs', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    // Claude Code writes a turn's assistant lines as they stream, before its stop reason is known.
+    writeFileSync(f, jl(user('go'), turn('m1', AT, null)))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.busy('term-1')).toMatchObject({ known: true, turnEnded: false, busy: false, context: 120_000 })
+    expect(await m.contextTick()).toEqual([])
+    appendFileSync(f, jl(turn('m1', AT)))
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+    expect(sent).toHaveLength(1)
   })
 
   it('a pane with no transcript named, or one that cannot be read, starts nothing; with no sender it is only returned', async () => {

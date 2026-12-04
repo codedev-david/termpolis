@@ -1,0 +1,292 @@
+[
+ {
+  "id": "cx-ge",
+  "file": "src/main/relayMain.ts",
+  "find": "p.context >= RELAY_CONTEXT_TOKENS",
+  "replace": "p.context > RELAY_CONTEXT_TOKENS",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-turnended",
+  "file": "src/main/relayMain.ts",
+  "find": "p.known && p.turnEnded && !p.busy",
+  "replace": "p.known && !p.busy",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-busy",
+  "file": "src/main/relayMain.ts",
+  "find": "p.turnEnded && !p.busy && ",
+  "replace": "p.turnEnded && ",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-const",
+  "file": "src/shared/relayLaunch.ts",
+  "find": "RELAY_CONTEXT_TOKENS = 120_000",
+  "replace": "RELAY_CONTEXT_TOKENS = 119_999",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-fired-skip",
+  "file": "src/main/relayMain.ts",
+  "find": "        if (fired.has(pane.sessionId)) continue\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-fired-add",
+  "file": "src/main/relayMain.ts",
+  "find": "        fired.add(pane.sessionId)\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-moved",
+  "file": "src/main/relayMain.ts",
+  "find": "panes.get(terminalId) !== pane || ",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-cap",
+  "file": "src/main/relayMain.ts",
+  "find": "fired.size > CONTEXT_FIRED_KEPT",
+  "replace": "fired.size >= CONTEXT_FIRED_KEPT",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-evict",
+  "file": "src/main/relayMain.ts",
+  "find": "fired.delete(fired.values().next().value as string)",
+  "replace": "void 0",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-channel",
+  "file": "src/main/relayMain.ts",
+  "find": "deps.send?.('relay:context', t)",
+  "replace": "deps.send?.('relay:ctx', t)",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-send-catch",
+  "file": "src/main/relayMain.ts",
+  "find": "try { deps.send?.('relay:context', t) } catch { /* the window is gone */ }",
+  "replace": "deps.send?.('relay:context', t)",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-log",
+  "file": "src/main/relayMain.ts",
+  "find": "        await log({ event: 'context', ...t })\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-payload",
+  "file": "src/main/relayMain.ts",
+  "find": "context: got.context }",
+  "replace": "context: RELAY_CONTEXT_TOKENS }",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-poll",
+  "file": "src/main/relayMain.ts",
+  "find": "CONTEXT_POLL_MS = 3_000",
+  "replace": "CONTEXT_POLL_MS = 30_000",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-reentry",
+  "file": "src/main/relayMain.ts",
+  "find": "        if (running) return\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-running-reset",
+  "file": "src/main/relayMain.ts",
+  "find": ".finally(() => { running = false })",
+  "replace": ".finally(() => {})",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-catch",
+  "file": "src/main/relayMain.ts",
+  "find": ".catch(() => { /* the next check tries again */ })",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-stop",
+  "file": "src/main/relayMain.ts",
+  "find": "return () => clearInterval(h)",
+  "replace": "return () => {}",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cb-input",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const ctx = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens')",
+  "replace": "const ctx = n('cache_read_input_tokens') + n('cache_creation_input_tokens')",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "cb-read",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const ctx = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens')",
+  "replace": "const ctx = n('input_tokens') + n('cache_creation_input_tokens')",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "cb-write",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const ctx = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens')",
+  "replace": "const ctx = n('input_tokens') + n('cache_read_input_tokens')",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "ix-watch",
+  "file": "src/main/index.ts",
+  "find": "relayMain.watchContext()\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/mainAgentIntegrationIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ix-send",
+  "file": "src/main/index.ts",
+  "find": "hasPrimerHook)\n  },\n  send: (channel, payload) => { mainWindow?.webContents.send(channel, payload) },",
+  "replace": "hasPrimerHook)\n  },\n  send: () => {},",
+  "tests": [
+   "tests/electron/mainAgentIntegrationIpc.test.ts"
+  ]
+ },
+ {
+  "id": "pl-channel",
+  "file": "src/preload/index.ts",
+  "find": "ipcRenderer.on('relay:context', handler)",
+  "replace": "ipcRenderer.on('relay:ctx', handler)",
+  "tests": [
+   "tests/electron/preload.test.ts"
+  ]
+ },
+ {
+  "id": "pl-off",
+  "file": "src/preload/index.ts",
+  "find": "return () => ipcRenderer.removeListener('relay:context', handler)",
+  "replace": "return () => {}",
+  "tests": [
+   "tests/electron/preload.test.ts"
+  ]
+ },
+ {
+  "id": "tpc-id",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      if (p.terminalId !== terminalId) return\n      offerRelayRef.current(p.context)",
+  "replace": "      offerRelayRef.current(p.context)",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "tpc-claude",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "    if (badgeProvider !== 'claude') return\n    return window.termpolis.onRelayContext",
+  "replace": "    return window.termpolis.onRelayContext",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "tpc-value",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "offerRelayRef.current(p.context)",
+  "replace": "offerRelayRef.current(undefined)",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "tpc-offer",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "setRelayOffer({ context })",
+  "replace": "setRelayOffer({ context: undefined })",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "rbc-floor",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "Math.floor(n / 1000)",
+  "replace": "Math.round(n / 1000)",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rbc-compacted",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "context === undefined ? 'Compacted.'",
+  "replace": "context !== undefined ? 'Compacted.'",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ }
+]
