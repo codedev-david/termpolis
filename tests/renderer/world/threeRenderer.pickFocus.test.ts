@@ -686,6 +686,27 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   }
   const angle = (a: V, b: V): number => (Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * 180) / Math.PI
   /**
+   * The angle between two unit directions in degrees, as atan2(|a x b|, a . b): true down to rounding. acos of the dot
+   * cannot tell anything under 8.5e-7 degrees from 0 (the dot one ULP under 1), so a bound near it there means "at most
+   * a ULP or two", not the angle.
+   */
+  const sightAngle = (a: V, b: V): number => {
+    const c: V = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    return (Math.atan2(Math.hypot(c[0], c[1], c[2]), a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * 180) / Math.PI
+  }
+
+  it('sightAngle measures a small angle between two directions within 1e-9 degrees of it', () => {
+    const a: V = [2 / 7, 3 / 7, 6 / 7]
+    const k: V = [3 / Math.sqrt(13), -2 / Math.sqrt(13), 0] // at right angles to a
+    const ka: V = [k[1] * a[2] - k[2] * a[1], k[2] * a[0] - k[0] * a[2], k[0] * a[1] - k[1] * a[0]]
+    for (const deg of [0, 1e-7, 5e-7, 1e-6, 2e-6, 0.5, 3]) {
+      const t = (deg * Math.PI) / 180
+      const b: V = [0, 1, 2].map((i) => a[i] * Math.cos(t) + ka[i] * Math.sin(t)) as V // a turned by t about k
+      expect(Math.abs(sightAngle(a, b) - deg), `${deg} degrees`).toBeLessThan(1e-9)
+      expect(Math.abs(sightAngle(b, a) - deg), `${deg} degrees, the other way`).toBeLessThan(1e-9)
+    }
+  })
+  /**
    * The most steps a line's search takes: one measuring the world, then one per look tried: two sides x LINE_LIFTS (4)
    * x LINE_BACKS (3), then LINE_WIDE_LIFTS (5) x LINE_TURNS (6) x at most LINE_BACK_MOST (8) back-offs. Each slice
    * runs at least one step however SEARCH_SLICE_MS falls, so a search ends within SEARCH_STEPS_MOST + 1 slices.
@@ -1152,7 +1173,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     expect(halves).toBe(Math.ceil(steps / 2))
     for (const look of looks.slice(1)) {
       expect(Math.abs(look.dist - looks[0].dist)).toBeLessThan(1e-9)
-      expect(angle(look.dir, looks[0].dir)).toBeLessThan(1e-6)
+      expect(sightAngle(look.dir, looks[0].dir)).toBeLessThan(1e-6)
     }
   })
 
