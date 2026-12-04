@@ -79,7 +79,8 @@ function payloadRan(shell: Shell, line: string, files: Record<string, string> = 
   const dir = mkdtempSync(join(tmpdir(), 'tp-pointer-shell-'))
   try {
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text)
-    spawnSync(shell.exe as string, shell.args, {
+    const t0 = Date.now()
+    const r = spawnSync(shell.exe as string, shell.args, {
       cwd: dir,
       env: shellEnv(),
       input: line + shell.eol + shell.tail,
@@ -88,6 +89,13 @@ function payloadRan(shell: Shell, line: string, files: Record<string, string> = 
       timeout: 30_000,
       windowsHide: true,
     })
+    // PS108 diag (wip/ps108-diag only, never lands): every Windows PowerShell spawn logs its timing and,
+    // on a timeout, how far it got: whether the unknown command's "not recognized" error had printed.
+    if (/powershell\.exe$/i.test(shell.exe as string)) {
+      const err = String(r.stderr || '')
+      const code = r.error ? String((r.error as NodeJS.ErrnoException).code || r.error.message) : '-'
+      console.log(`PS108T start=${new Date(t0).toISOString()} end=${new Date().toISOString()} ms=${Date.now() - t0} error=${code} signal=${r.signal} status=${r.status} notRecognized=${/is not recognized/.test(err)} pwned=${existsSync(join(dir, 'pwned'))} line=${JSON.stringify(line.slice(0, 40))} stdout=${JSON.stringify(String(r.stdout || '').slice(0, 300))} stderr=${JSON.stringify(err.replace(/\s+/g, ' ').slice(0, 400))}`)
+    }
     return existsSync(join(dir, 'pwned'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
