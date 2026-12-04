@@ -1595,5 +1595,57 @@ describe('threeRenderer line close-up, kept across resizes', () => {
         vi.unstubAllGlobals()
       }
     })
+
+    // ---- R6, the stamp in place of the scene's matrices brought up to date at every slice (ruling 2026-12-04 16:14Z) ----
+    it('R6: with nothing moved, no slice after the first brings the scene\'s matrices up to date or takes the balls again, a frame drawn between slices', async () => {
+      const posted = scheduler()
+      const { r } = await owedSearch()
+      const updates = vi.spyOn(sceneOf(), 'updateMatrixWorld')
+      try {
+        setUp(posted)
+        const retakes = nearAudit.retakes
+        clock(SEARCH_SLICE_MS + 1) // one step a slice
+        const perSlice: number[] = []
+        for (let k = 0; posted.length > 0 && k < 2000; k++) {
+          const before = updates.mock.calls.length
+          one(posted)
+          if (posted.length > 0) perSlice.push(updates.mock.calls.length - before) // a slice that did not land
+          h.frames.step()
+        }
+        clock(0)
+        expect(posted).toHaveLength(0)
+        expect(perSlice.length).toBeGreaterThanOrEqual(2) // the search ran on across slices
+        expect(perSlice.filter((n) => n !== 0)).toEqual([])
+        expect(nearAudit.retakes - retakes).toBe(0)
+        settle()
+        bothEnds(r, '440x600')
+      } finally {
+        updates.mockRestore()
+        r.dispose()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('R6: a floor\'s shape edited between two slices (its position attribute, its matrix unchanged) has its balls taken again before the next slice', async () => {
+      const posted = scheduler()
+      const { r } = await owedSearch()
+      try {
+        setUp(posted)
+        const retakes = nearAudit.retakes
+        const floor = floorsOf(worldOf(sceneOf()), 't')[0]
+        const was = floor.matrixWorld.clone()
+        const at = floor.geometry.getAttribute('position')
+        at.setY(0, at.getY(0) + 0.1)
+        at.needsUpdate = true // three's flag for an edited attribute: its version goes up
+        expect(run(posted)).toBe(1) // the rest of it, the clock standing still
+        expect(nearAudit.retakes - retakes).toBe(1)
+        expect(floor.matrixWorld.equals(was)).toBe(true)
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
   })
 })

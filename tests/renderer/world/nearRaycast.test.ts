@@ -2,12 +2,14 @@
 // and must pick exactly what the full test (raycaster.intersectObjects) picks. Real three.js raycasting throughout:
 // random sight lines over a mixed scene, and the built cases the ruling names (a ray grazing a piece boundary, a hit at
 // a ball's surface, a line's threshold hit, grouped, indexed and non-indexed shapes, an instanced mesh, a one-piece
-// shape, a sheared parent), the drawRange put back after a throw, and the horizon's fallback.
+// shape, a sheared parent), the drawRange put back after a throw, and the horizon's fallback. And (OPENDIFF R6) the
+// stamp that tells a search running on across frames whether its pick shapes have moved or changed (pickStamp,
+// stampHolds), each thing it lists changed alone, and the piece balls taken again after an attribute's edit.
 import { afterEach, describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import {
-  chunksOf, hitsInPieces, nearAudit, PICK_CHUNK, pickNear, pickOf, piecesNear, piecewise, rangesOpen, sameChoice, segmentDist2, stretchOf,
-  worldBallsInto, type PickChoice, type PickKinds,
+  chunksOf, hitsInPieces, nearAudit, PICK_CHUNK, pickNear, pickOf, pickStamp, piecesNear, piecewise, rangesOpen, sameChoice, segmentDist2,
+  stampHolds, stretchOf, worldBallsInto, type PickChoice, type PickKinds,
 } from '../../../src/renderer/src/world/engine/nearRaycast'
 import { seededRandom } from '../../../src/renderer/src/world/engine/seededRandom'
 
@@ -441,5 +443,184 @@ describe('nearRaycast: pieces, balls and ranges', () => {
     nearAudit.check = false
     expect(pickNear(ray, [line, node], [[0], [0]], new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 6), 1e-3 * 7, kinds)?.kind).toBe('node')
     expect(nearAudit.misses - misses).toBe(1)
+  })
+})
+
+describe('nearRaycast: the pick stamp (OPENDIFF R6)', () => {
+  /** A small world as the renderer's: a scene, a district group, a building group, its floors (one with no index) and an orb. */
+  const world = (): { scene: THREE.Scene; district: THREE.Group; bldg: THREE.Group; objs: THREE.Mesh[] } => {
+    const scene = new THREE.Scene()
+    const district = new THREE.Group()
+    const bldg = new THREE.Group()
+    scene.add(district)
+    district.add(bldg)
+    bldg.position.set(3, 0, -2)
+    const objs: THREE.Mesh[] = []
+    for (let k = 0; k < 3; k++) {
+      const floor = mesh(new THREE.BoxGeometry(2, 1, 2), { nodeId: 'b' }, [0, k, 0])
+      bldg.add(floor)
+      objs.push(floor)
+    }
+    const flat = mesh(new THREE.BoxGeometry(2, 1, 2).toNonIndexed(), { nodeId: 'b' }, [0, 3, 0])
+    bldg.add(flat)
+    objs.push(flat)
+    const tube = mesh(new THREE.SphereGeometry(1, 8, 6), { edgeId: 'e' }, [9, 2, 9])
+    scene.add(tube)
+    objs.push(tube)
+    // A shape whose positions are interleaved: its edits count on its buffer's version.
+    const woven = new THREE.BufferGeometry()
+    woven.setAttribute('position', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(new Float32Array([0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0]), 4), 3, 0))
+    const wovenMesh = mesh(woven, { nodeId: 'w' }, [-4, 1, 0])
+    scene.add(wovenMesh)
+    objs.push(wovenMesh)
+    scene.updateMatrixWorld()
+    return { scene, district, bldg, objs }
+  }
+
+  it('holds while nothing moves or changes, a world matrix brought up to date again included', () => {
+    const { scene, objs } = world()
+    const s = pickStamp(objs)
+    expect(stampHolds(s, objs)).toBe(true)
+    expect(stampHolds(s, objs.slice())).toBe(true) // another list of the same shapes
+    scene.updateMatrixWorld(true)
+    expect(stampHolds(s, objs)).toBe(true)
+    expect(stampHolds(pickStamp([]), [])).toBe(true)
+  })
+
+  it('fails when a shape, or any parent up the tree, moves, turns or grows, with no update of the matrices', () => {
+    const cases: Array<[string, (w: ReturnType<typeof world>) => void]> = [
+      ['a floor moved', (w) => { w.objs[0].position.x += 0.25 }],
+      ['a floor turned', (w) => { w.objs[1].rotation.y += 0.1 }],
+      ['a floor grown', (w) => { w.objs[2].scale.y = 1.5 }],
+      ['its building moved', (w) => { w.bldg.position.y += 1 }],
+      ['its district turned', (w) => { w.district.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.2) }],
+      ['the scene moved', (w) => { w.scene.position.z = 4 }],
+      ['the orb moved', (w) => { w.objs[4].position.y = 5 }],
+    ]
+    for (const [what, change] of cases) {
+      const w = world()
+      const s = pickStamp(w.objs)
+      change(w)
+      expect(stampHolds(s, w.objs), what).toBe(false)
+    }
+  })
+
+  it('fails when a matrix set by hand, a world matrix, or an update flag changes', () => {
+    const cases: Array<[string, (w: ReturnType<typeof world>) => void]> = [
+      ['a matrix set by hand', (w) => { w.bldg.matrixAutoUpdate = false; w.bldg.updateMatrix(); w.bldg.updateMatrixWorld() }],
+      ['a world matrix written', (w) => { w.objs[0].matrixWorld.elements[12] += 1 }],
+      ['a world matrix left alone by updates', (w) => { w.objs[3].matrixWorldAutoUpdate = false }],
+      ['a world matrix owed an update', (w) => { w.objs[3].matrixWorldNeedsUpdate = true }],
+    ]
+    for (const [what, change] of cases) {
+      const w = world()
+      const s = pickStamp(w.objs)
+      change(w)
+      expect(stampHolds(s, w.objs), what).toBe(false)
+    }
+    // A matrix set by hand, stamped so, holds while it stands and fails once it changes.
+    const w = world()
+    w.bldg.matrixAutoUpdate = false
+    const s = pickStamp(w.objs)
+    expect(stampHolds(s, w.objs)).toBe(true)
+    w.bldg.matrix.elements[13] += 1
+    expect(stampHolds(s, w.objs)).toBe(false)
+  })
+
+  it('fails when a shape is moved to another parent, or out of the tree', () => {
+    const w = world()
+    const s = pickStamp(w.objs)
+    w.district.add(w.objs[0]) // the same place in the world, another parent
+    expect(stampHolds(s, w.objs)).toBe(false)
+    const v = world()
+    const t = pickStamp(v.objs)
+    v.bldg.remove(v.objs[1])
+    expect(stampHolds(t, v.objs)).toBe(false)
+  })
+
+  it('fails when a shape\'s position or index attribute is edited (a version up) or swapped, with its matrix unchanged', () => {
+    const cases: Array<[string, (w: ReturnType<typeof world>) => void]> = [
+      ['a position edited', (w) => { const at = w.objs[0].geometry.getAttribute('position'); at.setY(0, at.getY(0) + 0.5); at.needsUpdate = true }],
+      ['an index edited', (w) => { (w.objs[1].geometry.getIndex() as THREE.BufferAttribute).needsUpdate = true }],
+      ['a no-index shape\'s position edited', (w) => { w.objs[3].geometry.getAttribute('position').needsUpdate = true }],
+      ['an interleaved position edited', (w) => { (w.objs[5].geometry.getAttribute('position') as THREE.InterleavedBufferAttribute).data.needsUpdate = true }],
+      ['a position attribute swapped', (w) => { const g = w.objs[2].geometry; g.setAttribute('position', g.getAttribute('position').clone()) }],
+      ['an index swapped', (w) => { const g = w.objs[2].geometry; g.setIndex((g.getIndex() as THREE.BufferAttribute).clone()) }],
+      ['an index dropped', (w) => { w.objs[2].geometry.setIndex(null) }],
+      ['a geometry swapped', (w) => { w.objs[0].geometry = w.objs[0].geometry.clone() }],
+      ['a drawRange start', (w) => { w.objs[0].geometry.setDrawRange(3, Infinity) }],
+      ['a drawRange count', (w) => { w.objs[4].geometry.setDrawRange(0, 30) }],
+      ['a layer', (w) => { w.objs[4].layers.set(2) }],
+      ['a group key', (w) => { w.objs[0].userData.nodeId = 'c' }],
+      ['an edge key', (w) => { w.objs[4].userData.edgeId = 'f' }],
+    ]
+    for (const [what, change] of cases) {
+      const w = world()
+      const s = pickStamp(w.objs)
+      change(w)
+      expect(stampHolds(s, w.objs), what).toBe(false)
+    }
+  })
+
+  it('fails when a shape is added to or taken from the list, or one swapped for its twin (identity per place, not the count)', () => {
+    const w = world()
+    const s = pickStamp(w.objs)
+    expect(stampHolds(s, w.objs.slice(0, -1)), 'the last taken out').toBe(false)
+    expect(stampHolds(s, w.objs.slice(1)), 'the first taken out').toBe(false)
+    const more = mesh(new THREE.BoxGeometry(1, 1, 1), { nodeId: 'x' })
+    w.scene.add(more)
+    expect(stampHolds(s, [...w.objs, more]), 'one added').toBe(false)
+    // A twin in the same place: the same geometry and attributes, transform, parent, layers and key; only itself differs.
+    const twin = w.objs[2].clone()
+    w.bldg.add(twin)
+    w.scene.updateMatrixWorld()
+    const swapped = w.objs.slice()
+    swapped[2] = twin
+    expect(twin.geometry).toBe(w.objs[2].geometry)
+    expect(stampHolds(s, swapped), 'one swapped for its twin').toBe(false)
+    expect(stampHolds(s, [w.objs[1], w.objs[0], ...w.objs.slice(2)]), 'two in another order').toBe(false)
+    expect(stampHolds(s, w.objs), 'the list as stamped').toBe(true)
+  })
+
+  it('the piece balls are taken again after an attribute\'s edit, and kept while it stands', () => {
+    const tris: V[][] = []
+    for (let k = 0; k < 6; k++) tris.push([[k, 0, 0], [k + 0.5, 0, 0], [k, 0.5, 0]])
+    const o = piecesMesh(tris, NODE)
+    const g = o.geometry
+    const first = chunksOf(g)
+    expect(chunksOf(g)).toBe(first) // kept
+    const at = g.getAttribute('position')
+    for (let c = 0; c < at.count; c++) at.setZ(c, 7)
+    at.needsUpdate = true
+    const moved = chunksOf(g)
+    expect(moved).not.toBe(first)
+    expect(moved[2]).toBeCloseTo(7)
+    expect(chunksOf(g)).toBe(moved)
+    ;(g.getIndex() as THREE.BufferAttribute).needsUpdate = true
+    expect(chunksOf(g)).not.toBe(moved) // the index edited
+    const now = chunksOf(g)
+    g.setAttribute('position', at.clone())
+    expect(chunksOf(g)).not.toBe(now) // the attribute swapped
+    const again = chunksOf(g)
+    g.setIndex((g.getIndex() as THREE.BufferAttribute).clone())
+    expect(chunksOf(g)).not.toBe(again) // the index swapped
+    // A shape with no index: one ball, its bounding ball, taken again after an edit.
+    const flat = new THREE.BoxGeometry(2, 2, 2).toNonIndexed()
+    const one = chunksOf(flat)
+    expect(one).toHaveLength(4)
+    expect(chunksOf(flat)).toBe(one)
+    const fa = flat.getAttribute('position')
+    for (let c = 0; c < fa.count; c++) fa.setX(c, fa.getX(c) + 10)
+    fa.needsUpdate = true
+    expect(chunksOf(flat)[0]).toBeCloseTo(10)
+    // Interleaved positions: taken again after an edit of their buffer.
+    const buf = new THREE.InterleavedBuffer(new Float32Array([0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0]), 4)
+    const woven = new THREE.BufferGeometry()
+    woven.setAttribute('position', new THREE.InterleavedBufferAttribute(buf, 3, 0))
+    const w1 = chunksOf(woven)
+    expect(chunksOf(woven)).toBe(w1)
+    buf.array[0] = 6
+    buf.needsUpdate = true
+    expect(chunksOf(woven)).not.toBe(w1)
   })
 })
