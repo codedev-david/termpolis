@@ -197,7 +197,7 @@ jobs:
           "PS108-SENTINEL-cache phase=$env:SENTINEL_PHASE-end userCache=$(if (Test-Path $uc) { (Get-Item $uc).Length } else { 'absent' })"
       - name: PS108 full suite (copy of Tests unit windows-latest step)
         if: startsWith(inputs.label, 'PS108') && matrix.os == 'windows-latest'
-        run: npx vitest run --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+        run: npx vitest run --coverage --retry=${{ startsWith(inputs.label, 'PS108 ') && '0' || '2' }} --reporter=verbose --reporter=json --outputFile.json=test-output.json
       # PQ108 (condition 1, paired bare-word spawn measurement): the one paired file, run from the same default
       # Windows shell (pwsh) as Tests' unit step, so the PowerShell spawns inherit the same environment.
       - name: PQ108 paired measurement
