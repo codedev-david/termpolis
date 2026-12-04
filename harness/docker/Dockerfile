@@ -6,9 +6,7 @@
 FROM ubuntu:24.04
 
 ARG CLAUDE_CODE_VERSION
-ARG PLAYWRIGHT_VERSION=1.58.2
 ARG NODE_MAJOR=22
-ARG DEB_LABEL=none
 
 ENV DEBIAN_FRONTEND=noninteractive TZ=America/New_York LANG=C.UTF-8 LC_ALL=C.UTF-8
 
@@ -41,10 +39,13 @@ RUN set -e; deb=$(ls /tmp/pkg/*.deb 2>/dev/null | head -1 || true); \
 
 # The harness, and Playwright for driving Electron (no browser download: _electron only).
 COPY harness/ /opt/bench/harness/
+# Declared late on purpose: an ARG busts the cache of every RUN after it.
+ARG PLAYWRIGHT_VERSION=1.58.2
 RUN cd /opt/bench && printf '{"name":"bench-driver","private":true}\n' > package.json \
  && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --no-fund --no-audit "playwright@${PLAYWRIGHT_VERSION}" \
  && chmod -R a+rX /opt/bench && chmod 755 /opt/bench/harness/bin/* /opt/bench/harness/mock/bin/*
 
+ARG DEB_LABEL=none
 RUN useradd -m -u 1001 -s /bin/bash bench
 
 # Image facts, for the record of every run.
