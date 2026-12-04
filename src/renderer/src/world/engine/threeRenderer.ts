@@ -347,6 +347,7 @@ function rz9(): Rz9 {
 }
 const RZ9_LOOKS = 12000
 const RZ9_TICKS = 6000
+const RZ9_KEYS = false // RZDIAG9b: the look keys were RZDIAG9's (memo measured there); off so the timeline's clock is the product's
 const rz9F = new Float64Array(1)
 const rz9U = new Uint32Array(rz9F.buffer)
 class Rz9H {
@@ -2370,7 +2371,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     r.self += ms
     if (rec) rec[14] = Math.round((keyMs + ms) * 1000) / 1000
   }
-  /** A timeline sample: [t, kind, job, Va, Vp, Wg, Wl, Wm, Wn, S, Wc, ms] (Wc -1 at frames; S -1 with no line). */
+  if (RZ9_KEYS) void [rz9Wl, rz9Wc] // (RZDIAG9's world samplers, off in RZDIAG9b)
+  /** A timeline sample: [t, kind, job, Va, Vp, Wg, Wl, Wm, Wn, S, Wc, ms] (RZDIAG9b: Wg Wl Wm Wn Wc -1; S -1 at frames or with no line). */
   function rz9Tick(kind: string, job: number, e: EdgeRec | null, from: THREE.Vector3 | null): void {
     const t0 = performance.now()
     const r = rz9()
@@ -2380,8 +2382,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       rz9Cam.near = scout.near
       rz9Cam.far = scout.far
       lens(rz9Cam, a)
-      r.T.push([Math.round(t0 * 100) / 100, kind, job, rz9Ix(r, 'Va', rz9Va(a)), rz9Ix(r, 'Vp', rz9Vp(rz9Cam)), rz9Ix(r, 'Wg', rz9Wg()), rz9Ix(r, 'Wl', rz9Wl()), rz9Ix(r, 'Wm', rz9Wm()), rz9Ix(r, 'Wn', rz9Wn()),
-        e && from ? rz9Ix(r, 'S', rz9S(e, from)) : -1, kind === 'f' ? -1 : rz9Ix(r, 'Wc', rz9Wc()), 0])
+      // RZDIAG9b (lean): the world parts held one value through every RZDIAG9 drag (Wg Wl Wm Wn Wc): not sampled; S not at frames.
+      r.T.push([Math.round(t0 * 100) / 100, kind, job, rz9Ix(r, 'Va', rz9Va(a)), rz9Ix(r, 'Vp', rz9Vp(rz9Cam)), -1, -1, -1, -1,
+        e && from && kind !== 'f' ? rz9Ix(r, 'S', rz9S(e, from)) : -1, -1, 0])
       const last = r.T[r.T.length - 1]
       last[11] = Math.round((performance.now() - t0) * 1000) / 1000
     } catch {
@@ -2495,7 +2498,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     rz9Why = ''
     const rz9C0 = rz3().ray.calls
     let rz9K: Array<number | string> | null = null
-    try { rz9K = rz9Key(ends, eye, target, most, a, rz8c ? (rz8c.s as Rz8Search).job : (rz9W || 'x')) } catch { rz9().err++ }
+    if (RZ9_KEYS) try { rz9K = rz9Key(ends, eye, target, most, a, rz8c ? (rz8c.s as Rz8Search).job : (rz9W || 'x')) } catch { rz9().err++ }
     const rz9KeyMs = performance.now() - rz9T0
     rz9().self += rz9KeyMs
     const rz9Ends: string[] = []
