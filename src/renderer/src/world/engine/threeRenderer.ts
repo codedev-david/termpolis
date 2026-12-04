@@ -285,10 +285,10 @@ function rz5(): Rz5 {
 }
 // RZAB6 DIAG-D, NEVER LANDS (OPENDIFF, head only, descriptive): see patch6.py's docstring.
 type Rz6Slice = { ms: number; guard: number; rayMs: number; rays: number }
-type Rz6 = { frames: number[]; resizes: unknown[]; lastSliceEnd: number; lastSlice: Rz6Slice | null }
+type Rz6 = { frames: number[]; resizes: unknown[]; lastSliceEnd: number; lastSlice: Rz6Slice | null; searches: unknown[]; lastSearchEnd: number }
 function rz6(): Rz6 {
   const ray = rz3().ray as Rz3['ray'] & { r6?: Rz6 }
-  if (!ray.r6) ray.r6 = { frames: [], resizes: [], lastSliceEnd: -1, lastSlice: null }
+  if (!ray.r6) ray.r6 = { frames: [], resizes: [], lastSliceEnd: -1, lastSlice: null, searches: [], lastSearchEnd: -1 }
   return ray.r6
 }
 function rz5Prims(o: THREE.Object3D): number {
@@ -2303,14 +2303,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // owed checks its own look as it lands, at the size the view has then.
       if (recheck === 'none' || !kept.clear) return shot
       if (recheck === 'later') {
-        if (!lineJob && !keptLookHolds(kept, e, shot)) startLineJob(key, e, from)
+        if (!lineJob && !keptLookHolds(kept, e, shot)) startLineJob(key, e, from, 'kept')
         return shot
       }
       if (keptLookHolds(kept, e, shot)) return shot
     } else if (recheck === 'later' || lineJob) {
       // No look kept (a new layout before the size held): the camera stays where it is till the search lands. A resize
       // while that search is owed (only re-aimed) searches nothing at once either: the search owed lands for it.
-      if (!lineJob) startLineJob(key, e, from)
+      if (!lineJob) startLineJob(key, e, from, 'none')
       return { pos: camera.position.clone(), target: controls.target.clone() }
     }
     return keepSearch(key, e, searchLineShot(e, from))
@@ -2354,7 +2354,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const soon: (slice: () => void) => void = typeof tasks?.postTask === 'function'
     ? (slice) => { void (tasks as TaskScheduler).postTask(slice, { priority: 'user-visible' }) }
     : (slice) => { setTimeout(slice, 0) }
-  function startLineJob(key: string, e: EdgeRec, from: THREE.Vector3): void {
+  function startLineJob(key: string, e: EdgeRec, from: THREE.Vector3, rzWhy = 'other'): void {
+    {
+      const r6 = rz6()
+      const t = performance.now()
+      r6.searches.push({ t, job: rz3().jobs.started + 1, why: rzWhy, sincePrevEnd: r6.lastSearchEnd < 0 ? -1 : t - r6.lastSearchEnd, replaced: lineJob !== null })
+    }
     const job = { it: lineSearch(e, from.clone()), sized: false }
     const rzJob = ++rz3().jobs.started
     lineJob = job
@@ -2384,10 +2389,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         return
       }
       lineJob = null
+      rz6().lastSearchEnd = performance.now()
       keepSearch(key, e, s.value)
       const kept = lineShots.get(key) as CachedLineShot
       if (kept.clear ? !keptLookHolds(kept, e, keptShot(kept)) : job.sized) {
-        startLineJob(key, e, from) // exactly one search more, at the size the view has: the camera keeps its look till it lands
+        startLineJob(key, e, from, kept.clear ? (job.sized ? 'landed-failed-sized' : 'landed-failed') : 'sized') // exactly one search more, at the size the view has: the camera keeps its look till it lands
         return
       }
       rig.refit()
