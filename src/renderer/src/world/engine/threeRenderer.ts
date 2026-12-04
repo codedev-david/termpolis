@@ -2349,7 +2349,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (lineJob !== job) { rz3().jobs.staleSlices++; return }
       const t0 = performance.now()
       let s = job.it.next()
-      while (!s.done && performance.now() - t0 < SEARCH_SLICE_MS) s = job.it.next()
+      while (!s.done) s = job.it.next() // DIAG-G forced-sync: the whole search in one task (t0 kept, unused)
       if (!s.done) {
         soon(slice)
         return
