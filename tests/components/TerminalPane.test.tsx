@@ -1748,6 +1748,49 @@ describe('TerminalPane', () => {
       expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
     })
 
+    // KNOWN-LIMIT AR-DEDUP: memory stores a note once, so a handoff written word for word as before comes back as the
+    // older note (tests/electron/relayDedup.test.ts) and main refuses it. The pane must say so, quit nothing, never go
+    // on by itself, and Retry asks Claude once per click, never in a loop.
+    it('KNOWN-LIMIT AR-DEDUP: a handoff that memory dedups to an older note fails plainly with Retry; nothing quit, nothing goes on by itself', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-7-dedup0'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi({ relayPrepare: vi.fn(async (..._a: unknown[]) => ({ ok: false, reason: 'old-note' })) })
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      await runAll()
+      const asks = () => sentData().filter((s) => s.startsWith(PASTE)).length
+      const failedPlainly = () => {
+        expect(relayPhase()).toBe('failed')
+        expect(relayText()).toBe('Claude printed the id of an older note, not a new handoff, so nothing was quit; this session keeps running.')
+        expect(screen.getByTestId('model-relay-retry')).toBeTruthy()
+        expect(screen.queryByTestId('model-relay-goback')).toBeNull()
+        expect(sentData().includes('\x03')).toBe(false)
+        expect(sentData().some((s) => s.includes('TERMPOLIS_RELAY_NONCE'))).toBe(false)
+        expect(api.relayReceipt).not.toHaveBeenCalled()
+      }
+      failedPlainly()
+      expect(api.relayPrepare.mock.calls.map((c) => c.slice(0, 3))).toEqual([['term-1', ID, OLD]])
+      expect(asks()).toBe(1)
+      // Ten minutes on, nothing has gone on by itself.
+      await tick(600_000)
+      failedPlainly()
+      expect(api.relayPrepare).toHaveBeenCalledTimes(1)
+      expect(asks()).toBe(1)
+      // One click, one more ask; the same refusal; and again nothing more without another click.
+      fireEvent.click(screen.getByTestId('model-relay-retry'))
+      await runAll()
+      failedPlainly()
+      expect(api.relayPrepare).toHaveBeenCalledTimes(2)
+      expect(asks()).toBe(2)
+      await tick(600_000)
+      expect(api.relayPrepare).toHaveBeenCalledTimes(2)
+      expect(asks()).toBe(2)
+    })
+
     it('after Not now a compaction still relays, and the fresh session relays again once it reaches 120k itself', async () => {
       vi.useFakeTimers()
       const ID = 'mem-1762600000000-6-abcdef'
