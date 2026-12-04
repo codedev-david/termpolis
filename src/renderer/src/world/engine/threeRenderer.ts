@@ -267,6 +267,14 @@ const FLOOR_W = 5
  * stretches the buffer it has over the new size and has it fitted once, when the drag holds still.
  */
 export const BUFFER_SETTLE_MS = 150
+/**
+ * The longest slice of a line close-up's search that the settle owes runs in one task (lineShot): the search goes on in
+ * the tasks after the settle's, a slice each, so no task of a drag's end carries a whole search (tens of looks tried,
+ * each with its rays), and a frame or an input can come between two slices.
+ */
+export const SEARCH_SLICE_MS = 8
+/** The browser's task scheduler, where it has one (scheduler.postTask): the part a line close-up's search uses. */
+interface TaskScheduler { postTask(task: () => void, options: { priority: 'user-visible' }): Promise<unknown> }
 /** A changed part's outline shell is this much larger than the building. */
 const OUTLINE_SCALE = 1.08
 /** A removed part's opacity pulse: between 0.15 and 0.45. */
@@ -1893,6 +1901,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // ---------------- camera ----------------
   /** Where a framing puts the camera, and what it looks at. */
   interface Shot { pos: THREE.Vector3; target: THREE.Vector3 }
+  /** A line close-up's search: its shot, whether it shows both ends beside the card, the lines' balls it tested clearance against. */
+  type Found = Shot & { clear: boolean; balls: Map<EdgeRec, THREE.Sphere> }
   /** The side a framing looks from, across the ground: that of `from`, the camera's offset from its target. */
   function sideOf(from: THREE.Vector3): THREE.Vector3 {
     const h = from.clone().setY(0)
@@ -1932,6 +1942,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function frame(ids: string[], instant: boolean, around?: string[]): Promise<void> {
     const from = camera.position.clone().sub(controls.target)
     lineShots.clear() // a new framing looks from the camera's side as it is now: a line is searched again
+    dropLineJob() // and a search owed for the framing before is not run on
     endTurn() // a flight ends the idle turn
     const flight = rig.frame({ ids: [...ids], around, from }, instant)
     wake()
@@ -1939,6 +1950,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /** A panel opened, closed or changed size: the picture eases to the new free area and the camera follows. */
   function reframe(): void {
+    dropLineJob() // a search owed for the old free area: the look is checked again for the new one, below or by the settle
     wake()
     applyView(false)
     if (!lastModel) return
@@ -1946,11 +1958,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fogTarget = fogFor()
     // While a resize's size has yet to hold (its settle pending), the panel's change only re-aims: the settle checks
     // the look once, at the size the view comes to rest at, not at each size a divider passes on the way.
-    recheck = settleTimer === null
+    recheck = settleTimer === null ? 'now' : 'none'
     try {
       rig.refit()
     } finally {
-      recheck = false
+      recheck = 'none'
     }
   }
 
@@ -2227,15 +2239,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * panel change, which the rig answers by asking for the framing's shot again (resized, refit), only fits the kept
    * shot's distance to the new free area (reaim), with no search. After a panel's change, and once a resize's size has
    * held (the buffer's settle), the re-aimed look is checked as the search accepts one (keptLookHolds); one that fails
-   * there searches again. A new framing, a new layout and an explode search again.
+   * there searches again: at once after a panel's change, in slices after the settle (startLineJob). A new framing, a
+   * new layout and an explode search again.
    */
   const lineShots = createLineShotCache()
   let layoutVersion = 0
   /**
-   * Set while the framing's shot is asked for again after a panel's change (reframe) or once a resize's size has held
-   * (settleCheck): not for each frame of a divider dragged, which is only re-aimed.
+   * How the framing's shot is asked for: 'now' again after a panel's change (reframe), the look checked and searched
+   * again at once; 'later' once a resize's size has held (settleCheck), the look checked and any search it owes run in
+   * slices after the settle's task; 'none' for each frame of a divider dragged, which is only re-aimed.
    */
-  let recheck = false
+  let recheck: 'none' | 'now' | 'later' = 'none'
   /** The other lines' balls each kept close-up's search tested its camera's clearance against (clearOf). */
   const keptBalls = new WeakMap<CachedLineShot, Map<EdgeRec, THREE.Sphere>>()
   /** The box a line end's probe points are measured in, for the ball round them (lineEnds). */
@@ -2243,33 +2257,85 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function newLayout(): void {
     layoutVersion++
     lineShots.clear()
+    dropLineJob() // a search owed in the old city
   }
   function lineShot(e: EdgeRec, from: THREE.Vector3): Shot {
     const key = lineShotKey(e.id, layoutVersion)
     const kept = lineShots.get(key)
-    const fit = { margin: CLOSE_UP_MARGIN, minDist: CLOSE_UP_MIN, maxDist: controls.maxDistance }
     if (kept) {
-      const { pos, target } = reaim(kept, fitAspect(), fitFov(), fit)
+      const { pos, target } = reaim(kept, fitAspect(), fitFov(), { margin: CLOSE_UP_MARGIN, minDist: CLOSE_UP_MIN, maxDist: controls.maxDistance })
       const shot = { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }
       // A panel that changed size (the building card giving way to a taller line card), or a view resized, moves the
       // camera along the kept look, closer or further out, where a tower can stand in front of an end that showed from
       // the searched spot, or round the camera itself. After a panel's change, and once a resize's size has held, the
       // look is checked there as the search accepts one (keptLookHolds): one that fails is dropped, and the search runs
-      // again for the new free area, going on to its next look. Each frame of a divider dragged is only re-aimed, as is
+      // again for the new free area, going on to its next look (after a resize, in slices after the settle's task: the
+      // camera keeps the re-aimed look till the search lands). Each frame of a divider dragged is only re-aimed, as is
       // a look that already hid an end when it was found.
-      if (!recheck || !kept.clear || keptLookHolds(kept, e, shot)) return shot
+      if (recheck === 'none' || !kept.clear) return shot
+      if (recheck === 'later') {
+        if (!keptLookHolds(kept, e, shot)) startLineJob(key, e, from)
+        return shot
+      }
+      if (keptLookHolds(kept, e, shot)) return shot
+    } else if (recheck === 'later') {
+      // No look kept (a new layout before the size held): the camera stays where it is till the search lands.
+      startLineJob(key, e, from)
+      return { pos: camera.position.clone(), target: controls.target.clone() }
     }
+    return keepSearch(key, e, searchLineShot(e, from))
+  }
+  /** A search's look kept for the line under `key`, fitted to the free area it was searched in, and its shot. */
+  function keepSearch(key: string, e: EdgeRec, found: Found): Shot {
+    const { pos, target: aim, clear, balls } = found
     const { points } = lineFrame(e)
-    const { pos, target: aim, clear, balls } = searchLineShot(e, from)
     const off = pos.clone().sub(aim)
     const dist = Math.max(1e-6, off.length())
     const dir: V3 = [off.x / dist, off.y / dist, off.z / dist]
     const target: V3 = [aim.x, aim.y, aim.z]
-    const fitted = fitDistance(points, target, dir, fitFov(), fitAspect(), fit.margin, fit.minDist)
+    const fitted = fitDistance(points, target, dir, fitFov(), fitAspect(), CLOSE_UP_MARGIN, CLOSE_UP_MIN)
     const entry: CachedLineShot = { dir, target, points, stretch: dist / fitted, clear }
     lineShots.put(key, entry)
     keptBalls.set(entry, balls)
     return { pos, target: aim }
+  }
+  /**
+   * The search a settle owes (lineShot), under way: run SEARCH_SLICE_MS at a time, each slice in a task of its own
+   * (soon), so the drag's end leaves no long task. Once it lands, its look is kept and the camera glides to it (refit);
+   * till then the camera's flight counts as under way (motionState), so a wait for the camera to come to rest waits for
+   * it. A resize, a panel's change, a new framing or layout, or the view closed drops it (dropLineJob): its next slice
+   * finds another job, or none, and stops, with no step run and nothing kept.
+   */
+  let lineJob: { it: Generator<void, Found, void> } | null = null
+  /**
+   * A slice's task: posted to the browser's task scheduler as a user-visible task where it has one (Chromium:
+   * scheduler.postTask, which no nesting clamps), else a zero timer (jsdom). Which one is found once, here.
+   */
+  const tasks = (globalThis as unknown as { scheduler?: { postTask?: unknown } }).scheduler
+  const soon: (slice: () => void) => void = typeof tasks?.postTask === 'function'
+    ? (slice) => { void (tasks as TaskScheduler).postTask(slice, { priority: 'user-visible' }) }
+    : (slice) => { setTimeout(slice, 0) }
+  function startLineJob(key: string, e: EdgeRec, from: THREE.Vector3): void {
+    const job = { it: lineSearch(e, from.clone()) }
+    lineJob = job
+    const slice = (): void => {
+      if (lineJob !== job) return
+      const t0 = performance.now()
+      let s = job.it.next()
+      while (!s.done && performance.now() - t0 < SEARCH_SLICE_MS) s = job.it.next()
+      if (!s.done) {
+        soon(slice)
+        return
+      }
+      lineJob = null
+      keepSearch(key, e, s.value)
+      rig.refit()
+      wake()
+    }
+    soon(slice)
+  }
+  function dropLineJob(): void {
+    lineJob = null
   }
   /**
    * Whether a kept close-up's look, re-aimed to `shot`, passes the search's own test of a look where it now stands:
@@ -2308,8 +2374,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     return { pts, names, points: pts.concat(names) }
   }
-  /** The search's shot, whether it shows both ends beside the card (`clear`), and the lines' balls it tested clearance against. */
-  function searchLineShot(e: EdgeRec, from: THREE.Vector3): Shot & { clear: boolean; balls: Map<EdgeRec, THREE.Sphere> } {
+  /** The search run through at once (a framing, a panel's change). */
+  function searchLineShot(e: EdgeRec, from: THREE.Vector3): Found {
+    const it = lineSearch(e, from)
+    for (;;) {
+      const s = it.next()
+      if (s.done) return s.value
+    }
+  }
+  /**
+   * The search's shot, whether it shows both ends beside the card (`clear`), and the lines' balls it tested clearance
+   * against. A step at a time: it yields after measuring the world, and before each look it tries, so a search the
+   * settle owes runs in slices (startLineJob); searchLineShot runs it through.
+   */
+  function* lineSearch(e: EdgeRec, from: THREE.Vector3): Generator<void, Found, void> {
     scene.updateMatrixWorld()
     takePickBalls()
     const balls = new Map<EdgeRec, THREE.Sphere>()
@@ -2333,6 +2411,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const toward = eye.clone().sub(c).setY(0).normalize() // (a zero vector stays zero)
       return c.clone().addScaledVector(toward, FLOOR_W * 0.5 + 0.3).setY(c.y + m.height * 0.6)
     })]
+    yield
     // From the camera's side of the line first, then from the other side, before climbing out of
     // reach: towers that hide the line from one side seldom hide it from both.
     for (const across of along.lengthSq() > 1e-6 ? [h, h.clone().negate()] : [h]) {
@@ -2345,6 +2424,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         while (dist < far && insideAny(target.clone().addScaledVector(dir, dist))) dist *= 1.15
         // Step back a little (never past `far`) before climbing: a few metres more often clears the towers.
         for (const back of LINE_BACKS) {
+          yield
           const eye = target.clone().addScaledVector(dir, Math.min(dist * back, far))
           if (!insideAny(eye) && clearOf(eye, target, e, balls) && seen(eye).every((p) => inSight(eye, p)) && endsHidden(ends, eye, target, 1) === 0) return { pos: eye, target, clear: true, balls }
         }
@@ -2367,6 +2447,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const fit = lineFit(dir)
         const target = new THREE.Vector3(fit.target[0], fit.target[1], fit.target[2])
         for (const dist of backOffs(fit.dist, controls.maxDistance, LINE_BACK_STEP, LINE_BACK_MOST)) {
+          yield
           const eye = target.clone().addScaledVector(dir, dist)
           // Clear of every roof, as in the near search: an eye grazing a roof whites the picture out.
           if (insideAny(eye) || !clearOf(eye, target, e, balls)) continue
@@ -2759,14 +2840,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * (lineShot). The overview's camera is already home (resized put it there) and a camera moved by hand has no goal.
    */
   const settleCheck = (): void => {
-    recheck = true
+    recheck = 'later'
     try {
       rig.refit()
     } finally {
-      recheck = false
+      recheck = 'none'
     }
   }
   const resizeNow = (drawn: boolean): void => {
+    dropLineJob() // a search owed for the old size: the size that holds next checks the look again
     solids = null
     ;[width, height] = size()
     applyView()
@@ -3718,7 +3800,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         orbs,
         exploded: explodedId,
         explodeGap: top ? top.position.y - (top.userData.baseY as number) : 0,
-        flight: rig.flight(),
+        flight: lineJob ? { ...rig.flight(), active: true } : rig.flight(), // a search owed: the camera has yet to come to rest
         lineLabels,
         loopsHeld: pace.held,
       }
@@ -3841,6 +3923,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       dropFence(true)
       ro?.disconnect()
       settleBuffer() // a buffer waiting to be fitted never is
+      dropLineJob() // nor a search owed run on
       dropRatioQuery()
       dropContextListeners()
       host.removeEventListener('keydown', onKeyDown)
