@@ -210,4 +210,13 @@ All of these must hold, or the session is void:
   - The cachetools swap (section 3) was approved as a deviation from the plan. It carries into the full run's pre-registration.
   - `analyze.py` is unchanged: it takes each session's `success` from the scorer.
 
-After freezing: (none)
+After freezing:
+
+- **2026-12-04, harness implementation, before session 1** (harness `harness/run/`, self-tested with the bench mock Claude by `mocktest.sh`; no model calls):
+  1. *Two more settings, both arms (section 8):* `skipDangerousModePermissionPrompt: true` in `~/.claude/settings.json`, and trust for the work folder (`hasTrustDialogAccepted` for `/home/bench/work`) in `~/.claude.json`. Both only skip a first-run dialog an unattended run cannot answer. If a dialog still appears, the driver answers it (bypass: accept; trust: accept) and records it in `result.json`. `DISABLE_AUTOUPDATER=1` and `TERMPOLIS_SKIP_UPDATER=1` come from the image's environment.
+  2. *Turn end (section 7), made precise:* the next turn is typed once a new `Stop` mark exists, B's relay chip (if any) is settled, and 20 s pass with no growth in the turn-mark file or the transcripts. No `SessionStart` hook is added: readiness is read from the screen (non-empty and unchanged for 5 s).
+  3. *Claude's exit:* the launch line appends `BENCH-EXIT <code>` to the turn-mark file when Claude exits. An exit followed by 90 s with no activity (so not B's relay restart) ends the session as an infrastructure fault (void).
+  4. *Live cost for the cap (section 9)* is `usage.py`'s full cost: transcripts deduped by requestId plus OTEL-only requests, checked at most every 60 s.
+  5. *A usage-limit message* voids the session (as written) **and stops the night**; the gates would refuse the next start anyway.
+  6. *B validity check 1 (section 10)* compares the container's image id with the pinned bench:t4 id (the image holds the pinned .deb). The binary's sha256 is recorded per session as well.
+  7. *The account gate* opens a scratch Claude Code session in `~/gate` (outside the work tree), types `/usage` and quits. It sends no prompt. The folder is wiped with the rest before each session.

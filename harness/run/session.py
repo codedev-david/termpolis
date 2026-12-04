@@ -198,7 +198,7 @@ def main():
             return "capped", f"time cap {cap_sec:.0f} s"
         c = cost()
         if c > cap_usd:
-            return "capped", f"cost cap ${c:.2f} > ${cap_usd:.0f}"
+            return "capped", f"cost cap ${c:.2f} > ${cap_usd:g}"
         exits = sum(1 for m in marks() if len(m) > 1 and m[1] == "BENCH-EXIT")
         if exits > res["exits"]:
             res["exits"] = exits
