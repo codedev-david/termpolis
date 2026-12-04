@@ -1358,7 +1358,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       }
     })
 
-    it('a settle while a search is owed with no look kept starts no other either', async () => {
+    it('a resize and a settle while a search is owed with no look kept start no other either', async () => {
       const posted = scheduler()
       const n = searches()
       const { r, resized } = await dragged(800, 600)
@@ -1368,8 +1368,11 @@ describe('threeRenderer line close-up, kept across resizes', () => {
         r.setExploded(null) // laid out again: the kept look is dropped
         vi.advanceTimersToNextTimer() // the settle: no look kept, the whole search owed
         expect(posted).toHaveLength(1)
-        resized(440, 600) // the observer reports the size again: a settle armed anew
-        vi.advanceTimersByTime(BUFFER_SETTLE_MS) // it fires, still with no look kept
+        expect(n.count()).toBe(0)
+        resized(440, 600) // the observer reports the size again: the camera only re-aimed, a settle armed anew
+        expect(n.count()).toBe(0) // the resize searches nothing at once: the camera stays where it is till the owed one lands
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS) // the settle fires, still with no look kept
+        expect(n.count()).toBe(0)
         expect(posted).toHaveLength(1) // the owed search's slice, and no other search's
         clock(0)
         expect(run(posted)).toBe(1)
