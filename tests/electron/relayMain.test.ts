@@ -4,9 +4,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync, appendFileSync, readFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { join, basename } from 'path'
 import { readFrom } from '../../src/main/claudeBusy'
-import { createRelayMain, relayPaths, profileReady, UNKNOWN_PANE, PANES_KEPT, LOG_MAX_BYTES, CONTEXT_POLL_MS, CONTEXT_FIRED_KEPT } from '../../src/main/relayMain'
+import { createRelayMain, relayPaths, profileReady, UNKNOWN_PANE, PANES_KEPT, LOG_MAX_BYTES, CONTEXT_POLL_MS, CONTEXT_FIRED_KEPT, CONTEXT_TICK_BYTES } from '../../src/main/relayMain'
 import { RELAY_CONTEXT_TOKENS } from '../../src/shared/relayLaunch'
 
 const ID = 'mem-1764790000000-3-abcdef'
@@ -337,6 +337,67 @@ describe('the context trigger', () => {
     expect(await m.contextTick()).toEqual([])
     m.noteTranscript('term-1', 'sid-0', join(dir, 'sid-0.jsonl'))
     expect(await m.contextTick()).toHaveLength(1)
+  })
+
+  it('one check reads at most 8 MiB across all panes; the next goes on with the following panes, and each catches up and starts its relay', async () => {
+    expect(CONTEXT_TICK_BYTES).toBe(8 * 1024 * 1024)
+    const filler = `${JSON.stringify({ type: 'progress', data: 'x'.repeat(1_000) })}\n`
+    // More than one check's budget of new lines in each pane, then a request at the line.
+    const lines = Math.ceil((8 * 1024 * 1024 + 1) / filler.length)
+    const keys = ['a', 'b', 'c']
+    const reads: Array<{ file: string; max: number; got: number }> = []
+    const read = async (file: string, from: number, max: number): Promise<Buffer | null> => {
+      const b = await readFrom(file, from, max)
+      reads.push({ file: basename(file), max, got: b?.length ?? 0 })
+      return b
+    }
+    const m = mk({ send, probeRead: read })
+    for (const k of keys) {
+      const f = join(dir, `sid-${k}.jsonl`)
+      writeFileSync(f, filler.repeat(lines) + jl(turn(`m-${k}`, AT)))
+      m.noteTranscript(`term-${k}`, `sid-${k}`, f)
+    }
+    const ticks: Array<Array<{ file: string; max: number; got: number }>> = []
+    const fired: string[] = []
+    for (let i = 0; i < 12 && fired.length < 3; i++) {
+      reads.length = 0
+      fired.push(...(await m.contextTick()).map((t) => t.terminalId))
+      ticks.push([...reads])
+      expect(reads.reduce((n, r) => n + r.got, 0)).toBeLessThanOrEqual(8 * 1024 * 1024)
+    }
+    // Each of the first three checks spends the whole budget on one pane, in turn; the fourth starts again at the first.
+    expect(ticks.slice(0, 3).map((t) => t.map((r) => r.file))).toEqual([['sid-a.jsonl'], ['sid-b.jsonl'], ['sid-c.jsonl']])
+    expect(ticks.slice(0, 3).map((t) => t[0].got)).toEqual([8 * 1024 * 1024, 8 * 1024 * 1024, 8 * 1024 * 1024])
+    expect(ticks[3].map((r) => r.file)).toEqual(['sid-a.jsonl', 'sid-b.jsonl', 'sid-c.jsonl'])
+    expect(ticks[3][1].max).toBe(8 * 1024 * 1024 - ticks[3][0].got)
+    expect(ticks).toHaveLength(4)
+    expect(fired).toEqual(['term-a', 'term-b', 'term-c'])
+    expect(sent).toHaveLength(3)
+  })
+
+  it('a pane whose Claude moves to a new session goes to the end of the round, and is read from its start', async () => {
+    const filler = `${JSON.stringify({ type: 'progress', data: 'x'.repeat(1_000) })}\n`
+    const lines = Math.ceil((8 * 1024 * 1024 + 1) / filler.length)
+    const order: string[] = []
+    const read = async (file: string, from: number, max: number): Promise<Buffer | null> => { order.push(basename(file)); return readFrom(file, from, max) }
+    const m = mk({ send, probeRead: read })
+    for (const k of ['a', 'b']) {
+      const f = join(dir, `sid-${k}.jsonl`)
+      writeFileSync(f, filler.repeat(lines) + jl(turn(`m-${k}`, AT)))
+      m.noteTranscript(`term-${k}`, `sid-${k}`, f)
+    }
+    await m.contextTick()
+    expect(order).toEqual(['sid-a.jsonl'])
+    // term-a's Claude moves to a new session: its pane is read again from the start, at the end of the round.
+    const c = join(dir, 'sid-c.jsonl')
+    writeFileSync(c, jl(user('go')))
+    m.noteTranscript('term-a', 'sid-c', c)
+    order.length = 0
+    await m.contextTick()
+    expect(order).toEqual(['sid-b.jsonl'])
+    order.length = 0
+    await m.contextTick()
+    expect(order).toEqual(['sid-c.jsonl', 'sid-b.jsonl'])
   })
 
   it('main checks every few seconds, one check at a time, until it is stopped', async () => {

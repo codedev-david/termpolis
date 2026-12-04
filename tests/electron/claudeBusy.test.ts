@@ -5,7 +5,7 @@ import { promises as fsp, mkdtempSync, rmSync, writeFileSync, appendFileSync } f
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
-  ClaudeBusyTracker, TranscriptProbe, readFrom, PROBE_READ_BYTES,
+  ClaudeBusyTracker, TranscriptProbe, readFrom, PROBE_READ_BYTES, PARSE_SLICE_BYTES,
   MONITOR_DEFAULT_MS, MONITOR_MAX_MS, MONITOR_MIN_MS, MONITOR_GRACE_MS,
 } from '../../src/main/claudeBusy'
 
@@ -323,6 +323,62 @@ describe('TranscriptProbe', () => {
     const first = `${JSON.stringify(result('tu', { backgroundTaskId: 'b1' }))}\n`.length
     expect(from).toEqual([0, first, first + PROBE_READ_BYTES])
     expect(await p.probe('/t/x.jsonl', T0)).toMatchObject({ known: true, busy: false })
+  })
+})
+
+describe('TranscriptProbe parses in slices and keeps to its budget', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+  /** One valid JSONL line of exactly `n` bytes, newline included. */
+  const line = (n: number): string => {
+    const head = '{"type":"progress","pad":"'
+    return `${head}${'x'.repeat(n - head.length - 3)}"}\n`
+  }
+  const end = `${JSON.stringify({ type: 'assistant', message: { stop_reason: 'end_turn', usage: { input_tokens: 7 } } })}\n`
+  // A newline sits exactly one slice in, so the first slice stops before it; the third line is longer than a slice.
+  const text = line(600_001) + line(1024 * 1024 + 1 - 600_001) + line(1024 * 1024 + 5) + line(300_000) + end
+
+  it('a read bigger than a slice is parsed at most 1 MiB at a time, with a turn of the event loop between slices', async () => {
+    expect(PARSE_SLICE_BYTES).toBe(1024 * 1024)
+    const fed = vi.spyOn(ClaudeBusyTracker.prototype, 'feedLine')
+    const at: number[] = []
+    const yieldTurn = vi.fn(async () => { at.push(fed.mock.calls.length) })
+    const p = new TranscriptProbe(async () => Buffer.from(text), yieldTurn)
+    expect(await p.probe('/t/x.jsonl', T0)).toMatchObject({ known: true, context: 7, turnEnded: true, busy: false })
+    // The bytes each synchronous run parsed, between one yield and the next.
+    const bytes = (calls: unknown[][]): number => calls.reduce((n: number, c) => n + (c[0] ? Buffer.byteLength(c[0] as string) + 1 : 0), 0)
+    const cuts = [0, ...at, fed.mock.calls.length]
+    const runs = cuts.slice(1).map((c, i) => bytes(fed.mock.calls.slice(cuts[i], c)))
+    // A line longer than a slice can only be parsed whole, alone.
+    expect(runs).toEqual([600_001, 1024 * 1024 + 1 - 600_001, 1024 * 1024 + 5, 300_000 + end.length])
+    expect(yieldTurn).toHaveBeenCalledTimes(3)
+  })
+
+  it('by default a slice yields to the event loop and the probe still finishes', async () => {
+    const p = new TranscriptProbe(async () => Buffer.from(text))
+    expect(await p.probe('/t/x.jsonl', T0)).toMatchObject({ known: true, context: 7, turnEnded: true })
+  })
+
+  it('a read under one slice does not yield', async () => {
+    const yieldTurn = vi.fn(async () => {})
+    const p = new TranscriptProbe(async () => Buffer.from(end), yieldTurn)
+    expect(await p.probe('/t/x.jsonl', T0)).toMatchObject({ known: true, context: 7 })
+    expect(yieldTurn).not.toHaveBeenCalled()
+  })
+
+  it('a read cut short by a smaller budget waits for the rest of its line instead of skipping it, and says how much it read', async () => {
+    const read = vi.fn(async (_f: string, from: number, max: number): Promise<Buffer | null> => (from > 1_000 ? null : Buffer.from(end).subarray(from, from + max)))
+    const p = new TranscriptProbe(read)
+    expect(p.lastRead).toBe(0)
+    expect(await p.probe('/t/x.jsonl', T0, 10)).toMatchObject({ known: false, busy: true, context: 0 })
+    expect(p.lastRead).toBe(10)
+    expect(await p.probe('/t/x.jsonl', T0)).toMatchObject({ known: true, context: 7, turnEnded: true })
+    expect(p.lastRead).toBe(end.length)
+    expect(read.mock.calls.map((c) => [c[1], c[2]])).toEqual([[0, 10], [0, PROBE_READ_BYTES]])
+    const gone = new TranscriptProbe(async (_f, from) => (from === 0 ? Buffer.from(end) : null))
+    await gone.probe('/t/x.jsonl', T0)
+    expect(gone.lastRead).toBe(end.length)
+    expect(await gone.probe('/t/x.jsonl', T0)).toMatchObject({ known: false })
+    expect(gone.lastRead).toBe(0)
   })
 })
 
