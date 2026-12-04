@@ -29,6 +29,9 @@ import { seededRandom, seedOf } from './seededRandom'
 import { backdropOf, type BackdropGeometry } from './backdropGeometry'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
+// RZDIAG (OPENDIFF step 1 profile; never lands): each timed resize's parts, read by the :1532 spec.
+const RZD: { cur: Record<string, number> | null; list: Array<Record<string, number>> } = ((globalThis as unknown as { __rzd?: { cur: Record<string, number> | null; list: Array<Record<string, number>> } }).__rzd ??= { cur: null, list: [] })
+
 export interface SceneText {
   /** Building and orb captions, already chosen by the viewer (job name or technology, plus any tag). */
   labels: Record<string, string>
@@ -1580,14 +1583,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * so no program is built again.
    */
   function fitGrid(): void {
+    const g0 = performance.now()
     if (!grid || hidden()) return
     const size = groundGridSize(overviewDist)
-    if (grid.userData.size === size) return
+    if (grid.userData.size === size) { if (RZD.cur) RZD.cur.grid += performance.now() - g0; return }
     const fresh = new THREE.GridHelper(size, size / GRID_CELL, extras.grid, extras.grid)
     grid.geometry.dispose()
     grid.geometry = fresh.geometry
     ;([] as THREE.Material[]).concat(fresh.material).forEach((m) => m.dispose())
     grid.userData.size = size
+    if (RZD.cur) { RZD.cur.grid += performance.now() - g0; RZD.cur.rebuilds++ }
   }
   /**
    * A view with no room (a hidden pane, 1 pixel or less either way): its overview stands absurdly far out, so the grid
@@ -2689,8 +2694,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const resize = (): void => {
     const timed = presented > 0
     const t0 = performance.now()
+    if (timed) RZD.cur = { at: t0, total: 0, size: 0, view: 0, buffer: 0, labels: 0, overview: 0, grid: 0, rebuilds: 0, fog: 0, rig: 0, settle: 0 }
     resizeNow(timed)
     if (timed) resizeWorstMs = Math.max(resizeWorstMs, performance.now() - t0)
+    if (timed && RZD.cur) { RZD.cur.total = performance.now() - t0; RZD.list.push(RZD.cur); RZD.cur = null }
   }
   /**
    * The drawing buffer for a new size: at once before the view has drawn, or from or to an empty view (a pane hidden or
@@ -2749,18 +2756,26 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   const resizeNow = (drawn: boolean): void => {
     solids = null
+    let m = performance.now()
+    const lap = (k: string): void => { const n = performance.now(); if (RZD.cur) RZD.cur[k] += n - m; m = n }
     ;[width, height] = size()
+    lap('size')
     applyView()
+    lap('view')
     const held = fitBufferFor(drawn)
+    lap('buffer')
     labelRenderer.setSize(width, height)
     panelBoxes = null
-    // The city is fitted again to the new shape; a camera at the overview moves to the new one, a
-    // framing on screen is done again for it.
+    lap('labels')
     if (!lastModel) return
     fitOverview(lastModel)
+    lap('overview')
     fogTarget = fogFor()
+    lap('fog')
     rig.resized()
+    lap('rig')
     if (held) settleCheck()
+    lap('settle')
   }
   // One observer watches the host and the panels over it (setPanels): any change has the panels'
   // boxes measured again; the host's own changes resize the view.
@@ -3788,6 +3803,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     perfBegin: () => {
       bench = []
       resizeWorstMs = 0 // a window's resizes are its own: the longest since it began
+      RZD.list = []
     },
     perfEnd: () => {
       const st = frameStats(bench ?? [])

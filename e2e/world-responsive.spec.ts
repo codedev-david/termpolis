@@ -1666,6 +1666,14 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const show = (xs: Array<{ ms: number }>): string => xs.map((t) => t.ms.toFixed(0)).join(', ') || 'none'
     console.log(`[world-responsive] divider drag with a line card open: worst resize ${after.resizeWorstMs.toFixed(1)} ms, ${after.frames} frames, tier ${after.tier}, ${after.moves} moves (widest gap ${after.widestGap.toFixed(0)} ms), long tasks of the drag ${show(after.tasks.filter((t) => !t.still))}, once it held still ${show(after.tasks.filter((t) => t.still))}; long frames of the drag, own work of all ${after.longFrames.filter((f) => !f.still).map((f) => `${f.ms.toFixed(0)}/${f.all.toFixed(0)}${f.what ? ` (${f.what})` : ''}`).join(', ') || 'none'}`)
     expect((await paneState()).pane, 'the drag narrowed the pane').toBeLessThan((width as number) - 200)
+    const rzd = await page.evaluate(() => ((globalThis as unknown as { __rzd?: { list: Array<Record<string, number>> } }).__rzd?.list ?? []))
+    {
+      const f = (n: number): string => n.toFixed(2)
+      const worst = rzd.reduce<Record<string, number> | null>((w, r) => (!w || r.total > w.total ? r : w), null)
+      const sum = (k: string): number => rzd.reduce((a, r) => a + r[k], 0)
+      const over = rzd.filter((r) => r.total >= 16)
+      console.log(`[RZDIAG] resizes ${rzd.length}, grid rebuilds ${sum('rebuilds')} (grid ms total ${f(sum('grid'))}, max ${f(Math.max(0, ...rzd.map((r) => r.grid)))}); worst ${worst ? Object.entries(worst).filter(([k]) => k !== 'at').map(([k, v]) => `${k}=${f(v)}`).join(' ') : 'none'}; over16 ${over.length}: ${over.map((r) => `total=${f(r.total)} grid=${f(r.grid)} rebuilds=${r.rebuilds} overview=${f(r.overview)} rig=${f(r.rig)} buffer=${f(r.buffer)} labels=${f(r.labels)} view=${f(r.view)}`).join(' | ') || 'none'}`)
+    }
     softly(after.resizeWorstMs, 'the drag resized the view, timed').toBeGreaterThan(0)
     softly(after.resizeWorstMs, 'each resize during the drag takes under 16 ms of its own').toBeLessThan(16)
     softly(after.longFrames.filter((f) => !f.still && f.ms > 200).map((f) => Math.round(f.ms)), 'no frame of the page spends over 200 ms on its own work during the drag').toEqual([])
