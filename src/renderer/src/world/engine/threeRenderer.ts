@@ -2263,27 +2263,32 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const key = lineShotKey(e.id, layoutVersion)
     const kept = lineShots.get(key)
     if (kept) {
-      const { pos, target } = reaim(kept, fitAspect(), fitFov(), { margin: CLOSE_UP_MARGIN, minDist: CLOSE_UP_MIN, maxDist: controls.maxDistance })
-      const shot = { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }
+      const shot = keptShot(kept)
       // A panel that changed size (the building card giving way to a taller line card), or a view resized, moves the
       // camera along the kept look, closer or further out, where a tower can stand in front of an end that showed from
       // the searched spot, or round the camera itself. After a panel's change, and once a resize's size has held, the
       // look is checked there as the search accepts one (keptLookHolds): one that fails is dropped, and the search runs
       // again for the new free area, going on to its next look (after a resize, in slices after the settle's task: the
       // camera keeps the re-aimed look till the search lands). Each frame of a divider dragged is only re-aimed, as is
-      // a look that already hid an end when it was found.
+      // a look that already hid an end when it was found. A settle while a search is owed starts no other: the one
+      // owed checks its own look as it lands, at the size the view has then.
       if (recheck === 'none' || !kept.clear) return shot
       if (recheck === 'later') {
-        if (!keptLookHolds(kept, e, shot)) startLineJob(key, e, from)
+        if (!lineJob && !keptLookHolds(kept, e, shot)) startLineJob(key, e, from)
         return shot
       }
       if (keptLookHolds(kept, e, shot)) return shot
     } else if (recheck === 'later') {
       // No look kept (a new layout before the size held): the camera stays where it is till the search lands.
-      startLineJob(key, e, from)
+      if (!lineJob) startLineJob(key, e, from)
       return { pos: camera.position.clone(), target: controls.target.clone() }
     }
     return keepSearch(key, e, searchLineShot(e, from))
+  }
+  /** A kept look re-aimed to the free area the view has now: the camera moved along it, closer or further out. */
+  function keptShot(kept: CachedLineShot): Shot {
+    const { pos, target } = reaim(kept, fitAspect(), fitFov(), { margin: CLOSE_UP_MARGIN, minDist: CLOSE_UP_MIN, maxDist: controls.maxDistance })
+    return { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }
   }
   /** A search's look kept for the line under `key`, fitted to the free area it was searched in, and its shot. */
   function keepSearch(key: string, e: EdgeRec, found: Found): Shot {
@@ -2303,10 +2308,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * The search a settle owes (lineShot), under way: run SEARCH_SLICE_MS at a time, each slice in a task of its own
    * (soon), so the drag's end leaves no long task. Once it lands, its look is kept and the camera glides to it (refit);
    * till then the camera's flight counts as under way (motionState), so a wait for the camera to come to rest waits for
-   * it. A resize, a panel's change, a new framing or layout, or the view closed drops it (dropLineJob): its next slice
-   * finds another job, or none, and stops, with no step run and nothing kept.
+   * it. A resize keeps it (R4, "finish, don't restart"): its slices run on at the new size (sized marks that the size
+   * changed while it ran), and as it lands its look is checked at the size the view has then, as a settle checks a
+   * kept look (keptLookHolds). A look that fails there, or, after the size changed, a look that hid an end (part of
+   * its looks were tried at the old size), starts exactly one search more; a settle while one is owed starts none, so
+   * at most one is ever owed. A panel's change, a new framing or layout, an explode, a pane hidden or the view closed
+   * drops it (dropLineJob): its next slice finds another job, or none, and stops, with no step run and nothing kept.
    */
-  let lineJob: { it: Generator<void, Found, void> } | null = null
+  let lineJob: { it: Generator<void, Found, void>; sized: boolean } | null = null
   /**
    * A slice's task: posted to the browser's task scheduler as a user-visible task where it has one (Chromium:
    * scheduler.postTask, which no nesting clamps), else a zero timer (jsdom). Which one is found once, here.
@@ -2316,7 +2325,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     ? (slice) => { void (tasks as TaskScheduler).postTask(slice, { priority: 'user-visible' }) }
     : (slice) => { setTimeout(slice, 0) }
   function startLineJob(key: string, e: EdgeRec, from: THREE.Vector3): void {
-    const job = { it: lineSearch(e, from.clone()) }
+    const job = { it: lineSearch(e, from.clone()), sized: false }
     lineJob = job
     const slice = (): void => {
       if (lineJob !== job) return
@@ -2329,6 +2338,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       lineJob = null
       keepSearch(key, e, s.value)
+      const kept = lineShots.get(key) as CachedLineShot
+      if (kept.clear ? !keptLookHolds(kept, e, keptShot(kept)) : job.sized) {
+        startLineJob(key, e, from) // exactly one search more, at the size the view has: the camera keeps its look till it lands
+        return
+      }
       rig.refit()
       wake()
     }
@@ -2848,9 +2862,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
   }
   const resizeNow = (drawn: boolean): void => {
-    dropLineJob() // a search owed for the old size: the size that holds next checks the look again
     solids = null
+    const was = [width, height]
     ;[width, height] = size()
+    // A search owed runs on at the new size and checks its look as it lands (startLineJob); a pane hidden drops it, as
+    // a look found with no view to fit would land unchecked and stand.
+    if (Math.min(width, height) <= 1) dropLineJob()
+    else if (lineJob && (width !== was[0] || height !== was[1])) lineJob.sized = true
     applyView()
     const held = fitBufferFor(drawn)
     labelRenderer.setSize(width, height)
