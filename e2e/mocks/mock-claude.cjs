@@ -466,7 +466,14 @@ function runRelaySession() {
       } else if (text.includes('memory_write')) {
         prompt(text);
         const mcp = mcpClient({ hostname: '127.0.0.1', port: 9315, token: fs.readFileSync(path.join(userData, 'mcp-token'), 'utf8').trim() });
-        const e = await mcp('memory_write', { agentId: 'claude', kind: 'note', content: `Handoff from session ${sid}. Goal: the e2e relay. Done: the first part. Next step: check the receipt. Files: e2e/auto-relay.spec.ts.` });
+        // A real Claude writes a new note for each ask. Without the per-ask tail a session
+        // asked twice (resumed by Go back, then relayed again) writes byte-identical text,
+        // memory dedups it to the first note's id, and the relay rightly refuses that older
+        // note (soaks 47246569463 / 47246583437 / 47246597156). The ask number counts the
+        // notes already logged, so it carries across resumed processes.
+        let asked = 0;
+        try { asked = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"ev":"note"')).length; } catch { /* first ask */ }
+        const e = await mcp('memory_write', { agentId: 'claude', kind: 'note', content: `Handoff from session ${sid}. Goal: the e2e relay. Done: the first part. Next step: check the receipt. Files: e2e/auto-relay.spec.ts. Written for ask ${asked + 1} at ${new Date().toISOString()}.` });
         const id = e && e.id;
         log({ ev: 'note', sid, id: id || null });
         endTurn(String(id));
