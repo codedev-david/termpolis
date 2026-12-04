@@ -267,6 +267,22 @@ const FLOOR_W = 5
  * stretches the buffer it has over the new size and has it fitted once, when the drag holds still.
  */
 export const BUFFER_SETTLE_MS = 150
+// DIAG (b), NEVER LANDS (OPENDIFF, symmetric in both arms): every settle armed, cleared and run, what armed it, and the
+// ms of its parts, kept on window.__settleDiag for the spec to read. via = what is calling armSettle now (ro = the
+// ResizeObserver's resize, ratio = a pixel-ratio change, other); task = the settle running now (own-sync when a settle
+// arms another inside its own callback).
+type DiagTask = { armedAt: number; by: string; start: number; ms: number; sized: boolean; fitBufferMs: number | null; setSizeMs: number | null; composerMs: number | null; shrunkMs: number | null; fitGridMs: number | null; rebuilds: number; rebuildMs: number; settleCheckMs: number; wakeMs: number }
+const DIAG: { via: string; task: DiagTask | null; log: { armed: Array<{ at: number; by: string }>; cleared: number[]; tasks: DiagTask[]; rebuildsOutside: Array<{ at: number; ms: number }> } } = {
+  via: 'other',
+  task: null,
+  log: diagLog(),
+}
+type DiagLog = { armed: Array<{ at: number; by: string }>; cleared: number[]; tasks: DiagTask[]; rebuildsOutside: Array<{ at: number; ms: number }> }
+function diagLog(): DiagLog {
+  const g = globalThis as unknown as { __settleDiag?: DiagLog }
+  if (!g.__settleDiag) g.__settleDiag = { armed: [], cleared: [], tasks: [], rebuildsOutside: [] }
+  return g.__settleDiag
+}
 /** A changed part's outline shell is this much larger than the building. */
 const OUTLINE_SCALE = 1.08
 /** A removed part's opacity pulse: between 0.15 and 0.45. */
@@ -1599,11 +1615,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (settleTimer !== null) return
     const size = groundGridSize(overviewDist)
     if (grid.userData.size === size) return
+    const r0 = performance.now()
     const fresh = new THREE.GridHelper(size, size / GRID_CELL, extras.grid, extras.grid)
     grid.geometry.dispose()
     grid.geometry = fresh.geometry
     ;([] as THREE.Material[]).concat(fresh.material).forEach((m) => m.dispose())
     grid.userData.size = size
+    const rms = performance.now() - r0
+    if (DIAG.task) { DIAG.task.rebuilds++; DIAG.task.rebuildMs += rms } else DIAG.log.rebuildsOutside.push({ at: r0, ms: rms })
   }
   /**
    * A view with no room (a hidden pane, 1 pixel or less either way): its overview stands absurdly far out, so the grid
@@ -2674,10 +2693,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     setRatio(Math.min(ratio, bufferRatio(shown.ratio, shown.width, shown.height, bufferCap)))
     shown.width = width
     shown.height = height
+    const d0 = performance.now()
     renderer.setSize(width, height)
+    const d1 = performance.now()
     composer?.setSize(width, height)
+    const d2 = performance.now()
     setRatio(ratio)
     fitShrunk()
+    if (DIAG.task) { DIAG.task.setSizeMs = d1 - d0; DIAG.task.composerMs = d2 - d1; DIAG.task.shrunkMs = performance.now() - d2 }
   }
   /**
    * Chromium gives a smaller drawing buffer, without an error, when it cannot allocate the one asked for (look spec
@@ -2717,7 +2740,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let settleTimer: ReturnType<typeof setTimeout> | null = null
   let settles = 0 // the settles run (groundGrid, TEST ONLY)
   const settleBuffer = (): void => {
-    if (settleTimer !== null) clearTimeout(settleTimer)
+    if (settleTimer !== null) { clearTimeout(settleTimer); DIAG.log.cleared.push(performance.now()) }
     settleTimer = null
   }
   /**
@@ -2744,13 +2767,30 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * for the size that held (fitGrid), and the look checked (settleCheck) either way.
    */
   const armSettle = (): void => {
+    const armedAt = performance.now()
+    const by = DIAG.task ? 'own-sync' : DIAG.via
+    DIAG.log.armed.push({ at: armedAt, by })
     settleTimer = setTimeout(() => {
       settleTimer = null
-      settles++
-      if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
-      fitGrid()
-      settleCheck()
-      wake()
+      const t: DiagTask = { armedAt, by, start: performance.now(), ms: 0, sized: false, fitBufferMs: null, setSizeMs: null, composerMs: null, shrunkMs: null, fitGridMs: null, rebuilds: 0, rebuildMs: 0, settleCheckMs: 0, wakeMs: 0 }
+      DIAG.task = t
+      try {
+        settles++
+        if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) { t.sized = true; const f0 = performance.now(); fitBuffer(); t.fitBufferMs = performance.now() - f0 }
+        const g0 = performance.now()
+        fitGrid()
+        t.fitGridMs = performance.now() - g0
+        const c0 = performance.now()
+        settleCheck()
+        t.settleCheckMs = performance.now() - c0
+        const w0 = performance.now()
+        wake()
+        t.wakeMs = performance.now() - w0
+      } finally {
+        DIAG.task = null
+        t.ms = performance.now() - t.start
+        DIAG.log.tasks.push(t)
+      }
     }, BUFFER_SETTLE_MS)
   }
   /**
@@ -2786,7 +2826,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((changed?: ResizeObserverEntry[]) => {
     panelBoxes = null
     wake() // the labels keep off the panels' new boxes; a pane shown again (size 0 before) draws again
-    if (!changed || changed.some((e) => e.target === host)) resize()
+    if (!changed || changed.some((e) => e.target === host)) {
+      DIAG.via = 'ro'
+      try { resize() } finally { DIAG.via = 'other' }
+    }
   })
   ro?.observe(host)
   undo.push(() => { ro?.disconnect() })
@@ -2814,7 +2857,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const owed = settleTimer !== null
     settleBuffer()
     fitBuffer()
-    if (owed) armSettle()
+    if (owed) {
+      DIAG.via = 'ratio'
+      try { armSettle() } finally { DIAG.via = 'other' }
+    }
     wake()
   }
   const dropRatioQuery = (): void => { ratioQuery?.removeEventListener('change', onRatio) }

@@ -1638,6 +1638,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
           }
         }, ms, ...args)
       }) as Timer
+      ;(window as unknown as { __dragT0: number }).__dragT0 = performance.now() // DIAG (b), never lands
       w.__longObs = new PerformanceObserver((list) => { for (const t of list.getEntries()) w.__longTasks.push({ start: t.startTime, ms: t.duration }) })
       w.__longObs.observe({ type: 'longtask', buffered: false })
       // A long animation frame's own work, each piece where it began: the scripts that ran before it rendered (each named
@@ -1672,6 +1673,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await page.waitForTimeout(50)
     }
     await page.mouse.up()
+    await page.evaluate(() => { (window as unknown as { __dragT1: number }).__dragT1 = performance.now() }) // DIAG (b), never lands
     // Every settle task of the drag and the hold, logged as plain data whatever fails below (RZAB2 (iii)).
     const logSettles = async (): Promise<void> => {
       const tasks = await page.evaluate(() => {
@@ -1720,6 +1722,34 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await closeCard()
     } finally {
       await logSettles()
+      // DIAG (b), NEVER LANDS: each settle of the drag and its hold (armed from the drag's start on), what armed it, its
+      // parts' ms. armed by: ratio / own-sync as the app tells; for a ResizeObserver resize, "drag" when a pointer move
+      // came after the arming before it, "refit" when none did and a settle task ran in between, else "ro".
+      const diag = await page.evaluate(() => {
+        type Task = { armedAt: number; by: string; start: number; ms: number; sized: boolean; fitBufferMs: number | null; setSizeMs: number | null; composerMs: number | null; shrunkMs: number | null; fitGridMs: number | null; rebuilds: number; rebuildMs: number; settleCheckMs: number; wakeMs: number }
+        const w = window as unknown as { __dragT0?: number; __dragT1?: number; __moves?: number[]; __settleDiag?: { armed: Array<{ at: number; by: string }>; cleared: number[]; tasks: Task[]; rebuildsOutside: Array<{ at: number; ms: number }> } }
+        const d = w.__settleDiag
+        const t0 = w.__dragT0 ?? 0
+        const t1 = w.__dragT1 ?? Infinity
+        const now = performance.now()
+        if (!d) return null
+        const moves = w.__moves ?? []
+        const armedAll = d.armed
+        const cls = (a: { at: number; by: string }): string => {
+          if (a.by !== 'ro') return a.by
+          const prev = armedAll.filter((x) => x.at < a.at).reduce((m, x) => Math.max(m, x.at), -Infinity)
+          if (moves.some((m) => m > prev && m <= a.at)) return 'drag'
+          if (d.tasks.some((t) => t.start > prev && t.start < a.at)) return 'refit'
+          return 'ro'
+        }
+        const r = (x: number | null): number | null => (x === null ? null : Math.round(x * 10) / 10)
+        const tasks = d.tasks.filter((t) => t.armedAt >= t0).map((t, i) => ({ i: i + 1, phase: t.start <= t1 ? 'drag' : 'hold', armed: cls({ at: t.armedAt, by: t.by }), ms: r(t.ms), sized: t.sized, fitBuffer: r(t.fitBufferMs), setSize: r(t.setSizeMs), composer: r(t.composerMs), shrunk: r(t.shrunkMs), fitGrid: r(t.fitGridMs), rebuilds: t.rebuilds, rebuild: r(t.rebuildMs), settleCheck: r(t.settleCheckMs), wake: r(t.wakeMs), sinceMove: r(t.start - moves.filter((m) => m <= t.start).reduce((m, x) => Math.max(m, x), -Infinity)) }))
+        const armed = armedAll.filter((a) => a.at >= t0)
+        const byCls: Record<string, number> = {}
+        for (const a of armed) byCls[cls(a)] = (byCls[cls(a)] ?? 0) + 1
+        return { dragMs: Math.round((Math.min(t1, now) - t0)), holdMs: Math.round(now - t1), moves: moves.length, armed: armed.length, armedDuringDrag: armed.filter((a) => a.at <= t1).length, armedBy: byCls, cleared: d.cleared.filter((c) => c >= t0).length, run: tasks.length, rebuildsOutside: d.rebuildsOutside.filter((x) => x.at >= t0).map((x) => r(x.ms)), tasks }
+      }).catch(() => null)
+      console.log(`[world-responsive] DIAGB ${JSON.stringify(diag)}`)
     }
   })
 
