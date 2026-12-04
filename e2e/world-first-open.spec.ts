@@ -2,8 +2,9 @@
  * OPENDIFF: a project's first open in a new app draws one picture, at High, Low and Flat. The first open maps the
  * folder: a first map may be drawn while the compile runs, then the complete world (two draws), or the complete world
  * only (one draw), as the timing falls. Both end at the same pixels: the ground grid sized by the overview the view
- * rests at, the fog placed from each part's own seed. Twelve fresh apps per tier (ubuntu: the other systems run the
- * reopen row), a still scene (reduced motion), labels and panels hidden for the shot. Tolerance 0.
+ * rests at, the fog placed from each part's own seed. Twelve fresh apps per tier on every system (the race between the
+ * first map and the compile falls by each system's timing, so it is checked on each), a still scene (reduced motion),
+ * labels and panels hidden for the shot. Tolerance 0.
  */
 import { test, expect, type Page } from '@playwright/test'
 import path from 'path'
@@ -15,8 +16,6 @@ import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, pa
 const OUT = path.resolve('test-results/world-perf/first-open')
 const SAMPLES = 12
 const HIDE = '.lw-labels, [data-testid="world-stage"] > :not([data-testid="world-canvas-host"]) { visibility: hidden !important }'
-
-test.skip(process.platform !== 'linux', 'the first-open sample runs on ubuntu')
 
 test.beforeAll(() => {
   ensureE2eBuild()
@@ -61,7 +60,7 @@ async function firstOpen(tier: string, n: number): Promise<Buffer> {
     expect(drawn, `the map opened at ${drawn}, not ${tier}`).toBe(tier)
     await page.addStyleTag({ content: HIDE })
     await page.waitForTimeout(300)
-    return await canvas(page).screenshot({ path: path.join(OUT, `linux-${tier}-sample${n}.png`) })
+    return await canvas(page).screenshot({ path: path.join(OUT, `${process.platform}-${tier}-sample${n}.png`) })
   } finally {
     await quitApp(app)
     removeDirs([userDataDir, dir])
@@ -74,8 +73,8 @@ for (const tier of ['high', 'low', 'flat']) {
     const shots: Buffer[] = []
     for (let n = 1; n <= SAMPLES; n++) shots.push(await firstOpen(tier, n))
     const against = shots.slice(1).map((b) => diff(shots[0], b))
-    console.log(`[first-open] linux ${tier}: ${JSON.stringify(against)}`)
-    fs.writeFileSync(path.join(OUT, `linux-${tier}-first-open.json`), `${JSON.stringify(against, null, 2)}\n`)
+    console.log(`[first-open] ${process.platform} ${tier}: ${JSON.stringify(against)}`)
+    fs.writeFileSync(path.join(OUT, `${process.platform}-${tier}-first-open.json`), `${JSON.stringify(against, null, 2)}\n`)
     const states = 1 + new Set(against.filter((d) => d.maxDelta !== 0).map((d) => d.differing)).size
     expect(against.filter((d) => d.maxDelta !== 0), `${states} image states over ${SAMPLES} first opens`).toEqual([])
   })
