@@ -1117,7 +1117,14 @@ describe('threeRenderer line close-up, kept across resizes', () => {
         clock(step)
         slices.push(drain())
         clock(0)
-        settle()
+        const trace: Array<{ k: number; active: boolean; dist: number; dir: V }> = []
+        for (let i = 0; i < 400 && h.frames.pending() > 0; i++) {
+          h.frames.step()
+          const p = pose(r)
+          trace.push({ k: i, active: r.motionState().flight.active, dist: p.dist, dir: p.dir })
+        }
+        const landed = trace.findIndex((t) => !t.active)
+        console.log('[SLICEDIAG] ' + JSON.stringify({ step, slices: slices[slices.length - 1], frames: trace.length, landed, atLanding: trace[landed], last: trace[trace.length - 1], afterLanding: trace.slice(landed).map((t) => [t.dist, ...t.dir]) }))
         for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600 (clock ${step})`).not.toBeNull()
         looks.push(pose(r))
       } finally {
@@ -1125,6 +1132,11 @@ describe('threeRenderer line close-up, kept across resizes', () => {
         vi.useRealTimers()
       }
     }
+    const precise = (a: V, b: V): number => {
+      const c = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+      return (Math.atan2(Math.hypot(c[0], c[1], c[2]), a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * 180) / Math.PI
+    }
+    console.log('[SLICEDIAG-SUM] ' + JSON.stringify({ looks, acos: looks.slice(1).map((l) => angle(l.dir, looks[0].dir)), atan2: looks.slice(1).map((l) => precise(l.dir, looks[0].dir)), ddist: looks.slice(1).map((l) => l.dist - looks[0].dist) }))
     const [still, steps, halves] = slices
     expect(still).toBe(1)
     expect(steps).toBeGreaterThan(4) // the setup and every look tried: a step each
