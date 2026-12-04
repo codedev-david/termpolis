@@ -397,7 +397,7 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
   async function aloneBecomes(want: boolean): Promise<boolean | null> {
     return page.evaluate(async ({ id, want: w }) => {
       const api = (window as any).termpolis
-      let last: boolean | null = null
+      let last: boolean | null = null; const d0 = await api.collectDiagnostics().catch((e: unknown) => String(e)); ((window as any).__consoleListAtFirstAsk = (window as any).__consoleListAtFirstAsk || []).push({ at: Date.now(), want: w, consoleList: (JSON.stringify(d0).match(/"consoleList":\{[^}]*\}/) || [null])[0] })
       for (let i = 0; i < 40; i++) { // up to ~40 s: the helper takes 1-2 s a try
         const r = await api.terminalShellAlone(id)
         last = r && r.success ? r.data : null; ((window as any).__shellAloneAsks = (window as any).__shellAloneAsks || []).push({ at: Date.now(), want: w, reply: r })
@@ -440,7 +440,7 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
       const api = (window as any).termpolis
       const buf = await api.readTerminalBuffer(id).catch((e: unknown) => ({ success: false, error: String(e) }))
       const diag = await api.collectDiagnostics().catch((e: unknown) => ({ success: false, error: String(e) }))
-      return { now: Date.now(), output: buf && buf.success && buf.data ? buf.data.output : buf, asks: (window as any).__shellAloneAsks || [], diag }
+      return { now: Date.now(), output: buf && buf.success && buf.data ? buf.data.output : buf, asks: (window as any).__shellAloneAsks || [], atFirstAsk: (window as any).__consoleListAtFirstAsk || [], diag }
     }, ID).catch((e: unknown) => ({ error: String(e) }))
     const { diag, ...rest } = seen as { diag?: unknown }
     const consoleList = JSON.stringify(diag ?? null).match(/"consoleList":\{[^}]*\}/)
@@ -450,6 +450,6 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
     } catch (e) {
       logLines = [`(no app.log: ${String(e)})`]
     }
-    console.log(`SHELLFLAKE-420-DIAG ${JSON.stringify({ test: testInfo.title, ...rest, consoleList: consoleList ? consoleList[0] : null, appLog: logLines.slice(-40) })}`)
+    console.log(`SHELLFLAKE-420-DIAG ${JSON.stringify({ test: testInfo.title, ...rest, consoleList: consoleList ? consoleList[0] : null, keptEnv: process.env.TERMPOLIS_CONSOLE_LIST_KEPT ?? null, appLog: logLines.slice(-40) })}`)
   })
 })
