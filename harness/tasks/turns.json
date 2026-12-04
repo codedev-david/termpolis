@@ -1,0 +1,19 @@
+{
+  "note": "Fixed user turns, identical in both arms. {pkg} = import name, {src} = src_dir. A turn is typed only after the previous one ended (Stop hook) and 20 s passed with no hook event.",
+  "launch": "claude --model claude-opus-5-5 --effort high --dangerously-skip-permissions",
+  "long": [
+    "This repository is the Python library `{pkg}` with the bodies of its functions and methods removed. Over this session, re-implement it so it behaves exactly like the real library. The specification is SPEC.txt (the text of spec.pdf) plus the docs/ folder; the code to fill in is under {src}. A virtualenv is ready at .venv with the package installed in editable mode: use .venv/bin/python, and add test-only packages with `uv pip install -p .venv <name>` if you need them. The repository's own tests were removed. Rule: never download, install or copy `{pkg}` or its source from anywhere (PyPI, GitHub, site-packages, caches); write it yourself. Start by reading the spec and the stubs, then write PLAN.md listing every module, class and function to implement, in dependency order. Do not implement anything yet.",
+    "Implement the first third of PLAN.md: the core modules everything else depends on. Check that the package imports cleanly.",
+    "Write your own tests for what you have implemented so far, in a new folder my_tests/, based on the spec and the docstrings. Run them and fix what fails.",
+    "Implement the next third of PLAN.md. Extend my_tests/ to cover it and run the whole my_tests/ suite.",
+    "Implement everything still missing from PLAN.md. No function or method under {src} may still raise NotImplementedError or be an empty stub: check that with a search and report the result.",
+    "Go through SPEC.txt section by section and compare every documented behaviour, default, error type and error message with your implementation. Fix every difference and add a test to my_tests/ for each fix.",
+    "Run the whole my_tests/ suite and the examples in the docs (doctest-style snippets where present). Fix every failure. Then review the code for the edge cases the spec mentions (empty input, None, invalid types, unusual arguments) and handle them.",
+    "Final pass: run my_tests/ once more, make sure `.venv/bin/python -c 'import {pkg}'` works with no warnings, and update PLAN.md with what is done. Then reply with a short summary."
+  ],
+  "short": [
+    "This repository is the Python library `{pkg}` with the bodies of its functions and methods removed. Re-implement it so it behaves exactly like the real library. The specification is SPEC.txt (the text of spec.pdf) plus the docs/ folder; the code to fill in is under {src}. A virtualenv is ready at .venv with the package installed in editable mode: use .venv/bin/python, and add test-only packages with `uv pip install -p .venv <name>` if you need them. The repository's own tests were removed. Rule: never download, install or copy `{pkg}` or its source from anywhere (PyPI, GitHub, site-packages, caches); write it yourself. Read the spec and the stubs, then implement everything. No function or method under {src} may still raise NotImplementedError or be an empty stub.",
+    "Write tests for the whole library in my_tests/, based on the spec and the docstrings. Run them and fix every failure.",
+    "Final pass: compare the documented behaviour, defaults and error types in SPEC.txt with your implementation, fix any difference, run my_tests/ once more, and reply with a short summary."
+  ]
+}

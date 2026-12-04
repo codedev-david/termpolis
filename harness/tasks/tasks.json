@@ -1,0 +1,18 @@
+{
+  "source": "Commit0 (commit0_combined dataset rows, fetched 2026-12-04 on david-linux). base = stubbed tree the agent gets; reference = the real implementation, used only to fix the set of tests a correct implementation passes.",
+  "pilot": ["marshmallow", "simpy", "pyjwt", "cachetools"],
+  "tasks": [
+    {"id": "marshmallow", "class": "long", "pkg": "marshmallow", "repo": "https://github.com/commit-0/marshmallow",
+     "base": "bd290d2b49f5030a2369aedc5538cffa4815982d", "reference": "b9646e326c511c11fc07aef4aa0004c14a5d454c",
+     "python": "3.10", "install": "-e .[dev]", "requirements": [], "pip_packages": [], "test_dir": "tests/", "src_dir": "src/marshmallow/"},
+    {"id": "simpy", "class": "long", "pkg": "simpy", "repo": "https://github.com/commit-0/simpy",
+     "base": "25496719af798e5a276289279651873ea5b6e7d1", "reference": "937f488d8524c15006184979c1977e370788cac7",
+     "python": "3.10", "install": "-e .", "requirements": ["requirements-dev.txt"], "pip_packages": ["py"], "test_dir": "tests/", "src_dir": "src/simpy/"},
+    {"id": "pyjwt", "class": "long", "pkg": "jwt", "repo": "https://github.com/commit-0/pyjwt",
+     "base": "e2d08907536469bd2f00c30ccffc0b2685f2d6e8", "reference": "72ad55f6d7041ae698dc0790a690804118be50fc",
+     "python": "3.12", "install": "-e .[crypto,tests,dev]", "requirements": [], "pip_packages": [], "test_dir": "tests/", "src_dir": "jwt/"},
+    {"id": "cachetools", "class": "short", "pkg": "cachetools", "repo": "https://github.com/commit-0/cachetools",
+     "base": "a0a7e2b73f9e146b8a8f2912948b17a918e5fe83", "reference": "d7f79fcdd8129adf34954518d0b47a71ce1cab63",
+     "python": "3.10", "install": "-e .", "requirements": [], "pip_packages": [], "test_dir": "tests/", "src_dir": "src/cachetools/"}
+  ]
+}
