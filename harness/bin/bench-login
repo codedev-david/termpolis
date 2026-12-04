@@ -22,6 +22,9 @@
 # use). Any other container, running or stopped, that holds the volume makes this script refuse
 # (exit 4); the check and the create run under a host flock.
 # No host HOME, ~/.claude or credential file is ever mounted, copied, printed or read by this script.
+# FRESHNESS: every create and every sign-in prints "VOLUME <vol> CreatedAt <time> existed_before_create
+# <0|1>" and appends it (with the container, image id and mode; never the account) to
+# ~/.cache/bench/logins.log, so a fresh volume (e.g. ar-t4-home for the T4 test) can be proved fresh.
 set -euo pipefail
 name="${1:?usage: bench-login <name> [--remote|--code CODE|--status|--create-only|--rm] [--image IMG] [--mount H:C]}"; shift
 case "$name" in *[!a-z0-9-]*|-*) echo "name must be lower-case letters, digits and dashes" >&2; exit 2 ;; esac
@@ -63,9 +66,20 @@ if [ -n "$others" ]; then
   echo "Two containers on one login would race the rotating refresh token. Remove that container first." >&2
   exit 4
 fi
+vol_existed=0
+timeout 20 docker volume inspect "$vol" >/dev/null 2>&1 && vol_existed=1
+volinfo() {
+  local at img line
+  at="$(timeout 20 docker volume inspect -f '{{.CreatedAt}}' "$vol" 2>/dev/null || echo unknown)"
+  img="$(timeout 20 docker container inspect -f '{{.Image}}' "$name" 2>/dev/null || echo none)"
+  line="$(date -Is) $1 container=$name volume=$vol CreatedAt=$at existed_before_create=$vol_existed image=$img"
+  echo "VOLUME $vol CreatedAt $at existed_before_create $vol_existed"
+  echo "$line" >> "$HOME/.cache/bench/logins.log"
+}
 create() {
   timeout 120 docker run -d --name "$name" --hostname "$name" --init --shm-size=2g     --label bench.login=1 --label "bench.mounts=$mount_spec" -v "$vol:/home/bench" ${mounts[@]+"${mounts[@]}"} "$image" >/dev/null
   echo "created container $name from $image ($(docker image inspect -f '{{.Id}}' "$image")) with volume $vol"
+  volinfo create
 }
 if ! timeout 20 docker container inspect "$name" >/dev/null 2>&1; then
   create
@@ -101,11 +115,13 @@ case "$mode" in
   use) status; exit $? ;;
   status) status; exit $? ;;
   interactive)
+    volinfo login
     echo "Sign in with Claude Code's own login. Choose the Claude subscription account, open the URL,"
     echo "sign in as ${want:-the personal account}, paste the code, then type /exit."
     docker exec -it -w /home/bench/login "$name" claude || true
     status; exit $? ;;
   remote)
+    volinfo login-remote
     dx tmux kill-session -t login >/dev/null 2>&1 || true
     dx tmux new-session -d -s login -x 1000 -y 60 -c /home/bench/login claude
     url=""
@@ -123,6 +139,7 @@ case "$mode" in
     echo "Open it, sign in as ${want:-the personal account}, then: bench-login $name --code <CODE>"
     ;;
   code)
+    volinfo login-code
     dx tmux send-keys -t login -l "$code"
     dx tmux send-keys -t login Enter
     for _ in $(seq 1 30); do

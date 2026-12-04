@@ -193,8 +193,8 @@ All of these must hold, or the session is void:
 | Item | Value |
 |---|---|
 | `bench:a` image id | `sha256:f6ca69ebc9ae06ebe57396b12d8bdadf071e478e60698d46f35ead287b025c68` |
-| `bench:t4` image id | _after the 1.63.6 T4 build_ |
-| Termpolis 1.63.6 `.deb` sha256 and source SHA | _after the T4 build_ |
+| `bench:t4` image id | `sha256:9c95e4ddef594758fe10a5fa8b9fc9548b206b480d213cfb70c1166a8ec79494` (built 2026-12-04 by `bench-image` at harness `ed22dc2`, the .deb sha256 checked inside the build) |
+| Termpolis 1.63.6 `.deb` sha256 and source SHA | `dc734b3a957b738ebc18a4fe1072669b9de55dd697c3abae20112bd14bfea0b8` (`termpolis_1.63.5_amd64.deb`, 200449668 bytes; the 1.63.6 T4 build, which reports version 1.63.5), source `d97d016c210cf9369680581bbc1426811749726d` |
 | Harness commit (`bench/harness`) | _the commit that adds the drivers; recorded at the first session_ |
 | usage.py / analyze.py | the sha256 values in sections 4 and 5 |
 | tasks.json | `ed8981c259af82cd67ecd8d4db098ad124e55d51db12af3d3b48f4d553017d6c` |
