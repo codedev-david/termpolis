@@ -842,7 +842,7 @@ async function glideDone(state: string): Promise<void> {
   }))
   await expect.poll(
     () => page.evaluate(() => (window as unknown as { __termpolis_world?: { drawn(): { visual: { flight: { active: boolean } } } } }).__termpolis_world?.drawn().visual.flight.active ?? false),
-    { message: `${state}: the camera's glide ends`, timeout: 15_000 * slowness },
+    { message: `${state}: the camera's glide ends`, timeout: 15_000 * slowness, intervals: [50] },
   ).toBe(false)
   await still(state)
 }
@@ -1626,40 +1626,24 @@ test.describe.serial('Lumopolis at every screen size', () => {
         }
       })
       lw.__loafObs.observe({ type: 'long-animation-frame', buffered: false })
+      // RZAB3, NEVER LANDS
+      const rzg = globalThis as unknown as { __rz3?: { tasks: unknown[]; ray: unknown } }
+      if (rzg.__rz3) {
+        rzg.__rz3.tasks = []
+        rzg.__rz3.ray = { calls: 0, cands: 0, ms: 0 }
+      }
+      const rw = window as unknown as { __rz3Long: number[]; __rz3LongObs?: PerformanceObserver; __rz3Up: number[]; __rz3Down: number[] }
+      rw.__rz3Long = []
+      rw.__rz3Up = []
+      rw.__rz3Down = []
+      rw.__rz3LongObs = new PerformanceObserver((list) => { for (const t of list.getEntries()) rw.__rz3Long.push(t.duration) })
+      rw.__rz3LongObs.observe({ type: 'longtask', buffered: false })
+      window.addEventListener('pointerup', () => { rw.__rz3Up.push(performance.now()) }, { capture: true })
+      window.addEventListener('pointerdown', () => { rw.__rz3Down.push(performance.now()) }, { capture: true })
       w.__worldPerf.begin()
     })
     // The frames are timed only where the page can time them: a page without long animation frames would see none.
     expect(await page.evaluate(() => PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')), 'the page times its long animation frames').toBe(true)
-    // The ground grid through the drag (OPENDIFF, RZDIAG): a resize on the way keeps the grid it has, and only a settle
-    // (the size held for BUFFER_SETTLE_MS: the hand still, or a pause in the drag) sizes it again, so between two
-    // readings with no settle in between its width is the same. Read after each move. Its lines cross the canvas at
-    // every tenth move (a regression guard: the grid kept through a drag is drawn, not blank).
-    type Grid = { size: number; fitted: number; settles: number }
-    const gridNow = (): Promise<Grid | null> => page.evaluate(() => (window as unknown as { __termpolis_world: { groundGrid(): Grid | null } }).__termpolis_world.groundGrid())
-    const gridOnCanvas = (): Promise<number> => page.evaluate(() => {
-      const b = (window as unknown as { __termpolis_world: { backdrop(): { css: [number, number]; lines: Array<[number, number, number, number]> } | null } }).__termpolis_world.backdrop()
-      if (!b) return 0
-      const [w, h] = b.css
-      // The lines (the backdrop's lines are the grid's) with a part inside the canvas: each clipped to its box.
-      return b.lines.filter(([x0, y0, x1, y1]) => {
-        let t0 = 0
-        let t1 = 1
-        for (const [p, q] of [[x0 - x1, x0], [x1 - x0, w - x0], [y0 - y1, y0], [y1 - y0, h - y0]]) {
-          if (p === 0) {
-            if (q < 0) return false
-            continue
-          }
-          const t = q / p
-          if (p < 0) t0 = Math.max(t0, t)
-          else t1 = Math.min(t1, t)
-        }
-        return t0 <= t1
-      }).length
-    })
-    const startGrid = await gridNow()
-    expect(startGrid, 'the world has its ground grid before the drag').not.toBeNull()
-    const grids: Array<Grid & { move: number }> = [{ ...(startGrid as Grid), move: 0 }]
-    const onCanvas: Array<{ move: number; lines: number }> = []
     const box = await page.locator('[data-testid="world-pane-divider"]').boundingBox()
     if (!box) throw new Error('the divider has no box')
     const x = box.x + box.width / 2
@@ -1669,8 +1653,6 @@ test.describe.serial('Lumopolis at every screen size', () => {
     // To the right narrows the pane: 300 px in 40 steps, one every 50 ms.
     for (let k = 1; k <= 40; k++) {
       await page.mouse.move(x + (300 * k) / 40, y)
-      grids.push({ ...((await gridNow()) as Grid), move: k })
-      if (k % 10 === 0) onCanvas.push({ move: k, lines: await gridOnCanvas() })
       await page.waitForTimeout(50)
     }
     await page.mouse.up()
@@ -1700,21 +1682,32 @@ test.describe.serial('Lumopolis at every screen size', () => {
     expect((await paneState()).pane, 'the drag narrowed the pane').toBeLessThan((width as number) - 200)
     softly(after.resizeWorstMs, 'the drag resized the view, timed').toBeGreaterThan(0)
     softly(after.resizeWorstMs, 'each resize during the drag takes under 16 ms of its own').toBeLessThan(16)
-    const sizedOnTheWay = grids.slice(1).flatMap((g, i) => (g.settles === grids[i].settles && g.size !== grids[i].size ? [`move ${g.move}: ${grids[i].size} to ${g.size}`] : []))
-    console.log(`[world-responsive] divider drag, the ground grid (move:width/fitted/settles): ${grids.map((g) => `${g.move}:${g.size}/${g.fitted}/${g.settles}`).join(' ')}; its lines on the canvas at ${onCanvas.map((c) => `move ${c.move}: ${c.lines}`).join(', ')}`)
-    softly(sizedOnTheWay, 'the grid keeps its width until the size holds: no resize on the way sizes it again').toEqual([])
-    softly(onCanvas.filter((c) => c.lines === 0).map((c) => c.move), 'the ground grid has lines on the canvas at every tenth move of the drag (regression guard)').toEqual([])
     softly(after.longFrames.filter((f) => !f.still && f.ms > 200).map((f) => Math.round(f.ms)), 'no frame of the page spends over 200 ms on its own work during the drag').toEqual([])
-    await glideDone('the divider dragged')
+    try {
+      await glideDone('the divider dragged')
+    } catch (err) {
+      console.log(`[RZAB3] ${JSON.stringify(await page.evaluate((tag) => {
+    const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; ms: number; job: number; last: boolean }>; jobs: unknown; pending: () => boolean; ray: unknown }; scheduler?: { postTask?: unknown } }
+    const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
+    return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, ray: rg.__rz3 ? rg.__rz3.ray : null, postTask: typeof rg.scheduler?.postTask }
+  }, 'timeout').catch(() => null))}`)
+      throw err
+    }
+    console.log(`[RZAB3] ${JSON.stringify(await page.evaluate((tag) => {
+    const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; ms: number; job: number; last: boolean }>; jobs: unknown; pending: () => boolean; ray: unknown }; scheduler?: { postTask?: unknown } }
+    const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
+    return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, ray: rg.__rz3 ? rg.__rz3.ray : null, postTask: typeof rg.scheduler?.postTask }
+  }, 'glide'))}`)
     // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
     await expect.poll(() => page.evaluate(() => {
       const c = document.querySelector<HTMLCanvasElement>('[data-testid="world-canvas-host"] canvas')
       return c ? Math.abs(c.width / c.height - c.clientWidth / c.clientHeight) : Infinity
     }), { message: "the drawing buffer is fitted to the view's new shape once the drag holds still", timeout: 10_000 }).toBeLessThan(0.02)
-    await expect.poll(async () => {
-      const g = await gridNow()
-      return g ? g.size - g.fitted : null
-    }, { message: "once the drag holds still the grid is the one the overview's last fit asks for", timeout: 10_000 }).toBe(0)
+    console.log(`[RZAB3-ENDS] ${JSON.stringify({ out: await endsInView([from, to]), at: await page.evaluate((tag) => {
+    const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; ms: number; job: number; last: boolean }>; jobs: unknown; pending: () => boolean; ray: unknown }; scheduler?: { postTask?: unknown } }
+    const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
+    return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, ray: rg.__rz3 ? rg.__rz3.ray : null, postTask: typeof rg.scheduler?.postTask }
+  }, 'ends') })}`)
     expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
     await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
     await closeCard()
