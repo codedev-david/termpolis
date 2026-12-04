@@ -259,6 +259,17 @@ describe('backdrop (what the painted check must not take for background)', () =>
     r.dispose()
   })
 
+  it('before the first draw (a viewer made, its world still loading) there is no ground grid: no lines', () => {
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    const b = r.backdrop()
+    expect(b.css).toEqual([800, 600])
+    expect(b.lines).toEqual([])
+    r.draw(smallCity(), emptyText(), false)
+    h.frames.step()
+    expect(r.backdrop().lines.length).toBeGreaterThan(0)
+    r.dispose()
+  })
+
   it('no dust where the tier draws none (flat)', () => {
     const r = opened()
     const withDust = r.backdrop().discs.length

@@ -3767,9 +3767,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const gl = renderer.getContext()
       const out = backdropOf(camera, [width, height], [gl.drawingBufferWidth, gl.drawingBufferHeight], renderer.getPixelRatio())
       for (const o of [grid, stars, dust]) o?.updateWorldMatrix(true, false)
-      if (grid?.visible) out.segments(grid.geometry.getAttribute('position'), grid.matrixWorld)
+      // No grid before the first draw (a viewer made while its world loads: createWorldViewer redraw). The grid and the stars are never hidden.
+      if (grid) out.segments(grid.geometry.getAttribute('position'), grid.matrixWorld)
       // The live materials and draw ranges: fitOverview rescales the stars, fitDust sets how many dust points are drawn.
-      if (stars.visible) out.points(starGeo.getAttribute('position'), stars.matrixWorld, starMat, Math.min(starGeo.drawRange.count, starGeo.getAttribute('position').count))
+      out.points(starGeo.getAttribute('position'), stars.matrixWorld, starMat, Math.min(starGeo.drawRange.count, starGeo.getAttribute('position').count))
       if (dust.visible) out.points(dustGeo.getAttribute('position'), dust.matrixWorld, dustMat, Math.min(dustGeo.drawRange.count, dustDrawn))
       for (const layer of [world, changeLayer, batchLayer]) out.layer(layer)
       return out.geometry
