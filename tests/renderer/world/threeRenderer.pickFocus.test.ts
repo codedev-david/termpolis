@@ -4,7 +4,7 @@
 // focus, a hover and a selection dim and light the parts.
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
-import { BUFFER_SETTLE_MS, createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { BUFFER_SETTLE_MS, createThreeRenderer, SEARCH_SLICE_MS, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { focusOpacity } from '../../../src/renderer/src/world/engine/interaction'
 import { LABEL_MIN_OPACITY } from '../../../src/renderer/src/world/engine/viewMath'
@@ -1022,6 +1022,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       settle()
       expect(n.count()).toBe(0) // a hidden view is not checked
       resized(440, 600) // shown again, narrower: drawn at once, no settle to wait for
+      vi.advanceTimersByTime(0) // the check's search runs in the tasks right after the resize's (SEARCH_SLICE_MS)
       settle()
       expect(n.count()).toBeGreaterThan(0)
       for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
@@ -1053,5 +1054,201 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     expect(Math.abs(back.dist - fresh.dist) / fresh.dist).toBeLessThan(0.02)
     expect(angle(back.dir, fresh.dir)).toBeLessThan(3)
     r.dispose()
+  })
+
+  // ---- The settle's search, in slices after it (OPENDIFF, sliced search; ruling 2026-12-04 09:31Z) ----
+  // Once a drag holds, the settle only checks the kept look: a look that fails there owes a search, which runs in
+  // slices of SEARCH_SLICE_MS each, in tasks of their own after the settle's (a zero timer here: jsdom schedules no
+  // tasks), so no task of the drag's end carries a whole search. The camera's flight counts as under way while one is
+  // owed (an e2e's glideDone waits for it), and a resize, a panel's change, a new framing or layout, or the view closed
+  // drops it: no step of a dropped search runs after, nor does it move the camera.
+
+  /** Runs the zero timers that carry the search's slices, one task each: how many ran. */
+  const drain = (): number => {
+    let k = 0
+    while (vi.getTimerCount() > 0 && k < 10000) { vi.advanceTimersToNextTimer(); k++ }
+    return k
+  }
+  /** performance.now moves `step` ms each time it is read (the frames' clock with it), 0: it stands still. */
+  const clock = (step: number): void => {
+    vi.mocked(performance.now).mockImplementation(() => { h.frames.advance(step); return h.frames.now })
+  }
+  /** The tower world dragged from 800x600 to 440x600, where the re-aimed look hides p, and the settle run alone: a search owed. */
+  const owedSearch = async (): Promise<{ r: ThreeRenderer; resized: (w: number, hgt: number) => void; n: { count: () => number } }> => {
+    const n = searches()
+    const { r, resized } = await dragged(800, 600)
+    n.count()
+    dragTo440(r, resized)
+    vi.advanceTimersToNextTimer() // the settle, and nothing after it
+    expect(n.count()).toBe(0) // the settle's task searches nothing: it found the look hides p, and owes the search
+    expect(r.motionState().flight.active).toBe(true) // the search owed counts as a flight under way
+    return { r, resized, n }
+  }
+  /** Calls to Object3D.lookAt from here on: each step of a search aims its scout camera (endsHidden); the timers alone draw no frame. */
+  const aims = (): { count: () => number } => {
+    const spy = vi.spyOn(THREE.Object3D.prototype, 'lookAt')
+    const from = spy.mock.calls.length
+    return { count: () => spy.mock.calls.length - from }
+  }
+
+  it('once a drag holds, the settle searches nothing in its own task: the search runs in the tasks after it, and the flight is under way till it lands', async () => {
+    const { r, n } = await owedSearch()
+    try {
+      expect(drain()).toBeGreaterThan(0)
+      expect(n.count()).toBe(1) // one search, after the settle
+      expect(r.motionState().flight.active).toBe(true) // the camera now glides to the look it found
+      settle()
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
+      expect(r.motionState().flight.active).toBe(false)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it(`each slice of the search stops once SEARCH_SLICE_MS has passed, and the slices find the same look however the time falls`, async () => {
+    const looks: Array<{ dist: number; dir: V }> = []
+    const slices: number[] = []
+    // A clock that stands still: one slice runs it all. One over the budget at each read: one step a slice. Half the
+    // budget and a little: two steps a slice.
+    for (const step of [0, SEARCH_SLICE_MS + 1, SEARCH_SLICE_MS / 2 + 1]) {
+      const { r } = await owedSearch()
+      try {
+        clock(step)
+        slices.push(drain())
+        clock(0)
+        settle()
+        for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600 (clock ${step})`).not.toBeNull()
+        looks.push(pose(r))
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const [still, steps, halves] = slices
+    expect(still).toBe(1)
+    expect(steps).toBeGreaterThan(4) // the setup and every look tried: a step each
+    expect(halves).toBe(Math.ceil(steps / 2))
+    for (const look of looks.slice(1)) {
+      expect(Math.abs(look.dist - looks[0].dist)).toBeLessThan(1e-9)
+      expect(angle(look.dir, looks[0].dir)).toBeLessThan(1e-6)
+    }
+  })
+
+  it('a resize while the search is owed drops it: no step of it runs after, and the size that holds next searches again', async () => {
+    const { r, resized } = await owedSearch()
+    try {
+      clock(SEARCH_SLICE_MS + 1)
+      vi.advanceTimersToNextTimer() // two slices: the setup and the first look tried
+      vi.advanceTimersToNextTimer()
+      clock(0)
+      resized(600, 600) // the divider moves on
+      const n = aims()
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS - 1) // the dropped search's next slice comes, and stops
+      expect(n.count()).toBe(0)
+      expect(vi.getTimerCount()).toBe(1) // the new settle only
+      settle()
+      expect(r.motionState().flight.active).toBe(false)
+      vi.advanceTimersByTime(1) // the size holds
+      drain()
+      settle()
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 600x600`).not.toBeNull()
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('the view closed while the search is owed drops it: no step of it runs after', async () => {
+    const { r } = await owedSearch()
+    try {
+      r.dispose()
+      const n = aims()
+      vi.advanceTimersByTime(1000)
+      expect(n.count()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the card closed while the search is owed drops it: no step of it runs after, and the flight is not left under way', async () => {
+    const { r } = await owedSearch()
+    try {
+      r.setCardReserve(0, 0)
+      const n = aims()
+      vi.advanceTimersByTime(1000)
+      expect(n.count()).toBe(0)
+      settle()
+      expect(r.motionState().flight.active).toBe(false)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a new layout before the size holds leaves no look kept: the settle owes the whole search, and runs it after its own task', async () => {
+    const n = searches()
+    const { r, resized } = await dragged(800, 600)
+    try {
+      n.count()
+      dragTo440(r, resized)
+      r.setExploded(null) // laid out again: the kept look is dropped
+      vi.advanceTimersToNextTimer() // the settle
+      expect(n.count()).toBe(0)
+      expect(r.motionState().flight.active).toBe(true)
+      drain()
+      expect(n.count()).toBe(1)
+      settle()
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  describe('where the browser schedules tasks (scheduler.postTask)', () => {
+    /** A scheduler whose posted tasks wait in `posted` till run. */
+    const scheduler = (): Array<{ fn: () => void; priority: unknown }> => {
+      const posted: Array<{ fn: () => void; priority: unknown }> = []
+      vi.stubGlobal('scheduler', { postTask: (fn: () => void, o?: { priority?: unknown }) => { posted.push({ fn, priority: o?.priority }); return Promise.resolve() } })
+      return posted
+    }
+    const run = (posted: Array<{ fn: () => void }>): number => {
+      let k = 0
+      while (posted.length > 0 && k < 10000) { (posted.shift() as { fn: () => void }).fn(); k++ }
+      return k
+    }
+
+    it('the slices are posted as user-visible tasks, not timers, and find both ends', async () => {
+      const posted = scheduler()
+      const { r } = await owedSearch()
+      try {
+        expect(vi.getTimerCount()).toBe(0) // no slice waits on a timer
+        expect(posted.map((p) => p.priority)).toEqual(['user-visible'])
+        expect(run(posted)).toBeGreaterThan(0)
+        settle()
+        for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
+        expect(r.motionState().flight.active).toBe(false)
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('a resize while the search is owed drops it there too: its posted slice runs no step and posts no other', async () => {
+      const posted = scheduler()
+      const { r, resized } = await owedSearch()
+      try {
+        resized(600, 600)
+        const n = aims()
+        expect(run(posted)).toBe(1)
+        expect(n.count()).toBe(0)
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
   })
 })
