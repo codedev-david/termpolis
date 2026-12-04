@@ -1753,7 +1753,7 @@ describe('TerminalPane', () => {
     // on by itself, and Retry asks Claude once per click, never in a loop.
     it('KNOWN-LIMIT AR-DEDUP: a handoff that memory dedups to an older note fails plainly with Retry; nothing quit, nothing goes on by itself', async () => {
       vi.useFakeTimers()
-      const ID = 'mem-1762600000000-7-dedup0'
+      const ID = 'mem-1762600000000-7-dedd00'
       osSaysShellAlone(false, true)
       exitPrints(`Saved the handoff as ${ID}`)
       const api = relayApi({ relayPrepare: vi.fn(async (..._a: unknown[]) => ({ ok: false, reason: 'old-note' })) })

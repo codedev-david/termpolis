@@ -15,6 +15,9 @@ import { initSwarmMemory, memoryWrite, memoryNoteById, _resetForTests, _setEmbed
 import { createRelayService } from '../../src/main/relayService'
 
 const NOTE = 'Handoff from session s-1. Goal: the e2e relay. Done: the first part. Next step: check the receipt. Files: e2e/auto-relay.spec.ts.'
+// Real clock values: the relay takes only ids shaped mem-<10+ digit ms>-<seq>-<6 hex>, as memory writes them.
+const T1 = 1_764_790_000_000
+const T2 = T1 + 60_000
 let tmpDir: string
 
 beforeEach(() => {
@@ -39,26 +42,26 @@ function relay() {
 
 describe('KNOWN-LIMIT AR-DEDUP: a handoff memory dedups to an older note', () => {
   it('the same words written again come back as the first note, and the relay refuses it as older with nothing pending', async () => {
-    vi.setSystemTime(1_000_000)
+    vi.setSystemTime(T1)
     const first = await memoryWrite({ agentId: 'claude', kind: 'note', content: NOTE })
-    vi.setSystemTime(2_000_000)
+    vi.setSystemTime(T2)
     const askedAt = Date.now()
     const again = await memoryWrite({ agentId: 'claude', kind: 'note', content: NOTE })
     expect(again.id).toBe(first.id)
-    expect(again.ts).toBe(1_000_000)
+    expect(again.ts).toBe(T1)
     const { svc, pendingFiles } = relay()
     expect(await svc.prepare('term-1', again.id, 'old-sid', askedAt)).toEqual({ ok: false, reason: 'old-note' })
     expect(pendingFiles()).toEqual([])
   })
 
   it('a handoff with new words is a new note written during the ask, and the relay takes it', async () => {
-    vi.setSystemTime(1_000_000)
+    vi.setSystemTime(T1)
     const first = await memoryWrite({ agentId: 'claude', kind: 'note', content: NOTE })
-    vi.setSystemTime(2_000_000)
+    vi.setSystemTime(T2)
     const askedAt = Date.now()
-    const fresh = await memoryWrite({ agentId: 'claude', kind: 'note', content: `${NOTE} Written for ask 2 at 1970-01-01T00:33:20.000Z.` })
+    const fresh = await memoryWrite({ agentId: 'claude', kind: 'note', content: `${NOTE} Written for ask 2 at ${new Date(T2).toISOString()}.` })
     expect(fresh.id).not.toBe(first.id)
-    expect(fresh.ts).toBe(2_000_000)
+    expect(fresh.ts).toBe(T2)
     const { svc, pendingFiles } = relay()
     expect(await svc.prepare('term-1', fresh.id, 'old-sid', askedAt)).toMatchObject({ ok: true })
     expect(pendingFiles()).toHaveLength(1)
