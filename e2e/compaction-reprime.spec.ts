@@ -54,7 +54,7 @@ test.beforeAll(async () => {
       `--user-data-dir=${isolatedUserData}`,
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     ],
-    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', TERMPOLIS_TEST_AGENT_HOME: agentHome },
+    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', TERMPOLIS_TEST_AGENT_HOME: agentHome, TERMPOLIS_SHELLFLAKE_DIAG_FILE: path.join(isolatedUserData, 'shellflake-diag.jsonl') }, // SHELLFLAKE :425 diag (diag branch only)
   })
   page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
@@ -392,16 +392,28 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
   test.skip(process.platform !== 'win32', 'Windows reads the console; Unix asks ps and pgrep (unit-tested)')
 
   const ID = 'e2e-shell-alone-cmd'
+  // SHELLFLAKE :425 diag (diag branch only, never lands): when the test wrote, the pane just after the Ctrl+C, and how far
+  // into the app's diag file (main's writes and asks, the helper's lists with image names) the last print reached.
+  const diagT: Record<string, number> = {}
+  let paneAfterCtrlC: unknown = null
+  let diagOffset = 0
 
   /** Ask until the answer is `want` (the console takes a moment to show a program starting or ending). */
   async function aloneBecomes(want: boolean): Promise<boolean | null> {
     return page.evaluate(async ({ id, want: w }) => {
       const api = (window as any).termpolis
       let last: boolean | null = null
+      const asks = ((window as any).__shellAloneAsks = (window as any).__shellAloneAsks || [])
       for (let i = 0; i < 40; i++) { // up to ~40 s: the helper takes 1-2 s a try
+        const t0 = Date.now()
         const r = await api.terminalShellAlone(id)
         last = r && r.success ? r.data : null
+        const ask: Record<string, unknown> = { t0, at: Date.now(), want: w, reply: r }
+        asks.push(ask)
         if (last === w) return last
+        // the pane only on an ask that goes round again, so the diag adds nothing between the answer and the test's return
+        ask.pane = await api.readTerminalBuffer(id).then((b: any) => b && b.success && b.data ? String(b.data.output).slice(-400) : b, (e: unknown) => String(e))
+        ask.paneAt = Date.now()
         await new Promise((res) => setTimeout(res, 500))
       }
       return last
@@ -418,16 +430,52 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
   })
 
   test('answers false while a program runs on the shell\'s console', async () => {
+    diagT.write421a = Date.now()
     await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, '%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r'), ID) // Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
+    diagT.write421b = Date.now()
     expect(await aloneBecomes(false)).toBe(false)
   })
 
   test('answers true again once that program has ended', async () => {
+    diagT.ctrlcA = Date.now()
     await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, '\x03'), ID)
+    diagT.ctrlcB = Date.now()
+    paneAfterCtrlC = await page.evaluate(async (id) => {
+      const b = await (window as any).termpolis.readTerminalBuffer(id).catch((e: unknown) => String(e))
+      return { at: Date.now(), pane: b && b.success && b.data ? String(b.data.output).slice(-400) : b }
+    }, ID).catch((e: unknown) => String(e))
     expect(await aloneBecomes(true)).toBe(true)
   })
 
   test('closes the terminal', async () => {
     await page.evaluate((id) => (window as any).termpolis.killTerminal(id), ID)
+  })
+
+  // SHELLFLAKE :425 diagnostic (diag branch only, never lands), every test of this block, pass or fail: the asks since the last
+  // print (reply, and the pane on each ask that went round again), the test's write times, the pane just after the Ctrl+C,
+  // the shell's pane now, the console-list counters, and the app's diag lines since the last print. Asserts nothing, waits for nothing.
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+  test.afterEach(async ({}, testInfo) => {
+    const file = path.join(isolatedUserData, 'shellflake-diag.jsonl')
+    let lines: string[] = []
+    try {
+      const all = fs.readFileSync(file, 'utf8')
+      lines = all.slice(diagOffset).split('\n').filter((l) => l.length > 0)
+      diagOffset = all.length
+    } catch (e) {
+      lines = [`(no diag file: ${String(e)})`]
+    }
+    if (testInfo.title.startsWith('opens')) return
+    const seen = await page.evaluate(async (id) => {
+      const api = (window as any).termpolis
+      const buf = await api.readTerminalBuffer(id).catch((e: unknown) => ({ success: false, error: String(e) }))
+      const diag = await api.collectDiagnostics().catch((e: unknown) => ({ success: false, error: String(e) }))
+      const asks = (window as any).__shellAloneAsks || []
+      ;(window as any).__shellAloneAsks = []
+      return { now: Date.now(), output: buf && buf.success && buf.data ? String(buf.data.output).slice(-600) : buf, asks, diag }
+    }, ID).catch((e: unknown) => ({ error: String(e) }))
+    const { diag, ...rest } = seen as { diag?: unknown }
+    const consoleList = JSON.stringify(diag ?? null).match(/"consoleList":\{[^}]*\}/)
+    console.log(`SHELLFLAKE-425-DIAG ${JSON.stringify({ test: testInfo.title, status: testInfo.status, retry: testInfo.retry, duration: testInfo.duration, diagT, paneAfterCtrlC: testInfo.title.startsWith('answers true again') ? paneAfterCtrlC : undefined, ...rest, consoleList: consoleList ? consoleList[0] : null, keptEnv: process.env.TERMPOLIS_CONSOLE_LIST_KEPT ?? null, appDiag: lines })}`)
   })
 })

@@ -144,7 +144,7 @@ import {
 } from './terminalOutputBuffer'
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
 import { proofView } from './agentProof'
-import { spawnTerminal, killTerminal, writeToTerminal, noteTerminalWritten, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, terminalBaselineReady, shellAloneSince, terminalInputHolder, announceAgent, noteLaunch, terminalPromptState, terminalShellKind, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal, setTerminalPalette, setAppMouseControl } from './terminalManager'
+import { shellflakeWriteDiag, spawnTerminal, killTerminal, writeToTerminal, noteTerminalWritten, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, terminalBaselineReady, shellAloneSince, terminalInputHolder, announceAgent, noteLaunch, terminalPromptState, terminalShellKind, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal, setTerminalPalette, setAppMouseControl } from './terminalManager'
 import { isAnswerPalette, TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries'
 import { bootAnswerHost, shutdownAnswerHost } from './answerHostClient'
 import { inProcessAnswers } from './answerFallback'
@@ -1322,6 +1322,7 @@ ipcMain.on('terminal:write', traceTerminalWrite((_, { id, data, key }: { id: str
  * come here unwritten (ptyHost.ts).
  */
 function handleTerminalWrite(id: string, data: string, key: string | undefined, written = false): void {
+  shellflakeWriteDiag(id, data, written) // SHELLFLAKE :425 diag (diag branch only)
   noteTyping() // background work (conversation ingest, the indexer) stands aside for 500 ms after this
   if (process.env.NODE_ENV === 'test') __testTerminalWrites.push({ id, data })
   // A switch is typing into it itself (accountSwitch.ts, R7): nothing else may meanwhile. The model

@@ -31,6 +31,28 @@ if (process.env.TERMPOLIS_CONSOLE_LIST_NORMAL !== '0') {
   }
 }
 const loadList = (lib) => require(path.join(lib, 'utils')).loadNativeModule('conpty_console_list').module
+// SHELLFLAKE :425 diag (diag branch only, never lands; CI only: the e2e sets TERMPOLIS_SHELLFLAKE_DIAG_FILE). After the answer
+// has been printed, the image name of each pid in the list, looked up by a DETACHED child (no console, so it can never
+// join the terminal's console list), and one JSON line appended to the file. `t`: when the list was read.
+const shellflakeDiag = (seq, pid, list, t) => {
+  const file = process.env.TERMPOLIS_SHELLFLAKE_DIAG_FILE
+  if (!file) return
+  const write = (o) => { try { require('fs').appendFileSync(file, JSON.stringify(o) + '\n') } catch (e) { /* diag only */ } }
+  try {
+    require('child_process').execFile('tasklist.exe', ['/FO', 'CSV', '/NH'], { windowsHide: true, detached: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
+      const names = {}
+      if (!err) {
+        for (const line of String(out).split(/\r?\n/)) {
+          const m = line.match(/^"([^"]*)","(\d+)"/)
+          if (m && list.includes(parseInt(m[2], 10))) names[m[2]] = m[1]
+        }
+      }
+      write({ src: 'helper', seq, pid, t, named: Date.now(), self: process.pid, list, names, err: err ? String(err.message || err) : undefined })
+    })
+  } catch (e) {
+    write({ src: 'helper', seq, pid, t, self: process.pid, list, err: String((e && e.message) || e) })
+  }
+}
 if (process.env.TERMPOLIS_CONSOLE_LIST_SERVE === '1') {
   let native
   try {
@@ -51,7 +73,10 @@ if (process.env.TERMPOLIS_CONSOLE_LIST_SERVE === '1') {
       buf = buf.slice(i + 1)
       if (!Number.isInteger(seq)) continue
       try {
-        say({ seq, self: process.pid, list: native.getConsoleProcessList(pid) })
+        const list = native.getConsoleProcessList(pid)
+        const t = Date.now()
+        say({ seq, self: process.pid, list })
+        shellflakeDiag(seq, pid, list, t)
       } catch (e) {
         say({ seq, error: String((e && e.message) || e) })
       }

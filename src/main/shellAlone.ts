@@ -1,4 +1,5 @@
 import { createRequire } from 'module'
+import { appendFile } from 'fs'
 import { basename, dirname } from 'path'
 import { execCaptureOffThread } from './procClient'
 import { ensureConsoleListHelper } from './consoleListHelper'
@@ -66,6 +67,7 @@ async function aloneOnConsole(pid: number, executable: string, fresh: boolean): 
   if (own === null) return null
   // TERMPOLIS_CONSOLE_LIST_INPROC=1 (consoleListInProc.ts): the 1.54.4 read, node-pty's helper forked from main.
   const attached = consoleListInProc() ? await forkConsoleList(pid, CONSOLE_LIST_TIMEOUT_MS) : await (fresh ? readConsole(pid) : consoleProcesses(pid, own))
+  if (fresh) shellflakeDiag({ src: 'askFresh', pid, t1: Date.now(), list: attached })
   return attached === null || !attached.includes(pid) ? null : attached.length <= own
 }
 
@@ -164,7 +166,19 @@ export function _resetShellAloneForTests(): void {
  *  only delays seeing an exit, which the quit loop asks again for. */
 function consoleProcesses(pid: number, own: number): Promise<number[] | null> {
   const busy = (list: number[] | null): boolean => list !== null && list.includes(pid) && list.length > own
-  return consoleLists.run(`shellAlone:${pid}`, CONSOLE_LIST_SHARE_MS, () => readConsole(pid), busy)
+  // SHELLFLAKE :425 diag (diag branch only, never lands): each ask, whether it ran the helper or shared a held answer.
+  const t0 = Date.now()
+  let ran = false
+  const p = consoleLists.run(`shellAlone:${pid}`, CONSOLE_LIST_SHARE_MS, () => { ran = true; return readConsole(pid) }, busy)
+  void p.then((list) => shellflakeDiag({ src: 'ask', pid, t0, t1: Date.now(), ran, list }), (e) => shellflakeDiag({ src: 'ask', pid, t0, t1: Date.now(), ran, err: String(e) }))
+  return p
+}
+
+/** SHELLFLAKE :425 diag (diag branch only, never lands): one JSON line to TERMPOLIS_SHELLFLAKE_DIAG_FILE when the e2e sets it. */
+export function shellflakeDiag(o: Record<string, unknown>): void {
+  const f = process.env.TERMPOLIS_SHELLFLAKE_DIAG_FILE
+  if (!f) return
+  appendFile(f, JSON.stringify(o) + '\n', () => undefined)
 }
 
 async function readConsole(pid: number): Promise<number[] | null> {
