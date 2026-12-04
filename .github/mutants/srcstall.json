@@ -1,0 +1,431 @@
+[
+  {
+    "id": "cap-3001",
+    "file": "src/main/watchGuard.ts",
+    "find": "SHED_WATCH_CAP_MS = 3000",
+    "replace": "SHED_WATCH_CAP_MS = 3001",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "runs ONCE, CAP after it arrived"
+    ]
+  },
+  {
+    "id": "cap-off-by-one",
+    "file": "src/main/watchGuard.ts",
+    "find": "heldSince + limit - now()",
+    "replace": "heldSince + limit + 1 - now()",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "runs ONCE, CAP after it arrived"
+    ]
+  },
+  {
+    "id": "mass-cap-29999",
+    "file": "src/main/watchGuard.ts",
+    "find": "SHED_WATCH_MASS_CAP_MS = 30_000",
+    "replace": "SHED_WATCH_MASS_CAP_MS = 29_999",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "the ceilings"
+    ]
+  },
+  {
+    "id": "mass-uses-cap",
+    "file": "src/main/watchGuard.ts",
+    "find": "cls === 'mass' ? caps.massCapMs : caps.capMs",
+    "replace": "caps.capMs",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "a change its owner calls mass"
+    ]
+  },
+  {
+    "id": "mass-not-above-cap",
+    "file": "src/main/watchGuard.ts",
+    "find": "mass > cap ? mass : cap",
+    "replace": "mass >= 0 ? mass : cap",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "carry none"
+    ]
+  },
+  {
+    "id": "cap-zero-allowed",
+    "file": "src/main/watchGuard.ts",
+    "find": "cap <= 0) return null",
+    "replace": "cap < 0) return null",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "carry none"
+    ]
+  },
+  {
+    "id": "resume-keeps-caps",
+    "file": "src/main/watchGuard.ts",
+    "find": "shedCaps = paused ? validCaps(opts) : null",
+    "replace": "shedCaps = validCaps(opts)",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "carry none"
+    ]
+  },
+  {
+    "id": "first-event-not-kept",
+    "file": "src/main/watchGuard.ts",
+    "find": "if (heldSince === null) heldSince = now()",
+    "replace": "heldSince = now()",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "counts from the FIRST held event"
+    ]
+  },
+  {
+    "id": "run-keeps-held",
+    "file": "src/main/watchGuard.ts",
+    "find": "    heldSince = null\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "runs ONCE, CAP after it arrived"
+    ]
+  },
+  {
+    "id": "note-paused-no-cap",
+    "file": "src/main/watchGuard.ts",
+    "find": "if (paused) {\n        armCap()\n        return",
+    "replace": "if (paused) {\n        return",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "runs ONCE, CAP after it arrived"
+    ]
+  },
+  {
+    "id": "async-end-no-rearm",
+    "file": "src/main/watchGuard.ts",
+    "find": "if (paused) armCap() // what arrived",
+    "replace": "if (paused) void 0 // what arrived",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "its end re-arms the cap"
+    ]
+  },
+  {
+    "id": "running-not-skipped",
+    "file": "src/main/watchGuard.ts",
+    "find": "!caps || disposed || running || heldSince === null",
+    "replace": "!caps || disposed || heldSince === null",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "a handler still running gets no second run"
+    ]
+  },
+  {
+    "id": "pause-no-cap-for-waiting",
+    "file": "src/main/watchGuard.ts",
+    "find": "    armCap() // under the governor's caps",
+    "replace": "    void 0 // under the governor's caps",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "an event already waiting when SHED starts"
+    ]
+  },
+  {
+    "id": "resume-keeps-cap-timer",
+    "file": "src/main/watchGuard.ts",
+    "find": "    clear() // a pending cap",
+    "replace": "    void 0 // a pending cap",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "SHED ending cancels the pending cap first"
+    ]
+  },
+  {
+    "id": "gap-ignored",
+    "file": "src/main/watchGuard.ts",
+    "find": "heldSince + limit - now(), gapLeft(), spacing)",
+    "replace": "heldSince + limit - now(), spacing)",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "still keeps the gap since the last run"
+    ]
+  },
+  {
+    "id": "flooding-capped",
+    "file": "src/main/watchGuard.ts",
+    "find": "if (flooding()) return null",
+    "replace": "if (false) return null",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "a flooding gate gets no capped run"
+    ]
+  },
+  {
+    "id": "defer-capped",
+    "file": "src/main/watchGuard.ts",
+    "find": "if (cls === 'defer') return null",
+    "replace": "void cls",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "defer \\(a storm overflowed"
+    ]
+  },
+  {
+    "id": "throwing-owner-defers",
+    "file": "src/main/watchGuard.ts",
+    "find": "return 'cap' // an owner that cannot say",
+    "replace": "return 'defer' // an owner that cannot say",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "an owner whose shedClass throws"
+    ]
+  },
+  {
+    "id": "spacing-0",
+    "file": "src/main/watchGuard.ts",
+    "find": "SHED_CAPPED_RUN_SPACING_MS = 250",
+    "replace": "SHED_CAPPED_RUN_SPACING_MS = 0",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "at least 250 ms apart across the whole process"
+    ]
+  },
+  {
+    "id": "spacing-ignored",
+    "file": "src/main/watchGuard.ts",
+    "find": "gapLeft(), spacing)",
+    "replace": "gapLeft())",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "at least 250 ms apart across the whole process"
+    ]
+  },
+  {
+    "id": "spacing-not-recorded",
+    "file": "src/main/watchGuard.ts",
+    "find": "    lastCappedRunAt = now()\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "at least 250 ms apart across the whole process"
+    ]
+  },
+  {
+    "id": "spacing-not-reset",
+    "file": "src/main/watchGuard.ts",
+    "find": "if (!paused) lastCappedRunAt = Number.NEGATIVE_INFINITY",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/watchGuard.test.ts",
+      "-t",
+      "runs ONCE, CAP after it arrived|counts from the FIRST held event"
+    ]
+  },
+  {
+    "id": "mass-files-33",
+    "file": "src/main/codeWatch.ts",
+    "find": "export const SHED_MASS_FILES = 32",
+    "replace": "export const SHED_MASS_FILES = 33",
+    "tests": [
+      "tests/electron/codeWatchGuard.test.ts",
+      "-t",
+      "is a mass change, held up to MASS_CAP"
+    ]
+  },
+  {
+    "id": "mass-files-ge",
+    "file": "src/main/codeWatch.ts",
+    "find": "changed.size + appeared.size > SHED_MASS_FILES",
+    "replace": "changed.size + appeared.size >= SHED_MASS_FILES",
+    "tests": [
+      "tests/electron/codeWatchGuard.test.ts",
+      "-t",
+      "is a mass change, held up to MASS_CAP"
+    ]
+  },
+  {
+    "id": "resweep-not-mass",
+    "file": "src/main/codeWatch.ts",
+    "find": "resweep || changed.size + appeared.size > SHED_MASS_FILES ? 'mass'",
+    "replace": "changed.size + appeared.size > SHED_MASS_FILES ? 'mass'",
+    "tests": [
+      "tests/electron/codeWatchGuard.test.ts",
+      "-t",
+      "a nested repository learned during SHED"
+    ]
+  },
+  {
+    "id": "overflow-not-defer",
+    "file": "src/main/codeWatch.ts",
+    "find": "if (streamOverflow) return 'defer'",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/codeWatchGuard.test.ts",
+      "-t",
+      "an overflow"
+    ]
+  },
+  {
+    "id": "overflow-sticks",
+    "file": "src/main/codeWatch.ts",
+    "find": "      streamOverflow = false\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/codeWatchGuard.test.ts",
+      "-t",
+      "and it does not stick"
+    ]
+  },
+  {
+    "id": "overflow-never-set",
+    "file": "src/main/codeWatch.ts",
+    "find": "        streamOverflow = true",
+    "replace": "        void 0",
+    "tests": [
+      "tests/electron/codeWatchGuard.test.ts",
+      "-t",
+      "an overflow"
+    ]
+  },
+  {
+    "id": "shed-pause-no-caps",
+    "file": "src/main/shedRegistrations.ts",
+    "find": "t.setWatchGatesPaused(true, { capMs: SHED_WATCH_CAP_MS, massCapMs: SHED_WATCH_MASS_CAP_MS })",
+    "replace": "t.setWatchGatesPaused(true)",
+    "tests": [
+      "tests/electron/shedRegistrations.test.ts",
+      "-t",
+      "pauses the watch gates WITH"
+    ]
+  },
+  {
+    "id": "client-replay-no-caps",
+    "file": "src/main/watchClient.ts",
+    "find": "paused: true, ...gatesCaps }] : []",
+    "replace": "paused: true }] : []",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "forwards the SHED caps"
+    ]
+  },
+  {
+    "id": "client-post-no-caps",
+    "file": "src/main/watchClient.ts",
+    "find": "staggerMs: opts.staggerMs, ...gatesCaps })",
+    "replace": "staggerMs: opts.staggerMs })",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "forwards the SHED caps"
+    ]
+  },
+  {
+    "id": "client-caps-stale",
+    "file": "src/main/watchClient.ts",
+    "find": "      gatesCaps = {}\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "forwards the SHED caps"
+    ]
+  },
+  {
+    "id": "host-drops-cap",
+    "file": "src/main/watchHost.ts",
+    "find": "...(typeof m.capMs === 'number' ? { capMs: m.capMs } : {}),",
+    "replace": "",
+    "tests": [
+      "tests/electron/watchHost.test.ts",
+      "-t",
+      "gates carries the SHED caps"
+    ]
+  },
+  {
+    "id": "host-drops-mass",
+    "file": "src/main/watchHost.ts",
+    "find": "...(typeof m.massCapMs === 'number' ? { massCapMs: m.massCapMs } : {}),",
+    "replace": "",
+    "tests": [
+      "tests/electron/watchHost.test.ts",
+      "-t",
+      "gates carries the SHED caps"
+    ]
+  },
+  {
+    "id": "hook-packaged",
+    "file": "src/main/shedTestHook.ts",
+    "find": "if (packaged || env.NODE_ENV",
+    "replace": "if (env.NODE_ENV",
+    "tests": [
+      "tests/electron/shedTestHook.test.ts",
+      "-t",
+      "is inert"
+    ]
+  },
+  {
+    "id": "hook-any-node-env",
+    "file": "src/main/shedTestHook.ts",
+    "find": "packaged || env.NODE_ENV !== 'test' ||",
+    "replace": "packaged ||",
+    "tests": [
+      "tests/electron/shedTestHook.test.ts",
+      "-t",
+      "is inert"
+    ]
+  },
+  {
+    "id": "hook-any-value",
+    "file": "src/main/shedTestHook.ts",
+    "find": "env[FORCE_SHED_ENV] !== '1'",
+    "replace": "!env[FORCE_SHED_ENV]",
+    "tests": [
+      "tests/electron/shedTestHook.test.ts",
+      "-t",
+      "is inert"
+    ]
+  },
+  {
+    "id": "hook-truthy-on",
+    "file": "src/main/shedTestHook.ts",
+    "find": "setShed(on === true)",
+    "replace": "setShed(Boolean(on))",
+    "tests": [
+      "tests/electron/shedTestHook.test.ts",
+      "-t",
+      "true only"
+    ]
+  },
+  {
+    "id": "hook-unbound",
+    "file": "src/main/shedTestHook.ts",
+    "find": "(on) => shedRegistry.setShed(on))",
+    "replace": "(on) => on)",
+    "tests": [
+      "tests/electron/shedTestHook.test.ts",
+      "-t",
+      "drives the governor"
+    ]
+  }
+]
