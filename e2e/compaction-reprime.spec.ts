@@ -54,7 +54,7 @@ test.beforeAll(async () => {
       `--user-data-dir=${isolatedUserData}`,
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     ],
-    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', TERMPOLIS_TEST_AGENT_HOME: agentHome },
+    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', TERMPOLIS_TEST_AGENT_HOME: agentHome, TERMPOLIS_TEST_CONSOLE_LIST: '1' },
   })
   page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
@@ -418,8 +418,62 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
   })
 
   test('answers false while a program runs on the shell\'s console', async () => {
-    await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, '%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r'), ID) // Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
-    expect(await aloneBecomes(false)).toBe(false)
+    // SHELLFLAKE :425: a "not alone" can come from a pid that lives for a moment (CI-1c decided ~10 ms after the write,
+    // sooner than timeout.exe was ever seen listed, and the Ctrl+C that followed reached nothing). So a false answer
+    // decides only when a fresh read of the console (test-only channel, pids only: consoleListTestIpc.ts) lists a pid
+    // that was not there just before the write AND a second fresh read >= 20 ms later still lists it. Same 40 asks as
+    // aloneBecomes, no wait made longer. Every new pid seen is recorded (annotation + a SHELLALONE-EXTRA-PID line for the
+    // soak reader), the ones gone at the second read marked TRANSIENT.
+    const out = await page.evaluate(async (id) => {
+      const api = (window as any).termpolis
+      const tc = (window as any).termpolisTestConsole
+      const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms))
+      const read = async (): Promise<number[] | null> => {
+        const r = await tc.list(id)
+        return r && r.success && r.data && Array.isArray(r.data.list) ? r.data.list : null
+      }
+      let base: number[] | null = null
+      for (let i = 0; i < 5 && base === null; i++) { base = await read(); if (base === null) await sleep(500) }
+      if (base === null) return { result: 'no-baseline' as const, sightings: [] as object[] }
+      const before = new Set(base)
+      const t0 = performance.now()
+      await api.writeToTerminal(id, '%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r') // Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
+      const sightings: object[] = []
+      const seen = new Set<number>()
+      let last: boolean | null = null
+      for (let i = 0; i < 40; i++) { // up to ~40 s: the helper takes 1-2 s a try
+        const r = await api.terminalShellAlone(id)
+        last = r && r.success ? r.data : null
+        if (last === false) {
+          const a = await read()
+          const tA = performance.now()
+          const fresh = a === null ? [] : a.filter((p) => !before.has(p))
+          if (a === null || fresh.length === 0) {
+            sightings.push({ pid: null, ask: i, msAfterWrite: Math.round(tA - t0), note: a === null ? 'fresh read failed' : 'not alone, but no new pid on the fresh read' })
+          } else {
+            do await sleep(20 - (performance.now() - tA)); while (performance.now() - tA < 20)
+            const b = await read()
+            const gap = Math.round(performance.now() - tA)
+            const persisted = fresh.filter((p) => b !== null && b.includes(p))
+            for (const pid of fresh) {
+              if (seen.has(pid)) continue
+              if (b === null) { sightings.push({ pid, ask: i, msAfterWrite: Math.round(tA - t0), persisted: null, note: 'second read failed' }); continue }
+              seen.add(pid)
+              const kept = persisted.includes(pid)
+              sightings.push({ pid, ask: i, msAfterWrite: Math.round(tA - t0), persisted: kept, transient: !kept, secondReadMs: gap })
+            }
+            if (persisted.length > 0) return { result: false as const, sightings }
+          }
+        }
+        await sleep(500)
+      }
+      return { result: last === false ? ('transient-only' as const) : last, sightings }
+    }, ID)
+    for (const s of out.sightings) {
+      test.info().annotations.push({ type: 'shellalone-extra-pid', description: JSON.stringify(s) })
+      console.log(`SHELLALONE-EXTRA-PID ${JSON.stringify(s)}`)
+    }
+    expect(out.result, JSON.stringify(out.sightings)).toBe(false)
   })
 
   test('answers true again once that program has ended', async () => {
