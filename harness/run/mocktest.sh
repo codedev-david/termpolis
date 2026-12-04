@@ -122,7 +122,7 @@ if [ "$which" = all ] && docker image inspect bench:t4 >/dev/null 2>&1; then
   "$bin/bench-login" mt-ar-t4 --create-only --image bench:b > "$R/t4-login.log" 2>&1
   ok t4_name_fresh_volume_logged 'grep -q "^VOLUME mt-ar-t4-home CreatedAt .* existed_before_create 0" "$R/t4-login.log" && tail -1 ~/.cache/bench/logins.log | grep -q "create container=mt-ar-t4 volume=mt-ar-t4-home CreatedAt=.* existed_before_create=0"'
   "$bin/bench-run" mt-ar-t4 --image bench:t4 > "$R/t4-run.log" 2>&1
-  ok t4_run_on_t4_image 'grep -q "STATUS mt-ar-t4: signed out" "$R/t4-run.log" && [ "$(docker container inspect -f "{{.Image}}" mt-ar-t4)" = "$(docker image inspect -f "{{.Id}}" bench:t4)" ] && [ "$(docker volume inspect -f "{{.CreatedAt}}" mt-ar-t4-home)" = "$(sed -n "s/^VOLUME mt-ar-t4-home CreatedAt \(.*\) existed_before_create 0$/\1/p" "$R/t4-login.log")" ]'
+  ok t4_run_on_t4_image 'grep -q "STATUS mt-ar-t4: signed out" "$R/t4-run.log" && grep -q "^CONTAINER mt-ar-t4 id $(docker container inspect -f "{{.Id}}" mt-ar-t4) image .* running true" "$R/t4-run.log" && [ "$(docker container inspect -f "{{.Image}}" mt-ar-t4)" = "$(docker image inspect -f "{{.Id}}" bench:t4)" ] && [ "$(docker volume inspect -f "{{.CreatedAt}}" mt-ar-t4-home)" = "$(sed -n "s/^VOLUME mt-ar-t4-home CreatedAt \(.*\) existed_before_create 0$/\1/p" "$R/t4-login.log")" ]'
   "$bin/bench-login" mt-ar-t4 --rm >/dev/null 2>&1
 fi
 echo "MOCKTEST $([ $fails = 0 ] && echo PASS || echo "FAIL ($fails)")"

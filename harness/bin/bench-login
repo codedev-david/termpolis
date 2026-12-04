@@ -112,7 +112,9 @@ status() {
 
 case "$mode" in
   create) exit 0 ;;
-  use) status; exit $? ;;
+  use)  # bench-run: always name the container it left running (T4 check (c) reads this line)
+    echo "CONTAINER $name id $(docker container inspect -f '{{.Id}}' "$name") image $(docker container inspect -f '{{.Image}}' "$name") running $(docker container inspect -f '{{.State.Running}}' "$name")"
+    status; exit $? ;;
   status) status; exit $? ;;
   interactive)
     volinfo login
