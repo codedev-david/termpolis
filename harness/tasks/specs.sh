@@ -8,11 +8,12 @@ here="$(dirname "$(readlink -f "$0")")"; out="${1:?out dir}"; shift; mkdir -p "$
 for t in "${tasks[@]}"; do
   repo=$(jq -r --arg t "$t" '.tasks[]|select(.id==$t).repo' "$here/tasks.json")
   base=$(jq -r --arg t "$t" '.tasks[]|select(.id==$t).base' "$here/tasks.json")
-  timeout 120 curl -fsSL "${repo/github.com/raw.githubusercontent.com}/$base/spec.pdf.bz2" | bunzip2 > "$out/$t.spec.pdf"
+  timeout 120 curl -fsSL "${repo/github.com/raw.githubusercontent.com}/$base/spec.pdf.bz2" -o "$out/$t.spec.pdf.bz2"   # decompressed by Python: the image has no bzip2
   uv run -q --no-project -p 3.12 --with pypdf==5.1.0 python -c '
-import sys, pypdf
-r = pypdf.PdfReader(sys.argv[1])
+import bz2, sys, pypdf
+open(sys.argv[1][:-4], "wb").write(bz2.decompress(open(sys.argv[1], "rb").read()))
+r = pypdf.PdfReader(sys.argv[1][:-4])
 open(sys.argv[2], "w", encoding="utf-8").write("\n\n".join((p.extract_text() or "") for p in r.pages))
-print(sys.argv[2], len(r.pages), "pages")' "$out/$t.spec.pdf" "$out/$t.SPEC.txt"
+print(sys.argv[2], len(r.pages), "pages")' "$out/$t.spec.pdf.bz2" "$out/$t.SPEC.txt"
 done
 cd "$out" && sha256sum *.spec.pdf *.SPEC.txt && wc -c *.SPEC.txt && echo SPECS DONE
