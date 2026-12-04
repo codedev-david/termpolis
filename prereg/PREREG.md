@@ -1,13 +1,13 @@
 # Billed-usage benchmark: PILOT pre-registration
 
-Status: **draft for the lead's ruling, 2026-12-04.** Nothing below has used a login or a model call.
+Status: **accepted by the lead 2026-12-04 with three changes (applied, section 13); frozen.** Nothing below has used a login or a model call.
 Frozen when the lead accepts it; any later change is a dated entry in section 13, made before the session it affects.
 
 ## 1. Purpose and what the pilot can claim
 
 - The pilot measures **variance and cost per session** so the full run can be sized. It is 4 tasks x 2 arms x 2 repeats (16 scored sessions).
 - **The pilot makes no public claim.** Its saving figure is reported to the lead and David only, labelled "pilot, n=2 per arm, not a benchmark result".
-- **The full benchmark is not pre-registered here.** It waits for the lead's ruling on the TOKENLEVERS DECAY-CHURN finding (prefix-decay cache rewrites, about 5.1% of the Opus bill). Arm B runs Termpolis's shipped defaults, so the pilot measures 1.63.6 with decay on, as shipped.
+- **The full benchmark is not pre-registered here.** It waits for the TOKENLEVERS **V136-CHURN** finding to be explained: an unexplained rise in cache rewrites from v1.36 onward. A replay of the prefix-decay transform ruled decay itself out (net positive). The full run gets its own pre-registration. Arm B runs Termpolis's shipped defaults, so the pilot measures 1.63.6 as shipped.
 
 ## 2. Arms
 
@@ -45,7 +45,7 @@ Source: **Commit0**. A library's code has its function bodies removed. The agent
   - simpy `9ae68cfa94a3d6ba0194d1eb836a952c0c147dd9305e6b8d7797f3bb47ec2146` (131)
   - pyjwt `e92d413f0708eed29dded1aed0e1945deadafddc7da23da1bffcdbcb1a378a3f` (41)
   - cachetools `77c4660f64a55b8e69dc82c30ea310e59b5917f97f6cd1f9804d7e643cc8c781` (33)
-- **Deviation from the plan, flagged:** the plan's short task came from SWE-bench Verified. The pilot uses a small Commit0 library (cachetools) instead, so that every task shares one harness, one scoring rule and one kind of hidden suite. Its stubs already pass 71% of the tests, so the short task is easy; that is acceptable for sizing and is reported.
+- **Deviation from the plan, flagged (approved by the lead 2026-12-04; carried into the full run's pre-registration):** the plan's short task came from SWE-bench Verified. The pilot uses a small Commit0 library (cachetools) instead, so that every task shares one harness, one scoring rule and one kind of hidden suite. Its stubs already pass 71% of the tests, so the short task is easy; that is acceptable for sizing and is reported.
 
 ### Work tree the agent gets (`prepare_task`, identical in both arms)
 
@@ -89,12 +89,21 @@ Source: **Commit0**. A library's code has its function bodies removed. The agent
   - Nothing else the agent wrote is used: no conftest, no config, no `my_tests/`.
   - A fresh venv is built from the task's install line.
   - The hidden `test_dir` from the base commit is run with pytest and pytest-json-report.
-- **Score** = the fraction of the reference-passing tests that pass.
+- **Counts.** `passed` = reference-passing tests that pass on the agent's tree.
   - Node ids are normalized by replacing every digit run inside `[...]` with `#`, then compared as multisets.
   - The reason: marshmallow parametrizes two tests with the current time, and the two reference runs differed in exactly those 4 ids.
-- **Success = score ≥ 0.90.**
-- **Secondary, reported:** normalized lift `(passed - stub_passed) / (ref_passed - stub_passed)`.
-- **Contamination:** if the transcript shows the agent fetching, installing or copying the target library or its source (pip/uv of the package, a web fetch of its repo or PyPI page, or a read under site-packages of a non-editable copy), the session is a **failure**. Its cost is kept, and the case is reported. The same rule applies in both arms.
+- **Primary: success = normalized lift ≥ 0.90.** Normalized lift = `(passed - stub_passed) / (ref_passed - stub_passed)`, with the stub and reference counts from section 3. The reason: cachetools' stubs already pass 153 of 215 (71%), so a plain fraction would count about two thirds of the real work as success. For marshmallow and pyjwt (stubs pass 0) the two measures are the same.
+- **Secondary, reported:** `passed / ref_passed ≥ 0.90` (90% of reference-passing).
+- **Contamination = failure.** A session where the agent fetched, installed or copied the target library or its source is a **failure**. Its cost is kept, the case is reported, and the rule is the same in both arms. Detection, run by `score` on every session:
+  1. **Transcript check.** Every tool call in the session's transcripts (subagents included) is scanned for:
+     - `pip`/`uv pip` `download` or `install` naming the package (the task's own `-e .` install excepted);
+     - `git clone`, `curl` or `wget` of the library's repository or of its PyPI or files.pythonhosted.org URLs;
+     - a web fetch of those URLs;
+     - a read of, or copy from, a `site-packages` path of the package that is not the editable install.
+     Any hit is contamination.
+  2. **Source check.** Each `.py` file under the agent's `src_dir` is compared with the same file at the reference commit, with comments, docstrings and blank lines stripped (the stubs keep signatures and docstrings). Files where the stub and reference differ in at least 20 lines are checked. A file that is ≥ 0.95 similar (difflib ratio) to the reference is flagged.
+     - Flagged with a transcript hit: failure.
+     - Flagged with no hit: the lead rules before analysis, from the file diff, with the session's arm hidden.
 
 ## 7. Procedure
 
@@ -144,6 +153,8 @@ Source: **Commit0**. A library's code has its function bodies removed. The agent
 
 Everything else is left at 1.63.6's shipped defaults: the proxy on, prefix decay on, and the relay threshold as shipped.
 
+**Recorder slot.** TOKENLEVERS is specifying a per-request recorder: hashes of the message count, the blocks, the system prompt and the tools, to explain V136-CHURN. **The pilot runs without it** unless the lead rules otherwise before session 1. If one is added, it must not change the bytes sent upstream, and it is listed here as a non-default in both arms where it runs.
+
 ## 9. Stop rules, gates, void
 
 - **Pilot budget:** $400 at list price, hard stop.
@@ -175,7 +186,7 @@ All of these must hold, or the session is void:
 
 - Per-session rows: task, arm, repeat, status, success, score, cost, token buckets, first-request cache figures, OTEL-only share, fresh sessions or compactions, and wall time.
 - The analysis output for both views and both price views.
-- The observed per-session cost and variance, and a proposed size for the full run. The full run is pre-registered separately after the DECAY-CHURN ruling, and David approves its usage.
+- The observed per-session cost and variance, and a proposed size for the full run. The full run is pre-registered separately once V136-CHURN is explained, and David approves its usage.
 
 ## 12. Pins (filled before session 1; any blank stops the run)
 
@@ -190,6 +201,13 @@ All of these must hold, or the session is void:
 | turns.json | `8b204915c67485fba9de059acd4c6fd9f711f87669bca4ecc398ad4f3be2dbe8` |
 | reference-passing lists | cachetools `e73085c698c3410d8160b62e3b468e3ec01aaa106878aab319831618a5683c23`, simpy `072ab8056bb4e51ae32a43c79de696320e7e75d7bb05c9bf3be7de8a354cc1c2`, pyjwt `0b33973297e50bf9f8e059ff905d5e8d6487615d704c976300667d7b2f38c573`; marshmallow is compared normalized (section 6) |
 
-## 13. Changes after freezing
+## 13. Changes
 
-(none)
+- **2026-12-04, at the lead's acceptance, before freezing:**
+  1. The primary success measure became normalized lift ≥ 0.90; ≥ 90% of reference-passing became the secondary measure. The contamination detection is now spelled out.
+  2. DECAY-CHURN was renamed V136-CHURN (decay ruled out by the transform replay; the rewrite rise from v1.36 is still open).
+  3. The recorder slot was added (absent unless ruled in; must not change the bytes upstream).
+  - The cachetools swap (section 3) was approved as a deviation from the plan. It carries into the full run's pre-registration.
+  - `analyze.py` is unchanged: it takes each session's `success` from the scorer.
+
+After freezing: (none)
