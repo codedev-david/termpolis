@@ -3,7 +3,7 @@
 
     python3 session.py /home/bench/run/session.json
 
-session.json (written by run-session.sh): {"arm": "A"|"B", "task": id, "turns": [text, ...],
+session.json (written by run-session.sh): {"arm": "A"|"B"|"D", "task": id, "turns": [text, ...],
 "launch": "claude ...", "cap_usd": 40, "cap_sec": 10800, "quiet_sec": 20, "mock": bool}
 
 Turn loop (pre-reg section 7): type turn i, wait for a new Stop line in run/turns.log, then for
@@ -11,6 +11,12 @@ quiet_sec with no growth in turns.log or any transcript (and, in B, the relay ch
 type turn i+1. Every 60 s the live list-price cost is computed with analysis/usage.py over the
 transcripts and the OTEL sink; past cap_usd or cap_sec the session is stopped (Ctrl+C x3) and
 marked capped. Writes run/result.json; the transport (tmux or Playwright) is the only arm difference.
+Arm D (pre-reg section 14, unscored) is arm A's tmux loop with ANTHROPIC_BASE_URL in its session env
+only, pointing at fwd.py, which run-session.sh starts before and stops after the session.
+
+Arm A purity (section 14): before a scored A session starts, ANTHROPIC_BASE_URL must be absent from
+this process's env, run/env.sh, ~/.claude/settings.json env and the shell rc files, and run/fwd.pid
+must be absent or name a dead process. Any failure voids the session as infrastructure, with evidence.
 
 Statuses (pre-reg section 13, 2026-12-04 amendment):
   complete          every turn ended
@@ -55,6 +61,41 @@ def log(msg):
     print(line, flush=True)
     with open(f"{RUN}/session.log", "a", encoding="utf-8") as fh:
         fh.write(line + "\n")
+
+
+def a_purity():
+    """Arm A purity failures (pre-reg section 14), as evidence strings; [] means pure."""
+    bad = []
+    if os.environ.get("ANTHROPIC_BASE_URL"):
+        bad.append("ANTHROPIC_BASE_URL in the session env")
+    for f in (f"{RUN}/env.sh", f"{H}/.bashrc", f"{H}/.profile", f"{H}/.bash_profile"):
+        try:
+            if "ANTHROPIC_BASE_URL" in open(f, encoding="utf-8", errors="replace").read():
+                bad.append(f"ANTHROPIC_BASE_URL in {f}")
+        except FileNotFoundError:
+            pass
+    try:
+        env = (json.load(open(f"{H}/.claude/settings.json", encoding="utf-8")) or {}).get("env") or {}
+        if "ANTHROPIC_BASE_URL" in env:
+            bad.append("env.ANTHROPIC_BASE_URL in ~/.claude/settings.json")
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        bad.append(f"~/.claude/settings.json unreadable: {type(e).__name__}")
+    try:
+        pid = int(open(f"{RUN}/fwd.pid").read().strip())
+        try:
+            os.kill(pid, 0)
+            bad.append(f"forwarder pidfile names a live process ({pid})")
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            bad.append(f"forwarder pidfile names a live process ({pid}, other user)")
+    except FileNotFoundError:
+        pass
+    except ValueError:
+        bad.append("forwarder pidfile unreadable")
+    return bad
 
 
 def marks():
@@ -195,7 +236,16 @@ def main():
            "turns_planned": len(cfg["turns"]), "turns": [], "dialogs": [], "exits": 0}
     t0 = time.time()
     res["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0))
-    tr = Tmux() if arm == "A" else Playwright(cfg.get("mock"))
+    if arm == "A":
+        bad = a_purity()
+        if bad:  # checked before anything starts: nothing to quit, the session never ran
+            res.update(status="void-infra", reason="arm A purity check failed", evidence={"a_purity": bad},
+                       elapsed_sec=0.0, cost_usd_live=0.0)
+            json.dump(res, open(f"{RUN}/result.json", "w"), indent=1)
+            log(f"RESULT void-infra: arm A purity check failed: {bad}")
+            return
+        res["a_purity"] = "ok"
+    tr = Tmux() if arm in ("A", "D") else Playwright(cfg.get("mock"))
     last_cost = [0.0, 0.0]  # value, when
     st = {"screen": None, "screen_at": time.time(), "act": -1, "act_at": time.time(), "turn": 0,
           "relay0": 0, "phases": set(), "api": []}

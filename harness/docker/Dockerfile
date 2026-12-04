@@ -32,6 +32,9 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/b
 COPY pkg/ /tmp/pkg/
 RUN set -e; deb=$(ls /tmp/pkg/*.deb 2>/dev/null | head -1 || true); \
     if [ -n "$deb" ]; then \
+      if [ -f /tmp/pkg/expected.sha256 ]; then \
+        echo "$(cat /tmp/pkg/expected.sha256)  $deb" | sha256sum -c - || { echo "DEB SHA256 MISMATCH: not installing"; exit 1; }; \
+      fi; \
       apt-get update && apt-get install -y --no-install-recommends "$deb" && rm -rf /var/lib/apt/lists/*; \
       sha256sum "$deb" | cut -d' ' -f1 > /opt/termpolis-deb.sha256; \
       dpkg-query -W -f='${Version}\n' termpolis > /opt/termpolis-deb.version; \

@@ -47,6 +47,17 @@ TABLE = [("simpy", "B", 1), ("cachetools", "A", 1), ("pyjwt", "B", 1), ("pyjwt",
          ("pyjwt", "B", 2)]
 
 
+D_SEED = 20261205  # diagnostic arm D (pre-reg section 14): unscored, its own seed, off the pilot table
+
+
+def d_slots():
+    """Arm D's 4 sessions (one per task), each placed after a pilot slot: [(after_slot, task)]."""
+    rng = random.Random(D_SEED)
+    tasks = list(TASKS)
+    rng.shuffle(tasks)
+    return list(zip(sorted(rng.sample(range(1, len(TABLE) + 1), len(tasks))), tasks))
+
+
 SCORED = ("complete", "relay-failure", "unexplained-exit")
 VOIDS = ("void-infra", "void-validity", "void-limit")
 
@@ -83,9 +94,14 @@ def now_et():
 def load():
     if os.path.exists(STATE):
         return json.load(open(STATE))
-    return {"created": now_et().isoformat(), "mock": MOCK, "spent_usd": 0.0, "nights": [],
-            "queue": [{"slot": i + 1, "task": t, "arm": a, "rep": r, "status": "pending", "tries": []}
-                      for i, (t, a, r) in enumerate(TABLE)]}
+    queue, ds = [], d_slots()
+    for i, (t, a, r) in enumerate(TABLE):
+        queue.append({"slot": i + 1, "task": t, "arm": a, "rep": r, "status": "pending", "tries": []})
+        for k, (after, dt) in enumerate(ds):
+            if after == i + 1:
+                queue.append({"slot": len(TABLE) + k + 1, "task": dt, "arm": "D", "rep": 1, "status": "pending",
+                              "tries": [], "diagnostic": True})
+    return {"created": now_et().isoformat(), "mock": MOCK, "spent_usd": 0.0, "nights": [], "queue": queue}
 
 
 def save(st):
@@ -95,7 +111,8 @@ def save(st):
 
 
 def container(arm):
-    return f"bench-mock-{arm.lower()}" if MOCK else f"bench-{arm.lower()}"
+    a = "a" if arm.upper() == "D" else arm.lower()  # D runs in the A container (same image, same login)
+    return f"bench-mock-{a}" if MOCK else f"bench-{a}"
 
 
 def gate(c):
@@ -123,6 +140,7 @@ def in_container_py(script_args, mounts, timeout=600):
 
 
 def usage_of(d, arm):
+    arm = "A" if arm.upper() == "D" else arm  # D prices like A (plain Claude Code); usage.py is pinned
     r = in_container_py(["/t/usage.py", "/s/.claude/projects", "--otel", "/s/run/otel.jsonl", "--arm", arm],
                         [(d, "/s:ro"), (os.path.join(ROOT, "analysis", "usage.py"), "/t/usage.py:ro")])
     try:
@@ -171,12 +189,34 @@ def preflight(st, arm, c, pn, n_tonight, max_n):
         if blank:
             return f"pins blank: {blank}"
         img = sh(["docker", "inspect", "-f", "{{.Image}}", c], timeout=30).stdout.strip()
-        if img != pn[f"IMAGE_{arm}"]:
-            return f"{c} runs {img[:19]}, pinned {pn[f'IMAGE_{arm}'][:19]}"
+        key = "IMAGE_A" if arm == "D" else f"IMAGE_{arm}"  # D runs in the A container
+        if img != pn[key]:
+            return f"{c} runs {img[:19]}, pinned {pn[key][:19]}"
         head = sh(["git", "-C", ROOT, "rev-parse", "HEAD"]).stdout.strip()
         if head != pn["HARNESS_COMMIT"]:
             return f"harness at {head[:12]}, pinned {pn['HARNESS_COMMIT'][:12]}"
     return None
+
+
+def fwd_check(d):
+    """Arm D: the harvested forwarder log and manifest (section 14). {"problem": None} when sound."""
+    try:
+        m = json.load(open(os.path.join(d, "manifest.json")))
+    except Exception:
+        return {"problem": "no manifest.json"}
+    rows = []
+    try:
+        rows = [json.loads(x) for x in open(os.path.join(d, "run", "fwd.jsonl")) if x.strip()]
+    except Exception:
+        pass
+    ok200 = [r for r in rows if r.get("ep") == "messages" and r.get("status") == 200 and r.get("usage")]
+    out = {"rows": len(rows), "messages_200_with_usage": len(ok200), "sha256": m.get("fwd_jsonl_sha256"),
+           "stopped": m.get("fwd_stopped"), "parse_errors": sum(1 for r in rows if r.get("usage_parse_error")),
+           "upstream_errors": sum(1 for r in rows if r.get("upstream_error"))}
+    out["problem"] = ("still running after the session" if m.get("fwd_stopped") is not True else
+                      "harvested copy differs from the container's" if not m.get("copy_matches_container") else
+                      "no /v1/messages 200 with usage logged" if not ok200 else None)
+    return out
 
 
 def session_result(d, rc):
@@ -244,7 +284,9 @@ def run():
             tr["valid"] = not bad and bool(v.get("checks"))
             if not tr["valid"] and not MOCK:  # a mock cannot meet the pins or use the proxy
                 tr["status"], tr["reason"] = "void-validity", bad or ["no validity result"]
-        if tr["status"] in SCORED:
+        if arm == "D":  # diagnostic: never scored; the forwarder must have logged and stopped
+            tr["fwd"] = fwd_check(d)
+        if tr["status"] in SCORED and arm != "D":  # D is never scored (section 14)
             sc = subprocess.run([os.path.join(HERE, "score.sh"), s["task"], d], capture_output=True, text=True)
             try:
                 tr["score"] = json.load(open(os.path.join(d, "score", "score.json")))
@@ -253,7 +295,11 @@ def run():
         s["tries"].append(tr)
         night["sessions"].append({"slot": s["slot"], **{k3: tr[k3] for k3 in ("status", "cost_usd")}})
         st_ = tr["status"]
-        label = f"slot {s['slot']} {s['task']} {arm}{s['rep']} try {k}"
+        label = f"slot {s['slot']} {s['task']} {arm}{s['rep']} try {k}" + (" (diagnostic D, unscored)" if arm == "D" else "")
+        if arm == "D" and (tr.get("fwd") or {}).get("problem") and st_ not in VOIDS:
+            s["status"] = "held"
+            save(st)
+            return stop(f"{label}: forwarder {tr['fwd']['problem']}; see {d}/manifest.json", tell=True)
         if st_ in ("complete", "capped"):
             s["status"] = "done"  # capped: failure with its cost (section 9)
         elif st_ in ("relay-failure", "unexplained-exit"):
@@ -302,14 +348,17 @@ CHECK_PROMPT = "reply with the word ok"
 
 def check():
     """Startup check: per arm, (1) no prompt, every screen captured, first-run dialogs left on;
-    (2) one prompt, the registered settings. Same gates; cost counted toward the pilot budget."""
+    (2) one prompt, the registered settings. Then arm D (section 14) once: one prompt through the
+    forwarder, which must log a 200 with usage and stop afterwards. Same gates; cost counted toward
+    the pilot budget."""
     st = load()
     pn = pins()
     st.setdefault("checks", [])
-    for arm in ("A", "B"):
+    one = ("one-prompt", {"TURNS_JSON": json.dumps([CHECK_PROMPT]), "CAPTURE": "1"})
+    for arm in ("A", "B", "D"):
         c = container(arm)
-        for step, env_add in (("startup", {"TURNS_JSON": "[]", "CAPTURE": "1", "NO_SKIP": "1"}),
-                              ("one-prompt", {"TURNS_JSON": json.dumps([CHECK_PROMPT]), "CAPTURE": "1"})):
+        steps = (("startup", {"TURNS_JSON": "[]", "CAPTURE": "1", "NO_SKIP": "1"}), one) if arm != "D" else (one,)
+        for step, env_add in steps:
             why = preflight(st, arm, c, pn, 0, 99)
             if why:
                 print(f"STOP: {why}")
@@ -332,10 +381,18 @@ def check():
                    "dialogs": res.get("dialogs"), "stop_marks": marks_.count("Stop"), "exit_marks": marks_.count("BENCH-EXIT"),
                    "turns_settled": sum(1 for t in res.get("turns", []) if t.get("settled")), "cost_usd": cost,
                    "screens": sorted(os.listdir(os.path.join(d, "run", "screens"))) if os.path.isdir(os.path.join(d, "run", "screens")) else []}
+            fwd_bad = None
+            if arm == "D":
+                row["fwd"] = fwd_check(d)
+                fwd_bad = row["fwd"].get("problem")
             st["checks"].append(row)
             save(st)
             print(json.dumps({k: v for k, v in row.items() if k != "screens"}), flush=True)
             want_turns = 0 if step == "startup" else 1
+            if fwd_bad:
+                report(f"startup check D {step}: forwarder {fwd_bad}; see {d}/manifest.json")
+                print("CHECK FAIL")
+                return
             if res["status"] != "complete" or row["turns_settled"] != want_turns or row["stop_marks"] != want_turns:
                 report(f"startup check {arm} {step} did not pass: {res['status']} ({res.get('reason')}); screens in {d}/run/screens")
                 print("CHECK FAIL")

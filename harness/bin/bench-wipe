@@ -16,8 +16,10 @@ timeout 300 docker exec -i -e DRY="$dry" "$name" bash -s <<'EOS'
 set -uo pipefail
 H=/home/bench
 run() { if [ "$DRY" = 1 ]; then echo "would: $*"; else "$@"; fi; }
-# 1. Stop anything a session left running (the app, Claude, tmux), by name only.
+# 1. Stop anything a session left running (the app, Claude, tmux, an arm-D forwarder and its mock
+#    upstream), by name only. fwd.jsonl was harvested before this; the wipe of run/ removes it.
 run pkill -x termpolis 2>/dev/null; run pkill -x claude 2>/dev/null; run tmux kill-server 2>/dev/null
+run pkill -f "tools/fwd.py" 2>/dev/null; run pkill -f "tools/fwd_test.py" 2>/dev/null
 # 2. The explicit wipe list. The credential file is not on it and is never touched.
 for p in \
   "$H/.claude/projects" "$H/.claude/todos" "$H/.claude/shell-snapshots" "$H/.claude/statsig" \

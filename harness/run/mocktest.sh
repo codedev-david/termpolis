@@ -51,6 +51,28 @@ if [ "$which" != b ]; then
   ok a_hang_unrecognized '[ "$(res a-hang .status)" = unrecognized ] && ls "$R"/a-hang/run/screens/*at-stop-unrecognized.txt >/dev/null'
   STALL_SEC=40 ms a-dialog A bench-mock-a MOCK_DIALOG=unknown
   ok a_unknown_dialog_unrecognized '[ "$(res a-dialog .status)" = unrecognized ] && grep -q "Dark mode" "$R"/a-dialog/run/screens/*at-stop-unrecognized.txt'
+  # Arm D (pre-reg section 14): the forwarder's own tests, then a D session in the A container.
+  timeout 300 python3 "$run/fwd_test.py" > "$R/fwd_test.log" 2>&1
+  ok d_fwd_unit_tests 'grep -q "^FWDTEST PASS" "$R/fwd_test.log"'
+  ms d-full D bench-mock-a
+  man="$R/d-full/manifest.json"
+  ok d_session_complete '[ "$(res d-full .status)" = complete ] && [ "$(res d-full .arm)" = D ] && [ "$(res d-full "[.turns[]|select(.settled)]|length")" = 3 ]'
+  ok d_fwd_rows_logged '[ "$(jq .fwd_rows "$man")" = 6 ] && [ "$(jq -s "[.[]|select(.status==200 and .usage.cr>0 and .run==\"D-cachetools\" and (.ccv|test(\"2.1.336\")))]|length" "$R/d-full/run/fwd.jsonl")" = 6 ]'
+  ok d_fwd_markers_recorded '[ "$(jq -s "[.[]|.blocks[]|select(.cc==\"1h\")]|length > 0" "$R/d-full/run/fwd.jsonl")" = true ]'
+  ok d_manifest_sha '[ "$(jq -r .fwd_jsonl_sha256 "$man")" = "$(sha256sum "$R/d-full/run/fwd.jsonl" | cut -d" " -f1)" ] && [ "$(jq .copy_matches_container "$man")" = true ]'
+  ok d_fwd_stopped '[ "$(jq .fwd_stopped "$man")" = true ] && ! docker exec bench-mock-a pgrep -f tools/fwd.py >/dev/null && ! docker exec bench-mock-a test -e /home/bench/run/fwd.pid'
+  ok d_no_text_on_disk '! grep -q "mock turn\|mock system\|mock-not-a-key" "$R/d-full/run/fwd.jsonl"'
+  ok d_base_url_session_env_only '[ -s "$R/d-full/.claude/settings.json" ] && ! grep -q ANTHROPIC_BASE_URL "$R/d-full/.claude/settings.json"'
+  python3 -I "$here/analysis/levers_r11_armd.py" "$R/d-full/run/fwd.jsonl" > "$R/d-full.levers.log" 2>&1
+  python3 -I "$here/analysis/levers_r11_armd.py" --selftest > "$R/levers-selftest.log" 2>&1
+  ok d_levers_r11_selftest 'grep -q "^SELFTEST PASS" "$R/levers-selftest.log"'
+  ok d_levers_r11_reads_it 'grep -qi "inconclusive\|verdict" "$R/d-full.levers.log" && ! grep -q Traceback "$R/d-full.levers.log"'
+  ms a-after-d A bench-mock-a
+  ok a_after_d_pure '[ "$(res a-after-d .status)" = complete ] && [ "$(res a-after-d .a_purity)" = ok ]'
+  PURITY_TAINT=env ms a-taint-env A bench-mock-a
+  ok a_purity_env_void '[ "$(res a-taint-env .status)" = void-infra ] && res a-taint-env ".evidence.a_purity[]" | grep -q "run/env.sh"'
+  PURITY_TAINT=pid ms a-taint-pid A bench-mock-a
+  ok a_purity_pid_void '[ "$(res a-taint-pid .status)" = void-infra ] && res a-taint-pid ".evidence.a_purity[]" | grep -q "live process (1"'
 fi
 if [ "$which" != a ]; then
   mk bench-mock-b bench:b
@@ -78,7 +100,11 @@ if [ "$which" = all ]; then  # pilot.py: flags, held slots, the startup check
   MOCK_ENV="MOCK_TURN_SEC=4 MOCK_EXIT_AT_TURN=2" py flag run --max 1 > "$R/pilot-flag.log" 2>&1
   ok pilot_exit_scored_and_flagged '[ "$(jq -r ".queue[]|select(.slot==1)|.status" "$P-flag-mock/state.json")" = done ] && [ "$(jq -r ".queue[]|select(.slot==1)|.tries[0].score.passed" "$P-flag-mock/state.json")" = 153 ] && grep -q "FLAG slot 1 .*unexplained-exit" "$P-flag-mock/REPORT.txt"'
   MOCK_ENV="MOCK_TURN_SEC=4" py check check > "$R/pilot-check.log" 2>&1
-  ok pilot_startup_check 'grep -q "CHECK PASS" "$R/pilot-check.log" && [ "$(jq ".checks|length" "$P-check-mock/state.json")" = 4 ] && [ "$(jq "[.checks[]|.stop_marks]" -c "$P-check-mock/state.json")" = "[0,1,0,1]" ] && [ "$(jq ".spent_usd > 0" "$P-check-mock/state.json")" = true ]'
+  ok pilot_startup_check 'grep -q "CHECK PASS" "$R/pilot-check.log" && [ "$(jq ".checks|length" "$P-check-mock/state.json")" = 5 ] && [ "$(jq "[.checks[]|.stop_marks]" -c "$P-check-mock/state.json")" = "[0,1,0,1,1]" ] && [ "$(jq ".spent_usd > 0" "$P-check-mock/state.json")" = true ] && [ "$(jq ".checks[4].fwd.problem" "$P-check-mock/state.json")" = null ]'
+  # Arm D slots: seed 20261205, 4 slots after pilot slots 1, 7, 11, 16; run, costed, never scored.
+  MOCK_ENV="MOCK_TURN_SEC=4" py dslot run --max 2 > "$R/pilot-dslot.log" 2>&1
+  ok pilot_d_slots_seeded '[ "$(jq -c "[.queue[]|select(.arm==\"D\")|.task]" "$P-dslot-mock/state.json")" = "[\"cachetools\",\"simpy\",\"pyjwt\",\"marshmallow\"]" ] && [ "$(jq -c "[.queue[]|.slot]|.[0:3]" "$P-dslot-mock/state.json")" = "[1,17,2]" ]'
+  ok pilot_d_run_unscored '[ "$(jq -r ".queue[]|select(.slot==17)|.status" "$P-dslot-mock/state.json")" = done ] && [ "$(jq ".queue[]|select(.slot==17)|.tries[0]|has(\"score\")" "$P-dslot-mock/state.json")" = false ] && [ "$(jq ".queue[]|select(.slot==17)|.tries[0].fwd.problem" "$P-dslot-mock/state.json")" = null ] && [ "$(jq ".queue[]|select(.slot==17)|.tries[0].cost_usd > 0" "$P-dslot-mock/state.json")" = true ]'
 fi
 for c in bench-mock-a bench-mock-b; do
   docker inspect "$c" >/dev/null 2>&1 || continue

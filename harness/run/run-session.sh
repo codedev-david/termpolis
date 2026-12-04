@@ -11,14 +11,22 @@
 #   4. the OTEL sink, then session.py (A: tmux; B: Playwright under Xvfb with the x11grab video)
 #   5. harvest by explicit path into <outdir> (transcripts, OTEL, turns, result, the src tree;
 #      B: relay-log, proxy-totals, display.mp4, IMAGE_INFO). The login file is never touched.
+#
+# Arm D (pre-reg section 14, diagnostic, unscored) runs in the A container exactly like A, plus:
+# fwd.py starts before the session (and must answer) and stops after it (pid dead, pidfile gone);
+# ANTHROPIC_BASE_URL=http://127.0.0.1:8787 goes only into this session's run/env.sh (wiped with run/),
+# never into settings.json or a shell rc; run/fwd.jsonl is harvested and its sha256 written to
+# <outdir>/manifest.json before the next wipe removes it. With --mock the upstream is a plain mock on
+# loopback (fwd_test.py --serve-upstream); otherwise https://api.anthropic.com, verification on.
 # Env: BENCH_SPECS (~/bench/specs), BENCH_CACHE (~/bench/cache), CAP_USD, CAP_SEC, QUIET_SEC, STALL_SEC.
+# Mocktest only (needs --mock): PURITY_TAINT=env|pid plants an arm-A purity failure after the wipe.
 # Startup check only (pilot.py check, not a pilot session): TURNS_JSON='["..."]' replaces the turn set,
 # CAPTURE=1 saves every distinct screen to run/screens/, NO_SKIP=1 leaves out the two dialog-skipping
 # settings so the first-run dialogs show and can be captured verbatim.
 set -uo pipefail
 C="${1:?container}"; ARM="${2:?arm}"; TASK="${3:?task}"; REP="${4:?repeat}"; OUT="${5:?outdir}"; MOCK=0
 [ "${6:-}" = "--mock" ] && MOCK=1
-ARM="${ARM^^}"; [[ "$ARM" =~ ^[AB]$ ]] || { echo "arm must be A or B"; exit 1; }
+ARM="${ARM^^}"; [[ "$ARM" =~ ^[ABD]$ ]] || { echo "arm must be A, B or D"; exit 1; }
 here="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"     # repo root (harness/ and analysis/)
 SPECS="${BENCH_SPECS:-$HOME/bench/specs}"; CACHE="${BENCH_CACHE:-$HOME/bench/cache}"
 mkdir -p "$OUT" "$CACHE"
@@ -56,6 +64,8 @@ echo "prepared: $(dx bash -c 'cd ~/work && git rev-parse --short HEAD && ls | tr
 # 3. Tools, settings, env, session.json.
 tools=(harness/run/session.py harness/run/otel_sink.py harness/run/driver_b.mjs harness/hooks/turn-mark.sh analysis/usage.py)
 [ "$MOCK" = 1 ] && tools+=(harness/mock/bench-claude.py)
+[ "$ARM" = D ] && tools+=(harness/run/fwd.py)
+[ "$ARM" = D ] && [ "$MOCK" = 1 ] && tools+=(harness/run/fwd_test.py)
 tstage="$stage/.tools"; mkdir -p "$tstage"; for t in "${tools[@]}"; do cp "$here/$t" "$tstage/"; done
 [ "$MOCK" = 1 ] && cp -r "$here/harness/mock/benchbin" "$tstage/mockbin"
 tar -C "$tstage" -c . | dxi bash -c 'cd ~/run/tools && tar -x && chmod +x turn-mark.sh && ls | tr "
@@ -77,7 +87,11 @@ fi
   echo 'export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 OTEL_LOGS_EXPORT_INTERVAL=5000'
   [ "$MOCK" = 1 ] && echo 'export PATH=/home/bench/run/tools/mockbin:$PATH'
   [ "$MOCK" = 1 ] && [ -n "${MOCK_ENV:-}" ] && echo "export $MOCK_ENV"
+  [ "$ARM" = D ] && echo 'export ANTHROPIC_BASE_URL=http://127.0.0.1:8787'
+  [ "$MOCK" = 1 ] && [ "$ARM" = A ] && [ "${PURITY_TAINT:-}" = env ] && echo 'export ANTHROPIC_BASE_URL=http://127.0.0.1:8787'
 } | dxi bash -c 'cat > ~/run/env.sh'
+# mocktest: a live process named by the forwarder pidfile (pid 1 is always alive)
+[ "$MOCK" = 1 ] && [ "$ARM" = A ] && [ "${PURITY_TAINT:-}" = pid ] && dx bash -c 'echo 1 > ~/run/fwd.pid'
 launch="$(jq -r .launch "$here/harness/tasks/turns.json")"
 line="cd ~/work && . ~/run/env.sh && $launch; echo \"\$(date +%s) BENCH-EXIT \$?\" >> ~/run/turns.log"
 jq -n --arg arm "$ARM" --arg task "$TASK" --arg line "$line" --argjson mock "$MOCK" \
@@ -91,7 +105,26 @@ jq -n --arg arm "$ARM" --arg task "$TASK" --arg line "$line" --argjson mock "$MO
 # 4. Sink, then the session.
 docker exec -d -u bench "$C" bash -c 'exec python3 ~/run/tools/otel_sink.py ~/run/otel.jsonl >> ~/run/otel_sink.log 2>&1'
 sleep 1
-if [ "$ARM" = A ]; then
+if [ "$ARM" = D ]; then  # the forwarder lives exactly as long as this D session
+  up=()
+  if [ "$MOCK" = 1 ]; then
+    docker exec -d -u bench "$C" bash -c 'exec python3 ~/run/tools/fwd_test.py --serve-upstream 8788 >> ~/run/mock_upstream.log 2>&1'
+    up=(--upstream http://127.0.0.1:8788)
+  fi
+  ccv=$(T=60 dx bash -c '. ~/run/env.sh && claude --version' 2>/dev/null | head -1)
+  echo "arm D: claude --version = ${ccv:-?}"
+  docker exec -d -u bench "$C" python3 /home/bench/run/tools/fwd.py --port 8787 --log /home/bench/run/fwd.jsonl \
+    --pid /home/bench/run/fwd.pid --run "D-$TASK" --ccv "${ccv:-unknown}" "${up[@]}"
+  ready=0
+  for _ in $(seq 1 30); do
+    dx python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8787), 1).close()' 2>/dev/null \
+      && dx test -s /home/bench/run/fwd.pid && { ready=1; break; }
+    sleep 0.5
+  done
+  [ "$ready" = 1 ] || { echo "FORWARDER NOT READY: not running"; docker exec -u bench "$C" pkill -f fwd.py; exit 5; }
+  echo "forwarder ready (pid $(dx cat /home/bench/run/fwd.pid))"
+fi
+if [ "$ARM" != B ]; then
   T=$(( ${CAP_SEC:-10800} + 900 )) dx python3 /home/bench/run/tools/session.py /home/bench/run/session.json
 else
   T=$(( ${CAP_SEC:-10800} + 900 )) dx xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
@@ -101,11 +134,34 @@ else
 fi
 echo "session exit $?"
 docker exec -u bench "$C" pkill -f otel_sink.py
+fwd_stopped=null
+if [ "$ARM" = D ]; then  # stop the forwarder: SIGTERM, then wait for the pid to die (SIGKILL after 15 s)
+  fpid=$(dx cat /home/bench/run/fwd.pid 2>/dev/null)
+  if [ -n "$fpid" ]; then
+    dx bash -c "kill -TERM $fpid"
+    for _ in $(seq 1 30); do dx bash -c "kill -0 $fpid" 2>/dev/null || break; sleep 0.5; done
+    dx bash -c "kill -0 $fpid" 2>/dev/null && { dx bash -c "kill -KILL $fpid"; sleep 1; dx rm -f /home/bench/run/fwd.pid; }
+  fi
+  docker exec -u bench "$C" pkill -f fwd_test.py
+  if docker exec -u bench "$C" pgrep -f fwd.py >/dev/null || dx test -e /home/bench/run/fwd.pid; then
+    fwd_stopped=false; echo "FORWARDER STILL RUNNING after the session"
+  else fwd_stopped=true; echo "forwarder stopped"; fi
+fi
 
 # 5. Harvest by explicit path. ~/.claude is taken as projects/ only: the login file is not read.
 T=600 dx bash -c "cd ~ && tar -c --ignore-failed-read .claude/projects run/otel.jsonl run/otel.jsonl.rejects run/turns.log \
   run/result.json run/session.log run/session.json run/driver_b.err run/app.log run/relay-log.jsonl run/proxy-totals.json \
-  run/display.mp4 run/final.png run/screens .claude/settings.json work/$src work/my_tests work/PLAN.md 2>/dev/null" | tar -x -C "$OUT"
+  run/display.mp4 run/final.png run/screens run/fwd.jsonl .claude/settings.json work/$src work/my_tests work/PLAN.md 2>/dev/null" | tar -x -C "$OUT"
+if [ "$ARM" = D ]; then  # the harvested copy's sha256, before the next wipe removes the container's file
+  fsha=$(dx sha256sum /home/bench/run/fwd.jsonl 2>/dev/null | cut -d' ' -f1)
+  lsha=$(sha256sum "$OUT/run/fwd.jsonl" 2>/dev/null | cut -d' ' -f1)
+  jq -n --arg f "${lsha:-}" --arg c "${fsha:-}" --argjson stopped "$fwd_stopped" \
+    --argjson rows "$(wc -l < "$OUT/run/fwd.jsonl" 2>/dev/null || echo 0)" --argjson mock "$MOCK" \
+    '{arm: "D", diagnostic: true, fwd_jsonl: "run/fwd.jsonl", fwd_jsonl_sha256: $f, copy_matches_container: ($f != "" and $f == $c),
+      fwd_rows: $rows, fwd_stopped: $stopped, upstream: (if $mock == 1 then "mock loopback" else "https://api.anthropic.com" end)}' \
+    > "$OUT/manifest.json"
+  cat "$OUT/manifest.json"
+fi
 [ "$ARM" = B ] && { dx cat /opt/bench/IMAGE_INFO > "$OUT/IMAGE_INFO" 2>/dev/null; dx sha256sum /opt/Termpolis/termpolis > "$OUT/binary.sha256"; }
 docker inspect -f '{{.Image}}' "$C" > "$OUT/image.id"
 jq -c '{status, reason, turns_planned, turns_done: ([.turns[] | select(.settled)] | length), cost_usd_live, elapsed_sec, dialogs}' "$OUT/run/result.json" 2>/dev/null \

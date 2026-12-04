@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bench-image <tag> [--deb PATH_OR_URL] [--label LABEL] [--claude-version X.Y.Z]
+# bench-image <tag> [--deb PATH_OR_URL [--deb-sha256 HEX]] [--label LABEL] [--claude-version X.Y.Z]
 #
 # Builds the local image bench:<tag> from harness/docker/Dockerfile. With --deb, the Termpolis
 # .deb is installed in it; --label says what that build is (e.g. "harness-test 1.63.5 stand-in"
@@ -8,12 +8,13 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 tag="${1:?usage: bench-image <tag> [--deb PATH_OR_URL] [--label LABEL] [--claude-version V]}"; shift
-deb=""; label="none"; ccv=""
+deb=""; label="none"; ccv=""; debsha=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --deb) deb="$2"; shift 2 ;;
     --label) label="$2"; shift 2 ;;
     --claude-version) ccv="$2"; shift 2 ;;
+    --deb-sha256) debsha="$2"; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -37,6 +38,8 @@ if [ -n "$deb" ]; then
     *) cp "$deb" "$ctx/pkg/termpolis.deb" ;;
   esac
   echo "deb sha256: $(sha256sum "$ctx/pkg/termpolis.deb" | cut -d' ' -f1)"
+  # --deb-sha256: the build checks the .deb against it INSIDE the image before installing (mismatch = no image)
+  [ -n "$debsha" ] && echo "$debsha" > "$ctx/pkg/expected.sha256"
 fi
 
 timeout 3600 docker build -t "bench:$tag" \

@@ -95,6 +95,33 @@ def usage_block(read, w1h, w5m, out):
             "output_tokens": out, "service_tier": "standard"}
 
 
+HISTORY = []
+
+
+def api_call(turn, step):
+    """Arm D mock: POST a Messages body shaped like Claude Code's (system and message cache_control
+    breakpoints, a growing history) to $ANTHROPIC_BASE_URL and read the SSE answer to the end."""
+    HISTORY.append({"role": "user", "content": [{"type": "text", "text": f"mock turn {turn} step {step}"}]})
+    msgs = [dict(m) for m in HISTORY]
+    last = dict(msgs[-1])
+    last["content"] = [dict(last["content"][0], cache_control={"type": "ephemeral", "ttl": "1h"})]
+    msgs[-1] = last
+    body = {"model": model, "max_tokens": 64, "stream": True,
+            "system": [{"type": "text", "text": "mock system prompt"},
+                       {"type": "text", "text": "mock system tail", "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+            "tools": [{"name": "Bash", "description": "mock", "input_schema": {"type": "object"}}],
+            "messages": msgs}
+    req = urllib.request.Request(env("ANTHROPIC_BASE_URL").rstrip("/") + "/v1/messages?beta=true",
+                                 data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "x-api-key": "mock-not-a-key"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            r.read()
+    except Exception as e:
+        print(f"[mock] api call failed: {type(e).__name__}", flush=True)
+    HISTORY.append({"role": "assistant", "content": [{"type": "text", "text": f"mock answer {turn}.{step}"}]})
+
+
 def box():
     print("\n╭────────────────────────────────────────╮\n│ >                                      │\n╰────────────────────────────────────────╯", flush=True)
 
@@ -167,6 +194,8 @@ try:
                    "content": [{"type": "text", "text": f"mock step {step} of turn {turn}"}], "usage": u}
             write({"type": "assistant", "sessionId": sid, "requestId": rid, "timestamp": now_iso(), "message": msg})
             otel(rid, u)
+            if env("ANTHROPIC_BASE_URL"):              # arm D: the request goes through fwd.py
+                api_call(turn, step)
             ctx += w1h + w5m
         if turn % 3 == 0:                          # a request the transcript never shows
             otel("req_" + uuid.uuid4().hex[:24], usage_block(ctx, 0, int(2000 * scale), int(800 * scale)))

@@ -184,6 +184,9 @@ def claim(v: dict) -> str:
 
 
 def analyze(rows, resamples=RESAMPLES) -> dict:
+    # Diagnostic arm D (pre-reg section 14) is never scored: out of every saving and success number.
+    diagnostic = [r.get("session_id") for r in rows if str(r.get("arm", "")).upper() not in ("A", "B")]
+    rows = [r for r in rows if str(r.get("arm", "")).upper() in ("A", "B")]
     voids = [{"session_id": r.get("session_id"), "task": r.get("task"), "arm": r.get("arm"),
               "reason": r.get("void_reason")} for r in rows if r.get("status") == "void"]
     long_v = view(rows, "long", "opus", resamples)
@@ -193,6 +196,7 @@ def analyze(rows, resamples=RESAMPLES) -> dict:
         "fable_view_long": view(rows, "long", "fable", resamples),
         "fable_view_all": view(rows, None, "fable", resamples),
         "arms": arm_totals(rows),
+        "excluded_diagnostic_sessions": diagnostic,
         "first_request_cache": [
             {"session_id": r.get("session_id"), "arm": r.get("arm"), "task": r.get("task"),
              "order": r.get("order"),
