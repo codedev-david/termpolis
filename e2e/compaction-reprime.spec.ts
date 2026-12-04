@@ -400,7 +400,7 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
       let last: boolean | null = null; const d0 = await api.collectDiagnostics().catch((e: unknown) => String(e)); ((window as any).__consoleListAtFirstAsk = (window as any).__consoleListAtFirstAsk || []).push({ at: Date.now(), want: w, consoleList: (JSON.stringify(d0).match(/"consoleList":\{[^}]*\}/) || [null])[0] })
       for (let i = 0; i < 40; i++) { // up to ~40 s: the helper takes 1-2 s a try
         const r = await api.terminalShellAlone(id)
-        last = r && r.success ? r.data : null; ((window as any).__shellAloneAsks = (window as any).__shellAloneAsks || []).push({ at: Date.now(), want: w, reply: r })
+        last = r && r.success ? r.data : null; ((window as any).__shellAloneAsks = (window as any).__shellAloneAsks || []).push({ at: Date.now(), want: w, reply: r, pane: await api.readTerminalBuffer(id).then((b: any) => b && b.success && b.data ? String(b.data.output).slice(-400) : b, (e: unknown) => String(e)), paneAt: Date.now() })
         if (last === w) return last
         await new Promise((res) => setTimeout(res, 500))
       }
@@ -435,7 +435,7 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
   // asked so far, with the app log's console-list lines. It asserts nothing and waits for nothing beyond these reads.
   // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
   test.afterEach(async ({}, testInfo) => {
-    if (testInfo.status === testInfo.expectedStatus) return
+    if (testInfo.status === testInfo.expectedStatus && !testInfo.title.startsWith('answers false while')) return
     const seen = await page.evaluate(async (id) => {
       const api = (window as any).termpolis
       const buf = await api.readTerminalBuffer(id).catch((e: unknown) => ({ success: false, error: String(e) }))
@@ -450,6 +450,6 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
     } catch (e) {
       logLines = [`(no app.log: ${String(e)})`]
     }
-    console.log(`SHELLFLAKE-420-DIAG ${JSON.stringify({ test: testInfo.title, ...rest, consoleList: consoleList ? consoleList[0] : null, keptEnv: process.env.TERMPOLIS_CONSOLE_LIST_KEPT ?? null, appLog: logLines.slice(-40) })}`)
+    console.log(`SHELLFLAKE-420-DIAG ${JSON.stringify({ test: testInfo.title, status: testInfo.status, ...rest, consoleList: consoleList ? consoleList[0] : null, keptEnv: process.env.TERMPOLIS_CONSOLE_LIST_KEPT ?? null, appLog: logLines.slice(-40) })}`)
   })
 })
