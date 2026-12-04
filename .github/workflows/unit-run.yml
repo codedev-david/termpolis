@@ -175,6 +175,22 @@ jobs:
       - name: PQ108 paired measurement
         if: startsWith(inputs.label, 'PQ108') && matrix.os == 'windows-latest'
         run: npx vitest run tests/components/ps108Paired.test.ts --retry=0 --reporter=verbose
+      # PQQ (DIAG-Q, measurement only): ps108DiagQ.test.ts under a pwsh parent and a bash parent; label PQQ-a runs
+      # pwsh first, PQQ-b bash first, so being first in the job is not tied to one parent. Q3 runs under pwsh only.
+      - name: PQQ DIAG-Q, bash parent first
+        if: startsWith(inputs.label, 'PQQ-b') && matrix.os == 'windows-latest'
+        shell: bash
+        env: { PQ_PARENT: bash, PQ_PARTS: 'Q1 Q2' }
+        run: npx vitest run tests/components/ps108DiagQ.test.ts --retry=0 --reporter=verbose
+      - name: PQQ DIAG-Q, pwsh parent
+        if: always() && startsWith(inputs.label, 'PQQ-') && matrix.os == 'windows-latest'
+        env: { PQ_PARENT: pwsh, PQ_PARTS: 'Q1 Q2 Q3' }
+        run: npx vitest run tests/components/ps108DiagQ.test.ts --retry=0 --reporter=verbose
+      - name: PQQ DIAG-Q, bash parent second
+        if: always() && startsWith(inputs.label, 'PQQ-a') && matrix.os == 'windows-latest'
+        shell: bash
+        env: { PQ_PARENT: bash, PQ_PARTS: 'Q1 Q2' }
+        run: npx vitest run tests/components/ps108DiagQ.test.ts --retry=0 --reporter=verbose
       - name: PS108 machine state after the suite
         if: always() && startsWith(inputs.label, 'PS108P') && matrix.os == 'windows-latest'
         shell: pwsh
@@ -184,7 +200,7 @@ jobs:
         shell: pwsh
         run: Get-Content (Join-Path $env:RUNNER_TEMP 'ps108-sampler.log')
       - name: Unit tests
-        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108') && !startsWith(inputs.label, 'PQ108')
+        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108') && !startsWith(inputs.label, 'PQ108') && !startsWith(inputs.label, 'PQQ-')
         shell: bash
         env:
           FILES: ${{ inputs.files }}
