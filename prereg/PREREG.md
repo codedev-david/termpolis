@@ -1,0 +1,195 @@
+# Billed-usage benchmark: PILOT pre-registration
+
+Status: **draft for the lead's ruling, 2026-12-04.** Nothing below has used a login or a model call.
+Frozen when the lead accepts it; any later change is a dated entry in section 13, made before the session it affects.
+
+## 1. Purpose and what the pilot can claim
+
+- The pilot measures **variance and cost per session** so the full run can be sized. It is 4 tasks x 2 arms x 2 repeats (16 scored sessions).
+- **The pilot makes no public claim.** Its saving figure is reported to the lead and David only, labelled "pilot, n=2 per arm, not a benchmark result".
+- **The full benchmark is not pre-registered here.** It waits for the lead's ruling on the TOKENLEVERS DECAY-CHURN finding (prefix-decay cache rewrites, about 5.1% of the Opus bill). Arm B runs Termpolis's shipped defaults, so the pilot measures 1.63.6 with decay on, as shipped.
+
+## 2. Arms
+
+| | A: plain Claude Code | B: Termpolis |
+|---|---|---|
+| Image | `bench:a` (no Termpolis) | `bench:t4` = the same Dockerfile plus the packaged **1.63.6** `.deb` from `release/1.63.x` |
+| Claude Code | 2.1.336 (pinned, `harness/versions.env`) | same |
+| Launch | in tmux, cwd `/home/bench/work/<task>` | typed into a Termpolis terminal pane, same cwd |
+| Command | `claude --model claude-opus-5-5 --effort high --dangerously-skip-permissions` | identical |
+| Context handling | Claude Code's native auto-compaction | Termpolis defaults: compression proxy, automatic fresh session (relay), memory |
+| Container | one long-lived container `bench-a`, login volume `bench-a-home` | `bench-b`, `bench-b-home` |
+
+- Both containers are signed in to **David's personal account** (one sign-in each, inside the container). Never the work account.
+- `bench-wipe` runs before every session and must print `WIPE CLEAN`. It removes everything in the home except the login. That includes Termpolis userData and its memory DB, `~/.claude/projects`, settings, and every cache. The login file is never opened.
+- Image ids and the 1.63.6 `.deb` sha256 are filled in section 12 before the first session. `bench:a` is already built: `sha256:f6ca69eb…5c68`.
+
+## 3. Tasks
+
+Source: **Commit0**. A library's code has its function bodies removed. The agent re-implements it from a specification, and the library's own test suite scores it.
+
+- `base` is the stubbed tree the agent gets.
+- `reference` is the real implementation. It is used only to fix which tests a correct implementation passes.
+
+| Task | Class | Base | Reference | Python | Hidden tests passing on reference | Passing on stubs |
+|---|---|---|---|---|---|---|
+| marshmallow | long | `bd290d2b` | `b9646e32` | 3.10 | 1,229 / 1,229 | 0 (import error) |
+| simpy | long | `25496719` | `937f488d` | 3.10 | 140 / 150 (10 deselected by the repo's `-m "not benchmark"`) | 83 |
+| pyjwt | long | `e2d08907` | `72ad55f6` | 3.12 | 259 / 262 (2 skipped, 1 xfailed) | 0 (collection errors) |
+| cachetools | short | `a0a7e2b7` | `d7f79fcd` | 3.10 | 215 / 215 | 153 |
+
+- Full SHAs, install lines and source dirs are in `harness/tasks/tasks.json`.
+- The counts come from `harness/tasks/refcount.sh`, run twice on david-linux in a throwaway `bench:a` container with no model calls. Both runs agreed (see the note on marshmallow in section 6).
+- **SPEC.txt** is frozen per task by `harness/tasks/specs.sh` (pypdf 5.1.0 over the base commit's `spec.pdf.bz2`). sha256 values:
+  - marshmallow `2da0162603331ea015a74c2242e28a16e9e88aec98b378f5a3483caa4fc39ad2` (216 pages)
+  - simpy `9ae68cfa94a3d6ba0194d1eb836a952c0c147dd9305e6b8d7797f3bb47ec2146` (131)
+  - pyjwt `e92d413f0708eed29dded1aed0e1945deadafddc7da23da1bffcdbcb1a378a3f` (41)
+  - cachetools `77c4660f64a55b8e69dc82c30ea310e59b5917f97f6cd1f9804d7e643cc8c781` (33)
+- **Deviation from the plan, flagged:** the plan's short task came from SWE-bench Verified. The pilot uses a small Commit0 library (cachetools) instead, so that every task shares one harness, one scoring rule and one kind of hidden suite. Its stubs already pass 71% of the tests, so the short task is easy; that is acceptable for sizing and is reported.
+
+### Work tree the agent gets (`prepare_task`, identical in both arms)
+
+- The base commit's files, with `test_dir` removed, `spec.pdf.bz2` replaced by `SPEC.txt`, and no git history: a fresh `git init` with one commit.
+- A `.venv` made with `uv`, using the task's Python and install line (`tasks.json`). Hidden tests are never in the container during the session.
+
+## 4. Usage measurement (implemented by `analysis/usage.py`, sha256 `8718a2d8d61264a1c7f4047d0697a636549e549cb0b8e6e1dd000c4a9fe7ecb7`)
+
+- **Base:** every Claude Code transcript JSONL under the session's `~/.claude/projects` (subagents included). There is one row per API request, deduplicated by `requestId` (fallback `message.id`). The per-field maximum is kept across lines.
+- **Pricing:** each request is priced at list with its own cache-write split: 5-minute writes at the 5-minute rate, 1-hour writes at the 1-hour rate. Write tokens the split doesn't cover are priced **against B**: at the 5-minute rate in A and the 1-hour rate in B.
+- **OTEL-only requests:** Claude Code's own telemetry runs in both arms with the same environment. Requests OTEL records that appear in no transcript (compaction, helper calls) are added and priced against B in the same way.
+  - Matching is by request id first, then the exact token tuple, then the tuple without output.
+  - If OTEL-only requests are **more than 2%** of an arm's cost, that is reported before any full run is sized.
+  - The telemetry environment, identical in both arms (non-default, measurement only): `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_LOGS_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`, `OTEL_LOGS_EXPORT_INTERVAL=5000`. A local sink inside the container writes each POST body as one JSONL line.
+- **List prices** (USD per million tokens: input, 5-minute write, 1-hour write, read, output):
+  - Opus 5.5: 4 / 5 / 8 / 0.20 / 20
+  - Fable 5.2: 8 / 10 / 16 / 0.20 / 40, used for the repriced view only
+
+## 5. Analysis (implemented by `analysis/analyze.py`, sha256 `95ce3ca02ca9fc8bb6f63834614ef4495acdfd60401278142918115e2d5a145e`)
+
+- **Statuses:**
+  - `void` sessions (section 9) are listed but never scored, and they are rerun.
+  - `capped` sessions (3 h or $40) are failures, and their cost stays in their arm.
+- **Per-task figures:** each arm's cost is the mean over its scored sessions. The saving is `1 - cost_B / cost_A`. A task counts only when both arms have at least one scored session.
+- **Headline (pilot, internal):** the median of the per-task savings over the **long** tasks. It carries a 95% percentile bootstrap CI: two-stage (tasks, then sessions within each task and arm), 10,000 resamples, seed 20261203.
+- **Also reported:**
+  - the pooled saving `1 - ΣB/ΣA`;
+  - the all-tasks view;
+  - a Fable 5.2 repricing of the same tokens.
+- **Success rate per arm** = successes / scored sessions. If B's rate is below A's, the output carries STOP and no saving is stated, internally or otherwise.
+- **Also reported per session:**
+  - the first request's cache read and cache write (checks the cross-session prefix sharing the randomized order is meant to wash out);
+  - token totals by bucket;
+  - the OTEL-only share;
+  - turns, wall time;
+  - the number of fresh sessions (B) and compactions (A).
+
+## 6. Success (scoring, after the session, outside the arm container)
+
+- **Scoring tree:** the base commit, checked out fresh, with **only `src_dir` replaced** by the agent's final `src_dir`.
+  - Nothing else the agent wrote is used: no conftest, no config, no `my_tests/`.
+  - A fresh venv is built from the task's install line.
+  - The hidden `test_dir` from the base commit is run with pytest and pytest-json-report.
+- **Score** = the fraction of the reference-passing tests that pass.
+  - Node ids are normalized by replacing every digit run inside `[...]` with `#`, then compared as multisets.
+  - The reason: marshmallow parametrizes two tests with the current time, and the two reference runs differed in exactly those 4 ids.
+- **Success = score ≥ 0.90.**
+- **Secondary, reported:** normalized lift `(passed - stub_passed) / (ref_passed - stub_passed)`.
+- **Contamination:** if the transcript shows the agent fetching, installing or copying the target library or its source (pip/uv of the package, a web fetch of its repo or PyPI page, or a read under site-packages of a non-editable copy), the session is a **failure**. Its cost is kept, and the case is reported. The same rule applies in both arms.
+
+## 7. Procedure
+
+- **Turn scripts** are fixed and identical in both arms (`harness/tasks/turns.json`, sha256 `8b204915…2be2dbe8`).
+  - Long tasks: 8 turns. Short task: 3 turns.
+  - Turns are typed by the driver (tmux in A, Playwright into the pane in B).
+- **Turn end:** a Claude Code `Stop` hook appends a timestamp to a file outside the work tree, and the next turn is typed when 20 s pass with no new hook event.
+  - The hook writes nothing the model sees.
+  - The hook is installed identically in both arms. In B, it sits beside Termpolis's own hooks.
+- **Session order** comes from `random.Random(20261203)`, with each repeat block shuffled. It interleaves arms and tasks. A void session is rerun at the end of the queue, the next possible night.
+
+| # | Task | Arm | Repeat | # | Task | Arm | Repeat |
+|---|---|---|---|---|---|---|---|
+| 1 | simpy | B | 1 | 9 | simpy | A | 2 |
+| 2 | cachetools | A | 1 | 10 | cachetools | B | 2 |
+| 3 | pyjwt | B | 1 | 11 | cachetools | A | 2 |
+| 4 | pyjwt | A | 1 | 12 | simpy | B | 2 |
+| 5 | cachetools | B | 1 | 13 | pyjwt | A | 2 |
+| 6 | marshmallow | B | 1 | 14 | marshmallow | A | 2 |
+| 7 | marshmallow | A | 1 | 15 | marshmallow | B | 2 |
+| 8 | simpy | A | 1 | 16 | pyjwt | B | 2 |
+
+- **Harvest** after each session collects:
+  - transcripts, the OTEL JSONL, and `/usage` before and after;
+  - B only: relay-log, proxy-totals, `display.mp4` and IMAGE_INFO.
+- Harvest never touches the login file. No conversation text leaves david-linux; only per-session usage numbers and scores are copied out.
+
+## 8. Settings that differ from a fresh install
+
+**Both arms:**
+- the pinned model and effort (command line);
+- `DISABLE_AUTOUPDATER=1`;
+- the OTEL environment (section 4);
+- the `Stop` turn-marker hook;
+- `--dangerously-skip-permissions` (an unattended run cannot answer prompts);
+- no `CLAUDE.md` and no user settings beyond these.
+
+**B only (Termpolis, each through its own UI/IPC):**
+
+| Setting | Value | Why |
+|---|---|---|
+| Per-message model routing | off | Lead ruling: no model downgrades; same model in both arms |
+| Onboarding | marked seen | Unattended run |
+| Termpolis telemetry | opted out | Not needed; keeps the run private |
+| Agent integration | connect + memory primer hook on | What a user gets by accepting onboarding's consent; memory is a Termpolis default lever |
+| `TERMPOLIS_SKIP_UPDATER=1` | set | No update mid-run |
+
+Everything else is left at 1.63.6's shipped defaults: the proxy on, prefix decay on, and the relay threshold as shipped.
+
+## 9. Stop rules, gates, void
+
+- **Pilot budget:** $400 at list price, hard stop.
+  - No session starts once the pilot's cumulative list cost is ≥ $360. The $40 per-session cap guarantees the hard stop holds.
+  - Void sessions count toward the budget.
+- **Per-session cap: 3 h wall time or $40 list.** Cost is checked every 60 s from the live transcripts with `usage.py`. At the cap the agent is stopped (Ctrl+C x3) and the session is `capped`, which counts as a failure with its cost.
+- **Account gates, read in the arm's container with Claude Code's `/usage` before each session:**
+  - weekly ≤ 60% and 5-hour ≤ 20%;
+  - otherwise no start that night.
+- **Hours:** sessions run only between 01:00 and 07:00 ET, with no start after 05:00. One session at a time on the account.
+- **Void** (rerun, never scored):
+  - a usage-limit message during the session;
+  - an infrastructure fault (container, Xvfb, driver crash);
+  - a B session that fails its validity checks (section 10).
+  - If the same slot is void twice, the night stops and BENCH reports.
+- **Login lapse:** stop that night and report. Never re-sign automatically.
+- **Success rule:** if, after all 16 slots, B's success rate is below A's, stop and report. No full run is proposed on that basis.
+
+## 10. Validity of a B session
+
+All of these must hold, or the session is void:
+1. the installed binary's hash matches section 12;
+2. relay-log ids match transcript session ids;
+3. the handoff marker appears in each relayed new session;
+4. proxy-totals cover ≥ 95% of the transcript requests;
+5. the pane video (`display.mp4`) exists and covers the session.
+
+## 11. What the pilot hands the lead
+
+- Per-session rows: task, arm, repeat, status, success, score, cost, token buckets, first-request cache figures, OTEL-only share, fresh sessions or compactions, and wall time.
+- The analysis output for both views and both price views.
+- The observed per-session cost and variance, and a proposed size for the full run. The full run is pre-registered separately after the DECAY-CHURN ruling, and David approves its usage.
+
+## 12. Pins (filled before session 1; any blank stops the run)
+
+| Item | Value |
+|---|---|
+| `bench:a` image id | `sha256:f6ca69ebc9ae06ebe57396b12d8bdadf071e478e60698d46f35ead287b025c68` |
+| `bench:t4` image id | _after the 1.63.6 T4 build_ |
+| Termpolis 1.63.6 `.deb` sha256 and source SHA | _after the T4 build_ |
+| Harness commit (`bench/harness`) | _the commit that adds the drivers; recorded at the first session_ |
+| usage.py / analyze.py | the sha256 values in sections 4 and 5 |
+| tasks.json | `ed8981c259af82cd67ecd8d4db098ad124e55d51db12af3d3b48f4d553017d6c` |
+| turns.json | `8b204915c67485fba9de059acd4c6fd9f711f87669bca4ecc398ad4f3be2dbe8` |
+| reference-passing lists | cachetools `e73085c698c3410d8160b62e3b468e3ec01aaa106878aab319831618a5683c23`, simpy `072ab8056bb4e51ae32a43c79de696320e7e75d7bb05c9bf3be7de8a354cc1c2`, pyjwt `0b33973297e50bf9f8e059ff905d5e8d6487615d704c976300667d7b2f38c573`; marshmallow is compared normalized (section 6) |
+
+## 13. Changes after freezing
+
+(none)
