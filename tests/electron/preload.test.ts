@@ -65,42 +65,6 @@ describe('preload: termpolis API', () => {
     }
   })
 
-  it('launchIntro is true only when main answers exactly true on launch-intro:should-play', async () => {
-    const first = { ...exposed }
-    const load = async (answer: unknown) => {
-      mockIpcRenderer.sendSync.mockReturnValueOnce(answer as never) // platformInfo reads first
-      mockIpcRenderer.sendSync.mockReturnValueOnce(answer as never)
-      vi.resetModules()
-      await import('../../src/preload/index')
-      return exposed.termpolis.launchIntro
-    }
-    try {
-      expect(await load(true)).toBe(true)
-      expect(await load(false)).toBe(false)
-      expect(await load('true')).toBe(false)
-      expect(await load(undefined)).toBe(false)
-    } finally {
-      Object.assign(exposed, first)
-    }
-  })
-
-  it('launchIntro is false when the bridge has no sendSync at all', async () => {
-    const first = { ...exposed }
-    try {
-      vi.resetModules()
-      vi.doMock('electron', () => ({
-        webUtils: { getPathForFile: vi.fn() },
-        contextBridge: { exposeInMainWorld: (key: string, api: unknown) => { exposed[key] = api } },
-        ipcRenderer: { invoke: vi.fn(), send: vi.fn(), on: vi.fn(), removeListener: vi.fn() },
-      }))
-      await import('../../src/preload/index')
-      expect(exposed.termpolis.launchIntro).toBe(false)
-    } finally {
-      vi.doUnmock('electron')
-      Object.assign(exposed, first)
-    }
-  })
-
   it('createTerminal invokes terminal:create', async () => {
     await exposed.termpolis.createTerminal('id1', 'bash', '/tmp', [])
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('terminal:create', {
@@ -144,15 +108,6 @@ describe('preload: termpolis API', () => {
   it('resizeTerminal sends terminal:resize', () => {
     exposed.termpolis.resizeTerminal('id1', 120, 40)
     expect(mockIpcRenderer.send).toHaveBeenCalledWith('terminal:resize', { id: 'id1', cols: 120, rows: 40 })
-  })
-
-  it('the terminal answers: a palette (or null) by id, and the mouse setting as a boolean (TERMQUERY)', () => {
-    exposed.termpolis.setTerminalAnswerPalette('id1', null)
-    expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:answer-palette', { id: 'id1', palette: null })
-    exposed.termpolis.setTerminalAnswerAppMouse(true)
-    expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:answer-app-mouse', true)
-    exposed.termpolis.setTerminalAnswerAppMouse('yes')
-    expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:answer-app-mouse', false)
   })
 
   it('onTerminalData registers listener and returns cleanup', () => {
@@ -364,47 +319,7 @@ describe('preload: termpolisTestFlags', () => {
   it('ferries the E2E switches across, since the renderer has no process of its own', () => {
     expect(exposed.termpolisTestFlags).toBeDefined()
     // Plain booleans, both off in a normal (non-E2E) run.
-    expect(exposed.termpolisTestFlags).toEqual({ agents: false, timing: false, promptTrace: false, worldProbe: false, echoNudgeProbe: false, worldHang: false })
-  })
-
-  describe('the Lumopolis hang switch', () => {
-    const reload = async (env: { NODE_ENV?: string; TERMPOLIS_TEST_WORLD_HANG?: string }): Promise<unknown> => {
-      const first = { ...exposed }
-      const saved = { NODE_ENV: process.env.NODE_ENV, TERMPOLIS_TEST_WORLD_HANG: process.env.TERMPOLIS_TEST_WORLD_HANG }
-      try {
-        for (const [k, v] of Object.entries(env)) {
-          if (v === undefined) delete process.env[k]
-          else process.env[k] = v
-        }
-        vi.resetModules()
-        // Its own electron: the launchIntro test above undoes the file's mock with doUnmock.
-        vi.doMock('electron', () => ({
-          webUtils: { getPathForFile: vi.fn() },
-          contextBridge: { exposeInMainWorld: (key: string, api: unknown) => { exposed[key] = api } },
-          ipcRenderer: { invoke: vi.fn(), send: vi.fn(), sendSync: vi.fn(), on: vi.fn(), removeListener: vi.fn() },
-        }))
-        await import('../../src/preload/index')
-        return exposed.termpolisTestFlags.worldHang
-      } finally {
-        vi.doUnmock('electron')
-        for (const [k, v] of Object.entries(saved)) {
-          if (v === undefined) delete process.env[k]
-          else process.env[k] = v
-        }
-        Object.assign(exposed, first)
-      }
-    }
-
-    it('is on only in a test run that asks for it', async () => {
-      expect(await reload({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HANG: '1' })).toBe(true)
-      expect(await reload({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HANG: undefined })).toBe(false)
-      expect(await reload({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HANG: 'true' })).toBe(false)
-    })
-
-    it('is off outside a test run, even when asked for', async () => {
-      expect(await reload({ NODE_ENV: 'production', TERMPOLIS_TEST_WORLD_HANG: '1' })).toBe(false)
-      expect(await reload({ NODE_ENV: undefined, TERMPOLIS_TEST_WORLD_HANG: '1' })).toBe(false)
-    })
+    expect(exposed.termpolisTestFlags).toEqual({ agents: false, timing: false, promptTrace: false })
   })
 })
 
@@ -426,18 +341,6 @@ describe('preload: windowControls API', () => {
   it('close sends window:close', () => {
     exposed.windowControls.close()
     expect(mockIpcRenderer.send).toHaveBeenCalledWith('window:close')
-  })
-
-  it('onShown hands each window:shown to the callback as a boolean, and its cleanup removes the listener', () => {
-    const cb = vi.fn()
-    const cleanup = exposed.windowControls.onShown(cb)
-    const handler = mockIpcRenderer.on.mock.calls.find((c: any) => c[0] === 'window:shown')?.[1]
-    handler({}, false)
-    handler({}, true)
-    handler({}, 'yes')
-    expect(cb.mock.calls).toEqual([[false], [true], [false]])
-    cleanup()
-    expect(mockIpcRenderer.removeListener).toHaveBeenCalledWith('window:shown', handler)
   })
 })
 
@@ -469,11 +372,6 @@ describe('preload: terminal shell-alone API', () => {
   it('terminalShellAlone invokes terminal:shell-alone with the terminal id', async () => {
     await exposed.termpolis.terminalShellAlone('t-7')
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('terminal:shell-alone', { id: 't-7' })
-  })
-
-  it('terminalBaselineReady invokes terminal:baseline-ready with the terminal id', async () => {
-    await exposed.termpolis.terminalBaselineReady('t-8')
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('terminal:baseline-ready', { id: 't-8' })
   })
 })
 
@@ -1291,6 +1189,37 @@ describe('preload: accounts (Settings ▸ Accounts)', () => {
     }
   })
 
+  it("hands main the relay's calls with their arguments as they are, in order (AUTORELAY)", async () => {
+    const t = exposed.termpolis
+    const cases: Array<[() => unknown, unknown[]]> = [
+      [() => t.relayReady!('acc_1'), ['relay:ready', 'acc_1']],
+      [() => t.relayReady!(), ['relay:ready', undefined]],
+      [() => t.relayBusy!('t1'), ['relay:busy', 't1']],
+      [() => t.relayPrepare!('t1', 'mem-1', 'sid-old', 5), ['relay:prepare', 't1', 'mem-1', 'sid-old', 5]],
+      [() => t.relayReceipt!('t1', 'n1'), ['relay:receipt', 't1', 'n1']],
+      [() => t.relayCancel!('t1', 'not-now'), ['relay:cancel', 't1', 'not-now']],
+    ]
+    for (const [call, expected] of cases) {
+      mockIpcRenderer.invoke.mockClear()
+      await call()
+      expect(mockIpcRenderer.invoke.mock.calls).toEqual([expected])
+    }
+  })
+
+  it("passes main's context trigger to the subscriber as it is, and unsubscribes (AUTORELAY)", () => {
+    const cb = vi.fn()
+    mockIpcRenderer.on.mockClear()
+    mockIpcRenderer.removeListener.mockClear()
+    const off = exposed.termpolis.onRelayContext!(cb)
+    const [channel, handler] = mockIpcRenderer.on.mock.calls[0]
+    expect(channel).toBe('relay:context')
+    const p = { terminalId: 't1', sessionId: 'sid-1', context: 120_000 }
+    handler({}, p)
+    expect(cb.mock.calls).toEqual([[p]])
+    off()
+    expect(mockIpcRenderer.removeListener.mock.calls).toEqual([['relay:context', handler]])
+  })
+
   it("passes a switch's progress to the subscriber, and unsubscribes", async () => {
     const { ACCOUNTS_IPC } = await import('../../src/shared/agentAccounts')
     const cb = vi.fn()
@@ -1364,84 +1293,6 @@ describe('preload — workflow orchestrator bridge', () => {
     expect(typeof cleanup).toBe('function')
     cleanup()
     expect(mockIpcRenderer.removeListener).toHaveBeenCalledWith('workflow:run-event', handler)
-  })
-
-  it('world bridge methods invoke the world channels with { root }', async () => {
-    const api = exposed.termpolis
-    await api.worldGet('C:/repo')
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:get', { root: 'C:/repo' })
-    await api.worldCompile('C:/repo')
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:compile', { root: 'C:/repo' })
-    await api.worldRelayout('C:/repo')
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:relayout', { root: 'C:/repo' })
-    await api.worldAnnotate('k', 'b1', 'text')
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:annotate', { key: 'k', itemId: 'b1', text: 'text' })
-    await api.worldSettingsGet()
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:settings-get')
-    await api.worldSettingsSet({ worldLabelling: false })
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:settings-set', { worldLabelling: false })
-    const req = { askId: 'a1', root: 'C:/repo', question: 'Q', selection: [], cameraRegion: [], summary: '' }
-    await api.worldAsk(req)
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:ask', req)
-    await api.worldAskCancel('a1')
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:ask-cancel', { askId: 'a1' })
-    await api.worldDesignDraft('A shop')
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:design-draft', { description: 'A shop' })
-    await api.worldDesignRefine('design:d1', 'Add a cache', 'Q: a')
-    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:design-refine', { key: 'design:d1', message: 'Add a cache', summary: 'Q: a' })
-  })
-
-  it('world source bridge methods invoke the Lumopolis home channels', async () => {
-    const api = exposed.termpolis
-    const calls: [() => Promise<unknown>, string, unknown?][] = [
-      [() => api.worldDesignDraft('A shop', 'draft:t1'), 'world:design-draft', { description: 'A shop', cancelKey: 'draft:t1' }],
-      [() => api.worldDesignCancel('draft:t1'), 'world:design-cancel', { key: 'draft:t1' }],
-      [() => api.worldSourcesList(), 'world:sources-list'],
-      [() => api.worldMapProject('C:/repo'), 'world:map-project', { root: 'C:/repo' }],
-      [() => api.worldOpenFolder(), 'world:open-folder'],
-      [() => api.worldPickFolder(), 'world:pick-folder'],
-      [() => api.worldClone('https://x/r', 'main'), 'world:clone', { url: 'https://x/r', ref: 'main' }],
-      [() => api.worldClone('https://x/r'), 'world:clone', { url: 'https://x/r' }],
-      [() => api.worldClone('https://x/r', undefined, { mode: 'machine' }), 'world:clone', { url: 'https://x/r', access: { mode: 'machine' } }],
-      [() => api.worldClone('https://x/r', 'dev', { mode: 'token', value: 'neutral-value-11' }), 'world:clone', { url: 'https://x/r', ref: 'dev', access: { mode: 'token', value: 'neutral-value-11' } }],
-      [() => api.worldUpdateSource('kg'), 'world:update-source', { key: 'kg' }],
-      [() => api.worldUpdateSource('kg', { mode: 'machine' }), 'world:update-source', { key: 'kg', access: { mode: 'machine' } }],
-      [() => api.worldCloneCancel('https://x/r', 'dev'), 'world:clone-cancel', { url: 'https://x/r', ref: 'dev' }],
-      [() => api.worldCloneCancel('https://x/r'), 'world:clone-cancel', { url: 'https://x/r' }],
-      [() => api.worldUpdateCancel('kg'), 'world:update-cancel', { key: 'kg' }],
-      [() => api.worldCompileCancel('C:/r'), 'world:compile-cancel', { root: 'C:/r' }],
-      [() => api.worldRemoveSource('design:d1'), 'world:remove-source', { key: 'design:d1' }],
-      [() => api.worldTouchSource('kf'), 'world:touch-source', { key: 'kf' }],
-      [() => api.worldDesignGet('design:d1'), 'world:design-get', { key: 'design:d1' }],
-      [() => api.worldBuildIt({ key: 'design:d1', root: 'C:/b', agent: 'claude', confirmNonEmpty: true }), 'world:build-it', { key: 'design:d1', root: 'C:/b', agent: 'claude', confirmNonEmpty: true }],
-      [() => api.worldExportInfo({ root: 'C:/r' }), 'world:export-info', { root: 'C:/r' }],
-      [() => api.worldExport({ exportId: 'x1', designKey: 'design:d1', smart: true, proposalId: 'p1' }), 'world:export', { exportId: 'x1', designKey: 'design:d1', smart: true, proposalId: 'p1' }],
-      [() => api.worldExportCancel('x1'), 'world:export-cancel', { exportId: 'x1' }],
-      [() => api.worldDocument({ root: 'C:/r', title: 'Shop', picturePng: 'data:image/png;base64,AA==' }), 'world:document', { root: 'C:/r', title: 'Shop', picturePng: 'data:image/png;base64,AA==' }],
-      [() => api.worldDocument({ documentId: 'd1', designKey: 'design:a', title: 'Shop' }), 'world:document', { documentId: 'd1', designKey: 'design:a', title: 'Shop' }],
-      [() => api.worldDocumentCancel('d1'), 'world:document-cancel', { documentId: 'd1' }],
-      [() => api.worldShowFile('C:/x/a.html'), 'world:show-file', { path: 'C:/x/a.html' }],
-      [() => api.worldOpenFile('C:/x/a.html'), 'world:open-file', { path: 'C:/x/a.html' }],
-    ]
-    for (const [call, channel, args] of calls) {
-      await call()
-      if (args === undefined) expect(mockIpcRenderer.invoke).toHaveBeenLastCalledWith(channel)
-      else expect(mockIpcRenderer.invoke).toHaveBeenLastCalledWith(channel, args)
-    }
-  })
-
-  it.each([
-    ['onWorldProgress', 'world:progress', { root: 'C:/repo', projectKey: 'k', stage: 'layout', pct: 50 }],
-    ['onWorldUpdated', 'world:updated', { root: 'C:/repo', projectKey: 'k' }],
-    ['onWorldExportProgress', 'world:export-progress', { exportId: 'x1', step: 'index', done: 16, total: 40 }],
-  ] as const)('%s forwards %s events and returns a working cleanup', (method, channel, evt) => {
-    const cb = vi.fn()
-    const cleanup = (exposed.termpolis[method] as (cb: (e: unknown) => void) => () => void)(cb)
-    const handler = mockIpcRenderer.on.mock.calls.find(c => c[0] === channel)![1] as Function
-    handler({}, evt)
-    expect(cb).toHaveBeenCalledWith(evt)
-    cleanup()
-    expect(mockIpcRenderer.removeListener).toHaveBeenCalledWith(channel, handler)
   })
 })
 

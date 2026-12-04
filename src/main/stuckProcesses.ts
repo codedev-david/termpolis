@@ -1121,12 +1121,6 @@ export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
 
 const PORTS_UNKNOWN = 'Could not read which processes are listening on ports, so nothing was marked stuck.'
 
-/** The default runner. Main's proc client stops a command on an abort only in a `tree` run: the host ends the run's
- *  whole tree, then answers it cancelled. So a command with the scan's cancel signal runs as a tree run, and one
- *  without a signal runs as it always did. */
-export const scanRunner: StuckRunner = (bin, args, opts, signal) =>
-  signal ? execCaptureOffThread(bin, args, { ...opts, tree: true }, signal) : execCaptureOffThread(bin, args, opts)
-
 /** A runner that rejects (the proc host timed out) reads as a failed command, not a crash. The cancel signal is
  *  passed only when there is one. */
 async function run(runner: StuckRunner, bin: string, args: string[], signal?: AbortSignal): Promise<ProcOutcome> {
@@ -1331,7 +1325,7 @@ async function findManagedPids(
 }
 
 export async function takeProcessSnapshot(deps: StuckScanDeps = {}): Promise<ProcSnapshot> {
-  const runner = deps.runner ?? scanRunner
+  const runner = deps.runner ?? execCaptureOffThread
   const platform = deps.platform ?? process.platform
   const now = deps.now ?? Date.now
   const signal = deps.signal

@@ -32,22 +32,8 @@ const path = require('path')
  *   - main/consoleListHelper.ts resolves `<resources>/mcp-adapter/termpolis-console-list.cjs` (1.54.5).
  *     If it's missing, every Windows check before typing into an agent answers
  *     "cannot tell" and every terminal close ends the shell alone.
- *   - main/world resolves `<resources>/git-askpass/askpass.sh`, the askpass a Lumopolis token run hands
- *     to git. If it's missing, every private repository opened by token is refused; on macOS and Linux
- *     it must also be executable (see verifyResourcesFolder).
- *   - main/world/export.ts resolves `<resources>/world-export/world-export.js`, the runtime every exported
- *     Lumopolis page inlines (built into dist-world by `npm run build:world-viewer`). If it's missing, no world
- *     can be exported. The ORT wasm a smart Ask page also carries is the asar-unpacked one checked in
- *     verifyEmbeddingModelBundled, so it is not shipped twice.
  */
-const ASKPASS_REL = 'git-askpass/askpass.sh'
-const WORLD_EXPORT_REL = 'world-export/world-export.js'
-const REQUIRED_RESOURCE_FILES = ['mcp-adapter/stdio-adapter.cjs', 'mcp-adapter/termpolis-console-list.cjs', ASKPASS_REL, WORLD_EXPORT_REL]
-
-/** Where each required file comes from in the repo, as package.json "build.extraResources" ships it. */
-const EXTRA_RESOURCES_HINT =
-  '{ from: "src/mcp-adapter", to: "mcp-adapter", filter: ["**/*.cjs"] }, { from: "resources/git-askpass", to: "git-askpass" }' +
-  ' and { from: "dist-world", to: "world-export", filter: ["world-export.js"] } (run npm run build:world-viewer first)'
+const REQUIRED_RESOURCE_FILES = ['mcp-adapter/stdio-adapter.cjs', 'mcp-adapter/termpolis-console-list.cjs']
 
 // The bundled offline embedding model + its WASM runtime. Verified SEPARATELY
 // (not in REQUIRED_RESOURCE_FILES) because a build without the model downloaded
@@ -81,13 +67,8 @@ function resolveResourcesDir(appOutDir, electronPlatformName, productFilename) {
 /**
  * Verify a single resources folder contains every required file.
  * Throws an Error with a descriptive message if any are missing.
- *
- * `platform` is the platform being packaged ('win32', 'darwin', 'mas', 'linux'; default: this one).
- * Off Windows, git runs the askpass directly, so it must carry the owner-execute bit, which
- * electron-builder copies from the checkout (the file is committed as 100755). Windows has no such
- * bit to check: Git for Windows runs it by its #! line.
  */
-function verifyResourcesFolder(resourcesDir, platform = process.platform) {
+function verifyResourcesFolder(resourcesDir) {
   if (!fs.existsSync(resourcesDir)) {
     throw new Error(
       `[verifyPackagedResources] Resources directory does not exist: ${resourcesDir}\n` +
@@ -107,8 +88,6 @@ function verifyResourcesFolder(resourcesDir, platform = process.platform) {
       const stat = fs.statSync(full)
       if (stat.size === 0) {
         missing.push(`${rel} (exists but is 0 bytes)`)
-      } else if (rel === ASKPASS_REL && platform !== 'win32' && (stat.mode & 0o100) === 0) {
-        missing.push(`${rel} is not executable (commit it as 100755: git add --chmod=+x resources/${rel})`)
       }
     }
   }
@@ -116,11 +95,11 @@ function verifyResourcesFolder(resourcesDir, platform = process.platform) {
   if (missing.length > 0) {
     throw new Error(
       `[verifyPackagedResources] FATAL: the packaged app is missing ${missing.length} ` +
-        `required resource file(s) — the swarm conductor, or a private repository opened by token, will fail at runtime.\n` +
+        `required resource file(s) — the swarm conductor will silently fail at runtime.\n` +
         `Resources dir: ${resourcesDir}\n` +
         `Missing:\n  - ${missing.join('\n  - ')}\n\n` +
         `Likely cause: package.json "build.extraResources" is misconfigured. ` +
-        `It MUST include ${EXTRA_RESOURCES_HINT}.`,
+        `It MUST include { from: "src/mcp-adapter", to: "mcp-adapter", filter: ["**/*.cjs"] }.`,
     )
   }
 }
@@ -190,9 +169,11 @@ function verifyFromAfterPack(context) {
     context.electronPlatformName,
     context.packager?.appInfo?.productFilename,
   )
+  // eslint-disable-next-line no-console
   console.log(`[verifyPackagedResources] Checking: ${resourcesDir}`)
-  verifyResourcesFolder(resourcesDir, context.electronPlatformName)
+  verifyResourcesFolder(resourcesDir)
   verifyNoBuildTooling(resourcesDir)
+  // eslint-disable-next-line no-console
   console.log(
     `[verifyPackagedResources] OK — all ${REQUIRED_RESOURCE_FILES.length} required file(s) present, no build tooling packed`,
   )
@@ -207,6 +188,7 @@ function verifyFromAfterPack(context) {
  */
 function verifyFromCLI(target) {
   if (!target) {
+    // eslint-disable-next-line no-console
     console.error(
       'Usage: node scripts/verifyPackagedResources.cjs <appOutDir-or-resources-dir>\n' +
         '  e.g. node scripts/verifyPackagedResources.cjs dist-electron-builder/win-unpacked',
@@ -216,6 +198,7 @@ function verifyFromCLI(target) {
 
   const abs = path.resolve(target)
   if (!fs.existsSync(abs)) {
+    // eslint-disable-next-line no-console
     console.error(`[verifyPackagedResources] Path does not exist: ${abs}`)
     process.exit(2)
   }
@@ -237,6 +220,7 @@ function verifyFromCLI(target) {
       try {
         verifyResourcesFolder(cand)
         verifyNoBuildTooling(cand)
+        // eslint-disable-next-line no-console
         console.log(`[verifyPackagedResources] OK — verified ${cand}`)
         return
       } catch (err) {
@@ -251,9 +235,11 @@ function verifyFromCLI(target) {
     // At least one candidate had mcp-adapter/ but failed verification —
     // print that error directly (it already names the missing files).
     for (const { err } of triedWithErrors) {
+      // eslint-disable-next-line no-console
       console.error(err)
     }
   } else {
+    // eslint-disable-next-line no-console
     console.error(
       `[verifyPackagedResources] FATAL: could not find mcp-adapter/ under any candidate under ${abs}\n` +
         `Looked at:\n  - ${candidates.join('\n  - ')}`,
@@ -316,6 +302,7 @@ function verifyEmbeddingModelBundled(appOutDir) {
     throw new Error(`[verifyPackagedResources] onnxruntime-web WASM not asar-unpacked under ${ortDist}`)
   }
 
+  // eslint-disable-next-line no-console
   console.log(
     `[verifyPackagedResources] OK — embedding model (${(modelSize / 1e6).toFixed(1)} MB) + cross-encoder (${(rerankSize / 1e6).toFixed(1)} MB) + onnxruntime-web WASM bundled`,
   )
@@ -340,6 +327,7 @@ if (require.main === module) {
       verifyFromCLI(process.argv[2])
     }
   } catch (err) {
+    // eslint-disable-next-line no-console
     console.error(err.message || err)
     process.exit(1)
   }

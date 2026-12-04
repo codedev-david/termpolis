@@ -3,7 +3,6 @@ import { build as viteBuild, type Plugin } from 'vite'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import pkg from './package.json'
-import { WORLD_CHUNK } from './src/renderer/src/components/World/worldChunkName'
 
 // Injected so Sentry and the About modal always report the shipped version.
 process.env.VITE_APP_VERSION = pkg.version
@@ -85,20 +84,10 @@ export default defineConfig({
           // v1.56: the terminal process host (perf155 P14). node-pty's spawn (ConPTY + CreateProcess on Windows) blocks the
           // thread that calls it for 0.1-1.6 s, and main echoes every keystroke; terminals open from HERE instead.
           ptyHost: resolve(__dirname, 'src/main/ptyHost.ts'),
-          // TERMQUERY: the models that answer the queries of terminals whose pty is in main (Linux, macOS, and Windows
-          // without the pty host). Each parses all its terminal's output, which must not cost main's thread.
-          answerHost: resolve(__dirname, 'src/main/answerHost.ts'),
           // Remote bridge, forked by remoteBridgeSupervisor. Its whole input is
           // an untrusted network, so a crash there must not take the app down, and
           // main stays free to pump PTY.
           remoteBridge: resolve(__dirname, 'src/main/remoteBridge/entry.ts'),
-          // Lumopolis world compiler, forked lazily by world/worldClient.ts so a
-          // big compile never blocks main. It must not import electron.
-          worldHost: resolve(__dirname, 'src/main/world/worldHost.ts'),
-          // GITUNWATCH: the git watch host, forked by watchClient.ts on the first git:watch. On macOS closing a watch
-          // rebuilds the process's FSEvents stream on the closing thread, so the git registry's watches live here, off
-          // main. It must not import electron.
-          watchHost: resolve(__dirname, 'src/main/watchHost.ts'),
         },
       },
     },
@@ -118,8 +107,7 @@ export default defineConfig({
     // unit suite can catch that: vitest interops the import happily, and only the built
     // child is ESM. Bundling it converts the require at build time and removes both the
     // resolution and the interop from the runtime.
-    // @xterm/addon-unicode11 is CommonJS too (its "module" build is not what Node resolves): bundled for the same reason.
-    plugins: [externalizeDepsPlugin({ exclude: ['pngjs', '@xterm/headless', '@xterm/addon-unicode11'] }), disconnectAgentsBundle()]
+    plugins: [externalizeDepsPlugin({ exclude: ['pngjs', '@xterm/headless'] }), disconnectAgentsBundle()]
   },
   preload: {
     build: {
@@ -148,16 +136,6 @@ export default defineConfig({
     worker: {
       format: 'es'
     },
-    plugins: [react()],
-    build: {
-      rollupOptions: {
-        output: {
-          // Lumopolis's Try again loads the World chunk again at lumopolis-world.js?attempt=N (OF-3,
-          // components/World/worldChunk.ts), so that chunk has one fixed name; scripts/verifyWorldChunk.cjs checks it.
-          chunkFileNames: (chunk: { facadeModuleId: string | null }) =>
-            /[\\/]components[\\/]World[\\/]index\.tsx?$/.test(chunk.facadeModuleId ?? '') ? `assets/${WORLD_CHUNK}` : 'assets/[name]-[hash].js'
-        }
-      }
-    }
+    plugins: [react()]
   }
 })

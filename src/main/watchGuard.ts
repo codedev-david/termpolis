@@ -50,9 +50,7 @@ const BASE_IGNORED_DIRS: readonly string[] = [
   '.git',
   // Nested checkouts: where agent swarms and Claude Code Workflows edit thousands of files.
   '.worktrees',
-  // Dependencies and build output. The map's listing keeps committed files in dist, out, build and target
-  // (repoFileList.ts OWN_OUTPUT_DIRS), but they stay unwatched here: watching them would re-index on every build.
-  // An edit there is picked up by the next full relist (opening the world, a compile), not by a watcher run.
+  // Dependencies and build output.
   'node_modules', 'dist', 'out', 'build', 'target', 'coverage',
   '.venv', '__pycache__', '.next', '.nuxt', '.turbo', '.parcel-cache', '.svelte-kit', '.angular', '.gradle',
   '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox',
@@ -61,8 +59,6 @@ const BASE_IGNORED_DIRS: readonly string[] = [
 ]
 
 const BASE_NAMES: ReadonlySet<string> = new Set(BASE_IGNORED_DIRS)
-/** The names above, for the map's listing (repoFileList.ts SKIP_DIRS holds every one of them). */
-export const WATCH_IGNORED_DIRS: readonly string[] = BASE_IGNORED_DIRS
 
 /** `a\b\c`, `./a/b`, `/a/b` -> `a/b/c`, `a/b`, `a/b`. */
 function toSlashes(rel: string): string {
@@ -123,10 +119,9 @@ export async function probeNestedRepo(absDir: string): Promise<boolean> {
   }
 }
 
-/** Platforms whose usual file systems fold case (NTFS, APFS), so `Src` and `src` are one directory there: the one case
- *  rule, kept in shared/caseFolding.ts (WP5) so project and folder keys read the same set. */
-import { CASE_FOLDING_PLATFORMS } from '../shared/caseFolding'
-export { CASE_FOLDING_PLATFORMS }
+/** Platforms whose usual file systems fold case (NTFS, APFS), so `Src` and `src` are one directory there. A
+ *  lookup, not a comparison, so the rule has no branch that only one platform can reach. */
+export const CASE_FOLDING_PLATFORMS: ReadonlySet<string> = new Set(['win32', 'darwin'])
 
 export interface IgnoreFilterOptions {
   /** The watched root. Event names are relative to it. */
@@ -493,9 +488,6 @@ export interface RunGateOptions {
    *  for `windowMs` and the run happens when it fires (what an indexer wants). */
   mode: 'leading' | 'trailing'
   windowMs: number | (() => number)
-  /** No run starts sooner than this after the previous run STARTED (default: none beyond the window). A
-   *  change after quiet still runs one window later; a busy stream is paced at the gap instead. */
-  minGapMs?: number
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (t: unknown) => void
   /** Clock for the flood meter and the hung-run watchdog ONLY. Pacing itself is driven by timers, so
@@ -538,8 +530,6 @@ export function createRunGate(o: RunGateOptions): RunGate {
   const clearT = o.clearTimer ?? ((t: unknown): void => clearTimeout(t as ReturnType<typeof setTimeout>))
   const now = o.now ?? Date.now
   const windowMs = (): number => Math.max(0, typeof o.windowMs === 'function' ? o.windowMs() : o.windowMs)
-  /** The least time between two run starts: the window, or the gap when that is longer. */
-  const pace = (): number => Math.max(windowMs(), o.minGapMs ?? 0)
   const base = o.backoffBaseMs ?? FLOOD_BACKOFF_BASE_MS
   const cap = o.backoffMaxMs ?? FLOOD_BACKOFF_MAX_MS
   const runTimeout = o.runTimeoutMs ?? RUN_TIMEOUT_MS
@@ -625,11 +615,12 @@ export function createRunGate(o: RunGateOptions): RunGate {
   function startWindow(): void {
     if (paused) return
     clear()
-    arm('window', pace(), onTimer)
+    arm('window', windowMs(), onTimer)
   }
 
-  /** How much of the pace (window or gap) since the last run START is still left. */
-  const gapLeft = (): number => pace() - (now() - runStartedAt)
+  /** How much of the window since the last run START is still left. Only the back-off and priority
+   *  paths need it: a window or debounce timer already encodes the gap in its own delay. */
+  const gapLeft = (): number => windowMs() - (now() - runStartedAt)
 
   function onTimer(): void {
     const kind = timerKind
@@ -715,7 +706,7 @@ export function createRunGate(o: RunGateOptions): RunGate {
       runNow()
       afterRun()
     } else {
-      arm('window', Math.max(windowMs(), gapLeft()), onTimer)
+      arm('window', windowMs(), onTimer)
     }
   }
 

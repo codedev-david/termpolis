@@ -1,0 +1,484 @@
+// @vitest-environment node
+// AUTORELAY (1.63.6): main's relay as the renderer and the memory hook see it — panes, the clean-point check,
+// readiness, and the local log of ids, states and token counts.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync, appendFileSync, readFileSync, existsSync } from 'fs'
+import { tmpdir } from 'os'
+import { join, basename } from 'path'
+import { readFrom } from '../../src/main/claudeBusy'
+import { createRelayMain, relayPaths, profileReady, UNKNOWN_PANE, PANES_KEPT, LOG_MAX_BYTES, CONTEXT_POLL_MS, CONTEXT_FIRED_KEPT, CONTEXT_TICK_BYTES } from '../../src/main/relayMain'
+import { RELAY_CONTEXT_TOKENS } from '../../src/shared/relayLaunch'
+
+const ID = 'mem-1764790000000-3-abcdef'
+const NOTE = 'Goal: ship. Next step: run the tests.'
+let dir: string
+let clock: number
+const noteById = vi.fn(async (_id: string) => ({ content: NOTE, ts: 2_000 }))
+const ready = vi.fn(async (_a: string | undefined) => ({ ok: true as const }))
+
+function mk(extra: Partial<Parameters<typeof createRelayMain>[0]> = {}) {
+  return createRelayMain({ dir: join(dir, 'pending'), noteById, ready, now: () => clock, logFile: join(dir, 'relay-log.jsonl'), ...extra })
+}
+const jl = (...o: unknown[]): string => o.map((x) => `${JSON.stringify(x)}\n`).join('')
+const req = (id: string, input: number, output = 1): unknown => ({ type: 'assistant', message: { id, stop_reason: 'end_turn', usage: { input_tokens: input, output_tokens: output } } })
+const logLines = (): Array<Record<string, unknown>> => readFileSync(join(dir, 'relay-log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 20))
+
+beforeEach(() => {
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'relay-main-')))
+  clock = 5_000
+  noteById.mockClear()
+  ready.mockClear()
+})
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+describe('panes and the clean-point check', () => {
+  it('a pane with no transcript named is unknown, and unknown is busy', async () => {
+    expect(await mk().busy('term-1')).toEqual(UNKNOWN_PANE)
+    expect(UNKNOWN_PANE.busy).toBe(true)
+  })
+
+  it('reads the transcript the hook named, only when it is absolute and named by the session id', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl({ type: 'user', sessionId: 'sid-1', message: { content: 'go' } }, req('m1', 100)))
+    const m = mk()
+    for (const [t, s, p] of [
+      ['bad pane', 'sid-1', f], [5, 'sid-1', f], ['term-1', 'a/b', f], ['term-1', 7, f],
+      ['term-1', 'sid-1', 'sid-1.jsonl'], ['term-1', 'sid-1', join(dir, 'other.jsonl')], ['term-1', 'sid-1', 9],
+    ] as const) m.noteTranscript(t, s, p)
+    expect(await m.busy('term-1')).toEqual(UNKNOWN_PANE)
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.busy('term-1')).toMatchObject({ known: true, sessionId: 'sid-1', context: 100, turnEnded: true, busy: false })
+  })
+
+  it('keeps following the same file, starts over on a new one, and forgets the oldest pane past the cap', async () => {
+    const a = join(dir, 'sid-a.jsonl')
+    const b = join(dir, 'sid-b.jsonl')
+    writeFileSync(a, jl(req('m1', 100)))
+    writeFileSync(b, jl(req('n1', 7)))
+    const read = vi.fn(readFrom)
+    const m = mk({ probeRead: read })
+    m.noteTranscript('term-1', 'sid-a', a)
+    await m.busy('term-1')
+    m.noteTranscript('term-1', 'sid-a', a)
+    await m.busy('term-1')
+    expect(read.mock.calls.map((c) => c[1])).toEqual([0, readFileSync(a).length])
+    m.noteTranscript('term-1', 'sid-b', b)
+    expect(await m.busy('term-1')).toMatchObject({ context: 7 })
+    for (let i = 0; i < PANES_KEPT; i++) m.noteTranscript(`p${i}`, 'sid-b', b)
+    expect(await m.busy('term-1')).toEqual(UNKNOWN_PANE)
+    expect((await m.busy(`p${PANES_KEPT - 1}`)).known).toBe(true)
+    expect((await m.busy('p0')).known).toBe(true)
+  })
+
+  it('readiness comes from the profile check, with only a string account id passed on', async () => {
+    const m = mk()
+    ready.mockResolvedValueOnce({ ok: false, reason: 'no-hook' } as never)
+    expect(await m.ready('acc-1')).toEqual({ ok: false, reason: 'no-hook' })
+    await m.ready(5)
+    expect(ready.mock.calls).toEqual([['acc-1'], [undefined]])
+  })
+})
+
+describe('a relay, end to end through main, and its log', () => {
+  it('logs the five requests before, the claim, the turn begun once, and the new session\'s first five', async () => {
+    const old = join(dir, 'sid-old.jsonl')
+    writeFileSync(old, jl(...[1, 2, 3, 4, 5, 6, 7].map((i) => req(`o${i}`, i * 1_000, i))))
+    const m = mk()
+    m.noteTranscript('term-1', 'sid-old', old)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string; marker: string }
+    expect(prep.ok).toBe(true)
+    const neu = join(dir, 'sid-new.jsonl')
+    expect(await m.claim('term-1', 'f'.repeat(32), 'sid-new', neu)).toBeNull()
+    const text = await m.claim('term-1', prep.nonce, 'sid-new', neu)
+    expect(text).toContain(NOTE)
+    // The pane now follows the new session's transcript.
+    writeFileSync(neu, jl(
+      { type: 'attachment', sessionId: 'sid-new', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', content: [text] } },
+      { type: 'user', sessionId: 'sid-new', message: { content: 'Carry on' } },
+      req('n1', 900),
+    ))
+    expect(await m.busy('term-1')).toMatchObject({ sessionId: 'sid-new', context: 900 })
+    expect(await m.receipt('term-1', prep.nonce)).toEqual({ state: 'begun', sessionId: 'sid-new' })
+    expect(await m.receipt('term-1', prep.nonce)).toEqual({ state: 'begun', sessionId: 'sid-new' })
+    m.noteTranscript('term-1', 'sid-new', neu)
+    await flush()
+    appendFileSync(neu, jl(req('n2', 1_000), req('n3', 1_100), req('n4', 1_200), req('n5', 1_300)))
+    m.noteTranscript('term-1', 'sid-new', neu)
+    await flush()
+    m.noteTranscript('term-1', 'sid-new', neu)
+    await flush()
+    const lines = logLines()
+    expect(lines.map((l) => l.event)).toEqual(['prepared', 'claimed', 'begun', 'after'])
+    expect(lines[0]).toMatchObject({ terminalId: 'term-1', oldSessionId: 'sid-old', context: 7_000 })
+    expect((lines[0].calls as Array<{ context: number }>).map((c) => c.context)).toEqual([3_000, 4_000, 5_000, 6_000, 7_000])
+    expect(lines[3]).toMatchObject({ sessionId: 'sid-new' })
+    expect((lines[3].calls as Array<{ context: number }>).map((c) => c.context)).toEqual([900, 1_000, 1_100, 1_200, 1_300])
+    // A line with no timestamp has no time: JSON writes it as null.
+    expect((lines[0].calls as unknown[])[0]).toEqual({ at: null, context: 3_000, input: 3_000, cacheRead: 0, cacheWrite: 0, output: 3 })
+    // Nothing of the note or the messages is in the log.
+    expect(readFileSync(join(dir, 'relay-log.jsonl'), 'utf8')).not.toContain('Goal')
+    expect(readFileSync(join(dir, 'relay-log.jsonl'), 'utf8')).not.toContain('Carry on')
+  })
+
+  it('logs a refusal, and a prepare for a pane with no transcript logs no requests', async () => {
+    const m = mk()
+    noteById.mockResolvedValueOnce(null as never)
+    expect(await m.prepare('term-1', ID, null, 0)).toEqual({ ok: false, reason: 'no-note' })
+    expect((await m.prepare('term-1', ID, 5, 0)).ok).toBe(true)
+    expect(logLines()).toEqual([
+      { at: new Date(5_000).toISOString(), event: 'refused', terminalId: 'term-1', reason: 'no-note' },
+      { at: new Date(5_000).toISOString(), event: 'prepared', terminalId: 'term-1', oldSessionId: null, context: null, calls: [] },
+    ])
+  })
+
+  it('a cancel drops the note and logs its reason, short', async () => {
+    const m = mk()
+    const prep = await m.prepare('term-1', ID, null, 0) as { nonce: string }
+    await m.cancel('term-1', `not-now${'x'.repeat(200)}`)
+    await m.cancel('term-1', 5)
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', join(dir, 'sid-new.jsonl'))).toBeNull()
+    expect(await m.receipt('term-1', prep.nonce)).toEqual({ state: 'unknown' })
+    const lines = logLines()
+    expect(lines[1]).toMatchObject({ event: 'cancelled', reason: `not-now${'x'.repeat(73)}` })
+    expect(lines[2]).toMatchObject({ event: 'cancelled', reason: null })
+  })
+
+  it('a claim with no usable transcript leaves the pane unknown, so the next check is busy', async () => {
+    const old = join(dir, 'sid-old.jsonl')
+    writeFileSync(old, jl(req('o1', 10)))
+    const m = mk()
+    m.noteTranscript('term-1', 'sid-old', old)
+    const prep = await m.prepare('term-1', ID, null, 0) as { nonce: string }
+    expect(await m.claim('term-1', prep.nonce, null, null)).not.toBeNull()
+    expect(await m.busy('term-1')).toEqual(UNKNOWN_PANE)
+  })
+
+  it('a stale claim after another prepare does not take over the newer relay\'s log', async () => {
+    const m = mk()
+    const a = await m.prepare('term-1', ID, null, 0) as { nonce: string }
+    const saved = readFileSync(join(dir, 'pending', `term-1.${a.nonce}.json`), 'utf8')
+    const b = await m.prepare('term-1', ID, null, 0) as { nonce: string }
+    writeFileSync(join(dir, 'pending', `term-1.${a.nonce}.json`), saved)
+    await m.claim('term-1', a.nonce, 'sid-a', join(dir, 'sid-a.jsonl'))
+    writeFileSync(join(dir, 'sid-a.jsonl'), jl(...[1, 2, 3, 4, 5].map((i) => req(`a${i}`, i))))
+    m.noteTranscript('term-1', 'sid-a', join(dir, 'sid-a.jsonl'))
+    await flush()
+    expect(logLines().map((l) => l.event)).toEqual(['prepared', 'prepared', 'claimed'])
+    expect(await m.receipt('term-1', b.nonce)).toEqual({ state: 'waiting' })
+  })
+
+  it('without a log file nothing is written, and a failing write never fails the relay', async () => {
+    const appendLog = vi.fn(async () => { throw new Error('disk full') })
+    expect((await mk({ logFile: undefined, appendLog }).prepare('term-1', ID, null, 0)).ok).toBe(true)
+    expect(appendLog).not.toHaveBeenCalled()
+    expect((await mk({ appendLog }).prepare('term-1', ID, null, 0)).ok).toBe(true)
+    expect(appendLog).toHaveBeenCalledTimes(1)
+    expect(existsSync(join(dir, 'relay-log.jsonl'))).toBe(false)
+  })
+
+  it('the log is moved aside once it passes its size cap', async () => {
+    const file = join(dir, 'relay-log.jsonl')
+    writeFileSync(file, 'x'.repeat(LOG_MAX_BYTES + 1))
+    await mk().cancel('term-1', 'x')
+    expect(readFileSync(`${file}.1`, 'utf8').length).toBe(LOG_MAX_BYTES + 1)
+    expect(logLines()).toHaveLength(1)
+  })
+})
+
+// The ruling's trigger: a pane whose own transcript shows a context of 120k tokens at a clean turn end starts the
+// relay. Context is the last main-chain request's input + cache read + cache write (claudeBusy.ts).
+describe('the context trigger', () => {
+  type Usage = { input_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
+  /** A request of a long session: every field of the sum is non-zero, so leaving any one out falls short. */
+  const AT: Usage = { input_tokens: 1, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 19_999 }
+  const turn = (id: string, usage: Usage, stop: string | null = 'end_turn'): unknown => ({ type: 'assistant', message: { id, model: 'claude-opus-5-5', stop_reason: stop, usage: { ...usage, output_tokens: 50 } } })
+  const user = (content: unknown): unknown => ({ type: 'user', message: { content } })
+  let sent: Array<[string, unknown]>
+  const send = (channel: string, payload: unknown): void => { sent.push([channel, payload]) }
+  beforeEach(() => { sent = [] })
+
+  it('is one constant: 120,000 tokens', () => {
+    expect(RELAY_CONTEXT_TOKENS).toBe(120_000)
+  })
+
+  it('a pane whose last request carried 120,000 tokens at the end of its turn starts the relay, once per session', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('read the release workflow'), turn('m1', AT)))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    const fired = { terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }
+    expect(await m.contextTick()).toEqual([fired])
+    expect(sent).toEqual([['relay:context', fired]])
+    // The same session's next turn, longer still: nothing more.
+    appendFileSync(f, jl(user('and the next one'), turn('m2', { ...AT, cache_read_input_tokens: 150_000 })))
+    expect(await m.contextTick()).toEqual([])
+    expect(sent).toHaveLength(1)
+    expect(logLines()).toEqual([{ at: new Date(5_000).toISOString(), event: 'context', terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+  })
+
+  it('119,999 tokens start nothing', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', { ...AT, cache_creation_input_tokens: 19_998 })))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.contextTick()).toEqual([])
+    expect(sent).toEqual([])
+  })
+
+  it('tells the window the context the turn ended at, not the line it crossed', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', { ...AT, cache_read_input_tokens: 111_400 })))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    const fired = { terminalId: 'term-1', sessionId: 'sid-1', context: 131_400 }
+    expect(await m.contextTick()).toEqual([fired])
+    expect(sent).toEqual([['relay:context', fired]])
+  })
+
+  it('waits for the turn to end, and background work defers it until that work is done', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', { ...AT, cache_read_input_tokens: 110_000 }, 'tool_use')))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    // Mid-turn, past the line: nothing.
+    expect(await m.contextTick()).toEqual([])
+    // The turn ends with a background shell still running: busy, so nothing.
+    appendFileSync(f, jl(
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { run_in_background: true } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }] }, toolUseResult: { backgroundTaskId: 'b1' } },
+      turn('m2', AT),
+    ))
+    expect(await m.contextTick()).toEqual([])
+    expect(await m.busy('term-1')).toMatchObject({ turnEnded: true, busy: true, context: 120_000 })
+    // Its notification comes in and Claude ends that turn too: a clean point.
+    appendFileSync(f, jl(user('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>'), turn('m3', AT)))
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+  })
+
+  it('a request of 120,000 tokens partway through a turn waits for the turn to end, though nothing else runs', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    // Claude Code writes a turn's assistant lines as they stream, before its stop reason is known.
+    writeFileSync(f, jl(user('go'), turn('m1', AT, null)))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.busy('term-1')).toMatchObject({ known: true, turnEnded: false, busy: false, context: 120_000 })
+    expect(await m.contextTick()).toEqual([])
+    appendFileSync(f, jl(turn('m1', AT)))
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+    expect(sent).toHaveLength(1)
+  })
+
+  it('a pane with no transcript named, or one that cannot be read, starts nothing; with no sender it is only returned', async () => {
+    expect(await mk({ send }).contextTick()).toEqual([])
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', AT)))
+    const unread = mk({ send, probeRead: async () => null })
+    unread.noteTranscript('term-1', 'sid-1', f)
+    expect(await unread.contextTick()).toEqual([])
+    expect(sent).toEqual([])
+    const quiet = mk()
+    quiet.noteTranscript('term-1', 'sid-1', f)
+    expect(await quiet.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+  })
+
+  it('a window that cannot be told does not stop the check, and the start is still logged', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', AT)))
+    const m = mk({ send: () => { throw new Error('window gone') } })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+    expect(logLines().map((l) => l.event)).toEqual(['context'])
+  })
+
+  it('a pane that moves to another session while it is read is not started from the old one', async () => {
+    const a = join(dir, 'sid-a.jsonl')
+    const b = join(dir, 'sid-b.jsonl')
+    writeFileSync(a, jl(user('go'), turn('m1', AT)))
+    writeFileSync(b, jl(user('go'), turn('n1', { ...AT, cache_read_input_tokens: 10 })))
+    let moved = false
+    let m: ReturnType<typeof mk> | null = null
+    const read = vi.fn(async (file: string, from: number, max: number) => {
+      const buf = await readFrom(file, from, max)
+      if (!moved) { moved = true; m!.noteTranscript('term-1', 'sid-b', b) }
+      return buf
+    })
+    m = mk({ send, probeRead: read })
+    m.noteTranscript('term-1', 'sid-a', a)
+    expect(await m.contextTick()).toEqual([])
+    expect(sent).toEqual([])
+  })
+
+  it('Go back to the session that started a relay does not start another; the fresh session gets its own at 120k', async () => {
+    const old = join(dir, 'sid-old.jsonl')
+    writeFileSync(old, jl(user('go'), turn('o1', AT)))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-old', old)
+    expect(await m.contextTick()).toHaveLength(1)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { nonce: string }
+    const neu = join(dir, 'sid-new.jsonl')
+    writeFileSync(neu, jl(user('Carry on'), turn('n1', { ...AT, cache_read_input_tokens: 5_000 })))
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', neu)).not.toBeNull()
+    expect(await m.contextTick()).toEqual([])
+    // Go back: Claude resumes the old session, and the hook names its transcript again at the next prompt.
+    appendFileSync(old, jl(user('back again'), turn('o2', { ...AT, cache_read_input_tokens: 105_000 })))
+    m.noteTranscript('term-1', 'sid-old', old)
+    expect(await m.contextTick()).toEqual([])
+    // The fresh session, once it is long too, starts its own.
+    appendFileSync(neu, jl(user('more'), turn('n2', AT)))
+    m.noteTranscript('term-1', 'sid-new', neu)
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-new', context: 120_000 }])
+    expect(sent.map((s) => (s[1] as { sessionId: string }).sessionId)).toEqual(['sid-old', 'sid-new'])
+  })
+
+  it('remembers the last sessions it started, and forgets the oldest past the cap', async () => {
+    const m = mk({ send })
+    const file = (i: number): string => {
+      const f = join(dir, `sid-${i}.jsonl`)
+      writeFileSync(f, jl(user('go'), turn(`m${i}`, AT)))
+      return f
+    }
+    for (let i = 0; i <= CONTEXT_FIRED_KEPT; i++) {
+      m.noteTranscript('term-1', `sid-${i}`, file(i))
+      expect(await m.contextTick()).toHaveLength(1)
+    }
+    // The newest still is remembered; the first has been forgotten, so it can start one again.
+    m.noteTranscript('term-1', 'sid-1', join(dir, 'sid-1.jsonl'))
+    expect(await m.contextTick()).toEqual([])
+    m.noteTranscript('term-1', 'sid-0', join(dir, 'sid-0.jsonl'))
+    expect(await m.contextTick()).toHaveLength(1)
+  })
+
+  it('one check reads at most 8 MiB across all panes; the next goes on with the following panes, and each catches up and starts its relay', async () => {
+    expect(CONTEXT_TICK_BYTES).toBe(8 * 1024 * 1024)
+    const filler = `${JSON.stringify({ type: 'progress', data: 'x'.repeat(1_000) })}\n`
+    // More than one check's budget of new lines in each pane, then a request at the line.
+    const lines = Math.ceil((8 * 1024 * 1024 + 1) / filler.length)
+    const keys = ['a', 'b', 'c']
+    const reads: Array<{ file: string; max: number; got: number }> = []
+    const read = async (file: string, from: number, max: number): Promise<Buffer | null> => {
+      const b = await readFrom(file, from, max)
+      reads.push({ file: basename(file), max, got: b?.length ?? 0 })
+      return b
+    }
+    const m = mk({ send, probeRead: read })
+    for (const k of keys) {
+      const f = join(dir, `sid-${k}.jsonl`)
+      writeFileSync(f, filler.repeat(lines) + jl(turn(`m-${k}`, AT)))
+      m.noteTranscript(`term-${k}`, `sid-${k}`, f)
+    }
+    const ticks: Array<Array<{ file: string; max: number; got: number }>> = []
+    const fired: string[] = []
+    for (let i = 0; i < 12 && fired.length < 3; i++) {
+      reads.length = 0
+      fired.push(...(await m.contextTick()).map((t) => t.terminalId))
+      ticks.push([...reads])
+      expect(reads.reduce((n, r) => n + r.got, 0)).toBeLessThanOrEqual(8 * 1024 * 1024)
+    }
+    // Each of the first three checks spends the whole budget on one pane, in turn; the fourth starts again at the first.
+    expect(ticks.slice(0, 3).map((t) => t.map((r) => r.file))).toEqual([['sid-a.jsonl'], ['sid-b.jsonl'], ['sid-c.jsonl']])
+    expect(ticks.slice(0, 3).map((t) => t[0].got)).toEqual([8 * 1024 * 1024, 8 * 1024 * 1024, 8 * 1024 * 1024])
+    expect(ticks[3].map((r) => r.file)).toEqual(['sid-a.jsonl', 'sid-b.jsonl', 'sid-c.jsonl'])
+    expect(ticks[3][1].max).toBe(8 * 1024 * 1024 - ticks[3][0].got)
+    expect(ticks).toHaveLength(4)
+    expect(fired).toEqual(['term-a', 'term-b', 'term-c'])
+    expect(sent).toHaveLength(3)
+  })
+
+  it('a pane whose Claude moves to a new session goes to the end of the round, and is read from its start', async () => {
+    const filler = `${JSON.stringify({ type: 'progress', data: 'x'.repeat(1_000) })}\n`
+    const lines = Math.ceil((8 * 1024 * 1024 + 1) / filler.length)
+    const order: string[] = []
+    const read = async (file: string, from: number, max: number): Promise<Buffer | null> => { order.push(basename(file)); return readFrom(file, from, max) }
+    const m = mk({ send, probeRead: read })
+    for (const k of ['a', 'b']) {
+      const f = join(dir, `sid-${k}.jsonl`)
+      writeFileSync(f, filler.repeat(lines) + jl(turn(`m-${k}`, AT)))
+      m.noteTranscript(`term-${k}`, `sid-${k}`, f)
+    }
+    await m.contextTick()
+    expect(order).toEqual(['sid-a.jsonl'])
+    // term-a's Claude moves to a new session: its pane is read again from the start, at the end of the round.
+    const c = join(dir, 'sid-c.jsonl')
+    writeFileSync(c, jl(user('go')))
+    m.noteTranscript('term-a', 'sid-c', c)
+    order.length = 0
+    await m.contextTick()
+    expect(order).toEqual(['sid-b.jsonl'])
+    order.length = 0
+    await m.contextTick()
+    expect(order).toEqual(['sid-c.jsonl', 'sid-b.jsonl'])
+  })
+
+  it('main checks every few seconds, one check at a time, until it is stopped', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const m = mk({ send })
+      let release: () => void = () => {}
+      const tick = vi.spyOn(m, 'contextTick').mockImplementation(() => new Promise((r) => { release = () => r([]) }))
+      const stop = m.watchContext()
+      expect(CONTEXT_POLL_MS).toBe(3_000)
+      vi.advanceTimersByTime(CONTEXT_POLL_MS - 1)
+      expect(tick).toHaveBeenCalledTimes(0)
+      vi.advanceTimersByTime(1)
+      expect(tick).toHaveBeenCalledTimes(1)
+      // A check still running is not started again.
+      vi.advanceTimersByTime(CONTEXT_POLL_MS * 3)
+      expect(tick).toHaveBeenCalledTimes(1)
+      release()
+      await flush()
+      // A check that fails does not stop the next one.
+      tick.mockImplementationOnce(() => Promise.reject(new Error('gone')))
+      vi.advanceTimersByTime(CONTEXT_POLL_MS)
+      expect(tick).toHaveBeenCalledTimes(2)
+      await flush()
+      vi.advanceTimersByTime(CONTEXT_POLL_MS)
+      expect(tick).toHaveBeenCalledTimes(3)
+      release()
+      await flush()
+      stop()
+      vi.advanceTimersByTime(CONTEXT_POLL_MS * 5)
+      expect(tick).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('IPC', () => {
+  it('registers the five channels and passes their arguments through', async () => {
+    const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>()
+    const m = mk()
+    m.register({ handle: (ch, fn) => { handlers.set(ch, fn) } })
+    expect([...handlers.keys()].sort()).toEqual(['relay:busy', 'relay:cancel', 'relay:prepare', 'relay:ready', 'relay:receipt'])
+    expect(await handlers.get('relay:ready')!(null, 'acc')).toEqual({ ok: true })
+    expect(await handlers.get('relay:busy')!(null, 'term-1')).toEqual(UNKNOWN_PANE)
+    const prep = await handlers.get('relay:prepare')!(null, 'term-1', ID, 'sid-old', '1000') as { ok: true; nonce: string }
+    expect(prep.ok).toBe(true)
+    expect(await handlers.get('relay:receipt')!(null, 'term-1', prep.nonce)).toEqual({ state: 'waiting' })
+    await handlers.get('relay:cancel')!(null, 'term-1', 'not-now')
+    expect(await handlers.get('relay:receipt')!(null, 'term-1', prep.nonce)).toEqual({ state: 'unknown' })
+    expect(await handlers.get('relay:prepare')!(null, 'term-1', ID, null, '3000')).toEqual({ ok: false, reason: 'old-note' })
+  })
+
+  it('a launch is ready only on a connected account whose profile settings carry the memory hook', async () => {
+    const read = vi.fn(async (f: string) => {
+      if (f === join('/acct', 'settings.json')) return '{"hooks":1}'
+      if (f === join('/default', 'settings.json')) return '{"hooks":0}'
+      if (f === join('/broken', 'settings.json')) return '{'
+      throw new Error('ENOENT')
+    })
+    const hasHook = (s: unknown): boolean => (s as { hooks: number }).hooks === 1
+    expect(await profileReady({ connected: false, target: { dir: '/acct' } }, '/default', read, hasHook)).toEqual({ ok: false, reason: 'not-connected' })
+    expect(read).not.toHaveBeenCalled()
+    expect(await profileReady({ connected: true, target: { dir: '/acct' } }, '/default', read, hasHook)).toEqual({ ok: true })
+    expect(await profileReady({ connected: true }, '/default', read, hasHook)).toEqual({ ok: false, reason: 'no-hook' })
+    expect(await profileReady({ connected: true, target: { dir: '/broken' } }, '/default', read, hasHook)).toEqual({ ok: false, reason: 'no-hook' })
+    expect(await profileReady({ connected: true, target: { dir: '/gone' } }, '/default', read, hasHook)).toEqual({ ok: false, reason: 'no-hook' })
+    expect(read.mock.calls.map((c) => c[0])).toEqual([join('/acct', 'settings.json'), join('/default', 'settings.json'), join('/broken', 'settings.json'), join('/gone', 'settings.json')])
+  })
+
+  it('names its files under userData', () => {
+    expect(relayPaths(join('u', 'd'))).toEqual({ dir: join('u', 'd', 'relay-pending'), logFile: join('u', 'd', 'relay-log.jsonl') })
+  })
+})

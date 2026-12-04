@@ -1146,42 +1146,19 @@ export function isAgentIntegrationGranted(paths: AgentIntegrationPaths): boolean
  *  back to the synchronous path, which makes one once, so every later tick reads it here. */
 export async function isAgentIntegrationGrantedAsync(paths: AgentIntegrationPaths): Promise<boolean> {
   try {
-    const saved = await readLedgerAsync(paths)
-    if (saved) return saved.consent === 'granted'
+    const file = ledgerPath(paths)
+    if (file !== null) {
+      let text: string | null = null
+      try {
+        if ((await stat(file)).size <= MAX_CONFIG_BYTES) text = await readFile(file, 'utf-8')
+      } catch { /* none yet */ }
+      const saved = text === null ? null : ledgerFrom(parseJsonObjectText(text))
+      if (saved) return saved.consent === 'granted'
+    }
   } catch {
     return false
   }
   return isAgentIntegrationGranted(paths)
-}
-
-/** The saved ledger, read on the thread pool, or null when there is none this version can read. Throws when userData is
- *  not a string, as ledgerPath does. */
-async function readLedgerAsync(paths: AgentIntegrationPaths): Promise<Ledger | null> {
-  const file = ledgerPath(paths)
-  if (file === null) return null
-  let text: string | null = null
-  try {
-    if ((await stat(file)).size <= MAX_CONFIG_BYTES) text = await readFile(file, 'utf-8')
-  } catch { /* none yet */ }
-  return text === null ? null : ledgerFrom(parseJsonObjectText(text))
-}
-
-/** The status's `connected` and `primerHook`, and nothing else: what the launch prime and the compaction re-prime ask once
- *  per Claude launch and once per compaction, to leave a Claude alone that loads its memory through the SessionStart hook.
- *  getAgentIntegrationStatus reads every agent's config on the main thread, ~/.claude.json among them, which can run to
- *  megabytes; once the ledger exists this reads it alone, on the thread pool (the typing-lag rule), afresh on every call,
- *  so a change made in Settings is seen by the next launch. It is not always off the main thread: with no ledger it can
- *  read (none yet, or one that is corrupt, too large or of another version) it takes the synchronous path on main, which
- *  looks for an older install in every agent's config and writes a ledger, as the status does. That happens once for a
- *  missing ledger, and on every call while the file stays unreadable. Unusable paths answer as the status does then:
- *  not connected. */
-export async function agentMemoryHookAsync(paths: AgentIntegrationPaths): Promise<{ connected: boolean; primerHook: boolean }> {
-  try {
-    const ledger = (await readLedgerAsync(paths)) ?? loadLedger(paths)
-    return { connected: isConnected(ledger), primerHook: ledger.primerHook }
-  } catch {
-    return { connected: false, primerHook: true }
-  }
 }
 
 /** Onboarding, the review and Settings: record the answer, then apply or disconnect. Never throws.

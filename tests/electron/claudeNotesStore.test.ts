@@ -82,8 +82,8 @@ beforeEach(() => {
   openStore()
 })
 
-afterEach(async () => {
-  await _resetForTests() // waits for the store's writes still on the thread pool, so the rm below never races one
+afterEach(() => {
+  _resetForTests()
   teardownWorld()
   fs.rmSync(storeDir, { recursive: true, force: true })
 })
