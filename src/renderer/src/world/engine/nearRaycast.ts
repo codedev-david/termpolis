@@ -63,10 +63,14 @@ export function chunksOf(geo: THREE.BufferGeometry): Float64Array {
  * over the whole scene, cost a slice about 10 ms, while nothing had moved). For each shape, in the list's order: the
  * shape itself, its geometry, its position and index attributes and their versions (chunksOf), its drawRange
  * (piecewise), its layers (hitsInPieces) and its group key (userData.nodeId, else edgeId). And every shape and parent
- * up the tree, each with its parent and all that Object3D.updateMatrixWorld makes its world matrix of: its three
- * update flags (matrixAutoUpdate, matrixWorldAutoUpdate, matrixWorldNeedsUpdate), its position, quaternion and scale
- * when it composes its own matrix, else its matrix, and its world matrix as it stands. With all of these the same,
- * an update of the scene's matrices gives every shape the world matrix it had when the stamp was taken.
+ * up the tree, each with its parent and all that Object3D.updateMatrixWorld makes its world matrix of: its update
+ * flags (matrixAutoUpdate, matrixWorldAutoUpdate, and matrixWorldNeedsUpdate under a root that does not compose its own
+ * matrix), its position, quaternion and scale when it composes its own matrix, else its matrix, and its world matrix as
+ * it stands. With all of these the same, an update of the scene's matrices gives every shape the world matrix it had
+ * when the stamp was taken. matrixWorldNeedsUpdate is left out under a root that composes its own matrix (the scene):
+ * the root's every update of its matrices then works out every world matrix below it again, owed or not, so the flag
+ * changes nothing; and three's own updateWorldMatrix (localToWorld, getWorldPosition: a frame's labels, a search's
+ * probe points) sets it and leaves it set, with nothing moved.
  */
 export interface PickStamp {
   objs: THREE.Object3D[]
@@ -74,19 +78,22 @@ export interface PickStamp {
   refs: unknown[]
   /** Per shape, 5 each: position version, index version (-1 with none), drawRange start and count, layers mask. */
   nums: Float64Array
-  /** The shapes and their parents up to the root, each once; `parents` and `local` (STAMP_LOCAL numbers each) follow it. */
+  /** The shapes and their parents up to the root, each once; `parents`, `owed` and `local` (STAMP_LOCAL numbers each) follow it. */
   chain: THREE.Object3D[]
   parents: Array<THREE.Object3D | null>
+  /** 1 where matrixWorldNeedsUpdate counts: the entry's root does not compose its own matrix. */
+  owed: Uint8Array
   local: Float64Array
 }
 const STAMP_LOCAL = 33
 const stampScratch = new Float64Array(STAMP_LOCAL)
 /**
- * What `p`'s world matrix is made of, beside its parent's (pickStamp), into `out` from `at`: its flags, then its
- * position, quaternion and scale (10 numbers, 6 zeros after) or its matrix (16), then its world matrix (16).
+ * What `p`'s world matrix is made of, beside its parent's (pickStamp), into `out` from `at`: its flags (the owed one
+ * only with `owed`), then its position, quaternion and scale (10 numbers, 6 zeros after) or its matrix (16), then its
+ * world matrix (16).
  */
-function localInto(p: THREE.Object3D, out: Float64Array, at: number): void {
-  out[at] = (p.matrixAutoUpdate ? 1 : 0) + (p.matrixWorldAutoUpdate ? 2 : 0) + (p.matrixWorldNeedsUpdate ? 4 : 0)
+function localInto(p: THREE.Object3D, owed: boolean, out: Float64Array, at: number): void {
+  out[at] = (p.matrixAutoUpdate ? 1 : 0) + (p.matrixWorldAutoUpdate ? 2 : 0) + (owed && p.matrixWorldNeedsUpdate ? 4 : 0)
   if (p.matrixAutoUpdate) {
     p.position.toArray(out, at + 1)
     p.quaternion.toArray(out, at + 4)
@@ -113,9 +120,14 @@ export function pickStamp(objs: readonly THREE.Object3D[]): PickStamp {
       chain.push(p)
     }
   }
+  const owed = Uint8Array.from(chain, (p) => {
+    let root = p
+    while (root.parent) root = root.parent
+    return root.matrixAutoUpdate ? 0 : 1
+  })
   const local = new Float64Array(chain.length * STAMP_LOCAL)
-  chain.forEach((p, i) => localInto(p, local, i * STAMP_LOCAL))
-  return { objs: objs.slice(), refs, nums: Float64Array.from(nums), chain, parents: chain.map((p) => p.parent), local }
+  chain.forEach((p, i) => localInto(p, owed[i] === 1, local, i * STAMP_LOCAL))
+  return { objs: objs.slice(), refs, nums: Float64Array.from(nums), chain, parents: chain.map((p) => p.parent), owed, local }
 }
 /** Whether `objs` stand now as `s` took them: the same shapes in the same order, and each thing PickStamp lists the same. */
 export function stampHolds(s: PickStamp, objs: readonly THREE.Object3D[]): boolean {
@@ -135,7 +147,7 @@ export function stampHolds(s: PickStamp, objs: readonly THREE.Object3D[]): boole
   for (let i = 0; i < s.chain.length; i++) {
     const p = s.chain[i]
     if (p.parent !== s.parents[i]) return false
-    localInto(p, stampScratch, 0)
+    localInto(p, s.owed[i] === 1, stampScratch, 0)
     for (let k = 0; k < STAMP_LOCAL; k++) if (stampScratch[k] !== s.local[i * STAMP_LOCAL + k]) return false
   }
   return true

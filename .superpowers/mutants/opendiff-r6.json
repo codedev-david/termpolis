@@ -83,7 +83,7 @@
   {
     "id": "r6-m1-no-matrix",
     "file": "src/renderer/src/world/engine/nearRaycast.ts",
-    "find": "    localInto(p, stampScratch, 0)\n    for (let k = 0; k < STAMP_LOCAL; k++) if (stampScratch[k] !== s.local[i * STAMP_LOCAL + k]) return false\n",
+    "find": "    localInto(p, s.owed[i] === 1, stampScratch, 0)\n    for (let k = 0; k < STAMP_LOCAL; k++) if (stampScratch[k] !== s.local[i * STAMP_LOCAL + k]) return false\n",
     "replace": "",
     "tests": [
       "tests/renderer/world/nearRaycast.test.ts",
@@ -135,6 +135,26 @@
     "file": "src/renderer/src/world/engine/nearRaycast.ts",
     "find": "    if (p.parent !== s.parents[i]) return false\n",
     "replace": "",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m7-owed-always",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    return root.matrixAutoUpdate ? 0 : 1\n",
+    "replace": "    return 1\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m8-owed-never",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    return root.matrixAutoUpdate ? 0 : 1\n",
+    "replace": "    return 0\n",
     "tests": [
       "tests/renderer/world/nearRaycast.test.ts",
       "tests/renderer/world/threeRenderer.pickFocus.test.ts"

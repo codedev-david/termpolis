@@ -510,7 +510,6 @@ describe('nearRaycast: the pick stamp (OPENDIFF R6)', () => {
       ['a matrix set by hand', (w) => { w.bldg.matrixAutoUpdate = false; w.bldg.updateMatrix(); w.bldg.updateMatrixWorld() }],
       ['a world matrix written', (w) => { w.objs[0].matrixWorld.elements[12] += 1 }],
       ['a world matrix left alone by updates', (w) => { w.objs[3].matrixWorldAutoUpdate = false }],
-      ['a world matrix owed an update', (w) => { w.objs[3].matrixWorldNeedsUpdate = true }],
     ]
     for (const [what, change] of cases) {
       const w = world()
@@ -524,6 +523,44 @@ describe('nearRaycast: the pick stamp (OPENDIFF R6)', () => {
     const s = pickStamp(w.objs)
     expect(stampHolds(s, w.objs)).toBe(true)
     w.bldg.matrix.elements[13] += 1
+    expect(stampHolds(s, w.objs)).toBe(false)
+  })
+
+  it('holds when three's own updates leave world matrices owed with nothing moved, under a root that composes its own matrix', () => {
+    const w = world()
+    const s = pickStamp(w.objs)
+    const v = new THREE.Vector3()
+    w.objs[0].localToWorld(v.set(0, 0, 0)) // a search's probe points
+    w.bldg.getWorldPosition(v) // a frame's labels
+    w.objs[4].getWorldQuaternion(new THREE.Quaternion())
+    w.objs[3].matrixWorldNeedsUpdate = true
+    expect([w.scene, w.district, w.bldg, w.objs[0]].map((o) => o.matrixWorldNeedsUpdate)).toEqual([true, true, true, true]) // three set them, and left them set
+    expect(stampHolds(s, w.objs)).toBe(true)
+    w.scene.updateMatrixWorld()
+    expect(stampHolds(s, w.objs)).toBe(true)
+    w.objs[0].position.x += 0.25 // and a move still fails it
+    expect(stampHolds(s, w.objs)).toBe(false)
+  })
+
+  it('fails when a world matrix is owed an update under a root that does not compose its own matrix', () => {
+    const cases: Array<[string, (w: ReturnType<typeof world>) => void]> = [
+      ['a floor owed one', (w) => { w.objs[3].matrixWorldNeedsUpdate = true }],
+      ['its building owed one', (w) => { w.bldg.matrixWorldNeedsUpdate = true }],
+      ['the root owed one', (w) => { w.scene.matrixWorldNeedsUpdate = true }],
+    ]
+    for (const [what, change] of cases) {
+      const w = world()
+      w.scene.matrixAutoUpdate = false
+      const s = pickStamp(w.objs)
+      expect(stampHolds(s, w.objs), what).toBe(true)
+      change(w)
+      expect(stampHolds(s, w.objs), what).toBe(false)
+    }
+    // And the root taking to composing its own matrix again fails it too.
+    const w = world()
+    w.scene.matrixAutoUpdate = false
+    const s = pickStamp(w.objs)
+    w.scene.matrixAutoUpdate = true
     expect(stampHolds(s, w.objs)).toBe(false)
   })
 
