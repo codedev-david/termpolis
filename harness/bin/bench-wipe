@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# bench-wipe <name> [--dry-run]   Between sessions: wipe a long-lived bench container back to
+# "signed in, nothing else", then prove it with a NAMES-ONLY check of what remains.
+#
+# Kept: the login (the credential file in ~/.claude, never opened, printed or copied; and
+# ~/.claude.json, whose "projects" map is reset so no session state carries over).
+# Everything else under /home/bench and /tmp goes, from an explicit list. The check then lists
+# file NAMES only (never contents) and fails if anything outside the allowlist is left.
+# Exit: 0 clean, 2 something unexpected remains (the run must not start), 1 usage/docker error.
+set -uo pipefail
+name="${1:?usage: bench-wipe <name> [--dry-run]}"; dry=0; [ "${2:-}" = "--dry-run" ] && dry=1
+[[ "$name" =~ ^[a-z0-9-]+$ ]] || { echo "bad name"; exit 1; }
+timeout 30 docker inspect "$name" >/dev/null 2>&1 || { echo "no container $name"; exit 1; }
+
+timeout 300 docker exec -i -e DRY="$dry" "$name" bash -s <<'EOS'
+set -uo pipefail
+H=/home/bench
+run() { if [ "$DRY" = 1 ]; then echo "would: $*"; else "$@"; fi; }
+# 1. Stop anything a session left running (the app, Claude, tmux), by name only.
+run pkill -x termpolis 2>/dev/null; run pkill -x claude 2>/dev/null; run tmux kill-server 2>/dev/null
+# 2. The explicit wipe list. The credential file is not on it and is never touched.
+for p in \
+  "$H/.claude/projects" "$H/.claude/todos" "$H/.claude/shell-snapshots" "$H/.claude/statsig" \
+  "$H/.claude/file-history" "$H/.claude/plans" "$H/.claude/tasks" "$H/.claude/paste-cache" \
+  "$H/.claude/session-env" "$H/.claude/ide" "$H/.claude/debug" "$H/.claude/history.jsonl" \
+  "$H/.claude/settings.json" "$H/.claude/settings.local.json" "$H/.claude/CLAUDE.md" \
+  "$H/.claude/commands" "$H/.claude/agents" "$H/.claude/skills" "$H/.claude/hooks" "$H/.claude/plugins" \
+  "$H/.claude/memory" "$H/.claude/telemetry" "$H/.claude/cache" "$H/.claude/backups" \
+  "$H/.config/termpolis" "$H/.config/Termpolis" "$H/.cache" "$H/.local/share/termpolis" \
+  "$H/.npm" "$H/.node_repl_history" "$H/.bash_history" "$H/.lesshst" "$H/.python_history" \
+  "$H/work" "$H/out" "$H/relay-mock" "$H/runs" "$H/login" "$H/.pki" "$H/.gitconfig"; do
+  [ -e "$p" ] || [ -L "$p" ] && run rm -rf -- "$p"
+done
+for b in "$H"/.claude.json.backup*; do [ -e "$b" ] && run rm -f -- "$b"; done
+run find /tmp -mindepth 1 -maxdepth 1 -user bench -exec rm -rf -- {} +
+# 3. Reset the per-project state in .claude.json (trust, last session, cost), keeping the login.
+if [ -f "$H/.claude.json" ] && [ "$DRY" != 1 ]; then
+  jq '.projects = {} | del(.lastSessionId, .lastCost, .lastAPIDuration, .lastDuration, .tipsHistory, .history)' \
+    "$H/.claude.json" > "$H/.claude.json.new" && mv "$H/.claude.json.new" "$H/.claude.json"
+fi
+# 4. Names-only check against the allowlist.
+allow_home='^(\.claude|\.claude\.json|\.bashrc|\.profile|\.bash_logout|\.config|\.local)$'
+allow_claude='^(\.credentials\.json)$'
+bad=0
+while IFS= read -r n; do [[ "$n" =~ $allow_home ]] || { echo "LEFT ~/$n"; bad=1; }; done < <(ls -A "$H")
+[ -d "$H/.claude" ] && while IFS= read -r n; do [[ "$n" =~ $allow_claude ]] || { echo "LEFT ~/.claude/$n"; bad=1; }; done < <(ls -A "$H/.claude")
+for d in .config .local; do
+  [ -d "$H/$d" ] && [ -n "$(find "$H/$d" -mindepth 1 -not -type d -print -quit)" ] && { echo "LEFT files under ~/$d:"; find "$H/$d" -mindepth 1 -not -type d -printf '  %P\n' | head -20; bad=1; }
+done
+left_tmp=$(find /tmp -mindepth 1 -maxdepth 1 -user bench -printf '%f\n' | head -5)
+[ -n "$left_tmp" ] && { echo "LEFT /tmp: $left_tmp"; bad=1; }
+[ -f "$H/.claude/.credentials.json" ] && echo "login file present (not opened)" || echo "NO LOGIN FILE: signed out"
+[ "$bad" = 0 ] && echo "WIPE CLEAN" || echo "WIPE NOT CLEAN"
+exit $(( bad ? 2 : 0 ))
+EOS
