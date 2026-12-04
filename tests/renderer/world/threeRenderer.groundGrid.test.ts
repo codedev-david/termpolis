@@ -3,9 +3,9 @@
 // (1 pixel or less either way) keeps the grid it had, and no grid has more than GRID_MAX_DIVISIONS cells across. A
 // flight, a framing or a refit never changes it, and a resize ends at the grid a fresh open has there.
 // The GPU boundary is faked (threeHarness.ts); the scene graph, geometries and materials are real.
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
-import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { BUFFER_SETTLE_MS, createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { GRID_CELL, GRID_MAX_DIVISIONS } from '../../../src/renderer/src/world/engine/viewMath'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, cameraOf, DEFAULT_OPTS, district, orb, resizeHost, sceneOf, smallText, withHarness } from './threeHarness'
@@ -17,6 +17,7 @@ vi.mock('three/examples/jsm/postprocessing/UnrealBloomPass.js', async () => ({ U
 vi.mock('three/examples/jsm/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./threeHarness')).FakeOutputPass }))
 
 const h = withHarness()
+afterEach(() => { vi.useRealTimers() }) // a test on the fake clock (a resize's settle) never leaves it to the next
 
 type Renderer = ReturnType<typeof createThreeRenderer>
 
@@ -166,6 +167,42 @@ describe('the ground grid at the overview', () => {
     resize(480, 2712)
     expect(gridLines()).toEqual(fresh[2].lines)
     expect(fresh[0].size).not.toBe(fresh[1].size)
+    r.dispose()
+  })
+
+  it('a drag keeps the grid it has until the size holds, then has the grid a fresh open has there; a pause in the drag sizes it, and the drag goes on from it', () => {
+    // RZDIAG 47286000651: sized again by every resize, the grid was built again on 29 of a drag's 40 resizes, up to
+    // 9.8 ms each, in the resize's own time. A drawn view's resize keeps it; the settle (the size held for
+    // BUFFER_SETTLE_MS) sizes it once, for the size the view came to rest at.
+    const [tall, wide] = [[480, 2008], [1280, 800]].map(([W, H]) => openAt(repoCity, W, H))
+    expect(tall.size).not.toBe(wide.size)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const resize = observedResize()
+    resizeHost(h.host, 480, 2008)
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    expect(r.groundGrid(), 'no grid before the first draw').toBeNull()
+    r.draw(repoCity(), smallText(), false)
+    void r.overview(true)
+    h.frames.run(240)
+    expect(r.drawnCounts().presented, 'the view has drawn: a resize now stretches it until the size holds').toBeGreaterThan(0)
+    expect(gridLines()).toEqual(tall.lines)
+    expect(r.groundGrid()).toEqual({ size: tall.size, fitted: tall.size, settles: 0 })
+    let geo = gridOf().geometry
+    resize(1280, 800) // a divider dragged: the size has yet to hold
+    expect(gridOf().geometry, 'a resize on the way keeps the grid').toBe(geo)
+    expect(r.groundGrid()).toEqual({ size: tall.size, fitted: wide.size, settles: 0 })
+    vi.advanceTimersByTime(BUFFER_SETTLE_MS - 1)
+    expect(gridOf().geometry).toBe(geo)
+    vi.advanceTimersByTime(1) // the hand held still (a pause in the drag): the grid is the one a fresh open has here
+    expect(gridLines()).toEqual(wide.lines)
+    expect(r.groundGrid()).toEqual({ size: wide.size, fitted: wide.size, settles: 1 })
+    geo = gridOf().geometry
+    resize(480, 2008) // the drag goes on
+    expect(gridOf().geometry, 'the next resize on the way keeps the grid the pause sized').toBe(geo)
+    expect(r.groundGrid()).toEqual({ size: wide.size, fitted: tall.size, settles: 1 })
+    vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+    expect(gridLines()).toEqual(tall.lines)
+    expect(r.groundGrid()).toEqual({ size: tall.size, fitted: tall.size, settles: 2 })
     r.dispose()
   })
 

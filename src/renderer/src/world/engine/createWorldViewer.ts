@@ -14,7 +14,7 @@ import { renderFallback } from './fallback2d'
 import { neighbours } from './interaction'
 import { buildSceneModel, DEFAULT_LAYERS, type LayerState } from './sceneModel'
 import type { SlabSignals } from './slabSignals'
-import { createThreeRenderer, type BackdropGeometry, type LoopState, type MotionState, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer } from './threeRenderer'
+import { createThreeRenderer, type BackdropGeometry, type GroundGridState, type LoopState, type MotionState, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer } from './threeRenderer'
 import { frameStats, type FrameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
@@ -112,6 +112,8 @@ export interface WorldViewer {
   loopState(): LoopState | null
   setBloom(on: boolean): void
   backdrop(): BackdropGeometry | null
+  /** TEST ONLY, as backdrop: the ground grid's width, the width the overview's last fit asks for, and the settles run. */
+  groundGrid(): GroundGridState | null
   /**
    * TEST ONLY (the e2e world probe, under its flag; no product path calls it): what can step the drawn tier down
    * besides the frame times, counted since the viewer was made: fits that left the buffer shrunk (shrinkFails, every
@@ -1299,6 +1301,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (!disposed) r3?.setBloom(on)
     },
     backdrop: () => (disposed || !r3 ? null : r3.backdrop()),
+    groundGrid: () => (disposed || !r3 ? null : r3.groundGrid()),
     tierSources: () => ({ shrinkFails: shrinksSeen, losses, restores }),
     perf: () => ({ ...(r3 ? r3.perf() : noPerf()), auto: quality === 'auto' }),
     setQuality(q) {

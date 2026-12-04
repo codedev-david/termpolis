@@ -618,6 +618,7 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     holdLoops: vi.fn(), setBloom: vi.fn(),
     loopState: vi.fn(() => ({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })),
     backdrop: vi.fn(() => ({ css: [800, 600] as [number, number], buffer: [800, 600] as [number, number], lines: [], discs: [], boxes: [], all: false })),
+    groundGrid: vi.fn(() => ({ size: 700, fitted: 900, settles: 1 })),
     dispose: vi.fn(() => { canvas.remove() }),
   } satisfies ThreeRenderer
   return { r, aim: (h: RenderPick | null): void => { hit = h } }
@@ -2278,6 +2279,7 @@ describe('WP2: the canvas has a text alternative (R11), frames on request, and t
     expect(r.setBloom).toHaveBeenCalledWith(false)
     expect(viewer.loopState()).toEqual({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })
     expect(viewer.backdrop()?.css).toEqual([800, 600])
+    expect(viewer.groundGrid()).toEqual({ size: 700, fitted: 900, settles: 1 })
     viewer.dispose()
     viewer.holdLoops(false)
     viewer.setBloom(true)
@@ -2285,12 +2287,14 @@ describe('WP2: the canvas has a text alternative (R11), frames on request, and t
     expect(r.setBloom).toHaveBeenCalledTimes(1)
     expect(viewer.loopState()).toBeNull()
     expect(viewer.backdrop()).toBeNull()
+    expect(viewer.groundGrid()).toBeNull()
     forgetWebGL()
     getContext.mockReturnValue(null)
     const flat = setup({ reducedMotion: true })
     expect(() => { flat.viewer.holdLoops(true); flat.viewer.setBloom(false) }).not.toThrow()
     expect(flat.viewer.loopState()).toBeNull()
     expect(flat.viewer.backdrop()).toBeNull()
+    expect(flat.viewer.groundGrid()).toBeNull()
   })
 
   it("tierSources (TEST ONLY, the painted check's diagnostic) counts every shrunk buffer, even those a step forgave, every loss and every restore", () => {

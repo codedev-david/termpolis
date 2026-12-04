@@ -195,6 +195,12 @@ export interface ThreeRenderer {
   setBloom(on: boolean): void
   /** TEST ONLY: where the frame's backdrop (ground grid, stars, dust) and a box for each object of its layers that three draws fall on the canvas, in CSS pixels. */
   backdrop(): BackdropGeometry
+  /**
+   * TEST ONLY: the ground grid's width (null before the first draw), the width the overview's last fit asks for
+   * (groundGridSize), and how many times a resize's size has held (the settles run, armSettle): a check tells a grid
+   * sized at a settle from one sized by a resize on the way.
+   */
+  groundGrid(): GroundGridState | null
   /** The four looping motions as they stand now (radians, or the pulse's level; all four hold still under reduced
    *  motion), and what the last draw put up: bloom, the star and dust points, the platforms and their lamps, each
    *  building's floor captions bottom to top, the orbs, the opened building and its gap, the camera flight, and how
@@ -445,6 +451,12 @@ export interface RendererPerf extends FrameStats {
   drops: number
   firstFrameMs: number | null
   resizeWorstMs: number
+}
+/** TEST ONLY (groundGrid): the ground grid's width, the width the overview's last fit asks for, and the settles run. */
+export interface GroundGridState {
+  size: number
+  fitted: number
+  settles: number
 }
 /** The fog is put on its density once it is within this share of it (an ease never quite arrives). */
 const FOG_SETTLED = 1e-3
@@ -2699,6 +2711,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * buffer is fitted when the size has held for BUFFER_SETTLE_MS.
    */
   let settleTimer: ReturnType<typeof setTimeout> | null = null
+  let settles = 0 // the settles run (groundGrid, TEST ONLY)
   const settleBuffer = (): void => {
     if (settleTimer !== null) clearTimeout(settleTimer)
     settleTimer = null
@@ -2729,6 +2742,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const armSettle = (): void => {
     settleTimer = setTimeout(() => {
       settleTimer = null
+      settles++
       if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
       settleCheck()
       wake()
@@ -3775,6 +3789,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       for (const layer of [world, changeLayer, batchLayer]) out.layer(layer)
       return out.geometry
     },
+    groundGrid: () => (grid ? { size: grid.userData.size as number, fitted: groundGridSize(overviewDist), settles } : null),
     setTier(t) {
       if (disposed || t === look) return
       look = t
