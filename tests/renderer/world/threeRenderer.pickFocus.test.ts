@@ -685,6 +685,21 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     return { dist, dir: [off[0] / dist, off[1] / dist, off[2] / dist] }
   }
   const angle = (a: V, b: V): number => (Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * 180) / Math.PI
+  /**
+   * The most steps a line's search takes: one measuring the world, then one per look tried: two sides x LINE_LIFTS (4)
+   * x LINE_BACKS (3), then LINE_WIDE_LIFTS (5) x LINE_TURNS (6) x at most LINE_BACK_MOST (8) back-offs. Each slice
+   * runs at least one step however SEARCH_SLICE_MS falls, so a search ends within SEARCH_STEPS_MOST + 1 slices.
+   */
+  const SEARCH_STEPS_MOST = 1 + 2 * 4 * 3 + 5 * 6 * 8
+  /** Runs the search's slices, one zero timer each, to the end; throws past SEARCH_STEPS_MOST + 1 (a search that never ends). */
+  const searchDone = (): number => {
+    let k = 0
+    while (vi.getTimerCount() > 0) {
+      if (++k > SEARCH_STEPS_MOST + 1) throw new Error(`the search ran more than ${SEARCH_STEPS_MOST + 1} slices`)
+      vi.advanceTimersToNextTimer()
+    }
+    return k
+  }
 
   it('thirty resizes with a line card open search the line once', async () => {
     const n = searches()
@@ -937,7 +952,9 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       settle()
       expect(n.count()).toBe(0) // no search before the size holds
       vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      searchDone() // the search the settle owes runs in the tasks after it
       settle()
+      expect(r.motionState().flight.active).toBe(false) // no search still owed, and the camera at rest
       expect(n.count()).toBeGreaterThan(0)
       for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600 under the tall card`).not.toBeNull()
       // With no resize pending, a panel's change is checked at once, as before.
@@ -970,7 +987,9 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       settle()
       expect(n.count()).toBe(0)
       vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      searchDone() // the search the settle owes runs in the tasks after it
       settle()
+      expect(r.motionState().flight.active).toBe(false) // no search still owed, and the camera at rest
       expect(n.count()).toBeGreaterThan(0)
       for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
       // A ratio change with no resize pending owes no check: none is armed.
@@ -1003,7 +1022,9 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       settle()
       expect(n.count()).toBe(0)
       vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      searchDone() // the search the settle owes runs in the tasks after it
       settle()
+      expect(r.motionState().flight.active).toBe(false) // no search still owed, and the camera at rest
       expect(n.count()).toBeGreaterThan(0) // the buffer has the size; the look is still checked
       for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
     } finally {
