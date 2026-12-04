@@ -399,8 +399,8 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
   let diagOffset = 0
 
   /** Ask until the answer is `want` (the console takes a moment to show a program starting or ending). */
-  async function aloneBecomes(want: boolean): Promise<boolean | null> {
-    return page.evaluate(async ({ id, want: w }) => {
+  async function aloneBecomes(want: boolean, ctrlcOnHit = false): Promise<boolean | null> {
+    return page.evaluate(async ({ id, want: w, ctrlcOnHit: k }) => {
       const api = (window as any).termpolis
       let last: boolean | null = null
       const asks = ((window as any).__shellAloneAsks = (window as any).__shellAloneAsks || [])
@@ -410,14 +410,18 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
         last = r && r.success ? r.data : null
         const ask: Record<string, unknown> = { t0, at: Date.now(), want: w, reply: r }
         asks.push(ask)
-        if (last === w) return last
+        if (last === w) {
+          // RED-ONLY variant 2: the Ctrl+C goes out at once on the first answer that shows the program (no gap after it is listed)
+          if (k) { ask.ctrlcA = Date.now(); await api.writeToTerminal(id, '\x03'); ask.ctrlcB = Date.now() }
+          return last
+        }
         // the pane only on an ask that goes round again, so the diag adds nothing between the answer and the test's return
         ask.pane = await api.readTerminalBuffer(id).then((b: any) => b && b.success && b.data ? String(b.data.output).slice(-400) : b, (e: unknown) => String(e))
         ask.paneAt = Date.now()
         await new Promise((res) => setTimeout(res, 500))
       }
       return last
-    }, { id: ID, want })
+    }, { id: ID, want, ctrlcOnHit })
   }
 
   test('opens a real cmd.exe', async () => {
@@ -431,24 +435,15 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
 
   test('answers false while a program runs on the shell\'s console', async () => {
     diagT.write421a = Date.now()
-    // SHELLFLAKE :425 RED-ONLY variant (never lands): the Ctrl+C that :425 sends is sent here instead, at once after the
-    // write, in the same evaluate, so it lands before the program can be running (CI-1c's :420 took ~10 ms)
-    const tt = await page.evaluate(async (id) => {
-      const api = (window as any).termpolis
-      const o: Record<string, number> = {}
-      await api.writeToTerminal(id, '%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r') // Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
-      o.write421b = Date.now()
-      o.ctrlcA = Date.now()
-      await api.writeToTerminal(id, '\x03')
-      o.ctrlcB = Date.now()
-      return o
-    }, ID)
-    Object.assign(diagT, tt)
-    expect(await aloneBecomes(false)).toBe(false)
+    await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, '%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r'), ID) // Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
+    diagT.write421b = Date.now()
+    // SHELLFLAKE :425 RED-ONLY variant 2 (never lands): the one Ctrl+C is sent inside :420's asking loop, in the same
+    // evaluate, at once after the first not-alone answer, so it lands with no gap after the program is listed
+    expect(await aloneBecomes(false, true)).toBe(false)
   })
 
   test('answers true again once that program has ended', async () => {
-    // RED-ONLY variant: no Ctrl+C here; the only one was sent in :420 at once after the write
+    // RED-ONLY variants: no Ctrl+C here; the only one was sent in :420 (variant 2: at once on the first not-alone answer)
     paneAfterCtrlC = await page.evaluate(async (id) => {
       const b = await (window as any).termpolis.readTerminalBuffer(id).catch((e: unknown) => String(e))
       return { at: Date.now(), pane: b && b.success && b.data ? String(b.data.output).slice(-400) : b }
