@@ -362,7 +362,23 @@ function runRelaySession() {
   const crypto = require('crypto');
   const dir = process.env.MOCK_CLAUDE_RELAY;
   const log = (o) => fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify({ at: Date.now(), ...o }) + '\n');
-  const out = (s) => process.stdout.write(s);
+  // MOCK_CLAUDE_DRAW=cha draws the way Claude Code 2.1.336 does on Linux and macOS: no space between two
+  // words, a move to the next word's column (CSI n G) instead. The column is counted from the last \r. The
+  // default (literal spaces) is how ConPTY hands Windows output over, and the only way the soaks drew
+  // before, which is why 72 of 72 passed while the relay could not read a word Claude wrote on Linux.
+  const drawCha = process.env.MOCK_CLAUDE_DRAW === 'cha';
+  let col = 1;
+  const byColumn = (s) => {
+    let o = '';
+    for (const part of s.match(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[^[]|\r|\n| +|[^\x1b\r\n ]/gu) || []) {
+      if (part[0] === '\x1b' || part === '\n') o += part;
+      else if (part === '\r') { col = 1; o += part; }
+      else if (part[0] === ' ') { col += part.length; o += `\x1b[${col}G`; }
+      else { col += 1; o += part; }
+    }
+    return o;
+  };
+  const out = (s) => process.stdout.write(drawCha ? byColumn(s) : s);
 
   const valueOpts = new Set(['--model', '--resume', '-r', '--effort', '--permission-mode', '--session-id', '--settings']);
   let resume = null;
@@ -477,7 +493,8 @@ function runRelaySession() {
         const id = e && e.id;
         log({ ev: 'note', sid, id: id || null });
         endTurn(String(id));
-        out(`\r\x1b[2K● ${id}\r\n\r\n`);
+        // Drawn by column, the id comes after words, the way a real reply puts it ("Saved as mem-…").
+        out(drawCha ? `\r\x1b[2K● Handoff saved as ${id}\r\n\r\n` : `\r\x1b[2K● ${id}\r\n\r\n`);
       } else {
         prompt(text);
         endTurn(`On it: ${text}`);
