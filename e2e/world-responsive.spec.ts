@@ -1765,6 +1765,19 @@ test.describe.serial('Lumopolis at every screen size', () => {
         return { shots }
       }).catch(() => null)
       console.log(`[world-responsive] DIAGC ${JSON.stringify(diagc)}`)
+      // DIAG (d), NEVER LANDS: each look check's inputs and per-end detail, with the settle it ran in (as DIAGC numbers it).
+      const diagd = await page.evaluate(() => {
+        const w = window as unknown as { __dragT0?: number; __dragT1?: number; __settleDiag?: { tasks: Array<{ armedAt: number; start: number }>; shots: Array<{ at: number; task: number | null; ends: number | null; d?: unknown }> } }
+        const d = w.__settleDiag
+        if (!d || !d.shots) return null
+        const t0 = w.__dragT0 ?? 0
+        const t1 = w.__dragT1 ?? Infinity
+        const num = new Map<number, number>()
+        d.tasks.filter((x) => x.armedAt >= t0).forEach((x, i) => num.set(x.start, i + 1))
+        const checks = d.shots.filter((x) => x.at >= t0 && x.d).map((x) => ({ settle: x.task === null ? null : (num.get(x.task) ?? 0), phase: x.at <= t1 ? 'drag' : 'hold', ends: x.ends, d: x.d }))
+        return { checks }
+      }).catch(() => null)
+      console.log(`[world-responsive] DIAGD ${JSON.stringify(diagd)}`)
     }
   })
 

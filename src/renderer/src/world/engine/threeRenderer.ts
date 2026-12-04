@@ -280,11 +280,19 @@ const DIAG: { via: string; task: DiagTask | null; log: { armed: Array<{ at: numb
 // DIAG (c), NEVER LANDS: each line close-up asked for with its look checked (recheck), and each search run: the settle
 // running then (its start), whether a kept look was there and found clear, each clause of the check (all of them tested,
 // not only up to the first that fails), the check's and the search's ms and whether the search found a clear look.
-type DiagShot = { at: number; task: number | null; recheck: boolean; kept: boolean; keptClear: boolean | null; inside: boolean | null; clear: boolean | null; ends: number | null; checkMs: number | null; searchMs: number | null; found: boolean | null }
+type DiagShot = { at: number; task: number | null; recheck: boolean; kept: boolean; keptClear: boolean | null; inside: boolean | null; clear: boolean | null; ends: number | null; checkMs: number | null; searchMs: number | null; found: boolean | null; d?: DiagIn | null }
 const DIAGC: { why: { inside: boolean; clear: boolean; ends: number } | null } = { why: null }
 function diagShot(recheck: boolean, kept: { clear: boolean } | undefined): DiagShot {
   return { at: performance.now(), task: DIAG.task ? DIAG.task.start : null, recheck, kept: !!kept, keptClear: kept ? kept.clear : null, inside: null, clear: null, ends: null, checkMs: null, searchMs: null, found: null }
 }
+// DIAG (d), NEVER LANDS: each look check's inputs (the view and the canvas, the fit's aspect and field, the free area,
+// the grid, the overview's reach, the world's scale, the kept look and where it was re-aimed to) and, for each end,
+// where its probe points fell (in the free area, out of it across or up and down, behind the camera) and what a click
+// at each one in the free area picked (the end itself, another building, a line, the line itself, a district, nothing).
+type DiagEnd = { n: number; inArea: number; self: number; node: number; edge: number; edgeSelf: number; district: number; none: number; behind: number; outX: number; outY: number }
+type DiagIn = { w: number; h: number; cw: number; ch: number; aspect: number; fov: number; area: number[]; grid: number | null; ovDist: number; scale: number; dir: number[]; target: number[]; stretch: number; pos: number[]; dist: number; edge: string; ends: DiagEnd[] }
+const DIAGD: { last: DiagIn | null } = { last: null }
+const rd = (x: number): number => Math.round(x * 1000) / 1000
 type DiagLog = { armed: Array<{ at: number; by: string }>; cleared: number[]; tasks: DiagTask[]; rebuildsOutside: Array<{ at: number; ms: number }>; shots: DiagShot[] }
 function diagLog(): DiagLog {
   const g = globalThis as unknown as { __settleDiag?: DiagLog }
@@ -2292,10 +2300,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       ev = diagShot(recheck, kept)
       DIAG.log.shots.push(ev)
       DIAGC.why = null
+      DIAGD.last = null
       const k0 = performance.now()
       const holds = keptLookHolds(kept, e, shot)
       ev.checkMs = performance.now() - k0
       if (DIAGC.why) { ev.inside = DIAGC.why.inside; ev.clear = DIAGC.why.clear; ev.ends = DIAGC.why.ends }
+      ev.d = DIAGD.last
       if (holds) return shot
     }
     if (!ev) { ev = diagShot(recheck, kept); DIAG.log.shots.push(ev) }
@@ -2331,7 +2341,49 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const clear = clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>)
     const ends = endsHidden(lineEnds(e), shot.pos, shot.target, 1)
     DIAGC.why = { inside, clear, ends }
+    const a = areaFor(true)
+    DIAGD.last = {
+      w: width, h: height, cw: renderer.domElement.clientWidth, ch: renderer.domElement.clientHeight,
+      aspect: rd(fitAspect()), fov: rd(fitFov()), area: [a.left, a.top, a.right, a.bottom].map(rd),
+      grid: grid ? ((grid.userData.size as number | undefined) ?? null) : null, ovDist: rd(overviewDist), scale: rd(scale),
+      dir: kept.dir.map(rd), target: kept.target.map(rd), stretch: rd(kept.stretch), pos: shot.pos.toArray().map(rd),
+      dist: rd(shot.pos.distanceTo(shot.target)), edge: e.id, ends: diagEnds(lineEnds(e), shot.pos, shot.target, e.id),
+    }
     return !inside && clear && ends === 0
+  }
+  /** DIAG (d), NEVER LANDS: endsHidden's two stages for every probe of every end, counted, not stopped at the first. */
+  function diagEnds(ends: LineEnd[], eye: THREE.Vector3, target: THREE.Vector3, edgeId: string): DiagEnd[] {
+    const a = areaFor(true)
+    lens(scout, a)
+    scout.position.copy(eye)
+    scout.up.copy(camera.up)
+    scout.lookAt(target)
+    scout.updateMatrixWorld()
+    return ends.map(({ node, probes, ball }) => {
+      const out: DiagEnd = { n: probes.length, inArea: 0, self: 0, node: 0, edge: 0, edgeSelf: 0, district: 0, none: 0, behind: 0, outX: 0, outY: 0 }
+      const near = pickablesToward(eye, ball.center, ball.radius, null)
+      for (const p of probes) {
+        scoutPt.copy(p).project(scout)
+        const x = scoutPt.x
+        const y = scoutPt.y
+        if (scoutPt.z > 1) out.behind++
+        if (!inFreeArea(x, y, width, height, a, END_INSET_PX, scoutPt.z)) {
+          const px = ((x + 1) / 2) * width
+          const py = ((1 - y) / 2) * height
+          if (px < a.left + END_INSET_PX || px > width - a.right - END_INSET_PX) out.outX++
+          if (py < a.top + END_INSET_PX || py > height - a.bottom - END_INSET_PX) out.outY++
+          continue
+        }
+        out.inArea++
+        const objs = pickablesToward(eye, p, 1e-3 * (1 + eye.distanceTo(p)), near).map((i) => pickables[i])
+        const hit = rayHit(scout, x, y, objs)
+        if (!hit) out.none++
+        else if (hit.kind === 'node') { if (hit.id === node.id) out.self++; else out.node++ }
+        else if (hit.kind === 'edge') { if (hit.id === edgeId) out.edgeSelf++; else out.edge++ }
+        else out.district++
+      }
+      return out
+    })
   }
   /** The buildings or orbs at a line's two ends, with the points a click on each is looked for at (endsHidden). */
   function lineEnds(e: EdgeRec): LineEnd[] {
