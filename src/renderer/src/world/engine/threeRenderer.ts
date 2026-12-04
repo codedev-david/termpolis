@@ -27,7 +27,7 @@ import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 import { seededRandom, seedOf } from './seededRandom'
 import { backdropOf, type BackdropGeometry } from './backdropGeometry'
-import { chunksOf, nearAudit, pickNear, pickOf, piecesNear, worldBallsInto, type PickChoice, type PickKinds } from './nearRaycast'
+import { chunksOf, nearAudit, pickNear, pickOf, pickStamp, piecesNear, stampHolds, worldBallsInto, type PickChoice, type PickKinds, type PickStamp } from './nearRaycast'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -2057,20 +2057,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let pickBalls = new Float64Array(0)
   let pickFrom = new Int32Array(1)
   let pickGroups: Array<{ ball: THREE.Sphere; members: number[] }> = []
-  /** The pick objects and their world matrices as takePickBalls took them (freshPickBalls). */
-  let ballsFor: THREE.Object3D[] = []
-  let ballsAt = new Float64Array(0)
+  /** What takePickBalls took the balls from (pickStamp): freshPickBalls takes them again only if it no longer holds. */
+  let ballsStamp: PickStamp = pickStamp([])
   function takePickBalls(): void {
     const own = pickables.map((o) => chunksOf((o as THREE.Mesh).geometry))
     pickFrom = new Int32Array(pickables.length + 1)
     own.forEach((c, i) => { pickFrom[i + 1] = pickFrom[i] + c.length / 4 })
     pickBalls = new Float64Array(pickFrom[pickables.length] * 4)
-    ballsFor = pickables
-    ballsAt = new Float64Array(pickables.length * 16)
-    pickables.forEach((o, i) => {
-      worldBallsInto(o, own[i], pickBalls, pickFrom[i])
-      ballsAt.set(o.matrixWorld.elements, i * 16)
-    })
+    ballsStamp = pickStamp(pickables)
+    pickables.forEach((o, i) => worldBallsInto(o, own[i], pickBalls, pickFrom[i]))
     const owners = new Map<unknown, number[]>()
     pickables.forEach((o, i) => {
       const key = o.userData.nodeId ?? o.userData.edgeId
@@ -2092,18 +2087,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     })
   }
   /**
-   * The pick balls taken again if a pick object has moved since they were taken (or the objects changed): a search
-   * owed runs on across frames, and a tower's floors may ease or rise between its slices. Its matrices are brought up
-   * to date first, as the search's own start does.
+   * The pick balls taken again if a pick object has moved or changed since they were taken (or the objects changed): a
+   * search owed runs on across frames, and a tower's floors may ease or rise between its slices. Whether anything has
+   * is told by the stamp the balls were taken with (stampHolds), with no update of the scene's matrices (OPENDIFF R6:
+   * that update, every slice, cost about 10 ms while nothing had moved); only when it no longer holds are the matrices
+   * brought up to date, as the search's own start does, and the balls taken again.
    */
   function freshPickBalls(): void {
-    scene.updateMatrixWorld()
-    if (ballsFor === pickables && ballsAt.length === pickables.length * 16 && pickables.every((o, i) => {
-      const m = o.matrixWorld.elements
-      for (let k = 0; k < 16; k++) if (m[k] !== ballsAt[i * 16 + k]) return false
-      return true
-    })) return
+    if (stampHolds(ballsStamp, pickables)) return
     nearAudit.retakes++
+    scene.updateMatrixWorld()
     takePickBalls()
   }
   /**

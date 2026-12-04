@@ -12,27 +12,37 @@ export const PICK_CHUNK = 12
 /** A node just behind an edge's fat pick tube, within this much, still wins the click (pickOf). */
 export const PICK_NODE_EPS = 1
 
-const chunkBalls = new WeakMap<THREE.BufferGeometry, Float64Array>()
+/** An attribute's version: its own, or, interleaved, its buffer's (three counts each edit flagged with needsUpdate there). */
+function versionOf(a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): number {
+  return (a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute ? (a as THREE.InterleavedBufferAttribute).data.version : (a as THREE.BufferAttribute).version
+}
+/** A shape's piece balls (chunksOf) and what they were taken from: its position and index attributes and their versions. */
+interface ChunkBalls { at: unknown; atV: number; ix: unknown; ixV: number; balls: Float64Array }
+const chunkBalls = new WeakMap<THREE.BufferGeometry, ChunkBalls>()
 const chunkBall = new THREE.Sphere()
 /**
- * Balls round each shape's pieces ([x, y, z, radius] each, in the shape's own space), kept for as long as the shape.
- * A piece's ball is taken over every corner its index entries name (a corner two pieces share counts in both), so it
- * holds each of the piece's triangles (a ball is convex). A shape of one piece, or one with no index, gets its own
- * bounding ball, and is always tested whole.
+ * Balls round each shape's pieces ([x, y, z, radius] each, in the shape's own space), kept for as long as the shape's
+ * position and index attributes stand as they were (the same attributes, at the same versions: an edit flagged with
+ * needsUpdate takes them again, OPENDIFF R6). A piece's ball is taken over every corner its index entries name (a
+ * corner two pieces share counts in both), so it holds each of the piece's triangles (a ball is convex). A shape of one
+ * piece, or one with no index, gets its own bounding ball, and is always tested whole.
  */
 export function chunksOf(geo: THREE.BufferGeometry): Float64Array {
-  const known = chunkBalls.get(geo)
-  if (known) return known
   const at = geo.getAttribute('position')
   const ix = geo.getIndex()
+  const ixV = ix ? ix.version : -1
+  const known = chunkBalls.get(geo)
+  if (known && known.at === at && known.atV === versionOf(at) && known.ix === ix && known.ixV === ixV) return known.balls
+  const keep = (balls: Float64Array): Float64Array => {
+    chunkBalls.set(geo, { at, atV: versionOf(at), ix, ixV, balls })
+    return balls
+  }
   const corners = ix ? ix.count : 0
   const n = ix ? Math.ceil(corners / 3 / PICK_CHUNK) : 1
   if (n === 1) {
     geo.computeBoundingSphere()
     const b = geo.boundingSphere as THREE.Sphere
-    const one = new Float64Array([b.center.x, b.center.y, b.center.z, b.radius])
-    chunkBalls.set(geo, one)
-    return one
+    return keep(new Float64Array([b.center.x, b.center.y, b.center.z, b.radius]))
   }
   const out = new Float64Array(n * 4)
   const pts: THREE.Vector3[] = []
@@ -44,8 +54,91 @@ export function chunksOf(geo: THREE.BufferGeometry): Float64Array {
     chunkBall.setFromPoints(pts)
     out.set([chunkBall.center.x, chunkBall.center.y, chunkBall.center.z, chunkBall.radius], k * 4)
   }
-  chunkBalls.set(geo, out)
-  return out
+  return keep(out)
+}
+
+/**
+ * What a list of pick shapes' balls were taken from (pickStamp), so that a search running on across frames can tell
+ * whether the world has moved under them without bringing the scene's matrices up to date (OPENDIFF R6: that update,
+ * over the whole scene, cost a slice about 10 ms, while nothing had moved). For each shape, in the list's order: the
+ * shape itself, its geometry, its position and index attributes and their versions (chunksOf), its drawRange
+ * (piecewise), its layers (hitsInPieces) and its group key (userData.nodeId, else edgeId). And every shape and parent
+ * up the tree, each with its parent and all that Object3D.updateMatrixWorld makes its world matrix of: its three
+ * update flags (matrixAutoUpdate, matrixWorldAutoUpdate, matrixWorldNeedsUpdate), its position, quaternion and scale
+ * when it composes its own matrix, else its matrix, and its world matrix as it stands. With all of these the same,
+ * an update of the scene's matrices gives every shape the world matrix it had when the stamp was taken.
+ */
+export interface PickStamp {
+  objs: THREE.Object3D[]
+  /** Per shape, 4 each: geometry, position attribute, index attribute (or null), group key. */
+  refs: unknown[]
+  /** Per shape, 5 each: position version, index version (-1 with none), drawRange start and count, layers mask. */
+  nums: Float64Array
+  /** The shapes and their parents up to the root, each once; `parents` and `local` (STAMP_LOCAL numbers each) follow it. */
+  chain: THREE.Object3D[]
+  parents: Array<THREE.Object3D | null>
+  local: Float64Array
+}
+const STAMP_LOCAL = 33
+const stampScratch = new Float64Array(STAMP_LOCAL)
+/**
+ * What `p`'s world matrix is made of, beside its parent's (pickStamp), into `out` from `at`: its flags, then its
+ * position, quaternion and scale (10 numbers, 6 zeros after) or its matrix (16), then its world matrix (16).
+ */
+function localInto(p: THREE.Object3D, out: Float64Array, at: number): void {
+  out[at] = (p.matrixAutoUpdate ? 1 : 0) + (p.matrixWorldAutoUpdate ? 2 : 0) + (p.matrixWorldNeedsUpdate ? 4 : 0)
+  if (p.matrixAutoUpdate) {
+    p.position.toArray(out, at + 1)
+    p.quaternion.toArray(out, at + 4)
+    p.scale.toArray(out, at + 8)
+    out.fill(0, at + 11, at + 17)
+  } else {
+    out.set(p.matrix.elements, at + 1)
+  }
+  out.set(p.matrixWorld.elements, at + 17)
+}
+/** The stamp of `objs` as they stand (see PickStamp). */
+export function pickStamp(objs: readonly THREE.Object3D[]): PickStamp {
+  const refs: unknown[] = []
+  const nums: number[] = []
+  const chain: THREE.Object3D[] = []
+  const seen = new Set<THREE.Object3D>()
+  for (const o of objs) {
+    const g = (o as THREE.Mesh).geometry
+    const ix = g.getIndex()
+    refs.push(g, g.getAttribute('position'), ix, o.userData.nodeId ?? o.userData.edgeId)
+    nums.push(versionOf(g.getAttribute('position')), ix ? ix.version : -1, g.drawRange.start, g.drawRange.count, o.layers.mask)
+    for (let p: THREE.Object3D | null = o; p && !seen.has(p); p = p.parent) {
+      seen.add(p)
+      chain.push(p)
+    }
+  }
+  const local = new Float64Array(chain.length * STAMP_LOCAL)
+  chain.forEach((p, i) => localInto(p, local, i * STAMP_LOCAL))
+  return { objs: objs.slice(), refs, nums: Float64Array.from(nums), chain, parents: chain.map((p) => p.parent), local }
+}
+/** Whether `objs` stand now as `s` took them: the same shapes in the same order, and each thing PickStamp lists the same. */
+export function stampHolds(s: PickStamp, objs: readonly THREE.Object3D[]): boolean {
+  if (objs.length !== s.objs.length) return false
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i]
+    if (o !== s.objs[i]) return false
+    const g = (o as THREE.Mesh).geometry
+    const at = g.getAttribute('position')
+    const ix = g.getIndex()
+    const r = i * 4
+    if (g !== s.refs[r] || at !== s.refs[r + 1] || ix !== s.refs[r + 2] || (o.userData.nodeId ?? o.userData.edgeId) !== s.refs[r + 3]) return false
+    const n = i * 5
+    if (versionOf(at) !== s.nums[n] || (ix ? ix.version : -1) !== s.nums[n + 1]) return false
+    if (g.drawRange.start !== s.nums[n + 2] || g.drawRange.count !== s.nums[n + 3] || o.layers.mask !== s.nums[n + 4]) return false
+  }
+  for (let i = 0; i < s.chain.length; i++) {
+    const p = s.chain[i]
+    if (p.parent !== s.parents[i]) return false
+    localInto(p, stampScratch, 0)
+    for (let k = 0; k < STAMP_LOCAL; k++) if (stampScratch[k] !== s.local[i * STAMP_LOCAL + k]) return false
+  }
+  return true
 }
 
 /**
@@ -187,7 +280,8 @@ export function sameChoice(a: PickChoice, b: PickChoice): boolean {
 /**
  * Counts for the near picks: `calls` made, `fallbacks` to the full test (the horizon not met), and, while `check` is
  * on (tests), `misses`, near picks that the full test picked otherwise (each near pick is then tested in full too).
- * `retakes`: the pick balls taken again because a shape moved while a search was owed (threeRenderer).
+ * `retakes`: the pick balls taken again because a shape moved, or changed, while a search was owed (threeRenderer:
+ * its stamp no longer held, stampHolds).
  */
 export const nearAudit = { check: false, calls: 0, fallbacks: 0, misses: 0, retakes: 0 }
 
