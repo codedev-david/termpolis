@@ -1311,6 +1311,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       try {
         resized(600, 600)
         const a = aims()
+        clock(0)
         expect(run(posted)).toBe(1) // the clock standing still: the whole search in its one slice
         expect(a.count()).toBeGreaterThan(0)
         expect(n.count()).toBe(1) // the one owed: no other
@@ -1347,6 +1348,32 @@ describe('threeRenderer line close-up, kept across resizes', () => {
         expect(posted).toHaveLength(1) // the owed search's next slice, and no other search's
         expect(run(posted)).toBe(1) // the rest of it, the clock standing still
         expect(n.count()).toBe(0) // no search but the one owed
+        settle()
+        expect(r.motionState().flight.active).toBe(false)
+        bothEnds(r, '440x600')
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('a settle while a search is owed with no look kept starts no other either', async () => {
+      const posted = scheduler()
+      const n = searches()
+      const { r, resized } = await dragged(800, 600)
+      try {
+        n.count()
+        dragTo440(r, resized)
+        r.setExploded(null) // laid out again: the kept look is dropped
+        vi.advanceTimersToNextTimer() // the settle: no look kept, the whole search owed
+        expect(posted).toHaveLength(1)
+        resized(440, 600) // the observer reports the size again: a settle armed anew
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS) // it fires, still with no look kept
+        expect(posted).toHaveLength(1) // the owed search's slice, and no other search's
+        clock(0)
+        expect(run(posted)).toBe(1)
+        expect(n.count()).toBe(1) // the one owed
         settle()
         expect(r.motionState().flight.active).toBe(false)
         bothEnds(r, '440x600')
@@ -1413,7 +1440,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
           for (const fl of floorsOf(worldOf(sceneOf()), 'p')) (fl.parent as THREE.Object3D).position.y += 5000
           setUp(posted)
           expect(n.count()).toBe(1)
-          if (change) resized(600, 600)
+          resized(change ? 600 : 440, 600) // the observer reports a new size, or the same one again
           run(posted)
           expect(n.count(), `size changed: ${change}`).toBe(change ? 1 : 0)
           expect(posted).toHaveLength(0)

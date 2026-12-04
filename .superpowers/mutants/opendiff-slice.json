@@ -1,7 +1,4 @@
 [
-  { "id": "sl-resize-keeps-job", "file": "src/renderer/src/world/engine/threeRenderer.ts",
-    "find": "    dropLineJob() // a search owed for the old size: the size that holds next checks the look again\n", "replace": "",
-    "tests": ["tests/renderer/world/threeRenderer.pickFocus.test.ts"] },
   { "id": "sl-reframe-keeps-job", "file": "src/renderer/src/world/engine/threeRenderer.ts",
     "find": "    dropLineJob() // a search owed for the old free area: the look is checked again for the new one, below or by the settle\n", "replace": "",
     "tests": ["tests/renderer/world/threeRenderer.pickFocus.test.ts"] },
