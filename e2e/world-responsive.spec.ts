@@ -1410,11 +1410,41 @@ test.describe.serial('Lumopolis at every screen size', () => {
     if (!line) throw new Error(`no line of the world showed both ends in its close-up; tried ${lines.length} of ${lines.length > 12 ? '12 first' : 'them'}: ${tried.join('; ')}`)
     const { from, to } = line
     console.log(`[world-responsive] divider drag: line ${line.id}, both ends in view in its close-up, after ${tried.length} other line(s)${tried.length ? `: ${tried.join('; ')}` : ''}`)
-    await page.evaluate(() => {
+    await page.evaluate((settleMs) => {
       const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __longObs?: PerformanceObserver; __worldPerf: { begin(): void } }
       w.__longTasks = []
       w.__moves = []
       window.addEventListener('pointermove', () => { w.__moves.push(performance.now()) }, { capture: true })
+      // Each task a BUFFER_SETTLE_MS timer runs, its own ms, plain data for every execution (OPENDIFF step 2, RZAB2 (iii)):
+      // a settle task is told by the grid's settle count (groundGrid, where the app has it) going up in it, and by the
+      // drawing buffer's size changing in it (a buffer fit). Other timers of the same length (the terminal's fit) are
+      // logged too, as other. Each task's ms is its callback's own, the readings outside it.
+      type Timer = (cb: unknown, ms?: number, ...args: unknown[]) => unknown
+      const sw = window as unknown as { setTimeout: Timer; __realSetTimeout?: Timer; __settleTasks: Array<{ start: number; ms: number; settle: boolean | null; buffer: boolean }>; __termpolis_world: { groundGrid?: () => { settles: number } | null } }
+      const orig = sw.setTimeout
+      const real: Timer = (cb, ms, ...args) => orig.call(window, cb, ms, ...args)
+      sw.__realSetTimeout = orig
+      sw.__settleTasks = []
+      const settlesNow = (): number | null => (typeof sw.__termpolis_world.groundGrid === 'function' ? (sw.__termpolis_world.groundGrid()?.settles ?? null) : null)
+      const bufferNow = (): string => {
+        const c = document.querySelector<HTMLCanvasElement>('[data-testid="world-canvas-host"] canvas')
+        return c ? `${c.width}x${c.height}` : ''
+      }
+      sw.setTimeout = ((cb: unknown, ms?: number, ...args: unknown[]) => {
+        if (typeof cb !== 'function' || ms !== settleMs) return real(cb, ms, ...args)
+        return real((...a: unknown[]) => {
+          const settles = settlesNow()
+          const buffer = bufferNow()
+          const t0 = performance.now()
+          try {
+            ;(cb as (...x: unknown[]) => void)(...a)
+          } finally {
+            const t1 = performance.now()
+            const after = settlesNow()
+            sw.__settleTasks.push({ start: t0, ms: t1 - t0, settle: settles === null || after === null ? null : after > settles, buffer: bufferNow() !== buffer })
+          }
+        }, ms, ...args)
+      }) as Timer
       w.__longObs = new PerformanceObserver((list) => { for (const t of list.getEntries()) w.__longTasks.push({ start: t.startTime, ms: t.duration }) })
       w.__longObs.observe({ type: 'longtask', buffered: false })
       // A long animation frame's own work, each piece where it began: the scripts that ran before it rendered (each named
@@ -1434,7 +1464,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       })
       lw.__loafObs.observe({ type: 'long-animation-frame', buffered: false })
       w.__worldPerf.begin()
-    })
+    }, BUFFER_SETTLE_MS)
     // The frames are timed only where the page can time them: a page without long animation frames would see none.
     expect(await page.evaluate(() => PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')), 'the page times its long animation frames').toBe(true)
     const box = await page.locator('[data-testid="world-pane-divider"]').boundingBox()
@@ -1449,42 +1479,55 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await page.waitForTimeout(50)
     }
     await page.mouse.up()
-    const after = await page.evaluate((settleMs) => {
-      const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __frames: Array<{ ms: number; work: Array<{ start: number; ms: number; what: string }> }>; __moves: number[]; __longObs?: PerformanceObserver; __loafObs?: PerformanceObserver; __worldPerf: { end(): { frames: number } }; __termpolis_world: { drawn(): { perf: { resizeWorstMs: number; tier: string } } } }
-      w.__longObs?.disconnect()
-      w.__loafObs?.disconnect()
-      const perf = w.__termpolis_world.drawn().perf
-      // A task is the drag's when it starts within the settle time of a move (the move's resize and the frames after it);
-      // later, the hand held still and the buffer was fitted.
-      const sinceMove = (t: number): number => t - Math.max(-Infinity, ...w.__moves.filter((m) => m <= t))
-      const tasks = w.__longTasks.map((t) => ({ ms: t.ms, still: sinceMove(t.start) >= settleMs }))
-      // A piece of a frame's work is the drag's when a move came while it ran (the pointer's events are handled in the
-      // frame's rendering, the resize observer after them) or within the settle time before it began. The buffer's fit
-      // runs from a timer once the size has held, with no move in it, and is the hand held still: in software a move can
-      // come 500 to 900 ms after the last, the page being slow to take it, so the fit can run between two moves.
-      const during = (x: { start: number; ms: number }): boolean => w.__moves.some((m) => m > x.start - settleMs && m <= x.start + x.ms)
-      const longFrames = w.__frames.map((f) => {
-        const drag = f.work.filter(during)
-        return { ms: drag.reduce((n, x) => n + x.ms, 0), all: f.ms, still: drag.length === 0, what: drag.filter((x) => x.ms >= 50).map((x) => `${x.what} ${x.ms.toFixed(0)}`).join('; ') }
-      })
-      const gaps = w.__moves.slice(1).map((m, i) => m - w.__moves[i])
-      return { resizeWorstMs: perf.resizeWorstMs, tier: perf.tier, tasks, longFrames, moves: w.__moves.length, widestGap: Math.max(0, ...gaps), frames: w.__worldPerf.end().frames }
-    }, BUFFER_SETTLE_MS)
-    const show = (xs: Array<{ ms: number }>): string => xs.map((t) => t.ms.toFixed(0)).join(', ') || 'none'
-    console.log(`[world-responsive] divider drag with a line card open: worst resize ${after.resizeWorstMs.toFixed(1)} ms, ${after.frames} frames, tier ${after.tier}, ${after.moves} moves (widest gap ${after.widestGap.toFixed(0)} ms), long tasks of the drag ${show(after.tasks.filter((t) => !t.still))}, once it held still ${show(after.tasks.filter((t) => t.still))}; long frames of the drag, own work of all ${after.longFrames.filter((f) => !f.still).map((f) => `${f.ms.toFixed(0)}/${f.all.toFixed(0)}${f.what ? ` (${f.what})` : ''}`).join(', ') || 'none'}`)
-    expect((await paneState()).pane, 'the drag narrowed the pane').toBeLessThan((width as number) - 200)
-    softly(after.resizeWorstMs, 'the drag resized the view, timed').toBeGreaterThan(0)
-    softly(after.resizeWorstMs, 'each resize during the drag takes under 16 ms of its own').toBeLessThan(16)
-    softly(after.longFrames.filter((f) => !f.still && f.ms > 200).map((f) => Math.round(f.ms)), 'no frame of the page spends over 200 ms on its own work during the drag').toEqual([])
-    await glideDone('the divider dragged')
-    // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
-    await expect.poll(() => page.evaluate(() => {
-      const c = document.querySelector<HTMLCanvasElement>('[data-testid="world-canvas-host"] canvas')
-      return c ? Math.abs(c.width / c.height - c.clientWidth / c.clientHeight) : Infinity
-    }), { message: "the drawing buffer is fitted to the view's new shape once the drag holds still", timeout: 10_000 }).toBeLessThan(0.02)
-    expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
-    await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
-    await closeCard()
+    // Every settle task of the drag and the hold, logged as plain data whatever fails below (RZAB2 (iii)).
+    const logSettles = async (): Promise<void> => {
+      const tasks = await page.evaluate(() => {
+        const sw = window as unknown as { setTimeout: unknown; __realSetTimeout?: unknown; __settleTasks?: Array<{ start: number; ms: number; settle: boolean | null; buffer: boolean }> }
+        if (sw.__realSetTimeout) sw.setTimeout = sw.__realSetTimeout
+        return sw.__settleTasks ?? []
+      }).catch(() => null)
+      console.log(`[world-responsive] divider drag, the settle-length timer tasks (ms, settle = the grid's settle count went up, null where the app has no count; buffer = the drawing buffer fitted): ${tasks === null ? 'unreadable' : tasks.map((t) => `${t.ms.toFixed(1)}${t.settle === null ? '' : t.settle ? ' settle' : ' other'}${t.buffer ? ' buffer' : ''}`).join(', ') || 'none'}`)
+    }
+    try {
+      const after = await page.evaluate((settleMs) => {
+        const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __frames: Array<{ ms: number; work: Array<{ start: number; ms: number; what: string }> }>; __moves: number[]; __longObs?: PerformanceObserver; __loafObs?: PerformanceObserver; __worldPerf: { end(): { frames: number } }; __termpolis_world: { drawn(): { perf: { resizeWorstMs: number; tier: string } } } }
+        w.__longObs?.disconnect()
+        w.__loafObs?.disconnect()
+        const perf = w.__termpolis_world.drawn().perf
+        // A task is the drag's when it starts within the settle time of a move (the move's resize and the frames after it);
+        // later, the hand held still and the buffer was fitted.
+        const sinceMove = (t: number): number => t - Math.max(-Infinity, ...w.__moves.filter((m) => m <= t))
+        const tasks = w.__longTasks.map((t) => ({ ms: t.ms, still: sinceMove(t.start) >= settleMs }))
+        // A piece of a frame's work is the drag's when a move came while it ran (the pointer's events are handled in the
+        // frame's rendering, the resize observer after them) or within the settle time before it began. The buffer's fit
+        // runs from a timer once the size has held, with no move in it, and is the hand held still: in software a move can
+        // come 500 to 900 ms after the last, the page being slow to take it, so the fit can run between two moves.
+        const during = (x: { start: number; ms: number }): boolean => w.__moves.some((m) => m > x.start - settleMs && m <= x.start + x.ms)
+        const longFrames = w.__frames.map((f) => {
+          const drag = f.work.filter(during)
+          return { ms: drag.reduce((n, x) => n + x.ms, 0), all: f.ms, still: drag.length === 0, what: drag.filter((x) => x.ms >= 50).map((x) => `${x.what} ${x.ms.toFixed(0)}`).join('; ') }
+        })
+        const gaps = w.__moves.slice(1).map((m, i) => m - w.__moves[i])
+        return { resizeWorstMs: perf.resizeWorstMs, tier: perf.tier, tasks, longFrames, moves: w.__moves.length, widestGap: Math.max(0, ...gaps), frames: w.__worldPerf.end().frames }
+      }, BUFFER_SETTLE_MS)
+      const show = (xs: Array<{ ms: number }>): string => xs.map((t) => t.ms.toFixed(0)).join(', ') || 'none'
+      console.log(`[world-responsive] divider drag with a line card open: worst resize ${after.resizeWorstMs.toFixed(1)} ms, ${after.frames} frames, tier ${after.tier}, ${after.moves} moves (widest gap ${after.widestGap.toFixed(0)} ms), long tasks of the drag ${show(after.tasks.filter((t) => !t.still))}, once it held still ${show(after.tasks.filter((t) => t.still))}; long frames of the drag, own work of all ${after.longFrames.filter((f) => !f.still).map((f) => `${f.ms.toFixed(0)}/${f.all.toFixed(0)}${f.what ? ` (${f.what})` : ''}`).join(', ') || 'none'}`)
+      expect((await paneState()).pane, 'the drag narrowed the pane').toBeLessThan((width as number) - 200)
+      softly(after.resizeWorstMs, 'the drag resized the view, timed').toBeGreaterThan(0)
+      softly(after.resizeWorstMs, 'each resize during the drag takes under 16 ms of its own').toBeLessThan(16)
+      softly(after.longFrames.filter((f) => !f.still && f.ms > 200).map((f) => Math.round(f.ms)), 'no frame of the page spends over 200 ms on its own work during the drag').toEqual([])
+      await glideDone('the divider dragged')
+      // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
+      await expect.poll(() => page.evaluate(() => {
+        const c = document.querySelector<HTMLCanvasElement>('[data-testid="world-canvas-host"] canvas')
+        return c ? Math.abs(c.width / c.height - c.clientWidth / c.clientHeight) : Infinity
+      }), { message: "the drawing buffer is fitted to the view's new shape once the drag holds still", timeout: 10_000 }).toBeLessThan(0.02)
+      expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
+      await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
+      await closeCard()
+    } finally {
+      await logSettles()
+    }
   })
 
   test("a design's Build it dialog fits at every size and width", async () => {
