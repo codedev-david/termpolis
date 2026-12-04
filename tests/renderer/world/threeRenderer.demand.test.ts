@@ -1800,6 +1800,45 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     }
   })
 
+  // A2.1 rebased on WINFRAME: the fit's fence times the GPU making the new buffer, not a frame, so it sets no pace, as a
+  // fence read after the loop slept sets none. Counted, a dear fit and the one dear frame after it made two in a row,
+  // and the looping motions held on a fit alone.
+  it("drawn in software, a settled fit's fence sets no pace: a dear fit and one dear frame after it never hold the looping motions", () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 40
+    const resized = observeResizes()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+      boxCanvas(r.canvas, 800, 600)
+      resized()
+      r.draw(smallCity(), smallText(), false)
+      h.frames.run(200) // cheap: the looping motions at their pace, never sleeping
+      expect(r.motionState().loopsHeld).toBe(false)
+      expect(h.frames.pending()).toBe(1)
+      resizeHost(h.host, 700, 600)
+      resized()
+      gpu.fences.signalAfter = 600 // the GPU process takes 600 ms over the new buffer, and as long over the frame after it
+      const made = gpu.fences.made.length
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      expect(gpu.fences.made.length).toBe(made + 1) // the fit's fence
+      const n = frames(r)
+      // The fit's fence signals and the change's frame is drawn. Its own fence is one dear frame: the next looping frame
+      // comes its cost over the share later (counted with the fit's, it was the second and held them: none came).
+      for (let k = 0; k < 400 && frames(r) < n + 2; k++) h.frames.step()
+      expect(frames(r)).toBe(n + 2)
+      expect(r.motionState().loopsHeld).toBe(false)
+      gpu.fences.signalAfter = 40
+      h.frames.run(250)
+      expect(r.motionState().loopsHeld).toBe(false)
+      expect(h.frames.pending()).toBe(1)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a click while the buffer is stretched over a new size picks what is drawn there, as after the fit', () => {
     const v = drawnView()
     try {
