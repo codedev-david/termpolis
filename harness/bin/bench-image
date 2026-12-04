@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# bench-image <tag> [--deb PATH_OR_URL] [--label LABEL] [--claude-version X.Y.Z]
+#
+# Builds the local image bench:<tag> from harness/docker/Dockerfile. With --deb, the Termpolis
+# .deb is installed in it; --label says what that build is (e.g. "harness-test 1.63.5 stand-in"
+# or "1.63.6 CI-1"). Claude Code is pinned: --claude-version, else harness/versions.env, else the
+# current npm release is resolved ONCE and written to versions.env so every later build matches.
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+tag="${1:?usage: bench-image <tag> [--deb PATH_OR_URL] [--label LABEL] [--claude-version V]}"; shift
+deb=""; label="none"; ccv=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --deb) deb="$2"; shift 2 ;;
+    --label) label="$2"; shift 2 ;;
+    --claude-version) ccv="$2"; shift 2 ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+done
+
+vers="$here/versions.env"
+if [ -z "$ccv" ] && [ -f "$vers" ]; then ccv="$(sed -n 's/^CLAUDE_CODE_VERSION=//p' "$vers")"; fi
+if [ -z "$ccv" ]; then
+  ccv="$(timeout 60 docker run --rm node:22-slim npm view @anthropic-ai/claude-code version 2>/dev/null | tail -1)"
+  [ -n "$ccv" ] || { echo "could not resolve the Claude Code version" >&2; exit 1; }
+  echo "CLAUDE_CODE_VERSION=$ccv" > "$vers"
+  echo "pinned Claude Code $ccv in $vers"
+fi
+
+ctx="$(mktemp -d)"; trap 'rm -rf "$ctx"' EXIT
+mkdir -p "$ctx/pkg"
+cp "$here/docker/Dockerfile" "$ctx/Dockerfile"
+cp -r "$here" "$ctx/harness"
+if [ -n "$deb" ]; then
+  case "$deb" in
+    http*://*) timeout 900 curl -fL --retry 3 -o "$ctx/pkg/termpolis.deb" "$deb" ;;
+    *) cp "$deb" "$ctx/pkg/termpolis.deb" ;;
+  esac
+  echo "deb sha256: $(sha256sum "$ctx/pkg/termpolis.deb" | cut -d' ' -f1)"
+fi
+
+timeout 3600 docker build --progress=plain -t "bench:$tag" \
+  --label "bench.deb_label=$label" --label "bench.claude_code=$ccv" \
+  --build-arg CLAUDE_CODE_VERSION="$ccv" --build-arg DEB_LABEL="$label" "$ctx"
+echo "image bench:$tag id $(docker image inspect -f '{{.Id}}' "bench:$tag")"
+docker run --rm "bench:$tag" cat /opt/bench/IMAGE_INFO

@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# bench-login <name> [options]   Long-lived container <name> with its own login volume <name>-home.
+#
+#   bench-login <name>                 create the container if missing, then run Claude Code's own
+#                                      login in it, interactively (David at the david-linux desktop:
+#                                      open the URL it shows, sign in as PERSONAL, paste the code, /exit)
+#   bench-login <name> --remote        same login, headless: prints the sign-in URL and leaves the
+#                                      login waiting in tmux; finish with --code
+#   bench-login <name> --code CODE     paste the code into the waiting headless login
+#   bench-login <name> --status        which account the container is signed in to (from .claude.json)
+#   bench-login <name> --create-only   create the container and stop
+#   bench-login <name> --rm            TEARDOWN: delete the container AND its login volume
+#
+#   create options: --image bench:<tag> (default bench:b)  --mount HOSTDIR:CTRDIR (read-only, repeatable)
+#
+# The login lands only in the named volume <name>-home mounted at /home/bench inside the container.
+# No host HOME, ~/.claude or credential file is ever mounted, copied, printed or read by this script.
+set -euo pipefail
+name="${1:?usage: bench-login <name> [--remote|--code CODE|--status|--create-only|--rm] [--image IMG] [--mount H:C]}"; shift
+case "$name" in *[!a-z0-9-]*|-*) echo "name must be lower-case letters, digits and dashes" >&2; exit 2 ;; esac
+image="bench:b"; mode="interactive"; code=""; mounts=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --image) image="$2"; shift 2 ;;
+    --mount) mounts+=(-v "$2:ro"); shift 2 ;;
+    --remote) mode="remote"; shift ;;
+    --code) mode="code"; code="$2"; shift 2 ;;
+    --status) mode="status"; shift ;;
+    --create-only) mode="create"; shift ;;
+    --rm) mode="rm"; shift ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+done
+vol="${name}-home"
+# The account the bench must use (David's personal one), kept on the host, not in the repo:
+# BENCH_ACCOUNT_EMAIL, else the first line of ~/.config/bench/account-email.
+want="${BENCH_ACCOUNT_EMAIL:-$(head -1 "$HOME/.config/bench/account-email" 2>/dev/null || true)}"
+dx() { timeout "${T:-60}" docker exec "$name" "$@"; }
+
+if [ "$mode" = rm ]; then
+  timeout 60 docker rm -f "$name" >/dev/null 2>&1 || true
+  timeout 60 docker volume rm "$vol" >/dev/null 2>&1 || true
+  echo "removed container $name and volume $vol"
+  exit 0
+fi
+
+if ! timeout 20 docker container inspect "$name" >/dev/null 2>&1; then
+  timeout 120 docker run -d --name "$name" --hostname "$name" --init --shm-size=2g \
+    --label bench.login=1 -v "$vol:/home/bench" ${mounts[@]+"${mounts[@]}"} "$image" >/dev/null
+  echo "created container $name from $image ($(docker image inspect -f '{{.Id}}' "$image")) with volume $vol"
+elif [ "$(docker container inspect -f '{{.State.Running}}' "$name")" != true ]; then
+  timeout 60 docker start "$name" >/dev/null
+fi
+dx mkdir -p /home/bench/login
+
+status() {
+  local email
+  email="$(dx jq -r '.oauthAccount.emailAddress // empty' /home/bench/.claude.json 2>/dev/null || true)"
+  if [ -z "$email" ]; then echo "STATUS $name: signed out"; return 1; fi
+  case "$email" in
+    *@msimga.com) echo "STATUS $name: WRONG ACCOUNT (work) $email - run: bench-login $name --rm"; return 3 ;;
+    *)
+      if [ -z "$want" ]; then echo "STATUS $name: signed in as $email (no expected account set in ~/.config/bench/account-email)"; return 4; fi
+      if [ "$email" = "$want" ]; then echo "STATUS $name: signed in, expected account ($email)"; return 0; fi
+      echo "STATUS $name: signed in as $email, NOT the expected account $want"; return 3 ;;
+  esac
+}
+
+case "$mode" in
+  create) exit 0 ;;
+  status) status; exit $? ;;
+  interactive)
+    echo "Sign in with Claude Code's own login. Choose the Claude subscription account, open the URL,"
+    echo "sign in as ${want:-the personal account}, paste the code, then type /exit."
+    docker exec -it -w /home/bench/login "$name" claude || true
+    status; exit $? ;;
+  remote)
+    dx tmux kill-session -t login >/dev/null 2>&1 || true
+    dx tmux new-session -d -s login -x 1000 -y 60 -c /home/bench/login claude
+    url=""
+    for _ in $(seq 1 90); do
+      sleep 2
+      pane="$(dx tmux capture-pane -p -J -t login 2>/dev/null || true)"
+      url="$(printf '%s\n' "$pane" | grep -oE 'https://[^ ]*oauth[^ ]*' | head -1 || true)"
+      [ -n "$url" ] && break
+      if printf '%s' "$pane" | grep -qiE 'select login method|choose the text style|press enter to continue|dark mode|trust (this|the files)'; then
+        dx tmux send-keys -t login Enter
+      fi
+    done
+    if [ -z "$url" ]; then echo "no sign-in URL appeared; pane:"; printf '%s\n' "$pane" | tail -30; exit 1; fi
+    echo "LOGIN_URL $url"
+    echo "Open it, sign in as ${want:-the personal account}, then: bench-login $name --code <CODE>"
+    ;;
+  code)
+    dx tmux send-keys -t login -l "$code"
+    dx tmux send-keys -t login Enter
+    for _ in $(seq 1 30); do
+      sleep 2
+      pane="$(dx tmux capture-pane -p -J -t login 2>/dev/null || true)"
+      if printf '%s' "$pane" | grep -qiE 'login successful|logged in'; then dx tmux send-keys -t login Enter; fi
+      if status >/dev/null 2>&1; then break; fi
+    done
+    dx tmux send-keys -t login -l '/exit' >/dev/null 2>&1 || true
+    dx tmux send-keys -t login Enter >/dev/null 2>&1 || true
+    sleep 2; dx tmux kill-session -t login >/dev/null 2>&1 || true
+    status; exit $? ;;
+esac

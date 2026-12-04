@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# bench-rm <name>   Teardown: delete container <name> and its login volume <name>-home.
+exec "$(dirname "$(readlink -f "$0")")/bench-login" "${1:?usage: bench-rm <name>}" --rm

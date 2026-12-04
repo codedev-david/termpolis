@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# The e2e mock Claude Code (no model calls), first on PATH only in harness validation runs.
+exec node "$(dirname "$(readlink -f "$0")")/../mock-claude.cjs" "$@"
