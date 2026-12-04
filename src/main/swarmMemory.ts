@@ -28,6 +28,7 @@ import { type ConsolEntry } from './mnemeConsolidate'
 import { HnswIndex, type SerializedHnsw } from './hnswIndex'
 import { inspectSecret, createSecretExclusive, retireSecretFile, listRetiredSecrets, keyStorageMode } from './secureKeyStore'
 import { projectKeyOf } from './projectKey'
+import { offMainFiles } from './offMainFiles'
 import type { CodeRef } from './codeGraph'
 import type { WeaveEntry, WeaveNeighbour } from './mnemeWeave'
 
@@ -920,7 +921,10 @@ export function initSwarmMemory(
   maybeAutoEncrypt() // WP-F: default-ON transparent at-rest encryption for a local store
 }
 
-export function _resetForTests(): void {
+/** Forget the store, and resolve once every write it queued on the thread pool under its data folder (the audit log,
+ *  through offMainFiles) has landed: a caller that removes the folder after awaiting this never races such a write. */
+export function _resetForTests(): Promise<void> {
+  const was = userDataDir
   memPath = null
   userDataDir = null
   legacyPath = null
@@ -989,6 +993,7 @@ export function _resetForTests(): void {
   graphFusionEnabled = false
   prfEnabled = false
   _resetGraphForTests()
+  return was ? offMainFiles.idleUnder(was) : Promise.resolve()
 }
 
 export function _setMaxEntriesForTests(n: number): void {

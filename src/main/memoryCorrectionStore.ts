@@ -117,8 +117,14 @@ export function memoryCorrectionStats(): ReturnType<typeof correctionStats> {
   return correctionStats(overlay)
 }
 
-/** Tests only. */
-export function resetMemoryCorrections(): void {
+/**
+ * Close the store: forget the folder and the overlay, and resolve once the corrections asked for so far are on disk.
+ * A correction is appended on the thread pool (offMainFiles), so one asked for just before the close may still be in
+ * flight; the close waits for it, and a caller that removes or reuses the folder after it never races that write.
+ */
+export function resetMemoryCorrections(): Promise<void> {
+  const was = dir
   dir = null
   overlay = emptyOverlay()
+  return was ? offMainFiles.idleUnder(join(was, 'memory-corrections.jsonl')) : Promise.resolve()
 }
