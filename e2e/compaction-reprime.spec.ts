@@ -400,7 +400,7 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
       let last: boolean | null = null
       for (let i = 0; i < 40; i++) { // up to ~40 s: the helper takes 1-2 s a try
         const r = await api.terminalShellAlone(id)
-        last = r && r.success ? r.data : null
+        last = r && r.success ? r.data : null; ((window as any).__shellAloneAsks = (window as any).__shellAloneAsks || []).push({ at: Date.now(), want: w, reply: r })
         if (last === w) return last
         await new Promise((res) => setTimeout(res, 500))
       }
@@ -429,5 +429,27 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
 
   test('closes the terminal', async () => {
     await page.evaluate((id) => (window as any).termpolis.killTerminal(id), ID)
+  })
+
+  // SHELLFLAKE :420 diagnostic, failure path only: prints what the shell's pane got (main's buffer) and every shellAlone answer
+  // asked so far, with the app log's console-list lines. It asserts nothing and waits for nothing beyond these reads.
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+  test.afterEach(async ({}, testInfo) => {
+    if (testInfo.status === testInfo.expectedStatus) return
+    const seen = await page.evaluate(async (id) => {
+      const api = (window as any).termpolis
+      const buf = await api.readTerminalBuffer(id).catch((e: unknown) => ({ success: false, error: String(e) }))
+      const diag = await api.collectDiagnostics().catch((e: unknown) => ({ success: false, error: String(e) }))
+      return { now: Date.now(), output: buf && buf.success && buf.data ? buf.data.output : buf, asks: (window as any).__shellAloneAsks || [], diag }
+    }, ID).catch((e: unknown) => ({ error: String(e) }))
+    const { diag, ...rest } = seen as { diag?: unknown }
+    const consoleList = JSON.stringify(diag ?? null).match(/"consoleList":\{[^}]*\}/)
+    let logLines: string[] = []
+    try {
+      logLines = fs.readFileSync(path.join(isolatedUserData, 'app.log'), 'utf8').split('\n').filter((l) => /console.?list|proc ?host|shellAlone/i.test(l))
+    } catch (e) {
+      logLines = [`(no app.log: ${String(e)})`]
+    }
+    console.log(`SHELLFLAKE-420-DIAG ${JSON.stringify({ test: testInfo.title, ...rest, consoleList: consoleList ? consoleList[0] : null, appLog: logLines.slice(-40) })}`)
   })
 })
