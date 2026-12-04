@@ -294,6 +294,19 @@ function dgT<T>(k: string, f: () => T): T {
     st.ph[k] = (st.ph[k] ?? 0) + performance.now() - t0
   }
 }
+function dgN(k: string, n: number): void {
+  const st = dgE().cur
+  if (st) st.ph[k] = (st.ph[k] ?? 0) + n
+}
+function dgTris(objs: Array<{ geometry?: unknown; count?: unknown }>): number {
+  let t = 0
+  for (const o of objs) {
+    const g = o.geometry as { index?: { count: number } | null; attributes?: { position?: { count: number } } } | undefined
+    const per = g ? (g.index ? g.index.count : (g.attributes?.position?.count ?? 0)) / 3 : 0
+    t += per * (typeof o.count === 'number' ? o.count : 1)
+  }
+  return t
+}
 function dgOpen(mode: string): DgSearch {
   const d = dgE()
   const sr: DgSearch = { id: ++d.n, mode, start: performance.now(), end: 0, done: false, clear: null, steps: [] }
@@ -2162,6 +2175,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const pickBall = new THREE.Sphere()
   function takePickBalls(): void {
     dgT('pick', () => takePickBallsDG())
+    if (dgE().cur) { dgN('f.pickables', pickables.length); dgN('f.chunks', pickFrom[pickables.length]) }
   }
   function takePickBallsDG(): void {
     const own = pickables.map((o) => chunksOf((o as THREE.Mesh).geometry))
@@ -2236,6 +2250,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * line in front of it: the promise of a line's close-up, both ends in view beside the card.
    */
   function endsHidden(ends: LineEnd[], eye: THREE.Vector3, target: THREE.Vector3, most: number): number {
+    if (dgE().cur) { dgN('f.ends', 1); dgN('f.dist', eye.distanceTo(target)) }
     return dgT('ends', () => endsHiddenDG(ends, eye, target, most))
   }
   function endsHiddenDG(ends: LineEnd[], eye: THREE.Vector3, target: THREE.Vector3, most: number): number {
@@ -2642,6 +2657,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * framing is tried before the flight). The scene's matrices must be current.
    */
   function rayHit(cam: THREE.Camera, ndcX: number, ndcY: number, objs: THREE.Object3D[] = pickables): RenderPick | null {
+    if (dgE().cur) { dgN('f.rays', 1); dgN('f.cands', objs.length); dgN('f.tris', dgTris(objs as unknown as Array<{ geometry?: unknown; count?: unknown }>)) }
     return dgT('ends.ray', () => rayHitDG(cam, ndcX, ndcY, objs))
   }
   function rayHitDG(cam: THREE.Camera, ndcX: number, ndcY: number, objs: THREE.Object3D[] = pickables): RenderPick | null {
@@ -2651,6 +2667,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // fat pick tube (within PICK_NODE_EPS) still wins: a conduit runs into the building it ends
     // at, and its tube must not swallow clicks on that building's face.
     const hits = ray.intersectObjects(objs, false)
+    dgN('f.hits', hits.length)
     const node = hits.find((h) => typeof h.object.userData.nodeId === 'string' || Array.isArray(h.object.userData.slabIds))
     // In front of a building, only a line the ray really touches counts (LINE_REACH).
     const edge = hits.find((h) => {
