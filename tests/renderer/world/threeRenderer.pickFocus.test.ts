@@ -1152,8 +1152,9 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     const looks: Array<{ dist: number; dir: V }> = []
     const slices: number[] = []
     // A clock that stands still: one slice runs it all. One over the budget at each read: one step a slice. Half the
-    // budget and a little: two steps a slice.
-    for (const step of [0, SEARCH_SLICE_MS + 1, SEARCH_SLICE_MS / 2 + 1]) {
+    // budget and a little: two steps a slice. Ten times the budget: one step a slice whatever the budget, so the steps
+    // counted there pin the others (a budget scaled up keeps their ratio, not their count).
+    for (const step of [0, SEARCH_SLICE_MS + 1, SEARCH_SLICE_MS / 2 + 1, SEARCH_SLICE_MS * 10]) {
       const { r } = await owedSearch()
       try {
         clock(step)
@@ -1167,9 +1168,10 @@ describe('threeRenderer line close-up, kept across resizes', () => {
         vi.useRealTimers()
       }
     }
-    const [still, steps, halves] = slices
+    const [still, steps, halves, far] = slices
     expect(still).toBe(1)
-    expect(steps).toBeGreaterThan(4) // the setup and every look tried: a step each
+    expect(far).toBeGreaterThan(4) // the setup and every look tried: a step each
+    expect(steps).toBe(far) // one over SEARCH_SLICE_MS stops a slice after one step, as ten times it does
     expect(halves).toBe(Math.ceil(steps / 2))
     for (const look of looks.slice(1)) {
       expect(Math.abs(look.dist - looks[0].dist)).toBeLessThan(1e-9)
