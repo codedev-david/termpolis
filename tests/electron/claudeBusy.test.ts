@@ -353,9 +353,13 @@ describe('TranscriptProbe parses in slices and keeps to its budget', () => {
     expect(yieldTurn).toHaveBeenCalledTimes(3)
   })
 
-  it('by default a slice yields to the event loop and the probe still finishes', async () => {
+  it('by default a slice yields a whole turn of the event loop (other callbacks run), and the probe still finishes', async () => {
+    const order: string[] = []
+    setImmediate(() => order.push('other'))
     const p = new TranscriptProbe(async () => Buffer.from(text))
     expect(await p.probe('/t/x.jsonl', T0)).toMatchObject({ known: true, context: 7, turnEnded: true })
+    order.push('probe')
+    expect(order).toEqual(['other', 'probe'])
   })
 
   it('a read under one slice does not yield', async () => {

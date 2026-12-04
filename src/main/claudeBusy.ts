@@ -213,6 +213,11 @@ export interface SessionProbe {
 /** How much of a transcript one probe reads at most; the rest waits for the next probe. */
 export const PROBE_READ_BYTES = 8 * 1024 * 1024
 
+/** The most one synchronous parse takes: a bigger read is parsed in slices, with a turn of the event loop between them. */
+export const PARSE_SLICE_BYTES = 1024 * 1024
+
+const nextTurn = (): Promise<void> => new Promise((r) => setImmediate(r))
+
 /**
  * Follows one terminal's Claude transcript, reading only what was added since the last probe. The file is the one the
  * memory hook named for the terminal's session; a new file (a new session) starts over.
@@ -225,17 +230,23 @@ export class TranscriptProbe {
   private file: string | null = null
   /** Probes run one at a time: two at once would read the same lines and count them twice. */
   private queue: Promise<unknown> = Promise.resolve()
+  /** How many bytes the last probe read. */
+  lastRead = 0
 
-  constructor(private readonly read: (file: string, from: number, max: number) => Promise<Buffer | null> = readFrom) {}
+  constructor(
+    private readonly read: (file: string, from: number, max: number) => Promise<Buffer | null> = readFrom,
+    private readonly yieldTurn: () => Promise<void> = nextTurn,
+  ) {}
 
-  probe(file: string, now: number): Promise<SessionProbe> {
-    const run = (): Promise<SessionProbe> => this.probeNow(file, now)
+  /** Reads at most `max` bytes; a budget smaller than a full read never skips a line, it waits for the rest. */
+  probe(file: string, now: number, max = PROBE_READ_BYTES): Promise<SessionProbe> {
+    const run = (): Promise<SessionProbe> => this.probeNow(file, now, max)
     const next = this.queue.then(run, run)
     this.queue = next
     return next
   }
 
-  private async probeNow(file: string, now: number): Promise<SessionProbe> {
+  private async probeNow(file: string, now: number, max: number): Promise<SessionProbe> {
     if (file !== this.file) {
       this.file = file
       this.tracker = new ClaudeBusyTracker()
@@ -243,21 +254,37 @@ export class TranscriptProbe {
       this.skipping = false
     }
     const t = this.tracker
-    const buf = await this.read(file, this.offset, PROBE_READ_BYTES)
+    const buf = await this.read(file, this.offset, max)
+    this.lastRead = buf?.length ?? 0
     if (buf === null) return { known: false, sessionId: t.sessionId, context: t.context, turnEnded: false, queued: t.queued, live: t.live(now), busy: true, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
-    const more = buf.length >= PROBE_READ_BYTES
+    const more = buf.length >= max
     // Only whole lines are fed; a line still being written (or a character cut at the read's end) waits for the next probe.
     const end = buf.lastIndexOf(0x0a)
     if (end === -1) {
-      if (more) { this.offset += buf.length; this.skipping = true }
+      if (more && max >= PROBE_READ_BYTES) { this.offset += buf.length; this.skipping = true }
     } else {
       let from = 0
       if (this.skipping) { from = buf.indexOf(0x0a) + 1; this.skipping = false }
-      for (const l of buf.subarray(from, end + 1).toString('utf8').split('\n')) t.feedLine(l)
+      await this.feedSliced(t, buf, from, end + 1)
       this.offset += end + 1
     }
     const live = t.live(now)
     return { known: !more, sessionId: t.sessionId, context: t.context, turnEnded: t.turnEnded && !more, queued: t.queued, live, busy: more || live.length > 0 || t.queued > 0, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
+  }
+
+  /** The whole lines in buf[from, to), at most PARSE_SLICE_BYTES per synchronous run; a longer line is parsed alone. */
+  private async feedSliced(t: ClaudeBusyTracker, buf: Buffer, from: number, to: number): Promise<void> {
+    let at = from
+    while (at < to) {
+      let cut = to
+      if (to - at > PARSE_SLICE_BYTES) {
+        const nl = buf.lastIndexOf(0x0a, at + PARSE_SLICE_BYTES - 1)
+        cut = nl >= at ? nl + 1 : buf.indexOf(0x0a, at) + 1
+      }
+      for (const l of buf.subarray(at, cut).toString('utf8').split('\n')) t.feedLine(l)
+      at = cut
+      if (at < to) await this.yieldTurn()
+    }
   }
 }
 
