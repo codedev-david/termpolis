@@ -28,5 +28,8 @@
     "tests": ["tests/renderer/world/threeRenderer.pickFocus.test.ts"] },
   { "id": "r4-explode-keeps-job", "file": "src/renderer/src/world/engine/threeRenderer.ts",
     "find": "      newLayout() // an open building's floors stand in other places: a line close-up is searched again\n", "replace": "      layoutVersion++\n      lineShots.clear()\n",
+    "tests": ["tests/renderer/world/threeRenderer.pickFocus.test.ts"] },
+  { "id": "r4-resize-searches-unkept", "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    } else if (recheck === 'later' || lineJob) {\n", "replace": "    } else if (recheck === 'later') {\n",
     "tests": ["tests/renderer/world/threeRenderer.pickFocus.test.ts"] }
 ]

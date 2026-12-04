@@ -2278,8 +2278,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         return shot
       }
       if (keptLookHolds(kept, e, shot)) return shot
-    } else if (recheck === 'later') {
-      // No look kept (a new layout before the size held): the camera stays where it is till the search lands.
+    } else if (recheck === 'later' || lineJob) {
+      // No look kept (a new layout before the size held): the camera stays where it is till the search lands. A resize
+      // while that search is owed (only re-aimed) searches nothing at once either: the search owed lands for it.
       if (!lineJob) startLineJob(key, e, from)
       return { pos: camera.position.clone(), target: controls.target.clone() }
     }

@@ -30,7 +30,7 @@
     "find": "    recheck = 'later'\n", "replace": "    recheck = 'now'\n",
     "tests": ["tests/renderer/world/threeRenderer.pickFocus.test.ts"] },
   { "id": "sl-unkept-searches-at-once", "file": "src/renderer/src/world/engine/threeRenderer.ts",
-    "find": "    } else if (recheck === 'later') {", "replace": "    } else if (false) {",
+    "find": "    } else if (recheck === 'later' || lineJob) {", "replace": "    } else if (false) {",
     "tests": ["tests/renderer/world/threeRenderer.pickFocus.test.ts"] },
   { "id": "sl-tasks-never", "file": "src/renderer/src/world/engine/threeRenderer.ts",
     "find": "typeof tasks?.postTask === 'function'", "replace": "false",
