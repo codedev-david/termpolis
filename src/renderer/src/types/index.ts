@@ -557,6 +557,8 @@ export interface TermpolisAPI {
   onAgentFirstPrompt?: (cb: (p: { terminalId: string; prompt: string; afterCompact?: boolean }) => void) => () => void
   /** v1.59.0: the terminal's conversation is deep enough that a fresh session costs savingPct less per turn. */
   onAgentDepthOffer?: (cb: (p: { terminalId: string; messages: number; savingPct: number }) => void) => () => void
+  /** AUTORELAY (1.63.6): main read RELAY_CONTEXT_TOKENS of context at a clean turn end in this terminal's Claude session. */
+  onRelayContext?: (cb: (p: { terminalId: string; sessionId: string; context: number }) => void) => () => void
   /** v1.56.0 per-message routing (lib/messageRoute.ts). */
   onRouterMessage?: (cb: (e: import('../../../shared/smartRoute').RouteEvent) => void) => () => void
   routerConfigure?: (opts: { mode?: string; tuning?: unknown }) => Promise<IpcResponse<string>>

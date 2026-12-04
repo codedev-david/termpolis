@@ -589,18 +589,15 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   const [reroute, setReroute] = useState<RerouteOffer | null>(null)
   // v1.56.0: the model main routed this pane's last message to (lib/messageRoute.ts).
   const [routeEvent, setRouteEvent] = useState<RouteEvent | null>(null)
-  // v1.55.0 relay: after a compaction, offer a fresh session started from a handoff note. v1.59.0: also before one,
-  // once main's depth curve says this conversation is long enough that a fresh session costs savingPct less per turn.
-  // AUTORELAY (1.63.6): the offer starts the automatic fresh session (lib/autoRelay.ts) unless Settings turned it off;
+  // v1.55.0 relay: after a compaction, offer a fresh session started from a handoff note. AUTORELAY (1.63.6): also
+  // once main reads RELAY_CONTEXT_TOKENS of context at a clean turn end in this pane's session (main/relayMain.ts,
+  // once per session). The offer starts the automatic fresh session (lib/autoRelay.ts) unless Settings turned it off;
   // the badge shows the run's state from the terminal's store, which outlives a remount of this pane.
-  const [relayOffer, setRelayOffer] = useState<{ savingPct?: number } | null>(null)
+  const [relayOffer, setRelayOffer] = useState<{ context?: number } | null>(null)
   const relayView = useSyncExternalStore(subscribeRelayViews, () => relayViewOf(terminalId))
   // The latest render's offer handler: the IPC listeners below are bound once per agent, and the relay must start on
   // the model, flags and account the pane has now. It starts as this render's own handler (a hoisted declaration).
   const offerRelayRef = useRef(offerRelay)
-  // The saving of a depth offer the user closed: one no bigger stays closed. Main sends one offer per band, but a nested
-  // `claude -p` in this terminal resets its count, and that offer would otherwise come straight back.
-  const relayDismissedPctRef = useRef(0)
   // Re-entrancy guard for the authoritative relaunch path only: relaunchAgentWithModel is an
   // async multi-step PTY sequence that runs for seconds (Ctrl+C x3, a wait for the OS to say the
   // agent has exited, the retype). A second pick landing before the first settles would interleave
@@ -2149,18 +2146,18 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       if (p.terminalId !== terminalId) return
       // Right after a compaction the cache is cold, so a switch costs nothing extra: turn 0.
       setReroute(rerouteOffer(p.prompt, runningClaudeModel({ liveModel, routed, agentCommand }), p.afterCompact ? 0 : 1, routerTuning()))
-      if (p.afterCompact) relayDismissedPctRef.current = 0
       if (p.afterCompact) offerRelayRef.current(undefined)
     })
   }, [terminalId, badgeProvider, liveModel, routed, agentCommand, authoritativeProvider])
 
-  // v1.59.0: main says this pane's conversation has grown long enough that restarting it pays (headroom/depthOffer.ts).
-  // Main sends a terminal one offer per depth band, so a dismissed offer comes back only once the saving has grown.
+  // AUTORELAY (1.63.6): main read RELAY_CONTEXT_TOKENS of context at a clean turn end in this pane's Claude session. Main
+  // sends it once per session, so a closed offer does not come back, and a fresh session reaching it again is new.
+  // The message-count depth offer (headroom/depthOffer.ts) starts nothing here.
   useEffect(() => {
     if (badgeProvider !== 'claude') return
-    return window.termpolis.onAgentDepthOffer?.((p) => {
-      if (p.terminalId !== terminalId || p.savingPct <= relayDismissedPctRef.current) return
-      offerRelayRef.current(p.savingPct)
+    return window.termpolis.onRelayContext?.((p) => {
+      if (p.terminalId !== terminalId) return
+      offerRelayRef.current(p.context)
     })
   }, [terminalId, badgeProvider, agentCommand, authoritativeProvider])
 
@@ -2204,18 +2201,13 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   }
 
   // One relay run: the countdown and clean-point wait when it was offered, straight on for Retry. A run that was
-  // cancelled (Not now, a key, or no clean point in time) keeps this offer's saving closed: main's next band is bigger.
-  const runRelay = (savingPct: number | undefined, countdown: boolean, resume: RelayResume | null): void => {
+  // cancelled (Not now, a key, or no clean point in time) closes the offer: main does not send this session's again.
+  const runRelay = (countdown: boolean, resume: RelayResume | null): void => {
     const d = relayDeps()
     const wasRouted = !!routed
     void startAutoRelay({ ...d, countdown, resume }).then((out) => {
-      if (out === 'cancelled') {
-        if (savingPct !== undefined) relayDismissedPctRef.current = Math.max(relayDismissedPctRef.current, savingPct)
-        setRelayOffer(null)
-      }
+      if (out === 'cancelled') setRelayOffer(null)
       if (out !== 'done') return
-      // A new session: main counts its depth from zero, so its first band is offered again.
-      relayDismissedPctRef.current = 0
       setReroute(null)
       if (d.model) setLiveModel(d.model)
       if (wasRouted) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
@@ -2223,11 +2215,11 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   }
 
   // Claude only, never in a swarm or conductor pane, and only where the line Claude was started with can be typed again.
-  function offerRelay(savingPct: number | undefined): void {
+  function offerRelay(context: number | undefined): void {
     const info = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
     if (relayLaunch() === undefined || info?.isConductor || info?.isSwarm || relayRunning(terminalId)) return
-    setRelayOffer({ savingPct })
-    if (autoRelayOn()) runRelay(savingPct, true, null)
+    setRelayOffer({ context })
+    if (autoRelayOn()) runRelay(true, null)
   }
   offerRelayRef.current = offerRelay
 
@@ -2236,8 +2228,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     void startGoBack({ terminalId, api: d.api, io: d.io, hold: d.hold, model: d.model, catalog: d.catalog, launchCommand: d.launchCommand, draft: d.draft }, resume)
   }
 
-  const closeRelayBadge = (view: RelayView | null): void => {
-    if (!view) relayDismissedPctRef.current = Math.max(relayDismissedPctRef.current, relayOffer?.savingPct ?? 0)
+  const closeRelayBadge = (): void => {
     clearRelayView(terminalId)
     setRelayOffer(null)
   }
@@ -2398,12 +2389,12 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           {/* AUTORELAY (1.63.6): the automatic fresh session's status. Outside the model badge, which goes when Claude quits. */}
           <RelayBadge
             view={relayView}
-            savingPct={relayOffer?.savingPct}
+            context={relayOffer?.context}
             offeredOff={!relayView && !!relayOffer && !autoRelayOn()}
             onNotNow={() => cancelAutoRelay(terminalId)}
-            onRetry={(resume) => runRelay(relayOffer?.savingPct, false, resume)}
+            onRetry={(resume) => runRelay(false, resume)}
             onGoBack={relayGoBack}
-            onDismiss={() => closeRelayBadge(relayView)}
+            onDismiss={closeRelayBadge}
           />
           {/* Which account this terminal's agent runs on, once it has more than one. */}
           <AccountChip terminalId={terminalId} />

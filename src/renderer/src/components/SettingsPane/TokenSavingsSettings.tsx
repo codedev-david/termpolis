@@ -307,8 +307,8 @@ export function TokenSavingsSettings() {
             That figure already includes the cost of writing a new prefix. It assumes the work
             splits — the memory brain is what makes it split — and it is a correlation across your
             own sessions, not a controlled comparison.
-            When a Claude session gets this long, or right after it compacts, Termpolis starts a fresh one
-            by itself (Automatic fresh session, below), carrying the work over through a memory handoff note.
+            Termpolis starts a fresh one by itself (Automatic fresh session, below) once a Claude session holds
+            120k tokens of context, or right after it compacts, carrying the work over through a memory handoff note.
           </div>
         )}
 
@@ -396,14 +396,14 @@ export function TokenSavingsSettings() {
             checked={autoRelay}
             onChange={() => { setAutoRelayOn(!autoRelay); setAutoRelay(!autoRelay) }}
           />
-          {' '}Start a fresh Claude session from a handoff note when one gets long or compacts
+          {' '}Start a fresh Claude session from a handoff note when one holds 120k tokens of context or compacts
         </label>
         <p data-testid="hr-auto-relay-note" style={{ opacity: 0.8, marginTop: 0 }}>
           Claude writes a handoff note into Termpolis memory, then Termpolis quits it and starts a new session that is
           handed the note when it starts. It waits until Claude has finished its turn, nothing runs in the background,
           and you aren&rsquo;t typing, then counts down 10 seconds: any key or <b>Not now</b> stops it. Afterwards
           the badge names the note used and offers <b>Go back</b> to the old session. Claude sessions only, never in a
-          swarm. Off: the badge only says what a fresh session would save.
+          swarm. Off: the badge only says why one was due.
         </p>
       </div>
 
