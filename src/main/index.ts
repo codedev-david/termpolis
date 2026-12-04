@@ -18,6 +18,7 @@ import {
 import { initCrashWatch, heartbeat as crashHeartbeat, markCleanExit, installCleanExitGuards } from './crashWatch'
 import { installLoopGovernor, whenNotShed } from './loopGovernor'
 import { registerShedTargets } from './shedRegistrations'
+import { installForceShed } from './shedTestHook'
 // Up here, above the `--disconnect-agents` block that calls homedir(), and not with the other
 // builtins further down: under Vitest's jsdom environment a builtin's names are bound where its
 // import is written, so from down there the block failed with "Cannot access 'homedir' before
@@ -5278,6 +5279,8 @@ async function semanticPoolOptions(
       setClaudeLocatePaused: (paused) => setClaudeLocatePaused(paused),
       setTriggerGitChecksPaused: (paused) => setTriggerGitChecksPaused(paused),
     })
+    // Tests only, inert unless NODE_ENV=test, TERMPOLIS_TEST_FORCE_SHED=1 and an unpackaged app: an e2e turns SHED on.
+    installForceShed(process.env, app.isPackaged, globalThis as unknown as Record<string, unknown>)
     initMcpGateway(app.getPath('userData'))
     registerMcpIpc(ipcMain)
     registerStuckProcessIpc(ipcMain)
