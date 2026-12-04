@@ -431,15 +431,24 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
 
   test('answers false while a program runs on the shell\'s console', async () => {
     diagT.write421a = Date.now()
-    await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, '%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r'), ID) // Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
-    diagT.write421b = Date.now()
+    // SHELLFLAKE :425 RED-ONLY variant (never lands): the Ctrl+C that :425 sends is sent here instead, at once after the
+    // write, in the same evaluate, so it lands before the program can be running (CI-1c's :420 took ~10 ms)
+    const tt = await page.evaluate(async (id) => {
+      const api = (window as any).termpolis
+      const o: Record<string, number> = {}
+      await api.writeToTerminal(id, '%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r') // Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
+      o.write421b = Date.now()
+      o.ctrlcA = Date.now()
+      await api.writeToTerminal(id, '\x03')
+      o.ctrlcB = Date.now()
+      return o
+    }, ID)
+    Object.assign(diagT, tt)
     expect(await aloneBecomes(false)).toBe(false)
   })
 
   test('answers true again once that program has ended', async () => {
-    diagT.ctrlcA = Date.now()
-    await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, '\x03'), ID)
-    diagT.ctrlcB = Date.now()
+    // RED-ONLY variant: no Ctrl+C here; the only one was sent in :420 at once after the write
     paneAfterCtrlC = await page.evaluate(async (id) => {
       const b = await (window as any).termpolis.readTerminalBuffer(id).catch((e: unknown) => String(e))
       return { at: Date.now(), pane: b && b.success && b.data ? String(b.data.output).slice(-400) : b }
