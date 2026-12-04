@@ -17,7 +17,7 @@ import {
   registerShedTargets, SHED_REGISTRATION_NAMES, WATCH_RESUME_STAGGER_MS, SHED_RETRY_WAIT_MS, type ShedTargets,
 } from '../../src/main/shedRegistrations'
 import { startIndexer, _resetIndexerForTests } from '../../src/main/memoryIndexer'
-import { createRunGate, setWatchGatesPaused } from '../../src/main/watchGuard'
+import { createRunGate, setWatchGatesPaused, watchGatesShedCaps } from '../../src/main/watchGuard'
 import { attachClaudeSessionWatcher, setClaudeLocatePaused, type ClaudeSessionWatcherHandle } from '../../src/main/transcriptWatchers/claudeCodeWatcher'
 import { TriggerSupervisor, setTriggerGitChecksPaused } from '../../src/main/workflow/triggers'
 import { workflowsDir, serializeWorkflow } from '../../src/main/workflow/workflowStore'
@@ -310,5 +310,33 @@ describe('the real pause switches in the lanes\' files', () => {
     await sup.tick()
     expect(fired).toEqual(['on-commit'])
     sup.stop()
+  })
+})
+
+describe('the watch gates under SHED carry the caps (SRCSTALL)', () => {
+  it('SHED on pauses the watch gates WITH the 3 s / 30 s caps; SHED off resumes them staggered, without caps', () => {
+    const seen: Array<[boolean, unknown]> = []
+    const targets: ShedTargets = { ...fakeTargets(), setWatchGatesPaused: (p, o) => { seen.push([p, o]) } }
+    const reg = createShedRegistry()
+    const off = registerShedTargets(targets, reg.register)
+    reg.setShed(true)
+    reg.setShed(false)
+    expect(seen).toEqual([
+      [true, { capMs: 3000, massCapMs: 30_000 }],
+      [false, { staggerMs: WATCH_RESUME_STAGGER_MS }],
+    ])
+    off()
+  })
+
+  it('through the real switch: the gates hold the caps exactly while SHED lasts', () => {
+    expect(watchGatesShedCaps).toBeTypeOf('function')
+    const reg = createShedRegistry()
+    const off = registerShedTargets({ ...fakeTargets(), setWatchGatesPaused: (p, o) => setWatchGatesPaused(p, o) }, reg.register)
+    expect(watchGatesShedCaps()).toBeNull()
+    reg.setShed(true)
+    expect(watchGatesShedCaps()).toEqual({ capMs: 3000, massCapMs: 30_000 })
+    reg.setShed(false)
+    expect(watchGatesShedCaps()).toBeNull()
+    off()
   })
 })

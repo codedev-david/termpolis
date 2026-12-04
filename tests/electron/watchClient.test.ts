@@ -108,6 +108,24 @@ describe('watchClient: start', () => {
     expect(q.last().sent).toEqual([{ kind: 'add', root: '/a' }])
   })
 
+  it('forwards the SHED caps to a ready host, and replays them to a host that starts while SHED is on (SRCSTALL)', () => {
+    const r = rig()
+    r.client.add('/a')
+    r.last().ready()
+    r.client.setGatesPaused(true, { capMs: 3000, massCapMs: 30_000 })
+    expect(r.last().sent.slice(1)).toEqual([{ kind: 'gates', paused: true, capMs: 3000, massCapMs: 30_000 }])
+    // The resume carries no caps, and neither does a later pause that was given none: no caps linger from the last SHED.
+    r.client.setGatesPaused(false)
+    r.client.setGatesPaused(true)
+    expect(r.last().sent.slice(2)).toEqual([{ kind: 'gates', paused: false }, { kind: 'gates', paused: true }])
+
+    const q = rig()
+    q.client.setGatesPaused(true, { capMs: 3000, massCapMs: 30_000 })
+    q.client.add('/a')
+    q.last().ready()
+    expect(q.last().sent).toEqual([{ kind: 'gates', paused: true, capMs: 3000, massCapMs: 30_000 }, { kind: 'add', root: '/a' }])
+  })
+
   it('forwards the pause, with its stagger, to a ready host', () => {
     const r = rig()
     r.client.add('/a')

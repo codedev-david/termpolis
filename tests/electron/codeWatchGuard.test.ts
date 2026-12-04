@@ -2,8 +2,8 @@
 // not asked to do. The 100,000-event runs are in watcherFlood.test.ts; these are the single-case
 // behaviours, each on counters: re-index calls, the files named in each, timers armed.
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { watchRepo, fsBackedWatchDeps, type WatchDeps } from '../../src/main/codeWatch'
-import { setWatchGatesPaused } from '../../src/main/watchGuard'
+import { watchRepo, fsBackedWatchDeps, SHED_MASS_FILES, type WatchDeps } from '../../src/main/codeWatch'
+import { setWatchGatesPaused, SHED_WATCH_CAP_MS, SHED_WATCH_MASS_CAP_MS } from '../../src/main/watchGuard'
 import { reindexWatchedChange } from '../../src/main/codeGraph'
 import { repoListingNotes } from '../../src/main/codeIngest'
 import os from 'os'
@@ -400,5 +400,97 @@ describe('fsBackedWatchDeps', () => {
     const deps = fsBackedWatchDeps(fsWatchFn as never, vi.fn())
     deps.watch('/repo', vi.fn())
     expect(fsWatchFn).toHaveBeenCalledWith('/repo', { recursive: true }, expect.any(Function))
+  })
+})
+
+describe('codeWatch under SHED (SRCSTALL): the kind of change decides how long SHED may hold it', () => {
+  const CAPS = { capMs: SHED_WATCH_CAP_MS, massCapMs: SHED_WATCH_MASS_CAP_MS }
+  /** The harness on a hand-set clock, recording every timer's length. */
+  function shedHarness(over: Partial<WatchDeps> = {}) {
+    let t = 0
+    const waits: number[] = []
+    const h = harness({ now: () => t, ...over })
+    const set = h.deps.setTimer
+    h.deps.setTimer = (fn, ms) => { waits.push(ms); return set(fn, ms) }
+    return { h, waits, at: (ms: number) => { t = ms } }
+  }
+  const calls = (h: ReturnType<typeof harness>) => (h.deps.reindex as ReturnType<typeof vi.fn>).mock.calls
+
+  it('a saved source file is held at most CAP, then re-indexed by name', () => {
+    const { h, waits, at } = shedHarness()
+    watchRepo('/repo', h.deps)
+    setWatchGatesPaused(true, CAPS)
+    h.emit('src/a.ts')
+    expect(waits).toEqual([3000])
+    at(3000)
+    h.flush()
+    expect(calls(h)).toEqual([['/repo', ['src/a.ts']]])
+    expect(h.armed).toBe(0)
+  })
+
+  it(`up to ${32} files are a change (CAP); one more (a checkout) is a mass change, held up to MASS_CAP from its first file`, () => {
+    const a = shedHarness()
+    watchRepo('/repo', a.h.deps)
+    setWatchGatesPaused(true, CAPS)
+    for (let i = 0; i < 32; i++) a.h.emit(`src/f${i}.ts`)
+    a.at(3000)
+    a.h.flush()
+    expect(calls(a.h)).toHaveLength(1)
+    expect(calls(a.h)[0][1]).toHaveLength(32)
+    setWatchGatesPaused(false)
+
+    const b = shedHarness()
+    watchRepo('/repo', b.h.deps)
+    setWatchGatesPaused(true, CAPS)
+    for (let i = 0; i < 33; i++) b.h.emit(`src/f${i}.ts`)
+    expect(b.waits).toEqual([3000]) // armed as a change at the first file
+    b.at(3000)
+    b.h.flush()
+    expect(calls(b.h)).toHaveLength(0)
+    expect(b.waits).toEqual([3000, 27_000]) // a mass change now: 30 s from the first file
+    b.at(30_000)
+    b.h.flush()
+    expect(calls(b.h)).toHaveLength(1)
+    expect(calls(b.h)[0][1]).toHaveLength(33)
+    expect(SHED_MASS_FILES).toBe(32)
+  })
+
+  it('a nested repository learned during SHED (it asks for a re-sweep) is a mass change', () => {
+    const { h, waits, at } = shedHarness({ nestedKept: () => [] })
+    watchRepo('/repo', h.deps)
+    setWatchGatesPaused(true, CAPS)
+    h.emit('vendor/lib/.git/index')
+    expect(waits).toEqual([30_000])
+    at(30_000)
+    h.flush()
+    expect(calls(h)).toEqual([['/repo', []]])
+  })
+
+  it('an overflow (a storm closed the OS watch) stays held until SHED ends, even with a change already armed; then one full re-sweep, and it does not stick', () => {
+    const { h, waits, at } = shedHarness()
+    watchRepo('/repo', h.deps)
+    setWatchGatesPaused(true, CAPS)
+    h.raw('overflow', null)
+    expect(waits).toEqual([])
+    setWatchGatesPaused(false)
+    h.flush()
+    expect(calls(h)).toEqual([['/repo', []]])
+
+    setWatchGatesPaused(true, CAPS)
+    at(10_000)
+    h.emit('src/a.ts')
+    h.raw('overflow', 'src')
+    at(13_000)
+    h.flush() // the armed cap comes due: the overflow defers it
+    expect(calls(h)).toHaveLength(1)
+    setWatchGatesPaused(false)
+    h.flush()
+    expect(calls(h)[1]).toEqual(['/repo', []])
+
+    setWatchGatesPaused(true, CAPS)
+    at(20_000)
+    const n = waits.length
+    h.emit('src/b.ts')
+    expect(waits.slice(n)).toEqual([3000]) // the flag went with the run
   })
 })

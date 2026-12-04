@@ -4,7 +4,7 @@
 // that a change goes back as `changed`. The watch function, timers and turns are injected; nothing is forked.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createWatchHostHandler, WATCH_RECORD_ARG, type WatchHostReply } from '../../src/main/watchHost'
-import { setWatchGatesPaused, watchGatesPaused, WATCH_MIN_INTERVAL_MS } from '../../src/main/watchGuard'
+import { setWatchGatesPaused, watchGatesPaused, watchGatesShedCaps, WATCH_MIN_INTERVAL_MS } from '../../src/main/watchGuard'
 import type { WatchFn, WatchHandle } from '../../src/main/gitWatcher'
 
 type Listener = (event: string, filename: string | Buffer | null) => void
@@ -112,6 +112,22 @@ describe('watchHost: the handler', () => {
     expect(watchGatesPaused()).toBe(false)
     r.host.handle({ kind: 'gates', paused: 'yes' })
     expect(watchGatesPaused()).toBe(false)
+  })
+
+  it('gates carries the SHED caps into this process\'s run gates; caps that are not numbers are dropped (SRCSTALL)', () => {
+    expect(watchGatesShedCaps).toBeTypeOf('function')
+    const r = rig()
+    r.host.handle({ kind: 'gates', paused: true, capMs: 3000, massCapMs: 30_000 })
+    expect(watchGatesPaused()).toBe(true)
+    expect(watchGatesShedCaps()).toEqual({ capMs: 3000, massCapMs: 30_000 })
+    r.host.handle({ kind: 'gates', paused: false, staggerMs: 100 })
+    expect(watchGatesShedCaps()).toBeNull()
+    r.host.handle({ kind: 'gates', paused: true, capMs: 'x', massCapMs: 30_000 } as never)
+    expect(watchGatesPaused()).toBe(true)
+    expect(watchGatesShedCaps()).toBeNull()
+    r.host.handle({ kind: 'gates', paused: false })
+    r.host.handle({ kind: 'gates', paused: true, capMs: 3000, massCapMs: 'y' } as never)
+    expect(watchGatesShedCaps()).toEqual({ capMs: 3000, massCapMs: 3000 })
   })
 
   it('probe answers with what the recorder says, null without one or when it throws', () => {
