@@ -291,6 +291,53 @@ function rz6(): Rz6 {
   if (!ray.r6) ray.r6 = { frames: [], resizes: [], lastSliceEnd: -1, lastSlice: null, searches: [], lastSearchEnd: -1 }
   return ray.r6
 }
+// RZDIAG8, NEVER LANDS (OPENDIFF, head only, descriptive): for each look a search tries, the rays cast after the look's
+// outcome for the search was already decided, by a predicate on what the search holds when the ray is cast. See
+// score8.py's docstring (OPENDIFF scratch). Nothing here changes what the search does.
+type Rz8Search = { job: number; t0: number; t1: number; looks: number; rays: number; strict: number; relax: number; self: number; found: number[] | null; L: Array<Array<number | string>>; cut: number }
+type Rz8Ctx = { s: Rz8Search | null; phase: number; best: number; mid: boolean }
+function rz8(): { searches: Rz8Search[] } {
+  const ray = rz3().ray as Rz3['ray'] & { r8?: { searches: Rz8Search[] } }
+  if (!ray.r8) ray.r8 = { searches: [] }
+  return ray.r8
+}
+const rz8C: Rz8Ctx = { s: null, phase: 0, best: Infinity, mid: false }
+let rz8Ctx: Rz8Ctx | null = null
+let rz8Job = -1
+const RZ8_LOOKS = 3000
+// The look's outcome for the search when endsHidden answers `v`, by lineSearch's own rules: 'R' the look is returned,
+// 'B<score>' it becomes the best so far, 'N' nothing changes (`mid`: the arch's middle in sight, phase 2 only).
+function rz8Out(phase: number, best: number, v: number, mid: boolean): string {
+  if (phase === 1) return v === 0 ? 'R' : 'N'
+  if (v === 0 && mid) return 'R'
+  const score = v === 0 ? 0.5 : v
+  return score < best ? `B${score}` : 'N'
+}
+// Decided: every answer endsHidden can still give (`h` hidden so far, ends k..n-1 not yet known, counting stops at
+// `most`) gives the same outcome. `midKnown` false (strict): the arch's middle counts as unknown, as lineSearch tests
+// it only after the rays; true (relaxed): it is known, a ray-free test that could run first.
+function rz8Decided(c: Rz8Ctx, h: number, k: number, n: number, most: number, midKnown: boolean): boolean {
+  let first = ''
+  const ms = midKnown || c.phase === 1 ? 1 : 2
+  for (let x = 0; x <= n - k; x++) {
+    const v = Math.min(h + x, most)
+    for (let j = 0; j < ms; j++) {
+      const o = rz8Out(c.phase, c.best, v, ms === 1 ? c.mid : j === 0)
+      if (first === '') first = o
+      else if (o !== first) return false
+    }
+  }
+  return true
+}
+function rz8Look(c: Rz8Ctx, most: number, n: number, rays: number, strictAt: number, relaxAt: number, v: number, ends: string): void {
+  const s = c.s as Rz8Search
+  s.looks++
+  s.rays += rays
+  s.strict += strictAt < 0 ? 0 : rays - strictAt
+  s.relax += relaxAt < 0 ? 0 : rays - relaxAt
+  if (s.L.length < RZ8_LOOKS) s.L.push([c.phase, c.best === Infinity ? -1 : c.best, most, n, c.mid ? 1 : 0, rays, strictAt, relaxAt, v, ends])
+  else s.cut++
+}
 function rz5Prims(o: THREE.Object3D): number {
   const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
   if (!g) return 0
@@ -2184,6 +2231,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * line in front of it: the promise of a line's close-up, both ends in view beside the card.
    */
   function endsHidden(ends: LineEnd[], eye: THREE.Vector3, target: THREE.Vector3, most: number): number {
+    const rz8c = rz8Ctx
+    rz8Ctx = null
+    let rz8Rays = 0
+    let rz8Strict = -1
+    let rz8Relax = -1
+    const rz8Ends: string[] = []
     const a = areaFor(true)
     lens(scout, a)
     scout.position.copy(eye)
@@ -2196,11 +2249,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       return inFreeArea(scoutPt.x, scoutPt.y, width, height, a, END_INSET_PX, scoutPt.z) ? [[scoutPt.x, scoutPt.y, p] as const] : []
     }))
     let hidden = spots.filter((sp) => sp.length === 0).length
-    if (hidden > 0) return hidden
+    if (hidden > 0) {
+      if (rz8c) rz8Look(rz8c, most, ends.length, 0, -1, -1, hidden, '')
+      return hidden
+    }
     for (let k = 0; k < ends.length && hidden < most; k++) {
       const { node, ball } = ends[k]
       const near = pickablesToward(eye, ball.center, ball.radius, null)
-      const shows = spots[k].some(([x, y, p]) => {
+      let rz8Shown = -1
+      const shows = spots[k].some(([x, y, p], rz8Si) => {
+        if (rz8c) {
+          const rz8T = performance.now()
+          if (rz8Strict < 0 && rz8Decided(rz8c, hidden, k, ends.length, most, false)) rz8Strict = rz8Rays
+          if (rz8Relax < 0 && rz8Decided(rz8c, hidden, k, ends.length, most, true)) rz8Relax = rz8Rays
+          rz8Rays++
+          ;(rz8c.s as Rz8Search).self += performance.now() - rz8T
+        }
         // (a hair of room round the sight line: the click's ray comes back through the point with rounding)
         const reach = 1e-3 * (1 + eye.distanceTo(p))
         const parts: number[][] = []
@@ -2214,9 +2278,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         rzRay.cands += objs.length
         rzRay.ms += performance.now() - rzR0
         rz5Tested(objs, parts, nearAudit.fallbacks > rzFb)
-        return !!hit && hit.kind === 'node' && hit.id === node.id
+        const rz8Show = !!hit && hit.kind === 'node' && hit.id === node.id
+        if (rz8Show) rz8Shown = rz8Si
+        return rz8Show
       })
       if (!shows) hidden++
+      if (rz8c) rz8Ends.push(`${spots[k].length}:${rz8Shown}`)
+    }
+    if (rz8c) {
+      const rz8T = performance.now()
+      rz8Look(rz8c, most, ends.length, rz8Rays, rz8Strict, rz8Relax, hidden, rz8Ends.join(' '))
+      ;(rz8c.s as Rz8Search).self += performance.now() - rz8T
     }
     return hidden
   }
@@ -2381,6 +2453,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         if (nearAudit.retakes > rzK) rz5().retakes++
       }
       begun = true
+      rz8Job = rzJob // (a search reads it as it starts, on its first slice)
       const t0 = performance.now()
       let s = job.it.next()
       while (!s.done && performance.now() - t0 < SEARCH_SLICE_MS) s = job.it.next()
@@ -2453,6 +2526,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The search run through at once (a framing, a panel's change). */
   function searchLineShot(e: EdgeRec, from: THREE.Vector3): Found {
     const it = lineSearch(e, from)
+    rz8Job = -1
     for (;;) {
       const s = it.next()
       if (s.done) return s.value
@@ -2464,6 +2538,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * settle owes runs in slices (startLineJob); searchLineShot runs it through.
    */
   function* lineSearch(e: EdgeRec, from: THREE.Vector3): Generator<void, Found, void> {
+    // RZDIAG8: the search's record, round the search itself (unchanged below but for its counting).
+    const rz8S: Rz8Search = { job: rz8Job, t0: performance.now(), t1: -1, looks: 0, rays: 0, strict: 0, relax: 0, self: 0, found: null, L: [], cut: 0 }
+    rz8().searches.push(rz8S)
+    const f = yield* rz8LineSearch(e, from, rz8S)
+    rz8S.t1 = performance.now()
+    rz8S.found = [f.pos.x, f.pos.y, f.pos.z, f.target.x, f.target.y, f.target.z, f.clear ? 1 : 0]
+    return f
+  }
+  function* rz8LineSearch(e: EdgeRec, from: THREE.Vector3, rz8S: Rz8Search): Generator<void, Found, void> {
     scene.updateMatrixWorld()
     takePickBalls()
     const balls = new Map<EdgeRec, THREE.Sphere>()
@@ -2502,7 +2585,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         for (const back of LINE_BACKS) {
           yield
           const eye = target.clone().addScaledVector(dir, Math.min(dist * back, far))
+          rz8C.s = rz8S
+          rz8C.phase = 1
+          rz8C.best = Infinity
+          rz8C.mid = false
+          rz8Ctx = rz8C // (endsHidden takes it; a look that never reaches endsHidden leaves it, cleared below)
           if (!insideAny(eye) && clearOf(eye, target, e, balls) && seen(eye).every((p) => inSight(eye, p)) && endsHidden(ends, eye, target, 1) === 0) return { pos: eye, target, clear: true, balls }
+          rz8Ctx = null
         }
       }
     }
@@ -2528,6 +2617,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
           // Clear of every roof, as in the near search: an eye grazing a roof whites the picture out.
           if (insideAny(eye) || !clearOf(eye, target, e, balls)) continue
           // Once a view hides at most one end, only a view hiding none is better: one hidden end is enough to know.
+          const rz8T = performance.now()
+          rz8C.s = rz8S
+          rz8C.phase = 2
+          rz8C.best = bestScore
+          rz8C.mid = mids.some((p) => inSight(eye, p)) // (ray-free and pure: the same answer lineSearch gets below)
+          rz8S.self += performance.now() - rz8T
+          rz8Ctx = rz8C
           const hidden = endsHidden(ends, eye, target, bestScore > 1 ? ends.length : 1)
           const midSeen = hidden === 0 && mids.some((p) => inSight(eye, p))
           if (midSeen) return { pos: eye, target, clear: true, balls }
