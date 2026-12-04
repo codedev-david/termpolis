@@ -13,6 +13,12 @@
 import type { ShellFamily } from './agentAccounts'
 
 export const RELAY_NONCE_ENV = 'TERMPOLIS_RELAY_NONCE'
+/**
+ * The context at which a Claude session starts its fresh session: the last request's input + cache read + cache
+ * write, read from the pane's own transcript at a clean turn end (main/relayMain.ts). A compaction is the other
+ * trigger. One number, with no override.
+ */
+export const RELAY_CONTEXT_TOKENS = 120_000
 /** The longest note the new session is given whole (about 3k tokens). */
 export const RELAY_NOTE_MAX_CHARS = 12_000
 /** The new session's first prompt: fixed, with no id and no quoting, so a turn starts on the note. */

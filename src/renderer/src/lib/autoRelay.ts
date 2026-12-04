@@ -1,12 +1,12 @@
-// AUTORELAY (1.63.6): the automatic fresh session. When main says a Claude session has grown long (or Claude has just
-// compacted it), the relay runs by itself, with no button:
+// AUTORELAY (1.63.6): the automatic fresh session. When main says a Claude session holds RELAY_CONTEXT_TOKENS of context
+// at a clean turn end (or Claude has just compacted it), the relay runs by itself, with no button:
 //
 //   ready      the account's Claude profile has Termpolis's memory hook; without it there is no relay, and the badge
 //              says why. Nothing ever types the note into Claude.
 //   waiting    a clean point: Claude's turn has ended, no background work (shells, agents, monitors, workflows) is
 //              open, nothing is queued, and the user is not typing. Unknown counts as busy.
-//   countdown  10 s on the badge. "Not now" or any key in the pane cancels it; the offer comes back only once the
-//              session has grown further (one depth band later).
+//   countdown  10 s on the badge. "Not now" or any key in the pane cancels it; main sends a session's context
+//              trigger once, so only a compaction or a new session offers it again.
 //   writing    Claude writes the handoff note and prints its id (lib/relay.ts requestHandoff). A note over the limit
 //              is asked for once more, shorter; main never cuts one.
 //   switching  main makes the note pending under a nonce; once the turn that wrote it has ended, Claude is quit and

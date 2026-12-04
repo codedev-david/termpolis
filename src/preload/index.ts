@@ -76,11 +76,18 @@ const api: TermpolisAPI = {
     ipcRenderer.on('agent:first-prompt', handler)
     return () => ipcRenderer.removeListener('agent:first-prompt', handler)
   },
-  // v1.59.0: this terminal's conversation is deep enough that a fresh session saves savingPct per turn.
+  // v1.59.0: this terminal's conversation is deep enough that a fresh session saves savingPct per turn. Status only
+  // since AUTORELAY (1.63.6): the relay starts from onRelayContext and from a compaction.
   onAgentDepthOffer: (cb: (p: { terminalId: string; messages: number; savingPct: number }) => void) => {
     const handler = (_e: unknown, p: { terminalId: string; messages: number; savingPct: number }) => cb(p)
     ipcRenderer.on('agent:depth-offer', handler)
     return () => ipcRenderer.removeListener('agent:depth-offer', handler)
+  },
+  // AUTORELAY (1.63.6): this terminal's Claude session holds RELAY_CONTEXT_TOKENS of context at a clean turn end.
+  onRelayContext: (cb: (p: { terminalId: string; sessionId: string; context: number }) => void) => {
+    const handler = (_e: unknown, p: { terminalId: string; sessionId: string; context: number }) => cb(p)
+    ipcRenderer.on('relay:context', handler)
+    return () => ipcRenderer.removeListener('relay:context', handler)
   },
   /** v1.56.0 per-message routing: the model a submitted message runs on, for its pane's chip. */
   onRouterMessage: (cb: (e: import('../shared/smartRoute').RouteEvent) => void) => {

@@ -3519,8 +3519,11 @@ const relayMain = createRelayMain({
     const paths = agentIntegrationPaths()
     return profileReady(resolveLaunchTarget(paths, accountId, 'claude'), paths.claudeDir, (f) => fsPromises.readFile(f, 'utf8'), hasPrimerHook)
   },
+  send: (channel, payload) => { mainWindow?.webContents.send(channel, payload) },
 })
 relayMain.register(ipcMain)
+// The context trigger: every few seconds, each Claude pane's own transcript (async reads only).
+relayMain.watchContext()
 
 ipcMain.handle('memory:prepare-primer-file', async (_, opts: { query: string; cwd?: string; accountId?: string }) => {
   try {

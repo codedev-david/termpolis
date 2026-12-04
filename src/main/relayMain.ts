@@ -3,6 +3,9 @@
 //   panes      which transcript each pane's Claude writes, as the memory hook named it (never a guess, never an OS
 //              process listing). A pane with none named is "unknown", and unknown counts as busy: no relay.
 //   busy       the clean-point check read from that transcript (claudeBusy.ts).
+//   context    every CONTEXT_POLL_MS main reads each pane's transcript; one whose last request carried
+//              RELAY_CONTEXT_TOKENS or more at a clean turn end starts the relay (relay:context to the window), once
+//              per session, so Go back to that session does not start another. Busy waits for a later check.
 //   ready      the relay needs Termpolis's memory hook in the profile Claude runs on; without it (the agents not
 //              connected, or the hook removed) there is no relay and the badge says why. Nothing types the note.
 //   prepare / claim / receipt / cancel   relayService.ts, plus the local log.
@@ -14,6 +17,7 @@ import { promises as fsp } from 'fs'
 import { basename, isAbsolute, join } from 'path'
 import { TranscriptProbe, CALLS_KEPT, type CallUsage, type SessionProbe } from './claudeBusy'
 import { createRelayService, type PrepareResult, type RelayReceiptState, type RelayServiceDeps } from './relayService'
+import { RELAY_CONTEXT_TOKENS } from '../shared/relayLaunch'
 
 export type RelayReady = { ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' }
 
@@ -25,10 +29,19 @@ export interface RelayMainDeps extends RelayServiceDeps {
   /** Appends one line to the log. */
   appendLog?: (file: string, line: string) => Promise<void>
   probeRead?: ConstructorParameters<typeof TranscriptProbe>[0]
+  /** Tells the window; none means the trigger is only returned. */
+  send?: (channel: string, payload: unknown) => void
 }
+
+/** A pane whose session reached the context trigger. */
+export interface RelayContextTrigger { terminalId: string; sessionId: string; context: number }
 
 export const PANES_KEPT = 200
 export const LOG_MAX_BYTES = 2 * 1024 * 1024
+/** How often main reads each pane's context. */
+export const CONTEXT_POLL_MS = 3_000
+/** How many sessions that started a relay are remembered, so they don't start another. */
+export const CONTEXT_FIRED_KEPT = 500
 const PANE_ID = /^[\w-]{1,128}$/
 const SESSION_ID = /^[\w-]{1,128}$/
 
@@ -47,12 +60,18 @@ interface Watch { nonce: string; newSessionId: string | null; afterLogged: boole
 const calls = (c: CallUsage[]): Array<Omit<CallUsage, 'id'>> =>
   c.map((x) => ({ at: x.at, context: x.context, input: x.input, cacheRead: x.cacheRead, cacheWrite: x.cacheWrite, output: x.output }))
 
+/** A clean turn end at or past the trigger. Anything unknown is not. */
+export function contextTriggered(p: SessionProbe): boolean {
+  return p.known && p.turnEnded && !p.busy && p.context >= RELAY_CONTEXT_TOKENS
+}
+
 export function createRelayMain(deps: RelayMainDeps) {
   const now = deps.now ?? Date.now
   const service = createRelayService(deps)
   const panes = new Map<string, Pane>()
   const watches = new Map<string, Watch>()
   const append = deps.appendLog ?? appendWithCap
+  const fired = new Set<string>()
 
   async function log(entry: Record<string, unknown>): Promise<void> {
     if (!deps.logFile) return
@@ -137,6 +156,36 @@ export function createRelayMain(deps: RelayMainDeps) {
       watches.delete(terminalId)
       await service.cancel(terminalId)
       await log({ event: 'cancelled', terminalId, reason: typeof reason === 'string' ? reason.slice(0, 80) : null })
+    },
+
+    /** One read of every pane: the ones whose session just reached the trigger, told to the window and logged. */
+    async contextTick(): Promise<RelayContextTrigger[]> {
+      const out: RelayContextTrigger[] = []
+      for (const [terminalId, pane] of [...panes]) {
+        if (fired.has(pane.sessionId)) continue
+        const got = await pane.probe.probe(pane.file, now())
+        // The pane moved to another session while it was read: what was read is not about it.
+        if (panes.get(terminalId) !== pane || !contextTriggered(got)) continue
+        fired.add(pane.sessionId)
+        if (fired.size > CONTEXT_FIRED_KEPT) fired.delete(fired.values().next().value as string)
+        const t: RelayContextTrigger = { terminalId, sessionId: pane.sessionId, context: got.context }
+        out.push(t)
+        try { deps.send?.('relay:context', t) } catch { /* the window is gone */ }
+        await log({ event: 'context', ...t })
+      }
+      return out
+    },
+
+    /** Runs contextTick every `every` ms, one at a time; the returned function stops it. */
+    watchContext(every = CONTEXT_POLL_MS): () => void {
+      let running = false
+      const h = setInterval(() => {
+        if (running) return
+        running = true
+        main.contextTick().catch(() => { /* the next check tries again */ }).finally(() => { running = false })
+      }, every)
+      ;(h as { unref?: () => void }).unref?.()
+      return () => clearInterval(h)
     },
 
     /** The IPC the renderer's relay uses. */

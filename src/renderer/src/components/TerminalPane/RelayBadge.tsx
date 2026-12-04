@@ -1,14 +1,14 @@
 // AUTORELAY (1.63.6): the fresh-session badge. Status only: the relay starts by itself (lib/autoRelay.ts), and the
 // badge says where it is, with Not now while it waits or counts down, Go back once the old session was quit, and
-// Retry after a failure. With Settings ▸ Token Savings ▸ Automatic fresh session off, it only says what a fresh
-// session would save.
+// Retry after a failure. With Settings ▸ Token Savings ▸ Automatic fresh session off, it only says why one was due.
 import React from 'react'
 import type { RelayResume, RelayView } from '../../lib/autoRelay'
+import { RELAY_CONTEXT_TOKENS } from '../../../../shared/relayLaunch'
 
 export interface RelayBadgeProps {
   view: RelayView | null
-  /** What a fresh session saves per turn, from main's depth offer; undefined for the offer after a compaction. */
-  savingPct: number | undefined
+  /** The tokens of context that started it, from main's context trigger; undefined for the offer after a compaction. */
+  context: number | undefined
   /** An offer arrived while Automatic fresh session was off. */
   offeredOff: boolean
   onNotNow: () => void
@@ -18,16 +18,21 @@ export interface RelayBadgeProps {
 }
 
 /** What the session is now, in one line, before the badge's state. */
-function lead(savingPct: number | undefined): string {
-  return savingPct === undefined ? 'Compacted.' : `Long session: a fresh one saves ${savingPct}% a turn.`
+function lead(context: number | undefined): string {
+  return context === undefined ? 'Compacted.' : `Long session: ${kTokens(context)} tokens of context.`
+}
+
+/** 154,999 → "154k": whole thousands, never rounded up past what the session holds. */
+function kTokens(n: number): string {
+  return `${Math.floor(n / 1000)}k`
 }
 
 /** The badge's text for a relay state. */
-export function relayBadgeText(view: RelayView, savingPct: number | undefined): string {
+export function relayBadgeText(view: RelayView, context: number | undefined): string {
   switch (view.phase) {
     case 'not-ready': return `No automatic fresh session. ${view.reason}`
-    case 'waiting': return `${lead(savingPct)} Fresh session ${view.why}.`
-    case 'countdown': return `${lead(savingPct)} Fresh session in ${view.secondsLeft} s.`
+    case 'waiting': return `${lead(context)} Fresh session ${view.why}.`
+    case 'countdown': return `${lead(context)} Fresh session in ${view.secondsLeft} s.`
     case 'writing': return 'Claude is writing the handoff note…'
     case 'switching': return `Starting the fresh session from ${view.id}…`
     case 'verifying': return `Checking the fresh session picked up ${view.id}…`
@@ -40,11 +45,11 @@ export function relayBadgeText(view: RelayView, savingPct: number | undefined): 
 
 const BUTTON = 'px-1 rounded bg-[#0e639c] hover:bg-[#1177bb] text-white'
 
-export function RelayBadge({ view, savingPct, offeredOff, onNotNow, onRetry, onGoBack, onDismiss }: RelayBadgeProps): React.ReactElement | null {
+export function RelayBadge({ view, context, offeredOff, onNotNow, onRetry, onGoBack, onDismiss }: RelayBadgeProps): React.ReactElement | null {
   if (!view && !offeredOff) return null
   const text = view
-    ? relayBadgeText(view, savingPct)
-    : `${lead(savingPct)} Automatic fresh session is off (Settings ▸ Token Savings).`
+    ? relayBadgeText(view, context)
+    : `${lead(context)} Automatic fresh session is off (Settings ▸ Token Savings).`
   const phase = view?.phase
   const failed = view?.phase === 'failed' ? view : null
   const resume = view?.phase === 'done' ? view.resume : failed?.resume ?? null
@@ -57,7 +62,7 @@ export function RelayBadge({ view, savingPct, offeredOff, onNotNow, onRetry, onG
       data-phase={phase ?? 'off'}
       role="status"
       className={`flex items-center gap-1 text-[10px] font-medium text-[#e0e0e0] bg-[#2d2d2d]/90 border ${tone} rounded px-1.5 py-0.5 max-w-[42rem]`}
-      title="Termpolis starts a fresh Claude session from a handoff note when this one is long or just compacted, at a moment when nothing is running and you aren't typing. Any key or Not now stops it."
+      title={`Termpolis starts a fresh Claude session from a handoff note once this one holds ${kTokens(RELAY_CONTEXT_TOKENS)} tokens of context or has just compacted, at a moment when nothing is running and you aren't typing. Any key or Not now stops it.`}
     >
       <span data-testid="model-relay-text" className="truncate">{text}</span>
       {notNow && (
