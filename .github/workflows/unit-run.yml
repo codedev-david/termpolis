@@ -119,7 +119,7 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.os) }}
         shard: ${{ fromJSON(inputs.mutants == '' && '[0]' || needs.plan.outputs.shards) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ startsWith(inputs.label, 'PQS') && 240 || 90 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -196,6 +196,17 @@ jobs:
         if: startsWith(inputs.label, 'PQF2') && matrix.os == 'windows-latest'
         shell: pwsh
         run: npx vitest run tests/components/ps108F2.test.ts --retry=0 --reporter=verbose
+      # PQS (F2 forced-slow mechanism check, ruled 2026-12-04): ps108Pqs.test.ts alone, pwsh parent (CAL then S/P/W);
+      # then the same file under a bash parent for the descriptive WB arm, with the N the pwsh step fixed.
+      - name: PQS forced-slow check, pwsh parent
+        if: startsWith(inputs.label, 'PQS') && matrix.os == 'windows-latest'
+        shell: pwsh
+        run: npx vitest run tests/components/ps108Pqs.test.ts --retry=0 --reporter=verbose
+      - name: PQS WB, bash parent (descriptive)
+        if: always() && startsWith(inputs.label, 'PQS') && matrix.os == 'windows-latest'
+        shell: bash
+        env: { PQS_PART: WB }
+        run: npx vitest run tests/components/ps108Pqs.test.ts --retry=0 --reporter=verbose
       - name: PS108 machine state after the suite
         if: always() && startsWith(inputs.label, 'PS108P') && matrix.os == 'windows-latest'
         shell: pwsh
@@ -205,7 +216,7 @@ jobs:
         shell: pwsh
         run: Get-Content (Join-Path $env:RUNNER_TEMP 'ps108-sampler.log')
       - name: Unit tests
-        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108') && !startsWith(inputs.label, 'PQ108') && !startsWith(inputs.label, 'PQQ-') && !startsWith(inputs.label, 'PQF2')
+        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108') && !startsWith(inputs.label, 'PQ108') && !startsWith(inputs.label, 'PQQ-') && !startsWith(inputs.label, 'PQF2') && !startsWith(inputs.label, 'PQS')
         shell: bash
         env:
           FILES: ${{ inputs.files }}
