@@ -27,7 +27,7 @@ import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 import { seededRandom, seedOf } from './seededRandom'
 import { backdropOf, type BackdropGeometry } from './backdropGeometry'
-import { chunksOf, nearAudit, pickNear, pickOf, piecesNear, worldBallsInto, type PickChoice, type PickKinds } from './nearRaycast'
+import { chunksOf, nearAudit, PICK_CHUNK, pickNear, pickOf, piecesNear, piecewise, worldBallsInto, type PickChoice, type PickKinds } from './nearRaycast'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -268,6 +268,48 @@ const FLOOR_W = 5
  * stretches the buffer it has over the new size and has it fitted once, when the drag holds still.
  */
 export const BUFFER_SETTLE_MS = 150
+// RZAB3, NEVER LANDS (OPENDIFF, symmetric in both arms): each settle task's and each search slice's own ms, from the
+// task's first line to its last (a slice's ms takes in the job's completion: keepSearch, the refit and wake).
+type Rz3 = { tasks: Array<{ kind: 'settle' | 'slice'; start: number; ms: number; job: number; last: boolean }>; jobs: { started: number; done: number; staleSlices: number }; pending: () => boolean; ray: { calls: number; cands: number; ms: number } }
+function rz3(): Rz3 {
+  const g = globalThis as unknown as { __rz3?: Rz3 }
+  if (!g.__rz3) g.__rz3 = { tasks: [], jobs: { started: 0, done: 0, staleSlices: 0 }, pending: () => false, ray: { calls: 0, cands: 0, ms: 0 } }
+  return g.__rz3
+}
+// RZAB5, NEVER LANDS (OPENDIFF, head only, descriptive): see patch5.py's docstring.
+type Rz5 = { calls: number; tri: number; whole: number; fb: number; refresh: number[]; retakes: number }
+function rz5(): Rz5 {
+  const ray = rz3().ray as Rz3['ray'] & { r5?: Rz5 }
+  if (!ray.r5) ray.r5 = { calls: 0, tri: 0, whole: 0, fb: 0, refresh: [], retakes: 0 }
+  return ray.r5
+}
+function rz5Prims(o: THREE.Object3D): number {
+  const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
+  if (!g) return 0
+  const pos = g.getAttribute('position')
+  const n = g.index ? g.index.count : (pos ? pos.count : 0)
+  const im = o as unknown as { isInstancedMesh?: boolean; count: number }
+  return ((o as THREE.Mesh).isMesh ? n / 3 : n) * (im.isInstancedMesh ? im.count : 1)
+}
+function rz5Tested(objs: THREE.Object3D[], parts: number[][], fell: boolean): void {
+  const r = rz5()
+  let tri = 0
+  let whole = 0
+  objs.forEach((o, i) => {
+    const w = rz5Prims(o)
+    whole += w
+    const ks = parts[i]
+    if (ks && piecewise(o)) {
+      const n = (o.geometry.index as THREE.BufferAttribute).count
+      const span = PICK_CHUNK * 3
+      for (const k of ks) tri += (Math.min(n, (k + 1) * span) - k * span) / 3
+    } else tri += w
+  })
+  r.calls++
+  r.whole += whole
+  r.tri += tri + (fell ? whole : 0)
+  if (fell) r.fb++
+}
 /**
  * The longest slice of a line close-up's search that the settle owes runs in one task (lineShot): the search goes on in
  * the tasks after the settle's, a slice each, so no task of a drag's end carries a whole search (tens of looks tried,
@@ -2162,8 +2204,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const reach = 1e-3 * (1 + eye.distanceTo(p))
         const parts: number[][] = []
         const objs = pickablesToward(eye, p, reach, near, parts).map((i) => pickables[i])
+        const rzFb = nearAudit.fallbacks
+        const rzR0 = performance.now()
         aim(scout, x, y)
         const hit = renderPickOf(pickNear(ray, objs, parts, eye, p, reach, pickKinds))
+        const rzRay = rz3().ray
+        rzRay.calls++
+        rzRay.cands += objs.length
+        rzRay.ms += performance.now() - rzR0
+        rz5Tested(objs, parts, nearAudit.fallbacks > rzFb)
         return !!hit && hit.kind === 'node' && hit.id === node.id
       })
       if (!shows) hidden++
@@ -2306,11 +2355,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     : (slice) => { setTimeout(slice, 0) }
   function startLineJob(key: string, e: EdgeRec, from: THREE.Vector3): void {
     const job = { it: lineSearch(e, from.clone()), sized: false }
+    const rzJob = ++rz3().jobs.started
     lineJob = job
     let begun = false
     const slice = (): void => {
-      if (lineJob !== job) return
-      if (begun) freshPickBalls() // the world may have moved since its last slice (its first takes them itself)
+      const rz0 = performance.now()
+      let rzLast = false
+      try {
+      if (lineJob !== job) { rz3().jobs.staleSlices++; return }
+      if (begun) {
+        const rzF0 = performance.now()
+        const rzK = nearAudit.retakes
+        freshPickBalls() // the world may have moved since its last slice (its first takes them itself)
+        rz5().refresh.push(performance.now() - rzF0)
+        if (nearAudit.retakes > rzK) rz5().retakes++
+      }
       begun = true
       const t0 = performance.now()
       let s = job.it.next()
@@ -2328,6 +2387,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       rig.refit()
       wake()
+      rzLast = true
+      rz3().jobs.done++
+      } finally {
+        rz3().tasks.push({ kind: 'slice', start: rz0, ms: performance.now() - rz0, job: rzJob, last: rzLast })
+      }
     }
     soon(slice)
   }
@@ -2827,13 +2891,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * for the size that held (fitGrid), and the look checked (settleCheck) either way.
    */
   const armSettle = (): void => {
+    rz3().pending = () => settleTimer !== null || lineJob !== null
     settleTimer = setTimeout(() => {
+      const rz0 = performance.now()
+      try {
       settleTimer = null
       settles++
       if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
       fitGrid()
       settleCheck()
       wake()
+      } finally {
+        rz3().tasks.push({ kind: 'settle', start: rz0, ms: performance.now() - rz0, job: 0, last: false })
+      }
     }, BUFFER_SETTLE_MS)
   }
   /**
