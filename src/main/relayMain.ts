@@ -3,7 +3,9 @@
 //   panes      which transcript each pane's Claude writes, as the memory hook named it (never a guess, never an OS
 //              process listing). A pane with none named is "unknown", and unknown counts as busy: no relay.
 //   busy       the clean-point check read from that transcript (claudeBusy.ts).
-//   context    every CONTEXT_POLL_MS main reads each pane's transcript; one whose last request carried
+//   context    every CONTEXT_POLL_MS main reads what the panes' transcripts added, CONTEXT_TICK_BYTES at most across
+//              them all (round-robin, so a resumed long session catches up over several checks and is unknown until
+//              then), parsed PARSE_SLICE_BYTES at a time with a yield between; one whose last request carried
 //              RELAY_CONTEXT_TOKENS or more at a clean turn end starts the relay (relay:context to the window), once
 //              per session, so Go back to that session does not start another. Busy waits for a later check.
 //   ready      the relay needs Termpolis's memory hook in the profile Claude runs on; without it (the agents not
@@ -15,7 +17,7 @@
 
 import { promises as fsp } from 'fs'
 import { basename, isAbsolute, join } from 'path'
-import { TranscriptProbe, CALLS_KEPT, type CallUsage, type SessionProbe } from './claudeBusy'
+import { TranscriptProbe, CALLS_KEPT, PROBE_READ_BYTES, type CallUsage, type SessionProbe } from './claudeBusy'
 import { createRelayService, type PrepareResult, type RelayReceiptState, type RelayServiceDeps } from './relayService'
 import { RELAY_CONTEXT_TOKENS } from '../shared/relayLaunch'
 
@@ -40,6 +42,8 @@ export const PANES_KEPT = 200
 export const LOG_MAX_BYTES = 2 * 1024 * 1024
 /** How often main reads each pane's context. */
 export const CONTEXT_POLL_MS = 3_000
+/** How much one check reads across all panes together; panes still catching up wait their turn in the round. */
+export const CONTEXT_TICK_BYTES = PROBE_READ_BYTES
 /** How many sessions that started a relay are remembered, so they don't start another. */
 export const CONTEXT_FIRED_KEPT = 500
 const PANE_ID = /^[\w-]{1,128}$/
@@ -72,6 +76,8 @@ export function createRelayMain(deps: RelayMainDeps) {
   const watches = new Map<string, Watch>()
   const append = deps.appendLog ?? appendWithCap
   const fired = new Set<string>()
+  /** The pane the last context check read last; the next check starts after it. */
+  let cursor: string | null = null
 
   async function log(entry: Record<string, unknown>): Promise<void> {
     if (!deps.logFile) return
@@ -158,12 +164,21 @@ export function createRelayMain(deps: RelayMainDeps) {
       await log({ event: 'cancelled', terminalId, reason: typeof reason === 'string' ? reason.slice(0, 80) : null })
     },
 
-    /** One read of every pane: the ones whose session just reached the trigger, told to the window and logged. */
+    /**
+     * One check, reading at most CONTEXT_TICK_BYTES across the panes and starting after the pane the last check read
+     * last: the ones whose session just reached the trigger, told to the window and logged.
+     */
     async contextTick(): Promise<RelayContextTrigger[]> {
       const out: RelayContextTrigger[] = []
-      for (const [terminalId, pane] of [...panes]) {
+      const list = [...panes]
+      const i = list.findIndex(([id]) => id === cursor)
+      let budget = CONTEXT_TICK_BYTES
+      for (const [terminalId, pane] of [...list.slice(i + 1), ...list.slice(0, i + 1)]) {
+        if (budget <= 0) break
         if (fired.has(pane.sessionId)) continue
-        const got = await pane.probe.probe(pane.file, now())
+        const got = await pane.probe.probe(pane.file, now(), budget)
+        budget -= pane.probe.lastRead
+        cursor = terminalId
         // The pane moved to another session while it was read: what was read is not about it.
         if (panes.get(terminalId) !== pane || !contextTriggered(got)) continue
         fired.add(pane.sessionId)
