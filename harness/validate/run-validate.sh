@@ -11,7 +11,7 @@ timeout 900 docker run --name "$name" --init --shm-size=2g -e ELECTRON_ENABLE_LO
   xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
     mkdir -p /home/bench/out
     ffmpeg -loglevel error -f x11grab -video_size 1280x800 -framerate 10 -i "$DISPLAY" -pix_fmt yuv420p /home/bench/out/display.mp4 </dev/null & ff=$!
-    node /opt/bench/harness/validate/validate_b.mjs; rc=$?
+    timeout -s INT 600 node /opt/bench/harness/validate/validate_b.mjs; rc=$?
     ffmpeg -loglevel error -f x11grab -video_size 1280x800 -i "$DISPLAY" -frames:v 1 /home/bench/out/display-end.png </dev/null || true
     kill -INT $ff; wait $ff
     exit $rc' 2>&1 | tee "$out/console.log"

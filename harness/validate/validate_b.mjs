@@ -26,12 +26,33 @@ const summary = { label: 'harness-test', started: new Date().toISOString(), bin:
 const check = (k, ok, detail) => { summary.checks[k] = { ok: !!ok, ...(detail === undefined ? {} : { detail }) }; console.log(`${ok ? 'PASS' : 'FAIL'} ${k}${detail === undefined ? '' : ' ' + JSON.stringify(detail)}`) }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const logLines = () => { try { return fs.readFileSync(path.join(relayDir, 'log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
+const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no answer in ${ms} ms`)), ms))])
+const step = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}`)
 async function until(fn, ms, step = 250) { const end = Date.now() + ms; let v; while (Date.now() < end) { v = await fn(); if (v) return v; await sleep(step) } return v }
 try { summary.image = fs.readFileSync('/opt/bench/IMAGE_INFO', 'utf8').trim().split('\n') } catch {}
 
 fs.writeFileSync(path.join(userData, 'session.json'), JSON.stringify({ terminals: [], workspaces: [], viewMode: 'tabs', defaultShell: 'bash' }))
 
 let app, page, term = ''
+function collectAndExit() {
+  // Collect: relay log, proxy totals, the mock's transcripts and log, the profile's settings, userData names.
+  const copy = (src, dst) => { try { fs.cpSync(src, path.join(OUT, dst), { recursive: true }); return true } catch { return false } }
+  summary.collected = {
+    relay_log: copy(path.join(userData, 'relay-log.jsonl'), 'relay-log.jsonl'),
+    proxy_totals: copy(path.join(userData, 'proxy-totals.json'), 'proxy-totals.json'),
+    mock_transcripts: copy(relayDir, 'mock-relay'),
+    claude_projects: copy(path.join(HOME, '.claude', 'projects'), 'claude-projects'),
+    claude_settings: copy(path.join(HOME, '.claude', 'settings.json'), 'claude-settings.json'),
+  }
+  try { summary.userDataFiles = fs.readdirSync(userData).sort() } catch {}
+  summary.ended = new Date().toISOString()
+  summary.pass = Object.values(summary.checks).every((c) => c.ok)
+  fs.writeFileSync(path.join(OUT, 'summary.json'), JSON.stringify(summary, null, 1))
+  console.log(`VALIDATION ${summary.pass ? 'PASS' : 'FAIL'} (${Object.keys(summary.checks).length} checks) out=${OUT}`)
+  process.exit(summary.pass ? 0 : 1)
+}
+// Watchdog: a Playwright call that never answers must not stop the summary being written.
+setTimeout(() => { check('watchdog', false, 'validation did not finish in 480 s'); try { app && app.process().kill('SIGKILL') } catch {} ; collectAndExit() }, 480_000).unref()
 try {
   app = await electron.launch({
     executablePath: BIN,
@@ -43,24 +64,29 @@ try {
       MOCK_CLAUDE_RELAY: relayDir,
       PATH: `${mockBin}:${process.env.PATH}`,
     },
-    recordVideo: { dir: path.join(OUT, 'video'), size: { width: 1280, height: 800 } },
+    // Playwright's own screencast is opt-in: under Xvfb it held the first page (run 1 hung in
+    // waitForLoadState, run 2 in evaluate). The video of record is ffmpeg's x11grab of the display.
+    ...(process.env.BENCH_PW_VIDEO === '1' ? { recordVideo: { dir: path.join(OUT, 'video'), size: { width: 1280, height: 800 } } } : {}),
     timeout: 90_000,
   })
   const appLog = fs.createWriteStream(path.join(OUT, 'app.log'))
   app.process().stdout?.on('data', (d) => appLog.write(d))
   app.process().stderr?.on('data', (d) => appLog.write(d))
-  summary.appVersion = await app.evaluate(({ app }) => app.getVersion()).catch((e) => `unknown: ${e.message}`)
+  step('launched')
+  summary.appVersion = await withTimeout(app.evaluate(({ app }) => app.getVersion()), 15_000, 'main evaluate').catch((e) => `unknown: ${e.message}`)
+  step(`version ${summary.appVersion}`)
   // The renderer window: wait for one whose document has loaded and has the preload API, logging what is seen.
   summary.windowsSeen = []
   page = await until(async () => {
     for (const w of app.windows()) {
-      const info = await w.evaluate(() => ({ url: location.href, ready: document.readyState, api: !!window.termpolis })).catch((e) => ({ url: w.url(), err: String(e.message).slice(0, 120) }))
+      const info = await withTimeout(w.evaluate(() => ({ url: location.href, ready: document.readyState, api: !!window.termpolis })), 5000, 'window evaluate').catch((e) => ({ url: w.url(), err: String(e.message).slice(0, 120) }))
       const key = JSON.stringify(info)
       if (!summary.windowsSeen.includes(key)) summary.windowsSeen.push(key)
       if (info.api && info.ready !== 'loading') return w
     }
     return null
   }, 120_000, 1000)
+  step(`windows seen: ${summary.windowsSeen.join(' | ')}`)
   if (!page) throw new Error(`no renderer window with the preload API in 120 s; seen: ${summary.windowsSeen.join(' | ')}`)
   await page.setViewportSize({ width: 1280, height: 800 }).catch(() => {})
   await sleep(2000)
@@ -156,19 +182,6 @@ try {
     try { app.process().kill('SIGKILL') } catch {}
     if (v) summary.video = await v.path().catch(() => null)
   }
-  // Collect: relay log, proxy totals, the mock's transcripts and log, the profile's settings, userData names.
-  const copy = (src, dst) => { try { fs.cpSync(src, path.join(OUT, dst), { recursive: true }); return true } catch { return false } }
-  summary.collected = {
-    relay_log: copy(path.join(userData, 'relay-log.jsonl'), 'relay-log.jsonl'),
-    proxy_totals: copy(path.join(userData, 'proxy-totals.json'), 'proxy-totals.json'),
-    mock_transcripts: copy(relayDir, 'mock-relay'),
-    claude_projects: copy(path.join(HOME, '.claude', 'projects'), 'claude-projects'),
-    claude_settings: copy(path.join(HOME, '.claude', 'settings.json'), 'claude-settings.json'),
-  }
-  try { summary.userDataFiles = fs.readdirSync(userData).sort() } catch {}
-  summary.ended = new Date().toISOString()
-  summary.pass = Object.values(summary.checks).every((c) => c.ok)
-  fs.writeFileSync(path.join(OUT, 'summary.json'), JSON.stringify(summary, null, 1))
-  console.log(`VALIDATION ${summary.pass ? 'PASS' : 'FAIL'} (${Object.keys(summary.checks).length} checks) out=${OUT}`)
-  process.exit(summary.pass ? 0 : 1)
+  collectAndExit()
 }
+
