@@ -29,6 +29,7 @@ for t in "${tasks[@]}"; do
       timeout 1800 .venv/bin/python -m pytest "$tdir" -q -p no:cacheprovider --json-report --json-report-file="$out/$t.$side.json" >"$out/$t.$side.log" 2>&1 )
     echo "$t $side rc=$?"
   done
+  [ -s "$out/$t.stub.json" ] || echo '{"summary":{"passed":0}}' > "$out/$t.stub.json"   # stubs that fail to import
   jq -r --arg t "$t" --slurpfile s "$out/$t.stub.json" \
     '[$t, (.summary.passed//0), (.summary.failed//0), (.summary.error//0), ($s[0].summary.passed//0), (.summary.collected//0)] | @tsv' \
     "$out/$t.ref.json" >> "$out/refcount.tsv"
