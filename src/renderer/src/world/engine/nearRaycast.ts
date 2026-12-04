@@ -130,26 +130,70 @@ export function pickStamp(objs: readonly THREE.Object3D[]): PickStamp {
   return { objs: objs.slice(), refs, nums: Float64Array.from(nums), chain, parents: chain.map((p) => p.parent), owed, local }
 }
 /** Whether `objs` stand now as `s` took them: the same shapes in the same order, and each thing PickStamp lists the same. */
+// RZDIAG7, NEVER LANDS (OPENDIFF, head only, descriptive; patch7.py): the same checks in four passes, each timed whole:
+// list (the objects, one by one), attr (the shapes' attribute, index, version, draw range and layer reads), walk (the
+// parent chain, each link's parent and numbers read into a scratch), cmp (those numbers against the stamp's).
+export const rz7Stamp = { list: 0, attr: 0, walk: 0, cmp: 0, n: 0, chain: 0, held: false }
+let rz7Local = new Float64Array(0)
+void stampScratch // the landed stampHolds' scratch, unused in this arm
 export function stampHolds(s: PickStamp, objs: readonly THREE.Object3D[]): boolean {
+  const z = rz7Stamp
+  z.list = 0
+  z.attr = 0
+  z.walk = 0
+  z.cmp = 0
+  z.n = objs.length
+  z.chain = s.chain.length
+  z.held = false
+  let t = performance.now()
   if (objs.length !== s.objs.length) return false
   for (let i = 0; i < objs.length; i++) {
+    if (objs[i] !== s.objs[i]) {
+      z.list = performance.now() - t
+      return false
+    }
+  }
+  let u = performance.now()
+  z.list = u - t
+  t = u
+  for (let i = 0; i < objs.length; i++) {
     const o = objs[i]
-    if (o !== s.objs[i]) return false
     const g = (o as THREE.Mesh).geometry
     const at = g.getAttribute('position')
     const ix = g.getIndex()
     const r = i * 4
-    if (g !== s.refs[r] || at !== s.refs[r + 1] || ix !== s.refs[r + 2] || (o.userData.nodeId ?? o.userData.edgeId) !== s.refs[r + 3]) return false
     const n = i * 5
-    if (versionOf(at) !== s.nums[n] || (ix ? ix.version : -1) !== s.nums[n + 1]) return false
-    if (g.drawRange.start !== s.nums[n + 2] || g.drawRange.count !== s.nums[n + 3] || o.layers.mask !== s.nums[n + 4]) return false
+    if (g !== s.refs[r] || at !== s.refs[r + 1] || ix !== s.refs[r + 2] || (o.userData.nodeId ?? o.userData.edgeId) !== s.refs[r + 3] ||
+      versionOf(at) !== s.nums[n] || (ix ? ix.version : -1) !== s.nums[n + 1] ||
+      g.drawRange.start !== s.nums[n + 2] || g.drawRange.count !== s.nums[n + 3] || o.layers.mask !== s.nums[n + 4]) {
+      z.attr = performance.now() - t
+      return false
+    }
   }
+  u = performance.now()
+  z.attr = u - t
+  t = u
+  const need = s.chain.length * STAMP_LOCAL
+  if (rz7Local.length < need) rz7Local = new Float64Array(need)
   for (let i = 0; i < s.chain.length; i++) {
     const p = s.chain[i]
-    if (p.parent !== s.parents[i]) return false
-    localInto(p, s.owed[i] === 1, stampScratch, 0)
-    for (let k = 0; k < STAMP_LOCAL; k++) if (stampScratch[k] !== s.local[i * STAMP_LOCAL + k]) return false
+    if (p.parent !== s.parents[i]) {
+      z.walk = performance.now() - t
+      return false
+    }
+    localInto(p, s.owed[i] === 1, rz7Local, i * STAMP_LOCAL)
   }
+  u = performance.now()
+  z.walk = u - t
+  t = u
+  for (let k = 0; k < need; k++) {
+    if (rz7Local[k] !== s.local[k]) {
+      z.cmp = performance.now() - t
+      return false
+    }
+  }
+  z.cmp = performance.now() - t
+  z.held = true
   return true
 }
 

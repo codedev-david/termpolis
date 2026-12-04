@@ -27,7 +27,7 @@ import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 import { seededRandom, seedOf } from './seededRandom'
 import { backdropOf, type BackdropGeometry } from './backdropGeometry'
-import { chunksOf, nearAudit, PICK_CHUNK, pickNear, pickOf, pickStamp, piecesNear, piecewise, stampHolds, worldBallsInto, type PickChoice, type PickKinds, type PickStamp } from './nearRaycast'
+import { chunksOf, nearAudit, rz7Stamp, PICK_CHUNK, pickNear, pickOf, pickStamp, piecesNear, piecewise, stampHolds, worldBallsInto, type PickChoice, type PickKinds, type PickStamp } from './nearRaycast'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -291,6 +291,17 @@ function rz6(): Rz6 {
   if (!ray.r6) ray.r6 = { frames: [], resizes: [], lastSliceEnd: -1, lastSlice: null, searches: [], lastSearchEnd: -1 }
   return ray.r6
 }
+// RZDIAG7, NEVER LANDS (OPENDIFF, head only, descriptive): see patch7.py's docstring.
+type Rz7 = { looks: Array<Record<string, unknown>>; guards: number[][]; klhMs: number; diagMs: number }
+function rz7(): Rz7 {
+  const ray = rz3().ray as Rz3['ray'] & { r7?: Rz7 }
+  if (!ray.r7) ray.r7 = { looks: [], guards: [], klhMs: 0, diagMs: 0 }
+  return ray.r7
+}
+const rz7n = (x: number): number => Math.round(x * 1000) / 1000
+let rz7Sink: Record<string, unknown> | null = null
+let rz7Fit: Record<string, number> | null = null
+let rz7O: Record<string, number> | null = null
 function rz5Prims(o: THREE.Object3D): number {
   const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
   if (!g) return 0
@@ -1543,7 +1554,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function fitOverview(model: SceneModel): void {
     if (model.buildings.length === 0 && model.orbs.length === 0) return
-    const o = overviewOf(model, fitAspect(false), fitFov(false), height, portrait, districtHalfPx, districtDropPx)
+    const rzF: Record<string, number> = { aspect: 0, pts: 0, dir: 0, fit0: 0, names: 0, measure: 0, measured: 0, turned: 0, far: 0, grid: 0 }
+    rz7Fit = rzF
+    let rzT = performance.now()
+    const rzA = fitAspect(false)
+    const rzV = fitFov(false)
+    rzF.aspect = performance.now() - rzT
+    const rzHalf = (id: string): number => { const t = performance.now(); const v = districtHalfPx(id); rzF.measure += performance.now() - t; return v }
+    const rzDrop = (id: string): number => { const t = performance.now(); const v = districtDropPx(id); rzF.measure += performance.now() - t; return v }
+    rz7O = rzF
+    let o: ReturnType<typeof overviewOf>
+    try {
+      o = overviewOf(model, rzA, rzV, height, portrait, rzHalf, rzDrop)
+    } finally {
+      rz7O = null
+    }
+    rzT = performance.now()
     portrait = o.portrait
     if (o.turned !== turned) {
       turned = o.turned
@@ -1553,6 +1579,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         districtRecs.get(d.id)?.o.position.set(nx, 0.4, nz)
       }
     }
+    rzF.turned = performance.now() - rzT
+    rzT = performance.now()
     const dir = o.dir
     const fit = o.fit
     overviewDist = fit.dist
@@ -1572,7 +1600,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       cam.near = far * NEAR_PER_FAR
       cam.updateProjectionMatrix()
     }
+    rzF.far = performance.now() - rzT
+    rzT = performance.now()
     fitGrid()
+    rzF.grid = performance.now() - rzT
   }
 
   /**
@@ -1584,6 +1615,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     model: SceneModel, aspect: number, fov: number, viewH: number, wasPortrait: boolean,
     halfPx: (id: string) => number, dropPx: (id: string) => number,
   ): { dir: V3; portrait: boolean; turned: boolean; fit: { target: V3; dist: number } } {
+    const rzO = rz7O
+    let rzT = performance.now()
+    const rzM = (k: string): void => { if (!rzO) return; const t = performance.now(); rzO[k] += t - rzT; rzT = t }
     const pts: V3[] = []
     const h = FLOOR_W / 2
     for (const b of model.buildings) {
@@ -1597,7 +1631,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         pts.push([d.pos[0] + Math.cos(a) * d.radius, d.pos[1], d.pos[2] + Math.sin(a) * d.radius])
       }
     }
+    rzM('pts')
     const view = overviewDir(aspect, pts.map((p) => [p[0], p[2]] as const), wasPortrait)
+    rzM('dir')
     const dir = view.dir
     const nameAt = (d: SceneDistrict): [number, number] => {
       const [ox, oz] = turnGround(0, d.radius + 4, view.turned)
@@ -1608,6 +1644,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       pts.push([x, d.pos[1] - 2, z]) // the district's name below its rim
     }
     let fit = fitView(pts, dir, fov, aspect, OVERVIEW_MARGIN, 40)
+    rzM('fit0')
     // A district's name is its measured half width (DISTRICT_NAME_HALF_PX before it is measured) on
     // each side of its point, whatever the distance: at the fitted distance that is so many world
     // units, so the fit is done again with the name's ends in it (twice: the wider fit makes the name
@@ -1624,6 +1661,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       fit = fitView(named, dir, fov, aspect, OVERVIEW_MARGIN, 40)
     }
+    rzM('names')
     return { dir, portrait: view.portrait, turned: view.turned, fit }
   }
 
@@ -2066,7 +2104,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     for (const n of nodes.values()) {
       const g = n.group.position
       const reach = n.orb ? ORB_R + 1.5 : FLOOR_W + 1.5
-      if (Math.hypot(g.x - p.x, g.z - p.z) < reach && p.y < g.y + n.height + 3) return true
+      if (Math.hypot(g.x - p.x, g.z - p.z) < reach && p.y < g.y + n.height + 3) {
+        if (rz7Sink) rz7Sink.inside = { id: n.id, d: rz7n(Math.hypot(g.x - p.x, g.z - p.z)), reach, y: rz7n(p.y), roof: rz7n(g.y + n.height + 3) }
+        return true
+      }
     }
     return false
   }
@@ -2079,16 +2120,23 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function clearOf(eye: THREE.Vector3, target: THREE.Vector3, skip: EdgeRec, balls: Map<EdgeRec, THREE.Sphere>): boolean {
     const need = eye.distanceTo(target) * LINE_CLEAR
+    if (rz7Sink) rz7Sink.need = rz7n(need)
     for (const e of edges.values()) {
       // A line whose bounds stay `need` away has no point nearer: only a line near the eye is walked point by point.
-      if (e !== skip && (balls.get(e) as THREE.Sphere).distanceToPoint(eye) < need && e.path.some((p) => p.distanceTo(eye) < need)) return false
+      if (e !== skip && (balls.get(e) as THREE.Sphere).distanceToPoint(eye) < need && e.path.some((p) => p.distanceTo(eye) < need)) {
+        if (rz7Sink) rz7Sink.clear = { kind: 'line', id: e.id, d: rz7n(Math.min(...e.path.map((p) => p.distanceTo(eye)))) }
+        return false
+      }
     }
     for (const n of nodes.values()) {
       const g = n.group.position
       const r = n.orb ? ORB_R : FLOOR_W * 0.5
       const out = Math.max(0, Math.hypot(g.x - eye.x, g.z - eye.z) - r)
       const up = Math.max(0, g.y - eye.y, eye.y - (g.y + n.height))
-      if (Math.hypot(out, up) < need) return false
+      if (Math.hypot(out, up) < need) {
+        if (rz7Sink) rz7Sink.clear = { kind: 'node', id: n.id, d: rz7n(Math.hypot(out, up)), out: rz7n(out), up: rz7n(up) }
+        return false
+      }
     }
     return true
   }
@@ -2195,6 +2243,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       scoutPt.copy(p).project(scout)
       return inFreeArea(scoutPt.x, scoutPt.y, width, height, a, END_INSET_PX, scoutPt.z) ? [[scoutPt.x, scoutPt.y, p] as const] : []
     }))
+    if (rz7Sink) {
+      rz7Sink.area = a
+      rz7Sink.ends = ends.map((end, k) => ({
+        id: end.node.id, probes: end.probes.length, inArea: spots[k].length, hits: [] as string[],
+        xy: end.probes.map((p) => { scoutPt.copy(p).project(scout); return [rz7n(scoutPt.x), rz7n(scoutPt.y), rz7n(scoutPt.z)] }),
+      }))
+    }
     let hidden = spots.filter((sp) => sp.length === 0).length
     if (hidden > 0) return hidden
     for (let k = 0; k < ends.length && hidden < most; k++) {
@@ -2209,6 +2264,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const rzR0 = performance.now()
         aim(scout, x, y)
         const hit = renderPickOf(pickNear(ray, objs, parts, eye, p, reach, pickKinds))
+        if (rz7Sink) (rz7Sink.ends as Array<{ hits: string[] }>)[k].hits.push(hit ? `${hit.kind}:${hit.id}` : 'none')
         const rzRay = rz3().ray
         rzRay.calls++
         rzRay.cands += objs.length
@@ -2303,10 +2359,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // owed checks its own look as it lands, at the size the view has then.
       if (recheck === 'none' || !kept.clear) return shot
       if (recheck === 'later') {
-        if (!lineJob && !keptLookHolds(kept, e, shot)) startLineJob(key, e, from, 'kept')
+        if (!lineJob && !keptLookHolds(kept, e, shot, 'settle')) startLineJob(key, e, from, 'kept')
         return shot
       }
-      if (keptLookHolds(kept, e, shot)) return shot
+      if (keptLookHolds(kept, e, shot, 'reframe')) return shot
     } else if (recheck === 'later' || lineJob) {
       // No look kept (a new layout before the size held): the camera stays where it is till the search lands. A resize
       // while that search is owed (only re-aimed) searches nothing at once either: the search owed lands for it.
@@ -2378,6 +2434,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         freshPickBalls() // the world may have moved since its last slice (its first takes them itself)
         rzGuard = performance.now() - rzF0
         rz5().refresh.push(rzGuard)
+        rz7().guards.push([rz7n(rzGuard), rz7n(rz7Stamp.list), rz7n(rz7Stamp.attr), rz7n(rz7Stamp.walk), rz7n(rz7Stamp.cmp), rz7Stamp.n, rz7Stamp.chain, rz7Stamp.held ? 1 : 0])
         if (nearAudit.retakes > rzK) rz5().retakes++
       }
       begun = true
@@ -2392,7 +2449,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       rz6().lastSearchEnd = performance.now()
       keepSearch(key, e, s.value)
       const kept = lineShots.get(key) as CachedLineShot
-      if (kept.clear ? !keptLookHolds(kept, e, keptShot(kept)) : job.sized) {
+      if (kept.clear ? !keptLookHolds(kept, e, keptShot(kept), 'landed') : job.sized) {
         startLineJob(key, e, from, kept.clear ? (job.sized ? 'landed-failed-sized' : 'landed-failed') : 'sized') // exactly one search more, at the size the view has: the camera keeps its look till it lands
         return
       }
@@ -2422,11 +2479,104 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * again: the search's best look may already hide it (the wide pass keeps one that shows both ends), and testing it
    * would search again, on every check, for a look the search already found the best.
    */
-  function keptLookHolds(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
+  function keptLookHolds(kept: CachedLineShot, e: EdgeRec, shot: Shot, rzSite = 'other'): boolean {
+    const rz0 = performance.now()
+    scene.updateMatrixWorld()
+    const rz1 = performance.now()
+    takePickBalls()
+    const rz2 = performance.now()
+    const rzRaw: Record<string, unknown> = {}
+    const rzMs = [rz1 - rz0, rz2 - rz1, 0, 0, 0]
+    let rzClause = ''
+    rz7Sink = rzRaw
+    try {
+      let t = performance.now()
+      if (insideAny(shot.pos)) rzClause = 'insideAny'
+      rzMs[2] = performance.now() - t
+      if (!rzClause) {
+        t = performance.now()
+        if (!clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>)) rzClause = 'clearOf'
+        rzMs[3] = performance.now() - t
+      }
+      if (!rzClause) {
+        t = performance.now()
+        if (endsHidden(lineEnds(e), shot.pos, shot.target, 1) !== 0) rzClause = 'endsHidden'
+        rzMs[4] = performance.now() - t
+      }
+    } finally {
+      rz7Sink = null
+    }
+    const ok = rzClause === ''
+    const rzAll = performance.now() - rz0
+    const r7 = rz7()
+    r7.klhMs += rzAll
+    const rzD0 = performance.now()
+    if (r7.looks.length < 400) {
+      const rec: Record<string, unknown> = {
+        t: rz0, site: rzSite, edge: e.id, ok, clause: rzClause, all: rz7n(rzAll), ms: rzMs.map(rz7n), raw: rzRaw, state: rz7State(),
+        shot: [rz7v(shot.pos), rz7v(shot.target)], kept: { dir: kept.dir, target: kept.target, stretch: kept.stretch }, later: null,
+      }
+      r7.looks.push(rec)
+      requestAnimationFrame(() => { rec.later = rz7Again(kept, e, shot, rz0) })
+    }
+    r7.diagMs += performance.now() - rzD0
+    return ok
+  }
+  // RZDIAG7, NEVER LANDS: what a check read, and the same check again one frame later (patch7.py).
+  function rz7v(v: THREE.Vector3): number[] {
+    return [rz7n(v.x), rz7n(v.y), rz7n(v.z)]
+  }
+  function rz7State(): Record<string, unknown> {
+    const b = renderer.getSize(new THREE.Vector2())
+    const pm = camera.projectionMatrix.elements
+    return {
+      w: width, h: height, host: [host.clientWidth, host.clientHeight], size: [b.x, b.y], buf: [renderer.domElement.width, renderer.domElement.height],
+      aspect: rz7n(camera.aspect), fov: rz7n(camera.fov), pm: [pm[0], pm[5], pm[8], pm[9]].map(rz7n), card: cardBox, reserve, low: lowReserve,
+      from: reserveFrom ?? null, area, goal: areaGoal, fitArea: areaFor(true), fitAspect: rz7n(fitAspect()), settle: settleTimer !== null, job: lineJob !== null,
+    }
+  }
+  function rz7Check(kept: CachedLineShot, e: EdgeRec, shot: Shot): { ok: boolean; clause: string; raw: Record<string, unknown> } {
     scene.updateMatrixWorld()
     takePickBalls()
-    return !insideAny(shot.pos) && clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>) &&
-      endsHidden(lineEnds(e), shot.pos, shot.target, 1) === 0
+    const raw: Record<string, unknown> = {}
+    let clause = ''
+    rz7Sink = raw
+    try {
+      if (insideAny(shot.pos)) clause = 'insideAny'
+      else if (!clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>)) clause = 'clearOf'
+      else if (endsHidden(lineEnds(e), shot.pos, shot.target, 1) !== 0) clause = 'endsHidden'
+    } finally {
+      rz7Sink = null
+    }
+    return { ok: clause === '', clause, raw }
+  }
+  function rz7Again(kept: CachedLineShot, e: EdgeRec, shot: Shot, t: number): Record<string, unknown> {
+    const saved = { pickBalls, pickFrom, pickGroups, ballsStamp }
+    const ray0 = rz3().ray
+    const c0 = [ray0.calls, ray0.cands, ray0.ms]
+    const r5 = rz5()
+    const c5 = [r5.calls, r5.tri, r5.whole, r5.fb]
+    const na = { ...nearAudit }
+    const out: Record<string, unknown> = { dt: rz7n(performance.now() - t), state: rz7State() }
+    try {
+      out.same = rz7Check(kept, e, shot)
+      const fresh = keptShot(kept)
+      out.reaimed = { ...rz7Check(kept, e, fresh), shot: [rz7v(fresh.pos), rz7v(fresh.target)], moved: rz7n(fresh.pos.distanceTo(shot.pos)) }
+    } finally {
+      pickBalls = saved.pickBalls
+      pickFrom = saved.pickFrom
+      pickGroups = saved.pickGroups
+      ballsStamp = saved.ballsStamp
+      ray0.calls = c0[0]
+      ray0.cands = c0[1]
+      ray0.ms = c0[2]
+      r5.calls = c5[0]
+      r5.tri = c5[1]
+      r5.whole = c5[2]
+      r5.fb = c5[3]
+      Object.assign(nearAudit, na)
+    }
+    return out
   }
   /** The buildings or orbs at a line's two ends, with the points a click on each is looked for at (endsHidden). */
   function lineEnds(e: EdgeRec): LineEnd[] {
@@ -2869,13 +3019,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const timed = presented > 0
     const rzRayMs0 = rz3().ray.ms
     const rzRays0 = rz3().ray.calls
+    rz7Fit = null
+    const rzK0 = rz7().klhMs
+    const rzN0 = rz7().looks.length
+    const rzG0 = rz7().diagMs
     const t0 = performance.now()
     resizeNow(timed)
     const rzMs = performance.now() - t0
     if (timed) resizeWorstMs = Math.max(resizeWorstMs, rzMs)
     const r6 = rz6()
     const fr = r6.frames.filter((f) => f <= t0)
-    r6.resizes.push({ t0, ms: rzMs, timed, job: lineJob !== null, rayMs: rz3().ray.ms - rzRayMs0, rays: rz3().ray.calls - rzRays0, parts: rz6Parts, sinceSlice: r6.lastSliceEnd < 0 ? -1 : t0 - r6.lastSliceEnd, lastSlice: r6.lastSlice, framePrev: fr.length ? t0 - fr[fr.length - 1] : -1 })
+    r6.resizes.push({ t0, ms: rzMs, timed, job: lineJob !== null, rayMs: rz3().ray.ms - rzRayMs0, rays: rz3().ray.calls - rzRays0, parts: rz6Parts, fit7: rz7Fit, klh7: rz7().klhMs - rzK0, klhN7: rz7().looks.length - rzN0, diag7: rz7().diagMs - rzG0, sinceSlice: r6.lastSliceEnd < 0 ? -1 : t0 - r6.lastSliceEnd, lastSlice: r6.lastSlice, framePrev: fr.length ? t0 - fr[fr.length - 1] : -1 })
   }
   /**
    * The drawing buffer for a new size: at once before the view has drawn, or from or to an empty view (a pane hidden or
@@ -3058,6 +3212,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function measure(els: HTMLElement[]): void {
     const todo = els.filter((el) => !sizes.has(el))
     if (todo.length === 0) return
+    if (rz7O) rz7O.measured += todo.length
     const was = todo.map((el) => [el.style.display, el.style.visibility])
     // A name not yet in the label layer goes in only to be measured, and leaves again after: it has no
     // place there until CSS2DRenderer projects it (and adds it back), so it would sit at the layer's corner.
