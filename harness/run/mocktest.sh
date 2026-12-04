@@ -98,7 +98,7 @@ if [ "$which" = all ]; then  # pilot.py: flags, held slots, the startup check
   ok pilot_refuses_while_held 'grep -q "STOP: slot(s) \[1\] held" "$R/pilot-held2.log" && [ "$(jq ".nights[1].sessions|length" "$P-held-mock/state.json")" = 0 ]'
   py held release 1 > /dev/null; ok pilot_release '[ "$(jq -r ".queue[]|select(.slot==1)|.status" "$P-held-mock/state.json")" = pending ]'
   MOCK_ENV="MOCK_TURN_SEC=4 MOCK_EXIT_AT_TURN=2" py flag run --max 1 > "$R/pilot-flag.log" 2>&1
-  ok pilot_exit_scored_and_flagged '[ "$(jq -r ".queue[]|select(.slot==1)|.status" "$P-flag-mock/state.json")" = done ] && [ "$(jq -r ".queue[]|select(.slot==1)|.tries[0].score.passed" "$P-flag-mock/state.json")" = 153 ] && grep -q "FLAG slot 1 .*unexplained-exit" "$P-flag-mock/REPORT.txt"'
+  ok pilot_exit_scored_and_flagged '[ "$(jq -r ".queue[]|select(.slot==1)|.status" "$P-flag-mock/state.json")" = done ] && [ "$(jq -r ".queue[]|select(.slot==1)|.tries[0].score|.passed == .stub_passed and .lift == 0" "$P-flag-mock/state.json")" = true ] && grep -q "FLAG slot 1 .*unexplained-exit" "$P-flag-mock/REPORT.txt"'
   MOCK_ENV="MOCK_TURN_SEC=4" py check check > "$R/pilot-check.log" 2>&1
   ok pilot_startup_check 'grep -q "CHECK PASS" "$R/pilot-check.log" && [ "$(jq ".checks|length" "$P-check-mock/state.json")" = 5 ] && [ "$(jq "[.checks[]|.stop_marks]" -c "$P-check-mock/state.json")" = "[0,1,0,1,1]" ] && [ "$(jq ".spent_usd > 0" "$P-check-mock/state.json")" = true ] && [ "$(jq ".checks[4].fwd.problem" "$P-check-mock/state.json")" = null ]'
   # Arm D slots: seed 20261205, 4 slots after pilot slots 1, 7, 11, 16; run, costed, never scored.
