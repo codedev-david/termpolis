@@ -1626,6 +1626,13 @@ test.describe.serial('Lumopolis at every screen size', () => {
         }
       })
       lw.__loafObs.observe({ type: 'long-animation-frame', buffered: false })
+      // DIAG-E, NEVER LANDS
+      const dgg = globalThis as unknown as { __de?: { reset(): void } }
+      dgg.__de?.reset()
+      const dw = window as unknown as { __deLong: Array<[number, number]>; __deLongObs?: PerformanceObserver }
+      dw.__deLong = []
+      dw.__deLongObs = new PerformanceObserver((list) => { for (const t of list.getEntries()) dw.__deLong.push([t.startTime, t.duration]) })
+      dw.__deLongObs.observe({ type: 'longtask', buffered: false })
       // RZAB3, NEVER LANDS
       const rzg = globalThis as unknown as { __rz3?: { tasks: unknown[] } }
       if (rzg.__rz3) rzg.__rz3.tasks = []
@@ -1688,12 +1695,42 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
     return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, postTask: typeof rg.scheduler?.postTask }
   }, 'timeout').catch(() => null))}`)
+      console.log(`[DIAGE] ${JSON.stringify(await page.evaluate((tag) => {
+    const q = (x: number): number => Math.round(x * 1000) / 1000
+    const dg = (globalThis as unknown as { __de?: { searches: Array<{ id: number; mode: string; start: number; end: number; done: boolean; clear: boolean | null; steps: Array<{ k: string; t0: number; ms: number; ph: Record<string, number> }> }>; resizes: Array<{ start: number; ms: number; timed: boolean }>; frames: number[]; holds: Array<{ start: number; ms: number; ok: boolean }> } }).__de
+    const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; start: number; ms: number; job: number; last: boolean }> } }
+    const rw = window as unknown as { __rz3Up: number[]; __rz3Down: number[]; __deLong: Array<[number, number]> }
+    return {
+      tag, now: q(performance.now()), up: rw.__rz3Up.map(q), down: rw.__rz3Down.map(q),
+      tasks: rg.__rz3 ? rg.__rz3.tasks.map((t) => [t.kind, q(t.start), q(t.ms), t.job, t.last]) : null,
+      searches: dg ? dg.searches.map((x) => ({ id: x.id, mode: x.mode, start: q(x.start), end: q(x.end), done: x.done, clear: x.clear, steps: x.steps.map((st) => [st.k, q(st.t0), q(st.ms), Object.fromEntries(Object.entries(st.ph).map(([k, v]) => [k, q(v)]))]) })) : null,
+      resizes: dg ? dg.resizes.map((x) => [q(x.start), q(x.ms), x.timed]) : null,
+      frames: dg ? dg.frames.map(q) : null,
+      holds: dg ? dg.holds.map((x) => [q(x.start), q(x.ms), x.ok]) : null,
+      long: (rw.__deLong ?? []).map(([a, b]) => [q(a), q(b)]),
+    }
+  }, 'timeout').catch(() => null))}`)
       throw err
     }
     console.log(`[RZAB3] ${JSON.stringify(await page.evaluate((tag) => {
     const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; ms: number; job: number; last: boolean }>; jobs: unknown; pending: () => boolean }; scheduler?: { postTask?: unknown } }
     const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
     return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, postTask: typeof rg.scheduler?.postTask }
+  }, 'glide'))}`)
+    console.log(`[DIAGE] ${JSON.stringify(await page.evaluate((tag) => {
+    const q = (x: number): number => Math.round(x * 1000) / 1000
+    const dg = (globalThis as unknown as { __de?: { searches: Array<{ id: number; mode: string; start: number; end: number; done: boolean; clear: boolean | null; steps: Array<{ k: string; t0: number; ms: number; ph: Record<string, number> }> }>; resizes: Array<{ start: number; ms: number; timed: boolean }>; frames: number[]; holds: Array<{ start: number; ms: number; ok: boolean }> } }).__de
+    const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; start: number; ms: number; job: number; last: boolean }> } }
+    const rw = window as unknown as { __rz3Up: number[]; __rz3Down: number[]; __deLong: Array<[number, number]> }
+    return {
+      tag, now: q(performance.now()), up: rw.__rz3Up.map(q), down: rw.__rz3Down.map(q),
+      tasks: rg.__rz3 ? rg.__rz3.tasks.map((t) => [t.kind, q(t.start), q(t.ms), t.job, t.last]) : null,
+      searches: dg ? dg.searches.map((x) => ({ id: x.id, mode: x.mode, start: q(x.start), end: q(x.end), done: x.done, clear: x.clear, steps: x.steps.map((st) => [st.k, q(st.t0), q(st.ms), Object.fromEntries(Object.entries(st.ph).map(([k, v]) => [k, q(v)]))]) })) : null,
+      resizes: dg ? dg.resizes.map((x) => [q(x.start), q(x.ms), x.timed]) : null,
+      frames: dg ? dg.frames.map(q) : null,
+      holds: dg ? dg.holds.map((x) => [q(x.start), q(x.ms), x.ok]) : null,
+      long: (rw.__deLong ?? []).map(([a, b]) => [q(a), q(b)]),
+    }
   }, 'glide'))}`)
     // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
     await expect.poll(() => page.evaluate(() => {
