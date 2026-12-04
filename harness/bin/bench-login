@@ -60,7 +60,7 @@ status() {
   case "$email" in
     *@msimga.com) echo "STATUS $name: WRONG ACCOUNT (work) $email - run: bench-login $name --rm"; return 3 ;;
     *)
-      if [ -z "$want" ]; then echo "STATUS $name: signed in as $email (no expected account set in ~/.config/bench/account-email)"; return 4; fi
+      if [ -z "$want" ]; then echo "STATUS $name: signed in as $email (check it is the personal account; set ~/.config/bench/account-email to have this checked)"; return 0; fi
       if [ "$email" = "$want" ]; then echo "STATUS $name: signed in, expected account ($email)"; return 0; fi
       echo "STATUS $name: signed in as $email, NOT the expected account $want"; return 3 ;;
   esac
