@@ -92,6 +92,12 @@ export interface RendererOptions {
    */
   firstFrameSlowdown?: () => number
   /**
+   * Test only (BREAKDOWN-0, OPENDIFF, never lands; the e2e harness, through WorldView under the worldProbe test flag,
+   * as firstFrameSlowdown; never set in use): a sink told of each presented frame and of the camera's and the line
+   * search's steps. Unset, nothing is stamped.
+   */
+  brk?: BrkSink
+  /**
    * A window of frame times (look spec §5.1): every WINDOW_FRAMES counted frames, or once they cover WINDOW_MS,
    * whichever comes first, with the time its counted frames cover. A tier change starts a new window.
    */
@@ -564,6 +570,13 @@ export function createThreeRenderer(host: HTMLElement, opts: RendererOptions): T
   }
 }
 
+/** BREAKDOWN-0 (OPENDIFF, never lands): the test-only stamp sink (RendererOptions.brk). */
+export interface BrkSink {
+  frame(t: number, active: boolean, pos: { x: number; y: number; z: number }, target: { x: number; y: number; z: number }): void
+  ev(kind: string, t: number, a?: number | string): void
+  geom?: () => unknown
+}
+
 function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Array<() => void>): ThreeRenderer {
   ensureStyle()
   /** Reduced motion, as it stands now (setReducedMotion follows the system setting while the view is open). */
@@ -739,6 +752,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * from the same side, when a panel opens, closes or changes size, or the view is resized), or left
    * where a hand moved it. Its deps are only called once the camera and controls exist.
    */
+  const brk = opts.brk ?? null
   const rig = createCameraRig<Framing>({
     home: () => ({ pos: v3(overviewPos), target: v3(overviewTarget) }),
     shot: (f) => {
@@ -755,6 +769,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     halt: () => { spendGlide() },
     onMode: () => applyView(false),
     now: () => performance.now(),
+    ...(brk ? { stamp: (ev: string, t: number, d?: number) => brk.ev('rig:' + ev, t, d) } : {}),
     // No frame comes while paused or with the context lost: a flight then lands at once, as under reduced motion.
     get reduced() { return reduced || paused || lost },
   })
@@ -1064,6 +1079,33 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** Buildings and orbs, the most lines first (then the tallest): the order their names show in at a distance. */
   let ranked: NodeRec[] = []
   let edges = new Map<string, EdgeRec>()
+  // BREAKDOWN-0: the pick tubes' geometry for a/R, read by the test after its timed spans. Per tube: arc length L,
+  // radius R, and the least and most a/R over its 12-triangle pieces (a: the chord its rings span); hist: every piece's
+  // a/R by 0.25 up to 40 (the last bin, over 40).
+  if (brk) brk.geom = () => {
+    const tubes: number[][] = []
+    const hist: number[] = new Array<number>(161).fill(0)
+    for (const e of edges.values()) {
+      const p = (e.pick.geometry as THREE.TubeGeometry).parameters
+      if (!p || !p.path) continue
+      const n = p.tubularSegments
+      const ring: THREE.Vector3[] = []
+      for (let i = 0; i <= n; i++) ring.push(p.path.getPointAt(i / n))
+      const per = 2 * p.radialSegments
+      let lo = Infinity
+      let hi = 0
+      for (let k = 0; k * 12 < n * per; k++) {
+        const s0 = Math.floor((12 * k) / per)
+        const s1 = Math.min(n - 1, Math.floor((12 * k + 11) / per))
+        const x = ring[s0].distanceTo(ring[s1 + 1]) / p.radius
+        lo = Math.min(lo, x)
+        hi = Math.max(hi, x)
+        hist[Math.min(160, Math.floor(x / 0.25))]++
+      }
+      tubes.push([Math.round(p.path.getLength() * 100) / 100, Math.round(p.radius * 1000) / 1000, Math.round(lo * 1000) / 1000, Math.round(hi * 1000) / 1000])
+    }
+    return { scale, tubes, hist }
+  }
   let pickables: THREE.Object3D[] = []
   // The pick's tolerance boxes (screenBoxes): see there.
   const boxes: ScreenBox[] = []
@@ -2313,7 +2355,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (!lineJob) startLineJob(key, e, from, 'none')
       return { pos: camera.position.clone(), target: controls.target.clone() }
     }
-    return keepSearch(key, e, searchLineShot(e, from))
+    const brkS0 = brk ? performance.now() : 0
+    const brkFound = searchLineShot(e, from)
+    if (brk) brk.ev('search', brkS0, performance.now() - brkS0)
+    return keepSearch(key, e, brkFound)
   }
   /** A kept look re-aimed to the free area the view has now: the camera moved along it, closer or further out. */
   function keptShot(kept: CachedLineShot): Shot {
@@ -2360,6 +2405,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const t = performance.now()
       r6.searches.push({ t, job: rz3().jobs.started + 1, why: rzWhy, sincePrevEnd: r6.lastSearchEnd < 0 ? -1 : t - r6.lastSearchEnd, replaced: lineJob !== null })
     }
+    if (brk) brk.ev(lineJob !== null ? 'job-replace' : 'job', performance.now(), rzWhy)
     const job = { it: lineSearch(e, from.clone()), sized: false }
     const rzJob = ++rz3().jobs.started
     lineJob = job
@@ -2371,7 +2417,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const rzRayMs0 = rz3().ray.ms
       const rzRays0 = rz3().ray.calls
       try {
-      if (lineJob !== job) { rz3().jobs.staleSlices++; return }
+      if (lineJob !== job) { rz3().jobs.staleSlices++; if (brk) brk.ev('stale', performance.now(), rzJob); return }
       if (begun) {
         const rzF0 = performance.now()
         const rzK = nearAudit.retakes
@@ -2390,12 +2436,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       lineJob = null
       rz6().lastSearchEnd = performance.now()
+      if (brk) brk.ev('landed', rz6().lastSearchEnd, rzJob)
       keepSearch(key, e, s.value)
       const kept = lineShots.get(key) as CachedLineShot
       if (kept.clear ? !keptLookHolds(kept, e, keptShot(kept)) : job.sized) {
         startLineJob(key, e, from, kept.clear ? (job.sized ? 'landed-failed-sized' : 'landed-failed') : 'sized') // exactly one search more, at the size the view has: the camera keeps its look till it lands
         return
       }
+      if (brk) brk.ev('refit', performance.now(), rzJob)
       rig.refit()
       wake()
       rzLast = true
@@ -2411,6 +2459,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     soon(slice)
   }
   function dropLineJob(): void {
+    if (brk && lineJob) brk.ev('drop', performance.now())
     lineJob = null
   }
   /**
@@ -3744,6 +3793,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     drawnTarget.copy(controls.target)
     cameraDrawn = true
     const done = performance.now()
+    if (brk) brk.frame(done, lineJob !== null || rig.flight().active, drawnPos, drawnTarget)
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
