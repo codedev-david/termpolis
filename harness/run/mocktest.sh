@@ -12,6 +12,27 @@ ok() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)
 mk() { docker rm -f "$1" >/dev/null 2>&1; timeout 120 docker run -d --name "$1" --hostname "$1" --init --shm-size=2g "$2" >/dev/null; }
 res() { jq -r "$2" "$R/$1/run/result.json" 2>/dev/null; }
 export QUIET_SEC=5
+# Harness pin (lead's ruling 2026-12-04): this checkout must be the PREREG-pinned one; a clone whose
+# HEAD differs, a dirty tree, or a copy outside the checkout is refused (exit 6) by bench-login,
+# bench-run and pilot.py, with both shas printed and nothing created.
+export BENCH_REPO="$here"
+"$here/harness/bin/bench-pin-check" > "$R/pin-ok.log" 2>&1
+ok pin_this_checkout_ok 'grep -q "^PIN OK harness=" "$R/pin-ok.log"'
+pr="$R/pinrepo"; rm -rf "$pr" "$R/pincopy"; git clone -q "$here" "$pr"
+echo "# drift" >> "$pr/harness/run/session.py"
+BENCH_REPO="$pr" "$pr/harness/bin/bench-login" mt-pin --status > "$R/pin-dirty.log" 2>&1; rc_dirty=$?
+ok pin_dirty_tree_refused '[ $rc_dirty = 6 ] && grep -q "uncommitted changes" "$R/pin-dirty.log"'
+git -C "$pr" -c user.name=mocktest -c user.email=mocktest@invalid commit -qam drift
+BENCH_REPO="$pr" "$pr/harness/bin/bench-login" mt-pin --create-only --image bench:b > "$R/pin-login.log" 2>&1; rc_login=$?
+ok pin_mismatch_login_refused '[ $rc_login = 6 ] && grep -q "pinned (PREREG at HEAD): harness=$(git -C "$here" rev-parse HEAD:harness)" "$R/pin-login.log" && grep -q "actual: *harness=$(git -C "$pr" rev-parse HEAD:harness)" "$R/pin-login.log" && grep -q "HEAD $(git -C "$pr" rev-parse HEAD)" "$R/pin-login.log" && ! docker container inspect mt-pin >/dev/null 2>&1 && ! docker volume inspect mt-pin-home >/dev/null 2>&1'
+BENCH_REPO="$pr" "$pr/harness/bin/bench-run" mt-pin --image bench:t4 > "$R/pin-run.log" 2>&1; rc_run=$?
+ok pin_mismatch_run_refused '[ $rc_run = 6 ] && grep -q "differs from the PREREG pin" "$R/pin-run.log" && ! docker container inspect mt-pin >/dev/null 2>&1'
+BENCH_REPO="$pr" BENCH_PILOT="$R/pin-pilot" python3 "$pr/harness/run/pilot.py" check --mock > "$R/pin-pilot.log" 2>&1; rc_pilot=$?
+ok pin_mismatch_pilot_refused '[ $rc_pilot = 6 ] && grep -q "harness pin check failed" "$R/pin-pilot.log" && [ ! -e "$R/pin-pilot-mock/state.json" ]'
+mkdir -p "$R/pincopy" && cp -r "$here/harness" "$R/pincopy/"
+"$R/pincopy/harness/bin/bench-login" mt-pin --status > "$R/pin-copy.log" 2>&1; rc_copy=$?
+ok pin_copy_outside_checkout_refused '[ $rc_copy = 6 ] && grep -q "not the bench checkout" "$R/pin-copy.log"'
+rm -rf "$pr" "$R/pincopy"
 if [ "$which" != b ]; then
   mk bench-mock-a bench:a
   MOCK_ENV="MOCK_TURN_SEC=4" "$run/run-session.sh" bench-mock-a A cachetools 1 "$R/a-full" --mock > "$R/a-full.log" 2>&1

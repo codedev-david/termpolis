@@ -410,5 +410,15 @@ def status():
               f"{last.get('status', '')} ${last.get('cost_usd') or 0:.2f} lift={sc.get('lift')} ok={sc.get('success_primary')}")
 
 
+def pin_check():
+    """Lead's ruling 2026-12-04: run and check refuse unless this is the PREREG-pinned harness."""
+    r = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "bench-pin-check")])
+    if r.returncode != 0:
+        print("STOP: harness pin check failed (see above); nothing started", flush=True)
+        sys.exit(6)
+
+
 if __name__ == "__main__":
+    if ARGS and ARGS[0] in ("run", "check"):
+        pin_check()
     {"run": run, "status": status, "check": check, "release": release}.get(ARGS[0] if ARGS else "status", status)()

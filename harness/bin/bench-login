@@ -44,6 +44,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 vol="${name}-home"
+# Lead's ruling: never run a harness other than the PREREG-pinned one (exit 6, both shas printed).
+"$(dirname "$(readlink -f "$0")")/bench-pin-check" >&2 || exit 6
 # The account the bench must use (David's personal one), kept on the host, not in the repo:
 # BENCH_ACCOUNT_EMAIL, else the first line of ~/.config/bench/account-email.
 want="${BENCH_ACCOUNT_EMAIL:-$(head -1 "$HOME/.config/bench/account-email" 2>/dev/null || true)}"

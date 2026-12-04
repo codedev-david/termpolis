@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# bench-pin-check   Refuse (exit 6) unless the harness that is about to run is the one PREREG pins
+# (lead's ruling 2026-12-04, after sign-ins ran against a stale checkout). Called first by
+# bench-login, bench-run (through bench-login) and pilot.py run/check.
+#
+# The pin is the git TREE of harness/ and of analysis/, written in the committed PREREG.md (section 12,
+# "harness=<sha> analysis=<sha>"). A commit sha cannot be pinned inside the commit it names; the
+# trees can, since prereg/ is outside them. Checks, all against $BENCH_REPO (default ~/bench/repo):
+#   1. this script runs from that checkout (not a copy or another clone);
+#   2. HEAD's harness/ and analysis/ trees equal the pins in HEAD's own PREREG.md;
+#   3. no uncommitted or untracked change under harness/, analysis/ or prereg/.
+# Every refusal prints the pinned and the actual shas and HEAD's commit.
+set -uo pipefail
+repo="$(readlink -f "${BENCH_REPO:-$HOME/bench/repo}")"
+self="$(readlink -f "$(dirname "$(readlink -f "$0")")/../..")"
+head="$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo none)"
+pre="$(git -C "$repo" show HEAD:prereg/PREREG.md 2>/dev/null || true)"
+want_h="$(printf '%s\n' "$pre" | grep -oE 'harness=[0-9a-f]{40}' | head -1 | cut -d= -f2)"
+want_a="$(printf '%s\n' "$pre" | grep -oE 'analysis=[0-9a-f]{40}' | head -1 | cut -d= -f2)"
+have_h="$(git -C "$repo" rev-parse HEAD:harness 2>/dev/null || echo none)"
+have_a="$(git -C "$repo" rev-parse HEAD:analysis 2>/dev/null || echo none)"
+refuse() {
+  echo "REFUSED (harness pin): $1" >&2
+  echo "  pinned (PREREG at HEAD): harness=${want_h:-none} analysis=${want_a:-none}" >&2
+  echo "  actual:                  harness=$have_h analysis=$have_a" >&2
+  echo "  checkout $repo HEAD $head; running from $self" >&2
+  exit 6
+}
+[ "$self" = "$repo" ] || refuse "this harness runs from $self, not the bench checkout $repo"
+[ -n "$want_h" ] && [ -n "$want_a" ] || refuse "PREREG.md at HEAD pins no harness/analysis tree"
+[ "$have_h" = "$want_h" ] && [ "$have_a" = "$want_a" ] || refuse "HEAD's harness differs from the PREREG pin"
+dirty="$(git -C "$repo" status --porcelain --untracked-files=all -- harness analysis prereg 2>/dev/null | head -5)"
+[ -z "$dirty" ] || refuse "uncommitted changes: $(printf '%s' "$dirty" | tr '\n' ' ')"
+echo "PIN OK harness=$have_h analysis=$have_a HEAD $head"
