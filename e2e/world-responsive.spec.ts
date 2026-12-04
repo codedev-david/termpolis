@@ -839,7 +839,7 @@ async function underLegend(): Promise<{ names: string[]; buildings: string[] }> 
 // after its glide record. 'gc': the GC trace events (Tracing over the page's session) and every long animation frame
 // with its scripts, no profiler. 'prof': a CPU profile (250 us) and allocation sampling (16 KiB, collected objects
 // kept), the latter read every 500 ms so its samples can be placed in time. Raw data to test-results/rz7b/.
-const RZ7B_MODE = 'gc' as 'gc' | 'prof'
+const RZ7B_MODE = 'prof' as 'gc' | 'prof'
 interface Rz7b { onData: ((d: { value: Array<Record<string, unknown>> }) => void) | null; mode: string; events: Array<Record<string, unknown>>; polls: Array<{ at: number; samples: number[][] }>; seen: number; timer: ReturnType<typeof setInterval> | null; busy: Promise<void> | null; origin: number; sync: number; err: string[] }
 type Rz7bSend = (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>
 const rz7bSend: Rz7bSend = (method, params) => (cdp as unknown as { send: Rz7bSend }).send(method, params)
