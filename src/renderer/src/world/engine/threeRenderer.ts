@@ -1589,10 +1589,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * The grid follows the overview's last fit (the names measured, the panels' room and the view's size as they are
    * now), not the first: a grid sized by the fit done before the names were measured, or before a panel's room came,
    * showed its far edge somewhere else on another open of the same world. Only the lines change: the material is kept,
-   * so no program is built again.
+   * so no program is built again. A resize's fit waits for its size to hold (armSettle).
    */
   function fitGrid(): void {
     if (!grid || hidden()) return
+    // A resize whose size has yet to hold (a divider dragged, its settle pending) keeps the grid it has, as a drag kept
+    // it before OPENDIFF: the settle sizes it once, for the size the view comes to rest at. Sized at each size a drag
+    // passed, it was built again on 29 of a drag's 40 resizes, up to 9.8 ms each (RZDIAG 47286000651).
+    if (settleTimer !== null) return
     const size = groundGridSize(overviewDist)
     if (grid.userData.size === size) return
     const fresh = new THREE.GridHelper(size, size / GRID_CELL, extras.grid, extras.grid)
@@ -2736,14 +2740,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /**
    * Once the size has held for BUFFER_SETTLE_MS: the buffer fitted, only to a size or ratio it does not have (a new
-   * pixel ratio may have fitted it to this size already, and each fit clears it, a blank frame), and the look checked
-   * (settleCheck) either way.
+   * pixel ratio may have fitted it to this size already, and each fit clears it, a blank frame), the ground grid sized
+   * for the size that held (fitGrid), and the look checked (settleCheck) either way.
    */
   const armSettle = (): void => {
     settleTimer = setTimeout(() => {
       settleTimer = null
       settles++
       if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
+      fitGrid()
       settleCheck()
       wake()
     }, BUFFER_SETTLE_MS)

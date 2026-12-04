@@ -155,6 +155,7 @@ describe('the ground grid at the overview', () => {
 
   it('a resize portrait, landscape, portrait ends at the grid a fresh open has at each size', () => {
     const fresh = [[480, 2008], [1280, 800], [480, 2712]].map(([W, H]) => openAt(repoCity, W, H))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const resize = observedResize()
     resizeHost(h.host, 480, 2008)
     const r = createThreeRenderer(h.host, DEFAULT_OPTS)
@@ -163,8 +164,10 @@ describe('the ground grid at the overview', () => {
     h.frames.run(240)
     expect(gridLines()).toEqual(fresh[0].lines)
     resize(1280, 800)
+    vi.advanceTimersByTime(BUFFER_SETTLE_MS) // the size held
     expect(gridLines()).toEqual(fresh[1].lines)
     resize(480, 2712)
+    vi.advanceTimersByTime(BUFFER_SETTLE_MS)
     expect(gridLines()).toEqual(fresh[2].lines)
     expect(fresh[0].size).not.toBe(fresh[1].size)
     r.dispose()
