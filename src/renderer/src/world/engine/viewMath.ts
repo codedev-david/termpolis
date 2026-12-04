@@ -15,6 +15,23 @@ export const OPEN_FOG = 2.2
 /** The aspect assumed while the view has no size yet (a hidden pane). */
 const FALLBACK_ASPECT = 1.6
 
+/** The ground grid's cell: a line every 5 units each way. */
+export const GRID_CELL = 5
+/**
+ * The most cells the ground grid has across (OPENDIFF). A view barely open (a pane a few pixels wide) stands its
+ * overview so far out that four times the distance would be millions of lines; the widest view the e2e audits needs
+ * 1740 (a 480 by 2712 pane on the repository's world).
+ */
+export const GRID_MAX_DIVISIONS = 4000
+/**
+ * The ground grid's width for an overview `dist` out: four times the distance, in hundreds, never under 700, and
+ * never over GRID_MAX_DIVISIONS cells (a distance that is no number, as a view with no room can give, gets the most).
+ */
+export function groundGridSize(dist: number): number {
+  const size = Math.max(700, Math.ceil((dist * 4) / 100) * 100)
+  return Number.isFinite(size) ? Math.min(size, GRID_MAX_DIVISIONS * GRID_CELL) : GRID_MAX_DIVISIONS * GRID_CELL
+}
+
 /** The fog density: the theme's, thinned for a big world, thicker while a building is open. */
 export function fogDensity(themeDensity: number, overviewDist: number, open: boolean): number {
   return Math.min(themeDensity, FOG_REACH / overviewDist) * (open ? OPEN_FOG : 1)

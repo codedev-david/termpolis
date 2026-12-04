@@ -115,3 +115,210 @@ export function drawnBackground(hex: string, exposure = 1): [number, number, num
 
 /** The most any channel of `a` lies from `b`'s. */
 export const levelsApart = (a: readonly number[], b: readonly number[]): number => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
+
+/** At most this many background pixels are checked near each corner (look spec §5.3 item 4, OPENDIFF ruling). */
+export const BACKGROUND_CAP = 64
+/** Fewer background pixels than this near a corner and the corner cannot be judged: a failure, never a pass. */
+export const BACKGROUND_MIN = 16
+
+/**
+ * What a frame's geometry covers on the canvas, in CSS pixels of the canvas (the world probe's backdrop()): line
+ * segments [x1, y1, x2, y2] (the ground grid), discs [cx, cy, r] (each star's and each drawn dust point's square, at
+ * the held dust phase) and boxes [x0, y0, x1, y1] (the city's layers). `all`: something covers the canvas whole (a box
+ * that reaches behind the camera).
+ */
+export interface Backdrop {
+  lines: Array<[number, number, number, number]>
+  discs: Array<[number, number, number]>
+  boxes: Array<[number, number, number, number]>
+  all: boolean
+}
+
+/**
+ * The pixels of a `width` x `height` shot that the geometry may touch (1) and those it leaves empty (0). `scale` is
+ * the shot's pixels per CSS pixel, `margin` how far past a shape its pixels may still be lit, in CSS pixels (a drawing
+ * buffer smaller than the page is stretched to it, which spreads each edge). A pixel counts as touched when its centre
+ * lies within a line's margin plus half its diagonal (√½), within a disc's radius plus the margin plus √½, or when its
+ * square touches a box grown by the margin: any pixel a shape reaches is out.
+ */
+export function exclusionMask(width: number, height: number, b: Backdrop, scale: number, margin: number): Uint8Array {
+  const mask = new Uint8Array(width * height)
+  if (b.all) return mask.fill(1)
+  const cover = Math.SQRT1_2
+  const span = (y: number, lo: number, hi: number): void => {
+    // Pixel x is in when its centre x + 0.5 is in [lo, hi].
+    const x0 = Math.max(0, Math.ceil(lo - 0.5))
+    const x1 = Math.min(width - 1, Math.floor(hi - 0.5))
+    if (x0 <= x1) mask.fill(1, y * width + x0, y * width + x1 + 1)
+  }
+  /** Where the disc (cx, cy, r) meets the row of centres yc, or null. */
+  const discAt = (cx: number, cy: number, r: number, yc: number): [number, number] | null => {
+    const dy = yc - cy
+    if (Math.abs(dy) > r) return null
+    const w = Math.sqrt(r * r - dy * dy)
+    return [cx - w, cx + w]
+  }
+  for (const [cx0, cy0, r0] of b.discs) {
+    const cx = cx0 * scale, cy = cy0 * scale, r = (r0 + margin) * scale + cover
+    for (let y = Math.max(0, Math.floor(cy - r - 0.5)); y <= Math.min(height - 1, Math.ceil(cy + r - 0.5)); y++) {
+      const at = discAt(cx, cy, r, y + 0.5)
+      if (at) span(y, at[0], at[1])
+    }
+  }
+  for (const [ax0, ay0, bx0, by0] of b.lines) {
+    const ax = ax0 * scale, ay = ay0 * scale, bx = bx0 * scale, by = by0 * scale
+    const r = margin * scale + cover
+    const len = Math.hypot(bx - ax, by - ay)
+    // The capsule: the two end discs and the rectangle between them (convex, so each row meets it in one interval).
+    const quad: Array<[number, number]> = []
+    if (len > 0) {
+      const nx = (-(by - ay) / len) * r, ny = ((bx - ax) / len) * r
+      quad.push([ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny])
+    }
+    for (let y = Math.max(0, Math.floor(Math.min(ay, by) - r - 0.5)); y <= Math.min(height - 1, Math.ceil(Math.max(ay, by) + r - 0.5)); y++) {
+      const yc = y + 0.5
+      let lo = Infinity, hi = -Infinity
+      for (const at of [discAt(ax, ay, r, yc), discAt(bx, by, r, yc)]) {
+        if (at) { lo = Math.min(lo, at[0]); hi = Math.max(hi, at[1]) }
+      }
+      for (let i = 0; i < quad.length; i++) {
+        const [px, py] = quad[i], [qx, qy] = quad[(i + 1) % quad.length]
+        if ((yc < py && yc < qy) || (yc > py && yc > qy)) continue
+        if (py === qy) { lo = Math.min(lo, px, qx); hi = Math.max(hi, px, qx); continue }
+        const x = px + ((yc - py) / (qy - py)) * (qx - px)
+        lo = Math.min(lo, x); hi = Math.max(hi, x)
+      }
+      if (lo <= hi) span(y, lo, hi)
+    }
+  }
+  for (const [x0c, y0c, x1c, y1c] of b.boxes) {
+    const x0 = (Math.min(x0c, x1c) - margin) * scale, x1 = (Math.max(x0c, x1c) + margin) * scale
+    const y0 = (Math.min(y0c, y1c) - margin) * scale, y1 = (Math.max(y0c, y1c) + margin) * scale
+    // Pixel x (its square [x, x + 1]) is in when it touches [x0, x1], edges included: a box of no width still takes them.
+    const xa = Math.max(0, Math.ceil(x0 - 1)), xb = Math.min(width - 1, Math.floor(x1))
+    const ya = Math.max(0, Math.ceil(y0 - 1)), yb = Math.min(height - 1, Math.floor(y1))
+    if (xa <= xb) for (let y = ya; y <= yb; y++) mask.fill(1, y * width + xa, y * width + xb + 1)
+  }
+  return mask
+}
+
+/**
+ * The background pixels found near one corner: [x, y] nearest first, how far the farthest is from the corner, and how
+ * many pixels of the corner's quadrant the geometry leaves empty (`available`, before the cap).
+ */
+export interface CornerPick {
+  pixels: Array<[number, number]>
+  farthest: number
+  available: number
+}
+
+/**
+ * The pixels the geometry leaves empty (mask 0) nearest each corner of a `width` x `height` shot, up to `cap` each, in
+ * the corners' order (top left, top right, bottom left, bottom right). Each corner searches its own quadrant (W/2 x H/2)
+ * outward, nearest first by distance from the corner pixel (ties: the row, then the column, nearer the corner first).
+ */
+export function backgroundNearCorners(width: number, height: number, mask: Uint8Array, cap = BACKGROUND_CAP): CornerPick[] {
+  const qw = Math.floor(width / 2), qh = Math.floor(height / 2)
+  const corners: Array<[boolean, boolean]> = [[false, false], [true, false], [false, true], [true, true]]
+  return corners.map(([right, bottom]) => {
+    const found: Array<{ d: number; dx: number; dy: number }> = []
+    const kth = (): number => [...found].sort((a, b) => a.d - b.d)[cap - 1].d
+    const shells = Math.max(qw, qh)
+    for (let k = 0; k < shells; k++) {
+      // Shell k: the pixels k from the corner along x or y and no farther along the other (its row, then its column).
+      const look = (dx: number, dy: number): void => {
+        const x = right ? width - 1 - dx : dx, y = bottom ? height - 1 - dy : dy
+        if (mask[y * width + x] === 0) found.push({ d: Math.hypot(dx, dy), dx, dy })
+      }
+      if (k < qh) for (let dx = 0; dx <= Math.min(k, qw - 1); dx++) look(dx, k)
+      if (k < qw) for (let dy = 0; dy <= Math.min(k - 1, qh - 1); dy++) look(k, dy)
+      // Every pixel left is at least k + 1 away: once the cap-th nearest is nearer, the search is done.
+      if (found.length >= cap && kth() < k + 1) break
+    }
+    found.sort((a, b) => a.d - b.d || a.dy - b.dy || a.dx - b.dx)
+    const pick = found.slice(0, cap)
+    let available = 0
+    for (let dy = 0; dy < qh; dy++) {
+      const y = bottom ? height - 1 - dy : dy
+      for (let dx = 0; dx < qw; dx++) if (mask[y * width + (right ? width - 1 - dx : dx)] === 0) available++
+    }
+    return {
+      pixels: pick.map(({ dx, dy }) => [right ? width - 1 - dx : dx, bottom ? height - 1 - dy : dy] as [number, number]),
+      farthest: pick.length ? pick[pick.length - 1].d : 0,
+      available,
+    }
+  })
+}
+
+/**
+ * One corner's verdict: the pixels checked, the free pixels of its quadrant before the cap, the farthest checked one's
+ * distance, and the worst one, `levels` from the background.
+ */
+export interface CornerBackground {
+  count: number
+  available: number
+  farthest: number
+  worst: { x: number; y: number; rgb: [number, number, number]; levels: number } | null
+}
+
+/**
+ * The painted check's verdict on one corner (OPENDIFF condition 5): judged and passing when at least BACKGROUND_MIN
+ * background pixels lie free near it and the worst is within CORNER_MAX_LEVELS of the drawn background (`theme`).
+ * Fewer free pixels and the corner CANNOT BE JUDGED: an explicit failure that says so, never a pass, never a skip, and
+ * never a read of pixels the geometry covers (the 480 px pane at 5120x2880 is such a frame: the grid and the dust alone
+ * cover all four quadrants). `where` names the corner and the size in the message.
+ */
+export interface CornerVerdict { judged: boolean; pass: boolean; why: string }
+export function cornerVerdict(c: CornerBackground, theme: readonly number[], where: string): CornerVerdict {
+  if (c.count < BACKGROUND_MIN) {
+    return { judged: false, pass: false, why: `${where} cannot be judged: ${c.count} background pixels free near it (${c.available} in its quadrant), fewer than ${BACKGROUND_MIN}; the geometry covers it, and covered pixels are never read` }
+  }
+  const w = c.worst!
+  const pass = w.levels <= CORNER_MAX_LEVELS
+  return { judged: true, pass, why: `${where}: ${c.count} background pixels, worst ${w.levels} levels from the drawn background ${theme.join(',')} (rgb ${w.rgb.join(',')} at ${w.x},${w.y}; at most ${CORNER_MAX_LEVELS})` }
+}
+
+/** The share of a mask's pixels the geometry takes. */
+export const excludedShare = (mask: Uint8Array): number => (mask.length ? mask.reduce((n, v) => n + v, 0) / mask.length : 0)
+
+/**
+ * The background near each corner of a PNG shot, read where the frame's geometry (`backdrop`, CSS pixels of a canvas
+ * `cssWidth` wide) leaves it empty: up to BACKGROUND_CAP pixels nearest each corner, each one's distance in levels from
+ * `theme` (the drawn background), and the share of the shot the geometry excludes. The caller holds each corner to
+ * count >= BACKGROUND_MIN and worst <= CORNER_MAX_LEVELS.
+ */
+export function cornerBackground(buf: Buffer, backdrop: Backdrop, cssWidth: number, margin: number, theme: readonly number[]): { excluded: number; corners: CornerBackground[] } {
+  const png = PNG.sync.read(buf)
+  const mask = exclusionMask(png.width, png.height, backdrop, png.width / cssWidth, margin)
+  const corners = backgroundNearCorners(png.width, png.height, mask).map(({ pixels, farthest, available }) => {
+    let worst: CornerBackground['worst'] = null
+    for (const [x, y] of pixels) {
+      const i = (y * png.width + x) * 4
+      const rgb: [number, number, number] = [png.data[i], png.data[i + 1], png.data[i + 2]]
+      const levels = levelsApart(rgb, theme)
+      if (worst === null || levels > worst.levels) worst = { x, y, rgb, levels }
+    }
+    return { count: pixels.length, available, farthest, worst }
+  })
+  return { excluded: excludedShare(mask), corners }
+}
+
+/**
+ * Every pixel of each `size` x `size` corner patch of a PNG shot (top left, top right, bottom left, bottom right), for
+ * the patch checks that hold for each pixel: none saturated white, none the page's own backdrop showing through.
+ */
+export function cornerPatchPixels(buf: Buffer, size = 8): Array<Array<[number, number, number]>> {
+  const png = PNG.sync.read(buf)
+  const s = Math.min(size, png.width, png.height)
+  const at = (x0: number, y0: number): Array<[number, number, number]> => {
+    const out: Array<[number, number, number]> = []
+    for (let y = y0; y < y0 + s; y++) {
+      for (let x = x0; x < x0 + s; x++) {
+        const i = (y * png.width + x) * 4
+        out.push([png.data[i], png.data[i + 1], png.data[i + 2]])
+      }
+    }
+    return out
+  }
+  return [at(0, 0), at(png.width - s, 0), at(0, png.height - s), at(png.width - s, png.height - s)]
+}

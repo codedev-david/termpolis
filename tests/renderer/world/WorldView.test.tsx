@@ -26,6 +26,8 @@ vi.mock('../../../src/renderer/src/world/engine', async (importOriginal) => {
         emitSelect: (s: WorldSelection | null) => { for (const cb of selectCbs) cb(s) },
         selectListeners: () => selectCbs.size,
         getSelection: vi.fn(() => []), cameraRegion: vi.fn(() => []), resetView: vi.fn(), setPaused: vi.fn(), requestFrame: vi.fn(), setTitle: vi.fn(), dispose: vi.fn(),
+        holdLoops: vi.fn(), setBloom: vi.fn(), loopState: vi.fn(() => ({ loopTime: 3, dustY: 1, turnAngle: 0.5, held: false, paced: true })), backdrop: vi.fn(() => null), groundGrid: vi.fn(() => ({ size: 700, fitted: 700, settles: 0 })),
+        tierSources: vi.fn(() => ({ shrinkFails: 2, losses: 1, restores: 1 })),
         screenPoint: vi.fn((id: string) => (id === 'b1' ? { x: 1, y: 2 } : null)),
         linePoints: vi.fn((id: string) => (id === 'e1' ? [{ x: 3, y: 4 }] : [])),
         pickAt: vi.fn((x: number) => (x === 1 ? { kind: 'node', id: 'b1' } : null)),
@@ -1297,6 +1299,22 @@ describe('WorldView', () => {
       await probe().apply({ type: 'focus', ids: ['a'] })
       expect(viewer().apply).toHaveBeenCalledWith({ type: 'focus', ids: ['a'] })
       expect(probe().drawn()).toEqual({ layers: expect.objectContaining({ processes: false }), processShells: 0, conduits: 4, software: false })
+      // The painted check's switches and readings (OPENDIFF P) go straight to the viewer.
+      probe().holdLoops(true)
+      probe().setBloom(false)
+      expect(viewer().holdLoops).toHaveBeenCalledWith(true)
+      expect(viewer().setBloom).toHaveBeenCalledWith(false)
+      expect(probe().loopState()).toEqual({ loopTime: 3, dustY: 1, turnAngle: 0.5, held: false, paced: true })
+      expect(probe().backdrop()).toBeNull()
+      expect(probe().groundGrid()).toEqual({ size: 700, fitted: 700, settles: 0 })
+      // Its pure wake (the settle's frames) and the tier sources' reading (its diagnostic), the viewer's own.
+      const asked = viewer().requestFrame.mock.calls.length
+      probe().requestFrame()
+      expect(viewer().requestFrame).toHaveBeenCalledTimes(asked + 1)
+      expect(viewer().setBloom).toHaveBeenCalledTimes(1)
+      expect(viewer().holdLoops).toHaveBeenCalledTimes(1)
+      expect(probe().tierSources()).toEqual({ shrinkFails: 2, losses: 1, restores: 1 })
+      expect(viewer().tierSources).toHaveBeenCalledTimes(1)
       unmount()
       expect(probe()).toBeUndefined()
     })

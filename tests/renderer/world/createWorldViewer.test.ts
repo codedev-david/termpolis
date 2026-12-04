@@ -615,6 +615,10 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     perfBegin: vi.fn(), perfEnd: vi.fn(() => ({ frames: 2, p50: 16, p95: 17, p99: 17, worst: 17 })),
     motionState: vi.fn(() => ({ ...MOTION })),
     keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
+    holdLoops: vi.fn(), setBloom: vi.fn(),
+    loopState: vi.fn(() => ({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })),
+    backdrop: vi.fn(() => ({ css: [800, 600] as [number, number], buffer: [800, 600] as [number, number], lines: [], discs: [], boxes: [], all: false })),
+    groundGrid: vi.fn(() => ({ size: 700, fitted: 900, settles: 1 })),
     dispose: vi.fn(() => { canvas.remove() }),
   } satisfies ThreeRenderer
   return { r, aim: (h: RenderPick | null): void => { hit = h } }
@@ -2265,6 +2269,57 @@ describe('WP2: the canvas has a text alternative (R11), frames on request, and t
     const flat = setup({ reducedMotion: true })
     expect(() => flat.viewer.requestFrame()).not.toThrow()
     expect(flat.viewer.drawn().frames).toBe(0)
+  })
+
+  it("the painted check's test-only switches reach the renderer, never after dispose and never in 2D (null readings)", () => {
+    const { r, viewer } = mount3d({ reducedMotion: true })
+    viewer.holdLoops(true)
+    viewer.setBloom(false)
+    expect(r.holdLoops).toHaveBeenCalledWith(true)
+    expect(r.setBloom).toHaveBeenCalledWith(false)
+    expect(viewer.loopState()).toEqual({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })
+    expect(viewer.backdrop()?.css).toEqual([800, 600])
+    expect(viewer.groundGrid()).toEqual({ size: 700, fitted: 900, settles: 1 })
+    viewer.dispose()
+    viewer.holdLoops(false)
+    viewer.setBloom(true)
+    expect(r.holdLoops).toHaveBeenCalledTimes(1)
+    expect(r.setBloom).toHaveBeenCalledTimes(1)
+    expect(viewer.loopState()).toBeNull()
+    expect(viewer.backdrop()).toBeNull()
+    expect(viewer.groundGrid()).toBeNull()
+    forgetWebGL()
+    getContext.mockReturnValue(null)
+    const flat = setup({ reducedMotion: true })
+    expect(() => { flat.viewer.holdLoops(true); flat.viewer.setBloom(false) }).not.toThrow()
+    expect(flat.viewer.loopState()).toBeNull()
+    expect(flat.viewer.backdrop()).toBeNull()
+    expect(flat.viewer.groundGrid()).toBeNull()
+  })
+
+  it("tierSources (TEST ONLY, the painted check's diagnostic) counts every shrunk buffer, even those a step forgave, every loss and every restore", () => {
+    const { viewer, made, r } = mount3d({ reducedMotion: true })
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 0, losses: 0, restores: 0 })
+    made.onBufferShrunk()
+    made.onBufferShrunk()
+    expect(r.setTier).toHaveBeenCalledTimes(1) // the second steps a tier down, and the step forgives both
+    made.onBufferShrunk()
+    expect(r.setTier).toHaveBeenCalledTimes(1)
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 0, restores: 0 })
+    made.onContextLost()
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 1, restores: 0 })
+    made.onContextRestored()
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 1, restores: 1 })
+    // A reading only: asking for it changes nothing and asks for no frame.
+    const asked = r.requestFrame.mock.calls.length
+    const tiers = r.setTier.mock.calls.length
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 1, restores: 1 })
+    expect(r.requestFrame).toHaveBeenCalledTimes(asked)
+    expect(r.setTier).toHaveBeenCalledTimes(tiers)
+    // A restore that comes after the second loss put up the 2D map still counts.
+    made.onContextLost()
+    made.onContextRestored()
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 2, restores: 2 })
   })
 })
 

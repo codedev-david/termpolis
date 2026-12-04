@@ -1,0 +1,163 @@
+[
+  {
+    "id": "r5-n1-drop-last-piece",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    if (!all) return ks\n  }\n  return ks\n}\n",
+    "replace": "    if (!all) return ks\n  }\n  return ks && ks.length > 1 ? ks.slice(0, -1) : ks\n}\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts"
+    ]
+  },
+  {
+    "id": "r5-n2-no-restore",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "      range.start = s0; range.count = c0\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts"
+    ]
+  },
+  {
+    "id": "r5-n3-no-sort",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "  return out.sort((a, b) => a.distance - b.distance)\n",
+    "replace": "  return out\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts"
+    ]
+  },
+  {
+    "id": "r5-n4-first-piece-only",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    if (!all) return ks\n",
+    "replace": "    return ks\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts"
+    ]
+  },
+  {
+    "id": "r5-n5-lines-in-pieces",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "  if (!m.isMesh || m.isInstancedMesh",
+    "replace": "  if (!(m.isMesh || (m as unknown as { isLine?: boolean }).isLine) || m.isInstancedMesh",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts"
+    ]
+  },
+  {
+    "id": "r5-n6-restore-not-in-finally",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    } finally {\n      range.start = s0; range.count = c0\n",
+    "replace": "      range.start = s0; range.count = c0\n    } finally {\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts"
+    ]
+  },
+  {
+    "id": "r5-n7-no-horizon",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "  if (node && segmentDist2(a, b, o.x, o.y, o.z) <= room && segmentDist2(a, b, node.point.x, node.point.y, node.point.z) <= room) {\n",
+    "replace": "  if (true) {\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts"
+    ]
+  },
+  {
+    "id": "r5-n8-no-fresh-balls",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      if (begun) freshPickBalls() // the world may have moved since its last slice (its first takes them itself)\n",
+    "replace": "      if (begun && false) freshPickBalls()\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r5-n9-longest-axis",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "  const grow = stretchOf(o.matrixWorld)\n",
+    "replace": "  const grow = o.matrixWorld.getMaxScaleOnAxis()\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m1-no-matrix",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    localInto(p, s.owed[i] === 1, stampScratch, 0)\n    for (let k = 0; k < STAMP_LOCAL; k++) if (stampScratch[k] !== s.local[i * STAMP_LOCAL + k]) return false\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m2-no-versions",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    if (versionOf(at) !== s.nums[n] || (ix ? ix.version : -1) !== s.nums[n + 1]) return false\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m3-no-length",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "  if (objs.length !== s.objs.length) return false\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m4-length-only",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    if (o !== s.objs[i]) return false\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m5-chunks-unversioned",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "  if (known && known.at === at && known.atV === versionOf(at) && known.ix === ix && known.ixV === ixV) return known.balls\n",
+    "replace": "  if (known) return known.balls\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m6-no-parent",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    if (p.parent !== s.parents[i]) return false\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m7-owed-always",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    return root.matrixAutoUpdate ? 0 : 1\n",
+    "replace": "    return 1\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  },
+  {
+    "id": "r6-m8-owed-never",
+    "file": "src/renderer/src/world/engine/nearRaycast.ts",
+    "find": "    return root.matrixAutoUpdate ? 0 : 1\n",
+    "replace": "    return 0\n",
+    "tests": [
+      "tests/renderer/world/nearRaycast.test.ts",
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+    ]
+  }
+]

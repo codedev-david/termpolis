@@ -1,0 +1,65 @@
+[
+  {
+    "id": "ts-shrinks-noop",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "onBufferShrunk: () => { shrinksSeen++; if",
+    "replace": "onBufferShrunk: () => { if",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.test.ts"
+    ]
+  },
+  {
+    "id": "ts-restores-noop",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "          restores++\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.test.ts"
+    ]
+  },
+  {
+    "id": "ts-losses-noop",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "if (++losses === 1) graphics('lost')",
+    "replace": "if (losses + 1 === 1) graphics('lost')",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.test.ts"
+    ]
+  },
+  {
+    "id": "ts-forgiven",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "tierSources: () => ({ shrinkFails: shrinksSeen, losses, restores })",
+    "replace": "tierSources: () => ({ shrinkFails, losses, restores })",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.test.ts"
+    ]
+  },
+  {
+    "id": "ts-reading-wakes",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "tierSources: () => ({ shrinkFails: shrinksSeen, losses, restores })",
+    "replace": "tierSources: () => { r3?.requestFrame(); return { shrinkFails: shrinksSeen, losses, restores } }",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.test.ts"
+    ]
+  },
+  {
+    "id": "probe-requestframe-noop",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "requestFrame: () => viewer.requestFrame(), tierSources",
+    "replace": "requestFrame: () => undefined, tierSources",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "probe-tiersources-const",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "tierSources: () => viewer.tierSources(),",
+    "replace": "tierSources: () => ({ shrinkFails: 2, losses: 1, restores: 1 }),",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  }
+]

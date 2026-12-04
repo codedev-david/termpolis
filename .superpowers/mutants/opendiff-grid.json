@@ -1,0 +1,56 @@
+[
+  {
+    "id": "gr-resize-refits",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (settleTimer !== null) return\n    const size = groundGridSize(overviewDist)",
+    "replace": "    const size = groundGridSize(overviewDist)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.groundGrid.test.ts"
+    ]
+  },
+  {
+    "id": "gr-hold-inverted",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (settleTimer !== null) return\n    const size = groundGridSize(overviewDist)",
+    "replace": "    if (settleTimer === null) return\n    const size = groundGridSize(overviewDist)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.groundGrid.test.ts"
+    ]
+  },
+  {
+    "id": "gr-settle-skips-grid",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      fitGrid()\n      settleCheck()\n      wake()",
+    "replace": "      settleCheck()\n      wake()",
+    "tests": [
+      "tests/renderer/world/threeRenderer.groundGrid.test.ts"
+    ]
+  },
+  {
+    "id": "gr-settles-uncounted",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      settleTimer = null\n      settles++\n",
+    "replace": "      settleTimer = null\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.groundGrid.test.ts"
+    ]
+  },
+  {
+    "id": "gr-readout-size-is-fit",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "{ size: grid.userData.size as number, fitted:",
+    "replace": "{ size: groundGridSize(overviewDist), fitted:",
+    "tests": [
+      "tests/renderer/world/threeRenderer.groundGrid.test.ts"
+    ]
+  },
+  {
+    "id": "gr-readout-fitted-is-size",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "fitted: groundGridSize(overviewDist), settles }",
+    "replace": "fitted: grid.userData.size as number, settles }",
+    "tests": [
+      "tests/renderer/world/threeRenderer.groundGrid.test.ts"
+    ]
+  }
+]
