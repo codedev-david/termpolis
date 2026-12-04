@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { delimiter, join } from 'path'
 import { buildPrimerPointer } from '../../src/renderer/src/hooks/useAutoPrimer'
 import { psQuote } from '../../src/shared/shellQuote'
 
@@ -75,13 +75,13 @@ function shellEnv(): NodeJS.ProcessEnv {
 }
 
 /** Types one line into a fresh shell in a folder holding `files`; true when `pwned` was created there. */
-function payloadRan(shell: Shell, line: string, files: Record<string, string> = {}): boolean {
+function payloadRan(shell: Shell, line: string, files: Record<string, string> = {}, env: NodeJS.ProcessEnv = shellEnv()): boolean {
   const dir = mkdtempSync(join(tmpdir(), 'tp-pointer-shell-'))
   try {
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text)
     spawnSync(shell.exe as string, shell.args, {
       cwd: dir,
-      env: shellEnv(),
+      env,
       input: line + shell.eol + shell.tail,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -91,6 +91,26 @@ function payloadRan(shell: Shell, line: string, files: Record<string, string> = 
     return existsSync(join(dir, 'pwned'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** Windows PowerShell only. When no command answers to the first word of a line it parses, it
+ *  searches every module on PSModulePath before it says "not recognized", and on some CI runners
+ *  that search takes 12-24 s in every process (PS108). So a Termpolis.cmd, in a folder of its own put
+ *  first on the shell's PATH, answers to the first word and the search never starts. It leaves a
+ *  file next to itself: that the first word ran as a command shows the line was parsed as typed.
+ *  Both files are looked for: { firstWordRan, pwned }. */
+function payloadRanPastAFirstWord(shell: Shell, line: string): { firstWordRan: boolean; pwned: boolean } {
+  const plant = mkdtempSync(join(tmpdir(), 'tp-pointer-word-'))
+  try {
+    writeFileSync(join(plant, 'Termpolis.cmd'), '@echo x> "%~dp0ran"\r\n@exit /b 0\r\n')
+    const env = shellEnv()
+    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'Path'
+    env[pathKey] = plant + delimiter + (env[pathKey] ?? '')
+    const pwned = payloadRan(shell, line, {}, env)
+    return { firstWordRan: existsSync(join(plant, 'ran')), pwned }
+  } finally {
+    rmSync(plant, { recursive: true, force: true })
   }
 }
 
@@ -105,7 +125,8 @@ const oldPointer = (folder: string): string =>
 for (const [name, shell] of Object.entries(SHELLS)) {
   describe.runIf(shell.exe !== undefined)(`the pointer typed into a real ${name}`, () => {
     it('the pointer as v1.54.4 built it runs a payload in the folder name (the check can see a payload run)', () => {
-      expect(payloadRan(shell, oldPointer(shell.breakout))).toBe(true)
+      if (name === 'powershell') expect(payloadRanPastAFirstWord(shell, oldPointer(shell.breakout))).toEqual({ firstWordRan: true, pwned: true })
+      else expect(payloadRan(shell, oldPointer(shell.breakout))).toBe(true)
     }, 60_000)
 
     it('runs nothing from a folder name that breaks out of double quotes', () => {
