@@ -431,7 +431,7 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
 
   test('answers false while a program runs on the shell\'s console', async () => {
     diagT.write421a = Date.now()
-    await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, 'cmd /c exit & %SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r'), ID) // SHELLFLAKE :425 DECOY (decoy branch only, never lands): a short-lived cmd.exe on the console first. Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
+    await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, 'cmd /c exit\r%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r'), ID) // SHELLFLAKE :425 DECOY D2 (decoy branch only, never lands): a short-lived cmd.exe on its own line first. Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
     diagT.write421b = Date.now()
     expect(await aloneBecomes(false)).toBe(false)
   })
