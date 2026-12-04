@@ -1429,11 +1429,14 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       }
     })
 
-    it('after the size changed, a landing with no look clear of the ends searches once more at the size the view has; with the size unchanged it does not', async () => {
-      // p's floors far above the view from the setup on: the search finds no look with p in view (its best, unclear).
-      // Found across a size change its steps tried part of the looks at the old size: it searches once more, whole at
-      // the size the view has. Found at one size it is the search's own answer there, and stands.
-      for (const change of [true, false]) {
+    // p's floors far above the view from the setup on: the search finds no look with p in view (its best, unclear).
+    // Found across a size change its steps tried part of the looks at the old size: it searches once more, whole at the
+    // size the view has. Found at one size it is the search's own answer there, and stands. (One test each: a test
+    // leaves its host at the size it was last given.)
+    for (const change of [true, false]) {
+      it(change
+        ? 'after the size changed, a landing with no look clear of the ends searches exactly once more, at the size the view has'
+        : 'at an unchanged size, a landing with no look clear of the ends searches no more, the same size reported again', async () => {
         const posted = scheduler()
         const { r, resized, n } = await owedSearch()
         try {
@@ -1451,8 +1454,8 @@ describe('threeRenderer line close-up, kept across resizes', () => {
           vi.useRealTimers()
           vi.unstubAllGlobals()
         }
-      }
-    })
+      })
+    }
 
     for (const [what, act] of [
       ['a new framing', async (r: ThreeRenderer) => { await r.frame(['e'], true) }],
