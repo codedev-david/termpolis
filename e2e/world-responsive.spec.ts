@@ -835,6 +835,116 @@ async function underLegend(): Promise<{ names: string[]; buildings: string[] }> 
  * Waits for the camera's glide to end (the probe's flight) after a change that refits the city, then for the pane to
  * be still. Two frames go first, so a glide the change has yet to start is not read as over.
  */
+// RZDIAG7b, NEVER LANDS (OPENDIFF, head only, descriptive; see score7b.py). From just before the divider drag to just
+// after its glide record. 'gc': the GC trace events (Tracing over the page's session) and every long animation frame
+// with its scripts, no profiler. 'prof': a CPU profile (250 us) and allocation sampling (16 KiB, collected objects
+// kept), the latter read every 500 ms so its samples can be placed in time. Raw data to test-results/rz7b/.
+const RZ7B_MODE = 'gc' as 'gc' | 'prof'
+interface Rz7b { onData: ((d: { value: Array<Record<string, unknown>> }) => void) | null; mode: string; events: Array<Record<string, unknown>>; polls: Array<{ at: number; samples: number[][] }>; seen: number; timer: ReturnType<typeof setInterval> | null; busy: Promise<void> | null; origin: number; sync: number; err: string[] }
+type Rz7bSend = (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>
+const rz7bSend: Rz7bSend = (method, params) => (cdp as unknown as { send: Rz7bSend }).send(method, params)
+async function rz7bPoll(r: Rz7b): Promise<void> {
+  if (r.busy) return
+  r.busy = (async () => {
+    try {
+      const p = (await rz7bSend('HeapProfiler.getSamplingProfile')).profile as { samples: Array<{ size: number; nodeId: number; ordinal: number }> }
+      const at = Date.now() - r.origin
+      const fresh = p.samples.filter((s) => s.ordinal > r.seen)
+      for (const s of fresh) r.seen = Math.max(r.seen, s.ordinal)
+      r.polls.push({ at, samples: fresh.map((s) => [s.nodeId, s.size, s.ordinal]) })
+    } catch (e) {
+      r.err.push(`poll: ${String(e)}`)
+    }
+  })()
+  await r.busy
+  r.busy = null
+}
+async function rz7bStart(): Promise<Rz7b> {
+  const r: Rz7b = { onData: null, mode: RZ7B_MODE, events: [], polls: [], seen: -1, timer: null, busy: null, origin: 0, sync: 0, err: [] }
+  r.origin = await page.evaluate(() => performance.timeOrigin)
+  try {
+    if (RZ7B_MODE === 'gc') {
+      await page.evaluate(() => {
+        type Loaf = PerformanceEntry & { renderStart: number; styleAndLayoutStart: number; blockingDuration: number; scripts: Array<PerformanceEntry & { invoker: string; invokerType: string; sourceFunctionName: string; sourceURL: string; forcedStyleAndLayoutDuration: number; executionStart: number }> }
+        const w = window as unknown as { __rz7bLoaf: unknown[]; __rz7bLoafObs?: PerformanceObserver }
+        w.__rz7bLoaf = []
+        w.__rz7bLoafObs = new PerformanceObserver((list) => {
+          for (const e of list.getEntries() as Loaf[]) {
+            w.__rz7bLoaf.push({ t: e.startTime, ms: e.duration, render: e.renderStart, style: e.styleAndLayoutStart, block: e.blockingDuration,
+              scripts: e.scripts.map((x) => ({ t: x.startTime, ms: x.duration, exec: x.executionStart, fn: x.sourceFunctionName, inv: `${x.invokerType} ${x.invoker}`.slice(0, 80), forced: x.forcedStyleAndLayoutDuration })) })
+          }
+        })
+        w.__rz7bLoafObs.observe({ type: 'long-animation-frame', buffered: false })
+      })
+      r.onData = (d: { value: Array<Record<string, unknown>> }): void => {
+        for (const e of d.value) {
+          const name = String(e.name)
+          if (e.ph === 'M' ? name === 'thread_name' : /GC|Scavenge|Mark|Sweep|Compact|Evacuat|rz7b-sync/i.test(name)) r.events.push(e)
+        }
+      }
+      ;(cdp as unknown as { on(ev: string, f: (d: never) => void): void }).on('Tracing.dataCollected', r.onData)
+      await rz7bSend('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordContinuously', includedCategories: ['v8', 'devtools.timeline', 'disabled-by-default-v8.gc', 'blink.user_timing'] } })
+    } else {
+      await rz7bSend('Profiler.enable')
+      await rz7bSend('Profiler.setSamplingInterval', { interval: 250 })
+      await rz7bSend('HeapProfiler.enable')
+      await rz7bSend('HeapProfiler.startSampling', { samplingInterval: 16384, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true })
+      await rz7bSend('Profiler.start')
+      r.timer = setInterval(() => { void rz7bPoll(r) }, 500)
+    }
+  } catch (e) {
+    r.err.push(`start: ${String(e)}`)
+  }
+  // The clocks' tie: a mark (in the trace) and, straight after it, a 30 ms spin the CPU profile samples by name.
+  r.sync = await page.evaluate(() => {
+    const t = performance.mark('rz7b-sync').startTime
+    const rz7bSync = (): void => {
+      const u = performance.now()
+      while (performance.now() - u < 30) { /* spun */ }
+    }
+    rz7bSync()
+    return t
+  })
+  return r
+}
+async function rz7bStop(r: Rz7b, tag: string): Promise<void> {
+  const out: Record<string, unknown> = { mode: r.mode, tag, origin: r.origin, sync: r.sync }
+  try {
+    if (r.mode === 'gc') {
+      const done = new Promise<void>((resolve) => {
+        const t = setTimeout(() => { r.err.push('trace: no tracingComplete in 30 s'); resolve() }, 30_000)
+        ;(cdp as unknown as { once(ev: string, f: () => void): void }).once('Tracing.tracingComplete', () => { clearTimeout(t); resolve() })
+      })
+      await rz7bSend('Tracing.end')
+      await done
+      if (r.onData) (cdp as unknown as { off(ev: string, f: (d: never) => void): void }).off('Tracing.dataCollected', r.onData)
+      out.events = r.events
+      out.loaf = await page.evaluate(() => {
+        const w = window as unknown as { __rz7bLoaf: unknown[]; __rz7bLoafObs?: PerformanceObserver }
+        w.__rz7bLoafObs?.disconnect()
+        return w.__rz7bLoaf
+      })
+    } else {
+      if (r.timer) clearInterval(r.timer)
+      if (r.busy) await r.busy
+      await rz7bPoll(r)
+      const cpu = await rz7bSend('Profiler.stop')
+      const heap = await rz7bSend('HeapProfiler.stopSampling')
+      out.cpu = cpu.profile
+      out.heap = heap.profile
+      out.polls = r.polls
+    }
+  } catch (e) {
+    r.err.push(`stop: ${String(e)}`)
+  }
+  out.err = r.err
+  const dir = path.join('test-results', 'rz7b')
+  fs.mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, `${r.mode}-${tag}-${process.pid}-${Date.now()}.json`)
+  fs.writeFileSync(file, JSON.stringify(out))
+  console.log(`[RZ7B] ${JSON.stringify({ mode: r.mode, tag, file, err: r.err, events: r.events.length, polls: r.polls.length, bytes: fs.statSync(file).size })}`)
+}
+
 async function glideDone(state: string): Promise<void> {
   await page.evaluate(() => new Promise<void>((resolve) => {
     const done = setTimeout(resolve, 1000)
@@ -1644,6 +1754,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     })
     // The frames are timed only where the page can time them: a page without long animation frames would see none.
     expect(await page.evaluate(() => PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')), 'the page times its long animation frames').toBe(true)
+    const rz7bR = await rz7bStart() // RZDIAG7b, NEVER LANDS
     const box = await page.locator('[data-testid="world-pane-divider"]').boundingBox()
     if (!box) throw new Error('the divider has no box')
     const x = box.x + box.width / 2
@@ -1691,6 +1802,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
     return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, ray: rg.__rz3 ? rg.__rz3.ray : null, postTask: typeof rg.scheduler?.postTask }
   }, 'timeout').catch(() => null))}`)
+      await rz7bStop(rz7bR, 'timeout').catch(() => undefined)
       throw err
     }
     console.log(`[RZAB3] ${JSON.stringify(await page.evaluate((tag) => {
@@ -1698,6 +1810,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
     return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, ray: rg.__rz3 ? rg.__rz3.ray : null, postTask: typeof rg.scheduler?.postTask }
   }, 'glide'))}`)
+    await rz7bStop(rz7bR, 'glide') // RZDIAG7b, NEVER LANDS
     // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
     await expect.poll(() => page.evaluate(() => {
       const c = document.querySelector<HTMLCanvasElement>('[data-testid="world-canvas-host"] canvas')

@@ -350,16 +350,22 @@ export const nearAudit = { check: false, calls: 0, fallbacks: 0, misses: 0, reta
  * spare for rounding). The near hits up to the node then are the full hits up to it, in the same order, and so is
  * the pick: an edge in front wins only from there, one behind loses to the node. Otherwise the full test runs.
  */
+/** RZDIAG7b, NEVER LANDS (OPENDIFF, descriptive): the last near pick's nearest node hit (-1: none), its hit count, and whether it fell back. */
+export const rz7bPick = { nodeD: -1, hits: 0, fb: false }
 export function pickNear(raycaster: THREE.Raycaster, objs: THREE.Object3D[], parts: ReadonlyArray<readonly number[] | null>, a: THREE.Vector3, b: THREE.Vector3, reach: number, k: PickKinds): PickChoice {
   nearAudit.calls++
   const hits = hitsInPieces(raycaster, objs, parts)
   const node = hits.find(k.node)
+  rz7bPick.nodeD = node ? node.distance : -1
+  rz7bPick.hits = hits.length
+  rz7bPick.fb = false
   const o = raycaster.ray.origin
   const room = Math.pow(reach / 2, 2)
   let choice: PickChoice
   if (node && segmentDist2(a, b, o.x, o.y, o.z) <= room && segmentDist2(a, b, node.point.x, node.point.y, node.point.z) <= room) {
     choice = pickOf(hits, k)
   } else {
+    rz7bPick.fb = true
     nearAudit.fallbacks++
     return pickOf(raycaster.intersectObjects(objs, false), k)
   }

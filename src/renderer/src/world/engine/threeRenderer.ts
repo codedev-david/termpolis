@@ -27,7 +27,7 @@ import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 import { seededRandom, seedOf } from './seededRandom'
 import { backdropOf, type BackdropGeometry } from './backdropGeometry'
-import { chunksOf, nearAudit, rz7Stamp, PICK_CHUNK, pickNear, pickOf, pickStamp, piecesNear, piecewise, stampHolds, worldBallsInto, type PickChoice, type PickKinds, type PickStamp } from './nearRaycast'
+import { chunksOf, nearAudit, rz7Stamp, rz7bPick, PICK_CHUNK, PICK_NODE_EPS, pickNear, pickOf, pickStamp, piecesNear, piecewise, stampHolds, worldBallsInto, type PickChoice, type PickKinds, type PickStamp } from './nearRaycast'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -302,6 +302,49 @@ const rz7n = (x: number): number => Math.round(x * 1000) / 1000
 let rz7Sink: Record<string, unknown> | null = null
 let rz7Fit: Record<string, number> | null = null
 let rz7O: Record<string, number> | null = null
+// RZDIAG7b, NEVER LANDS (OPENDIFF, head only, descriptive): per search (and, apart, the kept-look checks), what its
+// ray checks tested: rays, candidate shapes and their listed pieces, the candidates no ray check needed (every hit in
+// them lies past the nearest node hit: a lower bound, |ball centre - eye| - radius, over the pieces tested), rays
+// whose candidates are all the end's own, rays repeated exactly (same eye, same point) within the search, and shape
+// tests against distinct shapes; and the look it chose, at full precision (the reference for a cut's bit-identity).
+type Rz7bAgg = { kind: string; job: number; t0: number; t1: number; looks: number; rays: number; cands: number; pieces: number; hits: number; skip: number; skipEps: number; skipPieces: number; skipWhole: number; far: number; farPieces: number; farRays: number; farRaysShow: number; ownBeyond: number; noNode: number; fb: number; ownOnly: number; ownOnlyShows: number; repeats: number; tests: number; distinct: number; over: number; self: number; found: unknown }
+function rz7bNew(kind: string, job: number): Rz7bAgg {
+  return { kind, job, t0: performance.now(), t1: -1, looks: 0, rays: 0, cands: 0, pieces: 0, hits: 0, skip: 0, skipEps: 0, skipPieces: 0, skipWhole: 0, far: 0, farPieces: 0, farRays: 0, farRaysShow: 0, ownBeyond: 0, noNode: 0, fb: 0, ownOnly: 0, ownOnlyShows: 0, repeats: 0, tests: 0, distinct: 0, over: 0, self: 0, found: null }
+}
+function rz7b(): { searches: Rz7bAgg[]; kept: Rz7bAgg } {
+  const ray = rz3().ray as Rz3['ray'] & { r7b?: { searches: Rz7bAgg[]; kept: Rz7bAgg } }
+  if (!ray.r7b) ray.r7b = { searches: [], kept: rz7bNew('kept', 0) }
+  return ray.r7b
+}
+let rz7bCur: Rz7bAgg | null = null
+const RZ7B_RAYS = 8192
+// One set of exact-repeat keys and distinct-shape marks per kind, taken once: a search run through ('sync') may run
+// between a sliced search's slices, and only one sliced search lives at a time (a new one replaces it).
+// The keys are found through an open-addressed table (slot = key index + 1) hashed on the six numbers' bits.
+const RZ7B_SLOTS = 2 * RZ7B_RAYS
+type Rz7bBuf = { keys: Float64Array; n: number; slots: Int32Array; seen: Uint8Array; owner: Rz7bAgg | null }
+const rz7bBufs: Record<string, Rz7bBuf> = {
+  job: { keys: new Float64Array(6 * RZ7B_RAYS), n: 0, slots: new Int32Array(RZ7B_SLOTS), seen: new Uint8Array(1024), owner: null },
+  sync: { keys: new Float64Array(6 * RZ7B_RAYS), n: 0, slots: new Int32Array(RZ7B_SLOTS), seen: new Uint8Array(1024), owner: null }
+}
+const rz7bMix = new Float64Array(6)
+const rz7bMixW = new Uint32Array(rz7bMix.buffer)
+/** A search's record begun: its kind's exact-repeat keys and distinct-shape marks cleared and made its own. */
+function rz7bBegin(kind: string, job: number): Rz7bAgg {
+  const r = rz7bNew(kind, job)
+  rz7b().searches.push(r)
+  const buf = rz7bBufs[kind]
+  buf.n = 0
+  buf.slots.fill(0)
+  buf.seen.fill(0)
+  buf.owner = r
+  return r
+}
+/** A search's record ended, with the look it chose at full precision. */
+function rz7bEnd(r: Rz7bAgg, found: { pos: THREE.Vector3; target: THREE.Vector3; clear: boolean }): void {
+  r.t1 = performance.now()
+  r.found = { pos: [found.pos.x, found.pos.y, found.pos.z], target: [found.target.x, found.target.y, found.target.z], clear: found.clear }
+}
 function rz5Prims(o: THREE.Object3D): number {
   const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
   if (!g) return 0
@@ -2225,6 +2268,74 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     else for (const g of pickGroups) if (near(g.ball.center.x, g.ball.center.y, g.ball.center.z, g.ball.radius)) g.members.forEach(test)
     return out
   }
+  // RZDIAG7b, NEVER LANDS: one ray check's counts (see Rz7bAgg), read after its pick, into the search's record.
+  function rz7bRay(id: string, eye: THREE.Vector3, p: THREE.Vector3, idx: number[], parts: number[][], shows: boolean): void {
+    const r = rz7bCur ?? rz7b().kept
+    const buf = rz7bCur && rz7bBufs[rz7bCur.kind].owner === rz7bCur ? rz7bBufs[rz7bCur.kind] : null
+    r.rays++
+    r.cands += idx.length
+    r.hits += rz7bPick.hits
+    if (rz7bPick.fb) r.fb++
+    const nodeD = rz7bPick.fb ? -1 : rz7bPick.nodeD
+    if (nodeD < 0) r.noNode++
+    // Known before the ray is cast: a shape not the end's own whose every ball lies past the point aimed at (|p - eye|)
+    // ('far'); a ray whose other shapes are all far. Checked after it: the end's own hit lay past the point ('beyond').
+    const dp = Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z)
+    if (shows && nodeD > dp) r.ownBeyond++
+    let own = true
+    let allFar = true
+    for (let j = 0; j < idx.length; j++) {
+      const i = idx[j]
+      const o = pickables[i]
+      const mine = (o.userData.nodeId ?? o.userData.edgeId) === id
+      if (!mine) own = false
+      const ks = parts[j]
+      r.pieces += ks.length
+      if (buf) {
+        if (i >= buf.seen.length) {
+          const grown = new Uint8Array(Math.max(i + 1, buf.seen.length * 2))
+          grown.set(buf.seen)
+          buf.seen = grown
+        }
+        r.tests++
+        if (!buf.seen[i]) { buf.seen[i] = 1; r.distinct++ }
+      }
+      // The nearest any hit in this shape can be: over the pieces the pick tests (all of them for a shape tested whole).
+      const whole = !piecewise(o)
+      let lb = Infinity
+      const n = whole ? pickFrom[i + 1] - pickFrom[i] : ks.length
+      for (let q = 0; q < n; q++) {
+        const b = (pickFrom[i] + (whole ? q : ks[q])) * 4
+        const d = Math.hypot(pickBalls[b] - eye.x, pickBalls[b + 1] - eye.y, pickBalls[b + 2] - eye.z) - pickBalls[b + 3]
+        if (d < lb) lb = d
+      }
+      if (!mine) {
+        if (lb > dp) { r.far++; r.farPieces += ks.length } else allFar = false
+      }
+      if (nodeD < 0) continue
+      if (lb > nodeD) { r.skip++; r.skipPieces += ks.length; if (whole) r.skipWhole++ }
+      if (lb > nodeD + PICK_NODE_EPS) r.skipEps++
+    }
+    if (own) { r.ownOnly++; if (shows) r.ownOnlyShows++ }
+    if (allFar) { r.farRays++; if (shows) r.farRaysShow++ }
+    if (!buf) return
+    if (buf.n >= RZ7B_RAYS) { r.over++; return }
+    const keys = buf.keys
+    rz7bMix[0] = eye.x; rz7bMix[1] = eye.y; rz7bMix[2] = eye.z; rz7bMix[3] = p.x; rz7bMix[4] = p.y; rz7bMix[5] = p.z
+    let h = 2166136261
+    for (let w = 0; w < 12; w++) h = Math.imul(h ^ rz7bMixW[w], 16777619)
+    let slot = (h >>> 0) & (RZ7B_SLOTS - 1)
+    for (;;) {
+      const at = buf.slots[slot]
+      if (at === 0) break
+      const b = (at - 1) * 6
+      if (keys[b] === eye.x && keys[b + 1] === eye.y && keys[b + 2] === eye.z && keys[b + 3] === p.x && keys[b + 4] === p.y && keys[b + 5] === p.z) { r.repeats++; return }
+      slot = (slot + 1) & (RZ7B_SLOTS - 1)
+    }
+    buf.slots[slot] = buf.n + 1
+    const b = buf.n++ * 6
+    keys[b] = eye.x; keys[b + 1] = eye.y; keys[b + 2] = eye.z; keys[b + 3] = p.x; keys[b + 4] = p.y; keys[b + 5] = p.z
+  }
   /**
    * How many of `ends` show nowhere from `eye` looking at `target`, with the card open (counting stops at `most`:
    * past that, how many more is not asked). An end shows where one of its probe points lies END_INSET_PX or more
@@ -2250,6 +2361,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         xy: end.probes.map((p) => { scoutPt.copy(p).project(scout); return [rz7n(scoutPt.x), rz7n(scoutPt.y), rz7n(scoutPt.z)] }),
       }))
     }
+    ;(rz7bCur ?? rz7b().kept).looks++
     let hidden = spots.filter((sp) => sp.length === 0).length
     if (hidden > 0) return hidden
     for (let k = 0; k < ends.length && hidden < most; k++) {
@@ -2259,7 +2371,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         // (a hair of room round the sight line: the click's ray comes back through the point with rounding)
         const reach = 1e-3 * (1 + eye.distanceTo(p))
         const parts: number[][] = []
-        const objs = pickablesToward(eye, p, reach, near, parts).map((i) => pickables[i])
+        const rzIdx = pickablesToward(eye, p, reach, near, parts)
+        const objs = rzIdx.map((i) => pickables[i])
         const rzFb = nearAudit.fallbacks
         const rzR0 = performance.now()
         aim(scout, x, y)
@@ -2270,6 +2383,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         rzRay.cands += objs.length
         rzRay.ms += performance.now() - rzR0
         rz5Tested(objs, parts, nearAudit.fallbacks > rzFb)
+        const rz7bT = performance.now()
+        rz7bRay(node.id, eye, p, rzIdx, parts, !!hit && hit.kind === 'node' && hit.id === node.id)
+        ;(rz7bCur ?? rz7b().kept).self += performance.now() - rz7bT // the counting's own cost, apart
         return !!hit && hit.kind === 'node' && hit.id === node.id
       })
       if (!shows) hidden++
@@ -2418,6 +2534,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     const job = { it: lineSearch(e, from.clone()), sized: false }
     const rzJob = ++rz3().jobs.started
+    const rzB = rz7bBegin('job', rzJob)
     lineJob = job
     let begun = false
     const slice = (): void => {
@@ -2439,12 +2556,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       begun = true
       const t0 = performance.now()
-      let s = job.it.next()
-      while (!s.done && performance.now() - t0 < SEARCH_SLICE_MS) s = job.it.next()
+      rz7bCur = rzB
+      let s!: IteratorResult<void, Found>
+      try {
+        s = job.it.next()
+        while (!s.done && performance.now() - t0 < SEARCH_SLICE_MS) s = job.it.next()
+      } finally {
+        rz7bCur = null
+      }
       if (!s.done) {
         soon(slice)
         return
       }
+      rz7bEnd(rzB, s.value)
       lineJob = null
       rz6().lastSearchEnd = performance.now()
       keepSearch(key, e, s.value)
@@ -2603,9 +2727,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The search run through at once (a framing, a panel's change). */
   function searchLineShot(e: EdgeRec, from: THREE.Vector3): Found {
     const it = lineSearch(e, from)
-    for (;;) {
-      const s = it.next()
-      if (s.done) return s.value
+    const rzB = rz7bBegin('sync', -1)
+    const rzPrev = rz7bCur
+    rz7bCur = rzB
+    try {
+      for (;;) {
+        const s = it.next()
+        if (s.done) {
+          rz7bEnd(rzB, s.value)
+          return s.value
+        }
+      }
+    } finally {
+      rz7bCur = rzPrev
     }
   }
   /**

@@ -148,6 +148,9 @@ export default defineConfig({
     worker: {
       format: 'es'
     },
+    // RZDIAG7b, NEVER LANDS (OPENDIFF): the renderer's names kept through minifying, so a CPU or allocation profile
+    // names its functions; whitespace and syntax are minified as before.
+    esbuild: { minifyIdentifiers: false },
     plugins: [react()],
     build: {
       rollupOptions: {
