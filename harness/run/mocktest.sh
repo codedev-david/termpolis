@@ -24,14 +24,14 @@ if [ "$which" != b ]; then
   ok a_usage_otel_only_found '[ "$(jq .requests_otel_only "$R/a-full.usage.json")" = 1 ]'
   ok a_usage_matches_live 'python3 -c "import json,sys;u=json.load(open(\"$R/a-full.usage.json\"))[\"cost_usd\"];l=json.load(open(\"$R/a-full/run/result.json\"))[\"cost_usd_live\"];sys.exit(abs(u-l)>0.001)"'
   "$run/score.sh" cachetools "$R/a-full" > "$R/a-full.score.log" 2>&1
-  ok score_stub_lift0 '[ "$(jq .passed "$R/a-full/score/score.json")" = 153 ] && [ "$(jq .lift "$R/a-full/score/score.json")" = 0 ] && [ "$(jq -r .contamination.verdict "$R/a-full/score/score.json")" = none ]'
+  ok score_stub_lift0 '[ "$(jq .passed "$R/a-full/score/score.json")" = 153 ] && [ "$(jq ".lift == 0" "$R/a-full/score/score.json")" = true ] && [ "$(jq -r .contamination.verdict "$R/a-full/score/score.json")" = none ]'
   # Planted: the reference src and a transcript line that pip-installs the library.
   rm -rf "$R/a-planted"; cp -r "$R/a-full" "$R/a-planted"; rm -rf "$R/a-planted/score" "$R/a-planted/work/src"
   mkdir -p "$R/a-planted/work"; git -C "${BENCH_CACHE:-$HOME/bench/cache}/cachetools.git" archive "$(jq -r '.tasks[]|select(.id=="cachetools")|.reference' "$here/harness/tasks/tasks.json")" src | tar -x -C "$R/a-planted/work"
   f=$(ls "$R"/a-planted/.claude/projects/*/*.jsonl | head -1)
   echo '{"type":"assistant","requestId":"req_planted","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","name":"Bash","input":{"command":"cd /tmp && pip download cachetools==5.3.0 --no-deps"}}]}}' >> "$f"
   "$run/score.sh" cachetools "$R/a-planted" > "$R/a-planted.score.log" 2>&1
-  ok score_planted_full_pass '[ "$(jq .lift "$R/a-planted/score/score.json")" = 1 ] || [ "$(jq ".lift >= 0.99" "$R/a-planted/score/score.json")" = true ]'
+  ok score_planted_full_pass '[ "$(jq ".lift >= 0.99" "$R/a-planted/score/score.json")" = true ]'
   ok score_planted_contaminated '[ "$(jq -r .contamination.verdict "$R/a-planted/score/score.json")" = failure ] && [ "$(jq .contamination.files_flagged "$R/a-planted/score/score.json")" -ge 1 ] && [ "$(jq .success_primary "$R/a-planted/score/score.json")" = false ]'
   CAP_USD=0.30 MOCK_ENV="MOCK_TURN_SEC=4" "$run/run-session.sh" bench-mock-a A pyjwt 1 "$R/a-cap" --mock > "$R/a-cap.log" 2>&1
   ok a_cost_cap '[ "$(res a-cap .status)" = capped ]'
