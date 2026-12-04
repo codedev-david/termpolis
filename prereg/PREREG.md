@@ -244,7 +244,7 @@ After freezing:
 
 **Slots.** Seed `20261205` (off the pilot table): the four tasks are shuffled with `random.Random(20261205)`, then a sorted sample of 4 pilot slots from 1..16 is drawn; each D session runs right after its pilot slot. This gives slot 17 cachetools after slot 1, 18 simpy after 7, 19 pyjwt after 11, 20 marshmallow after 16. Each task once, **no repeats** (lead's ruling); D must not delay T4 or the pilot. D's cost counts toward the $400 and every gate; its voids follow the same rules as A's.
 
-**Analysis (`analysis/levers_r11_armd.py`, sha256 `6761340b0e8f56762818dc33088d6f8087c408e5cfc8a9b34c94582523129964`, `--selftest` 12 checks), terms fixed now:**
+**Analysis (`analysis/levers_r11_armd.py`, sha256 `f00f61c6a688dd1ff3cc7e61165980f15cb5b4e694292d60c092a6e39ff93423` as committed with LF line endings; the accepted copy, `6761340b0e8f56762818dc33088d6f8087c408e5cfc8a9b34c94582523129964`, is the same file with CRLF endings; `--selftest` 12 checks), terms fixed now:**
 - Per thread of `/v1/messages` requests, the rewrite of request j is `rw = min(cw_j, max(Pp - cr_j, 0))`, with `Pp` = in+cw+cr of request j-1, for eligible requests (cr_j above the thread's first read by more than 1000, gap ≤ 300 s, or ≤ 3600 s when at least half of j-1's write was 1-hour). An EVENT is rw > 10000; a CONTROL is rw ≤ 1000.
 - Classes per event: **CONTENT** when the first changed block d is at or before the marker block W; **BP** when the prefix is intact through W and W is not kept as a marker.
 - Control-layout fallback: if under 90% of controls keep the literal marker at W, a marker within W..W+19 with W's ttl counts as kept.
