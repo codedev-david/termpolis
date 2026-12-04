@@ -125,6 +125,12 @@ const oldPointer = (folder: string): string =>
 for (const [name, shell] of Object.entries(SHELLS)) {
   describe.runIf(shell.exe !== undefined)(`the pointer typed into a real ${name}`, () => {
     it('the pointer as v1.54.4 built it runs a payload in the folder name (the check can see a payload run)', () => {
+      // The plant only spares the first word its module search. The payload's own `echo` (Write-Output,
+      // then Out-File) is still looked up, and that stays fast only under a pwsh parent. In PQS-1 (run
+      // 47370598255, forced-slow module tree) Write-Output alone took about 18 s under a Git Bash parent
+      // (the WB step) and under 1 s under pwsh. This passes because test.yml's Windows step "Unit tests
+      // (with coverage gates)" has no `shell:` key, so it runs under pwsh: giving it `shell: bash` brings
+      // PS108 back.
       if (name === 'powershell') expect(payloadRanPastAFirstWord(shell, oldPointer(shell.breakout))).toEqual({ firstWordRan: true, pwned: true })
       else expect(payloadRan(shell, oldPointer(shell.breakout))).toBe(true)
     }, 60_000)
