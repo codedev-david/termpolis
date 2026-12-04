@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Bench mock Claude Code (harness tests only), first on PATH when a session runs with --mock.
+exec python3 "$(dirname "$(readlink -f "$0")")/../bench-claude.py" "$@"

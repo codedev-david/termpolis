@@ -28,7 +28,7 @@ for p in \
   "$H/.claude/memory" "$H/.claude/telemetry" "$H/.claude/cache" "$H/.claude/backups" \
   "$H/.config/termpolis" "$H/.config/Termpolis" "$H/.cache" "$H/.local/share/termpolis" \
   "$H/.npm" "$H/.node_repl_history" "$H/.bash_history" "$H/.lesshst" "$H/.python_history" \
-  "$H/work" "$H/out" "$H/relay-mock" "$H/runs" "$H/login" "$H/.pki" "$H/.gitconfig"; do
+  "$H/work" "$H/out" "$H/relay-mock" "$H/runs" "$H/run" "$H/gate" "$H/login" "$H/.pki" "$H/.gitconfig"; do
   [ -e "$p" ] || [ -L "$p" ] && run rm -rf -- "$p"
 done
 for b in "$H"/.claude.json.backup*; do [ -e "$b" ] && run rm -f -- "$b"; done
