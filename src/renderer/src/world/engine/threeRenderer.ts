@@ -338,6 +338,61 @@ function rz8Look(c: Rz8Ctx, most: number, n: number, rays: number, strictAt: num
   if (s.L.length < RZ8_LOOKS) s.L.push([c.phase, c.best === Infinity ? -1 : c.best, most, n, c.mid ? 1 : 0, rays, strictAt, relaxAt, v, ends])
   else s.cut++
 }
+// RZDIAG9, NEVER LANDS (OPENDIFF, head only, descriptive): see patch9.py's and score9.py's docstrings (OPENDIFF scratch).
+type Rz9 = { dict: Record<string, string[]>; ix: Record<string, Map<string, number>>; L: Array<Array<number | string>>; T: Array<Array<number | string>>; self: number; err: number; cutL: number; cutT: number }
+function rz9(): Rz9 {
+  const ray = rz3().ray as Rz3['ray'] & { r9?: Rz9 }
+  if (!ray.r9) ray.r9 = { dict: {}, ix: {}, L: [], T: [], self: 0, err: 0, cutL: 0, cutT: 0 }
+  return ray.r9
+}
+const RZ9_LOOKS = 12000
+const RZ9_TICKS = 6000
+const rz9F = new Float64Array(1)
+const rz9U = new Uint32Array(rz9F.buffer)
+class Rz9H {
+  a: number
+  b: number
+  constructor() {
+    this.a = 0xdeadbeef
+    this.b = 0x41c6ce57
+  }
+  w(x: number): this {
+    this.a = Math.imul(this.a ^ x, 2654435761)
+    this.b = Math.imul(this.b ^ x, 1597334677)
+    return this
+  }
+  f(x: number): this { rz9F[0] = x; return this.w(rz9U[0]).w(rz9U[1]) }
+  s(x: unknown): this {
+    const t = x === undefined ? '\u0000u' : x === null ? '\u0000n' : String(x)
+    this.w(t.length)
+    for (let i = 0; i < t.length; i++) this.w(t.charCodeAt(i))
+    return this
+  }
+  m(e: ArrayLike<number>): this {
+    this.w(e.length)
+    for (let i = 0; i < e.length; i++) this.f(e[i])
+    return this
+  }
+  v(p: { x: number; y: number; z: number }): this { return this.f(p.x).f(p.y).f(p.z) }
+  hex(): string {
+    let a = Math.imul(this.a ^ (this.a >>> 16), 2246822507)
+    a ^= Math.imul(this.b ^ (this.b >>> 13), 3266489909)
+    let b = Math.imul(this.b ^ (this.b >>> 16), 2246822507)
+    b ^= Math.imul(this.a ^ (this.a >>> 13), 3266489909)
+    return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0')
+  }
+}
+function rz9Ix(r: Rz9, kind: string, hex: string): number {
+  const d = r.dict[kind] || (r.dict[kind] = [])
+  const ix = r.ix[kind] || (r.ix[kind] = new Map())
+  let i = ix.get(hex)
+  if (i === undefined) {
+    i = d.length
+    d.push(hex)
+    ix.set(hex, i)
+  }
+  return i
+}
 function rz5Prims(o: THREE.Object3D): number {
   const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
   if (!g) return 0
@@ -2143,6 +2198,198 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** A camera for trying a framing before the camera flies there: the view's picture with the card open. */
   const scout = new THREE.PerspectiveCamera(BASE_FOV, 1, camera.near, camera.far)
   const scoutPt = new THREE.Vector3()
+  // RZDIAG9 (see patch9.py): what endsHidden reads, digested part by part; a camera of its own for the timeline.
+  const rz9Cam = new THREE.PerspectiveCamera(BASE_FOV, 1, camera.near, camera.far)
+  let rz9Line: EdgeRec | null = null
+  let rz9From: THREE.Vector3 | null = null
+  let rz9Why = ''
+  const rz9Ids = new WeakMap<object, number>()
+  let rz9Next = 1
+  function rz9Id(o: unknown): number {
+    if (!o || typeof o !== 'object') return 0
+    let i = rz9Ids.get(o as object)
+    if (i === undefined) {
+      i = rz9Next++
+      rz9Ids.set(o as object, i)
+    }
+    return i
+  }
+  function rz9Va(a: FreeArea): string {
+    const h = new Rz9H().f(width).f(height)
+    for (const k of Object.keys(a).sort()) {
+      const v = (a as unknown as Record<string, unknown>)[k]
+      h.s(k)
+      if (typeof v === 'number') h.f(v)
+      else h.s(JSON.stringify(v))
+    }
+    return h.hex()
+  }
+  function rz9Vp(cam: THREE.PerspectiveCamera): string {
+    const h = new Rz9H().f(cam.fov).f(cam.aspect).f(cam.near).f(cam.far).f(cam.zoom).f(cam.focus).f(cam.filmGauge).f(cam.filmOffset)
+    const vw = cam.view
+    if (vw) h.f(vw.enabled ? 1 : 0).f(vw.fullWidth).f(vw.fullHeight).f(vw.offsetX).f(vw.offsetY).f(vw.width).f(vw.height)
+    else h.s('noview')
+    h.m(cam.projectionMatrix.elements).m(cam.projectionMatrixInverse.elements).v(camera.up)
+    h.f(ray.near).f(ray.far).s(JSON.stringify(ray.params)).f(ray.layers.mask)
+    return h.hex()
+  }
+  function rz9Box(h: Rz9H, b: THREE.Box3 | null): void {
+    if (b) h.v(b.min).v(b.max)
+    else h.s('nobox')
+  }
+  function rz9Ball(h: Rz9H, b: THREE.Sphere | null): void {
+    if (b) h.v(b.center).f(b.radius)
+    else h.s('noball')
+  }
+  function rz9Wg(): string {
+    const h = new Rz9H().f(pickables.length)
+    for (const o of pickables) {
+      const m = o as THREE.Mesh
+      const ud = o.userData
+      h.f(rz9Id(o)).s(o.type).f(o.layers.mask).s(ud.nodeId).s(ud.edgeId).s(Array.isArray(ud.slabIds) ? (ud.slabIds as string[]).join('\u0001') : '-')
+      const g = m.geometry as THREE.BufferGeometry | undefined
+      if (g) {
+        const at = g.getAttribute('position') as THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined
+        const ix = g.getIndex()
+        h.f(rz9Id(g)).f(rz9Id(at))
+        if (at) h.f((at as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute ? (at as THREE.InterleavedBufferAttribute).data.version : (at as THREE.BufferAttribute).version).f(at.count).f(at.itemSize).f(rz9Id((at as THREE.BufferAttribute).array))
+        h.f(rz9Id(ix))
+        if (ix) h.f(ix.version).f(ix.count).f(rz9Id(ix.array))
+        h.f(g.drawRange.start).f(g.drawRange.count).f(g.groups.length)
+        for (const gr of g.groups) h.f(gr.start).f(gr.count).f(gr.materialIndex ?? -1)
+        rz9Ball(h, g.boundingSphere)
+        rz9Box(h, g.boundingBox)
+        const ma = g.morphAttributes.position
+        h.f(ma ? ma.length : -1).f(g.morphTargetsRelative ? 1 : 0)
+      } else h.s('nogeo')
+      const mats = Array.isArray(m.material) ? m.material : [m.material]
+      h.f(Array.isArray(m.material) ? mats.length : -1)
+      for (const mt of mats) h.f(rz9Id(mt)).f(mt ? mt.side : -1)
+      if (m.morphTargetInfluences) h.m(m.morphTargetInfluences)
+      else h.s('nomorph')
+      const im = o as unknown as { isInstancedMesh?: boolean; count: number; instanceMatrix: THREE.BufferAttribute; boundingSphere: THREE.Sphere | null; isSkinnedMesh?: boolean }
+      if (im.isInstancedMesh) {
+        h.f(im.count).f(rz9Id(im.instanceMatrix)).f(im.instanceMatrix.version)
+        rz9Ball(h, im.boundingSphere)
+      } else h.s('noinst')
+      h.f(im.isSkinnedMesh ? 1 : 0)
+    }
+    return h.hex()
+  }
+  function rz9Wm(): string {
+    const h = new Rz9H().f(pickables.length)
+    for (const o of pickables) h.m(o.matrixWorld.elements)
+    return h.m(world.matrixWorld.elements).hex()
+  }
+  function rz9Wl(): string {
+    const h = new Rz9H()
+    const seen = new Set<THREE.Object3D>()
+    for (const o0 of [...pickables, world]) {
+      for (let p: THREE.Object3D | null = o0; p && !seen.has(p); p = p.parent) {
+        seen.add(p)
+        h.f(rz9Id(p)).f(rz9Id(p.parent)).v(p.position).f(p.quaternion.x).f(p.quaternion.y).f(p.quaternion.z).f(p.quaternion.w).v(p.scale).f(p.matrixAutoUpdate ? 1 : 0)
+        if (!p.matrixAutoUpdate) h.m(p.matrix.elements)
+      }
+    }
+    return h.hex()
+  }
+  function rz9Wb(): string {
+    const h = new Rz9H().m(pickBalls).m(pickFrom).f(pickGroups.length)
+    for (const g of pickGroups) {
+      rz9Ball(h, g.ball)
+      h.m(g.members)
+    }
+    return h.hex()
+  }
+  function rz9Wn(): string {
+    const h = new Rz9H().f(nodes.size)
+    for (const n of nodes.values()) h.s(n.id).v(n.group.position)
+    h.f(edges.size)
+    for (const e of edges.values()) {
+      h.s(e.id).f(e.reach).v(e.curve.v0).v(e.curve.v2).f(e.path.length)
+      for (const p of e.path) h.v(p)
+    }
+    return h.hex()
+  }
+  function rz9Wc(): string {
+    const h = new Rz9H().f(pickables.length)
+    for (const o of pickables) {
+      const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
+      const at = g ? g.getAttribute('position') as THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined : undefined
+      if (at) {
+        if ((at as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) {
+          for (let i = 0; i < at.count; i++) h.f(at.getX(i)).f(at.getY(i)).f(at.getZ(i))
+        } else h.m((at as THREE.BufferAttribute).array as ArrayLike<number>)
+      } else h.s('noat')
+      const ix = g ? g.getIndex() : null
+      if (ix) h.m(ix.array as ArrayLike<number>)
+      else h.s('noix')
+      const im = o as unknown as { isInstancedMesh?: boolean; instanceMatrix: THREE.BufferAttribute }
+      if (im.isInstancedMesh) h.m(im.instanceMatrix.array as ArrayLike<number>)
+    }
+    return h.hex()
+  }
+  function rz9E(ends: LineEnd[]): string {
+    const h = new Rz9H().f(ends.length)
+    for (const end of ends) {
+      h.s(end.node.id).f(end.probes.length)
+      for (const p of end.probes) h.v(p)
+      rz9Ball(h, end.ball)
+    }
+    return h.hex()
+  }
+  /** The search-level inputs of a search for line `e` from `from` (lineSearch, as it reads them before its looks). */
+  function rz9S(e: EdgeRec, from: THREE.Vector3): string {
+    const h = new Rz9H().s(e.id).v(e.curve.v0).v(e.curve.v1).v(e.curve.v2).f(e.reach).f(e.path.length)
+    for (const p of e.path) h.v(p)
+    const hh = sideOf(from)
+    const along = e.curve.v2.clone().sub(e.curve.v0).setY(0)
+    if (along.lengthSq() > 1e-6) {
+      const side = new THREE.Vector3(along.z, 0, -along.x).normalize()
+      hh.copy(side.dot(hh) < 0 ? side.negate() : side)
+    }
+    h.v(hh).f(fitFov()).f(fitAspect()).f(overviewDist).f(controls.maxDistance).f(labelScale)
+    h.f(nodes.size)
+    for (const n of nodes.values()) h.s(n.id).v(n.anchor).f(n.height).f(n.orb ? 1 : 0).f(n.floors.length).v(n.group.position)
+    return h.s(rz9E(lineEnds(e))).hex()
+  }
+  /** One look's key: [t, src, P, M, E, Va, Vp, Wg, Wm, Wb, Wn] (each digest interned by part). */
+  function rz9Key(ends: LineEnd[], eye: THREE.Vector3, target: THREE.Vector3, most: number, a: FreeArea, src: number | string): Array<number | string> {
+    const r = rz9()
+    return [Math.round(performance.now() * 100) / 100, src, rz9Ix(r, 'P', new Rz9H().v(eye).v(target).hex()), most, rz9Ix(r, 'E', rz9E(ends)), rz9Ix(r, 'Va', rz9Va(a)), rz9Ix(r, 'Vp', rz9Vp(scout)),
+      rz9Ix(r, 'Wg', rz9Wg()), rz9Ix(r, 'Wm', rz9Wm()), rz9Ix(r, 'Wb', rz9Wb()), rz9Ix(r, 'Wn', rz9Wn())]
+  }
+  /** The look's record; `keyMs`: the key's own ms (already counted in self), with this record's added. */
+  function rz9Done(key: Array<number | string> | null, hidden: number, ends: string, rays: number, keyMs: number): void {
+    const t0 = performance.now()
+    const r = rz9()
+    const rec: Array<number | string> | null = key ? [...key, hidden, ends, rays, 0] : null
+    if (rec && r.L.length < RZ9_LOOKS) r.L.push(rec)
+    else if (rec) r.cutL++
+    const ms = performance.now() - t0
+    r.self += ms
+    if (rec) rec[14] = Math.round((keyMs + ms) * 1000) / 1000
+  }
+  /** A timeline sample: [t, kind, job, Va, Vp, Wg, Wl, Wm, Wn, S, Wc, ms] (Wc -1 at frames; S -1 with no line). */
+  function rz9Tick(kind: string, job: number, e: EdgeRec | null, from: THREE.Vector3 | null): void {
+    const t0 = performance.now()
+    const r = rz9()
+    try {
+      if (r.T.length >= RZ9_TICKS) { r.cutT++; return }
+      const a = areaFor(true)
+      rz9Cam.near = scout.near
+      rz9Cam.far = scout.far
+      lens(rz9Cam, a)
+      r.T.push([Math.round(t0 * 100) / 100, kind, job, rz9Ix(r, 'Va', rz9Va(a)), rz9Ix(r, 'Vp', rz9Vp(rz9Cam)), rz9Ix(r, 'Wg', rz9Wg()), rz9Ix(r, 'Wl', rz9Wl()), rz9Ix(r, 'Wm', rz9Wm()), rz9Ix(r, 'Wn', rz9Wn()),
+        e && from ? rz9Ix(r, 'S', rz9S(e, from)) : -1, kind === 'f' ? -1 : rz9Ix(r, 'Wc', rz9Wc()), 0])
+      const last = r.T[r.T.length - 1]
+      last[11] = Math.round((performance.now() - t0) * 1000) / 1000
+    } catch {
+      r.err++
+    } finally {
+      r.self += performance.now() - t0
+    }
+  }
   /** A line's end as its close-up tests it: the building or orb, its probe points (lineProbes) and a ball holding them all. */
   interface LineEnd { node: NodeRec; probes: THREE.Vector3[]; ball: THREE.Sphere }
   /**
@@ -2243,6 +2490,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     scout.up.copy(camera.up)
     scout.lookAt(target)
     scout.updateMatrixWorld()
+    const rz9T0 = performance.now()
+    const rz9W = rz9Why
+    rz9Why = ''
+    const rz9C0 = rz3().ray.calls
+    let rz9K: Array<number | string> | null = null
+    try { rz9K = rz9Key(ends, eye, target, most, a, rz8c ? (rz8c.s as Rz8Search).job : (rz9W || 'x')) } catch { rz9().err++ }
+    const rz9KeyMs = performance.now() - rz9T0
+    rz9().self += rz9KeyMs
+    const rz9Ends: string[] = []
     // Where each end falls in the free area first (cheap), then the clicks there (rays).
     const spots = ends.map((end) => end.probes.flatMap((p) => {
       scoutPt.copy(p).project(scout)
@@ -2251,6 +2507,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let hidden = spots.filter((sp) => sp.length === 0).length
     if (hidden > 0) {
       if (rz8c) rz8Look(rz8c, most, ends.length, 0, -1, -1, hidden, '')
+      rz9Done(rz9K, hidden, 'pre:' + spots.map((sp) => sp.length).join(','), 0, rz9KeyMs)
       return hidden
     }
     for (let k = 0; k < ends.length && hidden < most; k++) {
@@ -2284,12 +2541,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       })
       if (!shows) hidden++
       if (rz8c) rz8Ends.push(`${spots[k].length}:${rz8Shown}`)
+      rz9Ends.push(`${spots[k].length}:${rz8Shown}`)
     }
     if (rz8c) {
       const rz8T = performance.now()
       rz8Look(rz8c, most, ends.length, rz8Rays, rz8Strict, rz8Relax, hidden, rz8Ends.join(' '))
       ;(rz8c.s as Rz8Search).self += performance.now() - rz8T
     }
+    rz9Done(rz9K, hidden, rz9Ends.join(' '), rz3().ray.calls - rz9C0, rz9KeyMs)
     return hidden
   }
 
@@ -2361,6 +2620,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     dropLineJob() // a search owed in the old city
   }
   function lineShot(e: EdgeRec, from: THREE.Vector3): Shot {
+    rz9Line = e
+    rz9From = from.clone()
     const key = lineShotKey(e.id, layoutVersion)
     const kept = lineShots.get(key)
     if (kept) {
@@ -2438,6 +2699,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let begun = false
     const slice = (): void => {
       const rz0 = performance.now()
+      const rz9S0 = rz9().self
       let rzLast = false
       let rzGuard = -1
       const rzRayMs0 = rz3().ray.ms
@@ -2453,6 +2715,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         if (nearAudit.retakes > rzK) rz5().retakes++
       }
       begun = true
+      rz9Tick('l', rzJob, e, from)
       rz8Job = rzJob // (a search reads it as it starts, on its first slice)
       const t0 = performance.now()
       let s = job.it.next()
@@ -2476,7 +2739,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       } finally {
         const rzEnd = performance.now()
         const rzS = { ms: rzEnd - rz0, guard: rzGuard, rayMs: rz3().ray.ms - rzRayMs0, rays: rz3().ray.calls - rzRays0 }
-        rz3().tasks.push({ kind: 'slice', start: rz0, ms: rzS.ms, job: rzJob, last: rzLast, guard: rzS.guard, rayMs: rzS.rayMs, rays: rzS.rays } as Rz3['tasks'][number])
+        rz3().tasks.push({ kind: 'slice', start: rz0, ms: rzS.ms, job: rzJob, last: rzLast, guard: rzS.guard, rayMs: rzS.rayMs, rays: rzS.rays, r9: rz9().self - rz9S0 } as Rz3['tasks'][number])
         rz6().lastSliceEnd = rzEnd
         rz6().lastSlice = rzS
       }
@@ -2498,8 +2761,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function keptLookHolds(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
     scene.updateMatrixWorld()
     takePickBalls()
-    return !insideAny(shot.pos) && clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>) &&
+    rz9Why = 'k'
+    const rz9R = !insideAny(shot.pos) && clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>) &&
       endsHidden(lineEnds(e), shot.pos, shot.target, 1) === 0
+    rz9Why = ''
+    return rz9R
   }
   /** The buildings or orbs at a line's two ends, with the points a click on each is looked for at (endsHidden). */
   function lineEnds(e: EdgeRec): LineEnd[] {
@@ -2972,6 +3238,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const r6 = rz6()
     const fr = r6.frames.filter((f) => f <= t0)
     r6.resizes.push({ t0, ms: rzMs, timed, job: lineJob !== null, rayMs: rz3().ray.ms - rzRayMs0, rays: rz3().ray.calls - rzRays0, parts: rz6Parts, sinceSlice: r6.lastSliceEnd < 0 ? -1 : t0 - r6.lastSliceEnd, lastSlice: r6.lastSlice, framePrev: fr.length ? t0 - fr[fr.length - 1] : -1 })
+    rz9Tick('r', -1, rz9Line, rz9From)
   }
   /**
    * The drawing buffer for a new size: at once before the view has drawn, or from or to an empty view (a pane hidden or
@@ -3020,6 +3287,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       settleCheck()
       wake()
       } finally {
+        rz9Tick('s', -1, rz9Line, rz9From)
         rz3().tasks.push({ kind: 'settle', start: rz0, ms: performance.now() - rz0, job: 0, last: false })
       }
     }, BUFFER_SETTLE_MS)
@@ -3622,6 +3890,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
   function animate(): void {
     if (rz6().frames.length < 4000) rz6().frames.push(performance.now())
+    if (rz9Line) rz9Tick('f', -1, rz9Line, rz9From)
     raf = 0
     // A pane hidden (no size) draws nothing: the resize observer wakes it when it shows again.
     if (host.clientWidth === 0 || host.clientHeight === 0) return
