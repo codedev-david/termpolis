@@ -8,9 +8,10 @@ import { BUFFER_SETTLE_MS, createThreeRenderer, SEARCH_SLICE_MS, type ThreeRende
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { focusOpacity } from '../../../src/renderer/src/world/engine/interaction'
 import { LABEL_MIN_OPACITY } from '../../../src/renderer/src/world/engine/viewMath'
+import { nearAudit, rangesOpen } from '../../../src/renderer/src/world/engine/nearRaycast'
 import type { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import {
-  atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, labelsOf, makeHost, orb, resizeHost, sceneOf, smallCity, smallText,
+  atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, FakeWebGLRenderer, floorsOf, labelsOf, makeHost, orb, resizeHost, sceneOf, smallCity, smallText,
   withHarness, withData, worldOf,
 } from './threeHarness'
 
@@ -1518,6 +1519,76 @@ describe('threeRenderer line close-up, kept across resizes', () => {
         settle()
         expect(r.motionState().flight.active).toBe(false)
         bothEnds(r, '440x600')
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    // ---- R5, near picking (approved 2026-12-04): each pick shape tested in its pieces near the sight line ----
+    it('R5: an owed search tests the pick tubes in their pieces near each sight line, picks as the full test does, and every frame between its slices finds the ranges put back', async () => {
+      const posted = scheduler()
+      const { r } = await owedSearch()
+      const raycast = THREE.Mesh.prototype.raycast
+      const ranged: number[] = []
+      const cast = vi.spyOn(THREE.Mesh.prototype, 'raycast').mockImplementation(function (this: THREE.Mesh, rc: THREE.Raycaster, out: THREE.Intersection[]) {
+        if (this.geometry.drawRange.count !== Infinity) ranged.push(this.geometry.drawRange.count)
+        raycast.call(this, rc, out)
+      })
+      const render = FakeWebGLRenderer.prototype.render
+      const open: number[] = []
+      const drawn = vi.spyOn(FakeWebGLRenderer.prototype, 'render').mockImplementation(function (this: FakeWebGLRenderer, scene: THREE.Object3D, camera: THREE.Camera) {
+        open.push(rangesOpen())
+        render.call(this, scene, camera)
+      })
+      const calls = nearAudit.calls
+      const misses = nearAudit.misses
+      nearAudit.check = true
+      try {
+        // A slice at a time, the clock moving past SEARCH_SLICE_MS at each read (one step a slice), a frame drawn after each.
+        clock(SEARCH_SLICE_MS + 1)
+        let k = 0
+        for (; posted.length > 0 && k < 2000; k++) {
+          one(posted)
+          r.setHovered(k % 2 === 0 ? 'q' : null)
+          h.frames.step()
+        }
+        clock(0)
+        expect(posted).toHaveLength(0)
+        expect(k).toBeGreaterThanOrEqual(2) // the search ran in more than one slice, a frame between them
+        expect(nearAudit.calls - calls).toBeGreaterThan(0) // its clicks were tested near
+        expect(nearAudit.misses - misses).toBe(0) // and each picked what the full test picks
+        expect(ranged.length).toBeGreaterThan(0) // a pick shape was tested in pieces
+        expect(open.length).toBeGreaterThan(0)
+        expect(open.filter((n) => n !== 0)).toEqual([]) // no frame drawn with a range open
+        sceneOf().traverse((o) => {
+          const m = o as THREE.Mesh
+          if (m.isMesh) expect([m.geometry.drawRange.start, m.geometry.drawRange.count], m.name).toEqual([0, Infinity])
+        })
+        r.setHovered(null)
+        settle()
+        expect(r.motionState().flight.active).toBe(false)
+        bothEnds(r, '440x600')
+      } finally {
+        nearAudit.check = false
+        cast.mockRestore()
+        drawn.mockRestore()
+        r.dispose()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it.each([false, true])('R5: a pick shape moved between two slices of an owed search (moved: %s) has its balls taken again before the next slice, and only then', async (moved) => {
+      const posted = scheduler()
+      const { r } = await owedSearch()
+      try {
+        setUp(posted) // its setup takes the balls of the world as it stands
+        const retakes = nearAudit.retakes
+        if (moved) floorsOf(worldOf(sceneOf()), 't')[0].position.x += 0.25 // a tower's floor eases between the slices
+        expect(run(posted)).toBe(1) // the rest of it, the clock standing still
+        expect(nearAudit.retakes - retakes).toBe(moved ? 1 : 0)
       } finally {
         r.dispose()
         vi.useRealTimers()
