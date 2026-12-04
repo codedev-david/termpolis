@@ -247,6 +247,54 @@ export const BUFFER_SETTLE_MS = 150
 // RZAB3, NEVER LANDS (OPENDIFF, symmetric in both arms): each settle task's and each search slice's own ms, from the
 // task's first line to its last (a slice's ms takes in the job's completion: keepSearch, the refit and wake).
 type Rz3 = { tasks: Array<{ kind: 'settle' | 'slice'; start: number; ms: number; job: number; last: boolean }>; jobs: { started: number; done: number; staleSlices: number }; pending: () => boolean }
+// DIAG-E, NEVER LANDS (OPENDIFF, logging only): each line search, cut into steps; each step's ms and the ms of the
+// functions it called (phases, counted only while a step is open); each resize's own ms; the frames' starts; each check
+// of a kept look.
+type DgStep = { k: string; t0: number; ms: number; ph: Record<string, number> }
+type DgSearch = { id: number; mode: string; start: number; end: number; done: boolean; clear: boolean | null; steps: DgStep[] }
+type DgLog = { n: number; mode: string; next: string; cur: DgStep | null; at: DgSearch | null; searches: DgSearch[]; resizes: Array<{ start: number; ms: number; timed: boolean }>; frames: number[]; holds: Array<{ start: number; ms: number; ok: boolean }>; reset: () => void }
+function dgE(): DgLog {
+  const g = globalThis as unknown as { __de?: DgLog }
+  if (!g.__de) {
+    const d: DgLog = { n: 0, mode: 'job', next: 'setup', cur: null, at: null, searches: [], resizes: [], frames: [], holds: [], reset: () => { d.searches = []; d.resizes = []; d.frames = []; d.holds = [] } }
+    g.__de = d
+  }
+  return g.__de
+}
+function dgT<T>(k: string, f: () => T): T {
+  const st = dgE().cur
+  if (!st) return f()
+  const t0 = performance.now()
+  try {
+    return f()
+  } finally {
+    st.ph[k] = (st.ph[k] ?? 0) + performance.now() - t0
+  }
+}
+function dgOpen(mode: string): DgSearch {
+  const d = dgE()
+  const sr: DgSearch = { id: ++d.n, mode, start: performance.now(), end: 0, done: false, clear: null, steps: [] }
+  d.searches.push(sr)
+  return sr
+}
+function dgBegin(sr: DgSearch, k: string): void {
+  const d = dgE()
+  d.at = sr
+  d.cur = { k, t0: performance.now(), ms: 0, ph: {} }
+}
+function dgEnd(): void {
+  const d = dgE()
+  const st = d.cur
+  if (!st) return
+  st.ms = performance.now() - st.t0
+  d.cur = null
+  d.at?.steps.push(st)
+}
+function dgClose(sr: DgSearch, clear: boolean): void {
+  sr.done = true
+  sr.end = performance.now()
+  sr.clear = clear
+}
 function rz3(): Rz3 {
   const g = globalThis as unknown as { __rz3?: Rz3 }
   if (!g.__rz3) g.__rz3 = { tasks: [], jobs: { started: 0, done: 0, staleSlices: 0 }, pending: () => false }
@@ -1867,6 +1915,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * back, which makes the same pixels taller in the world, so the room is worked out again at each new distance.
    */
   function withNameRoom<T extends { dist: number }>(pts: V3[], names: V3[], dir: THREE.Vector3, fit: (all: V3[]) => T): T {
+    return dgT('fit', () => withNameRoomDG(pts, names, dir, fit))
+  }
+  function withNameRoomDG<T extends { dist: number }>(pts: V3[], names: V3[], dir: THREE.Vector3, fit: (all: V3[]) => T): T {
     const a = areaFor(true)
     const perDist = (NAME_ROOM_PX * labelScale / Math.max(1, height - a.top - a.bottom)) * 2 * Math.tan(THREE.MathUtils.degToRad(fitFov()) / 2) / Math.max(0.1, Math.hypot(dir.x, dir.z))
     let got = fit(pts)
@@ -1887,6 +1938,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
 
   /** Whether a camera at `p` would stand inside a building or an orb (or just above its roof). */
   function insideAny(p: THREE.Vector3): boolean {
+    return dgT('inside', () => insideAnyDG(p))
+  }
+  function insideAnyDG(p: THREE.Vector3): boolean {
     for (const n of nodes.values()) {
       const g = n.group.position
       const reach = n.orb ? ORB_R + 1.5 : FLOOR_W + 1.5
@@ -1902,6 +1956,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * nothing but the walls next to it, or the underside of the lines passing just over it.
    */
   function clearOf(eye: THREE.Vector3, target: THREE.Vector3, skip: EdgeRec, balls: Map<EdgeRec, THREE.Sphere>): boolean {
+    return dgT('clear', () => clearOfDG(eye, target, skip, balls))
+  }
+  function clearOfDG(eye: THREE.Vector3, target: THREE.Vector3, skip: EdgeRec, balls: Map<EdgeRec, THREE.Sphere>): boolean {
     const need = eye.distanceTo(target) * LINE_CLEAR
     for (const e of edges.values()) {
       // A line whose bounds stay `need` away has no point nearer: only a line near the eye is walked point by point.
@@ -1967,6 +2024,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let pickGroups: Array<{ ball: THREE.Sphere; members: number[] }> = []
   const pickBall = new THREE.Sphere()
   function takePickBalls(): void {
+    dgT('pick', () => takePickBallsDG())
+  }
+  function takePickBallsDG(): void {
     const own = pickables.map((o) => chunksOf((o as THREE.Mesh).geometry))
     pickFrom = new Int32Array(pickables.length + 1)
     own.forEach((c, i) => { pickFrom[i + 1] = pickFrom[i] + c.length / 4 })
@@ -2011,6 +2071,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * end's ball (its centre, its radius) holds the list for each of its points: that one is taken once per end.
    */
   function pickablesToward(eye: THREE.Vector3, to: THREE.Vector3, reach: number, among: number[] | null): number[] {
+    return dgT('ends.near', () => pickablesTowardDG(eye, to, reach, among))
+  }
+  function pickablesTowardDG(eye: THREE.Vector3, to: THREE.Vector3, reach: number, among: number[] | null): number[] {
     const dx = to.x - eye.x
     const dy = to.y - eye.y
     const dz = to.z - eye.z
@@ -2036,6 +2099,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * line in front of it: the promise of a line's close-up, both ends in view beside the card.
    */
   function endsHidden(ends: LineEnd[], eye: THREE.Vector3, target: THREE.Vector3, most: number): number {
+    return dgT('ends', () => endsHiddenDG(ends, eye, target, most))
+  }
+  function endsHiddenDG(ends: LineEnd[], eye: THREE.Vector3, target: THREE.Vector3, most: number): number {
     const a = areaFor(true)
     lens(scout, a)
     scout.position.copy(eye)
@@ -2070,6 +2136,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * Worked out for each building at once, not step by step: a sight line thousands of units long costs no more.
    */
   function inSight(eye: THREE.Vector3, p: THREE.Vector3): boolean {
+    return dgT('sight', () => inSightDG(eye, p))
+  }
+  function inSightDG(eye: THREE.Vector3, p: THREE.Vector3): boolean {
     const edge = 1 / Math.max(8, Math.ceil(eye.distanceTo(p) / (FLOOR_W * 0.4)))
     const dx = p.x - eye.x
     // (the tiny shares keep a level or upright sight line from dividing by nothing)
@@ -2164,6 +2233,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * would search again, on every check, for a look the search already found the best.
    */
   function keptLookHolds(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
+    const t0 = performance.now()
+    const ok = keptLookHoldsDG(kept, e, shot)
+    dgE().holds.push({ start: t0, ms: performance.now() - t0, ok })
+    return ok
+  }
+  function keptLookHoldsDG(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
     scene.updateMatrixWorld()
     takePickBalls()
     return !insideAny(shot.pos) && clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>) &&
@@ -2193,11 +2268,27 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /** The search's shot, whether it shows both ends beside the card (`clear`), and the lines' balls it tested clearance against. */
   function searchLineShot(e: EdgeRec, from: THREE.Vector3): Shot & { clear: boolean; balls: Map<EdgeRec, THREE.Sphere> } {
-    scene.updateMatrixWorld()
+    const sr = dgOpen('sync')
+    dgBegin(sr, 'setup')
+    const r = searchLineShotDG(e, from)
+    dgEnd()
+    dgClose(sr, r.clear)
+    return r
+  }
+  function dgMark(k: string): void {
+    const sr = dgE().at
+    dgEnd()
+    if (sr) dgBegin(sr, k)
+  }
+  function searchLineShotDG(e: EdgeRec, from: THREE.Vector3): Shot & { clear: boolean; balls: Map<EdgeRec, THREE.Sphere> } {
+    dgT('mw', () => scene.updateMatrixWorld())
     takePickBalls()
-    const balls = new Map<EdgeRec, THREE.Sphere>()
-    for (const o of edges.values()) balls.set(o, new THREE.Sphere().setFromPoints(o.path))
-    const { pts, names } = lineFrame(e)
+    const balls = dgT('balls', () => {
+      const m = new Map<EdgeRec, THREE.Sphere>()
+      for (const o of edges.values()) m.set(o, new THREE.Sphere().setFromPoints(o.path))
+      return m
+    })
+    const { pts, names } = dgT('frame', () => lineFrame(e))
     const lineFit = (dir: THREE.Vector3): ReturnType<typeof fitView> => withNameRoom(pts.concat(names), names, dir, (all) => fitView(all, [dir.x, dir.y, dir.z], fitFov(), fitAspect(), CLOSE_UP_MARGIN, CLOSE_UP_MIN))
     const h = sideOf(from)
     const along = e.curve.v2.clone().sub(e.curve.v0).setY(0)
@@ -2216,6 +2307,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const toward = eye.clone().sub(c).setY(0).normalize() // (a zero vector stays zero)
       return c.clone().addScaledVector(toward, FLOOR_W * 0.5 + 0.3).setY(c.y + m.height * 0.6)
     })]
+    dgMark('near')
     // From the camera's side of the line first, then from the other side, before climbing out of
     // reach: towers that hide the line from one side seldom hide it from both.
     for (const across of along.lengthSq() > 1e-6 ? [h, h.clone().negate()] : [h]) {
@@ -2228,6 +2320,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         while (dist < far && insideAny(target.clone().addScaledVector(dir, dist))) dist *= 1.15
         // Step back a little (never past `far`) before climbing: a few metres more often clears the towers.
         for (const back of LINE_BACKS) {
+          dgMark('near')
           const eye = target.clone().addScaledVector(dir, Math.min(dist * back, far))
           if (!insideAny(eye) && clearOf(eye, target, e, balls) && seen(eye).every((p) => inSight(eye, p)) && endsHidden(ends, eye, target, 1) === 0) return { pos: eye, target, clear: true, balls }
         }
@@ -2250,6 +2343,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const fit = lineFit(dir)
         const target = new THREE.Vector3(fit.target[0], fit.target[1], fit.target[2])
         for (const dist of backOffs(fit.dist, controls.maxDistance, LINE_BACK_STEP, LINE_BACK_MOST)) {
+          dgMark('wide')
           const eye = target.clone().addScaledVector(dir, dist)
           // Clear of every roof, as in the near search: an eye grazing a roof whites the picture out.
           if (insideAny(eye) || !clearOf(eye, target, e, balls)) continue
@@ -2325,6 +2419,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * framing is tried before the flight). The scene's matrices must be current.
    */
   function rayHit(cam: THREE.Camera, ndcX: number, ndcY: number, objs: THREE.Object3D[] = pickables): RenderPick | null {
+    return dgT('ends.ray', () => rayHitDG(cam, ndcX, ndcY, objs))
+  }
+  function rayHitDG(cam: THREE.Camera, ndcX: number, ndcY: number, objs: THREE.Object3D[] = pickables): RenderPick | null {
     mouse.set(ndcX, ndcY)
     ray.setFromCamera(mouse, cam)
     // Hits come nearest first. The nearest one wins, except that a node just behind an edge's
@@ -2589,7 +2686,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const timed = presented > 0
     const t0 = performance.now()
     resizeNow(timed)
-    if (timed) resizeWorstMs = Math.max(resizeWorstMs, performance.now() - t0)
+    const dgMs = performance.now() - t0
+    dgE().resizes.push({ start: t0, ms: dgMs, timed })
+    if (timed) resizeWorstMs = Math.max(resizeWorstMs, dgMs)
   }
   /**
    * The drawing buffer for a new size: at once before the view has drawn, or from or to an empty view (a pane hidden or
@@ -3219,6 +3318,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
   function animate(): void {
+    dgE().frames.push(performance.now())
     raf = 0
     // A pane hidden (no size) draws nothing: the resize observer wakes it when it shows again.
     if (host.clientWidth === 0 || host.clientHeight === 0) return
