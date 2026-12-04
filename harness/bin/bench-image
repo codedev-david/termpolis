@@ -39,7 +39,7 @@ if [ -n "$deb" ]; then
   echo "deb sha256: $(sha256sum "$ctx/pkg/termpolis.deb" | cut -d' ' -f1)"
 fi
 
-timeout 3600 docker build --progress=plain -t "bench:$tag" \
+timeout 3600 docker build -t "bench:$tag" \
   --label "bench.deb_label=$label" --label "bench.claude_code=$ccv" \
   --build-arg CLAUDE_CODE_VERSION="$ccv" --build-arg DEB_LABEL="$label" "$ctx"
 echo "image bench:$tag id $(docker image inspect -f '{{.Id}}' "bench:$tag")"
