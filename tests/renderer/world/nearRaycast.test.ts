@@ -346,7 +346,7 @@ describe('nearRaycast: pieces, balls and ranges', () => {
     const balls = new Float64Array(4 * 40)
     for (let j = 0; j < balls.length; j += 4) balls.set([rnd() * 20 - 10, rnd() * 20 - 10, rnd() * 20 - 10, rnd() * 3], j)
     let some = 0
-    for (let n = 0; n < 200; n++) {
+    for (let n = 0; n < 1500; n++) { // (1500 seeded sight lines: 78 of them near more than one piece)
       const a = new THREE.Vector3(rnd() * 30 - 15, rnd() * 30 - 15, rnd() * 30 - 15)
       const b = new THREE.Vector3(rnd() * 30 - 15, rnd() * 30 - 15, rnd() * 30 - 15)
       const reach = rnd()
@@ -361,7 +361,7 @@ describe('nearRaycast: pieces, balls and ranges', () => {
       expect(piecesNear(balls, from, to, a, b, reach, true), `segment ${n}`).toEqual(want.length ? want : null)
       expect(piecesNear(balls, from, to, a, b, reach, false), `segment ${n}, the first`).toEqual(want.length ? want.slice(0, 1) : null)
     }
-    expect(some).toBeGreaterThanOrEqual(10) // (seeded: 14 segments near more than one piece)
+    expect(some).toBeGreaterThan(50)
     // A segment of no length: the distance to its one point.
     const a = new THREE.Vector3(1, 2, 3)
     expect(segmentDist2(a, a.clone(), 4, 6, 3)).toBe(25)
