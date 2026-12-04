@@ -100,6 +100,9 @@ test.beforeAll(async () => {
       TERMPOLIS_TEST_SHIM_DIR: shimDir,
       TERMPOLIS_TEST_USER_DATA_DIR: userData,
       MOCK_CLAUDE_RELAY: relayDir,
+      // Every word gap drawn as a move to a column, as Claude Code 2.1.336 draws on Linux and macOS:
+      // the relay must read the handoff id out of that, not only out of literal spaces.
+      MOCK_CLAUDE_DRAW: 'cha',
       PATH: `${shimDir}${sep}${process.env.PATH ?? ''}`,
     },
   })
