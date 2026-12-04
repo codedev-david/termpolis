@@ -62,7 +62,7 @@ export interface WatchClient {
   add(root: string): void
   remove(root: string): void
   /** The governor's SHED pause, forwarded to the host's run gates (and replayed to a new host). */
-  setGatesPaused(paused: boolean, opts?: { staggerMs?: number }): void
+  setGatesPaused(paused: boolean, opts?: { staggerMs?: number; capMs?: number; massCapMs?: number }): void
   shutdown(): void
   stats(): WatchHostStats
   /** Tests only: the host's record (null without a host or a recorder). */
@@ -80,6 +80,8 @@ export function createWatchClient(deps: WatchClientDeps): WatchClient {
   /** What goes to the host when it is ready, in order. */
   let pending: WatchHostRequest[] = []
   let gatesPaused = false
+  /** The SHED caps the pause carried (SRCSTALL), replayed with it to a new host. */
+  let gatesCaps: { capMs?: number; massCapMs?: number } = {}
   let stopped = false
   let resync = false
   const exitTimes: number[] = []
@@ -149,7 +151,7 @@ export function createWatchClient(deps: WatchClientDeps): WatchClient {
         st.lastReadyAt = now()
         st.bootMs = typeof m.bootMs === 'number' ? m.bootMs : null
         st.rss = typeof m.rss === 'number' ? m.rss : null
-        const out: WatchHostRequest[] = gatesPaused ? [{ kind: 'gates', paused: true }] : []
+        const out: WatchHostRequest[] = gatesPaused ? [{ kind: 'gates', paused: true, ...gatesCaps }] : []
         out.push(...pending)
         pending = []
         for (const msg of out) {
@@ -206,9 +208,12 @@ export function createWatchClient(deps: WatchClientDeps): WatchClient {
     },
     setGatesPaused(paused, opts = {}) {
       gatesPaused = paused
+      gatesCaps = {}
+      if (paused && typeof opts.capMs === 'number') gatesCaps.capMs = opts.capMs
+      if (paused && typeof opts.massCapMs === 'number') gatesCaps.massCapMs = opts.massCapMs
       // Not sent to a host that is not ready: its ready sends the state as it is then.
       if (host && up && !stopped) {
-        try { host.postMessage({ kind: 'gates', paused, staggerMs: opts.staggerMs }) } catch { /* see send */ }
+        try { host.postMessage({ kind: 'gates', paused, staggerMs: opts.staggerMs, ...gatesCaps }) } catch { /* see send */ }
       }
     },
     shutdown() {

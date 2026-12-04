@@ -6,7 +6,8 @@
 // Registered here (pause = optional background work stands down; resume never bursts):
 //   watchGates           every lane-M run gate: code re-index, git-dot repaint, workflow file-trigger passes, transcript
 //                        tail reads. A gate keeps its dirty flag while paused; on resume the gates restart one
-//                        WATCH_RESUME_STAGGER_MS apart and each dirty one runs its handler once.
+//                        WATCH_RESUME_STAGGER_MS apart and each dirty one runs its handler once. While paused, a gate
+//                        holding a change runs once SHED_WATCH_CAP_MS after its first event (SRCSTALL; watchGuard.ts).
 //   memoryHost.retry     lane C's memory-host start retry waits SHED_RETRY_WAIT_MS more instead of forking now.
 //   transcript.locate    the 1.5 s look for a Claude session file that does not exist yet (claudeCodeWatcher).
 //   workflowTriggers.git the git-ref checks of the trigger supervisor's tick (never cron or time triggers).
@@ -22,6 +23,7 @@
 // report for no gain), compactSelfShard (one IPC message every 30 min; the work runs in the memory host at below-normal
 // priority) and lane B's typing trace (an instrument that stops when the loop struggles would hide its own data).
 import { registerShed as defaultRegister, type ShedHooks } from './loopGovernor'
+import { SHED_WATCH_CAP_MS, SHED_WATCH_MASS_CAP_MS } from './watchGuard'
 
 /** On SHED end the watch gates restart this far apart (a dirty gate runs one handler as it restarts). */
 export const WATCH_RESUME_STAGGER_MS = 250
@@ -29,7 +31,7 @@ export const WATCH_RESUME_STAGGER_MS = 250
 export const SHED_RETRY_WAIT_MS = 15_000
 
 export interface ShedTargets {
-  setWatchGatesPaused(paused: boolean, opts?: { staggerMs?: number }): void
+  setWatchGatesPaused(paused: boolean, opts?: { staggerMs?: number; capMs?: number; massCapMs?: number }): void
   setMemoryRetryGovernor(fn: ((ctx: { attempt: number }) => number) | null): void
   setClaudeLocatePaused(paused: boolean): void
   setTriggerGitChecksPaused(paused: boolean): void
@@ -46,7 +48,9 @@ export function registerShedTargets(
 ): () => void {
   const hooks: Record<(typeof SHED_REGISTRATION_NAMES)[number], ShedHooks> = {
     watchGates: {
-      pause: () => t.setWatchGatesPaused(true),
+      // Capped (SRCSTALL): a held change still runs once, SHED_WATCH_CAP_MS after its first event (the mass cap for a
+      // checkout), and the gate pauses again; churn (a flood, an overflow) waits for calm.
+      pause: () => t.setWatchGatesPaused(true, { capMs: SHED_WATCH_CAP_MS, massCapMs: SHED_WATCH_MASS_CAP_MS }),
       resume: () => t.setWatchGatesPaused(false, { staggerMs: WATCH_RESUME_STAGGER_MS }),
     },
     'memoryHost.retry': {

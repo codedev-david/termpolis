@@ -26,7 +26,7 @@ export type WatchHostRequest =
   | { kind: 'add'; root: string }
   | { kind: 'remove'; root: string }
   /** The event-loop governor's SHED mode reaches this process's run gates too (watchGuard.setWatchGatesPaused). */
-  | { kind: 'gates'; paused: boolean; staggerMs?: number }
+  | { kind: 'gates'; paused: boolean; staggerMs?: number; capMs?: number; massCapMs?: number }
   /** At quit, before main kills the host. */
   | { kind: 'closeAll' }
   /** Tests only: the host's record of its watches (answered with null when the host keeps none). */
@@ -90,7 +90,12 @@ export function createWatchHostHandler(deps: WatchHostHandlerDeps): WatchHostHan
           return
         case 'gates':
           if (typeof m.paused !== 'boolean') return
-          setWatchGatesPaused(m.paused, typeof m.staggerMs === 'number' ? { staggerMs: m.staggerMs } : {})
+          setWatchGatesPaused(m.paused, {
+            ...(typeof m.staggerMs === 'number' ? { staggerMs: m.staggerMs } : {}),
+            // The SHED caps (SRCSTALL); a cap that is not a number is dropped, and the gates then hold until calm.
+            ...(typeof m.capMs === 'number' ? { capMs: m.capMs } : {}),
+            ...(typeof m.massCapMs === 'number' ? { massCapMs: m.massCapMs } : {}),
+          })
           return
         case 'closeAll':
           try { registry.closeAll() } catch (e) { failed('closeAll', '', e) }

@@ -76,6 +76,9 @@ const SRC_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|cs|csx|rb|swift|tf|bicep
 const MAX_PENDING_FILES = 2048
 /** Names that appeared (maybe directories) remembered per window; more are not listed. */
 const MAX_APPEARED = 256
+/** While the event-loop governor sheds (SRCSTALL): more held names than this, or a re-sweep, is a mass change (a
+ *  checkout, a codegen), held up to SHED_WATCH_MASS_CAP_MS; fewer is the person's edit, held up to SHED_WATCH_CAP_MS. */
+export const SHED_MASS_FILES = 32
 /** Directories one listing reads at most. */
 const MAX_LIST_DIRS = 4096
 /** HOLD-B #87 (WP1 F2): full re-sweeps for learned nested repositories that may map nothing new, per watch. git never lists a
@@ -138,6 +141,9 @@ export function watchRepo(root: string, deps: WatchDeps): RepoWatcher {
   const changed = new Set<string>() // source files touched during the current debounce window
   const appeared = new Set<string>() // non-source names renamed in (maybe new directories), to list
   let overflowed = false
+  /** A storm closed the OS watch and it is back (an 'overflow' event): churn still going on, so SHED holds this
+   *  re-sweep until calm instead of capping it. Cleared by the run, like `overflowed`. */
+  let streamOverflow = false
   let closed = false
   const reindex = (files: string[]): unknown => {
     try {
@@ -221,6 +227,10 @@ export function watchRepo(root: string, deps: WatchDeps): RepoWatcher {
     now: deps.now,
     label: `code index ${root}`,
     log: deps.log,
+    shedClass: () => {
+      if (streamOverflow) return 'defer'
+      return resweep || changed.size + appeared.size > SHED_MASS_FILES ? 'mass' : 'cap'
+    },
     run: () => {
       refreshKept()
       const all = overflowed || resweep
@@ -232,6 +242,7 @@ export function watchRepo(root: string, deps: WatchDeps): RepoWatcher {
       changed.clear()
       appeared.clear()
       overflowed = false
+      streamOverflow = false
       resweep = false
       const done = names.length > 0 && deps.listSources ? listThenReindex(files, names, deps.listSources) : reindex(files)
       // A full re-sweep relists the repository: what it now maps is kept from the next event on, not the next run.
@@ -252,6 +263,7 @@ export function watchRepo(root: string, deps: WatchDeps): RepoWatcher {
       // next run re-sweeps the whole repo instead of naming files.
       if (event === 'overflow') {
         overflowed = true
+        streamOverflow = true
         gate.note()
         return
       }
