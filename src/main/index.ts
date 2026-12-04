@@ -676,6 +676,7 @@ import type { SessionData } from './types'
 import { v4 as uuidv4 } from 'uuid'
 
 import { ok, err } from './ipcResult'
+import { registerConsoleListTestIpc } from './consoleListTestIpc'
 import {
   noteTerminalClosed as remoteNoteTerminalClosed,
   noteTerminalOutput as remoteNoteTerminalOutput,
@@ -1197,6 +1198,9 @@ ipcMain.handle('terminal:shell-alone', async (_, { id }: { id?: unknown } = {}) 
   if (typeof id !== 'string' || !id) return err('Invalid terminal id')
   return ok(await terminalShellAlone(id).catch(() => null))
 })
+// E2E only (SHELLFLAKE :425): the raw console list for the shellAlone e2e, registered only in a test run that asks for it
+// (consoleListTestIpc.ts).
+registerConsoleListTestIpc(ipcMain, process.env)
 
 // HOLD-C R8 H8-7 (e): a Windows launch waits on this before it types its agent, so the console was read with the shell alone at the
 // prompt the agent's line lands at, the baseline its announce is weighed against. It reads what main already holds; it asks the OS nothing.

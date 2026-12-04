@@ -28,7 +28,7 @@ export interface SyncWholeFileIo {
 }
 import { lumopolisNonce } from './world/lumopolisOpen'
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
-import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, type InputHolder } from './shellAlone'
+import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, ownConsoleProcesses, type InputHolder } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, setHostPtyPalette, setPtyHostAppMouse, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import { openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
@@ -732,6 +732,14 @@ export function terminalShellAlone(id: string, fresh = false): Promise<boolean |
     if (alone !== null && processes.get(id) === proc) lastAlone.set(proc, { alone, askedAt })
     return alone
   })
+}
+
+/** E2E only (consoleListTestIpc.ts, SHELLFLAKE :425): the console list of terminal `id`'s shell, read fresh through the same call
+ *  shellAlone uses (pids only), and how many of those pids are the shell's own; null for no such terminal. */
+export async function terminalConsoleList(id: string): Promise<{ list: number[] | null; own: number | null } | null> {
+  const proc = processes.get(id)
+  if (!proc?.pty.pid) return null
+  return { list: await readConsoleProcessList(proc.pty.pid), own: ownConsoleProcesses(proc.executable) }
 }
 
 /** The state of terminal `id`'s verified prompt marks (shellIntegration.ts PromptState); null for no such terminal, or a shell given no

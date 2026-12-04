@@ -35,7 +35,11 @@ vi.mock('child_process', async (importOriginal) => {
   return { ...actual, execSync: vi.fn() }
 })
 // What the OS says runs in a terminal is shellAlone.test.ts's; here, only whose question it gets.
-vi.mock('../../src/main/shellAlone', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/main/shellAlone')>()), shellAlone: vi.fn(async () => true), inputHolder: vi.fn(async () => ({ shell: true })) }))
+vi.mock('../../src/main/shellAlone', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/shellAlone')>()
+  // readConsoleProcessList passes through to the real one unless a test answers it (terminalConsoleList, SHELLFLAKE :425).
+  return { ...real, shellAlone: vi.fn(async () => true), inputHolder: vi.fn(async () => ({ shell: true })), readConsoleProcessList: vi.fn(real.readConsoleProcessList) }
+})
 // The agent proof as it is, its two OS-weighing calls watched: which shell pid terminalManager hands each (the contract proof-13 rests on).
 vi.mock('../../src/main/agentProof', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/main/agentProof')>()
@@ -61,6 +65,7 @@ const {
   getTerminalPid,
   getTerminalSize,
   terminalShellAlone,
+  terminalConsoleList,
   shellAloneSince,
   computeWindowsPty,
   isShellInForeground,
@@ -74,7 +79,7 @@ const {
   noteLaunch,
   BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
-const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
+const { shellAlone, inputHolder, readConsoleProcessList } = await import('../../src/main/shellAlone')
 // The record terminalManager writes to: the instance it loaded, taken before test 4's vi.resetModules would hand a fresh one.
 const { lastForeignWrite } = await import('../../src/main/shellLine')
 const { observeHolder, announceClaim, proofView, TERMINAL_SPAWN_ENV } = await import('../../src/main/agentProof')
@@ -368,6 +373,20 @@ describe('terminalManager', () => {
   it('has no answer for a terminal it has no process for', async () => {
     expect(await terminalShellAlone('no-such-terminal')).toBeNull()
     expect(shellAlone).not.toHaveBeenCalled()
+  })
+
+  it("reads the console list of a terminal's shell fresh, and how many pids are the shell's own (e2e only, SHELLFLAKE :425)", async () => {
+    spawnTerminal('clist-1', 'C:\\Windows\\System32\\cmd.exe', '/tmp', vi.fn())
+    vi.mocked(readConsoleProcessList).mockResolvedValueOnce([12345, 999])
+    expect(await terminalConsoleList('clist-1')).toEqual({ list: [12345, 999], own: 1 })
+    expect(readConsoleProcessList).toHaveBeenCalledWith(12345)
+    vi.mocked(readConsoleProcessList).mockResolvedValueOnce(null)
+    expect(await terminalConsoleList('clist-1')).toEqual({ list: null, own: 1 })
+  })
+
+  it('has no console list for a terminal it has no process for', async () => {
+    expect(await terminalConsoleList('no-such-terminal')).toBeNull()
+    expect(readConsoleProcessList).not.toHaveBeenCalled()
   })
 
   // HOLD-C R1 F2: the usage-limit look never asks the OS (endpoint security reads a process query on a timer as discovery), but it
