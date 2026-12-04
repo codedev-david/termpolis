@@ -275,6 +275,79 @@ function rz3(): Rz3 {
   if (!g.__rz3) g.__rz3 = { tasks: [], jobs: { started: 0, done: 0, staleSlices: 0 }, pending: () => false, ray: { calls: 0, cands: 0, ms: 0 } }
   return g.__rz3
 }
+// DIAG-H, NEVER LANDS (OPENDIFF, same text in both arms): see the DIAG-H pre-registration in the ledger.
+type RzS = { f: number; gap: number; c1: number; m1: number; c2: number; m2: number; calls: number; reb: number; wall: number; rayMs: number }
+type RzH = { tri: number; reb: number; rebV: number; staleM: number; pass: number; passTri: number; slices: RzS[] }
+const rzHs: { cur: RzS | null; endAt: number; endFrame: number } = { cur: null, endAt: -1, endFrame: -1 }
+const rzSph = new THREE.Sphere()
+function rzH(): RzH {
+  const ray = rz3().ray as Rz3['ray'] & { h?: RzH }
+  if (!ray.h) {
+    ray.h = { tri: 0, reb: 0, rebV: 0, staleM: 0, pass: 0, passTri: 0, slices: [] }
+    rzHs.endAt = -1
+    rzHs.endFrame = -1
+  }
+  return ray.h
+}
+function rzPrims(o: THREE.Object3D): number {
+  const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
+  if (!g) return 0
+  const pos = g.getAttribute('position')
+  const n = g.index ? g.index.count : (pos ? pos.count : 0)
+  const im = o as unknown as { isInstancedMesh?: boolean; count: number }
+  return ((o as THREE.Mesh).isMesh ? n / 3 : n) * (im.isInstancedMesh ? im.count : 1)
+}
+function rzNull(objs: THREE.Object3D[]): Set<object> {
+  const out = new Set<object>()
+  for (const o of objs) {
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
+    if (g && g.boundingSphere === null) out.add(g)
+    const im = o as unknown as { isInstancedMesh?: boolean; boundingSphere: unknown }
+    if (im.isInstancedMesh && im.boundingSphere === null) out.add(o)
+  }
+  return out
+}
+function rzAfter(objs: THREE.Object3D[], before: Set<object>, dt: number, wray: THREE.Ray): void {
+  const h = rzH()
+  const after = rzNull(objs)
+  for (const x of before) {
+    if (after.has(x)) continue
+    h.reb++
+    const pos = (x as THREE.BufferGeometry).getAttribute ? (x as THREE.BufferGeometry).getAttribute('position') : ((x as THREE.Mesh).geometry as THREE.BufferGeometry).getAttribute('position')
+    h.rebV += pos ? pos.count : 0
+  }
+  for (const o of objs) {
+    const t = rzPrims(o)
+    h.tri += t
+    if (o.matrixWorldNeedsUpdate) h.staleM++
+    const im = o as unknown as { isInstancedMesh?: boolean; boundingSphere: THREE.Sphere | null }
+    const bs = im.isInstancedMesh ? im.boundingSphere : ((o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined)?.boundingSphere
+    if (!bs) continue
+    rzSph.copy(bs).applyMatrix4(o.matrixWorld)
+    if (rzSph.containsPoint(wray.origin) || wray.intersectsSphere(rzSph)) { h.pass++; h.passTri += t }
+  }
+  const c = rzHs.cur
+  if (c) {
+    if (c.calls < 10) { c.c1 += objs.length; c.m1 += dt } else { c.c2 += objs.length; c.m2 += dt }
+    c.calls++
+    c.reb += before.size - [...before].filter((x) => after.has(x)).length
+    c.rayMs += dt
+  }
+}
+function rzSliceStart(t: number, frame: number): RzS {
+  rzH()
+  const c: RzS = { f: rzHs.endFrame < 0 ? -1 : frame - rzHs.endFrame, gap: rzHs.endAt < 0 ? -1 : t - rzHs.endAt, c1: 0, m1: 0, c2: 0, m2: 0, calls: 0, reb: 0, wall: 0, rayMs: 0 }
+  rzHs.cur = c
+  return c
+}
+function rzSliceEnd(c: RzS, t0: number, frame: number): void {
+  const t = performance.now()
+  c.wall = t - t0
+  rzH().slices.push(c)
+  rzHs.cur = null
+  rzHs.endAt = t
+  rzHs.endFrame = frame
+}
 /**
  * The longest slice of a line close-up's search that the settle owes runs in one task (lineShot): the search goes on in
  * the tasks after the settle's, a slice each, so no task of a drag's end carries a whole search (tens of looks tried,
@@ -2192,12 +2265,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const shows = spots[k].some(([x, y, p]) => {
         // (a hair of room round the sight line: the click's ray comes back through the point with rounding)
         const objs = pickablesToward(eye, p, 1e-3 * (1 + eye.distanceTo(p)), near).map((i) => pickables[i])
+        const rzNb = rzNull(objs)
         const rzR0 = performance.now()
         const hit = rayHit(scout, x, y, objs)
+        const rzDt = performance.now() - rzR0
         const rzRay = rz3().ray
         rzRay.calls++
         rzRay.cands += objs.length
-        rzRay.ms += performance.now() - rzR0
+        rzRay.ms += rzDt
+        rzAfter(objs, rzNb, rzDt, ray.ray)
         return !!hit && hit.kind === 'node' && hit.id === node.id
       })
       if (!shows) hidden++
@@ -2345,6 +2421,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const slice = (): void => {
       const rz0 = performance.now()
       let rzLast = false
+      const rzS = rzSliceStart(rz0, frameNo)
       try {
       if (lineJob !== job) { rz3().jobs.staleSlices++; return }
       const t0 = performance.now()
@@ -2367,6 +2444,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       rz3().jobs.done++
       } finally {
         rz3().tasks.push({ kind: 'slice', start: rz0, ms: performance.now() - rz0, job: rzJob, last: rzLast })
+        rzSliceEnd(rzS, rz0, frameNo)
       }
     }
     soon(slice)
