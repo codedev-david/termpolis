@@ -1068,6 +1068,11 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await shoot(`app-map2d-${name}`)
       await pressFolded('world-map2d')
       await expect(host).toHaveCSS('visibility', 'visible')
+      // Back in 3D the city is waited for again, not skipped: still() settles only at rest, and the last frame drawn
+      // shows the camera's pose, so a flight the 2D map's pause landed is drawn where it landed, never left on a stale
+      // frame (OPENDIFF B7: rigLook has no camera only while the 3D map is hidden).
+      await still(`3D map again at ${tag}`)
+      expect.soft(rigRest(await page.evaluate(rigLook)), `3D map again at ${tag}: the last frame drawn is at the camera's pose`).toBeNull()
 
       if (width === null) {
         const askBox = page.getByPlaceholder('Ask about this project…')

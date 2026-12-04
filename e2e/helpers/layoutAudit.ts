@@ -538,11 +538,18 @@ export function rigRest(look: RigLook | null): string | null {
   return null
 }
 
-/** The world probe's camera now (rigRest's look), read in the page; null with no probe up. */
+/**
+ * The world probe's camera now (rigRest's look), read in the page; null with no probe up, or with the 3D map hidden:
+ * the 2D map hides world-canvas-host (visibility hidden) and keeps its renderer, which draws no frame while hidden, and
+ * its pause lands a flight under way where it was going (threeRenderer setPaused -> rig.land), so the camera stands
+ * where no frame was drawn. A hidden 3D map, like the 2D map it gives way to, has no camera to wait for (OPENDIFF B7).
+ */
 export function rigLook(): RigLook | null {
   type P = { drawn(): { visual: { flight: { active: boolean } }; drawnCamera: ProbeCamera | null }; cameraState(): ProbeCamera | null }
   const p = (window as unknown as { __termpolis_world?: P }).__termpolis_world
   if (!p) return null
+  const host = document.querySelector('[data-testid="world-canvas-host"]')
+  if (host && getComputedStyle(host).visibility === 'hidden') return null
   const d = p.drawn()
   return { flying: d.visual.flight.active, camera: p.cameraState(), drawn: d.drawnCamera }
 }
