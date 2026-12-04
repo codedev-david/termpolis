@@ -191,6 +191,11 @@ jobs:
         shell: bash
         env: { PQ_PARENT: bash, PQ_PARTS: 'Q1 Q2' }
         run: npx vitest run tests/components/ps108DiagQ.test.ts --retry=0 --reporter=verbose
+      # PQF2 (F2 PQ check, ruled 2026-12-04): ps108F2.test.ts alone, pwsh parent; arms S/P, then descriptive PX/PM.
+      - name: PQF2 F2 PQ check, pwsh parent
+        if: startsWith(inputs.label, 'PQF2') && matrix.os == 'windows-latest'
+        shell: pwsh
+        run: npx vitest run tests/components/ps108F2.test.ts --retry=0 --reporter=verbose
       - name: PS108 machine state after the suite
         if: always() && startsWith(inputs.label, 'PS108P') && matrix.os == 'windows-latest'
         shell: pwsh
@@ -200,7 +205,7 @@ jobs:
         shell: pwsh
         run: Get-Content (Join-Path $env:RUNNER_TEMP 'ps108-sampler.log')
       - name: Unit tests
-        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108') && !startsWith(inputs.label, 'PQ108') && !startsWith(inputs.label, 'PQQ-')
+        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108') && !startsWith(inputs.label, 'PQ108') && !startsWith(inputs.label, 'PQQ-') && !startsWith(inputs.label, 'PQF2')
         shell: bash
         env:
           FILES: ${{ inputs.files }}
