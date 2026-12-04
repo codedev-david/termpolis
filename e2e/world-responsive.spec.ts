@@ -827,7 +827,7 @@ async function glideDone(state: string): Promise<void> {
   }))
   await expect.poll(
     () => page.evaluate(() => (window as unknown as { __termpolis_world?: { drawn(): { visual: { flight: { active: boolean } } } } }).__termpolis_world?.drawn().visual.flight.active ?? false),
-    { message: `${state}: the camera's glide ends`, timeout: 15_000 * slowness },
+    { message: `${state}: the camera's glide ends`, timeout: 15_000 * slowness, intervals: [50] },
   ).toBe(false)
   await still(state)
 }
@@ -1433,6 +1433,17 @@ test.describe.serial('Lumopolis at every screen size', () => {
         }
       })
       lw.__loafObs.observe({ type: 'long-animation-frame', buffered: false })
+      // RZAB3, NEVER LANDS
+      const rzg = globalThis as unknown as { __rz3?: { tasks: unknown[] } }
+      if (rzg.__rz3) rzg.__rz3.tasks = []
+      const rw = window as unknown as { __rz3Long: number[]; __rz3LongObs?: PerformanceObserver; __rz3Up: number[]; __rz3Down: number[] }
+      rw.__rz3Long = []
+      rw.__rz3Up = []
+      rw.__rz3Down = []
+      rw.__rz3LongObs = new PerformanceObserver((list) => { for (const t of list.getEntries()) rw.__rz3Long.push(t.duration) })
+      rw.__rz3LongObs.observe({ type: 'longtask', buffered: false })
+      window.addEventListener('pointerup', () => { rw.__rz3Up.push(performance.now()) }, { capture: true })
+      window.addEventListener('pointerdown', () => { rw.__rz3Down.push(performance.now()) }, { capture: true })
       w.__worldPerf.begin()
     })
     // The frames are timed only where the page can time them: a page without long animation frames would see none.
@@ -1476,12 +1487,31 @@ test.describe.serial('Lumopolis at every screen size', () => {
     softly(after.resizeWorstMs, 'the drag resized the view, timed').toBeGreaterThan(0)
     softly(after.resizeWorstMs, 'each resize during the drag takes under 16 ms of its own').toBeLessThan(16)
     softly(after.longFrames.filter((f) => !f.still && f.ms > 200).map((f) => Math.round(f.ms)), 'no frame of the page spends over 200 ms on its own work during the drag').toEqual([])
-    await glideDone('the divider dragged')
+    try {
+      await glideDone('the divider dragged')
+    } catch (err) {
+      console.log(`[RZAB3] ${JSON.stringify(await page.evaluate((tag) => {
+    const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; ms: number; job: number; last: boolean }>; jobs: unknown; pending: () => boolean }; scheduler?: { postTask?: unknown } }
+    const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
+    return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, postTask: typeof rg.scheduler?.postTask }
+  }, 'timeout').catch(() => null))}`)
+      throw err
+    }
+    console.log(`[RZAB3] ${JSON.stringify(await page.evaluate((tag) => {
+    const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; ms: number; job: number; last: boolean }>; jobs: unknown; pending: () => boolean }; scheduler?: { postTask?: unknown } }
+    const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
+    return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, postTask: typeof rg.scheduler?.postTask }
+  }, 'glide'))}`)
     // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
     await expect.poll(() => page.evaluate(() => {
       const c = document.querySelector<HTMLCanvasElement>('[data-testid="world-canvas-host"] canvas')
       return c ? Math.abs(c.width / c.height - c.clientWidth / c.clientHeight) : Infinity
     }), { message: "the drawing buffer is fitted to the view's new shape once the drag holds still", timeout: 10_000 }).toBeLessThan(0.02)
+    console.log(`[RZAB3-ENDS] ${JSON.stringify({ out: await endsInView([from, to]), at: await page.evaluate((tag) => {
+    const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; ms: number; job: number; last: boolean }>; jobs: unknown; pending: () => boolean }; scheduler?: { postTask?: unknown } }
+    const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
+    return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, postTask: typeof rg.scheduler?.postTask }
+  }, 'ends') })}`)
     expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
     await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
     await closeCard()
