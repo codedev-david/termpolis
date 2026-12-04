@@ -28,7 +28,7 @@ export interface SyncWholeFileIo {
 }
 import { lumopolisNonce } from './world/lumopolisOpen'
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
-import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, ownConsoleProcesses, type InputHolder } from './shellAlone'
+import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, ownConsoleProcesses, shellflakeDiag, type InputHolder } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, setHostPtyPalette, setPtyHostAppMouse, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import { openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
@@ -599,6 +599,20 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
     void endTree(pid).catch(() => new Set<number>()).then((ended) => p.kill(withoutEnded(list, ended)))
   }
   void readConsoleProcessList(pid).then(finish, () => finish(null))
+}
+
+/** SHELLFLAKE :425 diag (diag branch only, never lands): every write to a terminal, when main sees it (`written`: the pty host wrote it
+ *  first, on the direct typing line), and for a lone Ctrl+C a fresh read of the console right after it. Only with
+ *  TERMPOLIS_SHELLFLAKE_DIAG_FILE set (the e2e sets it). */
+export function shellflakeWriteDiag(id: string, data: unknown, written: boolean): void {
+  if (!process.env.TERMPOLIS_SHELLFLAKE_DIAG_FILE || typeof data !== 'string') return
+  const pid = processes.get(id)?.pty.pid ?? null
+  shellflakeDiag({ src: 'write', t: Date.now(), id, pid, written, data: data.slice(0, 80) })
+  if (data !== '\x03' || !pid) return
+  setImmediate(() => {
+    const t0 = Date.now()
+    void readConsoleProcessList(pid).then((list) => shellflakeDiag({ src: 'ctrlcProbe', pid, t0, t1: Date.now(), list }), (e) => shellflakeDiag({ src: 'ctrlcProbe', pid, t0, err: String(e) }))
+  })
 }
 
 /** Every write main makes to a terminal's PTY. All but a switch's own (`own`) are recorded as the last write to the shell's line
