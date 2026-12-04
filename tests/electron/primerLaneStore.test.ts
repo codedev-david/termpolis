@@ -42,9 +42,9 @@ beforeEach(() => {
   _setEmbeddingsAvailable(false)
 })
 
-afterEach(() => {
-  _resetForTests()
-  resetMemoryCorrections()
+afterEach(async () => {
+  await _resetForTests() // waits for the store's writes still on the thread pool, so the rm below never races one
+  await resetMemoryCorrections()
   fs.rmSync(tmp, { recursive: true, force: true })
 })
 
