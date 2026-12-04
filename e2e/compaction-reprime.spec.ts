@@ -503,6 +503,72 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
     await page.evaluate((id) => (window as any).termpolis.killTerminal(id), ID)
   })
 
+  // SHELLFLAKE :425 decoy-design PROBE (probe branch only, never lands, asserts nothing). Each variant opens its own cmd.exe,
+  // waits until shellAlone says alone, takes a pid baseline through the test-only console list, writes, and reads the list
+  // (pids only) on a schedule. 'lines-ctrlc' / 'amp-ctrlc': a ~2 s ping first, a Ctrl+C once ping is listed, then reads
+  // 1, 2.5 and 4 s after it: does the timeout.exe that follows still start after a Ctrl+C on the line before it (two lines)
+  // and on the same '&' line? 'decoy-trace': the pair's decoy design (cmd /c exit, then timeout.exe on its own line), no
+  // Ctrl+C, reads back to back for 1.5 s: is the decoy listed before timeout.exe and gone soon after?
+  const TIMEOUT_LINE = '%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r'
+  const PROBES: Record<string, string> = {
+    'lines-ctrlc': 'ping -n 3 127.0.0.1 >nul\r' + TIMEOUT_LINE,
+    'amp-ctrlc': 'ping -n 3 127.0.0.1 >nul & ' + TIMEOUT_LINE,
+    'decoy-trace': 'cmd /c exit\r' + TIMEOUT_LINE,
+  }
+  for (const [variant, line] of Object.entries(PROBES)) {
+    test(`PROBE decoy design ${variant}`, async () => {
+      const out = await page.evaluate(async ({ id, variant: v, line: text }) => {
+        const api = (window as any).termpolis
+        const tc = (window as any).termpolisTestConsole
+        const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms))
+        const reads: object[] = []
+        let t0 = performance.now()
+        const read = async (tag: string): Promise<number[] | null> => {
+          const r = await tc.list(id)
+          const list = r && r.success && r.data && Array.isArray(r.data.list) ? r.data.list : null
+          reads.push({ tag, ms: Math.round(performance.now() - t0), list })
+          return list
+        }
+        const created = await api.createTerminal(id, 'cmd', 'C:\\Windows')
+        let alone: unknown = null
+        for (let i = 0; i < 40 && alone !== true; i++) {
+          const r = await api.terminalShellAlone(id)
+          alone = r && r.success ? r.data : null
+          if (alone !== true) await sleep(500)
+        }
+        const base = await read('base')
+        t0 = performance.now()
+        await api.writeToTerminal(id, text)
+        let ctrlcMs: number | null = null
+        if (v === 'decoy-trace') {
+          while (performance.now() - t0 < 1500) await read('trace')
+        } else {
+          // the Ctrl+C once a pid new since the baseline is listed (the ping), or at 1 s if none is seen
+          while (performance.now() - t0 < 1000) {
+            const l = await read('pre')
+            if (l && base && l.some((p) => !base.includes(p))) break
+            await sleep(50)
+          }
+          ctrlcMs = Math.round(performance.now() - t0)
+          await api.writeToTerminal(id, '\x03')
+          for (const at of [1000, 2500, 4000]) {
+            const wait = ctrlcMs + at - (performance.now() - t0)
+            if (wait > 0) await sleep(wait)
+            await read(`afterC+${at}`)
+          }
+        }
+        const pane = await api.readTerminalBuffer(id).then((b: any) => b && b.success && b.data ? String(b.data.output).slice(-600) : b, (e: unknown) => String(e))
+        await api.writeToTerminal(id, '\x03')
+        await sleep(300)
+        await api.writeToTerminal(id, '\x03')
+        await sleep(300)
+        await api.killTerminal(id)
+        return { variant: v, created: created && created.success, alone, base, ctrlcMs, reads, pane }
+      }, { id: `e2e-decoy-probe-${variant}`, variant, line })
+      console.log(`SHELLFLAKE-DECOY-PROBE ${JSON.stringify(out)}`)
+    })
+  }
+
   // SHELLFLAKE :425 diagnostic (diag branch only, never lands), every test of this block, pass or fail: the asks since the last
   // print (reply, and the pane on each ask that went round again), the test's write times, the pane just after the Ctrl+C,
   // the shell's pane now, the console-list counters, and the app's diag lines since the last print. Asserts nothing, waits for nothing.
