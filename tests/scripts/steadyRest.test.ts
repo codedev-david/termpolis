@@ -52,6 +52,26 @@ describe('rigLook reads the world probe', () => {
     }
     expect(rigLook()).toEqual({ flying: true, camera: cam(4), drawn: cam(3) })
   })
+
+  it('null while the 3D map is hidden (the 2D map), its look again once it shows (OPENDIFF B7)', () => {
+    ;(window as unknown as { __termpolis_world: unknown }).__termpolis_world = {
+      drawn: () => ({ visual: { flight: { active: false } }, drawnCamera: cam(3) }),
+      cameraState: () => cam(4),
+    }
+    const host = document.createElement('div')
+    host.setAttribute('data-testid', 'world-canvas-host')
+    document.body.appendChild(host)
+    try {
+      host.style.visibility = 'hidden'
+      expect(rigLook()).toBeNull()
+      // Shown again, a camera where no frame was drawn is not at rest: only the hidden map is skipped.
+      host.style.visibility = 'visible'
+      expect(rigLook()).toEqual({ flying: false, camera: cam(4), drawn: cam(3) })
+      expect(rigRest(rigLook())).toBe("the last frame drawn is not at the camera's pose")
+    } finally {
+      host.remove()
+    }
+  })
 })
 
 describe('sameRun: samples in a row that held still', () => {
