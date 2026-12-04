@@ -138,6 +138,52 @@ exit $LASTEXITCODE
   await waitWebglAnswer(page)
 })
 
+/** When test 4 wrote each file into the build folder (epoch ms), for the governor print below. */
+const folderWrites: { file: string; at: number }[] = []
+
+/** `HH:MM:SS.mmm` in local time, the clock app.log stamps its lines with (formatLogTime, src/shared/appLog.ts). */
+function logClock(t: number): string {
+  const d = new Date(t)
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`
+}
+
+/** Milliseconds since local midnight of an `HH:MM:SS.mmm` stamp, or null for any other text. */
+function clockMs(stamp: string): number | null {
+  const m = /^(\d\d):(\d\d):(\d\d)\.(\d\d\d)/.exec(stamp)
+  return m ? ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000 + Number(m[4]) : null
+}
+
+// On a failure of test 4, the loop governor's lines from app.log next to the times test 4 wrote its files (SRCSTALL,
+// carve-out OF-23): a watch event raised while the governor sheds is held until the loop is calm, so whether SHED was
+// on at a write says which stall a failure is. Read here, before afterAll deletes the user data folder. Prints only.
+// eslint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus || !testInfo.title.startsWith('4.')) return
+  let lines: string[] = []
+  try {
+    lines = fs.readFileSync(path.join(userDataDir, 'app.log'), 'utf8').split(/\r?\n/).filter((l) => l.includes('loop governor:'))
+  } catch (e) {
+    console.log(`[lumopolis-sources] ${testInfo.title}: no app.log (${String(e)})`)
+  }
+  const writes = folderWrites.map((w) => {
+    const at = clockMs(logClock(w.at)) ?? 0
+    // The last SHED on/off line stamped before the write says whether the governor was shedding then.
+    let shed = false
+    for (const l of lines) {
+      const t = clockMs(l)
+      if (t === null || t > at) continue
+      if (l.includes('loop governor: SHED on')) shed = true
+      else if (l.includes('loop governor: SHED off')) shed = false
+    }
+    return `${logClock(w.at)} wrote ${w.file} (SHED ${shed ? 'on' : 'off'} at the write)`
+  })
+  console.log(
+    `[lumopolis-sources] ${testInfo.title}: the loop governor's lines in app.log, and test 4's writes:\n` +
+      `${lines.length ? lines.join('\n') : '(no loop governor lines)'}\n${writes.length ? writes.join('\n') : '(no writes)'}`,
+  )
+})
+
 test.afterAll(async () => {
   await quitApp(app)
   for (const d of [userDataDir, project, buildDir, shimDir, emptyDir, notesDir]) {
@@ -314,6 +360,7 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
 
     // The agent's first file: the Payments part now exists in code.
     fs.mkdirSync(path.join(buildDir, 'src', 'payments'), { recursive: true })
+    folderWrites.push({ file: 'src/payments/index.ts', at: Date.now() })
     fs.writeFileSync(path.join(buildDir, 'src', 'payments', 'index.ts'), 'export function charge(cents: number): boolean {\n  return cents > 0\n}\n')
     await expect(canvasHost().locator('.lw-toast')).toHaveText(/\+1 part/, { timeout: 60_000 })
     await expect.poll(wireframes, { timeout: 30_000 }).toEqual(['catalog', 'orders', 'storefront'])
@@ -329,6 +376,7 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     expect(groundGap(builtAt, await position('d-src-payments'))).toBeLessThan(SLAB_REACH)
 
     // The agent adds a test beside it. The world recompiles, and the outline stays: the build still falls short of the plan.
+    folderWrites.push({ file: 'src/payments/index.test.ts', at: Date.now() })
     fs.writeFileSync(path.join(buildDir, 'src', 'payments', 'index.test.ts'), "import { charge } from './index'\nconsole.assert(charge(5))\n")
     // Give the watcher time to recompile with the new file.
     await page.waitForTimeout(8_000)
