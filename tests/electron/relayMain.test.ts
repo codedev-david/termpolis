@@ -226,6 +226,16 @@ describe('the context trigger', () => {
     expect(sent).toEqual([])
   })
 
+  it('tells the window the context the turn ended at, not the line it crossed', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', { ...AT, cache_read_input_tokens: 111_400 })))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    const fired = { terminalId: 'term-1', sessionId: 'sid-1', context: 131_400 }
+    expect(await m.contextTick()).toEqual([fired])
+    expect(sent).toEqual([['relay:context', fired]])
+  })
+
   it('waits for the turn to end, and background work defers it until that work is done', async () => {
     const f = join(dir, 'sid-1.jsonl')
     writeFileSync(f, jl(user('go'), turn('m1', { ...AT, cache_read_input_tokens: 110_000 }, 'tool_use')))

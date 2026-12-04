@@ -1527,6 +1527,8 @@ describe('TerminalPane', () => {
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.({ ...LONG, terminalId: 'other' }))
+      // As long as this pane's own trigger takes to show its countdown: another pane's still shows nothing.
+      await tick()
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
       act(() => feed.send?.(LONG))
       await tick()

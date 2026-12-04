@@ -52,12 +52,24 @@ const listened = channels(walk(join(SRC, 'preload')), /ipcRenderer\.on\(\s*'([^'
 // (deps.send(ACCOUNTS_IPC.terminalAccount, …) in accountsIpc.ts), through the `send` index.ts
 // gives registerAccountsIpc. Once that `send` is webContents.send, each counts as sent under the
 // name it stands for.
-const registration = /registerAccountsIpc\(ipcMain, \{([\s\S]*?)\n\}\)/.exec(readFileSync(join(SRC, 'main', 'index.ts'), 'utf8'))
-const accountsSendReachesRenderer = !!registration && /\n\s*send: \(channel, payload\) => \{ mainWindow\?\.webContents\.send\(channel, payload\) \},/.test(registration[1])
+const INDEX_SRC = readFileSync(join(SRC, 'main', 'index.ts'), 'utf8')
+const SEND_TO_WINDOW = /\n\s*send: \(channel, payload\) => \{ mainWindow\?\.webContents\.send\(channel, payload\) \},/
+const registration = /registerAccountsIpc\(ipcMain, \{([\s\S]*?)\n\}\)/.exec(INDEX_SRC)
+const accountsSendReachesRenderer = !!registration && SEND_TO_WINDOW.test(registration[1])
 if (accountsSendReachesRenderer) {
   for (const [key, file] of channels(walk(join(SRC, 'main')), /\bsend(?:\?\.)?\(\s*ACCOUNTS_IPC\.(\w+)/g)) {
     const channel = (ACCOUNTS_IPC as Record<string, string>)[key]
     if (channel && !sent.has(channel)) sent.set(channel, file)
+  }
+}
+
+// The relay (relayMain.ts, AUTORELAY 1.63.6) sends its events the same way: deps.send('relay:context', …), through
+// the `send` index.ts gives createRelayMain. Once that `send` is webContents.send, each counts as sent from relayMain.ts.
+const relayRegistration = /createRelayMain\(\{([\s\S]*?)\n\}\)/.exec(INDEX_SRC)
+const relaySendReachesRenderer = !!relayRegistration && SEND_TO_WINDOW.test(relayRegistration[1])
+if (relaySendReachesRenderer) {
+  for (const [channel, file] of channels([join(SRC, 'main', 'relayMain.ts')], /\bdeps\.send(?:\?\.)?\(\s*'([^']+)'/g)) {
+    if (!sent.has(channel)) sent.set(channel, file)
   }
 }
 
@@ -72,6 +84,11 @@ describe('IPC channel sync (main <-> preload)', () => {
   it('sends the accounts events to the renderer: index.ts gives registerAccountsIpc webContents.send', () => {
     expect(accountsSendReachesRenderer).toBe(true)
     expect(sent.get(ACCOUNTS_IPC.terminalAccount)).toBe('main/accountsIpc.ts')
+  })
+
+  it('sends the relay events to the renderer: index.ts gives createRelayMain webContents.send (AUTORELAY)', () => {
+    expect(relaySendReachesRenderer).toBe(true)
+    expect(sent.get('relay:context')).toBe('main/relayMain.ts')
   })
 
   it('every channel main sends has a listener in preload (no dead bridges)', () => {
