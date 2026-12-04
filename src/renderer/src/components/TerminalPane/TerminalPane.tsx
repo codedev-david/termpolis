@@ -56,7 +56,7 @@ import { tapOrHoldKeydownAction, tapOrHoldKeyupAction, pushToTalkMainKey, comput
 import { modelSwitchCommand } from '../../lib/modelBroker'
 import { relaunchHeld, holdTerminal, modelHoldBridge, terminalRelaunchIo } from '../../lib/modelRelaunch'
 import { claudeLaunchIn } from '../../lib/relay'
-import { autoRelayOn, startAutoRelay, startGoBack, cancelAutoRelay, clearRelayView, noteRelayKey, isUserKey, relayRunning, relayViewOf, subscribeRelayViews, type RelayResume, type RelayView } from '../../lib/autoRelay'
+import { autoRelayOn, startAutoRelay, startGoBack, cancelAutoRelay, clearRelayView, noteRelayKey, isUserKey, relayRunning, relayViewOf, subscribeRelayViews, type RelayResume } from '../../lib/autoRelay'
 import { familyOf } from '../../../../shared/agentAccounts'
 import { RelayBadge } from './RelayBadge'
 import { relaunchNotice } from '../../lib/modelRelaunchNotice'

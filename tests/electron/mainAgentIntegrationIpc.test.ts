@@ -514,7 +514,9 @@ vi.mock('../../src/main/headroomProxy/proxySupervisor', async (importOriginal) =
 })
 vi.mock('../../src/main/codexLaunch', () => ({ codexHomeRoutes: H.codexHomeRoutes }))
 // AUTORELAY (1.63.6): the real relay, with what main hands it kept, and its watch not started (no real clock here).
-const RELAY = vi.hoisted(() => ({ deps: null as any, watch: null as any }))
+// The watch starts once at startup, long before any beforeEach, and vi.clearAllMocks() there would wipe a spy's
+// calls: so its calls are kept in a plain list, as winOnHandlers keeps the window's listeners.
+const RELAY = vi.hoisted(() => ({ deps: null as any, watchCalls: [] as unknown[][] }))
 vi.mock('../../src/main/relayMain', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/main/relayMain')>()
   return {
@@ -522,7 +524,7 @@ vi.mock('../../src/main/relayMain', async (importOriginal) => {
     createRelayMain: (d: Parameters<typeof real.createRelayMain>[0]) => {
       RELAY.deps = d
       const m = real.createRelayMain(d)
-      if ('watchContext' in m) RELAY.watch = vi.spyOn(m as any, 'watchContext').mockImplementation(() => () => {})
+      if ('watchContext' in m) (m as any).watchContext = (...args: unknown[]) => { RELAY.watchCalls.push(args); return () => {} }
       return m
     },
   }
@@ -1295,7 +1297,7 @@ describe('Settings ▸ Accounts wiring', () => {
   })
 
   it("watches every pane's context from startup and tells the window when one reaches the trigger (AUTORELAY)", () => {
-    expect(RELAY.watch.mock.calls).toEqual([[]])
+    expect(RELAY.watchCalls).toEqual([[]])
     mockWebContents.send.mockClear()
     const p = { terminalId: 't-relay', sessionId: 'sid-1', context: 120_000 }
     RELAY.deps.send('relay:context', p)
