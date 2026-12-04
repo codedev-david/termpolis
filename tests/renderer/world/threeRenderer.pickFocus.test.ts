@@ -1206,6 +1206,24 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     }
   })
 
+  for (const [what, act] of [
+    ['a new framing', async (r: ThreeRenderer) => { await r.frame(['e'], true) }],
+    ['a new layout', async (r: ThreeRenderer) => { r.setExploded(null) }],
+  ] as const) {
+    it(`${what} while the search is owed drops it: no step of it runs after`, async () => {
+      const { r } = await owedSearch()
+      try {
+        await act(r)
+        const n = aims()
+        vi.advanceTimersByTime(1000)
+        expect(n.count()).toBe(0)
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    })
+  }
+
   describe('where the browser schedules tasks (scheduler.postTask)', () => {
     /** A scheduler whose posted tasks wait in `posted` till run. */
     const scheduler = (): Array<{ fn: () => void; priority: unknown }> => {
