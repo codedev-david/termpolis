@@ -115,6 +115,8 @@ exit $LASTEXITCODE
       TERMPOLIS_TEST_AGENTS: '1',
       TERMPOLIS_TEST_TIMING: '1',
       MOCK_CLAUDE_WORLD_ANSWER: '1',
+      // SRCSTALL discriminator arm N (soak only, never lands): the event-loop governor off.
+      TERMPOLIS_NO_GOVERNOR: '1',
     },
   })
   page = await app.firstWindow()
@@ -179,7 +181,7 @@ test.afterEach(async ({}, testInfo) => {
     }
     return `${logClock(w.at)} wrote ${w.file} (SHED ${shed ? 'on' : 'off'} at the write)`
   })
-  console.log(`SRCSTALL-DIAG ${JSON.stringify({ arm: 'default', status: testInfo.status, error: (testInfo.error?.message ?? '').slice(0, 400), lines, writes })}`)
+  console.log(`SRCSTALL-DIAG ${JSON.stringify({ arm: 'nogov', status: testInfo.status, error: (testInfo.error?.message ?? '').slice(0, 400), lines, writes })}`)
   console.log(
     `[lumopolis-sources] ${testInfo.title}: the loop governor's lines in app.log, and test 4's writes:\n` +
       `${lines.length ? lines.join('\n') : '(no loop governor lines)'}\n${writes.length ? writes.join('\n') : '(no writes)'}`,
