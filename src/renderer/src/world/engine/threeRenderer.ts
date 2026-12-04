@@ -249,15 +249,23 @@ export const BUFFER_SETTLE_MS = 150
 // ResizeObserver's resize, ratio = a pixel-ratio change, other); task = the settle running now (own-sync when a settle
 // arms another inside its own callback).
 type DiagTask = { armedAt: number; by: string; start: number; ms: number; sized: boolean; fitBufferMs: number | null; setSizeMs: number | null; composerMs: number | null; shrunkMs: number | null; fitGridMs: number | null; rebuilds: number; rebuildMs: number; settleCheckMs: number; wakeMs: number }
-const DIAG: { via: string; task: DiagTask | null; log: { armed: Array<{ at: number; by: string }>; cleared: number[]; tasks: DiagTask[]; rebuildsOutside: Array<{ at: number; ms: number }> } } = {
+const DIAG: { via: string; task: DiagTask | null; log: { armed: Array<{ at: number; by: string }>; cleared: number[]; tasks: DiagTask[]; rebuildsOutside: Array<{ at: number; ms: number }>; shots: DiagShot[] } } = {
   via: 'other',
   task: null,
   log: diagLog(),
 }
-type DiagLog = { armed: Array<{ at: number; by: string }>; cleared: number[]; tasks: DiagTask[]; rebuildsOutside: Array<{ at: number; ms: number }> }
+// DIAG (c), NEVER LANDS: each line close-up asked for with its look checked (recheck), and each search run: the settle
+// running then (its start), whether a kept look was there and found clear, each clause of the check (all of them tested,
+// not only up to the first that fails), the check's and the search's ms and whether the search found a clear look.
+type DiagShot = { at: number; task: number | null; recheck: boolean; kept: boolean; keptClear: boolean | null; inside: boolean | null; clear: boolean | null; ends: number | null; checkMs: number | null; searchMs: number | null; found: boolean | null }
+const DIAGC: { why: { inside: boolean; clear: boolean; ends: number } | null } = { why: null }
+function diagShot(recheck: boolean, kept: { clear: boolean } | undefined): DiagShot {
+  return { at: performance.now(), task: DIAG.task ? DIAG.task.start : null, recheck, kept: !!kept, keptClear: kept ? kept.clear : null, inside: null, clear: null, ends: null, checkMs: null, searchMs: null, found: null }
+}
+type DiagLog = { armed: Array<{ at: number; by: string }>; cleared: number[]; tasks: DiagTask[]; rebuildsOutside: Array<{ at: number; ms: number }>; shots: DiagShot[] }
 function diagLog(): DiagLog {
   const g = globalThis as unknown as { __settleDiag?: DiagLog }
-  if (!g.__settleDiag) g.__settleDiag = { armed: [], cleared: [], tasks: [], rebuildsOutside: [] }
+  if (!g.__settleDiag) g.__settleDiag = { armed: [], cleared: [], tasks: [], rebuildsOutside: [], shots: [] }
   return g.__settleDiag
 }
 /** A changed part's outline shell is this much larger than the building. */
@@ -2139,6 +2147,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const key = lineShotKey(e.id, layoutVersion)
     const kept = lineShots.get(key)
     const fit = { margin: CLOSE_UP_MARGIN, minDist: CLOSE_UP_MIN, maxDist: controls.maxDistance }
+    let ev: DiagShot | null = null // DIAG (c)
     if (kept) {
       const { pos, target } = reaim(kept, fitAspect(), fitFov(), fit)
       const shot = { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }
@@ -2148,10 +2157,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // look is checked there as the search accepts one (keptLookHolds): one that fails is dropped, and the search runs
       // again for the new free area, going on to its next look. Each frame of a divider dragged is only re-aimed, as is
       // a look that already hid an end when it was found.
-      if (!recheck || !kept.clear || keptLookHolds(kept, e, shot)) return shot
+      if (!recheck || !kept.clear) {
+        if (recheck) DIAG.log.shots.push(diagShot(recheck, kept))
+        return shot
+      }
+      ev = diagShot(recheck, kept)
+      DIAG.log.shots.push(ev)
+      DIAGC.why = null
+      const k0 = performance.now()
+      const holds = keptLookHolds(kept, e, shot)
+      ev.checkMs = performance.now() - k0
+      if (DIAGC.why) { ev.inside = DIAGC.why.inside; ev.clear = DIAGC.why.clear; ev.ends = DIAGC.why.ends }
+      if (holds) return shot
     }
+    if (!ev) { ev = diagShot(recheck, kept); DIAG.log.shots.push(ev) }
     const { points } = lineFrame(e)
+    const s0 = performance.now()
     const { pos, target: aim, clear, balls } = searchLineShot(e, from)
+    ev.searchMs = performance.now() - s0
+    ev.found = clear
     const off = pos.clone().sub(aim)
     const dist = Math.max(1e-6, off.length())
     const dir: V3 = [off.x / dist, off.y / dist, off.z / dist]
@@ -2174,8 +2198,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function keptLookHolds(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
     scene.updateMatrixWorld()
     takePickBalls()
-    return !insideAny(shot.pos) && clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>) &&
-      endsHidden(lineEnds(e), shot.pos, shot.target, 1) === 0
+    // DIAG (c), NEVER LANDS: each clause tested (not only up to the first that fails); the answer is the same.
+    const inside = insideAny(shot.pos)
+    const clear = clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>)
+    const ends = endsHidden(lineEnds(e), shot.pos, shot.target, 1)
+    DIAGC.why = { inside, clear, ends }
+    return !inside && clear && ends === 0
   }
   /** The buildings or orbs at a line's two ends, with the points a click on each is looked for at (endsHidden). */
   function lineEnds(e: EdgeRec): LineEnd[] {
