@@ -418,7 +418,7 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
   })
 
   test('answers false while a program runs on the shell\'s console', async () => {
-    await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, 'timeout /t 60 /nobreak >nul\r'), ID)
+    await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, '%SystemRoot%\\System32\\timeout.exe /t 60 /nobreak >nul\r'), ID) // Windows' own timeout: with Git's usr\bin ahead on PATH (CI runs Playwright under Git bash) a bare `timeout` is GNU coreutils, which rejects /t and exits at once
     expect(await aloneBecomes(false)).toBe(false)
   })
 
