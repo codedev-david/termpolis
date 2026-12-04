@@ -159,7 +159,8 @@ function clockMs(stamp: string): number | null {
 // on at a write says which stall a failure is. Read here, before afterAll deletes the user data folder. Prints only.
 // eslint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, testInfo) => {
-  if (testInfo.status === testInfo.expectedStatus || !testInfo.title.startsWith('4.')) return
+  // SRCSTALL-DIAG (soak only, never lands): every run of test 4 prints, pass or fail.
+  if (!testInfo.title.startsWith('4.')) return
   let lines: string[] = []
   try {
     lines = fs.readFileSync(path.join(userDataDir, 'app.log'), 'utf8').split(/\r?\n/).filter((l) => l.includes('loop governor:'))
@@ -178,6 +179,7 @@ test.afterEach(async ({}, testInfo) => {
     }
     return `${logClock(w.at)} wrote ${w.file} (SHED ${shed ? 'on' : 'off'} at the write)`
   })
+  console.log(`SRCSTALL-DIAG ${JSON.stringify({ arm: 'default', status: testInfo.status, error: (testInfo.error?.message ?? '').slice(0, 400), lines, writes })}`)
   console.log(
     `[lumopolis-sources] ${testInfo.title}: the loop governor's lines in app.log, and test 4's writes:\n` +
       `${lines.length ? lines.join('\n') : '(no loop governor lines)'}\n${writes.length ? writes.join('\n') : '(no writes)'}`,
