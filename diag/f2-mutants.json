@@ -1,0 +1,12 @@
+[
+  { "id": "f2-payload-one-argument",
+    "file": "tests/components/primerPointerShell.test.ts",
+    "find": "payloadRanPastAFirstWord(shell, oldPointer(shell.breakout))",
+    "replace": "payloadRanPastAFirstWord(shell, oldPointer(shell.bare))",
+    "tests": ["tests/components/primerPointerShell.test.ts", "-t", "v1.54.4 built it runs a payload"] },
+  { "id": "f2-first-word-not-answered",
+    "file": "tests/components/primerPointerShell.test.ts",
+    "find": "writeFileSync(join(plant, 'Termpolis.cmd')",
+    "replace": "writeFileSync(join(plant, 'Unrelated.cmd')",
+    "tests": ["tests/components/primerPointerShell.test.ts", "-t", "v1.54.4 built it runs a payload"] }
+]
