@@ -170,6 +170,11 @@ jobs:
       - name: PS108 full suite (copy of Tests unit windows-latest step)
         if: startsWith(inputs.label, 'PS108') && matrix.os == 'windows-latest'
         run: npx vitest run --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+      # PQ108 (condition 1, paired bare-word spawn measurement): the one paired file, run from the same default
+      # Windows shell (pwsh) as Tests' unit step, so the PowerShell spawns inherit the same environment.
+      - name: PQ108 paired measurement
+        if: startsWith(inputs.label, 'PQ108') && matrix.os == 'windows-latest'
+        run: npx vitest run tests/components/ps108Paired.test.ts --retry=0 --reporter=verbose
       - name: PS108 machine state after the suite
         if: always() && startsWith(inputs.label, 'PS108P') && matrix.os == 'windows-latest'
         shell: pwsh
@@ -179,7 +184,7 @@ jobs:
         shell: pwsh
         run: Get-Content (Join-Path $env:RUNNER_TEMP 'ps108-sampler.log')
       - name: Unit tests
-        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108')
+        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108') && !startsWith(inputs.label, 'PQ108')
         shell: bash
         env:
           FILES: ${{ inputs.files }}
