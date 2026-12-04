@@ -10,6 +10,9 @@
  *
  * A second compaction is then stopped with Not now: nothing more is typed and no note is written.
  *
+ * Then the other trigger: a turn that ends with 119,999 tokens of context starts nothing; one that ends with
+ * 120,000 starts the fresh session the same way, read by main from the pane's own transcript.
+ *
  * The hook reads the app's token from the data dir it works out itself (APPDATA on Windows,
  * XDG_CONFIG_HOME on Linux, HOME on macOS), so the app's --user-data-dir is put where the mock points
  * those for the hook. The app's MCP server must have the hook's port, 9315 (workers: 1).
@@ -52,7 +55,7 @@ function notScratch(dir: string): string | null {
   return null
 }
 
-type LogLine = { ev: string; sid?: string; resume?: string | null; firstPrompt?: string | null; nonce?: string | null; terminal?: string | null; script?: string | null; dataDirOk?: boolean; port?: string; id?: string | null; event?: string; status?: number; message?: string }
+type LogLine = { ev: string; sid?: string; resume?: string | null; firstPrompt?: string | null; nonce?: string | null; terminal?: string | null; script?: string | null; dataDirOk?: boolean; port?: string; id?: string | null; event?: string; status?: number; message?: string; context?: number }
 
 function logLines(): LogLine[] {
   try {
@@ -261,6 +264,49 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     await expect(chip()).toHaveCount(0)
     expect(await handoffAsks()).toBe(asks)
     expect({ starts: starts().length, notes: notes().length }).toEqual(before)
+    expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
+  })
+
+  test('a turn that ends at 120k tokens of context starts a fresh session; 119,999 does not', async () => {
+    test.setTimeout(300_000)
+    const asks = await handoffAsks()
+    const before = { starts: starts().length, notes: notes().length }
+    const current = starts()[before.starts - 1]
+    const contexts = () => logLines().filter((l) => l.ev === 'context')
+
+    await typeLine('/context-e2e 119999')
+    await expect.poll(() => contexts().length, { timeout: 20_000 }).toBe(1)
+    expect(contexts()[0]).toMatchObject({ sid: current.sid, context: 119_999 })
+    // Several of main's checks and longer than a whole countdown: nothing.
+    await page.waitForTimeout(13_000)
+    await expect(chip()).toHaveCount(0)
+    expect(await handoffAsks()).toBe(asks)
+    expect({ starts: starts().length, notes: notes().length }).toEqual(before)
+
+    await typeLine('/context-e2e 120000')
+    await expect.poll(() => contexts().length, { timeout: 20_000 }).toBe(2)
+    await expect(chip()).toHaveAttribute('data-phase', 'countdown', { timeout: 45_000 })
+    await expect(page.getByTestId('model-relay-text')).toHaveText(/^Long session: 120k tokens of context\. Fresh session in \d+ s\.$/)
+    await expect(chip()).toHaveAttribute('data-phase', 'done', { timeout: 180_000 })
+    const text = (await page.getByTestId('model-relay-text').textContent()) || ''
+    const shown = text.match(/^Fresh session started from handoff (mem-\d{10,}-\d+-[0-9a-f]{6})\.$/)
+    expect(shown, text).not.toBeNull()
+    expect(await handoffAsks()).toBe(asks + 1)
+    expect(notes().slice(before.notes).map((n) => [n.sid, n.id])).toEqual([[current.sid, shown![1]]])
+    const all = starts()
+    expect(all).toHaveLength(before.starts + 1)
+    const fresh = all[all.length - 1]
+    expect(fresh).toMatchObject({ terminal: term, resume: null, firstPrompt: RELAY_FIRST_PROMPT })
+    expect(fresh.sid).not.toBe(current.sid)
+    expect(fresh.nonce).toMatch(/^[A-Za-z0-9]{16,64}$/)
+    const lines = transcript(fresh.sid!)
+    const att = lines.findIndex((l) => l.type === 'attachment' && l.attachment?.type === 'hook_additional_context' && l.attachment?.hookEvent === 'SessionStart')
+    expect(att).toBeGreaterThanOrEqual(0)
+    const ctx = (lines[att].attachment.content as string[]).join('
+')
+    expect(ctx).toContain(`Handoff from session ${current.sid}. Goal: the e2e relay.`)
+    expect(ctx).toContain(`relay ${fresh.nonce}`)
+    expect(logLines().some((l) => l.ev === 'exit' && l.sid === current.sid)).toBe(true)
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
 })

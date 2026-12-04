@@ -1206,6 +1206,20 @@ describe('preload: accounts (Settings ▸ Accounts)', () => {
     }
   })
 
+  it("passes main's context trigger to the subscriber as it is, and unsubscribes (AUTORELAY)", () => {
+    const cb = vi.fn()
+    mockIpcRenderer.on.mockClear()
+    mockIpcRenderer.removeListener.mockClear()
+    const off = exposed.termpolis.onRelayContext!(cb)
+    const [channel, handler] = mockIpcRenderer.on.mock.calls[0]
+    expect(channel).toBe('relay:context')
+    const p = { terminalId: 't1', sessionId: 'sid-1', context: 120_000 }
+    handler({}, p)
+    expect(cb.mock.calls).toEqual([[p]])
+    off()
+    expect(mockIpcRenderer.removeListener.mock.calls).toEqual([['relay:context', handler]])
+  })
+
   it("passes a switch's progress to the subscriber, and unsubscribes", async () => {
     const { ACCOUNTS_IPC } = await import('../../src/shared/agentAccounts')
     const cb = vi.fn()
