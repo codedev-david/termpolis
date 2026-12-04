@@ -353,6 +353,8 @@ function runAtInputBox() {
 //     then an assistant line that ends the turn.
 //   - `/compact-e2e`: an automatic compaction mid-turn: the boundary and the summary, the PostCompact
 //     hook, then the turn carries on and ends.
+//   - `/context-e2e <n>`: a turn whose request carried n tokens of context, split over all three usage
+//     fields the way a long session's is (1 input, up to 20k written to the cache, the rest read from it).
 // The hook finds the app through its data dir, which it reads from APPDATA (Windows), XDG_CONFIG_HOME
 // (Linux) or HOME (macOS); the spec puts the app's --user-data-dir where those point.
 function runRelaySession() {
@@ -411,8 +413,8 @@ function runRelaySession() {
     log({ ev: 'hook', event: input.hook_event_name, status: r.status, out: (r.stdout || '').length });
     try { return JSON.parse(r.stdout || '{}').hookSpecificOutput.additionalContext || ''; } catch { return ''; }
   };
-  const endTurn = (text) => {
-    line({ type: 'assistant', message: { id: `msg_${crypto.randomBytes(8).toString('hex')}`, role: 'assistant', model: 'claude-mock-e2e', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { input_tokens: 10, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0, output_tokens: 20 } } });
+  const endTurn = (text, usage = { input_tokens: 10, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0 }) => {
+    line({ type: 'assistant', message: { id: `msg_${crypto.randomBytes(8).toString('hex')}`, role: 'assistant', model: 'claude-mock-e2e', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { ...usage, output_tokens: 20 } } });
   };
   const prompt = (text) => {
     line({ type: 'user', message: { role: 'user', content: text } });
@@ -452,6 +454,15 @@ function runRelaySession() {
         runHook({ hook_event_name: 'PostCompact', trigger: 'auto' });
         endTurn('Compacted, carrying on.');
         out('\r\x1b[2K● Context summarised (e2e)\r\n\r\n');
+      } else if (/^\/context-e2e \d+$/.test(text)) {
+        const n = Number(text.slice('/context-e2e '.length));
+        const write = Math.min(20000, n - 1);
+        prompt(text);
+        endTurn(`Read it all: ${n} tokens of context.`, { input_tokens: 1, cache_read_input_tokens: n - 1 - write, cache_creation_input_tokens: write });
+        log({ ev: 'context', sid, context: n });
+        out(`[2K● ${n} tokens of context
+
+`);
       } else if (text.includes('memory_write')) {
         prompt(text);
         const mcp = mcpClient({ hostname: '127.0.0.1', port: 9315, token: fs.readFileSync(path.join(userData, 'mcp-token'), 'utf8').trim() });

@@ -9,32 +9,32 @@ import type { RelayView } from '../../src/renderer/src/lib/autoRelay'
 const RESUME = { id: 'mem-1-2-abc', oldSessionId: 'old-session-1', askedAt: 5 }
 const BUTTONS = ['model-relay-notnow', 'model-relay-retry', 'model-relay-goback', 'model-relay-dismiss'] as const
 
-// `savingPct` is passed through as given, undefined included (a compaction): a default parameter would turn an
-// explicit undefined into 55.
-function show(view: RelayView | null, ...rest: [savingPct?: number | undefined, offeredOff?: boolean]) {
-  const savingPct = rest.length > 0 ? rest[0] : 55
+// `context` (the tokens of context that started it) is passed through as given, undefined included (a compaction):
+// a default parameter would turn an explicit undefined into 120,000.
+function show(view: RelayView | null, ...rest: [context?: number | undefined, offeredOff?: boolean]) {
+  const context = rest.length > 0 ? rest[0] : 120_000
   const offeredOff = rest[1] ?? false
   const h = { onNotNow: vi.fn(), onRetry: vi.fn(), onGoBack: vi.fn(), onDismiss: vi.fn() }
   const outer = vi.fn()
-  const r = render(<div onClick={outer}><RelayBadge view={view} savingPct={savingPct} offeredOff={offeredOff} {...h} /></div>)
+  const r = render(<div onClick={outer}><RelayBadge view={view} context={context} offeredOff={offeredOff} {...h} /></div>)
   const shown = BUTTONS.filter((b) => screen.queryByTestId(b) !== null)
   return { ...h, outer, r, shown }
 }
 
 describe('relayBadgeText', () => {
   it.each<[RelayView, number | undefined, string]>([
-    [{ phase: 'not-ready', reason: 'Its memory hook is missing.' }, 55, 'No automatic fresh session. Its memory hook is missing.'],
-    [{ phase: 'waiting', why: 'waiting while you type' }, 55, 'Long session: a fresh one saves 55% a turn. Fresh session waiting while you type.'],
+    [{ phase: 'not-ready', reason: 'Its memory hook is missing.' }, 120_000, 'No automatic fresh session. Its memory hook is missing.'],
+    [{ phase: 'waiting', why: 'waiting while you type' }, 120_000, 'Long session: 120k tokens of context. Fresh session waiting while you type.'],
     [{ phase: 'waiting', why: 'waiting for background work to finish' }, undefined, 'Compacted. Fresh session waiting for background work to finish.'],
-    [{ phase: 'countdown', secondsLeft: 7 }, 61, 'Long session: a fresh one saves 61% a turn. Fresh session in 7 s.'],
+    [{ phase: 'countdown', secondsLeft: 7 }, 154_999, 'Long session: 154k tokens of context. Fresh session in 7 s.'],
     [{ phase: 'countdown', secondsLeft: 10 }, undefined, 'Compacted. Fresh session in 10 s.'],
-    [{ phase: 'writing' }, 55, 'Claude is writing the handoff note…'],
-    [{ phase: 'switching', id: 'mem-9' }, 55, 'Starting the fresh session from mem-9…'],
-    [{ phase: 'verifying', id: 'mem-9' }, 55, 'Checking the fresh session picked up mem-9…'],
-    [{ phase: 'done', resume: RESUME }, 55, 'Fresh session started from handoff mem-1-2-abc.'],
-    [{ phase: 'failed', reason: 'Claude did not quit.', resume: null, from: 'relay' }, 55, 'Claude did not quit.'],
-    [{ phase: 'going-back' }, 55, 'Going back to the old session…'],
-    [{ phase: 'back' }, 55, 'Back on the old session.'],
+    [{ phase: 'writing' }, 120_000, 'Claude is writing the handoff note…'],
+    [{ phase: 'switching', id: 'mem-9' }, 120_000, 'Starting the fresh session from mem-9…'],
+    [{ phase: 'verifying', id: 'mem-9' }, 120_000, 'Checking the fresh session picked up mem-9…'],
+    [{ phase: 'done', resume: RESUME }, 120_000, 'Fresh session started from handoff mem-1-2-abc.'],
+    [{ phase: 'failed', reason: 'Claude did not quit.', resume: null, from: 'relay' }, 120_000, 'Claude did not quit.'],
+    [{ phase: 'going-back' }, 120_000, 'Going back to the old session…'],
+    [{ phase: 'back' }, 120_000, 'Back on the old session.'],
   ])('%o with %s', (view, pct, text) => {
     expect(relayBadgeText(view, pct)).toBe(text)
   })
@@ -47,13 +47,13 @@ describe('RelayBadge', () => {
   })
 
   it('an offer while Automatic fresh session is off says where to turn it on, and only closes', () => {
-    const { shown, onDismiss, outer } = show(null, 55, true)
+    const { shown, onDismiss, outer } = show(null, 120_000, true)
     const chip = screen.getByTestId('model-relay-chip')
     expect(chip.getAttribute('data-phase')).toBe('off')
     expect(chip.getAttribute('role')).toBe('status')
     expect(chip.className).toContain('border-[#1177bb]')
-    expect(chip.getAttribute('title')).toBe("Termpolis starts a fresh Claude session from a handoff note when this one is long or just compacted, at a moment when nothing is running and you aren't typing. Any key or Not now stops it.")
-    expect(screen.getByTestId('model-relay-text').textContent).toBe('Long session: a fresh one saves 55% a turn. Automatic fresh session is off (Settings ▸ Token Savings).')
+    expect(chip.getAttribute('title')).toBe("Termpolis starts a fresh Claude session from a handoff note once this one holds 120k tokens of context or has just compacted, at a moment when nothing is running and you aren't typing. Any key or Not now stops it.")
+    expect(screen.getByTestId('model-relay-text').textContent).toBe('Long session: 120k tokens of context. Automatic fresh session is off (Settings ▸ Token Savings).')
     expect(shown).toEqual(['model-relay-dismiss'])
     const x = screen.getByTestId('model-relay-dismiss')
     expect(x.getAttribute('aria-label')).toBe('Close')
@@ -69,7 +69,7 @@ describe('RelayBadge', () => {
   })
 
   it('a live state wins over an offer made while off', () => {
-    show({ phase: 'writing' }, 55, true)
+    show({ phase: 'writing' }, 120_000, true)
     expect(screen.getByTestId('model-relay-chip').getAttribute('data-phase')).toBe('writing')
     expect(screen.getByTestId('model-relay-text').textContent).toBe('Claude is writing the handoff note…')
   })

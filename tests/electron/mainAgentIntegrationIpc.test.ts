@@ -513,6 +513,20 @@ vi.mock('../../src/main/headroomProxy/proxySupervisor', async (importOriginal) =
   }
 })
 vi.mock('../../src/main/codexLaunch', () => ({ codexHomeRoutes: H.codexHomeRoutes }))
+// AUTORELAY (1.63.6): the real relay, with what main hands it kept, and its watch not started (no real clock here).
+const RELAY = vi.hoisted(() => ({ deps: null as any, watch: null as any }))
+vi.mock('../../src/main/relayMain', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/relayMain')>()
+  return {
+    ...real,
+    createRelayMain: (d: Parameters<typeof real.createRelayMain>[0]) => {
+      RELAY.deps = d
+      const m = real.createRelayMain(d)
+      if ('watchContext' in m) RELAY.watch = vi.spyOn(m as any, 'watchContext').mockImplementation(() => () => {})
+      return m
+    },
+  }
+})
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1278,6 +1292,14 @@ describe('Settings ▸ Accounts wiring', () => {
     expect(await H.mcpHandlers!.relayHandoff('t-relay', 'f'.repeat(32), null, null)).toBeNull()
     expect(H.mcpHandlers!.noteTranscript('t-relay', 'sid-1', 'not-absolute.jsonl')).toBeUndefined()
     expect(await call('relay:busy', 't-relay')).toMatchObject({ known: false, busy: true })
+  })
+
+  it("watches every pane's context from startup and tells the window when one reaches the trigger (AUTORELAY)", () => {
+    expect(RELAY.watch.mock.calls).toEqual([[]])
+    mockWebContents.send.mockClear()
+    const p = { terminalId: 't-relay', sessionId: 'sid-1', context: 120_000 }
+    RELAY.deps.send('relay:context', p)
+    expect(mockWebContents.send.mock.calls).toEqual([['relay:context', p]])
   })
 
   it('seeds a Claude launch with the memory primer only on an account the user connected (R17)', async () => {

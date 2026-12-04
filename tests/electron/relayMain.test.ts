@@ -6,7 +6,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync, appendFileSync, readF
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { readFrom } from '../../src/main/claudeBusy'
-import { createRelayMain, relayPaths, profileReady, UNKNOWN_PANE, PANES_KEPT, LOG_MAX_BYTES } from '../../src/main/relayMain'
+import { createRelayMain, relayPaths, profileReady, UNKNOWN_PANE, PANES_KEPT, LOG_MAX_BYTES, CONTEXT_POLL_MS, CONTEXT_FIRED_KEPT } from '../../src/main/relayMain'
+import { RELAY_CONTEXT_TOKENS } from '../../src/shared/relayLaunch'
 
 const ID = 'mem-1764790000000-3-abcdef'
 const NOTE = 'Goal: ship. Next step: run the tests.'
@@ -182,6 +183,181 @@ describe('a relay, end to end through main, and its log', () => {
     await mk().cancel('term-1', 'x')
     expect(readFileSync(`${file}.1`, 'utf8').length).toBe(LOG_MAX_BYTES + 1)
     expect(logLines()).toHaveLength(1)
+  })
+})
+
+// The ruling's trigger: a pane whose own transcript shows a context of 120k tokens at a clean turn end starts the
+// relay. Context is the last main-chain request's input + cache read + cache write (claudeBusy.ts).
+describe('the context trigger', () => {
+  type Usage = { input_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
+  /** A request of a long session: every field of the sum is non-zero, so leaving any one out falls short. */
+  const AT: Usage = { input_tokens: 1, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 19_999 }
+  const turn = (id: string, usage: Usage, stop = 'end_turn'): unknown => ({ type: 'assistant', message: { id, model: 'claude-opus-5-5', stop_reason: stop, usage: { ...usage, output_tokens: 50 } } })
+  const user = (content: unknown): unknown => ({ type: 'user', message: { content } })
+  let sent: Array<[string, unknown]>
+  const send = (channel: string, payload: unknown): void => { sent.push([channel, payload]) }
+  beforeEach(() => { sent = [] })
+
+  it('is one constant: 120,000 tokens', () => {
+    expect(RELAY_CONTEXT_TOKENS).toBe(120_000)
+  })
+
+  it('a pane whose last request carried 120,000 tokens at the end of its turn starts the relay, once per session', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('read the release workflow'), turn('m1', AT)))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    const fired = { terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }
+    expect(await m.contextTick()).toEqual([fired])
+    expect(sent).toEqual([['relay:context', fired]])
+    // The same session's next turn, longer still: nothing more.
+    appendFileSync(f, jl(user('and the next one'), turn('m2', { ...AT, cache_read_input_tokens: 150_000 })))
+    expect(await m.contextTick()).toEqual([])
+    expect(sent).toHaveLength(1)
+    expect(logLines()).toEqual([{ at: new Date(5_000).toISOString(), event: 'context', terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+  })
+
+  it('119,999 tokens start nothing', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', { ...AT, cache_creation_input_tokens: 19_998 })))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.contextTick()).toEqual([])
+    expect(sent).toEqual([])
+  })
+
+  it('waits for the turn to end, and background work defers it until that work is done', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', { ...AT, cache_read_input_tokens: 110_000 }, 'tool_use')))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    // Mid-turn, past the line: nothing.
+    expect(await m.contextTick()).toEqual([])
+    // The turn ends with a background shell still running: busy, so nothing.
+    appendFileSync(f, jl(
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { run_in_background: true } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }] }, toolUseResult: { backgroundTaskId: 'b1' } },
+      turn('m2', AT),
+    ))
+    expect(await m.contextTick()).toEqual([])
+    expect(await m.busy('term-1')).toMatchObject({ turnEnded: true, busy: true, context: 120_000 })
+    // Its notification comes in and Claude ends that turn too: a clean point.
+    appendFileSync(f, jl(user('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>'), turn('m3', AT)))
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+  })
+
+  it('a pane with no transcript named, or one that cannot be read, starts nothing; with no sender it is only returned', async () => {
+    expect(await mk({ send }).contextTick()).toEqual([])
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', AT)))
+    const unread = mk({ send, probeRead: async () => null })
+    unread.noteTranscript('term-1', 'sid-1', f)
+    expect(await unread.contextTick()).toEqual([])
+    expect(sent).toEqual([])
+    const quiet = mk()
+    quiet.noteTranscript('term-1', 'sid-1', f)
+    expect(await quiet.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+  })
+
+  it('a window that cannot be told does not stop the check, and the start is still logged', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', AT)))
+    const m = mk({ send: () => { throw new Error('window gone') } })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 120_000 }])
+    expect(logLines().map((l) => l.event)).toEqual(['context'])
+  })
+
+  it('a pane that moves to another session while it is read is not started from the old one', async () => {
+    const a = join(dir, 'sid-a.jsonl')
+    const b = join(dir, 'sid-b.jsonl')
+    writeFileSync(a, jl(user('go'), turn('m1', AT)))
+    writeFileSync(b, jl(user('go'), turn('n1', { ...AT, cache_read_input_tokens: 10 })))
+    let moved = false
+    let m: ReturnType<typeof mk> | null = null
+    const read = vi.fn(async (file: string, from: number, max: number) => {
+      const buf = await readFrom(file, from, max)
+      if (!moved) { moved = true; m!.noteTranscript('term-1', 'sid-b', b) }
+      return buf
+    })
+    m = mk({ send, probeRead: read })
+    m.noteTranscript('term-1', 'sid-a', a)
+    expect(await m.contextTick()).toEqual([])
+    expect(sent).toEqual([])
+  })
+
+  it('Go back to the session that started a relay does not start another; the fresh session gets its own at 120k', async () => {
+    const old = join(dir, 'sid-old.jsonl')
+    writeFileSync(old, jl(user('go'), turn('o1', AT)))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-old', old)
+    expect(await m.contextTick()).toHaveLength(1)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { nonce: string }
+    const neu = join(dir, 'sid-new.jsonl')
+    writeFileSync(neu, jl(user('Carry on'), turn('n1', { ...AT, cache_read_input_tokens: 5_000 })))
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', neu)).not.toBeNull()
+    expect(await m.contextTick()).toEqual([])
+    // Go back: Claude resumes the old session, and the hook names its transcript again at the next prompt.
+    appendFileSync(old, jl(user('back again'), turn('o2', { ...AT, cache_read_input_tokens: 105_000 })))
+    m.noteTranscript('term-1', 'sid-old', old)
+    expect(await m.contextTick()).toEqual([])
+    // The fresh session, once it is long too, starts its own.
+    appendFileSync(neu, jl(user('more'), turn('n2', AT)))
+    m.noteTranscript('term-1', 'sid-new', neu)
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-new', context: 120_000 }])
+    expect(sent.map((s) => (s[1] as { sessionId: string }).sessionId)).toEqual(['sid-old', 'sid-new'])
+  })
+
+  it('remembers the last sessions it started, and forgets the oldest past the cap', async () => {
+    const m = mk({ send })
+    const file = (i: number): string => {
+      const f = join(dir, `sid-${i}.jsonl`)
+      writeFileSync(f, jl(user('go'), turn(`m${i}`, AT)))
+      return f
+    }
+    for (let i = 0; i <= CONTEXT_FIRED_KEPT; i++) {
+      m.noteTranscript('term-1', `sid-${i}`, file(i))
+      expect(await m.contextTick()).toHaveLength(1)
+    }
+    // The newest still is remembered; the first has been forgotten, so it can start one again.
+    m.noteTranscript('term-1', 'sid-1', join(dir, 'sid-1.jsonl'))
+    expect(await m.contextTick()).toEqual([])
+    m.noteTranscript('term-1', 'sid-0', join(dir, 'sid-0.jsonl'))
+    expect(await m.contextTick()).toHaveLength(1)
+  })
+
+  it('main checks every few seconds, one check at a time, until it is stopped', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const m = mk({ send })
+      let release: () => void = () => {}
+      const tick = vi.spyOn(m, 'contextTick').mockImplementation(() => new Promise((r) => { release = () => r([]) }))
+      const stop = m.watchContext()
+      expect(CONTEXT_POLL_MS).toBe(3_000)
+      vi.advanceTimersByTime(CONTEXT_POLL_MS - 1)
+      expect(tick).toHaveBeenCalledTimes(0)
+      vi.advanceTimersByTime(1)
+      expect(tick).toHaveBeenCalledTimes(1)
+      // A check still running is not started again.
+      vi.advanceTimersByTime(CONTEXT_POLL_MS * 3)
+      expect(tick).toHaveBeenCalledTimes(1)
+      release()
+      await flush()
+      // A check that fails does not stop the next one.
+      tick.mockImplementationOnce(() => Promise.reject(new Error('gone')))
+      vi.advanceTimersByTime(CONTEXT_POLL_MS)
+      expect(tick).toHaveBeenCalledTimes(2)
+      await flush()
+      vi.advanceTimersByTime(CONTEXT_POLL_MS)
+      expect(tick).toHaveBeenCalledTimes(3)
+      release()
+      await flush()
+      stop()
+      vi.advanceTimersByTime(CONTEXT_POLL_MS * 5)
+      expect(tick).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
