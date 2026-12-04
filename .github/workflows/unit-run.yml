@@ -153,8 +153,8 @@ jobs:
       - name: Build the Job Object addon (Windows, refs that have it)
         if: matrix.os == 'windows-latest' && hashFiles('native/winjob/binding.gyp') != ''
         run: npx node-gyp rebuild -C native/winjob --arch=x64
-      # PS108 diag (wip/ps108-diag only, never lands): a label starting "PS108S" on Windows runs the sampler in the
-      # background and the suite exactly as Tests' unit (windows-latest) step runs it, instead of the step below.
+      # PS108 diag (wip/ps108-diag only, never lands): a label starting "PS108" on Windows runs the suite exactly as
+      # Tests' unit (windows-latest) step runs it, instead of the step below; "PS108S" also runs the sampler beside it.
       - name: PS108 sampler start
         if: startsWith(inputs.label, 'PS108S') && matrix.os == 'windows-latest'
         shell: pwsh
@@ -163,15 +163,23 @@ jobs:
           "sampler pid $($p.Id)"
           Start-Sleep -Seconds 20
           Get-Content (Join-Path $env:RUNNER_TEMP 'ps108-sampler.log')
+      - name: PS108 machine state before the suite
+        if: startsWith(inputs.label, 'PS108P') && matrix.os == 'windows-latest'
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File .github\ps108-probe.ps1
       - name: PS108 full suite (copy of Tests unit windows-latest step)
-        if: startsWith(inputs.label, 'PS108S') && matrix.os == 'windows-latest'
+        if: startsWith(inputs.label, 'PS108') && matrix.os == 'windows-latest'
         run: npx vitest run --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+      - name: PS108 machine state after the suite
+        if: always() && startsWith(inputs.label, 'PS108P') && matrix.os == 'windows-latest'
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File .github\ps108-probe.ps1
       - name: PS108 sampler log
         if: always() && startsWith(inputs.label, 'PS108S') && matrix.os == 'windows-latest'
         shell: pwsh
         run: Get-Content (Join-Path $env:RUNNER_TEMP 'ps108-sampler.log')
       - name: Unit tests
-        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108S')
+        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108')
         shell: bash
         env:
           FILES: ${{ inputs.files }}

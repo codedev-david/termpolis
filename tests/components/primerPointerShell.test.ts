@@ -74,6 +74,9 @@ function shellEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'nodefaultcurrentdirectoryinexepath'))
 }
 
+/** PS108 diag: counts :108 attempts in this worker, retries included. */
+let attempt108 = 0
+
 /** Types one line into a fresh shell in a folder holding `files`; true when `pwned` was created there. */
 function payloadRan(shell: Shell, line: string, files: Record<string, string> = {}): boolean {
   const dir = mkdtempSync(join(tmpdir(), 'tp-pointer-shell-'))
@@ -89,12 +92,29 @@ function payloadRan(shell: Shell, line: string, files: Record<string, string> = 
       timeout: 30_000,
       windowsHide: true,
     })
-    // PS108 diag (wip/ps108-diag only, never lands): every Windows PowerShell spawn logs its timing and,
-    // on a timeout, how far it got: whether the unknown command's "not recognized" error had printed.
-    if (/powershell\.exe$/i.test(shell.exe as string)) {
+    // PS108 diag (wip/ps108-diag only, never lands): every :108 attempt (the v1.54.4 pointer typed into Windows
+    // PowerShell) logs its duration; one that times out then probes the machine at once, before the retry.
+    if (/powershell\.exe$/i.test(shell.exe as string) && line.startsWith('Termpolis memory:')) {
+      const ms = Date.now() - t0
       const err = String(r.stderr || '')
       const code = r.error ? String((r.error as NodeJS.ErrnoException).code || r.error.message) : '-'
-      console.log(`PS108T start=${new Date(t0).toISOString()} end=${new Date().toISOString()} ms=${Date.now() - t0} error=${code} signal=${r.signal} status=${r.status} notRecognized=${/is not recognized/.test(err)} pwned=${existsSync(join(dir, 'pwned'))} line=${JSON.stringify(line.slice(0, 40))} stdout=${JSON.stringify(String(r.stdout || '').slice(0, 300))} stderr=${JSON.stringify(err.replace(/\s+/g, ' ').slice(0, 400))}`)
+      attempt108 += 1
+      console.log(`PS108A attempt=${attempt108} start=${new Date(t0).toISOString()} ms=${ms} error=${code} signal=${r.signal} status=${r.status} notRecognized=${/is not recognized/.test(err)} pwned=${existsSync(join(dir, 'pwned'))}`)
+      if (code === 'ETIMEDOUT' || (r.status === null && r.signal)) {
+        const time = (exe: string, args: string[], cap: number): string => {
+          const s0 = Date.now()
+          const p = spawnSync(exe, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: cap, windowsHide: true })
+          const e = p.error ? String((p.error as NodeJS.ErrnoException).code || p.error.message) : '-'
+          return `ms=${Date.now() - s0} error=${e} status=${p.status} out=${JSON.stringify(String(p.stdout || '').trim().slice(0, 600))}`
+        }
+        const cmdT = time(join(system, 'System32', 'cmd.exe'), ['/c', 'exit'], 10_000)
+        const psT = time(shell.exe as string, ['-NoProfile', '-Command', 'Write-Output 1'], 30_000)
+        const mT = time('pwsh', ['-NoProfile', '-NonInteractive', '-File', join(process.cwd(), '.github', 'ps108-probe.ps1')], 30_000)
+        console.log(`PS108E attempt=${attempt108} at=${new Date().toISOString()} attemptMs=${ms} stdout=${JSON.stringify(String(r.stdout || '').slice(0, 400))} stderr=${JSON.stringify(err.replace(/\s+/g, ' ').slice(0, 600))}`)
+        console.log(`PS108E-cmd attempt=${attempt108} ${cmdT}`)
+        console.log(`PS108E-ps attempt=${attempt108} ${psT}`)
+        console.log(`PS108E-machine attempt=${attempt108} ${mT}`)
+      }
     }
     return existsSync(join(dir, 'pwned'))
   } finally {
