@@ -238,6 +238,9 @@ async function reEmulate(): Promise<void> {
 
 /** When the test started, for settleBudget. */
 let testStarted = Date.now()
+/** BREAKDOWN-0 (OPENDIFF, never lands): while set (the divider drag's glideDone), glideDone's poll reads [page time,
+ *  active] and still()'s samples (with the node clock round its steady wait) are kept here. */
+let brkCap: { polls: Array<[number, boolean]>; still: { d0: number; d1: number; log: string[]; settled: boolean } | null } | null = null
 test.beforeEach(() => { testStarted = Date.now() })
 
 /** Waits until the pane's layout has stopped changing (layoutAudit's steady), a soft failure when it never does. The
@@ -247,7 +250,9 @@ test.beforeEach(() => { testStarted = Date.now() })
  *  settles still leaves the test its other states. */
 async function still(state: string): Promise<void> {
   const log: string[] = []
+  const brkD0 = Date.now()
   const settled = await steady(page, PANE, settleBudget(15_000 * slowness, test.info().timeout, testStarted), log)
+  if (brkCap) brkCap.still = { d0: brkD0, d1: Date.now(), log: log.slice(), settled }
   expect.soft(settled, `${state}: the pane settled${settled ? '' : ` (samples: ${log.join(', ')}; still moving: ${await stillMoving(page, PANE)})`}`).toBe(true)
 }
 
@@ -826,7 +831,11 @@ async function glideDone(state: string): Promise<void> {
     requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(done); resolve() }))
   }))
   await expect.poll(
-    () => page.evaluate(() => (window as unknown as { __termpolis_world?: { drawn(): { visual: { flight: { active: boolean } } } } }).__termpolis_world?.drawn().visual.flight.active ?? false),
+    async () => {
+      const [active, t] = await page.evaluate(() => [(window as unknown as { __termpolis_world?: { drawn(): { visual: { flight: { active: boolean } } } } }).__termpolis_world?.drawn().visual.flight.active ?? false, performance.now()] as [boolean, number])
+      if (brkCap) brkCap.polls.push([t, active])
+      return active
+    },
     { message: `${state}: the camera's glide ends`, timeout: 15_000 * slowness, intervals: [50] },
   ).toBe(false)
   await still(state)
@@ -1447,10 +1456,27 @@ test.describe.serial('Lumopolis at every screen size', () => {
       rw.__rz3LongObs.observe({ type: 'longtask', buffered: false })
       window.addEventListener('pointerup', () => { rw.__rz3Up.push(performance.now()) }, { capture: true })
       window.addEventListener('pointerdown', () => { rw.__rz3Down.push(performance.now()) }, { capture: true })
+      const bk = (window as unknown as { __brk?: { reset(): void } }).__brk
+      if (bk) bk.reset()
       w.__worldPerf.begin()
     })
     // The frames are timed only where the page can time them: a page without long animation frames would see none.
     expect(await page.evaluate(() => PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')), 'the page times its long animation frames').toBe(true)
+    // BREAKDOWN-0: the node clock against the page's (round trips outside the timed spans), and the [BRK] line.
+    const brkSync = async (): Promise<number[]> => { const c0 = Date.now(); const p = await page.evaluate(() => performance.now()); return [c0, p, Date.now()] }
+    const brkSync0 = await brkSync()
+    const brkPrint = async (tag: string, W: number | null): Promise<void> => {
+      const got = brkCap
+      brkCap = null
+      const sync1 = await brkSync()
+      const pg = await page.evaluate(() => {
+        const b = (window as unknown as { __brk?: { frames: number[][]; evs: unknown[]; over: number; geom?: () => unknown } }).__brk
+        const rg = globalThis as unknown as { __rz3?: { tasks: unknown[] } }
+        const rw = window as unknown as { __rz3Up: number[]; __rz3Down: number[] }
+        return { up: rw.__rz3Up, down: rw.__rz3Down, tasks: rg.__rz3 ? rg.__rz3.tasks : null, frames: b ? b.frames : null, evs: b ? b.evs : null, over: b ? b.over : null, geom: b && b.geom ? b.geom() : null }
+      })
+      console.log(`[BRK] ${JSON.stringify({ tag, arm: 'base', W, polls: got ? got.polls : null, still: got ? got.still : null, sync: [brkSync0, sync1], ...pg })}`)
+    }
     const box = await page.locator('[data-testid="world-pane-divider"]').boundingBox()
     if (!box) throw new Error('the divider has no box')
     const x = box.x + box.width / 2
@@ -1490,9 +1516,11 @@ test.describe.serial('Lumopolis at every screen size', () => {
     softly(after.resizeWorstMs, 'the drag resized the view, timed').toBeGreaterThan(0)
     softly(after.resizeWorstMs, 'each resize during the drag takes under 16 ms of its own').toBeLessThan(16)
     softly(after.longFrames.filter((f) => !f.still && f.ms > 200).map((f) => Math.round(f.ms)), 'no frame of the page spends over 200 ms on its own work during the drag').toEqual([])
+    brkCap = { polls: [], still: null }
     try {
       await glideDone('the divider dragged')
     } catch (err) {
+      await brkPrint('timeout', null).catch(() => undefined)
       console.log(`[RZAB3] ${JSON.stringify(await page.evaluate((tag) => {
     const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; ms: number; job: number; last: boolean }>; jobs: unknown; pending: () => boolean; ray: unknown }; scheduler?: { postTask?: unknown } }
     const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
@@ -1500,11 +1528,13 @@ test.describe.serial('Lumopolis at every screen size', () => {
   }, 'timeout').catch(() => null))}`)
       throw err
     }
-    console.log(`[RZAB3] ${JSON.stringify(await page.evaluate((tag) => {
+    const brkW = await page.evaluate((tag) => {
     const rg = globalThis as unknown as { __rz3?: { tasks: Array<{ kind: string; ms: number; job: number; last: boolean }>; jobs: unknown; pending: () => boolean; ray: unknown }; scheduler?: { postTask?: unknown } }
     const rw = window as unknown as { __rz3Long: number[]; __rz3Up: number[]; __rz3Down: number[] }
     return { tag, now: performance.now(), up: rw.__rz3Up, down: rw.__rz3Down, long: rw.__rz3Long.slice(), tasks: rg.__rz3 ? rg.__rz3.tasks : null, jobs: rg.__rz3 ? rg.__rz3.jobs : null, pending: rg.__rz3 ? rg.__rz3.pending() : null, ray: rg.__rz3 ? rg.__rz3.ray : null, postTask: typeof rg.scheduler?.postTask }
-  }, 'glide'))}`)
+  }, 'glide')
+    console.log(`[RZAB3] ${JSON.stringify(brkW)}`)
+    await brkPrint('glide', brkW.now)
     // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
     await expect.poll(() => page.evaluate(() => {
       const c = document.querySelector<HTMLCanvasElement>('[data-testid="world-canvas-host"] canvas')
