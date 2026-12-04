@@ -1750,6 +1750,21 @@ test.describe.serial('Lumopolis at every screen size', () => {
         return { dragMs: Math.round((Math.min(t1, now) - t0)), holdMs: Math.round(now - t1), moves: moves.length, armed: armed.length, armedDuringDrag: armed.filter((a) => a.at <= t1).length, armedBy: byCls, cleared: d.cleared.filter((c) => c >= t0).length, run: tasks.length, rebuildsOutside: d.rebuildsOutside.filter((x) => x.at >= t0).map((x) => r(x.ms)), tasks }
       }).catch(() => null)
       console.log(`[world-responsive] DIAGB ${JSON.stringify(diag)}`)
+      // DIAG (c), NEVER LANDS: each close-up check and search from the drag's start on, with the settle it ran in (its
+      // number among the drag's settles as DIAGB counts them; null = outside a settle, 0 = a settle armed before the drag).
+      const diagc = await page.evaluate(() => {
+        const w = window as unknown as { __dragT0?: number; __dragT1?: number; __settleDiag?: { tasks: Array<{ armedAt: number; start: number }>; shots: Array<{ at: number; task: number | null; recheck: boolean; kept: boolean; keptClear: boolean | null; inside: boolean | null; clear: boolean | null; ends: number | null; checkMs: number | null; searchMs: number | null; found: boolean | null }> } }
+        const d = w.__settleDiag
+        if (!d || !d.shots) return null
+        const t0 = w.__dragT0 ?? 0
+        const t1 = w.__dragT1 ?? Infinity
+        const num = new Map<number, number>()
+        d.tasks.filter((t) => t.armedAt >= t0).forEach((t, i) => num.set(t.start, i + 1))
+        const r = (x: number | null): number | null => (x === null ? null : Math.round(x * 10) / 10)
+        const shots = d.shots.filter((x) => x.at >= t0).map((x) => ({ settle: x.task === null ? null : (num.get(x.task) ?? 0), phase: x.at <= t1 ? 'drag' : 'hold', recheck: x.recheck, kept: x.kept, keptClear: x.keptClear, inside: x.inside, clear: x.clear, ends: x.ends, checkMs: r(x.checkMs), searchMs: r(x.searchMs), found: x.found }))
+        return { shots }
+      }).catch(() => null)
+      console.log(`[world-responsive] DIAGC ${JSON.stringify(diagc)}`)
     }
   })
 
