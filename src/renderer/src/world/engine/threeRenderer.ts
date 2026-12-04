@@ -291,6 +291,48 @@ function rz6(): Rz6 {
   if (!ray.r6) ray.r6 = { frames: [], resizes: [], lastSliceEnd: -1, lastSlice: null, searches: [], lastSearchEnd: -1 }
   return ray.r6
 }
+// RZDIAG11, NEVER LANDS (OPENDIFF, head only, measurement): for every pose a line search tries, where it sits in the
+// look list and why it fails (which test; for endsHidden, each end's spots and, for every ray, what the click hit and
+// how far), the world's pickable counts, and each slice's time split (see score11.py's docstring, OPENDIFF scratch).
+// It reads what the search computes and times it; nothing here changes what the search does.
+type Rz11Search = { job: number; t0: number; t1: number; world: number[]; ids: string[]; ends: number[]; P: unknown[][]; cut: number; found: number[] | null }
+type Rz11 = { searches: Rz11Search[]; slices: number[][]; cutS: number; cutQ: number }
+function rz11(): Rz11 {
+  const ray = rz3().ray as Rz3['ray'] & { r11?: Rz11 }
+  if (!ray.r11) ray.r11 = { searches: [], slices: [], cutS: 0, cutQ: 0 }
+  return ray.r11
+}
+const RZ11_POSES = 600
+const RZ11_SEARCHES = 40 // (searches past it run as ever, unrecorded: cutQ counts them)
+const RZ11_SLICES = 6000
+// Running sums (ms) a slice reads at its start and end: rays on a search's looks, pickablesToward, the ends'
+// projection, the look tests (insideAny, clearOf, sight), the line fits, and the instrument itself.
+const rz11T = { ray: 0, tow: 0, proj: 0, tests: 0, fit: 0, self: 0 }
+let rz11S: Rz11Search | null = null // the search whose step is running (set round each step)
+let rz11Look: unknown[] | null = null // the pose row endsHidden fills (set just before a search's call, taken by it)
+let rz11Job = -1
+let rz11Pick: Map<THREE.Object3D, number> = new Map()
+function rz11Id(s: Rz11Search, id: string): number {
+  let i = s.ids.indexOf(id)
+  if (i < 0) { i = s.ids.length; s.ids.push(id) }
+  return i
+}
+// A pose's row: [phase, i, j, k, skip (0 tested by endsHidden, 1 insideAny, 2 clearOf, 3 sight), most, best (-1: none),
+// v (endsHidden's answer, -1 not called), ends (per end: [spots, probe mask of the spots, shown spot (-1), rays as
+// flat [probe, kind (0 miss, 1 floor, 2 district, 3 edge, 4 other node mesh: an orb), id, pickable, hit distance, probe distance]...])].
+function rz11Pose(phase: number, i: number, j: number, k: number, skip: number, most: number, best: number): unknown[] | null {
+  const t = performance.now()
+  const s = rz11S
+  let row: unknown[] | null = null
+  if (s) {
+    if (s.P.length < RZ11_POSES) {
+      row = [phase, i, j, k, skip, most, best === Infinity ? -1 : best, -1, []]
+      s.P.push(row)
+    } else s.cut++
+  }
+  rz11T.self += performance.now() - t
+  return row
+}
 function rz5Prims(o: THREE.Object3D): number {
   const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
   if (!g) return 0
@@ -2184,6 +2226,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * line in front of it: the promise of a line's close-up, both ends in view beside the card.
    */
   function endsHidden(ends: LineEnd[], eye: THREE.Vector3, target: THREE.Vector3, most: number): number {
+    const rz11L = rz11Look
+    rz11Look = null
+    const rz11S0 = rz11L ? rz11S : null
+    const rz11P0 = performance.now()
     const a = areaFor(true)
     lens(scout, a)
     scout.position.copy(eye)
@@ -2196,28 +2242,58 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       return inFreeArea(scoutPt.x, scoutPt.y, width, height, a, END_INSET_PX, scoutPt.z) ? [[scoutPt.x, scoutPt.y, p] as const] : []
     }))
     let hidden = spots.filter((sp) => sp.length === 0).length
-    if (hidden > 0) return hidden
+    let rz11E: unknown[][] = []
+    if (rz11L) {
+      const t = performance.now()
+      rz11T.proj += t - rz11P0
+      rz11E = spots.map((sp, k) => [sp.length, sp.reduce((m, [, , p]) => m | (1 << ends[k].probes.indexOf(p)), 0), -1, [] as number[]])
+      rz11L[8] = rz11E
+      rz11T.self += performance.now() - t
+    }
+    if (hidden > 0) {
+      if (rz11L) rz11L[7] = hidden
+      return hidden
+    }
     for (let k = 0; k < ends.length && hidden < most; k++) {
       const { node, ball } = ends[k]
+      const rz11W0 = performance.now()
       const near = pickablesToward(eye, ball.center, ball.radius, null)
-      const shows = spots[k].some(([x, y, p]) => {
+      if (rz11L) rz11T.tow += performance.now() - rz11W0
+      const shows = spots[k].some(([x, y, p], rz11Si) => {
         // (a hair of room round the sight line: the click's ray comes back through the point with rounding)
         const reach = 1e-3 * (1 + eye.distanceTo(p))
         const parts: number[][] = []
+        const rz11W1 = performance.now()
         const objs = pickablesToward(eye, p, reach, near, parts).map((i) => pickables[i])
+        if (rz11L) rz11T.tow += performance.now() - rz11W1
         const rzFb = nearAudit.fallbacks
         const rzR0 = performance.now()
         aim(scout, x, y)
-        const hit = renderPickOf(pickNear(ray, objs, parts, eye, p, reach, pickKinds))
+        const rz11C = pickNear(ray, objs, parts, eye, p, reach, pickKinds)
+        const hit = renderPickOf(rz11C)
         const rzRay = rz3().ray
         rzRay.calls++
         rzRay.cands += objs.length
-        rzRay.ms += performance.now() - rzR0
+        const rzRms = performance.now() - rzR0
+        rzRay.ms += rzRms
+        if (rz11L) rz11T.ray += rzRms
         rz5Tested(objs, parts, nearAudit.fallbacks > rzFb)
-        return !!hit && hit.kind === 'node' && hit.id === node.id
+        const rz11Show = !!hit && hit.kind === 'node' && hit.id === node.id
+        if (rz11L && rz11S0) {
+          const t = performance.now()
+          const o = rz11C ? rz11C.hit.object : null
+          const kind = !rz11C ? 0 : rz11C.kind === 'edge' ? 3 : hit && hit.kind === 'district' ? 2 : o && o.userData.size ? 1 : 4
+          const pk = o ? rz11Pick.get(o) : undefined
+          const rec = rz11E[k] as [number, number, number, number[]]
+          rec[3].push(ends[k].probes.indexOf(p), kind, hit ? rz11Id(rz11S0, hit.id) : -1, pk === undefined ? -1 : pk, rz11C ? Math.round(rz11C.hit.distance * 100) / 100 : -1, Math.round(eye.distanceTo(p) * 100) / 100)
+          if (rz11Show) rec[2] = rz11Si
+          rz11T.self += performance.now() - t
+        }
+        return rz11Show
       })
       if (!shows) hidden++
     }
+    if (rz11L) rz11L[7] = hidden
     return hidden
   }
 
@@ -2370,6 +2446,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       let rzGuard = -1
       const rzRayMs0 = rz3().ray.ms
       const rzRays0 = rz3().ray.calls
+      const rz11A = [rz11T.ray, rz11T.tow, rz11T.proj, rz11T.tests, rz11T.fit, rz11T.self]
+      let rz11Lp0 = -1
+      let rz11Lp1 = -1
+      let rz11E0 = -1
       try {
       if (lineJob !== job) { rz3().jobs.staleSlices++; return }
       if (begun) {
@@ -2381,13 +2461,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         if (nearAudit.retakes > rzK) rz5().retakes++
       }
       begun = true
+      rz11Job = rzJob // (a search reads it as it starts, on its first slice)
       const t0 = performance.now()
+      rz11Lp0 = t0
       let s = job.it.next()
       while (!s.done && performance.now() - t0 < SEARCH_SLICE_MS) s = job.it.next()
+      rz11Lp1 = performance.now()
       if (!s.done) {
         soon(slice)
         return
       }
+      rz11E0 = performance.now()
       lineJob = null
       rz6().lastSearchEnd = performance.now()
       keepSearch(key, e, s.value)
@@ -2406,6 +2490,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         rz3().tasks.push({ kind: 'slice', start: rz0, ms: rzS.ms, job: rzJob, last: rzLast, guard: rzS.guard, rayMs: rzS.rayMs, rays: rzS.rays } as Rz3['tasks'][number])
         rz6().lastSliceEnd = rzEnd
         rz6().lastSlice = rzS
+        const r11 = rz11()
+        // [job, start, ms, guard, loop, end (the landing: keep, check, refit), ray, toward, project, tests, fit, self]
+        if (r11.slices.length < RZ11_SLICES) {
+          r11.slices.push([rzJob, rz0, rzS.ms, rzGuard, rz11Lp0 < 0 || rz11Lp1 < 0 ? -1 : rz11Lp1 - rz11Lp0, rz11E0 < 0 ? -1 : performance.now() - rz11E0,
+            rz11T.ray - rz11A[0], rz11T.tow - rz11A[1], rz11T.proj - rz11A[2], rz11T.tests - rz11A[3], rz11T.fit - rz11A[4], rz11T.self - rz11A[5]])
+        } else r11.cutS++
       }
     }
     soon(slice)
@@ -2453,6 +2543,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The search run through at once (a framing, a panel's change). */
   function searchLineShot(e: EdgeRec, from: THREE.Vector3): Found {
     const it = lineSearch(e, from)
+    rz11Job = -1
     for (;;) {
       const s = it.next()
       if (s.done) return s.value
@@ -2464,12 +2555,67 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * settle owes runs in slices (startLineJob); searchLineShot runs it through.
    */
   function* lineSearch(e: EdgeRec, from: THREE.Vector3): Generator<void, Found, void> {
+    const rz11t = performance.now()
+    const rec: Rz11Search = { job: rz11Job, t0: rz11t, t1: -1, world: [], ids: [], ends: [], P: [], cut: 0, found: null }
+    if (rz11().searches.length < RZ11_SEARCHES) rz11().searches.push(rec)
+    else rz11().cutQ++
+    rz11T.self += performance.now() - rz11t
+    const it = rz11LineSearch(e, from)
+    for (;;) {
+      const was = rz11S
+      rz11S = rec
+      let r: IteratorResult<void, Found>
+      try {
+        r = it.next()
+      } finally {
+        rz11S = was
+      }
+      if (r.done) {
+        const t = performance.now()
+        const f = r.value
+        rec.t1 = t
+        rec.found = [f.pos.x, f.pos.y, f.pos.z, f.target.x, f.target.y, f.target.z, f.clear ? 1 : 0]
+        rz11T.self += performance.now() - t
+        return f
+      }
+      yield
+    }
+  }
+  function* rz11LineSearch(e: EdgeRec, from: THREE.Vector3): Generator<void, Found, void> {
     scene.updateMatrixWorld()
     takePickBalls()
     const balls = new Map<EdgeRec, THREE.Sphere>()
     for (const o of edges.values()) balls.set(o, new THREE.Sphere().setFromPoints(o.path))
+    {
+      // RZDIAG11: the world's pickables, by kind: [all, floors (a node's mesh with a size), nodes' other meshes (orbs),
+      // district slabs, line tubes, floor nodes], and each pickable's index (what a click hit).
+      const t = performance.now()
+      const rec = rz11S as Rz11Search
+      rz11Pick = new Map()
+      let fl = 0
+      let other = 0
+      let slab = 0
+      let tube = 0
+      const fn = new Set<string>()
+      pickables.forEach((o, i) => {
+        rz11Pick.set(o, i)
+        const u = o.userData
+        if (typeof u.edgeId === 'string') tube++
+        else if (Array.isArray(u.slabIds)) slab++
+        else if (typeof u.nodeId === 'string' && u.size) { fl++; fn.add(u.nodeId as string) }
+        else if (typeof u.nodeId === 'string') other++
+      })
+      rec.world = [pickables.length, fl, other, slab, tube, fn.size]
+      rz11T.self += performance.now() - t
+    }
     const { pts, names } = lineFrame(e)
-    const lineFit = (dir: THREE.Vector3): ReturnType<typeof fitView> => withNameRoom(pts.concat(names), names, dir, (all) => fitView(all, [dir.x, dir.y, dir.z], fitFov(), fitAspect(), CLOSE_UP_MARGIN, CLOSE_UP_MIN))
+    const rz11Fit = (dir: THREE.Vector3): ReturnType<typeof fitView> => withNameRoom(pts.concat(names), names, dir, (all) => fitView(all, [dir.x, dir.y, dir.z], fitFov(), fitAspect(), CLOSE_UP_MARGIN, CLOSE_UP_MIN))
+    const lineFit = (dir: THREE.Vector3): ReturnType<typeof fitView> => {
+      const t = performance.now()
+      const f = rz11Fit(dir)
+      rz11T.fit += performance.now() - t
+      return f
+    }
     const h = sideOf(from)
     const along = e.curve.v2.clone().sub(e.curve.v0).setY(0)
     if (along.lengthSq() > 1e-6) {
@@ -2490,8 +2636,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     yield
     // From the camera's side of the line first, then from the other side, before climbing out of
     // reach: towers that hide the line from one side seldom hide it from both.
+    {
+      const rec = rz11S as Rz11Search
+      rec.ends = ends.map((x) => rz11Id(rec, x.node.id))
+    }
+    let rz11I = -1
     for (const across of along.lengthSq() > 1e-6 ? [h, h.clone().negate()] : [h]) {
+      rz11I++
+      let rz11J = -1
       for (const lift of LINE_LIFTS) {
+        rz11J++
         const dir = new THREE.Vector3(across.x, lift, across.z).normalize()
         const fit = lineFit(dir)
         const target = new THREE.Vector3(fit.target[0], fit.target[1], fit.target[2])
@@ -2499,10 +2653,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         let dist = fit.dist
         while (dist < far && insideAny(target.clone().addScaledVector(dir, dist))) dist *= 1.15
         // Step back a little (never past `far`) before climbing: a few metres more often clears the towers.
+        let rz11K = -1
         for (const back of LINE_BACKS) {
+          rz11K++
           yield
           const eye = target.clone().addScaledVector(dir, Math.min(dist * back, far))
-          if (!insideAny(eye) && clearOf(eye, target, e, balls) && seen(eye).every((p) => inSight(eye, p)) && endsHidden(ends, eye, target, 1) === 0) return { pos: eye, target, clear: true, balls }
+          // RZDIAG11: the same tests in the same order, each run only when the one before passed, as the && chain ran them.
+          const rz11a = performance.now()
+          let rz11Skip = 1
+          let rz11Go = !insideAny(eye)
+          if (rz11Go) { rz11Skip = 2; rz11Go = clearOf(eye, target, e, balls) }
+          if (rz11Go) { rz11Skip = 3; rz11Go = seen(eye).every((p) => inSight(eye, p)) }
+          if (rz11Go) rz11Skip = 0
+          rz11T.tests += performance.now() - rz11a
+          rz11Look = rz11Pose(1, rz11I, rz11J, rz11K, rz11Skip, 1, Infinity)
+          if (rz11Go && endsHidden(ends, eye, target, 1) === 0) return { pos: eye, target, clear: true, balls }
+          rz11Look = null
         }
       }
     }
@@ -2517,19 +2683,35 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // Every side at one lift before climbing to the next: a tower in front of an end from one side
     // stays in front of it from higher up on that side, while a turn moves it out of the way.
     const turns = turnAcross([h.x, h.z], LINE_TURNS)
+    let rz11I2 = -1
     for (const lift of LINE_WIDE_LIFTS) {
+      rz11I2++
+      let rz11J2 = -1
       for (const [x, z] of turns) {
+        rz11J2++
         const dir = new THREE.Vector3(x, lift, z).normalize()
         const fit = lineFit(dir)
         const target = new THREE.Vector3(fit.target[0], fit.target[1], fit.target[2])
+        let rz11K2 = -1
         for (const dist of backOffs(fit.dist, controls.maxDistance, LINE_BACK_STEP, LINE_BACK_MOST)) {
+          rz11K2++
           yield
           const eye = target.clone().addScaledVector(dir, dist)
           // Clear of every roof, as in the near search: an eye grazing a roof whites the picture out.
-          if (insideAny(eye) || !clearOf(eye, target, e, balls)) continue
+          // RZDIAG11: the same two tests, the second only when the first passed, as the || ran them.
+          const rz11a = performance.now()
+          let rz11Skip = 1
+          let rz11Go = !insideAny(eye)
+          if (rz11Go) { rz11Skip = 2; rz11Go = clearOf(eye, target, e, balls) }
+          rz11T.tests += performance.now() - rz11a
+          if (!rz11Go) { rz11Pose(2, rz11I2, rz11J2, rz11K2, rz11Skip, -1, bestScore); continue }
           // Once a view hides at most one end, only a view hiding none is better: one hidden end is enough to know.
+          rz11Look = rz11Pose(2, rz11I2, rz11J2, rz11K2, 0, bestScore > 1 ? ends.length : 1, bestScore)
           const hidden = endsHidden(ends, eye, target, bestScore > 1 ? ends.length : 1)
+          rz11Look = null
+          const rz11b = performance.now()
           const midSeen = hidden === 0 && mids.some((p) => inSight(eye, p))
+          rz11T.tests += performance.now() - rz11b
           if (midSeen) return { pos: eye, target, clear: true, balls }
           const score = hidden === 0 ? 0.5 : hidden
           if (score < bestScore) { bestShot = { pos: eye, target }; bestScore = score }
