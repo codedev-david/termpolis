@@ -27,6 +27,7 @@ import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 import { seededRandom, seedOf } from './seededRandom'
 import { backdropOf, type BackdropGeometry } from './backdropGeometry'
+import { chunksOf, nearAudit, pickNear, pickOf, piecesNear, worldBallsInto, type PickChoice, type PickKinds } from './nearRaycast'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -285,8 +286,6 @@ const ORB_R = 2.2
 interface Framing { ids: string[]; around: string[] | undefined; from: THREE.Vector3 }
 const v3 = (v: THREE.Vector3): RigVec => [v.x, v.y, v.z]
 
-/** How far behind an edge pick tube (radius 0.8) a node hit may lie and still win the pick. */
-const PICK_NODE_EPS = 1
 /** How steeply a line's close-up may look down (height over ground distance), tried in turn until the arch is in sight. */
 const LINE_LIFTS = [0.7, 1, 2, 4]
 /** How far a line's close-up may step back at each lift (times the fitted distance), tried in turn. */
@@ -311,8 +310,6 @@ const LINE_BACK_MOST = 8
  * to test than a 4-floor one.
  */
 const LINE_LOW_PROBES = 3
-/** How many triangles of a pick shape share one ball in a line close-up's test of what stands in front of an end (chunksOf). */
-const PICK_CHUNK = 12
 /** How far inside the free part of the view (pixels) a line's end must show: not on a panel's edge. */
 const END_INSET_PX = 12
 /**
@@ -2052,40 +2049,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** A line's end as its close-up tests it: the building or orb, its probe points (lineProbes) and a ball holding them all. */
   interface LineEnd { node: NodeRec; probes: THREE.Vector3[]; ball: THREE.Sphere }
   /**
-   * Balls round each pick shape's triangles, PICK_CHUNK of them a ball ([x, y, z, radius] each, in the shape's own
-   * space), kept for as long as the shape: a line's long pick tube is then near a sight line only where one of its
-   * stretches is, not wherever its one big bounding ball reaches (most of a busy city's lines).
-   */
-  const chunkBalls = new WeakMap<THREE.BufferGeometry, Float64Array>()
-  function chunksOf(geo: THREE.BufferGeometry): Float64Array {
-    const known = chunkBalls.get(geo)
-    if (known) return known
-    const at = geo.getAttribute('position')
-    const ix = geo.getIndex() as THREE.BufferAttribute // every pick shape (a box, a sphere, a tube) is indexed
-    const corners = ix.count
-    const tris = Math.ceil(corners / 3 / PICK_CHUNK)
-    if (tris === 1) {
-      // A floor's box: its own bounding ball (worked out once: the shape is kept).
-      geo.computeBoundingSphere()
-      const b = geo.boundingSphere as THREE.Sphere
-      const one = new Float64Array([b.center.x, b.center.y, b.center.z, b.radius])
-      chunkBalls.set(geo, one)
-      return one
-    }
-    const out = new Float64Array(tris * 4)
-    const pts: THREE.Vector3[] = []
-    for (let k = 0; k < tris; k++) {
-      pts.length = 0
-      for (let c = k * PICK_CHUNK * 3; c < Math.min(corners, (k + 1) * PICK_CHUNK * 3); c++) {
-        pts.push(new THREE.Vector3().fromBufferAttribute(at, ix.getX(c)))
-      }
-      pickBall.setFromPoints(pts)
-      out.set([pickBall.center.x, pickBall.center.y, pickBall.center.z, pickBall.radius], k * 4)
-    }
-    chunkBalls.set(geo, out)
-    return out
-  }
-  /**
    * The pick shapes' balls (chunksOf) in the world, taken once per line close-up: `pickBalls` holds them all,
    * pick object i's from `pickFrom[i]` up to `pickFrom[i + 1]`. `pickGroups` gathers the pick objects of each
    * building, orb and line, in a ball round all of theirs: a sight line that passes wide of a tower is not
@@ -2094,23 +2057,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let pickBalls = new Float64Array(0)
   let pickFrom = new Int32Array(1)
   let pickGroups: Array<{ ball: THREE.Sphere; members: number[] }> = []
-  const pickBall = new THREE.Sphere()
+  /** The pick objects and their world matrices as takePickBalls took them (freshPickBalls). */
+  let ballsFor: THREE.Object3D[] = []
+  let ballsAt = new Float64Array(0)
   function takePickBalls(): void {
     const own = pickables.map((o) => chunksOf((o as THREE.Mesh).geometry))
     pickFrom = new Int32Array(pickables.length + 1)
     own.forEach((c, i) => { pickFrom[i + 1] = pickFrom[i] + c.length / 4 })
     pickBalls = new Float64Array(pickFrom[pickables.length] * 4)
+    ballsFor = pickables
+    ballsAt = new Float64Array(pickables.length * 16)
     pickables.forEach((o, i) => {
-      const m = o.matrixWorld.elements
-      const grow = o.matrixWorld.getMaxScaleOnAxis()
-      const c = own[i]
-      for (let k = 0, j = pickFrom[i] * 4; k < c.length; k += 4, j += 4) {
-        const [x, y, z] = [c[k], c[k + 1], c[k + 2]]
-        pickBalls[j] = m[0] * x + m[4] * y + m[8] * z + m[12]
-        pickBalls[j + 1] = m[1] * x + m[5] * y + m[9] * z + m[13]
-        pickBalls[j + 2] = m[2] * x + m[6] * y + m[10] * z + m[14]
-        pickBalls[j + 3] = c[k + 3] * grow
-      }
+      worldBallsInto(o, own[i], pickBalls, pickFrom[i])
+      ballsAt.set(o.matrixWorld.elements, i * 16)
     })
     const owners = new Map<unknown, number[]>()
     pickables.forEach((o, i) => {
@@ -2133,13 +2092,29 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     })
   }
   /**
+   * The pick balls taken again if a pick object has moved since they were taken (or the objects changed): a search
+   * owed runs on across frames, and a tower's floors may ease or rise between its slices. Its matrices are brought up
+   * to date first, as the search's own start does.
+   */
+  function freshPickBalls(): void {
+    scene.updateMatrixWorld()
+    if (ballsFor === pickables && ballsAt.length === pickables.length * 16 && pickables.every((o, i) => {
+      const m = o.matrixWorld.elements
+      for (let k = 0; k < 16; k++) if (m[k] !== ballsAt[i * 16 + k]) return false
+      return true
+    })) return
+    nearAudit.retakes++
+    takePickBalls()
+  }
+  /**
    * The pick objects (their indices in `pickables`, out of `among`) with a ball (takePickBalls) within `reach` of the
    * segment from `eye` to `to`. A click at one of a line end's probe points picks the end only by what the ray meets
    * before it reaches that point (the point lies inside the end's floor or orb, and whatever lies behind it loses to
    * the end): every such thing is in the list for that point, which the click then tests alone. The list for the
    * end's ball (its centre, its radius) holds the list for each of its points: that one is taken once per end.
+   * With `parts`, each object listed also gets the list of all its near pieces there, in the same order (pickNear).
    */
-  function pickablesToward(eye: THREE.Vector3, to: THREE.Vector3, reach: number, among: number[] | null): number[] {
+  function pickablesToward(eye: THREE.Vector3, to: THREE.Vector3, reach: number, among: number[] | null, parts?: number[][]): number[] {
     const dx = to.x - eye.x
     const dy = to.y - eye.y
     const dz = to.z - eye.z
@@ -2150,9 +2125,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     const out: number[] = []
     const test = (i: number): void => {
-      for (let j = pickFrom[i] * 4; j < pickFrom[i + 1] * 4; j += 4) {
-        if (near(pickBalls[j], pickBalls[j + 1], pickBalls[j + 2], pickBalls[j + 3])) { out.push(i); return }
-      }
+      const ks = piecesNear(pickBalls, pickFrom[i], pickFrom[i + 1], eye, to, reach, !!parts)
+      if (!ks) return
+      out.push(i)
+      if (parts) parts.push(ks)
     }
     if (among) among.forEach(test)
     else for (const g of pickGroups) if (near(g.ball.center.x, g.ball.center.y, g.ball.center.z, g.ball.radius)) g.members.forEach(test)
@@ -2183,8 +2159,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const near = pickablesToward(eye, ball.center, ball.radius, null)
       const shows = spots[k].some(([x, y, p]) => {
         // (a hair of room round the sight line: the click's ray comes back through the point with rounding)
-        const objs = pickablesToward(eye, p, 1e-3 * (1 + eye.distanceTo(p)), near).map((i) => pickables[i])
-        const hit = rayHit(scout, x, y, objs)
+        const reach = 1e-3 * (1 + eye.distanceTo(p))
+        const parts: number[][] = []
+        const objs = pickablesToward(eye, p, reach, near, parts).map((i) => pickables[i])
+        aim(scout, x, y)
+        const hit = renderPickOf(pickNear(ray, objs, parts, eye, p, reach, pickKinds))
         return !!hit && hit.kind === 'node' && hit.id === node.id
       })
       if (!shows) hidden++
@@ -2328,8 +2307,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function startLineJob(key: string, e: EdgeRec, from: THREE.Vector3): void {
     const job = { it: lineSearch(e, from.clone()), sized: false }
     lineJob = job
+    let begun = false
     const slice = (): void => {
       if (lineJob !== job) return
+      if (begun) freshPickBalls() // the world may have moved since its last slice (its first takes them itself)
+      begun = true
       const t0 = performance.now()
       let s = job.it.next()
       while (!s.done && performance.now() - t0 < SEARCH_SLICE_MS) s = job.it.next()
@@ -2538,24 +2520,29 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * framing is tried before the flight). The scene's matrices must be current.
    */
   function rayHit(cam: THREE.Camera, ndcX: number, ndcY: number, objs: THREE.Object3D[] = pickables): RenderPick | null {
+    aim(cam, ndcX, ndcY)
+    return renderPickOf(pickOf(ray.intersectObjects(objs, false), pickKinds))
+  }
+  /** Aims the pick ray from `cam` through the view point (ndcX, ndcY). */
+  function aim(cam: THREE.Camera, ndcX: number, ndcY: number): void {
     mouse.set(ndcX, ndcY)
     ray.setFromCamera(mouse, cam)
-    // Hits come nearest first. The nearest one wins, except that a node just behind an edge's
-    // fat pick tube (within PICK_NODE_EPS) still wins: a conduit runs into the building it ends
-    // at, and its tube must not swallow clicks on that building's face.
-    const hits = ray.intersectObjects(objs, false)
-    const node = hits.find((h) => typeof h.object.userData.nodeId === 'string' || Array.isArray(h.object.userData.slabIds))
-    // In front of a building, only a line the ray really touches counts (LINE_REACH).
-    const edge = hits.find((h) => {
-      if (typeof h.object.userData.edgeId !== 'string') return false
-      if (!node || node.distance <= h.distance) return true
-      return touches(edges.get(h.object.userData.edgeId as string) as EdgeRec) // a pick tube is always its line's (both are rebuilt together)
-    })
-    if (node && (!edge || node.distance <= edge.distance + PICK_NODE_EPS)) {
+  }
+  /** How the pick reads its hits (pickOf): a building, an orb or a district's slab is a node; in front of one, only a line the ray really touches counts (LINE_REACH). */
+  const pickKinds: PickKinds = {
+    node: (h) => typeof h.object.userData.nodeId === 'string' || Array.isArray(h.object.userData.slabIds),
+    edge: (h) => typeof h.object.userData.edgeId === 'string',
+    touches: (h) => touches(edges.get(h.object.userData.edgeId as string) as EdgeRec), // a pick tube is always its line's (both are rebuilt together)
+  }
+  /** The part a pick names: a district for a slab, and a line's end building for a click near that end of the line. */
+  function renderPickOf(choice: PickChoice): RenderPick | null {
+    if (!choice) return null
+    if (choice.kind === 'node') {
+      const node = choice.hit
       const ids = node.object.userData.slabIds as string[] | undefined
       return ids ? { kind: 'district', id: ids[node.instanceId as number] } : { kind: 'node', id: node.object.userData.nodeId as string }
     }
-    if (!edge) return null
+    const edge = choice.hit
     const id = edge.object.userData.edgeId as string
     const rec = edges.get(id) as EdgeRec
     const at = world.worldToLocal(edge.point.clone())
