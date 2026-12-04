@@ -244,6 +244,14 @@ const FLOOR_W = 5
  * stretches the buffer it has over the new size and has it fitted once, when the drag holds still.
  */
 export const BUFFER_SETTLE_MS = 150
+// RZAB3, NEVER LANDS (OPENDIFF, symmetric in both arms): each settle task's and each search slice's own ms, from the
+// task's first line to its last (a slice's ms takes in the job's completion: keepSearch, the refit and wake).
+type Rz3 = { tasks: Array<{ kind: 'settle' | 'slice'; start: number; ms: number; job: number; last: boolean }>; jobs: { started: number; done: number; staleSlices: number }; pending: () => boolean; ray: { calls: number; cands: number; ms: number } }
+function rz3(): Rz3 {
+  const g = globalThis as unknown as { __rz3?: Rz3 }
+  if (!g.__rz3) g.__rz3 = { tasks: [], jobs: { started: 0, done: 0, staleSlices: 0 }, pending: () => false, ray: { calls: 0, cands: 0, ms: 0 } }
+  return g.__rz3
+}
 /** A changed part's outline shell is this much larger than the building. */
 const OUTLINE_SCALE = 1.08
 /** A removed part's opacity pulse: between 0.15 and 0.45. */
@@ -2047,7 +2055,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const shows = spots[k].some(([x, y, p]) => {
         // (a hair of room round the sight line: the click's ray comes back through the point with rounding)
         const objs = pickablesToward(eye, p, 1e-3 * (1 + eye.distanceTo(p)), near).map((i) => pickables[i])
+        const rzR0 = performance.now()
         const hit = rayHit(scout, x, y, objs)
+        const rzRay = rz3().ray
+        rzRay.calls++
+        rzRay.cands += objs.length
+        rzRay.ms += performance.now() - rzR0
         return !!hit && hit.kind === 'node' && hit.id === node.id
       })
       if (!shows) hidden++
@@ -2618,11 +2631,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * (settleCheck) either way.
    */
   const armSettle = (): void => {
+    rz3().pending = () => settleTimer !== null
     settleTimer = setTimeout(() => {
+      const rz0 = performance.now()
+      try {
       settleTimer = null
       if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
       settleCheck()
       wake()
+      } finally {
+        rz3().tasks.push({ kind: 'settle', start: rz0, ms: performance.now() - rz0, job: 0, last: false })
+      }
     }, BUFFER_SETTLE_MS)
   }
   /**
