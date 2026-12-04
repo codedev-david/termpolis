@@ -167,6 +167,34 @@ jobs:
         if: startsWith(inputs.label, 'PS108P') && matrix.os == 'windows-latest'
         shell: pwsh
         run: pwsh -NoProfile -NonInteractive -File .github\ps108-probe.ps1
+      # PS108 F2 soak (ruled 2026-12-04): a label starting "PS108 " logs a slow-state sentinel before and after the suite.
+      - name: PS108 sentinel before the suite
+        if: startsWith(inputs.label, 'PS108 ') && matrix.os == 'windows-latest'
+        shell: pwsh
+        env: { SENTINEL_PHASE: before }
+        continue-on-error: true
+        run: |
+          # 3 no-plant bare-word misses, outside the suite, default env and analysis cache. 120 s cap; a child past
+          # the cap is killed by its own handle. No process enumeration.
+          $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $uc = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\PowerShell\ModuleAnalysisCache'
+          "PS108-SENTINEL-cache phase=$env:SENTINEL_PHASE userCache=$(if (Test-Path $uc) { (Get-Item $uc).Length } else { 'absent' })"
+          for ($i = 0; $i -lt 3; $i++) {
+            $cwd = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP "ps108-sentinel-$env:SENTINEL_PHASE-$i")
+            $psi = [System.Diagnostics.ProcessStartInfo]::new($exe, '-NoProfile -NonInteractive -Command -')
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $cwd.FullName
+            $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+            $p.StandardInput.WriteLine('Termpolis memory: sentinel'); $p.StandardInput.Close()
+            $done = $p.WaitForExit(120000)
+            if (-not $done) { $p.Kill() }
+            $sw.Stop()
+            $nr = if ($done) { $err.Result -match 'not recognized' } else { 'n/a' }
+            "PS108-SENTINEL phase=$env:SENTINEL_PHASE i=$i ms=$($sw.ElapsedMilliseconds) done=$done notRecognized=$nr"
+          }
+          "PS108-SENTINEL-cache phase=$env:SENTINEL_PHASE-end userCache=$(if (Test-Path $uc) { (Get-Item $uc).Length } else { 'absent' })"
       - name: PS108 full suite (copy of Tests unit windows-latest step)
         if: startsWith(inputs.label, 'PS108') && matrix.os == 'windows-latest'
         run: npx vitest run --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
@@ -207,6 +235,33 @@ jobs:
         shell: bash
         env: { PQS_PART: WB }
         run: npx vitest run tests/components/ps108Pqs.test.ts --retry=0 --reporter=verbose
+      - name: PS108 sentinel after the suite
+        if: always() && startsWith(inputs.label, 'PS108 ') && matrix.os == 'windows-latest'
+        shell: pwsh
+        env: { SENTINEL_PHASE: after }
+        continue-on-error: true
+        run: |
+          # 3 no-plant bare-word misses, outside the suite, default env and analysis cache. 120 s cap; a child past
+          # the cap is killed by its own handle. No process enumeration.
+          $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $uc = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\PowerShell\ModuleAnalysisCache'
+          "PS108-SENTINEL-cache phase=$env:SENTINEL_PHASE userCache=$(if (Test-Path $uc) { (Get-Item $uc).Length } else { 'absent' })"
+          for ($i = 0; $i -lt 3; $i++) {
+            $cwd = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP "ps108-sentinel-$env:SENTINEL_PHASE-$i")
+            $psi = [System.Diagnostics.ProcessStartInfo]::new($exe, '-NoProfile -NonInteractive -Command -')
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $cwd.FullName
+            $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+            $p.StandardInput.WriteLine('Termpolis memory: sentinel'); $p.StandardInput.Close()
+            $done = $p.WaitForExit(120000)
+            if (-not $done) { $p.Kill() }
+            $sw.Stop()
+            $nr = if ($done) { $err.Result -match 'not recognized' } else { 'n/a' }
+            "PS108-SENTINEL phase=$env:SENTINEL_PHASE i=$i ms=$($sw.ElapsedMilliseconds) done=$done notRecognized=$nr"
+          }
+          "PS108-SENTINEL-cache phase=$env:SENTINEL_PHASE-end userCache=$(if (Test-Path $uc) { (Get-Item $uc).Length } else { 'absent' })"
       - name: PS108 machine state after the suite
         if: always() && startsWith(inputs.label, 'PS108P') && matrix.os == 'windows-latest'
         shell: pwsh
