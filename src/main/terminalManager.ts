@@ -9,7 +9,7 @@ import { execShellCaptureOffThread } from './procClient'
 import type { ShellType } from './types'
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { flushBeforeResize } from './ptyResizeFlush'
-import { forgetForeignWrites, noteForeignWrite } from './shellLine'
+import { focusOnly, forgetForeignWrites, noteForeignWrite } from './shellLine'
 import { sudoAskpassEnv } from './sudoAskpass'
 import {
   byteLength, integrationFileBusy, integrationScriptState, isRenameRefused, keptVerdict, logRenameRefusal, notWhole, RENAME_RETRIES, RENAME_RETRY_MS,
@@ -28,7 +28,7 @@ export interface SyncWholeFileIo {
 }
 import { lumopolisNonce } from './world/lumopolisOpen'
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
-import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, type InputHolder } from './shellAlone'
+import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, ownConsoleProcesses, type InputHolder } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, setHostPtyPalette, setPtyHostAppMouse, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import { openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
@@ -132,8 +132,10 @@ const processes = new Map<string, PtyProcess>()
 /** Each terminal's prompt mark filter (shellIntegration.ts), and whether its shell was given a nonce: what the account switch's gate
  *  reads the latest verified prompt's state from (HOLD-C R5 H5-1W/U (b)), which the output window may no longer hold. `typed` counts
  *  the writes main made to it and `promptTyped` is that count at its latest verified prompt: a prompt printed before the last write
- *  may not be where that write lands (terminalBaselineReady). */
-const promptFilters = new Map<string, { filter: PromptMarkFilter; marked: boolean; typed: number; promptTyped: number }>()
+ *  may not be where that write lands (terminalBaselineReady). `missed` (OF-6b): when this spawn's last baseline reading came back
+ *  "cannot tell" (null), else null. It is cleared as each ask starts and each spawn has its own, so it never stands beside an ask in
+ *  flight and never outlives its prompt (every verified prompt starts an ask, askBaseline). */
+const promptFilters = new Map<string, { filter: PromptMarkFilter; marked: boolean; typed: number; promptTyped: number; missed: number | null }>()
 
 /** Geometry a terminal is born with, before the renderer's fit reports the real
  *  one. Only ever visible for the first instant of a terminal's life. */
@@ -382,7 +384,7 @@ export function spawnTerminal(
       if (process.platform === 'win32') askBaseline(id)
     } else if (kind === 'accepted') acceptedSeen(id)
   })
-  const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0 }
+  const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0, missed: null as number | null }
   // This spawn's proof and marks take the id only with its entry (HOLD-C R8, the blind review of mutant proof-13): a spawn that fails to
   // start, under an id a live terminal still holds (a workflow agent step run again), must not leave that terminal's prompts counting
   // for no one and its agent's announce refused.
@@ -602,15 +604,17 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
 /** Every write main makes to a terminal's PTY. All but a switch's own (`own`) are recorded as the last write to the shell's line
  *  (shellLine.ts): a switch types at the prompt only where that line is proven empty (1.63.4). */
 export function writeToTerminal(id: string, data: string, own = false): void {
-  noteTerminalWritten(id)
+  noteTerminalWritten(id, data)
   if (!own) noteForeignWrite(id, data)
   try { processes.get(id)?.pty.write(data) } catch {}
 }
 
 /** A write to terminal `id` made by main or by the pty host itself (the direct typing line on Windows, directTyping.ts, which main hears
  *  of only after the host wrote it): counted, so a prompt printed before it is not taken for the prompt a launch's line lands at
- *  (terminalBaselineReady). The launch's own Enter goes that way on Windows, and was not counted (HOLD-C R8, Windows soak 46326630435). */
-export function noteTerminalWritten(id: string): void {
+ *  (terminalBaselineReady). The launch's own Enter goes that way on Windows, and was not counted (HOLD-C R8, Windows soak 46326630435).
+ *  `data` is what was written: focus reports alone are not counted (shellLine.ts focusOnly, OF-6), as they draw no prompt. */
+export function noteTerminalWritten(id: string, data: unknown): void {
+  if (focusOnly(data)) return
   const marking = processes.has(id) ? promptFilters.get(id) : undefined
   if (marking) marking.typed++
 }
@@ -730,6 +734,14 @@ export function terminalShellAlone(id: string, fresh = false): Promise<boolean |
   })
 }
 
+/** E2E only (consoleListTestIpc.ts, SHELLFLAKE :425): the console list of terminal `id`'s shell, read fresh through the same call
+ *  shellAlone uses (pids only), and how many of those pids are the shell's own; null for no such terminal. */
+export async function terminalConsoleList(id: string): Promise<{ list: number[] | null; own: number | null } | null> {
+  const proc = processes.get(id)
+  if (!proc?.pty.pid) return null
+  return { list: await readConsoleProcessList(proc.pty.pid), own: ownConsoleProcesses(proc.executable) }
+}
+
 /** The state of terminal `id`'s verified prompt marks (shellIntegration.ts PromptState); null for no such terminal, or a shell given no
  *  nonce, which prints no mark that counts. */
 export function terminalPromptState(id: string): PromptState | null {
@@ -773,8 +785,13 @@ function askBaseline(id: string): void {
     return
   }
   baselineAsks.add(id)
-  void terminalInputHolder(id).catch(() => null).then(() => {
+  const marking = promptFilters.get(id)
+  if (marking) marking.missed = null
+  void terminalInputHolder(id).catch(() => null).then((h) => {
     baselineAsks.delete(id)
+    // OF-6b: "cannot tell" is kept for a launch's wait to ask again (terminalBaselineReady). A null a newer prompt superseded is
+    // cleared at once below, as that prompt's own ask starts.
+    if (h === null && marking) marking.missed = Date.now()
     // A terminal gone meanwhile is asked nothing: terminalInputHolder answers null for it without asking the OS.
     if (baselineAgain.delete(id)) askBaseline(id)
   })
@@ -784,13 +801,17 @@ function askBaseline(id: string): void {
  *  (launchStall.ts), so the cap is a backstop and never leads to typing. */
 export const BASELINE_WAIT_MS = 10_000
 const BASELINE_POLL_MS = 50
+/** OF-6b: the least time between a reading that came back "cannot tell" and the wait's next ask, so a helper that fails at once is
+ *  not run again every poll. */
+export const BASELINE_REASK_GAP_MS = 1_000
 
 /** Windows (HOLD-C R8 H8-7 (e), Windows soak 46323573837): 'ready' once terminal `id` sits at a verified prompt printed after
  *  main's last write to it (the user's own keys included), whose console reading (askBaseline) showed the shell alone, with no line
  *  accepted there yet. A launch types into it only then, so the agent's announce has the baseline it is weighed against; typed
  *  earlier, as typeahead or before that one reading came back, the reading shows the agent and every announce is refused. Asks the
- *  OS nothing itself. 'ready' at once off Windows and for a shell given no nonce; 'gone' for no such terminal and for one ended or
- *  replaced meanwhile; 'timeout' after `capMs`, on which the launch types nothing. */
+ *  OS nothing itself, but for asking again where that reading came back "cannot tell" (OF-6b, below). 'ready' at once off Windows
+ *  and for a shell given no nonce; 'gone' for no such terminal and for one ended or replaced meanwhile; 'timeout' after `capMs`, on
+ *  which the launch types nothing. */
 export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS): Promise<'ready' | 'timeout' | 'gone'> {
   const proc = processes.get(id)
   const marking = proc ? promptFilters.get(id) : undefined
@@ -800,7 +821,12 @@ export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS
   for (;;) {
     if (processes.get(id) !== proc) return 'gone'
     if (marking.promptTyped === marking.typed && baselineReady(id)) return 'ready'
-    if (Date.now() >= until) return 'timeout'
+    const now = Date.now()
+    if (now >= until) return 'timeout'
+    // OF-6b: the prompt's reading came back "cannot tell". Asked again while the shell is still at that prompt, not sooner than
+    // BASELINE_REASK_GAP_MS after the null, however little of the wait is left: the cap still ends it with 'timeout' at the same
+    // moment, and an answer after that is weighed by no wait and starts no ask (only a wait asks again).
+    if (marking.missed !== null && marking.promptTyped === marking.typed && now - marking.missed >= BASELINE_REASK_GAP_MS) askBaseline(id)
     await new Promise<void>((r) => setTimeout(r, BASELINE_POLL_MS))
   }
 }

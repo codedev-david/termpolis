@@ -150,7 +150,7 @@ import { isAnswerPalette, TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries
 import { bootAnswerHost, shutdownAnswerHost } from './answerHostClient'
 import { inProcessAnswers } from './answerFallback'
 import { createAnswerHostTransport } from './answerHostTransport'
-import { primeShellAlone, consoleListCounters } from './shellAlone'
+import { prepareShellAlone, primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
 import {
@@ -676,6 +676,7 @@ import type { SessionData } from './types'
 import { v4 as uuidv4 } from 'uuid'
 
 import { ok, err } from './ipcResult'
+import { registerConsoleListTestIpc } from './consoleListTestIpc'
 import {
   noteTerminalClosed as remoteNoteTerminalClosed,
   noteTerminalOutput as remoteNoteTerminalOutput,
@@ -746,7 +747,7 @@ const MAX_MCP_TERMINALS = 8 // Cap concurrent swarm agent terminals to limit mem
 import { isAgentBinary, sanitizeAgentCommand } from './agentCommandSanitizer'
 import { getAgentExtraPaths, getAgentExtraPathsAsync, getExtendedPath, primeInteractiveShellPath } from './agentPaths'
 import { safeGitAsync, isValidGitRef, parseSafeCommand, runSafeCommandAsync } from './gitCommand'
-import { setProcSpawner, execShellOffThread, execCaptureOffThread, shutdownProcHost, endProcHostGroupsNow } from './procClient'
+import { setProcSpawner, startProcAskHost, execShellOffThread, execCaptureOffThread, shutdownProcHost, endProcHostGroupsNow } from './procClient'
 import { createTerminalTreeKiller, setTerminalTreeKiller } from './terminalTreeKill'
 import { createProcHostTransport } from './procHostTransport'
 import { setPtyHostSpawner, startPtyHost, shutdownPtyHost, connectRendererPort, onPtyHostReady, onPtyHostDown, onPtyHostInput, ptyHostRouted, ptyHostSync } from './ptyHostClient'
@@ -1197,6 +1198,9 @@ ipcMain.handle('terminal:shell-alone', async (_, { id }: { id?: unknown } = {}) 
   if (typeof id !== 'string' || !id) return err('Invalid terminal id')
   return ok(await terminalShellAlone(id).catch(() => null))
 })
+// E2E only (SHELLFLAKE :425): the raw console list for the shellAlone e2e, registered only in a test run that asks for it
+// (consoleListTestIpc.ts).
+registerConsoleListTestIpc(ipcMain, process.env)
 
 // HOLD-C R8 H8-7 (e): a Windows launch waits on this before it types its agent, so the console was read with the shell alone at the
 // prompt the agent's line lands at, the baseline its announce is weighed against. It reads what main already holds; it asks the OS nothing.
@@ -1466,7 +1470,7 @@ function handleTerminalWrite(id: string, data: string, key: string | undefined, 
   // ALWAYS. Unmodified. Never withheld. This is the "don't touch" half of the contract.
   // A write the host made is counted all the same (terminalManager.ts noteTerminalWritten): the launch's wait for its prompt reads it.
   if (!written) writeToTerminal(id, data)
-  else noteTerminalWritten(id)
+  else noteTerminalWritten(id, data)
   // Which account the terminal's agents run on, as typed: Termpolis's own launch line, or a line
   // typed by hand that changes it (accountsIpc.ts).
   // The raw data, not `typed`: a paste's markers say its line breaks are text, not Enters (accountsIpc.ts gatherLines).
@@ -4597,8 +4601,9 @@ if (!gotTheLock) {
     // status bar and the Changes rail, `where`/`which` for agent detection, the login-shell PATH
     // dump, swarm test runs — now goes to the procHost utilityProcess instead. CreateProcess blocks
     // the thread that calls it, and this thread is the one pumping every PTY; that is where the ten
-    // seconds of typing lag came from. See procHost.ts for the measurements.
-    setProcSpawner(() => createProcHostTransport())
+    // seconds of typing lag came from. See procHost.ts for the measurements. Two hosts from one file: the background
+    // host, lowered, for all of that, and (Windows) the ask host, raised above normal, for the console-list helper alone.
+    setProcSpawner((role) => createProcHostTransport(role))
     // Closing a terminal ends the process tree under its shell too (terminalTreeKill.ts): on Windows a taskkill /T
     // the proc host runs, on macOS and Linux the shell's process group. Quit keeps its own path (killAll).
     setTerminalTreeKiller(createTerminalTreeKiller())
@@ -4623,8 +4628,9 @@ if (!gotTheLock) {
     // the terminal to open. Answered here instead, long before the first terminal.
     void primeBundledToolsCheck()
     // Windows: node-pty's folder and the console-list helper script, found and written now, so the first submit to an agent
-    // and the first close of a terminal make no file call on this thread.
-    void primeShellAlone().catch(() => { /* the first ask finds out */ })
+    // and the first close of a terminal make no file call on this thread, even one that comes before the window has loaded.
+    // It starts no process: the ask host and its kept helper wait for did-finish-load (below).
+    void prepareShellAlone().catch(() => { /* the first ask finds out */ })
     // The shells installed here, probed once (on the thread pool), so a workflow step that opens a terminal
     // reads them from memory instead of probing the disk on the main thread.
     void Promise.resolve().then(() => detectAvailableShells()).catch(() => { /* none found: the next terminal asks again */ })
@@ -4641,6 +4647,16 @@ if (!gotTheLock) {
     // Before the window, so the first terminal it opens already has SUDO_ASKPASS (sudoAskpass.ts).
     installSudoAskpass(app.getPath('userData'))
     createWindow()
+    // Windows, once the window has loaded (so neither costs the first paint): the proc host that serves console asks,
+    // started now so the first submit to an agent does not wait for a utility process to start (SHELLFLAKE OF-6, P5);
+    // then that host's kept helper started (the prime), so the first ask finds it loaded. If the window never loads, the
+    // first ask starts both.
+    if (process.platform === 'win32') {
+      mainWindow?.webContents?.once?.('did-finish-load', () => {
+        startProcAskHost()
+        void primeShellAlone().catch(() => { /* the first ask finds out */ })
+      })
+    }
     // A Termpolis started with no_new_privs can't run sudo in any of its terminals (noNewPrivs.ts).
     // Never under test: its Restart button relaunches whatever process is running.
     if (process.env.NODE_ENV !== 'test') {

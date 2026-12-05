@@ -381,6 +381,44 @@ describe('the restart budget', () => {
     await expect(p).resolves.toMatchObject({ stdout: 'still here' })
   })
 
+  it('a crash after the window has passed is counted alone: the five old restarts were dropped, so it gets a restart too', async () => {
+    vi.useFakeTimers()
+    const { transports, spawn } = install()
+    for (let i = 0; i < 5; i++) {
+      const p = execCaptureOffThread('git', [], {}).catch(() => 'died')
+      transports[i].exit(1)
+      expect(await p).toBe('died')
+    }
+    await vi.advanceTimersByTimeAsync(61_000)
+    // A sixth crash. Had the five old restarts been kept, it would be one too many and the host would be given up.
+    const sixth = execCaptureOffThread('git', [], {}).catch(() => 'died')
+    transports[5].exit(1)
+    expect(await sixth).toBe('died')
+    const p = execCaptureOffThread('git', [], {})
+    expect(spawn).toHaveBeenCalledTimes(7)
+    expect(procHostActive()).toBe(true)
+    transports[6].answer({ stdout: 'restarted' })
+    await expect(p).resolves.toMatchObject({ stdout: 'restarted' })
+  })
+
+  it('control: the same sixth crash inside the window is one too many, and the host is given up', async () => {
+    vi.useFakeTimers()
+    const { transports, spawn } = install()
+    for (let i = 0; i < 5; i++) {
+      const p = execCaptureOffThread('git', [], {}).catch(() => 'died')
+      transports[i].exit(1)
+      expect(await p).toBe('died')
+    }
+    await vi.advanceTimersByTimeAsync(59_000)
+    const sixth = execCaptureOffThread('git', [], {}).catch(() => 'died')
+    transports[5].exit(1)
+    expect(await sixth).toBe('died')
+    H.runExec.mockResolvedValue({ stdout: 'in-process', stderr: '' })
+    await expect(execOffThread('git', ['status'], {})).resolves.toBe('in-process')
+    expect(spawn).toHaveBeenCalledTimes(6)
+    expect(procHostActive()).toBe(false)
+  })
+
   it('gives up permanently when the fork itself cannot even start', async () => {
     const spawn = vi.fn(() => { throw new Error('utilityProcess unavailable') })
     setProcSpawner(spawn)

@@ -78,15 +78,45 @@ function nodePtyLibDir(): string {
   return libDir
 }
 
+/** Kill switch for the kept helper (consoleListServer.ts): TERMPOLIS_CONSOLE_LIST_KEPT=0 runs the helper once per ask,
+ *  as before 2.0, and starts nothing at start-up. Read on each ask. */
+export const CONSOLE_LIST_KEPT_ENV = 'TERMPOLIS_CONSOLE_LIST_KEPT'
+const keptHelper = (): boolean => process.env[CONSOLE_LIST_KEPT_ENV] !== '0'
+
 /**
- * Start-up, Windows: find node-pty's folder and write the helper script now, so the first submit to an agent (and the
+ * Start-up, Windows: find node-pty's folder and the helper script now, so the first submit to an agent (and the
  * first close of a terminal) makes no file call on the main thread: finding a module's folder walks the file system with
- * synchronous calls, and writing the script is a file write.
+ * synchronous calls. Starts no process (P5: the ask host is started once the window has loaded, and primeShellAlone
+ * starts the kept helper then), so it runs at boot, before any terminal can ask. Resolves to the helper's path: null
+ * without one, or off Windows.
+ */
+export async function prepareShellAlone(): Promise<string | null> {
+  if (process.platform !== 'win32') return null
+  try { nodePtyLibDir() } catch { /* the first ask finds out */ }
+  return ensureConsoleListHelper()
+}
+
+/**
+ * Once the window has loaded, Windows: prepareShellAlone's work (done at boot already, so nothing again), then the proc
+ * host starts its kept helper (SHELLFLAKE OF-6), so the first ask finds it loaded instead of paying Termpolis's start as
+ * Node and node-pty's load. Not counted as a run: it reads no console.
  */
 export async function primeShellAlone(): Promise<void> {
-  if (process.platform !== 'win32') return
-  try { nodePtyLibDir() } catch { /* the first ask finds out */ }
-  await ensureConsoleListHelper()
+  const helper = await prepareShellAlone()
+  if (!helper || !keptHelper()) return
+  try { await runHelper(helper, 0, 'prime') } catch { /* the first ask starts it */ }
+}
+
+/** The one place the helper is run (endpointActivityGuard pins it), always in the proc host that serves console asks
+ *  (procHost.procRouteOf): an ask for the console of `pid`, served by that host's kept helper, 'once' (the kept helper's
+ *  kill switch: the helper run once), or 'prime' (starts the kept helper and reads nothing). Outside the proc hosts
+ *  (procClient's in-process fallback) an ask runs the helper once, and 'prime' runs nothing. */
+function runHelper(helper: string, pid: number, consoleList: 'ask' | 'prime' | 'once'): ReturnType<typeof execCaptureOffThread> {
+  return execCaptureOffThread(process.execPath, [helper, String(pid), nodePtyLibDir()], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    timeout: CONSOLE_LIST_TIMEOUT_MS,
+    consoleList,
+  })
 }
 
 /** What the helper prints: {"self": its own pid, "list": [pid, ...]}; null for anything else. */
@@ -149,10 +179,7 @@ async function readConsole(pid: number): Promise<number[] | null> {
   counters.runs++
   let r: Awaited<ReturnType<typeof execCaptureOffThread>>
   try {
-    r = await execCaptureOffThread(process.execPath, [helper, String(pid), nodePtyLibDir()], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      timeout: CONSOLE_LIST_TIMEOUT_MS,
-    })
+    r = await runHelper(helper, pid, keptHelper() ? 'ask' : 'once')
   } catch (err) {
     counters.failures++
     if (/timed out/.test(String(err))) counters.timeouts++

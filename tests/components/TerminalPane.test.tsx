@@ -810,6 +810,32 @@ describe('TerminalPane', () => {
     })
   })
 
+  // TERMQUERY, and OF-6 leans on it: the pane's xterm answers no query, so no answer reaches writeToTerminal or the pty host's direct
+  // typing line, the two places a launch's wait for its prompt counts writes (shellLine.ts focusOnly counts an answer-shaped write
+  // there as the user's). Every query xterm would answer gets a handler from this pane that consumes it.
+  describe('the pane answers no query (TERMQUERY)', () => {
+    it('registers a consuming handler for every CSI, DCS and OSC colour query xterm answers', async () => {
+      const { ANSWERED_CSI, ANSWERED_DCS, ANSWERED_OSC_COLORS } = await import('../../src/shared/terminalQueries')
+      render(<TerminalPane {...defaultProps} />)
+      const csi = mocks.mockTerminal.parser.registerCsiHandler.mock.calls as Array<[unknown, (p: (number | number[])[]) => boolean]>
+      for (const q of ANSWERED_CSI) {
+        const mine = csi.filter(([id]) => JSON.stringify(id) === JSON.stringify(q.id))
+        expect(mine.length, q.name).toBeGreaterThan(0)
+        expect(mine.some(([, cb]) => cb([6]) === true), q.name).toBe(true)
+      }
+      const dcs = mocks.mockTerminal.parser.registerDcsHandler.mock.calls as Array<[unknown, (d: string, p: unknown) => boolean]>
+      for (const q of ANSWERED_DCS) {
+        const mine = dcs.filter(([id]) => JSON.stringify(id) === JSON.stringify(q.id))
+        expect(mine.some(([, cb]) => cb('m', [0]) === true), q.name).toBe(true)
+      }
+      const osc = mocks.mockTerminal.parser.registerOscHandler.mock.calls as Array<[number, (d: string) => boolean]>
+      for (const ident of ANSWERED_OSC_COLORS) {
+        const query = ident === 4 ? '1;?' : '?'
+        expect(osc.filter(([id]) => id === ident).some(([, cb]) => cb(query) === true), `OSC ${ident}`).toBe(true)
+      }
+    })
+  })
+
   // =====================================================
   // 0b. Wheel-scroll forwarding to TUI apps on the alt screen
   // =====================================================

@@ -476,6 +476,14 @@ contextBridge.exposeInMainWorld('termpolisTestFlags', {
   worldHang: process.env.NODE_ENV === 'test' && process.env.TERMPOLIS_TEST_WORLD_HANG === '1',
 })
 
+// E2E only (SHELLFLAKE :425): the raw console list of a terminal (pids, never names), for the shellAlone e2e. Exposed only
+// in a test run that asks for it, the same two switches main registers its channel on (src/main/consoleListTestIpc.ts).
+if (process.env.NODE_ENV === 'test' && process.env.TERMPOLIS_TEST_CONSOLE_LIST === '1') {
+  contextBridge.exposeInMainWorld('termpolisTestConsole', {
+    list: (id: string) => ipcRenderer.invoke('test:console-list', { id }),
+  })
+}
+
 contextBridge.exposeInMainWorld('windowControls', {
   minimize: () => ipcRenderer.send('window:minimize'),
   maximize: () => ipcRenderer.send('window:maximize'),

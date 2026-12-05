@@ -408,6 +408,56 @@ describe('preload: termpolisTestFlags', () => {
   })
 })
 
+describe('preload: termpolisTestConsole (SHELLFLAKE :425 e2e console list, inert test infrastructure)', () => {
+  /** A fresh load of the preload under `env`: what it exposes, and its ipcRenderer.invoke. */
+  const reload = async (env: { NODE_ENV?: string; TERMPOLIS_TEST_CONSOLE_LIST?: string }): Promise<{ api: any; invoke: ReturnType<typeof vi.fn> }> => {
+    const first = { ...exposed }
+    const saved = { NODE_ENV: process.env.NODE_ENV, TERMPOLIS_TEST_CONSOLE_LIST: process.env.TERMPOLIS_TEST_CONSOLE_LIST }
+    const invoke = vi.fn().mockResolvedValue({ success: true, data: { list: [1, 2], own: 1 } })
+    try {
+      for (const [k, v] of Object.entries(env)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      delete exposed.termpolisTestConsole
+      vi.resetModules()
+      vi.doMock('electron', () => ({
+        webUtils: { getPathForFile: vi.fn() },
+        contextBridge: { exposeInMainWorld: (key: string, api: unknown) => { exposed[key] = api } },
+        ipcRenderer: { invoke, send: vi.fn(), sendSync: vi.fn(), on: vi.fn(), removeListener: vi.fn() },
+      }))
+      await import('../../src/preload/index')
+      return { api: exposed.termpolisTestConsole, invoke }
+    } finally {
+      vi.doUnmock('electron')
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      for (const k of Object.keys(exposed)) delete exposed[k]
+      Object.assign(exposed, first)
+    }
+  }
+
+  it('is absent from a normal run', () => {
+    expect(exposed.termpolisTestConsole).toBeUndefined()
+  })
+
+  it('is exposed only in a test run that asks for it, and reads over the test channel', async () => {
+    const { api, invoke } = await reload({ NODE_ENV: 'test', TERMPOLIS_TEST_CONSOLE_LIST: '1' })
+    expect(Object.keys(api)).toEqual(['list'])
+    expect(await api.list('e2e-shell-alone-cmd')).toEqual({ success: true, data: { list: [1, 2], own: 1 } })
+    expect(invoke).toHaveBeenCalledWith('test:console-list', { id: 'e2e-shell-alone-cmd' })
+  })
+
+  it('is absent when either switch is unset or wrong', async () => {
+    expect((await reload({ NODE_ENV: 'test', TERMPOLIS_TEST_CONSOLE_LIST: undefined })).api).toBeUndefined()
+    expect((await reload({ NODE_ENV: 'test', TERMPOLIS_TEST_CONSOLE_LIST: 'true' })).api).toBeUndefined()
+    expect((await reload({ NODE_ENV: 'production', TERMPOLIS_TEST_CONSOLE_LIST: '1' })).api).toBeUndefined()
+    expect((await reload({ NODE_ENV: undefined, TERMPOLIS_TEST_CONSOLE_LIST: '1' })).api).toBeUndefined()
+  })
+})
+
 describe('preload: windowControls API', () => {
   it('exposes windowControls on the window', () => {
     expect(exposed.windowControls).toBeDefined()

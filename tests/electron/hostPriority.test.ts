@@ -195,9 +195,13 @@ describe('nothing else can touch a process priority', () => {
 // ── static: each host calls it first, once ─────────────────────────────
 
 // The hosts that do background work only, lowered. Each names itself, so TERMPOLIS_NO_HOST_PRIORITY can list it alone.
-const HOSTS: Array<{ name: string; file: string; host: string; load: () => Promise<unknown> }> = [
-  { name: 'memory host', file: 'memoryHost.ts', host: 'memory', load: () => import('../../src/main/memoryHost') },
-  { name: 'proc host', file: 'procHost.ts', host: 'proc', load: () => import('../../src/main/procHost') },
+// `first`: the statements the fork-only block must open with, before anything else runs. The proc host is forked in two
+// roles (P5): it reads its role from its argv, then bootProcHostPriority lowers the background host and raises the ask host
+// (Windows), so its block opens with those two, and its one lowerHostPriority call is bootProcHostPriority's (procHostSplit.test.ts
+// pins what each role does; the dynamic test below, which forks it with no role, sees the background host's one call).
+const HOSTS: Array<{ name: string; file: string; host: string; first: string[]; load: () => Promise<unknown> }> = [
+  { name: 'memory host', file: 'memoryHost.ts', host: 'memory', first: ["lowerHostPriority({ host: 'memory' })"], load: () => import('../../src/main/memoryHost') },
+  { name: 'proc host', file: 'procHost.ts', host: 'proc', first: ['hostRole = procHostRoleFromArgv(process.argv)', 'bootProcHostPriority(hostRole)'], load: () => import('../../src/main/procHost') },
 ]
 
 // EDR-2: the hosts on an interactive path stay at normal priority. The Headroom proxy carries every model reply an
@@ -237,11 +241,11 @@ describe('each background host lowers its own priority first, once, only when it
   })
 
   for (const host of HOSTS) {
-    it(`${host.name}: lowerHostPriority({ host: '${host.host}' }) is the first statement of the fork-only block and appears once in the file`, () => {
+    it(`${host.name}: its priority is set by the first statements of the fork-only block (${host.first.join('; ')}), and lowerHostPriority appears once in the file`, () => {
       const text = readFileSync(join(SRC_MAIN, host.file), 'utf8')
       const stmts = childBlockStatements(text)
       expect(stmts.length).toBeGreaterThan(0)
-      expect(stmts[0].getText()).toBe(`lowerHostPriority({ host: '${host.host}' })`)
+      expect(stmts.slice(0, host.first.length).map((s) => s.getText())).toEqual(host.first)
       expect(lowerCalls(host.file, text)).toBe(1)
     })
   }
@@ -318,6 +322,25 @@ describe('dynamic: the real host modules, imported as forked children, call the 
       expect(calls).toEqual([])
     }, 60_000)
   }
+
+  // P5 (a): the proc host forked to serve console asks (Windows) is on the path a submit waits on, so it raises ITSELF to
+  // above normal, once. Forked as procHostTransport forks it, with the ask role in its argv, the real module makes that one
+  // call on Windows and none anywhere else (the ask host is only forked on Windows); never below normal. The loop above
+  // forks the same file with no role and sees the background host's one call, below normal.
+  it('proc host forked as the ask host (the ask role in its argv): one call, pid 0, above normal, on Windows only', async () => {
+    const { PROC_HOST_ASK_ARG } = await import('../../src/main/procHost') // imported in main: inert, no priority call
+    const { os, calls } = fakeOs({ constants: { priority: { PRIORITY_BELOW_NORMAL: BELOW_NORMAL, PRIORITY_NORMAL: 0, PRIORITY_ABOVE_NORMAL: 6 } } })
+    const argv = process.argv
+    process.argv = [...argv, PROC_HOST_ASK_ARG]
+    let port: FakePort
+    try {
+      port = await importAsChild(() => import('../../src/main/procHost'), { os, env: {} })
+    } finally {
+      process.argv = argv
+    }
+    expect(port.on).toHaveBeenCalled() // control: the fork-only block really ran
+    expect(calls).toEqual(process.platform === 'win32' ? [[0, 6]] : [])
+  }, 60_000)
 
   for (const host of INTERACTIVE) {
     it(`EDR-2: ${host.name}, imported as a forked child, makes zero priority calls`, async () => {

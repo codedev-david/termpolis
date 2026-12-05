@@ -35,7 +35,11 @@ vi.mock('child_process', async (importOriginal) => {
   return { ...actual, execSync: vi.fn() }
 })
 // What the OS says runs in a terminal is shellAlone.test.ts's; here, only whose question it gets.
-vi.mock('../../src/main/shellAlone', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/main/shellAlone')>()), shellAlone: vi.fn(async () => true), inputHolder: vi.fn(async () => ({ shell: true })) }))
+vi.mock('../../src/main/shellAlone', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/shellAlone')>()
+  // readConsoleProcessList passes through to the real one unless a test answers it (terminalConsoleList, SHELLFLAKE :425).
+  return { ...real, shellAlone: vi.fn(async () => true), inputHolder: vi.fn(async () => ({ shell: true })), readConsoleProcessList: vi.fn(real.readConsoleProcessList) }
+})
 // The agent proof as it is, its two OS-weighing calls watched: which shell pid terminalManager hands each (the contract proof-13 rests on).
 vi.mock('../../src/main/agentProof', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/main/agentProof')>()
@@ -61,6 +65,7 @@ const {
   getTerminalPid,
   getTerminalSize,
   terminalShellAlone,
+  terminalConsoleList,
   shellAloneSince,
   computeWindowsPty,
   isShellInForeground,
@@ -74,7 +79,7 @@ const {
   noteLaunch,
   BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
-const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
+const { shellAlone, inputHolder, readConsoleProcessList } = await import('../../src/main/shellAlone')
 // The record terminalManager writes to: the instance it loaded, taken before test 4's vi.resetModules would hand a fresh one.
 const { lastForeignWrite } = await import('../../src/main/shellLine')
 const { observeHolder, announceClaim, proofView, TERMINAL_SPAWN_ENV } = await import('../../src/main/agentProof')
@@ -368,6 +373,20 @@ describe('terminalManager', () => {
   it('has no answer for a terminal it has no process for', async () => {
     expect(await terminalShellAlone('no-such-terminal')).toBeNull()
     expect(shellAlone).not.toHaveBeenCalled()
+  })
+
+  it("reads the console list of a terminal's shell fresh, and how many pids are the shell's own (e2e only, SHELLFLAKE :425)", async () => {
+    spawnTerminal('clist-1', 'C:\\Windows\\System32\\cmd.exe', '/tmp', vi.fn())
+    vi.mocked(readConsoleProcessList).mockResolvedValueOnce([12345, 999])
+    expect(await terminalConsoleList('clist-1')).toEqual({ list: [12345, 999], own: 1 })
+    expect(readConsoleProcessList).toHaveBeenCalledWith(12345)
+    vi.mocked(readConsoleProcessList).mockResolvedValueOnce(null)
+    expect(await terminalConsoleList('clist-1')).toEqual({ list: null, own: 1 })
+  })
+
+  it('has no console list for a terminal it has no process for', async () => {
+    expect(await terminalConsoleList('no-such-terminal')).toBeNull()
+    expect(readConsoleProcessList).not.toHaveBeenCalled()
   })
 
   // HOLD-C R1 F2: the usage-limit look never asks the OS (endpoint security reads a process query on a timer as discovery), but it
@@ -1014,13 +1033,13 @@ describe('terminalManager', () => {
         await tick()
         expect(await terminalBaselineReady('bl-5', 150)).toBe('ready')
         const writes = mockPty.write.mock.calls.length
-        noteTerminalWritten('bl-5')
+        noteTerminalWritten('bl-5', '\r')
         expect(mockPty.write.mock.calls.length).toBe(writes)
         expect(await terminalBaselineReady('bl-5', 150)).toBe('timeout')
         out(markOf(nonce, ';H'))
         await tick()
         expect(await terminalBaselineReady('bl-5', 150)).toBe('ready')
-        noteTerminalWritten('no-such-terminal')
+        noteTerminalWritten('no-such-terminal', '\r')
         killTerminal('bl-5')
       })
 
@@ -1031,7 +1050,7 @@ describe('terminalManager', () => {
         await tick()
         expect(await terminalBaselineReady('bl-6', 150)).toBe('ready')
         // The user types a half line, by the direct typing line and by main's: no prompt since, so no reading for it.
-        noteTerminalWritten('bl-6')
+        noteTerminalWritten('bl-6', 'd')
         writeToTerminal('bl-6', 'dir')
         expect(await terminalBaselineReady('bl-6', 150)).toBe('timeout')
         // They run it: the shell answers and prints its prompt, read with the shell alone.
@@ -1041,6 +1060,303 @@ describe('terminalManager', () => {
         await tick()
         expect(await terminalBaselineReady('bl-6', 150)).toBe('ready')
         killTerminal('bl-6')
+      })
+
+      // OF-6 (GROUPCAP-3 CI-1 47011836744, e2e-windows (2)): the pane's focus report as the user clicks away while an agent starts. On
+      // Windows ConPTY turns focus reporting on in every terminal and takes the reports itself, so the shell prints no prompt after one;
+      // counted, the prompt after the launch's Enter was stale for good and the launch timed out at its stall card. Every other write
+      // still waits for a new prompt: a report with text, an answer-shaped key (Shift+F3), the Enter, a write that is not a string.
+      it('a focus report alone, by main or by the pty host, leaves the prompt current; anything else written waits for the next prompt', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE)
+        // A red must not leak: the terminal and any answer left queued are cleared whatever fails (vitest 4's mockReset puts
+        // back the factory's own answer).
+        try {
+          const { out, nonce } = pwsh('bl-f')
+          out(markOf(nonce, ';H'))
+          await tick()
+          expect(await terminalBaselineReady('bl-f', 150)).toBe('ready')
+          mockPty.write.mockClear()
+          writeToTerminal('bl-f', '\x1b[O')
+          expect(await terminalBaselineReady('bl-f', 150)).toBe('ready')
+          writeToTerminal('bl-f', '\x1b[I\x1b[O')
+          noteTerminalWritten('bl-f', '\x1b[I')
+          noteTerminalWritten('bl-f', '')
+          expect(await terminalBaselineReady('bl-f', 150)).toBe('ready')
+          // The reports still reach the pty: nothing is withheld, only not counted.
+          expect(mockPty.write.mock.calls.map((c) => c[0])).toEqual(['\x1b[O', '\x1b[I\x1b[O'])
+          const counted: Array<[(id: string, d: string) => void, string]> = [
+            [writeToTerminal, '\x1b[Ols'],
+            [noteTerminalWritten, '\x1b[1;2R'],
+            [writeToTerminal, '\r'],
+          ]
+          for (const [write, data] of counted) {
+            write('bl-f', data)
+            expect(await terminalBaselineReady('bl-f', 150)).toBe('timeout')
+            out(markOf(nonce, ';H'))
+            await tick()
+            expect(await terminalBaselineReady('bl-f', 150)).toBe('ready')
+          }
+          noteTerminalWritten('bl-f', undefined)
+          expect(await terminalBaselineReady('bl-f', 150)).toBe('timeout')
+        } finally {
+          killTerminal('bl-f')
+          vi.mocked(inputHolder).mockReset()
+        }
+      })
+
+      // OF-6b (SHELLFLAKE, diag soak 47042004569 copy (3,5)): the prompt's one reading came back "cannot tell" (null) and nothing asked
+      // again, so the launch timed out at its stall card with the shell sitting at its prompt. A launch's wait now asks again after a
+      // null: one ask in flight per terminal, the next only once the last has settled and not sooner than 1 s after the null. The cap
+      // stays BASELINE_WAIT_MS: an ask that can't finish before it ends the wait in 'timeout' at the same moment, and its late answer
+      // changes nothing and starts nothing. Only a null at the prompt still current is asked again: not after a counted write, an
+      // answer that tells, or for a shell spawned since. Fake clocks: the wait is the real 10 s one.
+      describe('OF-6b: a reading that cannot tell is asked again within the wait', () => {
+        const fake = (): void => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) }
+        const step = (ms: number): Promise<void> => vi.advanceTimersByTimeAsync(ms)
+        /** inputHolder answers held by the test: `asks` is every ask made, in order, each with its own answer to give (once). */
+        function heldAnswers(): { asks: Array<{ at: number; answer: (h: unknown) => void }>; inFlight: () => number; maxInFlight: () => number } {
+          const asks: Array<{ at: number; answer: (h: unknown) => void }> = []
+          let open = 0
+          let most = 0
+          vi.mocked(inputHolder).mockImplementation(() => new Promise((resolve) => {
+            open++
+            most = Math.max(most, open)
+            let settled = false
+            asks.push({ at: Date.now(), answer: (h) => { if (settled) return; settled = true; open--; resolve(h as Awaited<ReturnType<typeof inputHolder>>) } })
+          }))
+          return { asks, inFlight: () => open, maxInFlight: () => most }
+        }
+
+        it('null, then the shell alone: ready, from a second ask made by the wait', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n1')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            expect(held.asks).toHaveLength(1)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n1').then((v) => { done = v })
+            held.asks[0].answer(null)
+            await step(2_000)
+            expect(held.asks).toHaveLength(2)
+            expect(done).toBeNull()
+            held.asks[1].answer(ALONE)
+            await step(100)
+            expect(done).toBe('ready')
+            expect(held.asks).toHaveLength(2)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n1')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('null every time: asked again, never sooner than 1 s after the null, and the wait still ends at its 10 s cap with timeout', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n2')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            const start = Date.now()
+            void terminalBaselineReady('bl-n2').then((v) => { done = v })
+            // Each ask answers null at once, as a helper that fails fast would.
+            for (let ms = 0; ms < BASELINE_WAIT_MS - 50; ms += 50) {
+              for (const a of held.asks) a.answer(null)
+              await step(50)
+              expect(done).toBeNull()
+            }
+            await step(100)
+            expect(done).toBe('timeout')
+            // Each null is answered within 50 ms of its ask, so a 1 s gap gives a re-ask about every 1.05-1.1 s: at least 8 in the 10 s.
+            expect(held.asks.length).toBeGreaterThanOrEqual(9)
+            for (let i = 1; i < held.asks.length; i++) expect(held.asks[i].at - held.asks[i - 1].at).toBeGreaterThanOrEqual(1_000)
+            expect(held.asks.every((a) => a.at < start + BASELINE_WAIT_MS)).toBe(true)
+            expect(held.maxInFlight()).toBe(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n2')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('a re-ask still out when the cap comes: timeout at the cap, and its late answer changes nothing and starts nothing', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n5')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            const start = Date.now()
+            void terminalBaselineReady('bl-n5').then((v) => { done = v })
+            await step(8_500)
+            held.asks[0].answer(null)
+            await step(1_200)
+            // The re-ask went out about 9.5 s in, with less of the wait left than a helper run takes: asked all the same.
+            expect(held.asks).toHaveLength(2)
+            expect(done).toBeNull()
+            await step(Math.max(0, start + BASELINE_WAIT_MS - Date.now()) + 100)
+            expect(done).toBe('timeout')
+            held.asks[1].answer(null)
+            await step(5_000)
+            expect(held.asks).toHaveLength(2)
+            expect(done).toBe('timeout')
+            expect(held.maxInFlight()).toBe(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n5')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('a counted write after the null: not asked again, as the shell is no longer at its prompt, and timeout at the cap', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n6')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n6').then((v) => { done = v })
+            held.asks[0].answer(null)
+            await step(200)
+            writeToTerminal('bl-n6', 'x')
+            await step(3_000)
+            expect(held.asks).toHaveLength(1)
+            expect(done).toBeNull()
+            await step(7_000)
+            expect(done).toBe('timeout')
+            expect(held.asks).toHaveLength(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n6')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('a shell spawned again under the id owes the null of the shell before it nothing: not asked before its own first prompt', async () => {
+          const held = heldAnswers()
+          try {
+            const first = pwsh('bl-n7')
+            fake()
+            first.out(markOf(first.nonce, ';H'))
+            await step(0)
+            held.asks[0].answer(null)
+            await step(0)
+            pwsh('bl-n7')
+            let done: string | null = null
+            void terminalBaselineReady('bl-n7').then((v) => { done = v })
+            await step(3_000)
+            expect(held.asks).toHaveLength(1)
+            expect(done).toBeNull()
+            await step(7_100)
+            expect(done).toBe('timeout')
+            expect(held.asks).toHaveLength(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n7')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('an answer that tells (the shell not alone) is not asked again: only a null is', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n8')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n8').then((v) => { done = v })
+            held.asks[0].answer(null)
+            await step(1_500)
+            expect(held.asks).toHaveLength(2)
+            held.asks[1].answer({ shell: true, pids: [12345, 777], own: 1 })
+            await step(3_000)
+            expect(held.asks).toHaveLength(2)
+            await step(6_000)
+            expect(done).toBe('timeout')
+            expect(held.asks).toHaveLength(2)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n8')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('never two asks in flight: a slow ask is waited out, and a prompt meanwhile is owed one ask after it', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n3')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n3').then((v) => { done = v })
+            // The first ask hangs past the time a re-ask could start: nothing else is asked while it runs.
+            await step(2_000)
+            expect(held.asks).toHaveLength(1)
+            out(markOf(nonce, ';H'))
+            await step(500)
+            expect(held.asks).toHaveLength(1)
+            held.asks[0].answer(null)
+            await step(0)
+            // The prompt's owed ask, at once and alone.
+            expect(held.asks).toHaveLength(2)
+            expect(held.inFlight()).toBe(1)
+            held.asks[1].answer(null)
+            await step(2_000)
+            expect(held.asks).toHaveLength(3)
+            held.asks[2].answer(ALONE)
+            await step(100)
+            expect(done).toBe('ready')
+            expect(held.maxInFlight()).toBe(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n3')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('a late answer from an ask a newer prompt superseded is ignored, the shell alone or null', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n4')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n4').then((v) => { done = v })
+            out(markOf(nonce, ';H'))
+            await step(0)
+            // The first prompt's reading, late: the shell alone, but at a prompt that is gone. Not the baseline.
+            held.asks[0].answer(ALONE)
+            await step(0)
+            expect(held.asks).toHaveLength(2)
+            await step(300)
+            expect(done).toBeNull()
+            // The current prompt's own ask answers null and is asked again; the null of a superseded ask asks nothing.
+            held.asks[1].answer(null)
+            await step(2_000)
+            expect(held.asks).toHaveLength(3)
+            out(markOf(nonce, ';H'))
+            await step(0)
+            held.asks[2].answer(null)
+            await step(0)
+            expect(held.asks).toHaveLength(4)
+            held.asks[3].answer(ALONE)
+            await step(100)
+            expect(done).toBe('ready')
+            expect(held.maxInFlight()).toBe(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n4')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
       })
 
       // HOLD-C's baseline (v1.63.4 draft protection), the base's way: an answer to a query written through main (as the pane's was before

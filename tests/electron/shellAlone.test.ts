@@ -15,7 +15,7 @@ vi.mock('../../src/main/consoleListHelper', () => ({ ensureConsoleListHelper: h.
 // The 1.54.4 in-process read (TERMPOLIS_CONSOLE_LIST_INPROC=1): its fork faked, the switch read as it is.
 vi.mock('../../src/main/consoleListInProc', async (orig) => ({ ...(await orig<typeof import('../../src/main/consoleListInProc')>()), forkConsoleList: h.fork }))
 
-import { shellAlone, ownConsoleProcesses, hasJobControl, parseConsoleList, primeShellAlone, readConsoleProcessList, consoleListCounters, CONSOLE_LIST_TIMEOUT_MS, CONSOLE_LIST_SHARE_MS, _resetShellAloneForTests, inputHolder, parsePsRows } from '../../src/main/shellAlone'
+import { shellAlone, ownConsoleProcesses, hasJobControl, parseConsoleList, primeShellAlone, prepareShellAlone, readConsoleProcessList, consoleListCounters, CONSOLE_LIST_TIMEOUT_MS, CONSOLE_LIST_SHARE_MS, CONSOLE_LIST_KEPT_ENV, _resetShellAloneForTests, inputHolder, parsePsRows } from '../../src/main/shellAlone'
 
 const POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
 const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe'
@@ -70,6 +70,23 @@ describe('shellAlone on Windows', () => {
     // Termpolis run as Node, with the shell's console to read; and the 5 s a console may take.
     expect(opts.env.ELECTRON_RUN_AS_NODE).toBe('1')
     expect(opts.timeout).toBe(CONSOLE_LIST_TIMEOUT_MS)
+    // OF-6: the proc host answers it from its kept helper (consoleListServer.ts), not a new process per ask.
+    expect(opts.consoleList).toBe('ask')
+  })
+
+  it('OF-6 kill switch: TERMPOLIS_CONSOLE_LIST_KEPT=0 asks for a one-shot run, as before the kept helper', async () => {
+    process.env[CONSOLE_LIST_KEPT_ENV] = '0'
+    try {
+      h.exec.mockResolvedValue(printed([HELPER, SHELL]))
+      expect(await shellAlone(SHELL, POWERSHELL, 'win32')).toBe(true)
+      const [, args, opts] = h.exec.mock.calls[0]
+      expect(args).toHaveLength(3)
+      // Marked 'once', not unmarked: it still goes to the host that serves console asks (procHost.procRouteOf), never to
+      // the lowered background host, and that host runs the helper once instead of from its kept helper.
+      expect(opts.consoleList).toBe('once')
+    } finally {
+      delete process.env[CONSOLE_LIST_KEPT_ENV]
+    }
   })
 
   it('does not import child_process any more: the Windows path cannot fork on the main thread', () => {
@@ -355,10 +372,56 @@ describe('primeShellAlone', () => {
     expect(h.ensure).toHaveBeenCalledTimes(1)
   })
 
+  it('OF-6: on Windows it then has the proc host start its kept helper (a prime: the helper argv with pid 0, nothing read)', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    h.exec.mockResolvedValue({ stdout: '', stderr: '' })
+    await primeShellAlone()
+    expect(h.exec).toHaveBeenCalledTimes(1)
+    const [bin, args, opts] = h.exec.mock.calls[0]
+    expect(bin).toBe(process.execPath)
+    expect(args[0]).toBe(HELPER_PATH)
+    expect(args[1]).toBe('0')
+    expect(args[2]).toMatch(new RegExp(`${join('node-pty', 'lib').replace(/\\/g, '\\\\')}$`))
+    expect(args).toHaveLength(3)
+    expect(opts).toMatchObject({ consoleList: 'prime', timeout: CONSOLE_LIST_TIMEOUT_MS, env: expect.objectContaining({ ELECTRON_RUN_AS_NODE: '1' }) })
+  })
+
+  it('OF-6: a prime that fails is let go (the first ask starts the helper), and none is sent without the helper or with the kill switch', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    h.exec.mockRejectedValue(new Error('proc host gone'))
+    await expect(primeShellAlone()).resolves.toBeUndefined()
+    expect(h.exec).toHaveBeenCalledTimes(1)
+    h.exec.mockReset()
+    h.ensure.mockResolvedValue(null)
+    await primeShellAlone()
+    expect(h.exec).not.toHaveBeenCalled()
+    h.ensure.mockResolvedValue(HELPER_PATH)
+    process.env[CONSOLE_LIST_KEPT_ENV] = '0'
+    try {
+      await primeShellAlone()
+      expect(h.ensure).toHaveBeenCalledTimes(3)
+      expect(h.exec).not.toHaveBeenCalled()
+    } finally {
+      delete process.env[CONSOLE_LIST_KEPT_ENV]
+    }
+  })
+
   it('elsewhere it asks for nothing: there is no console to read', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
     await primeShellAlone()
     expect(h.ensure).not.toHaveBeenCalled()
+    expect(h.exec).not.toHaveBeenCalled()
+  })
+
+  it('P5: prepareShellAlone, run at boot before the window loads, writes the helper and starts no process (the prime waits)', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    await expect(prepareShellAlone()).resolves.toBe(HELPER_PATH)
+    expect(h.ensure).toHaveBeenCalledTimes(1)
+    expect(h.exec).not.toHaveBeenCalled()
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    await expect(prepareShellAlone()).resolves.toBeNull()
+    expect(h.ensure).toHaveBeenCalledTimes(1)
+    expect(h.exec).not.toHaveBeenCalled()
   })
 })
 
