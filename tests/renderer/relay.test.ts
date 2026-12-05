@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, type RelayIO } from '../../src/renderer/src/lib/relay'
 import { RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
 import { QUIT_PRESS_GAP_MS } from '../../src/renderer/src/lib/modelRelaunch'
+import { PROMPT_SETTLE_MS } from '../../src/shared/agentExit'
 
 const ID = 'mem-1762600000000-3-a1b2c3'
 const NONCE = 'a1'.repeat(16)
@@ -266,6 +267,79 @@ describe('quitClaude', () => {
     const io = fakeIo({ alone: [null] })
     expect(await quitClaude(io)).toBe('stuck')
     expect(io.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
+  })
+})
+
+/**
+ * GOBACKRACE (K-w 47570303014): Claude Code 2.1.336's quit, as measured. Ctrl+C draws "Press Ctrl-C again to exit" and a
+ * second press within 800 ms exits; mid-turn the first press only interrupts. The process then tears down for `lag`
+ * ms (4 to 11 s were measured) before the OS sees only the shell, and every key pressed from the exiting press on
+ * lands in the shell. Each shellAlone answer costs `cost` ms (about 1 s on Windows).
+ */
+function claudeSim(o: { lag?: number; cost?: number; midTurn?: boolean } = {}) {
+  let t = 0
+  const lag = o.lag ?? 0
+  const cost = o.cost ?? 0
+  let midTurn = !!o.midTurn
+  let hintAt: number | null = null
+  let exitAt: number | null = null
+  let shown = ''
+  const writes: string[] = []
+  const strays: string[] = []
+  const io: RelayIO = {
+    write: (d) => {
+      writes.push(d)
+      if (exitAt !== null) { if (d === '\x03' || d === '\x1b') strays.push(d); return }
+      if (d !== '\x03') return
+      if (midTurn) { midTurn = false; return }
+      if (hintAt !== null && t - hintAt <= 800) { exitAt = t; return }
+      hintAt = t
+      shown += '\r\n  \x1b[2mPress Ctrl-C again to exit\x1b[22m\r\n'
+    },
+    sleep: async (ms) => { t += ms },
+    now: () => t,
+    outputMark: async () => 0,
+    outputSince: async () => shown,
+    shellAlone: async () => { t += cost; return exitAt !== null && t >= exitAt + lag },
+    backgroundWork: async () => false,
+  }
+  return { io, writes, strays, now: () => t }
+}
+
+describe('quitClaude: GOBACKRACE (no key once Claude is quitting, no fixed clock)', () => {
+  it('GOBACKRACE: no Ctrl+C after the exiting press while Claude tears down for seconds, on a fast or a slow OS query', async () => {
+    for (const cost of [0, 1_000]) {
+      const sim = claudeSim({ lag: 4_000, cost })
+      expect(await quitClaude(sim.io), `cost ${cost}`).toBe('exited')
+      expect(sim.writes, `cost ${cost}`).toEqual(['\x03', '\x03'])
+      expect(sim.strays, `cost ${cost}`).toEqual([])
+    }
+  })
+
+  it('GOBACKRACE: mid-turn the first press only interrupts; the hint after the second brings the third, and nothing after it', async () => {
+    for (const cost of [0, 1_000]) {
+      const sim = claudeSim({ lag: 4_000, cost, midTurn: true })
+      expect(await quitClaude(sim.io), `cost ${cost}`).toBe('exited')
+      expect(sim.writes, `cost ${cost}`).toEqual(['\x03', '\x03', '\x03'])
+      expect(sim.strays, `cost ${cost}`).toEqual([])
+    }
+  })
+
+  it('GOBACKRACE: the resume line is typed only once the shell has stayed alone through the settle', async () => {
+    const OLD = '0b0e0f2a-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+    const io = fakeIo({ alone: [false, true, false, true] })
+    const reads: Array<[number, boolean | null]> = []
+    const alone = io.shellAlone!
+    io.shellAlone = async () => { const v = await alone(); reads.push([io.now!(), v]); return v }
+    let typedAt = -1
+    const write = io.write
+    io.write = (d) => { if (d.includes('--resume')) typedAt = io.now!(); write(d) }
+    expect(await resumeOld(io, 'claude', OLD)).toEqual({ started: true })
+    const seen = reads.filter(([t]) => t <= typedAt)
+    const lastNotAlone = Math.max(-1, ...seen.filter(([, v]) => v !== true).map(([t]) => t))
+    const held = seen.filter(([t, v]) => v === true && t > lastNotAlone)
+    expect(held.length, JSON.stringify(reads)).toBeGreaterThanOrEqual(2)
+    expect(held[held.length - 1][0] - held[0][0], JSON.stringify(reads)).toBeGreaterThanOrEqual(PROMPT_SETTLE_MS)
   })
 })
 
