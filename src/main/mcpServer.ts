@@ -1,5 +1,6 @@
 import * as http from 'http'
 import { primerGuardKey, resetServed, servedIds, markServed, alreadyLoadedLine, claimFirstPrompt, claimOffer, emitFirstPrompt, armOf, PROMPT_PRIMER_LIMIT } from './primerSessionGuard'
+import { fitPrimer, joinWithin } from './hookContext'
 import { getLastPrimerIds } from './contextPrimer'
 import * as crypto from 'crypto'
 import * as fs from 'fs'
@@ -1601,9 +1602,10 @@ export async function executeTool(
 
 ${res.primer}` : head
       }
-      if (handoff) res = res ? { ...res, primer: res.primer ? `${handoff}
-
-${res.primer}` : handoff } : { project: null, primer: handoff }
+      // HOOKCAP (1.63.6): what the session-start hook injects stays within Claude Code's hook cap. The handoff goes
+      // first and whole; the digest after it only as far as it fits, cut at whole snippet lines (hookContext.ts).
+      if (handoff) res = res ? { ...res, primer: joinWithin(handoff, res.primer) } : { project: null, primer: handoff }
+      else if (args.source === 'session-start' && res) res = { ...res, primer: fitPrimer(res.primer) }
       // WP-E: audit what context was injected into an agent (the primer). Size only, no content.
       const primerText = res?.primer ?? ''
       auditMemory({ event: 'inject', target: 'primer', memoryIds: [], approxTokens: Math.ceil(primerText.length / 4) })

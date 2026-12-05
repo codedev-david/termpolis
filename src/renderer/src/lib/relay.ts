@@ -22,9 +22,9 @@ import type { ShellFamily } from '../../../shared/agentAccounts'
 
 export const HANDOFF_PROMPT =
   'Write a handoff for a fresh session with memory_write: goal, done, next step, files, open questions. Reply only with its id.'
-/** Asked once when the note was over the limit: main never cuts a note short. */
+/** Asked once when the note was over the limit (UTF-8 bytes, HOOKCAP): main never cuts a note short. */
 export const SHORTEN_PROMPT =
-  `That handoff is longer than ${RELAY_NOTE_MAX_CHARS} characters. Write a shorter one with memory_write, keeping the next step and the files, and reply only with its id.`
+  `That handoff is longer than the ${RELAY_NOTE_MAX_CHARS} bytes (UTF-8) a fresh session can load whole. Write a shorter one with memory_write, keeping the next step and the files, and reply only with its id.`
 /** How long the agent gets to write the note and print its id. */
 export const HANDOFF_WAIT_MS = 120_000
 export const HANDOFF_POLL_MS = 1_000

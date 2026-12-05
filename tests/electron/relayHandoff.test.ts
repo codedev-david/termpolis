@@ -6,6 +6,7 @@ import { join } from 'path'
 import {
   PENDING_TTL_MS, RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS, consumePending, createPending, dropPending, endMarker, injectedText, receiptFrom,
 } from '../../src/main/relayHandoff'
+import { HOOK_CONTEXT_BUDGET, HOOK_CONTEXT_CAP } from '../../src/shared/relayLaunch'
 
 let dir: string
 const T0 = 1_800_000_000_000
@@ -64,6 +65,29 @@ describe('createPending', () => {
     const r = await createPending(dir, { terminalId: 't', note: 'x'.repeat(RELAY_NOTE_MAX_CHARS), oldSessionId: null }, T0, NA)
     expect(r.ok).toBe(true)
     expect((await consumePending(dir, 't', NA, T0))?.note).toHaveLength(RELAY_NOTE_MAX_CHARS)
+  })
+
+  it('HOOKCAP: counts the note in UTF-8 bytes, so one of fewer characters that is over the limit in bytes is refused whole', async () => {
+    // 'é' is 2 bytes: just over the limit in bytes, well under it in characters.
+    const wide = 'é'.repeat(RELAY_NOTE_MAX_CHARS / 2) + 'x'
+    expect(wide.length).toBeLessThan(RELAY_NOTE_MAX_CHARS)
+    expect(await createPending(dir, { terminalId: 't', note: wide, oldSessionId: null }, T0, NA)).toEqual({ ok: false, reason: 'too-long' })
+    expect(files()).toEqual([])
+    const fits = 'é'.repeat(RELAY_NOTE_MAX_CHARS / 2)
+    expect((await createPending(dir, { terminalId: 't', note: fits, oldSessionId: null }, T0, NA)).ok).toBe(true)
+    expect((await consumePending(dir, 't', NA, T0))?.note).toBe(fits)
+  })
+
+  it('HOOKCAP: the longest note, injected with its first line, marker and nonce, fits the hook budget on its own, which is within 90% of the cap', () => {
+    expect(HOOK_CONTEXT_BUDGET).toBeLessThanOrEqual(HOOK_CONTEXT_CAP * 0.9)
+    for (const ch of ['x', 'é', '€', '😀']) {
+      // The longest note of that character the limit lets through.
+      const note = ch.repeat(Math.floor(RELAY_NOTE_MAX_CHARS / Buffer.byteLength(ch, 'utf8')))
+      const text = injectedText({ note, marker: endMarker(note), nonce: NA })
+      expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(HOOK_CONTEXT_BUDGET)
+      // The cap counts UTF-16 code units, never more than the bytes.
+      expect(text.length).toBeLessThanOrEqual(Buffer.byteLength(text, 'utf8'))
+    }
   })
 
   it('refuses an empty note and a terminal id that is not a plain name', async () => {

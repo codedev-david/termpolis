@@ -2107,5 +2107,162 @@
   "tests": [
    "tests/electron/relayHandoff.test.ts"
   ]
+ },
+ {
+  "id": "hc-size-chars",
+  "file": "src/main/hookContext.ts",
+  "find": "return Buffer.byteLength(text, 'utf8')",
+  "replace": "return text.length",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-snippet-any",
+  "file": "src/main/hookContext.ts",
+  "find": "line.startsWith('- ')",
+  "replace": "line.length > 0",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-fits-early-lt",
+  "file": "src/main/hookContext.ts",
+  "find": "if (contextSize(primer) <= budget) return primer",
+  "replace": "if (contextSize(primer) < budget) return primer",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-fits-early-off",
+  "file": "src/main/hookContext.ts",
+  "find": "if (contextSize(primer) <= budget) return primer",
+  "replace": "if (true) return primer",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-drop-first",
+  "file": "src/main/hookContext.ts",
+  "find": "lines.splice(lines.map(isSnippet).lastIndexOf(true), 1)",
+  "replace": "lines.splice(lines.findIndex(isSnippet), 1)",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-keep-title",
+  "file": "src/main/hookContext.ts",
+  "find": "if (!lines.some(isSnippet)) lines.length = 0",
+  "replace": "if (false) lines.length = 0",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-none-left-keep",
+  "file": "src/main/hookContext.ts",
+  "find": "if (!sections.some((s) => s.some(isSnippet))) return null",
+  "replace": "if (false) return null",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-loop-fits-lt",
+  "file": "src/main/hookContext.ts",
+  "find": "if (contextSize(text) <= budget) return text",
+  "replace": "if (contextSize(text) < budget) return text",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-tail-return-primer",
+  "file": "src/main/hookContext.ts",
+  "find": "  }\n  return null\n}",
+  "replace": "  }\n  return primer\n}",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-room-no-sep",
+  "file": "src/main/hookContext.ts",
+  "find": "budget - contextSize(handoff) - contextSize('\\n\\n')",
+  "replace": "budget - contextSize(handoff)",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-join-order",
+  "file": "src/main/hookContext.ts",
+  "find": "return rest ? `${handoff}\\n\\n${rest}` : handoff",
+  "replace": "return rest ? `${rest}\\n\\n${handoff}` : handoff",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-budget-cap",
+  "file": "src/shared/relayLaunch.ts",
+  "find": "export const HOOK_CONTEXT_BUDGET = 9_000",
+  "replace": "export const HOOK_CONTEXT_BUDGET = 10_000",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayHandoff.test.ts"
+  ]
+ },
+ {
+  "id": "hc-note-max-old",
+  "file": "src/shared/relayLaunch.ts",
+  "find": "export const RELAY_NOTE_MAX_CHARS = 8_000",
+  "replace": "export const RELAY_NOTE_MAX_CHARS = 12_000",
+  "tests": [
+   "tests/electron/relayHandoff.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-note-chars",
+  "file": "src/main/relayHandoff.ts",
+  "find": "Buffer.byteLength(note, 'utf8') > RELAY_NOTE_MAX_CHARS",
+  "replace": "note.length > RELAY_NOTE_MAX_CHARS",
+  "tests": [
+   "tests/electron/relayHandoff.test.ts"
+  ]
+ },
+ {
+  "id": "hc-mcp-join-raw",
+  "file": "src/main/mcpServer.ts",
+  "find": "primer: joinWithin(handoff, res.primer) }",
+  "replace": "primer: res.primer ? `${handoff}\\n\\n${res.primer}` : handoff }",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-mcp-start-unbounded",
+  "file": "src/main/mcpServer.ts",
+  "find": "else if (args.source === 'session-start' && res) res = { ...res, primer: fitPrimer(res.primer) }",
+  "replace": "else if (false && res) res = { ...res, primer: fitPrimer(res.primer) }",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
  }
 ]
