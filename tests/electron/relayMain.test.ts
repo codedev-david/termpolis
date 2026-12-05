@@ -446,17 +446,21 @@ describe('the context trigger', () => {
 })
 
 describe('IPC', () => {
-  it('registers the five channels and passes their arguments through', async () => {
+  it('registers the six channels and passes their arguments through', async () => {
     const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>()
     const m = mk()
     m.register({ handle: (ch, fn) => { handlers.set(ch, fn) } })
-    expect([...handlers.keys()].sort()).toEqual(['relay:busy', 'relay:cancel', 'relay:prepare', 'relay:ready', 'relay:receipt'])
+    expect([...handlers.keys()].sort()).toEqual(['relay:busy', 'relay:cancel', 'relay:keep', 'relay:prepare', 'relay:ready', 'relay:receipt'])
     expect(await handlers.get('relay:ready')!(null, 'acc')).toEqual({ ok: true })
     expect(await handlers.get('relay:busy')!(null, 'term-1')).toEqual(UNKNOWN_PANE)
     const prep = await handlers.get('relay:prepare')!(null, 'term-1', ID, 'sid-old', '1000') as { ok: true; nonce: string }
     expect(prep.ok).toBe(true)
     expect(await handlers.get('relay:receipt')!(null, 'term-1', prep.nonce)).toEqual({ state: 'waiting' })
+    // RELAYDIALOG: the keep, for this relay's nonce only.
+    expect(await handlers.get('relay:keep')!(null, 'term-1', prep.nonce)).toBe(true)
+    expect(await handlers.get('relay:keep')!(null, 'term-1', 'f'.repeat(32))).toBe(false)
     await handlers.get('relay:cancel')!(null, 'term-1', 'not-now')
+    expect(await handlers.get('relay:keep')!(null, 'term-1', prep.nonce)).toBe(false)
     expect(await handlers.get('relay:receipt')!(null, 'term-1', prep.nonce)).toEqual({ state: 'unknown' })
     expect(await handlers.get('relay:prepare')!(null, 'term-1', ID, null, '3000')).toEqual({ ok: false, reason: 'old-note' })
   })

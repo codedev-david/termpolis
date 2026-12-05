@@ -195,6 +195,40 @@ describe('launchFromHandoff', () => {
   })
 })
 
+describe('launchFromHandoff: the mark for the new session (RELAYDIALOG)', () => {
+  it('hands over where the output stands after the quit and just before the line, so the new screen is read apart from the old', async () => {
+    const io = fakeIo({ alone: [false, true] })
+    const seen: Array<{ mark: number | null; writes: number }> = []
+    io.outputMark = async () => 100 + io.writes.length
+    const marked = (mark: number | null): void => { seen.push({ mark, writes: io.writes.length }) }
+    expect(await launchFromHandoff(io, ID, null, null, 'claude', { ...TICKET, marked })).toEqual({ started: true, id: ID })
+    expect(io.writes).toEqual(['\x03', '\x03', `TERMPOLIS_RELAY_NONCE=${NONCE} claude ${FIRST}\r`])
+    expect(seen).toEqual([{ mark: 102, writes: 2 }])
+  })
+
+  it('a mark that cannot be read is handed over as null; nothing is marked when the launch fails', async () => {
+    const io = fakeIo({ alone: [true] })
+    io.outputMark = async () => { throw new Error('gone') }
+    const seen: Array<number | null> = []
+    expect((await launchFromHandoff(io, ID, null, null, 'claude', { ...TICKET, marked: (m) => { seen.push(m) } })).started).toBe(true)
+    expect(seen).toEqual([null])
+    const stuck = fakeIo({ alone: [false] })
+    const none: Array<number | null> = []
+    expect((await launchFromHandoff(stuck, ID, null, null, 'claude', { ...TICKET, marked: (m) => { none.push(m) } })).started).toBe(false)
+    expect(none).toEqual([])
+  })
+
+  it('quit: false (Claude already exited): nothing is pressed and nothing asked of the OS, only the line typed', async () => {
+    let asked = 0
+    const io = { ...fakeIo({ busy: true }), shellAlone: async () => { asked++; return false } }
+    const seen: Array<number | null> = []
+    expect(await launchFromHandoff(io, ID, null, null, 'claude', { ...TICKET, quit: false, marked: (m) => { seen.push(m) } })).toEqual({ started: true, id: ID })
+    expect(io.writes).toEqual([`TERMPOLIS_RELAY_NONCE=${NONCE} claude ${FIRST}\r`])
+    expect(asked).toBe(0)
+    expect(seen).toEqual([100])
+  })
+})
+
 describe('quitClaude', () => {
   it('AUTORELAY: exited once the OS says only the shell is left', async () => {
     const io = fakeIo({ alone: [false, true] })

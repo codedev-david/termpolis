@@ -1198,6 +1198,7 @@ describe('preload: accounts (Settings ▸ Accounts)', () => {
       [() => t.relayPrepare!('t1', 'mem-1', 'sid-old', 5), ['relay:prepare', 't1', 'mem-1', 'sid-old', 5]],
       [() => t.relayReceipt!('t1', 'n1'), ['relay:receipt', 't1', 'n1']],
       [() => t.relayCancel!('t1', 'not-now'), ['relay:cancel', 't1', 'not-now']],
+      [() => t.relayKeep!('t1', 'n1'), ['relay:keep', 't1', 'n1']],
     ]
     for (const [call, expected] of cases) {
       mockIpcRenderer.invoke.mockClear()

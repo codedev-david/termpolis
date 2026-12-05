@@ -1462,7 +1462,7 @@ describe('TerminalPane', () => {
     const OLD = 'a1b2c3d4-0000-4000-8000-000000000001'
     const NONCE = 'N0nce' + 'a'.repeat(27)
     const CLEAN = { known: true, sessionId: OLD, context: 150_000, turnEnded: true, queued: 0, live: [], busy: false, firstCalls: [], lastCalls: [] }
-    const RELAY_CALLS = ['relayReady', 'relayBusy', 'relayPrepare', 'relayReceipt', 'relayCancel'] as const
+    const RELAY_CALLS = ['relayReady', 'relayBusy', 'relayPrepare', 'relayReceipt', 'relayCancel', 'relayKeep'] as const
     function relayApi(over: Record<string, unknown> = {}) {
       const api = {
         relayReady: vi.fn(async (_accountId?: string) => ({ ok: true })),
@@ -1838,6 +1838,55 @@ describe('TerminalPane', () => {
       await runAll()
       expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
       expect(updateTerminal.mock.calls).toEqual([['term-1', { routed: undefined }]])
+    })
+
+    // RELAYDIALOG: Claude Code asks a question in the new session (2.1.336's fullscreen-renderer offer, drawn as T4
+    // run 3 saw it). The relay waits on it, never types into it, fails naming it once it goes unanswered, and a late
+    // answer still starts the session on its note: the pane then treats it as a fresh session (the route dropped).
+    it('RELAYDIALOG: a Claude Code question in the new session pauses the handoff; unanswered it fails naming it, and a late answer still starts on the note', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-9-d1a10c'
+      const DIALOG = ' Try the new fullscreen renderer?\n · Flicker-free output\n\n ❯ 1. Yes, try it\n   2. Not now\n\n Enter to confirm · Esc to cancel\n'
+      const launched = () => sentData().some((s) => s.startsWith('TERMPOLIS_RELAY_NONCE='))
+      // The OS: Claude runs, quits on the presses, and the new Claude runs once the line is typed.
+      let quits = 0
+      ;(window as any).termpolis.terminalShellAlone = vi.fn(async () => ({ success: true, data: launched() ? false : quits++ > 0 }))
+      mockReadTerminalBuffer.mockImplementation(((_id: string, from?: number) => {
+        if (from === undefined) return Promise.resolve({ success: true, data: { output: '', nextOffset: 10, length: 0, missed: 0 } })
+        const output = launched() ? DIALOG : `Saved the handoff as ${ID}`
+        return Promise.resolve({ success: true, data: { output, nextOffset: 99, length: output.length, missed: 0 } })
+      }) as never)
+      const api = relayApi({ relayReceipt: vi.fn(async (): Promise<unknown> => ({ state: 'waiting' })), relayKeep: vi.fn(async () => true) })
+      const updateTerminal = vi.fn()
+      const feed = contextFeed()
+      const cmd = `${FLAGS} --model opus`
+      withClaudeTerminal(cmd, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: cmd, routed: { model: 'haiku', effort: 'low', rule: 'lookup', confidence: 0.7 } }], updateTerminal })
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      for (let i = 0; i < 60 && !launched(); i++) await tick(1_000)
+      expect(launched()).toBe(true)
+      await tick(3_000)
+      expect(relayPhase()).toBe('verifying')
+      expect(relayText()).toBe('Claude Code is asking something in the new session. Answer it and the handoff continues.')
+      // Past the plain 90 s receipt wait: still waiting on the question, the note kept alive, nothing typed.
+      const typed = sentData().length
+      for (let i = 0; i < 100; i++) await tick(1_000)
+      expect(relayPhase()).toBe('verifying')
+      expect(api.relayKeep).toHaveBeenCalledWith('term-1', NONCE)
+      for (let i = 0; i < 600 && relayPhase() !== 'failed'; i++) await tick(1_000)
+      expect(relayText()).toBe(`A Claude Code question in the new session wasn't answered. Go back resumes the old session; Retry starts a fresh one from the same note (${ID}).`)
+      expect(screen.getByTestId('model-relay-retry')).toBeTruthy()
+      expect(screen.getByTestId('model-relay-goback')).toBeTruthy()
+      expect(api.relayCancel).not.toHaveBeenCalled()
+      expect(updateTerminal).not.toHaveBeenCalled()
+      // The late answer: the session starts on its note.
+      api.relayReceipt.mockImplementation(async () => ({ state: 'begun', sessionId: 'new-session' }))
+      for (let i = 0; i < 3; i++) await tick(3_000)
+      expect(relayPhase()).toBe('done')
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      expect(updateTerminal.mock.calls).toEqual([['term-1', { routed: undefined }]])
+      expect(sentData()).toHaveLength(typed)
+      expect(api.relayCancel).not.toHaveBeenCalled()
     })
 
     it('with Automatic fresh session off, closing the badge a compaction raised still lets a long session say so', async () => {

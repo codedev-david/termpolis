@@ -132,6 +132,23 @@ describe('consumePending', () => {
     expect(await consumePending(dir, 'term-1', NA, T0 + PENDING_TTL_MS)).not.toBeNull()
   })
 
+  it('RELAYDIALOG: a note kept alive lives PENDING_TTL_MS from the keep; without it, its plain life from creation', async () => {
+    const kept = T0 + PENDING_TTL_MS - 1_000
+    expect((await consumePending(dir, 'term-1', NA, kept + PENDING_TTL_MS, kept))?.note).toBe('the note')
+    await createPending(dir, { terminalId: 'term-1', note: 'n', oldSessionId: null }, T0, NA)
+    expect(await consumePending(dir, 'term-1', NA, kept + PENDING_TTL_MS + 1, kept)).toBeNull()
+    // A restart loses the keep: a claim 1 s past the plain life, which the keep would allow, is then refused.
+    await createPending(dir, { terminalId: 'term-1', note: 'n', oldSessionId: null }, T0, NA)
+    expect(await consumePending(dir, 'term-1', NA, T0 + PENDING_TTL_MS + 1_000, kept)).not.toBeNull()
+    await createPending(dir, { terminalId: 'term-1', note: 'n', oldSessionId: null }, T0, NA)
+    expect(await consumePending(dir, 'term-1', NA, T0 + PENDING_TTL_MS + 1_000)).toBeNull()
+    // A keep dated before the note never shortens its life, and a note dated in the future stays refused.
+    await createPending(dir, { terminalId: 'term-1', note: 'n', oldSessionId: null }, T0, NA)
+    expect(await consumePending(dir, 'term-1', NA, T0 + PENDING_TTL_MS, T0 - 60_000)).not.toBeNull()
+    await createPending(dir, { terminalId: 'term-1', note: 'n', oldSessionId: null }, T0, NA)
+    expect(await consumePending(dir, 'term-1', NA, T0 - 1, T0 + 5_000)).toBeNull()
+  })
+
   it('refuses a note dated in the future', async () => {
     expect(await consumePending(dir, 'term-1', NA, T0 - 1)).toBeNull()
   })

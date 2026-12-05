@@ -180,3 +180,57 @@ describe('claim and receipt', () => {
     expect(await s.receipt('term-1', b.nonce)).toEqual({ state: 'waiting' })
   })
 })
+
+describe('RELAYDIALOG: keep (the relay waits on a question in the new session)', () => {
+  it('keeps the unclaimed note alive past its plain life, for as long as the relay keeps it', async () => {
+    const s = svc()
+    const { nonce } = await s.prepare('term-1', ID, null, 0) as { nonce: string }
+    for (let i = 0; i < 4; i++) {
+      clock += PENDING_TTL_MS - 1_000
+      expect(s.keep('term-1', nonce)).toBe(true)
+    }
+    clock += PENDING_TTL_MS - 1_000
+    expect(await s.claim('term-1', nonce, 'sid-new', join(dir, 'sid-new.jsonl'))).toContain(NOTE)
+  })
+
+  it('never brings back a note past its life, and keeps nothing for another nonce, terminal, a claimed or cancelled relay', async () => {
+    const s = svc()
+    const { nonce } = await s.prepare('term-1', ID, null, 0) as { nonce: string }
+    expect(s.keep('term-1', 'f'.repeat(32))).toBe(false)
+    expect(s.keep('term-2', nonce)).toBe(false)
+    clock += PENDING_TTL_MS + 1
+    expect(s.keep('term-1', nonce)).toBe(false)
+    expect(await s.claim('term-1', nonce, 'sid', null)).toBeNull()
+
+    const b = await s.prepare('term-1', ID, null, 0) as { nonce: string }
+    expect(s.keep('term-1', b.nonce)).toBe(true)
+    expect(await s.claim('term-1', b.nonce, 'sid', null)).not.toBeNull()
+    expect(s.keep('term-1', b.nonce)).toBe(false)
+
+    const c = await s.prepare('term-1', ID, null, 0) as { nonce: string }
+    await s.cancel('term-1')
+    expect(s.keep('term-1', c.nonce)).toBe(false)
+  })
+
+  it('a Termpolis restart loses the keep: the note has its plain 5-minute life again, and a late claim is refused', async () => {
+    const s = svc()
+    const { nonce } = await s.prepare('term-1', ID, null, 0) as { nonce: string }
+    clock += PENDING_TTL_MS - 1_000
+    expect(s.keep('term-1', nonce)).toBe(true)
+    // The restarted main: a new service over the same folder, with no memory of the keep.
+    const restarted = svc()
+    expect(restarted.keep('term-1', nonce)).toBe(false)
+    clock += 2_000
+    expect(await restarted.claim('term-1', nonce, 'sid', null)).toBeNull()
+    expect(PENDING_TTL_MS).toBe(5 * 60_000)
+  })
+
+  it('a newer relay on the terminal ends the keep of the older one', async () => {
+    const s = svc()
+    const a = await s.prepare('term-1', ID, null, 0) as { nonce: string }
+    expect(s.keep('term-1', a.nonce)).toBe(true)
+    const b = await s.prepare('term-1', ID, null, 0) as { nonce: string }
+    expect(s.keep('term-1', a.nonce)).toBe(false)
+    expect(s.keep('term-1', b.nonce)).toBe(true)
+  })
+})
