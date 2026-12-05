@@ -1,0 +1,134 @@
+// threeRenderer: a line close-up's test of its ends leaves out each pick tube its ray passes wide of (SETTLEFREEZE L7,
+// pickCapsules) inside A2.1's sliced search, not round it. With a step's units cut small, so that each framing's search
+// runs over many steps, no tube a probe ray passes wide of is ever handed to the raycast, the test did rule tubes out,
+// and it ruled some out in later steps of a search, not only in its first.
+import { describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
+import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
+import * as capsules from '../../../src/renderer/src/world/engine/pickCapsules'
+import { bldg, boxCanvas, conduit, DEFAULT_OPTS, district, orb, smallCity, smallText, withHarness } from './threeHarness'
+
+vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
+vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
+vi.mock('three/examples/jsm/postprocessing/RenderPass.js', async () => ({ RenderPass: (await import('./threeHarness')).FakeRenderPass }))
+vi.mock('three/examples/jsm/postprocessing/UnrealBloomPass.js', async () => ({ UnrealBloomPass: (await import('./threeHarness')).FakeUnrealBloomPass }))
+vi.mock('three/examples/jsm/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./threeHarness')).FakeOutputPass }))
+vi.mock('../../../src/renderer/src/world/engine/pickCapsules', async (orig) => {
+  const real = await orig<typeof import('../../../src/renderer/src/world/engine/pickCapsules')>()
+  return { ...real, capsulesMayMeet: vi.fn(real.capsulesMayMeet) }
+})
+
+const h = withHarness()
+
+type V = [number, number, number]
+
+/** A seeded city (as threeRenderer.pickPrune's): `n` buildings on a jittered grid, `lines` lines between them, two to an orb. */
+function city(seed: number, n: number, lines: number): SceneModel {
+  let s = seed >>> 0
+  const R = (a: number, b: number): number => {
+    s = (Math.imul(s, 1103515245) + 12345) >>> 0
+    return a + (b - a) * (s / 4294967296)
+  }
+  const at: V[] = []
+  const buildings = Array.from({ length: n }, (_, k) => {
+    const p: V = [(k % 6) * 14 - 35 + R(-3, 3), 0, Math.floor(k / 6) * 14 - 28 + R(-3, 3)]
+    at.push(p)
+    const floors = 1 + Math.floor(R(0, 12))
+    return bldg(`b${k}`, p, { floors, height: floors * 4 })
+  })
+  const conduits = Array.from({ length: lines }, (_, k) => {
+    const i = Math.floor(R(0, n))
+    const j = (i + 1 + Math.floor(R(0, n - 1))) % n
+    return conduit(`l${k}`, at[i], at[j], { dashed: k % 5 === 4 })
+  })
+  conduits.push(conduit('o0', at[0], [70, 0, 60]), conduit('o1', at[n - 1], [70, 0, 60]))
+  return {
+    districts: [district('d1', [-14, 0, -10], 40), district('d2', [14, 0, 20], 40), district('d3', [70, 0, 60], 10)],
+    buildings,
+    conduits,
+    orbs: [orb('x', [70, 0, 60])],
+  }
+}
+
+const worlds: Array<() => SceneModel> = [
+  smallCity,
+  () => ({
+    districts: [district('d1', [0, 0, 0], 300)],
+    buildings: [bldg('p', [-12, 0, 0]), bldg('q', [12, 0, 0]), ...[-5, 0, 5].map((x, k) => bldg(`t${k}`, [x, 0, 0], { floors: 10, height: 40 }))],
+    conduits: [conduit('e', [-12, 0, 0], [12, 0, 0], { ctrl: [0, 0, 0] }), conduit('k', [0, 0, 40], [0, 0, -40], { ctrl: [0, 60, 0] })],
+    orbs: [],
+  }),
+  () => city(5, 24, 8),
+  () => city(9, 36, 16),
+]
+
+describe('threeRenderer pick pruning inside the sliced search (A2.1 on SETTLEFREEZE #125)', () => {
+  it('no tube a probe ray passes wide of reaches the raycast while a search runs over many steps, and tubes are ruled out in later steps', async () => {
+    const real = (await vi.importActual<typeof capsules>('../../../src/renderer/src/world/engine/pickCapsules')).capsulesMayMeet
+    let on = false
+    let step = 0 // steps of the framing's search so far (lookStep)
+    let ruled = 0
+    let ruledLater = 0
+    vi.mocked(capsules.capsulesMayMeet).mockImplementation((caps, ray) => {
+      const may = real(caps, ray)
+      if (on && !may) {
+        ruled++
+        if (step > 0) ruledLater++
+      }
+      return may
+    })
+    // Every line tube handed to a raycast during a framing, and those of them its ray passes wide of (in the tube's space).
+    let tubes = 0
+    let wide = 0
+    const inverse = new THREE.Matrix4()
+    const local = new THREE.Ray()
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      if (on) {
+        for (const o of a[0]) {
+          if (typeof o.userData.edgeId !== 'string') continue
+          tubes++
+          inverse.copy(o.matrixWorld).invert()
+          local.copy(this.ray).applyMatrix4(inverse)
+          if (!real(capsules.capsulesOf((o as THREE.Mesh).geometry), local)) wide++
+        }
+      }
+      return cast.apply(this, a)
+    } as typeof cast)
+    let most = 0
+    try {
+      for (const world of worlds) {
+        const model = world()
+        // The whole search in the framing's own task, a step at most 64 units: many steps to a search.
+        const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, lookShotMs: Infinity, lookSliceMs: Infinity, lookUnits: 64, lookStep: () => { step++ } })
+        try {
+          boxCanvas(r.canvas, 800, 600)
+          r.draw(model, smallText(), false)
+          h.frames.step()
+          for (const c of model.conduits) {
+            void r.flyTo({ pos: [40, 60, 90], target: [0, 0, 0] }, true)
+            h.frames.step()
+            r.setSelected(c.id)
+            step = 0
+            on = true
+            await r.frame([c.id], true)
+            on = false
+            most = Math.max(most, step)
+            h.frames.step()
+          }
+        } finally {
+          on = false
+          r.dispose()
+        }
+      }
+    } finally {
+      spy.mockRestore()
+    }
+    expect(most).toBeGreaterThan(1) // the searches were sliced
+    expect(tubes).toBeGreaterThan(0) // line tubes were raycast
+    expect(wide).toBe(0) // none of them one its ray passes wide of
+    expect(ruled).toBeGreaterThan(0) // the prefilter left tubes out
+    expect(ruledLater).toBeGreaterThan(0) // in later steps of a search too
+  })
+})
