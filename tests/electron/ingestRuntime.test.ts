@@ -293,23 +293,10 @@ describe('the kill switch TERMPOLIS_INGEST_FAST=off', () => {
 describe('the typing gate', () => {
   // Fake setTimeout and Date only: the file system stays real, and the proof is a count (timers parked, files
   // opened), never an elapsed time.
-  // The gate parks its sleep with a setTimeout (typingQuiet.ts realSleep). The fake is wrapped so the first timer
-  // armed wakes the test: a signal, not a count of loop turns, because the pass does real fs work (readdir of the
-  // projects and their folders, the watermark read, stat) before the gate, and a busy thread pool can outlast any
-  // number of setImmediate turns (FLAKES R13b). vi.useRealTimers() puts the real setTimeout back over the wrapper.
-  let parked: Promise<void> = Promise.resolve()
-  const fakeClock = (): void => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    const fake = globalThis.setTimeout
-    parked = new Promise<void>((wake) => {
-      globalThis.setTimeout = ((...a: Parameters<typeof setTimeout>) => {
-        const t = fake(...a)
-        wake()
-        return t
-      }) as typeof setTimeout
-    })
+  const fakeClock = (): void => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) }
+  const untilParked = async (): Promise<void> => {
+    for (let i = 0; i < 20_000 && vi.getTimerCount() === 0; i++) await new Promise((r) => setImmediate(r))
   }
-  const untilParked = (): Promise<void> => parked
 
   it('a pass that finds the user typing waits for the quiet period before it reads anything', async () => {
     sessions(3)

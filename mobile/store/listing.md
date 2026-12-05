@@ -192,7 +192,7 @@ First release. Pair with your Termpolis desktops by scanning the code each one s
 ```
 234 characters.
 
-### What's New — 1.3.0 (live 2026-12-02)
+### What's New — next release (draft, needs desktop 1.60)
 
 ```
 Close a terminal from your phone, after a confirmation. Each terminal in the list now shows its agent's status. If you reinstall the app, it now forgets the desktops the old install was paired with; your subscription is restored from the App Store. Camera off? Copy the pairing text on the desktop and paste it here.

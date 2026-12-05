@@ -50,9 +50,7 @@ const BASE_IGNORED_DIRS: readonly string[] = [
   '.git',
   // Nested checkouts: where agent swarms and Claude Code Workflows edit thousands of files.
   '.worktrees',
-  // Dependencies and build output. The map's listing keeps committed files in dist, out, build and target
-  // (repoFileList.ts OWN_OUTPUT_DIRS), but they stay unwatched here: watching them would re-index on every build.
-  // An edit there is picked up by the next full relist (opening the world, a compile), not by a watcher run.
+  // Dependencies and build output.
   'node_modules', 'dist', 'out', 'build', 'target', 'coverage',
   '.venv', '__pycache__', '.next', '.nuxt', '.turbo', '.parcel-cache', '.svelte-kit', '.angular', '.gradle',
   '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox',
@@ -61,8 +59,6 @@ const BASE_IGNORED_DIRS: readonly string[] = [
 ]
 
 const BASE_NAMES: ReadonlySet<string> = new Set(BASE_IGNORED_DIRS)
-/** The names above, for the map's listing (repoFileList.ts SKIP_DIRS holds every one of them). */
-export const WATCH_IGNORED_DIRS: readonly string[] = BASE_IGNORED_DIRS
 
 /** `a\b\c`, `./a/b`, `/a/b` -> `a/b/c`, `a/b`, `a/b`. */
 function toSlashes(rel: string): string {
@@ -123,10 +119,9 @@ export async function probeNestedRepo(absDir: string): Promise<boolean> {
   }
 }
 
-/** Platforms whose usual file systems fold case (NTFS, APFS), so `Src` and `src` are one directory there: the one case
- *  rule, kept in shared/caseFolding.ts (WP5) so project and folder keys read the same set. */
-import { CASE_FOLDING_PLATFORMS } from '../shared/caseFolding'
-export { CASE_FOLDING_PLATFORMS }
+/** Platforms whose usual file systems fold case (NTFS, APFS), so `Src` and `src` are one directory there. A
+ *  lookup, not a comparison, so the rule has no branch that only one platform can reach. */
+export const CASE_FOLDING_PLATFORMS: ReadonlySet<string> = new Set(['win32', 'darwin'])
 
 export interface IgnoreFilterOptions {
   /** The watched root. Event names are relative to it. */
@@ -448,50 +443,12 @@ class FloodMeter {
 const liveGates = new Set<{ pause(): void; resume(): void }>()
 let allPaused = false
 
-// SHED caps (SRCSTALL). Pausing every gate until the loop has been calm for 10 s held a change the person made (a saved
-// file) for that long or longer. While the governor's pause carries caps, a gate holding a change runs its handler ONCE
-// when the first held event is SHED_WATCH_CAP_MS old (SHED_WATCH_MASS_CAP_MS when its owner calls the change mass), then
-// stays paused; an event after that run starts a new cap. A flooding gate, a change its owner defers (a storm overflowed
-// the OS watch) and a poll get no capped run: they wait for calm as before.
-/** A held change runs at most this long after its first event while SHED lasts. */
-export const SHED_WATCH_CAP_MS = 3000
-/** The same for a mass change (more than codeWatch's SHED_MASS_FILES files, a re-sweep): a git checkout, say. */
-export const SHED_WATCH_MASS_CAP_MS = 30_000
-/** Capped runs start at least this far apart across the whole process, so SHED never meets a burst of them. */
-export const SHED_CAPPED_RUN_SPACING_MS = 250
-
-export interface WatchGatesShedCaps {
-  capMs: number
-  massCapMs: number
-}
-
-/** What a gate's owner says about the change it holds, asked when a cap is armed and when it comes due. */
-export type ShedChangeClass = 'cap' | 'mass' | 'defer'
-
-let shedCaps: WatchGatesShedCaps | null = null
-let lastCappedRunAt = Number.NEGATIVE_INFINITY
-
-/** The caps the governor's pause carries, or null (not paused, or paused without caps). */
-export function watchGatesShedCaps(): WatchGatesShedCaps | null {
-  return shedCaps ? { ...shedCaps } : null
-}
-
-function validCaps(opts: WatchGatesResumeOptions): WatchGatesShedCaps | null {
-  const cap = opts.capMs
-  if (typeof cap !== 'number' || !Number.isFinite(cap) || cap <= 0) return null
-  const mass = opts.massCapMs
-  return { capMs: cap, massCapMs: typeof mass === 'number' && Number.isFinite(mass) && mass > cap ? mass : cap }
-}
-
 /** Pause (true) or resume (false) EVERY run gate in the process. Idempotent. While paused no watcher
  *  starts a handler (re-index, repaint, trigger pass, transcript read); events are counted and the
  *  gate remembers that something arrived, so resuming runs each handler once, not once per event. */
 export function setWatchGatesPaused(paused: boolean, opts: WatchGatesResumeOptions = {}): void {
   if (allPaused === paused) return
   allPaused = paused
-  // Set before the gates hear the pause: a gate already holding a change arms its cap as it pauses.
-  shedCaps = paused ? validCaps(opts) : null
-  if (!paused) lastCappedRunAt = Number.NEGATIVE_INFINITY
   const gates = [...liveGates]
   const stagger = !paused && opts.staggerMs !== undefined && opts.staggerMs > 0 ? opts.staggerMs : 0
   const setT = opts.setTimer ?? ((fn: () => void, ms: number): unknown => {
@@ -511,11 +468,6 @@ export function setWatchGatesPaused(paused: boolean, opts: WatchGatesResumeOptio
 export interface WatchGatesResumeOptions {
   /** On resume: start the gates this far apart (ms) instead of all in one tick. Absent or 0: all at once (lane M's). */
   staggerMs?: number
-  /** On pause (the governor's SHED): a held change runs once this long after its first event, then the gate pauses
-   *  again (SHED_WATCH_CAP_MS). Absent, or not a positive number: no cap, the change waits for resume. */
-  capMs?: number
-  /** On pause: the same for a mass change (SHED_WATCH_MASS_CAP_MS). Absent or shorter than capMs: capMs. */
-  massCapMs?: number
   setTimer?: (fn: () => void, ms: number) => unknown
 }
 
@@ -536,9 +488,6 @@ export interface RunGateOptions {
    *  for `windowMs` and the run happens when it fires (what an indexer wants). */
   mode: 'leading' | 'trailing'
   windowMs: number | (() => number)
-  /** No run starts sooner than this after the previous run STARTED (default: none beyond the window). A
-   *  change after quiet still runs one window later; a busy stream is paced at the gap instead. */
-  minGapMs?: number
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (t: unknown) => void
   /** Clock for the flood meter and the hung-run watchdog ONLY. Pacing itself is driven by timers, so
@@ -552,9 +501,6 @@ export interface RunGateOptions {
   /** Names the root in the two log lines (flood started / flood over). */
   label?: string
   log?: (msg: string) => void
-  /** Under a capped SHED pause: what the change this gate holds is ('cap', the default; 'mass', held up to the mass
-   *  cap; 'defer', held until SHED ends). Asked when a cap is armed and again when it comes due. */
-  shedClass?: () => ShedChangeClass
 }
 
 export interface RunGate {
@@ -577,15 +523,13 @@ export interface RunGate {
   readonly runs: number
 }
 
-type TimerKind = 'window' | 'backoff' | 'priority' | 'cap'
+type TimerKind = 'window' | 'backoff' | 'priority'
 
 export function createRunGate(o: RunGateOptions): RunGate {
   const setT = o.setTimer ?? ((fn: () => void, ms: number): unknown => setTimeout(fn, ms))
   const clearT = o.clearTimer ?? ((t: unknown): void => clearTimeout(t as ReturnType<typeof setTimeout>))
   const now = o.now ?? Date.now
   const windowMs = (): number => Math.max(0, typeof o.windowMs === 'function' ? o.windowMs() : o.windowMs)
-  /** The least time between two run starts: the window, or the gap when that is longer. */
-  const pace = (): number => Math.max(windowMs(), o.minGapMs ?? 0)
   const base = o.backoffBaseMs ?? FLOOD_BACKOFF_BASE_MS
   const cap = o.backoffMaxMs ?? FLOOD_BACKOFF_MAX_MS
   const runTimeout = o.runTimeoutMs ?? RUN_TIMEOUT_MS
@@ -605,8 +549,6 @@ export function createRunGate(o: RunGateOptions): RunGate {
   let floodActive = false
   let backoffMs = base
   let runs = 0
-  /** When the first event (note) since the last run started arrived; null when none has. */
-  let heldSince: number | null = null
 
   const flooding = (): boolean => meters[0].flooding || meters[1].flooding
 
@@ -642,7 +584,6 @@ export function createRunGate(o: RunGateOptions): RunGate {
    *  caller's, because a handler that calls back into note() must not re-enter itself. */
   function runNow(): void {
     dirty = false
-    heldSince = null
     running = true
     const seq = ++runSeq
     runStartedAt = now()
@@ -657,8 +598,7 @@ export function createRunGate(o: RunGateOptions): RunGate {
       const finish = (): void => {
         if (seq !== runSeq || disposed) return // abandoned as hung, or the gate is gone
         running = false
-        if (paused) armCap() // what arrived during a capped run waits for its own cap
-        else if (dirty) schedule()
+        if (dirty) schedule()
       }
       ;(result as PromiseLike<unknown>).then(finish, finish)
     } else {
@@ -675,11 +615,12 @@ export function createRunGate(o: RunGateOptions): RunGate {
   function startWindow(): void {
     if (paused) return
     clear()
-    arm('window', pace(), onTimer)
+    arm('window', windowMs(), onTimer)
   }
 
-  /** How much of the pace (window or gap) since the last run START is still left. */
-  const gapLeft = (): number => pace() - (now() - runStartedAt)
+  /** How much of the window since the last run START is still left. Only the back-off and priority
+   *  paths need it: a window or debounce timer already encodes the gap in its own delay. */
+  const gapLeft = (): number => windowMs() - (now() - runStartedAt)
 
   function onTimer(): void {
     const kind = timerKind
@@ -716,49 +657,6 @@ export function createRunGate(o: RunGateOptions): RunGate {
     } else if (dirty) {
       schedule()
     }
-  }
-
-  function shedClass(): ShedChangeClass {
-    try {
-      return o.shedClass?.() ?? 'cap'
-    } catch {
-      return 'cap' // an owner that cannot say is an ordinary change: bounded, never unbounded
-    }
-  }
-
-  /** How long until this gate's held change may run under the caps, or null when it gets no capped run now. */
-  function capWait(): number | null {
-    // Only the governor's pause carries caps: shedCaps is set exactly while setWatchGatesPaused(true) lasts, and every
-    // caller is a paused gate (note and a run's end ask only when paused; resume clears a pending cap first).
-    const caps = shedCaps
-    if (!caps || disposed || running || heldSince === null) return null
-    if (flooding()) return null // ongoing churn waits for calm; the first event after the flood arms again
-    const cls = shedClass()
-    if (cls === 'defer') return null
-    const limit = cls === 'mass' ? caps.massCapMs : caps.capMs
-    const spacing = lastCappedRunAt + SHED_CAPPED_RUN_SPACING_MS - now()
-    return Math.max(0, heldSince + limit - now(), gapLeft(), spacing)
-  }
-
-  /** Under a capped pause: arm the one timer a paused gate may have, for its held change. */
-  function armCap(): void {
-    if (timer !== null) return
-    const wait = capWait()
-    if (wait !== null) arm('cap', wait, onCap)
-  }
-
-  function onCap(): void {
-    timer = null
-    timerKind = null
-    const wait = capWait()
-    if (wait === null) return
-    if (wait > 0) {
-      arm('cap', wait, onCap) // a mass change, the gap since the last run, or another gate's capped run just now
-      return
-    }
-    lastCappedRunAt = now()
-    runNow() // ONE run; the gate stays paused
-    if (!running) armCap() // a synchronous handler that noted something itself
   }
 
   function armBackoff(expedite: boolean): void {
@@ -808,7 +706,7 @@ export function createRunGate(o: RunGateOptions): RunGate {
       runNow()
       afterRun()
     } else {
-      arm('window', Math.max(windowMs(), gapLeft()), onTimer)
+      arm('window', windowMs(), onTimer)
     }
   }
 
@@ -816,13 +714,11 @@ export function createRunGate(o: RunGateOptions): RunGate {
     if (paused || disposed) return
     paused = true
     clear() // a window, a back-off or a priority timer: none of them may start a handler now
-    armCap() // under the governor's caps, a change already waiting is capped from its own first event
   }
 
   function resume(): void {
     if (!paused || disposed) return
     paused = false
-    clear() // a pending cap: the normal pacing below takes the held change from here
     if (!dirty || running) return // nothing arrived, or the running handler's completion reschedules
     const wait = gapLeft()
     if (wait > 0 && !flooding()) {
@@ -841,11 +737,7 @@ export function createRunGate(o: RunGateOptions): RunGate {
       const priority = opts?.priority === true
       meters[priority ? 1 : 0].tick(now())
       dirty = true
-      if (heldSince === null) heldSince = now()
-      if (paused) {
-        armCap()
-        return
-      }
+      if (paused) return
       schedule(priority && !meters[1].flooding)
     },
     poke() {

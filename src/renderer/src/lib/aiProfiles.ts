@@ -11,10 +11,7 @@ import { launchAccountAsked } from './launchAsk'
 import { AUTO_MODEL, catalogForLaunch, defaultModelFor, droppedDefaultNotice, getAgentModelDefaults } from './agentModelDefaults'
 import { autoLaunchArgs, carriesModelOrEffort, rememberUnavailable, skippedNotice, unavailableModels, unavailableNotice, watchModelUnavailable } from './autoModel'
 import { providerForCommand } from './modelCatalog'
-import { setRouteHome } from './messageRoute'
 import { markAgentLaunch } from './agentLaunch'
-import { untilBaseline } from './launchStall'
-import { hostPlatform } from './platform'
 import { isShellSafeInstruction, type CodexLaunchContext } from '../../../shared/agentIntegration'
 import {
   waitForShellReady, afterCommandDelay, SHELL_READY_CEILING_MS, SHELL_QUIET_MS,
@@ -30,19 +27,15 @@ export const AGENT_ICON_IMAGES: Readonly<Record<'codex' | 'gemini', string>> = {
   gemini: antigravityIcon,
 }
 
-/** The shell of a built-in profile: the agent's default shell for this system (agentShellType), not one named shell (HOLD-C R8 HC-9).
- *  A profile the user saves names its own shell, and keeps it. */
-export const AGENT_SHELL = 'agent-default'
-
 /**
  * The three built-in AI agents. Always rendered first in the sidebar and always
  * mapped to launch shortcuts 1..3, so this order is load-bearing. Gemini launches the
  * Antigravity CLI (`agy`), Gemini's current command-line entry point, hence its name.
  */
 export const DEFAULT_AI_PROFILES: AIProfile[] = [
-  { id: 'claude', name: 'Claude Code', icon: 'fa-solid fa-robot', command: 'claude', shell: AGENT_SHELL, color: '#D97706' },
-  { id: 'codex', name: 'OpenAI Codex', icon: 'fa-solid fa-microchip', iconImage: AGENT_ICON_IMAGES.codex, command: 'codex', shell: AGENT_SHELL, color: '#10B981' },
-  { id: 'gemini', name: 'Gemini / Antigravity CLI', icon: 'fa-brands fa-google', iconImage: AGENT_ICON_IMAGES.gemini, command: 'agy', shell: AGENT_SHELL, color: '#4285F4' },
+  { id: 'claude', name: 'Claude Code', icon: 'fa-solid fa-robot', command: 'claude', shell: 'bash', color: '#D97706' },
+  { id: 'codex', name: 'OpenAI Codex', icon: 'fa-solid fa-microchip', iconImage: AGENT_ICON_IMAGES.codex, command: 'codex', shell: 'bash', color: '#10B981' },
+  { id: 'gemini', name: 'Gemini / Antigravity CLI', icon: 'fa-brands fa-google', iconImage: AGENT_ICON_IMAGES.gemini, command: 'agy', shell: 'bash', color: '#4285F4' },
 ]
 
 /** What the Welcome screen and the launch shortcuts start for a built-in agent id: the sidebar
@@ -53,25 +46,7 @@ export function agentLaunchConfig(id: string): { name: string; command: string; 
   return p ? { name: p.name, command: p.command, color: p.color } : null
 }
 
-/**
- * The shell an agent of a built-in profile starts in (HOLD-C R8 HC-9). On macOS, zsh: macOS's login shell since Catalina, and its
- * "bash" is /bin/bash 3.2, which never says when it takes a line, so the account switch would refuse every switch of an agent in it.
- * zsh is on every macOS Termpolis runs on, so it is zsh too before the shell list has landed; bash only where zsh is missing.
- * Elsewhere bash, as before: Git Bash on Windows where it is installed.
- */
-export function agentShellType(availableShells: ShellInfo[]): ShellType {
-  if (navigator.platform.startsWith('Mac') && (availableShells.length === 0 || availableShells.some(s => s.type === 'zsh'))) return 'zsh'
-  return resolveShellType('bash', availableShells)
-}
-
-/** The shell the Welcome screen's agent buttons and the launch shortcuts start their agent in: PowerShell on Windows, as before, and
- *  the built-in profiles' shell everywhere else (agentShellType), so macOS gets zsh there too (HOLD-C R8 HC-9). */
-export function welcomeShellType(availableShells: ShellInfo[]): ShellType {
-  return navigator.platform.startsWith('Win') ? 'powershell' : agentShellType(availableShells)
-}
-
 export function resolveShellType(profileShell: string, availableShells: ShellInfo[]): ShellType {
-  if (profileShell === AGENT_SHELL) return agentShellType(availableShells)
   const available = availableShells.map(s => s.type)
   if (profileShell === 'bash') {
     // On Windows, prefer gitbash if available
@@ -92,10 +67,6 @@ export interface LaunchAgentDeps {
   /** v1.55.0 Auto: what the user typed in "What's the task?". Routes the model and effort, and
    *  becomes the session's first prompt. Ignored unless the Claude default is Auto. */
   task?: string
-  /** Lumopolis Build it: launch in this folder (the user picked it in Build it), with no folder dialog. */
-  cwd?: string
-  /** Lumopolis Build it: the session's first prompt, whatever the model default (Claude only, like task). */
-  prompt?: string
 }
 
 /** v1.58.0: does a Codex command choose its own endpoint, provider or profile? Then it is launched as it is. */
@@ -129,13 +100,10 @@ async function launchAgentProfileSteps(
   launch: { id: string | null; typed: boolean },
 ): Promise<void> {
   const { availableShells, addTerminal, setLaunchingAgent } = deps
-  // Prompt user to pick a project directory (Build it has picked one already)
-  let cwd = deps.cwd
-  if (!cwd) {
-    const dirRes = await window.termpolis.pickDirectory()
-    if (!dirRes.success || !dirRes.data) return // user cancelled
-    cwd = dirRes.data
-  }
+  // Prompt user to pick a project directory
+  const dirRes = await window.termpolis.pickDirectory()
+  if (!dirRes.success || !dirRes.data) return // user cancelled
+  const cwd = dirRes.data
   setLaunchingAgent(profile.name)
   const id = uuid()
   const shellType = resolveShellType(profile.shell, availableShells)
@@ -164,11 +132,8 @@ async function launchAgentProfileSteps(
     && !carriesModelOrEffort(resolvedCommand)
   // Watched for usage limits for its whole life (R6): main marks it so for the agent's hooks.
   const terminalArgs = launchTerminalArgs(accountId, profile.command)
-  // v1.58.0: a Codex launch may run through the proxy, which picks each message's effort. A command with
-  // no effort of its own is an Auto terminal (routed freely); one that sets `model_reasoning_effort` is
-  // routed down from that effort and never above it (MODELHOME). One that picks its own endpoint, provider
-  // or profile (codexCommandRoutes) bypasses the proxy and is launched as it is. Claude terminals are
-  // routed from their home in main (messageRouter.ts), not here.
+  // v1.58.0: a Codex launch may run through the proxy, which picks each message's effort. A command that
+  // sets its own effort is routed only when Settings routes every terminal.
   const codexRoute = isCodex && !isClaude && !codexCommandRoutes(resolvedCommand)
   const res = auto
     ? await window.termpolis.createTerminal(id, shellType, cwd, undefined, isClaude, terminalArgs[0], terminalArgs[1], true)
@@ -325,10 +290,8 @@ async function launchAgentProfileSteps(
   // must agree about that, or a pin would lose to a default that reads the command more carefully.
   const pinnedModel = isClaude || providerForCommand(baseCommand) === 'claude' ? claudeModelArg(profile.model) : ''
   let routed: ReturnType<typeof autoLaunchArgs> | null = null
-  let homeArg = ''
   if (pinnedModel) {
     launchCommand = launchCommand + pinnedModel
-    homeArg = pinnedModel
   } else if (auto) {
     routed = autoLaunchArgs(deps.task, baseCommand, unavailableModels(accountId))
     launchCommand = launchCommand + routed.modelArg + routed.effortArg
@@ -336,14 +299,8 @@ async function launchAgentProfileSteps(
   } else {
     const model = defaultModelFor(baseCommand, await catalogPromise)
     launchCommand = launchCommand + model.arg
-    homeArg = model.arg
     if (model.dropped) useTerminalStore.getState().setMemoryNotice(droppedDefaultNotice(baseCommand, model.dropped))
   }
-  // MODELHOME: a Claude terminal not on Auto starts on this model (its home), and the router only steps
-  // simple messages down from it. With no model added (the agent's own default, or a command that names
-  // its own), main learns the home from the session's first request instead.
-  const home = / --model (\S+)/.exec(homeArg)?.[1]
-  if (home && !auto && (isClaude || providerForCommand(baseCommand) === 'claude')) setRouteHome(id, home)
   // The pane was added before any of this; what Auto picked joins it now, for the agent header.
   if (routed?.decision && routed.modelArg) useTerminalStore.getState().updateTerminal(id, { routed: routed.decision })
   // Deterministically index the picked repo for EVERY agent (Claude/Codex/Gemini) — the
@@ -375,9 +332,8 @@ async function launchAgentProfileSteps(
   // the command through regardless.
   // Main builds the line on the account, now that the command is whole: with no accounts, the
   // command itself. Refused, nothing is typed.
-  const firstPrompt = (auto ? deps.task : undefined) ?? deps.prompt
-  const built = firstPrompt !== undefined
-    ? await accountLaunchLine(id, shellType, launchCommand, profile.command, accountId, undefined, firstPrompt)
+  const built = auto
+    ? await accountLaunchLine(id, shellType, launchCommand, profile.command, accountId, undefined, deps.task)
     : await accountLaunchLine(id, shellType, launchCommand, profile.command, accountId)
   if ('refused' in built) {
     useTerminalStore.getState().setMemoryNotice(`⚠️ ${built.refused}`)
@@ -385,21 +341,8 @@ async function launchAgentProfileSteps(
     return
   }
   if (built.sessionId) useTerminalStore.getState().updateTerminal(id, { agentSessionId: built.sessionId })
-  // Windows proves an agent against the console read at its shell's prompt with the shell alone there (HOLD-C R8 H8-7). A quiet spell
-  // is no prompt: a PowerShell still starting took the flush Enter and the line ahead of its first prompt, as typeahead (the Windows
-  // soak of 46357186073), so no reading was taken at a prompt before the line went, and every announce of the agent was refused. On
-  // Windows each of the two writes waits on main's reading too (terminalBaselineReady): the Enter goes at the shell's first prompt,
-  // the line at the prompt that Enter drew. Main caps each wait; its cap is no reading, so nothing is typed then: the pane shows a
-  // card whose Try again asks again (launchStall.ts), and a launch the card ends, or whose terminal goes, is marked failed above.
-  const baseline = (): Promise<boolean> => (hostPlatform() === 'win32'
-    ? untilBaseline(id, profile.name, (t) => window.termpolis.terminalBaselineReady?.(t), () => setLaunchingAgent(null))
-    : Promise.resolve(true))
   await shellReady
   await claudeTrusted
-  if (!(await baseline())) {
-    setLaunchingAgent(null)
-    return
-  }
   writeIfAlive('\r')
   await waitForShellReady({
     terminalId: id,
@@ -407,10 +350,6 @@ async function launchAgentProfileSteps(
     quietMs: testDelay(SHELL_QUIET_MS),
     ceilingMs: testDelay(PROMPT_ECHO_CEILING_MS),
   })
-  if (!(await baseline())) {
-    setLaunchingAgent(null)
-    return
-  }
   writeIfAlive(built.line + '\r')
   launch.typed = true
   markAgentLaunch(id, 'typed')

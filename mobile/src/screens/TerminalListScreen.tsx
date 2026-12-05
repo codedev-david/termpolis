@@ -6,7 +6,6 @@ import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'rea
 import type { RootStackParamList } from '../navigation/routes'
 import { useRemoteStore } from '../state/remoteStore'
 import type { RemoteAgent, TerminalSummary } from '../wire/protocol'
-import { MONO_FONT } from '../components/monoFont'
 
 type Nav = NativeStackNavigationProp<RootStackParamList>
 
@@ -184,7 +183,7 @@ const styles = StyleSheet.create({
   },
   rowHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowName: { color: '#e0e0e0', fontSize: 16, fontWeight: '600', flexShrink: 1 },
-  rowCwd: { color: '#9ca3af', fontSize: 12, fontFamily: MONO_FONT },
+  rowCwd: { color: '#9ca3af', fontSize: 12, fontFamily: 'monospace' },
   rowSummary: { color: '#9ca3af', fontSize: 13 },
   badge: {
     backgroundColor: '#0e639c',
