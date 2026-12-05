@@ -2695,7 +2695,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * says nothing changed (false). A static test holds every such write to a movePose call or a helper only it reaches.
    */
   function movePose(write: () => unknown): void {
-    if (write() !== false) poseVersion++
+    write(); poseVersion++
   }
   /**
    * Set while the framing's shot is asked for again after a panel's change (reframe) or once a resize's size has held
