@@ -588,13 +588,16 @@ jobs:
           echo "Live validation failed -- pulling $GITHUB_REF_NAME back to a draft."
           gh release edit "${GITHUB_REF_NAME}" --draft=true
 
-  # Chocolatey and the termpolis.com mirror are the two channels that reach end
-  # users OUTSIDE GitHub Releases. They used to run inside `build (win)`, which
-  # put them ahead of every gate: the Chocolatey package rewrites
+  # Chocolatey is the channel that reaches end users OUTSIDE GitHub Releases.
+  # (termpolis.com no longer mirrors installers: since the 2026-12-05 move to the
+  # VPS, termpolis.com/download/<platform> and the old /downloads/<file> URLs
+  # redirect to the latest GitHub release asset, so there is nothing to upload.)
+  # It used to run inside `build (win)`, which put it ahead of every gate: the
+  # Chocolatey package rewrites
   # chocolateyinstall.ps1 to point at releases/download/v$version/..., a URL a
   # draft does not serve, so a build that failed on another platform left a
   # public Chocolatey listing whose installer 404s permanently. Gated on
-  # publish-release, both now ship only bytes that were validated twice.
+  # publish-release, it now ships only bytes that were validated twice.
   #
   # The installer comes from the release rather than a build workspace, so the
   # hash Chocolatey advertises is over the exact bytes users download.
@@ -609,73 +612,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: gh release download "${env:GITHUB_REF_NAME}" --pattern "Termpolis.Setup.*.exe" --dir dist-electron-builder --clobber
-      - name: Upload installer to termpolis.com
-        shell: pwsh
-        run: |
-          # Copy the .exe plus a stable-name copy for the Microsoft Store
-          New-Item -ItemType Directory -Path "ftp-staging" -Force
-          $exe = Get-ChildItem -Path "dist-electron-builder" -Filter "*.exe" | Select-Object -First 1
-          Copy-Item $exe.FullName "ftp-staging/"
-          Copy-Item $exe.FullName "ftp-staging/Termpolis-Setup-Latest.exe"
-
-      # Mirror the installer to termpolis.com/downloads. This is a NON-CRITICAL
-      # convenience mirror — GitHub Releases (uploaded above) is the source of
-      # truth that electron-updater auto-update reads — so a transient transfer
-      # failure must never mark the whole release run as failed.
-      #
-      # Uses curl over EXPLICIT FTPS (FTP + AUTH TLS; --ssl-reqd refuses to fall
-      # back to plaintext) with retries, which fixes the SamKirkland action's
-      # flaky control-socket timeouts. Credentials are passed via env, not the
-      # command line. (SFTP is a cleaner transport still; switching needs the host
-      # to expose SSH/SFTP + an SSH key secret — tracked as a follow-up.)
-      - name: Mirror installer to termpolis.com/downloads (FTPS, retried)
-        continue-on-error: true
-        shell: pwsh
-        env:
-          FTP_HOST: ${{ secrets.FTP_HOST }}
-          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
-          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
-        run: |
-          # Engineered to ALWAYS exit 0 so this non-critical mirror can never
-          # red-flag an otherwise-good release; any failure surfaces only as a
-          # ::warning::. GitHub Releases stays the source of truth that
-          # electron-updater reads for auto-update.
-          #
-          # We try full certificate verification FIRST, then fall back to TLS
-          # WITHOUT the cert-name check: GoDaddy's FTPS endpoint currently
-          # presents a certificate whose principal name doesn't match $FTP_HOST
-          # (Windows Schannel error SEC_E_WRONG_PRINCIPAL / curl exit 60).
-          # --insecure keeps the channel TLS-encrypted (credentials never cross
-          # the wire in plaintext); it only skips the name check. When the host
-          # certificate is corrected, the verified path resumes automatically.
-          $ErrorActionPreference = 'Continue'
-          # Don't let a native non-zero exit (curl) throw before we inspect it:
-          # PowerShell 7.3+ would otherwise terminate the step on curl exit 60.
-          $PSNativeCommandUseErrorActionPreference = $false
-          $base = @(
-            '--ssl-reqd', '--fail', '--silent',
-            '--retry', '6', '--retry-delay', '5', '--retry-all-errors',
-            '--user', "${env:FTP_USERNAME}:${env:FTP_PASSWORD}"
-          )
-          $failed = 0
-          foreach ($f in (Get-ChildItem ftp-staging -File)) {
-            $dest = "ftp://${env:FTP_HOST}/downloads/"
-            Write-Host "Uploading $($f.Name) via FTPS (verified) ..."
-            curl.exe @base -T "$($f.FullName)" "$dest"
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "Verified FTPS failed (curl exit $LASTEXITCODE); retrying with TLS but no cert-name check ..."
-              curl.exe @base --insecure --show-error -T "$($f.FullName)" "$dest"
-            }
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "::warning::Could not mirror $($f.Name) to termpolis.com/downloads (curl exit $LASTEXITCODE). GitHub Releases still has the build; the website link may be stale until the next successful mirror."
-              $failed++
-            } else {
-              Write-Host "Mirrored $($f.Name) successfully."
-            }
-          }
-          if ($failed -eq 0) { Write-Host "All installer files mirrored to termpolis.com/downloads." }
-          exit 0
-
       - name: Publish to Chocolatey
         continue-on-error: true
         shell: pwsh
