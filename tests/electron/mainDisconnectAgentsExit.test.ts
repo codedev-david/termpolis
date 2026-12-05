@@ -8,8 +8,8 @@
 // file pins what that harness cannot show:
 //
 //   1. The block works wherever index.ts is loaded, including jsdom, which is ON PURPOSE the
-//      environment above: the pragma overrides the node environment vitest.config.ts gives the
-//      rest of tests/electron (its `main` project). Under jsdom `os` is Vite's
+//      environment above (and, since Vitest 4 ignores `environmentMatchGlobs`, the one every file
+//      in tests/electron without a pragma gets anyway). Under jsdom `os` is Vite's
 //      browser-external shim, and a builtin's names are bound WHERE ITS IMPORT IS WRITTEN. While
 //      index.ts imported `os` below the block, `homedir()` hit the temporal dead zone ("Cannot
 //      access 'homedir' before initialization"), the block's catch logged it, and the "uninstall"
@@ -41,8 +41,6 @@ const H = vi.hoisted(() => {
     AppExited,
     StopHere,
     userData: '',
-    /** Holds a launch inside its import while pending: the way a launch outlives a test that ran out of time. */
-    gate: Promise.resolve() as Promise<void>,
     appExit: vi.fn((code?: number): never => { throw new AppExited(code) }),
     // Witnesses for everything below the block. None of them may fire during an uninstall.
     initTelemetry: vi.fn(),
@@ -103,10 +101,10 @@ vi.mock('electron', () => {
   return { ...electron, default: electron }
 })
 
-vi.mock('../../src/main/telemetry', async (importOriginal) => {
-  await H.gate
-  return { ...(await importOriginal<typeof import('../../src/main/telemetry')>()), initTelemetry: H.initTelemetry }
-})
+vi.mock('../../src/main/telemetry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/main/telemetry')>()),
+  initTelemetry: H.initTelemetry,
+}))
 
 vi.mock('../../src/main/sentry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/main/sentry')>()),
@@ -132,20 +130,9 @@ vi.mock('../../src/main/agentIntegrationManager', async (importOriginal) => {
 let logSpy: MockInstance<typeof console.log>
 let errorSpy: MockInstance<typeof console.error>
 
-/** The launch before this one, settled. A test that runs out of time leaves its import running, still
- *  holding the flag on argv and still calling the mocks; beforeEach waits for it, so the next test
- *  starts on a clean argv and clean mocks (HOLD-B #106). */
-let previous: Promise<unknown> = Promise.resolve()
-
 /** A FRESH index.ts, launched the way the uninstaller launches it. Returns what stopped it. The
  *  flag comes off argv again whatever happens, so nothing imported later can see it. */
-function launch(withFlag: boolean): Promise<unknown> {
-  const run = launchOnce(withFlag)
-  previous = run
-  return run
-}
-
-async function launchOnce(withFlag: boolean): Promise<unknown> {
+async function launch(withFlag: boolean): Promise<unknown> {
   if (withFlag) process.argv.push('--disconnect-agents')
   try {
     vi.resetModules()
@@ -189,28 +176,15 @@ const SCRATCH_PATHS = {
   geminiDir: '/scratch/home/.gemini',
 }
 
-beforeAll(async () => {
+beforeAll(() => {
   H.userData = mkdtempSync(join(tmpdir(), 'tp-disconnect-exit-'))
-  // HOLD-B #106: the first import of index.ts transforms its whole graph (about 400 modules, 15 s
-  // alone and several times that on a loaded machine), and that cost landed in the first test's
-  // budget. One control launch here pays it once, under the hook's own budget; every test after it
-  // only evaluates the cached modules again.
-  H.gpuPolicy.mockImplementationOnce(() => { throw new H.StopHere() })
-  vi.spyOn(console, 'log').mockImplementation(() => {})
-  vi.spyOn(console, 'error').mockImplementation(() => {})
-  try {
-    expect(await launch(false)).toBeInstanceOf(H.StopHere)
-  } finally {
-    vi.restoreAllMocks()
-  }
-}, 180_000)
+})
 
 afterAll(() => {
   rmSync(H.userData, { recursive: true, force: true })
 })
 
-beforeEach(async () => {
-  await previous
+beforeEach(() => {
   vi.clearAllMocks()
   // mockReset also drops a once-queue a failed test left behind, so it cannot answer the next test.
   H.resolvePaths.mockReset().mockImplementation((...a: any[]) => H.real.resolve!(...a))
@@ -350,24 +324,5 @@ describe('--disconnect-agents, the way the uninstaller runs it', () => {
         else process.env[k] = v
       }
     }
-  })
-
-  // HOLD-B #106: a test that runs out of time leaves its launch running, holding the flag on argv and calling the
-  // mocks. On a loaded machine the next test then saw the flag (or counted that launch's calls as its own) and failed
-  // for no fault of its own. These two run in order: the first leaves a launch running, the second must not see it.
-  it('a launch still running when its test ends, as after a timeout, is left running here', async () => {
-    let release!: () => void
-    H.gate = new Promise<void>((done) => { release = done })
-    H.resolvePaths.mockReturnValueOnce(SCRATCH_PATHS)
-    H.disconnect.mockReturnValueOnce([])
-    void launch(true)
-    expect(process.argv).toContain('--disconnect-agents')
-    setTimeout(release, 300)
-  })
-
-  it('and the next test starts after it has ended: no flag on argv, and none of its calls counted', () => {
-    expect(process.argv).not.toContain('--disconnect-agents')
-    expect(H.disconnect).not.toHaveBeenCalled()
-    expect(H.appExit).not.toHaveBeenCalled()
   })
 })

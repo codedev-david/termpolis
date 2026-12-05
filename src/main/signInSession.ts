@@ -27,8 +27,6 @@ import { AGY_SIGNED_IN, EXIT_COMMAND } from '../shared/accountSwitch'
 import { redactSecrets } from '../shared/appLog'
 import { EXIT_CONFIRM_MS, atIdleBox, typeIntoBox, waitFor } from './accountSwitch'
 import type { SwitchIO } from './accountSwitch'
-import type { BoxGate, KeyKind } from './switchGate'
-import { nextDraft } from './switchGate'
 import { shownEmail } from './agySwitch'
 
 /** The PTY a session runs in: node-pty's, as far as a session uses it. */
@@ -50,11 +48,8 @@ export interface PtySpawnOptions {
 
 export interface SessionDeps {
   spawn: (file: string, args: string[] | string, opts: PtySpawnOptions) => PtyLike
-  /** Ends the process tree under `pid`, while its root lives (processTree.ts endProcessTree), and
-   *  settles once taskkill has exited (or the group was signalled): retried only while `canRetry`. */
-  killTree: (pid: number, canRetry: () => boolean) => Promise<unknown>
-  /** The same at quit, where nothing after an await runs: waits for the kill, bounded (killProcessTree sync). */
-  killTreeNow: (pid: number) => void
+  /** Ends the process tree under `pid`, while its root lives (processTree.ts). */
+  killTree: (pid: number) => void
   send: (s: SignInState) => void
   /** Opens an address in the user's browser (shell.openExternal). */
   openExternal: (url: string) => void
@@ -138,8 +133,6 @@ interface Session {
   busy: boolean
   ended: boolean
   exited: boolean
-  /** pty.kill() ran: once, and only after the tree kill settled (or at quit). */
-  ptyKilled: boolean
   exitCode: number | null
   confirming: boolean
   stage: AgyStage
@@ -153,8 +146,6 @@ const sessions = new Map<string, Session>()
 /** What the user typed for each session's CLI (a code, a project): masked wherever its screen is
  *  shown, and dropped the moment the session ends. */
 const typedBy = new Map<string, string[]>()
-/** Ended sessions whose tree kill is still running: a quit closes their PTYs straight away. */
-const ending = new Set<Session>()
 
 const DONE: InputResult = { ok: true }
 const no = (why: string): InputResult => ({ ok: false, why })
@@ -171,6 +162,7 @@ function ioOf(s: Session, deps: SessionDeps): SwitchIO {
     outputFrom: (_id, at) => from(s, at),
     end: () => s.total,
     size: () => SIGN_IN_SIZE,
+    write: (_id, data) => { if (!s.ended) s.pty.write(data) },
     sleep: deps.sleep,
     now: deps.now,
   }
@@ -237,39 +229,14 @@ function show(s: Session, deps: SessionDeps, phase: SignInPhase): void {
   deps.send({ sessionId: s.id, accountId: s.spec.accountId, agent: s.spec.agent, phase })
 }
 
-/** Closes a session's PTY once, unless its CLI exited: node-pty then let go of it itself. */
-function killPty(s: Session): void {
-  if (s.exited || s.ptyKilled) return
-  s.ptyKilled = true
-  try { s.pty.kill() } catch { /* gone already */ }
-}
-
-/** The tree first, while its root lives, then the PTY: pty.kill() ends the root and lets go of its
- *  pid, so a taskkill still on its way would walk a dead root (missing the CLI's children) or a
- *  pid that is someone else's by then. endProcessTree always settles, its taskkills time out. */
-async function endTree(s: Session, deps: SessionDeps): Promise<void> {
-  ending.add(s)
-  try {
-    await deps.killTree(s.pty.pid, () => !s.exited)
-  } catch { /* gone already */ } finally {
-    ending.delete(s)
-  }
-  killPty(s)
-}
-
-/** Ends a session: its timer, its process tree while its root lives, then its PTY, what the user
- *  typed. At quit the tree kill is waited for (bounded) before the PTY closes, nothing being awaited then. */
-function end(s: Session, deps: SessionDeps, quit = false): void {
+/** Ends a session: its timer, its process tree while its root lives, what the user typed. */
+function end(s: Session, deps: SessionDeps): void {
   if (s.ended) return
   s.ended = true
   deps.clearInterval(s.timer)
   if (!s.exited) {
-    if (quit) {
-      try { deps.killTreeNow(s.pty.pid) } catch { /* gone already */ }
-      killPty(s)
-    } else {
-      void endTree(s, deps)
-    }
+    try { deps.killTree(s.pty.pid) } catch { /* gone already */ }
+    try { s.pty.kill() } catch { /* gone already */ }
   }
   typedBy.delete(s.id)
   sessions.delete(s.id)
@@ -327,35 +294,12 @@ function loginTick(s: Session, deps: SessionDeps, screen: SignInScreen): void {
 
 /** Types `text` into the hidden agy's own box, as a switch types into an agent's (accountSwitch.ts):
  *  entered only once its box shows it. */
-function intoAgyBox(s: Session, deps: SessionDeps, text: string): Promise<'entered' | 'not-shown' | 'withheld'> {
+function intoAgyBox(s: Session, deps: SessionDeps, text: string): Promise<'entered' | 'not-shown' | 'held'> {
   const io = ioOf(s, deps)
   // Called on agy's idle box only (agy-ready reads the same screen the same way); were it gone,
   // nothing is typed.
   const idle = atIdleBox(io, s.id)
-  return idle ? typeIntoBox(io, s.id, text, idle, ownPtyGate(io, s.id, (data) => { if (!s.ended) s.pty.write(data) })) : Promise.resolve('not-shown')
-}
-
-/** The gate for the hidden session's own PTY (typeIntoBox types through one, switchGate.ts), which writes to it with the session's own
- *  writer: no shell runs in it, so the agy it started is all that can take a key, and every key goes out. The user does type in it, in
- *  "Let me type here", the live mode that forwards their keys (the session's input, its default case); the sheet takes those only while
- *  it shows a screen it can't read, and agyType shows its own step meanwhile, so none lands among this gate's. */
-function ownPtyGate(io: SwitchIO, id: string, write: (data: string) => void): BoxGate {
-  const gate = {
-    wrote: 0,
-    lastAt: io.end(id),
-    lastRefusal: null,
-    typed: '',
-    left: '',
-    async write(_kind: KeyKind, data: string): Promise<boolean> {
-      gate.lastAt = io.end(id)
-      write(data)
-      gate.wrote++
-      // What its keys left in agy's box, which only a take-back of exactly it clears (accountSwitch.ts takeBackFromBox, H8-6).
-      gate.left = nextDraft(gate.left, data)
-      return true
-    },
-  }
-  return gate
+  return idle ? typeIntoBox(io, s.id, text, idle) : Promise.resolve('not-shown')
 }
 
 /** Types `text` into the hidden agy's box, then moves on to `next`. */
@@ -452,7 +396,7 @@ export function startSignInSession(spec: SessionSpec, deps: SessionDeps): { sess
   const s: Session = {
     id: randomUUID(), spec, deps, pty, screen: new TerminalScreen(SIGN_IN_SIZE), raw: '', total: 0, phase: { kind: 'starting' }, sent: '',
     startedAt: now, unknownSince: null, answered: null, picked: null, live: false, stuckOn: null, busy: false, ended: false, exited: false,
-    ptyKilled: false, exitCode: null, confirming: false, stage: 'start', stageAt: now, signInFrom: 0, timer: null,
+    exitCode: null, confirming: false, stage: 'start', stageAt: now, signInFrom: 0, timer: null,
   }
   sessions.set(s.id, s)
   pty.onData((data: string) => {
@@ -575,19 +519,9 @@ export function endSignInsOf(owner: unknown): void {
   for (const s of [...sessions.values()]) if (s.spec.owner === owner) end(s, s.deps)
 }
 
-/** Ends every session (quit). A session whose asynchronous tree kill is still on its way gets the
- *  synchronous one too, before its PTY closes: nothing is awaited at quit, and the PTY close ends
- *  the root that taskkill walks the tree from. Its CLI has not exited (a PTY whose CLI exited is
- *  left alone), so the root is still ours and alive while the sync kill runs. */
+/** Ends every session (quit). */
 export function endSignIns(): void {
-  for (const s of [...sessions.values()]) end(s, s.deps, true)
-  for (const s of [...ending]) {
-    if (!s.exited) {
-      try { s.deps.killTreeNow(s.pty.pid) } catch { /* gone already */ }
-    }
-    killPty(s)
-  }
-  ending.clear()
+  for (const s of [...sessions.values()]) end(s, s.deps)
 }
 
 /** How many sessions run now. */
@@ -603,5 +537,4 @@ export function _typedHeldForTest(): number {
 export function _resetSignInSessionsForTest(): void {
   sessions.clear()
   typedBy.clear()
-  ending.clear()
 }
