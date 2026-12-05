@@ -11,8 +11,9 @@
 // 3. The injected text ends with a marker made from a hash of the note. The receipt (receiptFrom) reads the new
 //    session's own transcript: the nonce and the marker in its SessionStart additional context, and a first
 //    assistant turn begun. A note cut off on the way has no marker, so it counts as a miss.
-// Nothing here truncates a note: one over RELAY_NOTE_MAX_CHARS is refused, and the caller asks once for a
-// shorter one.
+// Nothing here truncates a note: one over RELAY_NOTE_MAX_CHARS UTF-8 bytes is refused, and the caller asks once for
+// a shorter one. A note that long, with its first line, end marker and nonce, fits the session-start hook budget
+// on its own (HOOKCAP, hookContext.ts).
 
 import { createHash, randomBytes } from 'crypto'
 import { promises as fsp } from 'fs'
@@ -58,7 +59,8 @@ export async function createPending(
   const note = input.note.trim()
   if (!TERMINAL_ID.test(input.terminalId)) return { ok: false, reason: 'bad-terminal' }
   if (!note) return { ok: false, reason: 'empty' }
-  if (note.length > RELAY_NOTE_MAX_CHARS) return { ok: false, reason: 'too-long' }
+  // HOOKCAP: counted in UTF-8 bytes, the unit the session-start budget is kept in (hookContext.ts).
+  if (Buffer.byteLength(note, 'utf8') > RELAY_NOTE_MAX_CHARS) return { ok: false, reason: 'too-long' }
   const marker = endMarker(note)
   const pending: PendingHandoff = { terminalId: input.terminalId, nonce, note, marker, createdAt: now, oldSessionId: input.oldSessionId }
   try {

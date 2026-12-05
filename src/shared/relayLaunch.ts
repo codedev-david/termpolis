@@ -19,8 +19,21 @@ export const RELAY_NONCE_ENV = 'TERMPOLIS_RELAY_NONCE'
  * trigger. One number, with no override.
  */
 export const RELAY_CONTEXT_TOKENS = 120_000
-/** The longest note the new session is given whole (about 3k tokens). */
-export const RELAY_NOTE_MAX_CHARS = 12_000
+/**
+ * HOOKCAP: Claude Code 2.1.336 gives a session a hook's additionalContext whole only up to 10,000 UTF-16 code units
+ * (Oke = 1e4); past that it gets a 2 KB preview and a file path. Measured from the CLI itself.
+ */
+export const HOOK_CONTEXT_CAP = 10_000
+/**
+ * What Termpolis injects at session start stays within this, counted in UTF-8 bytes (never fewer than the code units
+ * the cap counts): the cap less 10%.
+ */
+export const HOOK_CONTEXT_BUDGET = 9_000
+/**
+ * The longest note the new session is given whole, counted in UTF-8 bytes (one per character of plain English text;
+ * about 2k tokens). With the line before it, the end marker and the nonce it is under HOOK_CONTEXT_BUDGET on its own.
+ */
+export const RELAY_NOTE_MAX_CHARS = 8_000
 /** The new session's first prompt: fixed, with no id and no quoting, so a turn starts on the note. */
 export const RELAY_FIRST_PROMPT = 'Carry on from the handoff note Termpolis loaded at session start, beginning with its next step.'
 const NONCE = /^[A-Za-z0-9]{16,64}$/
