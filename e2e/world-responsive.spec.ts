@@ -274,7 +274,23 @@ async function reEmulate(): Promise<void> {
     await cdp.send('Emulation.clearDeviceMetricsOverride')
     await emulate(current)
   }
-  await ratioHeard(current)
+  // SABOTAGE (LOOK-A2.1 R5b): the wait for the ratio to be heard dropped.
+}
+
+/**
+ * SABOTAGE (R5b, never to land): a ratio change the page is made to hear, sent after settled reads the rest. The window
+ * is put at the other ratio and held there until devicePixelRatio reads it and two frames' callbacks have run (so the
+ * resolution query has changed and the renderer's onRatio has had its rendering step), then put back. With no viewport
+ * set (the pane opened by event) the window's own size and ratio are used and the override cleared after.
+ */
+async function unheardRatio(): Promise<void> {
+  const now = current ?? (await page.evaluate(() => ({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio })))
+  const other = Math.abs(now.dpr - 1) < 0.01 ? 2 : 1
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: now.width, height: now.height, deviceScaleFactor: other, mobile: false })
+  await page.waitForFunction((r) => Math.abs(devicePixelRatio - r) < 0.01, other, { timeout: 30_000 })
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+  if (current) await cdp.send('Emulation.setDeviceMetricsOverride', { width: current.width, height: current.height, deviceScaleFactor: current.dpr, mobile: false })
+  else await cdp.send('Emulation.clearDeviceMetricsOverride')
 }
 
 /**
@@ -458,6 +474,8 @@ async function settled(compileMs = 120_000): Promise<void> {
     console.log(`[world size] ${test.info().title}: the rest read at ${mark.name}, frame ${restFrame}, size ${at?.taken === 'ok' ? 'taken' : `mismatch (${at?.taken})`}`)
     expect(at?.taken, `the rest read at ${mark.name} is from frame ${restFrame}, read while the renderer still drew the old size (${at?.taken}): a stale rest, the renderer had not yet taken the new size`).toBe('ok')
   }
+  // SABOTAGE (R5b): a ratio change after the rest was read, heard by the page before the samples start.
+  await unheardRatio()
   // Each of the pane's samples reads the rest again: the first that finds it ended keeps what held it off then.
   let broke = null as Rest | null
   const holds = async (): Promise<void> => {
