@@ -34,6 +34,8 @@ import { PNG } from 'pngjs'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
+import { execFileSync as szExec } from 'child_process'
+import { createHash as szHash } from 'crypto'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { waitWebglAnswer } from './helpers/world'
 import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
@@ -1353,8 +1355,12 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const v = VIEWPORTS.find((x) => x.name === '1920x1080') as Viewport
     await setViewport(v)
     slowness = 1
+    // SZCOLD (wip, never lands): the world is a snapshot of SZ_WORLD_SHA outside the checkout.
+    const SZ_WORLD_SHA = '2e9d849c9dfec24a114c0f7e5d8d2fb0f0c538e6'
+    const szDir = path.join(path.dirname(path.resolve('.')), `szcold-${SZ_WORLD_SHA.slice(0, 12)}`, path.basename(path.resolve('.')))
+    szcoldSnapshot(SZ_WORLD_SHA, szDir)
     if (!(await page.locator(PANE).isVisible())) {
-      await createTerminal('Repo', path.resolve('.'))
+      await createTerminal('Repo', szDir)
       await openPane()
     }
     // The repository's own world, whose line is picked below: the test before this one leaves its big project's world in
@@ -1362,7 +1368,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const root = await page.evaluate(async (r) => {
       const top = await (window as unknown as { termpolis: { gitFindRoot: (c: string) => Promise<{ success: boolean; data?: string }> } }).termpolis.gitFindRoot(r)
       return top.success && top.data ? top.data : r
-    }, path.resolve('.'))
+    }, szDir)
     await page.evaluate((folder) => window.dispatchEvent(new CustomEvent('termpolis:openWorld', { detail: { folder } })), root)
     await expect(page.locator(PANE)).toBeVisible({ timeout: 60_000 })
     await settled(180_000)
@@ -1385,7 +1391,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       if (!res.success || !res.data) return []
       const ids = new Set(res.data.buildings.map((x) => x.id))
       return res.data.edges.filter((x) => x.from !== x.to && ids.has(x.from) && ids.has(x.to)).map((x) => ({ id: x.id, from: x.from, to: x.to }))
-    }, path.resolve('.'))
+    }, szDir)
     expect(lines.length, 'the world has a line between two buildings').toBeGreaterThan(0)
     // Both ends of the line on the canvas: in its box, as the probe projects them (null: not drawn, or not to be pointed at).
     const endsInView = (ends: string[]): Promise<string[]> => page.evaluate((ends) => {
@@ -1501,3 +1507,33 @@ test.describe.serial('Lumopolis at every screen size', () => {
     await checkDialog('world-build-it', 'build', () => click(page.locator('[data-testid="world-build-it-open"]')))
   })
 })
+
+/** SZCOLD (wip, never lands): a worktree of `sha` at `dir`, and what each tree holds, logged before the world opens. */
+function szcoldSnapshot(sha: string, dir: string): void {
+  const here = path.resolve('.')
+  const git = (cwd: string, args: string[]): string => szExec('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
+  if (!fs.existsSync(path.join(dir, '.git'))) {
+    git(here, ['fetch', '--no-tags', '--depth=1', 'origin', sha])
+    git(here, ['worktree', 'add', '--detach', dir, sha])
+  }
+  console.log(`SZCOLD world snapshot HEAD ${git(dir, ['rev-parse', 'HEAD']).trim()} dir ${dir}`)
+  for (const [name, root] of [['checkout', here], ['snapshot', dir]] as const) {
+    const files = git(root, ['ls-files', '-z']).split('\0').filter(Boolean).sort()
+    const others = git(root, ['ls-files', '-z', '--others', '--exclude-standard']).split('\0').filter(Boolean).sort()
+    const modified = git(root, ['status', '--porcelain', '--untracked-files=no']).split('\n').filter(Boolean)
+    const h = szHash('sha256')
+    let unreadable = 0
+    for (const f of files) {
+      if (f === 'e2e/world-responsive.spec.ts') continue
+      let b: Buffer
+      try {
+        b = fs.readFileSync(path.join(root, f))
+      } catch {
+        unreadable++
+        continue
+      }
+      h.update(`${f}\0${szHash('sha256').update(b).digest('hex')}\n`)
+    }
+    console.log(`SZCOLD tree ${name} HEAD ${git(root, ['rev-parse', 'HEAD']).trim()} files ${files.length} others ${others.length} [${others.slice(0, 20).join(' ')}] modified ${modified.length} [${modified.slice(0, 10).join(' | ')}] unreadable ${unreadable} content ${h.digest('hex')}`)
+  }
+}
