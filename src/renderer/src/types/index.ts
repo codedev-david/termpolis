@@ -735,6 +735,7 @@ export interface TermpolisAPI {
   relayPrepare?: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => Promise<RelayPrepareResult>
   relayReceipt?: (terminalId: string, nonce: string) => Promise<RelayReceipt>
   relayCancel?: (terminalId: string, reason: string) => Promise<void>
+  relayKeep?: (terminalId: string, nonce: string) => Promise<boolean>
   /** Codex parity: the memory instruction Codex gets at launch via `-c developer_instructions=…`
    *  (never written into the repo), plus pre-approval of any memory tools not yet decided. */
   memoryPrepareCodexContext: (cwd: string, accountId?: string) => Promise<IpcResponse<CodexLaunchContext>>

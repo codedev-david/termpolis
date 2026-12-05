@@ -84,8 +84,10 @@ export async function dropPending(dir: string, terminalId: string): Promise<void
 /**
  * Hand the pending note to the session that carries its nonce, once. The rename is the claim: of two callers
  * only one renames the file, and the other finds nothing. Null for a missing, used, expired or unreadable one.
+ * `keptAt`: when the relay last kept the note alive (it waits on a question in the new session), from main's memory
+ * only; the note's life then runs from there. A restart loses it, and the note has its plain life again.
  */
-export async function consumePending(dir: string, terminalId: unknown, nonce: unknown, now: number = Date.now()): Promise<PendingHandoff | null> {
+export async function consumePending(dir: string, terminalId: unknown, nonce: unknown, now: number = Date.now(), keptAt?: number): Promise<PendingHandoff | null> {
   if (typeof terminalId !== 'string' || !TERMINAL_ID.test(terminalId)) return null
   if (typeof nonce !== 'string' || !NONCE.test(nonce)) return null
   const file = fileFor(dir, terminalId, nonce)
@@ -95,7 +97,8 @@ export async function consumePending(dir: string, terminalId: unknown, nonce: un
     const p = JSON.parse(await fsp.readFile(claimed, 'utf8')) as PendingHandoff
     if (p.terminalId !== terminalId || p.nonce !== nonce) return null
     if (typeof p.note !== 'string' || p.marker !== endMarker(p.note)) return null
-    if (!(now - p.createdAt >= 0 && now - p.createdAt <= PENDING_TTL_MS)) return null
+    const from = typeof keptAt === 'number' && keptAt > p.createdAt ? keptAt : p.createdAt
+    if (!(now - p.createdAt >= 0 && now - from <= PENDING_TTL_MS)) return null
     return p
   } catch {
     return null

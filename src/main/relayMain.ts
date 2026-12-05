@@ -158,6 +158,11 @@ export function createRelayMain(deps: RelayMainDeps) {
       return r
     },
 
+    /** The renderer's relay waits on a question in the new session: its note is kept alive (relayService.keep). */
+    keep(terminalId: string, nonce: string): boolean {
+      return service.keep(terminalId, nonce)
+    },
+
     async cancel(terminalId: string, reason: unknown): Promise<void> {
       watches.delete(terminalId)
       await service.cancel(terminalId)
@@ -210,6 +215,7 @@ export function createRelayMain(deps: RelayMainDeps) {
       ipc.handle('relay:prepare', (_e, terminalId, memoryId, oldSessionId, askedAt) => main.prepare(String(terminalId), memoryId, oldSessionId, Number(askedAt)))
       ipc.handle('relay:receipt', (_e, terminalId, nonce) => main.receipt(String(terminalId), String(nonce)))
       ipc.handle('relay:cancel', (_e, terminalId, reason) => main.cancel(String(terminalId), reason))
+      ipc.handle('relay:keep', (_e, terminalId, nonce) => main.keep(String(terminalId), String(nonce)))
     },
   }
   return main
