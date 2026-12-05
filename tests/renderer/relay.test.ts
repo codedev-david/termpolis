@@ -1,8 +1,8 @@
 // v1.55.0 Task 10: the relay hands a session on through a memory handoff note.
 import { describe, it, expect } from 'vitest'
-import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, HINT_POLL_MS, type RelayIO } from '../../src/renderer/src/lib/relay'
+import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, HINT_POLL_MS, HINT_WAIT_MS, type RelayIO } from '../../src/renderer/src/lib/relay'
 import { RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
-import { PROMPT_SETTLE_MS } from '../../src/shared/agentExit'
+import { EXIT_CEILING_MS, EXIT_POLL_MS, PROMPT_SETTLE_MS } from '../../src/shared/agentExit'
 
 const ID = 'mem-1762600000000-3-a1b2c3'
 const NONCE = 'a1'.repeat(16)
@@ -274,15 +274,17 @@ describe('quitClaude', () => {
  * GOBACKRACE (K-w 47570303014): Claude Code 2.1.336's quit, as measured. Ctrl+C draws "Press Ctrl-C again to exit" and a
  * second press within 800 ms exits; mid-turn the first press only interrupts. The process then tears down for `lag`
  * ms (4 to 11 s were measured) before the OS sees only the shell, and every key pressed from the exiting press on
- * lands in the shell. Each shellAlone answer costs `cost` ms (about 1 s on Windows).
+ * lands in the shell. Each shellAlone answer costs `cost` ms (about 1 s on Windows). `dialogOnExit`: background work
+ * started after the check, so the exiting press opens Claude's exit dialog instead of exiting.
  */
-function claudeSim(o: { lag?: number; cost?: number; midTurn?: boolean } = {}) {
+function claudeSim(o: { lag?: number; cost?: number; midTurn?: boolean; dialogOnExit?: boolean } = {}) {
   let t = 0
   const lag = o.lag ?? 0
   const cost = o.cost ?? 0
   let midTurn = !!o.midTurn
   let hintAt: number | null = null
   let exitAt: number | null = null
+  let exitPressAt: number | null = null
   let shown = ''
   const writes: string[] = []
   const strays: string[] = []
@@ -292,7 +294,12 @@ function claudeSim(o: { lag?: number; cost?: number; midTurn?: boolean } = {}) {
       if (exitAt !== null) { if (d === '\x03' || d === '\x1b') strays.push(d); return }
       if (d !== '\x03') return
       if (midTurn) { midTurn = false; return }
-      if (hintAt !== null && t - hintAt <= 800) { exitAt = t; return }
+      if (hintAt !== null && t - hintAt <= 800) {
+        exitPressAt = t
+        if (o.dialogOnExit) { shown += '\r\n Background work is running · 1. Exit and stop tasks 2. Stay\r\n'; return }
+        exitAt = t
+        return
+      }
       hintAt = t
       shown += '\r\n  \x1b[2mPress Ctrl-C again to exit\x1b[22m\r\n'
     },
@@ -303,7 +310,7 @@ function claudeSim(o: { lag?: number; cost?: number; midTurn?: boolean } = {}) {
     shellAlone: async () => { t += cost; return exitAt !== null && t >= exitAt + lag },
     backgroundWork: async () => false,
   }
-  return { io, writes, strays, now: () => t }
+  return { io, writes, strays, now: () => t, exitPressAt: () => exitPressAt }
 }
 
 describe('quitClaude: GOBACKRACE (no key once Claude is quitting, no fixed clock)', () => {
@@ -340,6 +347,28 @@ describe('quitClaude: GOBACKRACE (no key once Claude is quitting, no fixed clock
     const held = seen.filter(([t, v]) => v === true && t > lastNotAlone)
     expect(held.length, JSON.stringify(reads)).toBeGreaterThanOrEqual(2)
     expect(held[held.length - 1][0] - held[0][0], JSON.stringify(reads)).toBeGreaterThanOrEqual(PROMPT_SETTLE_MS)
+  })
+
+  it('GOBACKRACE: the exit dialog that the exiting press opens is answered with Stay at the next look, not after the ceiling', async () => {
+    for (const cost of [0, 1_000]) {
+      const sim = claudeSim({ cost, dialogOnExit: true })
+      expect(await quitClaude(sim.io), `cost ${cost}`).toBe('busy')
+      expect(sim.writes, `cost ${cost}`).toEqual(['\x03', '\x03', '\x1b'])
+      expect(sim.now() - sim.exitPressAt()!, `cost ${cost}`).toBeLessThanOrEqual(EXIT_POLL_MS)
+    }
+  })
+
+  it('GOBACKRACE: a Claude that never exits is waited on for EXIT_CEILING_MS after the presses, no longer, then answered with Stay', async () => {
+    const io = fakeIo({ alone: [false] })
+    let lastPressAt = -1
+    let escAt = -1
+    const write = io.write
+    io.write = (d) => { if (d === '\x03') lastPressAt = io.now!(); if (d === '\x1b') escAt = io.now!(); write(d) }
+    expect(await quitClaude(io)).toBe('stuck')
+    expect(io.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
+    // the last press is watched for its hint for HINT_WAIT_MS, then the exit is polled for EXIT_CEILING_MS
+    expect(escAt - lastPressAt).toBeGreaterThanOrEqual(EXIT_CEILING_MS)
+    expect(escAt - lastPressAt).toBeLessThanOrEqual(HINT_WAIT_MS + EXIT_CEILING_MS + EXIT_POLL_MS)
   })
 })
 

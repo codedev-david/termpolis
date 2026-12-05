@@ -557,8 +557,8 @@
  {
   "id": "rl-shell-alone",
   "file": "src/renderer/src/lib/relay.ts",
-  "find": "(await read(io.shellAlone)) === true",
-  "replace": "(await read(io.shellAlone)) !== false",
+  "find": "      if ((await aloneNow(io)) === true) {\n        await io.sleep(PROMPT_SETTLE_MS)\n        if ((await aloneNow(io)) === true) return 'exited'\n",
+  "replace": "      if ((await aloneNow(io)) !== false) {\n        await io.sleep(PROMPT_SETTLE_MS)\n        if ((await aloneNow(io)) !== false) return 'exited'\n",
   "tests": [
    "tests/renderer/relay.test.ts",
    "tests/renderer/relayRealClaude.test.ts"
@@ -577,8 +577,8 @@
  {
   "id": "rl-dialog-wait",
   "file": "src/renderer/src/lib/relay.ts",
-  "find": "if (!exited && !(await dialogShown()))",
-  "replace": "if (!exited)",
+  "find": "      if (await dialogShown()) return 'dialog'\n",
+  "replace": "",
   "tests": [
    "tests/renderer/relay.test.ts",
    "tests/renderer/relayRealClaude.test.ts"
@@ -2263,6 +2263,302 @@
   "replace": "else if (false && res) res = { ...res, primer: fitPrimer(res.primer) }",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-exit-press",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  if (seen === 'hint' && presses < QUIT_PRESSES) io.write('\\x03')\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-hint-more",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "    if (seen !== 'none') break\n",
+  "replace": "    if (seen === 'dialog') break\n",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-ask-os",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "    if ((await aloneNow(io)) === true) break\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-press-in-poll",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "      await io.sleep(EXIT_POLL_MS)\n",
+  "replace": "      await io.sleep(EXIT_POLL_MS)\n      io.write('\\x03')\n",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-settle-recheck",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "        if ((await aloneNow(io)) === true) return 'exited'\n",
+  "replace": "        return 'exited'\n",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-settle-sleep",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "        await io.sleep(PROMPT_SETTLE_MS)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-ceiling",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "      if (now() >= deadline) break\n",
+  "replace": "      if (now() >= deadline + EXIT_CEILING_MS) break\n",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-beforeline",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  if (beforeLine) await beforeLine()\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-session",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "p.sessionId !== oldSessionId || ",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-after-typed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": " || !(p.notedAt > typedAt)) return false",
+  "replace": ") return false",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-after-eq",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!(p.notedAt > typedAt)",
+  "replace": "!(p.notedAt >= typedAt)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-no-stamp",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "typeof p.notedAt !== 'number' || !(p.notedAt > typedAt)",
+  "replace": "!((p.notedAt ?? Infinity) > typedAt)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-alone",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  return (await aloneNow(d.io)) === false\n",
+  "replace": "  return true\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-alone-unknown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  return (await aloneNow(d.io)) === false\n",
+  "replace": "  return (await aloneNow(d.io)) !== true\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-clock",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  return p?.at ?? null\n",
+  "replace": "  return p ? 0 : null\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-waiting",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  d.view({ phase: 'going-back', waiting: true })\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-no-poll",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "      if (d.io.now() >= until) break\n      await d.io.sleep(RECEIPT_POLL_MS)\n",
+  "replace": "      break\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-short-bound",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    const until = d.io.now() + RECEIPT_WAIT_MS\n",
+  "replace": "    const until = d.io.now() + RECEIPT_WAIT_MS / 2\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-unconfirmed-back",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  return 'unconfirmed'\n",
+  "replace": "  d.view({ phase: 'back' })\n  return 'back'\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-q1-watch",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (out === 'back' || out === 'unconfirmed')",
+  "replace": "if (out === 'back')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-badge-waiting",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "return view.waiting ? 'Waiting for the old session to start…' :",
+  "replace": "return false ? 'Waiting for the old session to start…' :",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "gb-rm-any-note",
+  "file": "src/main/relayMain.ts",
+  "find": "const notedAt = started === true ? mono() : null",
+  "replace": "const notedAt = mono()",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-truthy",
+  "file": "src/main/relayMain.ts",
+  "find": "const notedAt = started === true ? mono() : null",
+  "replace": "const notedAt = started ? mono() : null",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-restamp",
+  "file": "src/main/relayMain.ts",
+  "find": "} else if (notedAt !== null) had.notedAt = notedAt",
+  "replace": "}",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-new-stamp",
+  "file": "src/main/relayMain.ts",
+  "find": "reported: 0, notedAt })",
+  "replace": "reported: 0, notedAt: null })",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-wall",
+  "file": "src/main/relayMain.ts",
+  "find": "deps.mono ?? (() => performance.now())",
+  "replace": "deps.mono ?? (() => Date.now())",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-at",
+  "file": "src/main/relayMain.ts",
+  "find": "notedAt: panes.get(terminalId)?.notedAt ?? null, at: mono() }",
+  "replace": "notedAt: panes.get(terminalId)?.notedAt ?? null, at: 0 }",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-busy-noted",
+  "file": "src/main/relayMain.ts",
+  "find": "notedAt: panes.get(terminalId)?.notedAt ?? null, at",
+  "replace": "notedAt: null, at",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-claim",
+  "file": "src/main/relayMain.ts",
+  "find": "main.noteTranscript(terminalId, sessionId, transcriptPath, true)",
+  "replace": "main.noteTranscript(terminalId, sessionId, transcriptPath)",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-mcp-source",
+  "file": "src/main/mcpServer.ts",
+  "find": "args.transcriptPath, args.source === 'session-start')",
+  "replace": "args.transcriptPath, true)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "gb-mcp-source-none",
+  "file": "src/main/mcpServer.ts",
+  "find": "args.transcriptPath, args.source === 'session-start')",
+  "replace": "args.transcriptPath, false)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ix-started",
+  "file": "src/main/index.ts",
+  "find": "relayMain.noteTranscript(terminalId, sessionId, transcriptPath, started)",
+  "replace": "relayMain.noteTranscript(terminalId, sessionId, transcriptPath)",
+  "tests": [
+   "tests/electron/mainAgentIntegrationIpc.test.ts"
   ]
  }
 ]

@@ -607,6 +607,48 @@ describe('runGoBack', () => {
     expect(last(x.r.views)).toEqual(unconfirmed)
   })
 
+  /** Claude runs in the pane again once the line is typed (the shell is no longer alone), whatever its hook did. */
+  const claudeAfterLine = (x: ReturnType<typeof rig>) => { x.io.shellAlone = async () => x.r.resumeTypedAt === null && x.r.presses >= 2 }
+
+  it('GOBACKRACE: Claude comes up in a pane that already showed the old session, but its SessionStart never arrives: the old stamp is not its start, so "unconfirmed"', async () => {
+    const x = rig()
+    x.r.notedAt = T0 - 60_000
+    x.r.startMs = null
+    claudeAfterLine(x)
+    expect(await runGoBack(goDeps(x), resume)).toBe('unconfirmed')
+    expect(x.r.writes).toEqual(['\x03', '\x03', `claude --verbose --resume ${OLD}\r`])
+    expect(phases(x.r.views)).not.toContain('back')
+    expect(last(x.r.views)).toEqual(unconfirmed)
+  })
+
+  it('GOBACKRACE: a start main stamped at the very instant its clock was read for the line is not the line\'s: "unconfirmed"', async () => {
+    const x = rig()
+    x.r.startMs = null
+    claudeAfterLine(x)
+    const real = x.r.api.relayBusy.getMockImplementation()!
+    x.r.api.relayBusy.mockImplementation(async (tid: string) => {
+      if (x.r.presses >= 2 && x.r.resumeTypedAt === null) x.r.notedAt = x.r.t
+      return real(tid)
+    })
+    expect(await runGoBack(goDeps(x), resume)).toBe('unconfirmed')
+    // the stamp and the clock read share one instant of main's clock, the instant the line was typed
+    expect(x.r.notedAt).toBe(x.r.resumeTypedAt)
+    expect(phases(x.r.views)).not.toContain('back')
+    expect(last(x.r.views)).toEqual(unconfirmed)
+  })
+
+  it('GOBACKRACE: the old session\'s hook ran but the pane can\'t say whether Claude runs (the OS query fails): "unconfirmed"', async () => {
+    const x = rig()
+    freshPane(x, 1_000)
+    x.io.shellAlone = async () => {
+      if (x.r.resumeTypedAt !== null) throw new Error('query failed')
+      return x.r.presses >= 2
+    }
+    expect(await runGoBack(goDeps(x), resume)).toBe('unconfirmed')
+    expect(x.r.started).toBe(true)
+    expect(last(x.r.views)).toEqual(unconfirmed)
+  })
+
   it('without the busy probe, the state is unknown and nothing is pressed', async () => {
     const x = rig()
     expect(await runGoBack(goDeps(x, { api: { ...x.r.api, relayBusy: undefined } }), resume)).toBe('failed')
