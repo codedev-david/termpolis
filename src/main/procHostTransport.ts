@@ -14,8 +14,7 @@
 import { utilityProcess } from 'electron'
 import { fileURLToPath } from 'url'
 import type { ProcTransport } from './procClient'
-import type { ProcHostRole, ProcResult } from './procHost'
-import { PROC_HOST_ASK_ARG } from './procHost'
+import type { ProcResult } from './procHost'
 import { killUtility } from './utilityKill'
 
 /** The bundled host entry, emitted next to the main `index.js` (another electron-vite input).
@@ -26,15 +25,13 @@ export function resolveProcHostPath(): string {
 }
 
 /**
- * Fork the real utilityProcess, as the host of `role` (procHost.ts): the background host, or (Windows) the ask host,
- * which is the same file forked with PROC_HOST_ASK_ARG and named apart so the two are told apart in app metrics.
+ * Fork the real utilityProcess.
  *
  * No `--max-old-space-size` bump, unlike memoryHost: this child holds nothing between calls. It
  * exists purely to own CreateProcess, so its heap is whatever one command's stdout needs.
  */
-export function createProcHostTransport(role: ProcHostRole = 'background', hostPath: string = resolveProcHostPath()): ProcTransport {
-  const ask = role === 'ask'
-  const child = utilityProcess.fork(hostPath, ask ? [PROC_HOST_ASK_ARG] : [], { serviceName: ask ? 'termpolis-proc-ask' : 'termpolis-proc' })
+export function createProcHostTransport(hostPath: string = resolveProcHostPath()): ProcTransport {
+  const child = utilityProcess.fork(hostPath, [], { serviceName: 'termpolis-proc' })
   return {
     postMessage: (msg) => child.postMessage(msg),
     onMessage: (cb) => { child.on('message', (m: ProcResult) => cb(m)) },

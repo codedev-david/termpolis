@@ -1363,18 +1363,20 @@ describe('classifyProcesses — Windows', () => {
     expect(cls.children.get(601)).toBeUndefined()
   })
 
-  it('allows a parent up to two seconds younger than its child, and trusts an unknown start time', () => {
+  it('does not take a parent created after its child for its parent, even by 1 ms, and trusts an unknown start time', () => {
     const procs = [
       ...base(),
       proc(700, { ppid: 701, created: NOW - 10 * MIN }),
-      proc(701, { created: NOW - 10 * MIN + 2000 }),
+      proc(701, { created: NOW - 10 * MIN + 1 }),
       proc(702, { ppid: 703, created: NOW - 10 * MIN }),
-      proc(703, { created: NOW - 10 * MIN + 2001 }),
+      proc(703, { created: NOW - 10 * MIN }),
       proc(704, { ppid: 703, created: 0 }),
     ]
     const cls = classify(procs)
-    expect(cls.children.get(701)).toEqual([700])
-    expect(cls.children.get(703)).toEqual([704])
+    expect(cls.children.get(701)).toBeUndefined()
+    // Started in the same millisecond: still its parent.
+    expect(cls.children.get(703)).toEqual([702, 704])
+    expect(classify(procs, { platform: 'linux' }).children.get(701)).toEqual([700])
     // POSIX re-parents on death, so a live ppid is always the real parent.
     expect(classify(procs, { platform: 'linux' }).children.get(703)).toEqual([702, 704])
   })
@@ -1546,11 +1548,11 @@ describe('classifyProcesses — Windows', () => {
 
   it('lists nested agents once, rooted at the outermost', () => {
     const outer = proc(1401, { name: 'claude', ppid: 20, cmd: 'claude -p "review" --output-format stream-json', created: NOW - 20 * MIN })
-    // A second older by the clock, so it is visited first and has to defer to its parent.
-    const inner = proc(1402, { name: 'claude', ppid: 1401, cmd: 'claude -p "sub-task"', created: NOW - 20 * MIN - 1000 })
+    // Started in the same millisecond with a lower pid, so it is visited first and has to defer to its parent.
+    const inner = proc(1400, { name: 'claude', ppid: 1401, cmd: 'claude -p "sub-task"', created: NOW - 20 * MIN })
     const cls = classify([...base(), code(), outer, inner])
     expect(pids(cls)).toEqual([1401])
-    expect(row(cls, 1401)).toMatchObject({ tree: [1401, 1402], owner: 'external', parentName: 'code' })
+    expect(row(cls, 1401)).toMatchObject({ tree: [1401, 1400], owner: 'external', parentName: 'code' })
     expect(row(cls, 1401).detail).toBeUndefined()
   })
 
@@ -1573,7 +1575,8 @@ describe('classifyProcesses — Windows', () => {
 
   it('lists long-running git once per tree, and never a git waiting on a pager or an editor', () => {
     const fetch = proc(1500, { name: 'git', ppid: 20, cmd: 'git fetch origin', created: NOW - 40 * MIN })
-    const remote = proc(1501, { name: 'git-remote-https', ppid: 1500, cmd: 'git-remote-https origin https://github.com/x/y.git', created: NOW - 40 * MIN - 500 })
+    // Started in the same millisecond with a lower pid, so it is visited first and has to defer to its parent.
+    const remote = proc(1499, { name: 'git-remote-https', ppid: 1500, cmd: 'git-remote-https origin https://github.com/x/y.git', created: NOW - 40 * MIN })
     const log = proc(1600, { name: 'git', ppid: 20, cmd: 'git log', created: NOW - 40 * MIN })
     const less = proc(1601, { name: 'less', ppid: 1600, cmd: 'less', created: NOW - 40 * MIN + 10 })
     const rebase = proc(1700, { name: 'git', ppid: 20, cmd: 'git rebase -i HEAD~3', created: NOW - 40 * MIN })
@@ -1582,7 +1585,7 @@ describe('classifyProcesses — Windows', () => {
     const cls = classify([...base(), code(), fetch, remote, log, less, rebase, sh, vim])
     expect(pids(cls)).toEqual([1500])
     expect(row(cls, 1500)).toMatchObject({
-      tree: [1500, 1501],
+      tree: [1500, 1499],
       reasons: ['long-running'],
       category: 'git',
       owner: 'external',
@@ -1863,6 +1866,16 @@ describe('orphaned runtimes (Windows)', () => {
     const cls = classify([...base(), ...orphan({ created: NOW - 59 * MIN })])
     expect(pids(cls)).toEqual([940])
     expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: false })
+  })
+
+  it("lists an orphan whose dead parent's pid went to another orphan half a second later, and keeps the two apart", () => {
+    // The starter of 940 exited and Windows handed its pid, 2999, to the next process: here another orphaned node.
+    const holder = proc(2999, { name: 'node', ppid: 3999, cmd: String.raw`"C:\Program Files\nodejs\node.exe" C:\Users\Dev\other.js`, exe: NODE_EXE, created: NOW - 61 * MIN + 500 })
+    const cls = classify([...base(), ...orphan(), holder])
+    expect(pids(cls).sort((a, b) => a - b)).toEqual([940, 2999])
+    expect(cls.children.get(2999)).toBeUndefined()
+    expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: true, tree: [940, 941] })
+    expect(row(cls, 2999)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: true, tree: [2999] })
   })
 
   it('never lists one under 5 minutes old', () => {
@@ -3314,22 +3327,6 @@ describe('an incomplete process list (1.63.3 R4)', () => {
       '2026-11-30T03:18:02+0800', '2026-11-30T03:18:02+15:00', '2026-11-30T03:18:02+05:60', ' 2026-11-30T03:18:02Z', '2026-11-30T03:18:02Z ',
       '2026-11-30 03:18:02Z', '2026-11-30T03:18:02.Z', '2026-11-30T3:18:02Z', 'Sunday, November 29, 2026 3:18:02 AM', '']) {
       expect(created(bad), bad).toBe(0)
-    }
-  })
-
-  // PORT163: CI runs in UTC, where the PC's own time and UTC are the same; a PC east of Greenwich tells them apart.
-  it('reads an ISO start time with no zone as the PC\'s own time, not as UTC, on a PC outside UTC', () => {
-    const created = (d: unknown): number => parseWindowsProcesses(JSON.stringify([{ i: 1, d }]))[0].created
-    const tz = process.env.TZ
-    process.env.TZ = 'Asia/Kolkata'
-    try {
-      // The zone took: India is 5:30 ahead of UTC all year (no daylight saving).
-      expect(new Date(2026, 10, 30).getTimezoneOffset()).toBe(-330)
-      expect(created('2026-11-30T03:18:02.1234567')).toBe(Date.UTC(2026, 10, 29, 21, 48, 2, 123))
-      expect(created('2026-11-30T03:18:02')).toBe(created('2026-11-30T03:18:02+05:30'))
-    } finally {
-      if (tz === undefined) delete process.env.TZ
-      else process.env.TZ = tz
     }
   })
 

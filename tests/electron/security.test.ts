@@ -12,19 +12,12 @@
 // false` will fail because the mock returns empty output and the handler
 // reports success.
 
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
-import { gitSubcommand, guardGitArgs } from '../../src/main/gitSafety'
-import { scanOf } from './_gitArgv'
-
-const EMPTY_SCAN = await scanOf()
+import { describe, it, expect, vi, beforeAll } from 'vitest'
 import {
   isValidGitRef,
   parseSafeCommand,
   SAFE_RUNNERS,
 } from '../../src/main/gitCommand'
-
-/** Git is started by the full path binPath found on this machine, never by the bare name `git`. */
-const ABS_GIT = /^(?:[A-Za-z]:\\|\/).*[\\/]git(\.exe)?$/i
 
 // ---------------------------------------------------------------------------
 // Pure-function tests for gitCommand helpers
@@ -251,7 +244,6 @@ vi.mock('../../src/main/memoryClient', () => ({
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn(() => 'host'),
-  onMemoryChanged: vi.fn(() => () => {}),
   setMemoryScrubber: vi.fn(),
   memoryWrite: vi.fn(async () => ({ id: 'm1' })),
   memorySearch: vi.fn(async () => []),
@@ -344,24 +336,16 @@ vi.mock('child_process', () => ({
   execFile: mockExecFile,
 }))
 
-// index.ts reads fs.promises as it loads (the world export's file operations), so the mock carries it too.
-const { fsPromisesMock } = vi.hoisted(() => ({
-  fsPromisesMock: () => ({ readFile: vi.fn(), writeFile: vi.fn(), rename: vi.fn(), unlink: vi.fn(), stat: vi.fn(), readdir: vi.fn() }),
-}))
 vi.mock('fs', () => ({
   writeFileSync: vi.fn(), existsSync: vi.fn(() => false),
   readFileSync: vi.fn(() => '{}'), readdirSync: vi.fn(() => []),
   mkdirSync: vi.fn(), appendFileSync: vi.fn(),
   renameSync: vi.fn(), unlinkSync: vi.fn(),
-  // No hook file exists yet: the Commit Shield's lstat (I1) finds nothing.
-  lstatSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) }),
-  promises: fsPromisesMock(),
   default: {
     writeFileSync: vi.fn(), existsSync: vi.fn(() => false),
     readFileSync: vi.fn(() => '{}'), readdirSync: vi.fn(() => []),
     mkdirSync: vi.fn(), appendFileSync: vi.fn(),
     renameSync: vi.fn(), unlinkSync: vi.fn(),
-    promises: fsPromisesMock(),
   },
 }))
 
@@ -460,7 +444,7 @@ describe('IPC handler security — malicious file names never hit a shell', () =
       // Whatever git did (success/fail), shell never interpreted it
       expect(mockExecFileSync).toHaveBeenCalledTimes(1)
       const callArgs = mockExecFileSync.mock.calls[0]
-      expect(callArgs[0]).toMatch(ABS_GIT)
+      expect(callArgs[0]).toBe('git')
       // argv contains the raw file name with no shell-escaping
       expect(callArgs[1]).toContain(evil)
       // shell: false is the critical flag
@@ -474,7 +458,7 @@ describe('IPC handler security — malicious file names never hit a shell', () =
       expect(r.success).toBe(true)
       expect(mockExecFileSync).toHaveBeenCalledTimes(1)
       const callArgs = mockExecFileSync.mock.calls[0]
-      expect(callArgs[0]).toMatch(ABS_GIT)
+      expect(callArgs[0]).toBe('git')
       expect(callArgs[1]).toContain(evil)
       expect(callArgs[2].shell).toBe(false)
     })
@@ -495,7 +479,7 @@ describe('IPC handler security — git:commit message injection', () => {
     const commitCall = mockExecFileSync.mock.calls.find((c) => (c[1] as string[])[0] === 'commit')
     expect(commitCall).toBeDefined()
     const [bin, argv, opts] = commitCall as [string, string[], { shell: boolean }]
-    expect(bin).toMatch(ABS_GIT)
+    expect(bin).toBe('git')
     expect(argv).toEqual(['commit', '-m', evil])
     expect(opts.shell).toBe(false)
     // …and the shield genuinely scanned the staged diff first.
@@ -526,7 +510,7 @@ describe('IPC handler security — git:commit message injection', () => {
     mockExecFileSync.mockClear()
     const openaiKey = 'sk-' + 'a'.repeat(24)
     mockExecFileSync.mockImplementation((_bin: string, argv: string[]) =>
-      Buffer.from(gitSubcommand(argv)?.name === 'log' ? `commit abc\n+key = "${openaiKey}"\n` : ''),
+      Buffer.from(argv[0] === 'log' ? `commit abc\n+key = "${openaiKey}"\n` : ''),
     )
 
     const r = await invoke('git:push', { cwd: '/r' })
@@ -556,11 +540,9 @@ describe('IPC handler security — git read handlers pass argv safely', () => {
   ])('%s runs git with a literal argv and no shell', async (channel, args, expectedArgv) => {
     const r = await invoke(channel as string, args)
     expect(r.success).toBe(true)
-    // status and diff first read the repository's filter drivers (`git config`, gitSafety.ts); the call checked here is
-    // the command itself, with the read-only prefix a read carries and nothing added to a write.
-    const [bin, argv, opts] = mockExecFileSync.mock.calls.find((c) => gitSubcommand(c[1] as string[])?.name !== 'config')!
-    expect(bin).toMatch(ABS_GIT)
-    expect(argv).toEqual(guardGitArgs(expectedArgv as string[], process.platform === 'win32', EMPTY_SCAN))
+    const [bin, argv, opts] = mockExecFileSync.mock.calls[0]
+    expect(bin).toBe('git')
+    expect(argv).toEqual(expectedArgv)
     expect(opts.shell).toBe(false)
   })
 
@@ -578,27 +560,9 @@ describe('IPC handler security — git read handlers pass argv safely', () => {
 // layer — the thing that makes it cover `git commit` typed into a terminal, which is how most
 // people actually commit.
 describe('IPC handler security — Commit Shield git hooks', () => {
-  // A plain repository at the folder asked about: its working tree and git folder are where the shield looks (M2),
-  // and there is no core.hooksPath.
-  const asRepo = (): void => {
-    mockExecFileSync.mockImplementation((_bin: string, args: string[], opts?: { cwd?: string }) => {
-      const k = args.slice(Math.max(args.lastIndexOf('rev-parse'), args.lastIndexOf('config'))).join(' ')
-      if (k === 'rev-parse --show-toplevel') return Buffer.from(`${opts?.cwd ?? ''}\n`)
-      if (k === 'rev-parse --git-common-dir') return Buffer.from('.git\n')
-      if (k === 'config --show-scope -z --get-all core.hooksPath') return Buffer.from('')
-      return Buffer.from('.git/hooks\n')
-    })
-  }
-  beforeEach(async () => {
+  beforeEach(() => {
     mockExecFileSync.mockClear()
-    asRepo()
-    // The hook is baked with a node found by its full path (M1): any absolute .../node is there.
-    const fs = await import('fs')
-    vi.mocked(fs.existsSync).mockImplementation((p) => /^(?:[A-Za-z]:)?[\\/](?:.*[\\/])?node(\.exe)?$/.test(String(p)))
-  })
-  afterEach(async () => {
-    const fs = await import('fs')
-    vi.mocked(fs.existsSync).mockImplementation(() => false)
+    mockExecFileSync.mockImplementation(() => Buffer.from('.git/hooks\n'))
   })
 
   it('lists protected repos (none before any are installed)', async () => {
@@ -646,7 +610,7 @@ describe('IPC handler security — Commit Shield git hooks', () => {
 
   it('installs into the folder the user picks', async () => {
     mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/picked-repo'] })
-    asRepo()
+    mockExecFileSync.mockImplementation(() => Buffer.from('.git/hooks\n'))
     const r = await invoke('gitHooks:install', {})
     expect(r.success).toBe(true)
     expect(r.data.repo).toBe('/picked-repo')

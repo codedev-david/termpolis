@@ -19,9 +19,7 @@ import { AgentIntegrationSettings } from './AgentIntegrationSettings'
 import { AccountsSettings } from './AccountsSettings'
 import { ProcessesSettings } from './ProcessesSettings'
 import { PrivacySettings } from './PrivacySettings'
-import { LumopolisSettings } from './LumopolisSettings'
 import { useSettingsTab } from '../../lib/settingsNav'
-import { introEnabled, setIntroEnabled } from '../../lib/launchIntro'
 import { isAutoPrimerEnabled, setAutoPrimerEnabled } from '../../hooks/useAutoPrimer'
 import { isSoloLearningEnabled, setSoloLearningEnabled } from '../../lib/sessionReflection'
 import { isAutoReprimeOnCompactionEnabled, setAutoReprimeOnCompactionEnabled } from '../../lib/compactionReprime'
@@ -114,7 +112,6 @@ export function SettingsPane() {
   const [autoReprime, setAutoReprime] = useState(() => isAutoReprimeOnCompactionEnabled())
   const [autoIndex, setAutoIndex] = useState(() => isAutoIndexEnabled())
   const [termDefaults, setTermDefaults] = useState(() => getTerminalDefaults())
-  const [launchIntro, setLaunchIntro] = useState(() => introEnabled())
   const [agentNameFromFolder, setAgentNameFromFolder] = useState(() => isAgentNameFromFolderEnabled())
   const [appVersion, setAppVersion] = useState<string>('')
   const [updateStatus, setUpdateStatus] = useState<string>('')
@@ -460,21 +457,6 @@ export function SettingsPane() {
               </span>
             </label>
           </div>
-          <div className="flex flex-col gap-3 p-3 border border-[#3c3c3c] rounded bg-[#252526]" data-testid="settings-launch-intro-block">
-            <label className="flex items-start gap-2 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                data-testid="settings-launch-intro"
-                checked={launchIntro}
-                onChange={e => { setLaunchIntro(e.target.checked); setIntroEnabled(e.target.checked) }}
-                className="mt-0.5"
-              />
-              <span className="flex flex-col gap-0.5">
-                <span>Show launch intro</span>
-                <span className="text-xs text-[#9ca3af] leading-relaxed">Plays for two seconds when Termpolis starts.</span>
-              </span>
-            </label>
-          </div>
           {/* Which model each AI agent starts on in a new terminal (Claude, Codex, Antigravity). */}
           <DefaultModelsSettings />
           <div className="flex items-start gap-3">
@@ -726,7 +708,6 @@ export function SettingsPane() {
               </span>
             </span>
           </button>
-          <LumopolisSettings />
           <PrivacySettings onOpenTokenSavings={() => setActiveTab('tokenSavings')} />
 
           <div className="border-t border-[#3c3c3c] pt-3 flex flex-col gap-2" data-testid="brain-io">

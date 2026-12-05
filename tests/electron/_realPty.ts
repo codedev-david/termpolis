@@ -4,34 +4,26 @@
 // shell isn't on the machine, and give every process they start a temp home, so none can reach a
 // real profile.
 import { createRequire } from 'module'
-import { randomBytes } from 'crypto'
-import { execFileSync } from 'child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
-import { delimiter, dirname, join } from 'path'
-import type { SwitchWiring } from '../../src/main/accountSwitch'
+import { existsSync } from 'fs'
+import { delimiter } from 'path'
+import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
 import { TerminalScreen } from '../../src/shared/terminalScreen'
 import { killProcessTree } from '../../src/main/processTree'
-import { BASH_LOGIN_ENV, PROMPT_NONCE_ENV, createPromptMarkFilter, detectShellKind, integrationEnv, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
-import type { PromptMarkFilter, ShellKind } from '../../src/main/shellIntegration'
-import { inputHolder } from '../../src/main/shellAlone'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 
 const nodeRequire = createRequire(import.meta.url)
 
-// main's record of the last write to a terminal (src/main/shellLine.ts, the 1.63.4 port), loaded where the tree has it, so the same
-// fixture also loads before the port's source half, for the red runs: typeAtPrompt there never asks for the last write. A tree that
-// has the file but where it did not load is a FIXTURE FAULT, never a silent fixture without the record.
-const shellLine = Object.values(import.meta.glob<{ writeEnds: (data: string) => boolean | null }>('../../src/main/shellLine.ts', { eager: true }))[0]
+// main's record of the last write to a terminal (src/main/shellLine.ts, new in 1.63.4), loaded where the tree has it, so the same
+// fixture also loads at the 1.63.3 base for the red runs: typeAtPrompt there never asks for the last write. A tree that has the file
+// but where it did not load is a FIXTURE FAULT, never a silent fixture without the record.
+const shellLine = Object.values(import.meta.glob<{ writeEnds: (data: unknown) => boolean | null }>('../../src/main/shellLine.ts', { eager: true }))[0]
 if (!shellLine && existsSync(new URL('../../src/main/shellLine.ts', import.meta.url))) {
   throw new Error('FIXTURE FAULT: src/main/shellLine.ts is in the tree, but _realPty.ts did not load it')
 }
 
 interface PtyProcess {
   pid: number
-  /** The pseudo-terminal's device on macOS and Linux (node-pty's UnixTerminal): what the OS is asked who holds (shellAlone.ts inputHolder). */
-  readonly ptsName?: string
   onData(cb: (d: string) => void): void
   onExit(cb: (e: { exitCode: number }) => void): void
   write(d: string): void
@@ -49,7 +41,7 @@ export function loadPty(): PtyModule | null {
 
 export interface ShellSpec {
   /** The name Termpolis gives this shell's terminal type (familyOf reads it). */
-  shellType: 'gitbash' | 'bash' | 'zsh' | 'powershell' | 'cmd'
+  shellType: 'gitbash' | 'bash' | 'powershell' | 'cmd'
   family: ShellFamily
   file: string
   args: string[]
@@ -57,63 +49,25 @@ export interface ShellSpec {
 
 const GIT_BASH = ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe']
 
-/** PowerShell 7 (pwsh) where this machine has it: the Windows install's own folder, the Linux packages' and the macOS ones (Microsoft's
- *  .pkg and Homebrew's). A terminal of Termpolis's running pwsh has the shell type 'powershell' (familyOf has no other), so the spec
- *  gives that; detectShellKind reads the file and says 'pwsh'. Kept out of shellsHere(): the rows that run it say so. */
-export const PWSH_FILES: Record<'win32' | 'linux' | 'darwin', string[]> = {
-  win32: ['C:\\Program Files\\PowerShell\\7\\pwsh.exe'],
-  linux: ['/usr/bin/pwsh', '/opt/microsoft/powershell/7/pwsh', '/usr/local/bin/pwsh'],
-  darwin: ['/usr/local/bin/pwsh', '/opt/homebrew/bin/pwsh', '/usr/local/microsoft/powershell/7/pwsh'],
-}
-
-/** pwsh's spec on this machine, or null when it has none (a row asserting that pwsh is there names that as a FIXTURE FAULT). */
-export function pwshHere(): ShellSpec | null {
-  const files = PWSH_FILES[process.platform as 'win32' | 'linux' | 'darwin'] ?? []
-  const file = files.find((f) => existsSync(f))
-  return file ? { shellType: 'powershell', family: 'powershell', file, args: ['-NoLogo', '-NoProfile'] } : null
-}
-
 /** The shells this machine has, of the kinds Termpolis types an account line into. */
 export function shellsHere(): ShellSpec[] {
   const out: ShellSpec[] = []
   if (process.platform === 'win32') {
     const bash = GIT_BASH.find((p) => existsSync(p))
-    if (bash) out.push({ shellType: 'gitbash', family: 'posix', file: bash, args: ['--noprofile', '-i'] })
+    if (bash) out.push({ shellType: 'gitbash', family: 'posix', file: bash, args: ['--noprofile', '--norc', '-i'] })
     const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
     if (existsSync(ps)) out.push({ shellType: 'powershell', family: 'powershell', file: ps, args: ['-NoLogo', '-NoProfile'] })
     const cmd = process.env.ComSpec || 'C:\\Windows\\System32\\cmd.exe'
     if (existsSync(cmd)) out.push({ shellType: 'cmd', family: 'cmd', file: cmd, args: [] })
     return out
   }
-  // macOS's terminals of Termpolis's are zsh (HOLD-C R8 HC-8/HC-9: its built-in profiles start zsh), started as terminalManager.ts
-  // starts it (--login), and its own /bin/bash is 3.2, into which the switch types nothing: the harness runs zsh there, and a bash only
-  // when one that says when it takes a line (4.4 and later, Homebrew's) is installed. Linux runs its bash, and its zsh where one is
-  // installed (HOLD-C R8 ruling 3: zsh's margin redraw is ZLE's on every OS).
-  if (process.platform === 'darwin') {
-    if (existsSync('/bin/zsh')) out.push({ shellType: 'zsh', family: 'posix', file: '/bin/zsh', args: ['--login'] })
-    out.push(...bashesHere().filter((s) => bashHooked(s.file)))
-    return out
+  for (const file of ['/bin/bash', '/usr/bin/bash']) {
+    if (existsSync(file)) {
+      out.push({ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '--norc', '-i'] })
+      break
+    }
   }
-  out.push(...bashesHere())
-  const zsh = ['/usr/bin/zsh', '/bin/zsh'].find((f) => existsSync(f))
-  if (zsh) out.push({ shellType: 'zsh', family: 'posix', file: zsh, args: ['--login'] })
   return out
-}
-
-/** This machine's bash, for the tests about bash itself: one that says when it takes a line (4.4 and later) when there is one, else the
- *  first found (macOS's 3.2). Off Windows. */
-export function bashesHere(): ShellSpec[] {
-  const found = ['/bin/bash', '/usr/bin/bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash'].filter((f) => existsSync(f))
-  const file = found.find(bashHooked) ?? found[0]
-  return file ? [{ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '-i'] }] : []
-}
-
-/** Whether the bash at `file` is 4.4 or later (it has PS0, so Termpolis's integration prints its accepted mark). */
-export function bashHooked(file: string): boolean {
-  try {
-    const [major, minor] = execFileSync(file, ['-c', 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: 'utf8' }).trim().split(' ').map(Number)
-    return major > 4 || (major === 4 && minor >= 4)
-  } catch { return false }
 }
 
 /** `env` without anything that would point an agent at a real profile or sign-in. */
@@ -168,7 +122,7 @@ function queriesIn(s: string): number {
 }
 
 /** The line bash runs before each prompt in Termpolis's own terminals (shellIntegration.ts), reporting the folder as OSC 7. */
-export const POSIX_PROMPT_REPORT = `builtin printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
+export const POSIX_PROMPT_REPORT = `printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
 
 export class RealTerminal {
   /** The tail of what the terminal drew, and the absolute offset of its end. */
@@ -185,10 +139,6 @@ export class RealTerminal {
   private t0 = Date.now()
   private proc: PtyProcess
   private dead = false
-  /** Where the shell's integration file was written, removed with the terminal. */
-  private dir: string | null = null
-  /** The output's prompt marks, checked against this shell's nonce as main checks them (terminalManager.ts); null for a `bare` shell. */
-  private marks: PromptMarkFilter | null = null
   /** The screen fed as the output comes, for the cursor a query is answered with. */
   private model: TerminalScreen
   /** The start of a cursor query cut at the end of a chunk, held for the rest. */
@@ -200,59 +150,19 @@ export class RealTerminal {
   /** The output's last few characters, so a query cut across two chunks is counted once. */
   private countTail = ''
 
-  /** `psPrelude`: PowerShell lines run ahead of the integration file's own, before the person's profiles and the first prompt (a
-   *  test's PSReadLine history file: PSReadLine takes its default from the Windows known folder, not HOME, so a row's lines there
-   *  would seed every later PowerShell's predictions on the runner). Never added to the history. */
-  constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number; bare?: boolean; psPrelude?: string }) {
+  constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number }) {
     this.exited = new Promise<number>((resolve) => { this.onExited = resolve })
     this.cols = opts.cols ?? 110
     this.rows = opts.rows ?? 30
     // A bash terminal of Termpolis's own reports each prompt (shellIntegration.ts: OSC 7 from PROMPT_COMMAND), and the switch waits for
     // that report where its terminal's shell sends one, instead of reading a quiet spell as "the prompt is back". The harness's bash,
-    // once started with no integration, sent none, so a loaded machine's slow shell read as a stalled one (MODELS-R3-6). The host's own
+    // started with --noprofile --norc, sent none, so a loaded machine's slow shell read as a stalled one (MODELS-R3-6). The host's own
     // PROMPT_COMMAND (David's rc has one) is replaced, not chained: a test's shell is the same on every machine.
-    // PowerShell and cmd get Termpolis's own integration as well (shellIntegration.ts: the dot-sourced prompt wrapper, the PROMPT
-    // string), so their prompts report too: the switch types only on the shell's word that the agent is gone (HOLD-C), and a
-    // terminal of Termpolis's always has it. `bare` starts the shell without, as a terminal whose integration did not load.
-    // Each shell is given a prompt mark nonce as main gives one (terminalManager.ts, HOLD-C R5 H5-2), and its output is read through the
-    // same mark filter, so the gate sees the verified prompt marks a terminal of Termpolis's has (H5-1W/U (b)).
-    let env = opts.env
-    let args = shell.args
-    const nonce = opts.bare ? null : randomBytes(16).toString('hex')
-    if (nonce !== null) {
-      // Each shell gets its integration file and its start as terminalManager.ts gives them (integrationLaunch): bash its rcfile, which
-      // takes the nonce out of the environment before any startup file runs (HOLD-C R8 H8-5) and reads ~/.bashrc of the HOME the test
-      // set. No --norc: it would keep bash from reading the rcfile too, and its marks would carry no nonce.
-      // zsh gets its folder of start-up files (ZDOTDIR), all of them written as terminalManager.ts writes them (integrationFileSet).
-      const kind: ShellKind = shell.shellType === 'zsh' ? 'zsh' : shell.family === 'posix' ? 'bash' : shell.family === 'cmd' ? 'cmd' : 'powershell'
-      const file = integrationFile(kind)!
-      this.dir = mkdtempSync(join(tmpdir(), 'termpolis-realpty-'))
-      const path = join(this.dir, file.name)
-      for (const f of integrationFileSet(file, path)) {
-        mkdirSync(dirname(f.path), { recursive: true })
-        writeFileSync(f.path, f.path === path && opts.psPrelude !== undefined && kind === 'powershell' ? `${opts.psPrelude}\n${f.content}` : f.content)
-      }
-      const base = { ...env }
-      if (kind === 'bash') delete base.PROMPT_COMMAND
-      // Ubuntu's /etc/zsh/zshrc runs compinit, which stops at a y/n question when a folder in the runner's fpath is group-writable
-      // (real-pty 46371806036; shellIntegrationSpawn.test.ts logs compaudit's list): the runner's, not Termpolis's. Ubuntu's own switch,
-      // skip_global_compinit, which zsh reads from the environment as a parameter. macOS's /etc/zshrc runs no compinit.
-      if (kind === 'zsh') base.skip_global_compinit = '1'
-      const launch = integrationLaunch(kind, shell.args, path)
-      env = {
-        ...base, ...integrationEnv(kind, base, path, nonce),
-        ...(kind === 'cmd' ? {} : { [PROMPT_NONCE_ENV]: nonce }),
-        ...(launch.login ? { [BASH_LOGIN_ENV]: '1' } : {}),
-      }
-      args = launch.args
-    }
-    this.marks = nonce === null ? null : createPromptMarkFilter(nonce)
-    if (opts.psPrelude !== undefined && (nonce === null || shell.family !== 'powershell')) throw new Error('FIXTURE FAULT: a PowerShell prelude needs an integrated PowerShell')
-    const spawned = pty.spawn(shell.file, args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
+    const env = shell.family === 'posix' ? { ...opts.env, PROMPT_COMMAND: POSIX_PROMPT_REPORT } : opts.env
+    const spawned = pty.spawn(shell.file, shell.args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
     // Every write to the pty passes here, where a cursor answer is counted.
     this.proc = {
       get pid() { return spawned.pid },
-      get ptsName() { return spawned.ptsName },
       onData: (cb) => spawned.onData(cb),
       onExit: (cb) => spawned.onExit(cb),
       kill: () => spawned.kill(),
@@ -262,8 +172,7 @@ export class RealTerminal {
       },
     }
     this.model = new TerminalScreen({ cols: this.cols, rows: this.rows })
-    this.proc.onData((chunk) => {
-      const d = this.marks ? this.marks.push(chunk) : chunk
+    this.proc.onData((d) => {
       this.trace.push(`+${Date.now() - this.t0} r ${JSON.stringify(d.slice(0, 80))}`)
       this.raw += d
       this.total += d.length
@@ -278,9 +187,9 @@ export class RealTerminal {
   }
 
   /** Answers each cursor query in `d` as xterm.js does, with where the cursor is once the output before the query is drawn: 1-based
-   *  row and column. Without answers, PowerShell on Linux and macOS stalls a second on each key and reads garbage, never reaching the
-   *  engine (a fixture fault, 1.63.4's real-PTY harness). ConPTY answers its own on Windows and sends none on, so there this changes
-   *  nothing. */
+   *  row and column (a cursor waiting to wrap at the last column reports that column, as a VT does). The harness answered none
+   *  before, and every PowerShell row on Linux and macOS stalled a second on each key and read garbage, never reaching the engine
+   *  (a fixture fault). ConPTY answers its own on Windows and sends none on, so there this changes nothing. */
   private answerCursorQueries(d: string): void {
     let s = this.queryHead + d
     this.queryHead = ''
@@ -335,7 +244,7 @@ export class RealTerminal {
   }
 
   /** The switch engine's view of this terminal. `writes` collects every write, for assertions. */
-  io(writes: string[] = []): SwitchWiring {
+  io(writes: string[] = []): SwitchIO {
     return {
       output: () => ({ raw: this.raw, end: this.total }),
       outputFrom: (_id, from) => this.raw.slice(Math.max(0, this.raw.length - (this.total - from))),
@@ -345,12 +254,6 @@ export class RealTerminal {
       lastWrite: () => this.lastLine,
       sleep,
       now: () => Date.now(),
-      promptState: () => this.marks?.state() ?? null,
-      conpty: process.platform === 'win32',
-      // The shell's kind as main gives it (index.ts: terminalManager.ts terminalShellKind, detectShellKind of the executable): Git Bash's
-      // bash.exe is bash, cmd.exe cmd (HOLD-C R8, the lead's ruling: a harness that said no kind let a cmd pane reach the mark wait).
-      shell: () => detectShellKind(this.shell.file),
-      inputHolder: () => inputHolder(this.proc.pid, this.shell.file, this.proc.ptsName ?? null, process.platform),
     }
   }
 
@@ -371,8 +274,6 @@ export class RealTerminal {
   kill(): void {
     if (this.dead) return
     this.dead = true
-    // Each shell read its file once, at its start.
-    if (this.dir) rmSync(this.dir, { recursive: true, force: true })
     // A shell that exited needs nothing: node-pty's own kill() asks Windows for its console's
     // process list and prints a stack trace when the console is gone.
     if (this.exitCode !== null) return

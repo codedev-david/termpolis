@@ -24,7 +24,7 @@ function fakeTerminal(cols = 10, rows = 5) {
   return { t, writes, print: (d: string) => out(d), exit: (code: number) => exit({ exitCode: code }) }
 }
 
-describe('pin: the real-PTY harness answers cursor queries', () => {
+describe('the real-PTY harness answers cursor queries', () => {
   it('after plain output: the cursor one past the text, 1-based', () => {
     const { t, writes, print } = fakeTerminal()
     print('abc\x1b[6n')

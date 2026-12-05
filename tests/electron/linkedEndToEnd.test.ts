@@ -26,8 +26,6 @@ import {
   type ExecResult,
 } from '../../src/main/headlessExec'
 import type { DeliverOpts } from '../../src/main/secondOpinion'
-import { createLinkedJobMcp } from '../../src/main/linkedJobMcp'
-import { RESTRICTED_RUN_TOOLS, CODEX_AUTO_APPROVED_TOOLS } from '../../src/shared/agentIntegration'
 import { isDelegatedSession } from '../../src/shared/headlessPrompt'
 import { maskForDisplay, screenText } from '../../src/main/aiSecurity'
 import type { RemoteEvent, RemoteHost } from '../../src/main/remoteBridgeHost'
@@ -64,8 +62,6 @@ function anotherKeychain(): ReturnType<typeof fakeSafeStorage> {
   }
 }
 
-/** What a fake isolation adds to a job that may not write: one of the build box's own servers off. */
-const DOCS_OFF = ['-c', 'mcp_servers.docs.enabled=false', '-c', 'mcp_servers.docs.command=termpolis-mcp-disabled', '-c', 'features.apps=false']
 const READ_ONLY: LinkedGrants = { run: true, write: false }
 const EDIT: LinkedGrants = { run: true, write: true }
 
@@ -124,9 +120,8 @@ interface Machine {
   status(): Promise<LinkedStatusView>
   /** The `linked_machines` tool, as an agent on this computer calls it. */
   tool(args: LinkedToolArgs): Promise<ToolAnswer>
-  /** Termpolis quits here, in index.ts's order: Linked machines, then Remote; and, as will-quit
-   *  does, it is over once the job history has the lines the stop wrote. */
-  quit(): Promise<void>
+  /** Termpolis quits here, in index.ts's order: Linked machines, then Remote. */
+  quit(): void
 }
 
 const live: Machine[] = []
@@ -135,10 +130,8 @@ const dirs: string[] = []
 
 afterEach(async () => {
   // Every relay client holds a keepalive, and a dropped one a redial timer: a
-  // machine left running outlives its test. Each quit is over once its job history
-  // is written: a line still on its way into a folder being removed fails the
-  // remove (ENOTEMPTY), as a quit that lost it lost the line.
-  await Promise.all(live.splice(0).map((m) => m.quit()))
+  // machine left running outlives its test.
+  for (const m of live.splice(0)) m.quit()
   for (const relay of relays.splice(0)) await relay.settle()
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
 })
@@ -301,10 +294,9 @@ async function machine(
       return answer.data
     },
     tool: async (args) => (await linked.linkedToolCall(args)) as ToolAnswer,
-    async quit() {
-      const going = linked.stopLinkedHost()
+    quit() {
+      linked.stopLinkedHost()
       remote.stop()
-      await going
     },
   }
 
@@ -572,8 +564,6 @@ describe('delegating a job', () => {
     // the build box's primer, down to the argv and options its deliver gets.
     const spawned: Array<{ bin: string; args: string[]; prompt: string; opts: DeliverOpts }> = []
     const remember = vi.fn()
-    // The build box's isolation for a job that may not write (HOLD-A I2): its other servers off.
-    const isolation = vi.fn(async () => ({ args: [...DOCS_OFF], env: { TERMPOLIS_READ_ONLY_RUN: '1' }, dispose: async () => undefined }))
     b.agent = (req) =>
       runHeadless(req, {
         deliver: async (bin, args, prompt, _token, opts) => {
@@ -582,7 +572,6 @@ describe('delegating a job', () => {
         },
         primer: async (cwd) => `Project notes for ${cwd}`,
         remember,
-        isolation,
       })
 
     const read = await a.tool({ action: 'run', machine: BUILDBOX_ON_LAPTOP, agent: 'codex', prompt: 'Find the flaky test.', cwd: b.work })
@@ -609,19 +598,12 @@ describe('delegating a job', () => {
       'mcp_servers.termpolis.enabled=false',
       '-c',
       'mcp_servers.termpolis.command=termpolis-mcp-disabled',
-      ...DOCS_OFF,
       '-C',
       b.work,
       PROMPT_TOKEN,
     ])
-    // Only the job that may not write is isolated. This build box's codex config has no Termpolis server
-    // (no linkedJobMcp), so nothing is kept and the server stays off (HOLD-A N1).
-    expect(isolation).toHaveBeenCalledTimes(1)
-    expect(isolation).toHaveBeenCalledWith('codex', b.work, { TERMPOLIS_LINKED_JOB: b.execs[0].env?.TERMPOLIS_LINKED_JOB }, expect.any(Function), {})
-    expect(codex.opts.env).toEqual({ TERMPOLIS_LINKED_JOB: b.execs[0].env?.TERMPOLIS_LINKED_JOB, TERMPOLIS_READ_ONLY_RUN: '1' })
     expect(claude.bin).toBe('claude')
     expect(claude.args).toEqual(['-p', PROMPT_TOKEN, '--dangerously-skip-permissions', '--strict-mcp-config'])
-    expect(claude.opts.env).toEqual({ TERMPOLIS_LINKED_JOB: b.execs[1].env?.TERMPOLIS_LINKED_JOB })
     for (const [run, exec] of [
       [codex, b.execs[0]],
       [claude, b.execs[1]],
@@ -660,49 +642,6 @@ describe('delegating a job', () => {
       PROMPT_TOKEN,
     ])
     expect(write).toMatchObject({ note: `Ran with edit permission on "${BUILDBOX_ON_LAPTOP}": that agent had full access there.` })
-  })
-
-  // HOLD-A N1: with Termpolis's server in the build box's codex config, a read-only job keeps it, pinned to the
-  // registration the box's own linkedJobMcp hands over, and carries the job's marker on it.
-  it("keeps Termpolis's server for a read-only Codex job, pinned to the build box's own registration", async () => {
-    const { a, b } = await linkedPair({ onB: EDIT })
-    const ENTRY = { command: '/opt/termpolis/node', args: ['/opt/termpolis/resources/mcp-adapter/stdio-adapter.cjs'], env: { ELECTRON_RUN_AS_NODE: '1' } }
-    const spawned: Array<{ bin: string; args: string[] }> = []
-    const isolation = vi.fn(async () => ({ args: [...DOCS_OFF], env: { TERMPOLIS_READ_ONLY_RUN: '1' }, dispose: async () => undefined }))
-    const linkedJobMcp = createLinkedJobMcp({ serverEntry: () => ENTRY, codexHasTermpolis: () => true, tempDir: () => os.tmpdir() })
-    b.agent = (req) =>
-      runHeadless(req, {
-        deliver: async (bin, args) => {
-          spawned.push({ bin, args })
-          return { stdout: `${bin} finished\n`, code: 0 }
-        },
-        primer: async () => '',
-        isolation,
-        linkedJobMcp,
-      })
-
-    const read = await a.tool({ action: 'run', machine: BUILDBOX_ON_LAPTOP, agent: 'codex', prompt: 'Find the flaky test.', cwd: b.work })
-    expect(read).toMatchObject({ status: 'done', output: answered(BUILDBOX_ON_LAPTOP, 'codex', 'codex finished') })
-
-    const marker = b.execs[0].env?.TERMPOLIS_LINKED_JOB
-    expect(isolation).toHaveBeenCalledTimes(1)
-    expect(isolation).toHaveBeenCalledWith('codex', b.work, { TERMPOLIS_LINKED_JOB: marker }, expect.any(Function), { keepTermpolis: ENTRY })
-    const approvals = RESTRICTED_RUN_TOOLS.filter((t) => !CODEX_AUTO_APPROVED_TOOLS.includes(t))
-      .flatMap((t) => ['-c', `mcp_servers.termpolis.tools.${t}.approval_mode=auto`])
-    expect(spawned).toHaveLength(1)
-    expect(spawned[0].args).toEqual([
-      'exec',
-      '--sandbox',
-      'read-only',
-      '--skip-git-repo-check',
-      '-c',
-      `mcp_servers.termpolis.env.TERMPOLIS_LINKED_JOB=linked-${marker}`,
-      ...approvals,
-      ...DOCS_OFF,
-      '-C',
-      b.work,
-      PROMPT_TOKEN,
-    ])
   })
 
   it('takes a credential out of the prompt before it leaves, and out of the answer before it comes back', async () => {
@@ -840,7 +779,6 @@ describe('delegating a job', () => {
         },
         primer: async (cwd) => `Project notes for ${cwd}`,
         noPersist: probe,
-        isolation: async () => ({ args: [...DOCS_OFF], env: { TERMPOLIS_READ_ONLY_RUN: '1' }, dispose: async () => undefined }),
       })
 
     await a.tool({ action: 'run', machine: BUILDBOX_ON_LAPTOP, agent: 'codex', prompt: 'Find the flaky test.', cwd: b.work })
@@ -1138,7 +1076,7 @@ describe('when the other computer goes away', () => {
   it('fails fast, saying why, when Termpolis is not running over there', async () => {
     const { a, b } = await linkedPair()
 
-    await b.quit()
+    b.quit()
     await until(async () =>
       expect((await a.status()).machines).toEqual([
         expect.objectContaining({ name: BUILDBOX_ON_LAPTOP, online: false, confirmed: true }),
@@ -1178,7 +1116,7 @@ describe('when the other computer goes away', () => {
       b.bridgeSaid.filter((msg) => msg.kind === 'peerRequest' && msg.request.kind === 'peerResult').length
     const running = a.tool({ action: 'run', machine: BUILDBOX_ON_LAPTOP, agent: 'codex', prompt: 'Build it.', waitSec: 30 })
     await until(() => expect(polls()).toBe(1))
-    await b.quit()
+    b.quit()
 
     const jobId = `${idOf(onA)}-${b.execs[0].env?.TERMPOLIS_LINKED_JOB}`
     // Not a failure: as far as the laptop can tell, the job may well still be going.
@@ -1225,8 +1163,8 @@ describe('restarts', () => {
 
     // Both apps quit and start again: nothing to switch on, enter or confirm --
     // the link, its names and its grants are all on disk.
-    await a.quit()
-    await b.quit()
+    a.quit()
+    b.quit()
     const a2 = await machine(relay, LAPTOP, a)
     const b2 = await machine(relay, BUILDBOX, b)
     await until(async () => {
@@ -1250,7 +1188,7 @@ describe('restarts', () => {
   it('a restart whose keychain cannot open the keys mints none: the link waits, untouched, and comes back with the keychain', async () => {
     const { relay, a, b, onA } = await linkedPair()
     const files = ['remote-identity-key', 'linked-machines', 'remote-devices.json'].map((f) => path.join(a.dir, f))
-    await a.quit()
+    a.quit()
     const before = files.map((f) => fs.readFileSync(f))
 
     // The laptop comes back with a keyring that can't open what it sealed. It
@@ -1265,7 +1203,7 @@ describe('restarts', () => {
     await until(async () => expect((await b.status()).machines[0]).toMatchObject({ online: false }))
 
     // The keyring is back: the same identity, the same link, nothing to redo.
-    await a2.quit()
+    a2.quit()
     const a3 = await machine(relay, LAPTOP, a)
     await until(async () => {
       expect((await a3.status()).machines).toEqual([
@@ -1286,7 +1224,7 @@ describe('restarts', () => {
     expect(first.status).toBe('running')
 
     // The laptop restarts; the build box carries on with the job.
-    await a.quit()
+    a.quit()
     const a2 = await machine(relay, LAPTOP, a)
     await until(async () => expect((await a2.status()).machines[0]).toMatchObject({ ref: onA, online: true }))
     expect(await a2.ipc('linked:rename', { ref: onA, name: 'build-server' })).toMatchObject({ success: true })

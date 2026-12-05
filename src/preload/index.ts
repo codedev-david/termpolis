@@ -16,7 +16,6 @@ import type {
 } from '../renderer/src/types'
 import { createTerminalDataRouter } from './terminalDataRouter'
 import { createDirectLine } from './directLine'
-import { TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries'
 
 const terminalData = createTerminalDataRouter(ipcRenderer)
 // The direct typing line (1.61.0): keystrokes and echo skip main's thread whenever the pty host has the terminal.
@@ -31,9 +30,6 @@ const api: TermpolisAPI = {
 
   terminalShellAlone: (id) =>
     ipcRenderer.invoke('terminal:shell-alone', { id }),
-
-  terminalBaselineReady: (id) =>
-    ipcRenderer.invoke('terminal:baseline-ready', { id }),
 
   listWorkflows: (cwd) => ipcRenderer.invoke('workflow:list', { cwd }),
   readWorkflow: (cwd, id, scope) => ipcRenderer.invoke('workflow:read', { cwd, id, scope }),
@@ -61,10 +57,6 @@ const api: TermpolisAPI = {
 
   resizeTerminal: (id, cols, rows) =>
     ipcRenderer.send('terminal:resize', { id, cols, rows }),
-  setTerminalAnswerPalette: (id, palette) =>
-    ipcRenderer.send(TERMINAL_ANSWERS_IPC.palette, { id, palette }),
-  setTerminalAnswerAppMouse: (allow) =>
-    ipcRenderer.send(TERMINAL_ANSWERS_IPC.appMouse, allow === true),
 
   // One shared listener for every pane (onTerminalDataFor), the all-terminal listener it always was (onTerminalData).
   onTerminalData: terminalData.onAll,
@@ -76,11 +68,19 @@ const api: TermpolisAPI = {
     ipcRenderer.on('agent:first-prompt', handler)
     return () => ipcRenderer.removeListener('agent:first-prompt', handler)
   },
-  // v1.59.0: this terminal's conversation is deep enough that a fresh session saves savingPct per turn.
+  // v1.59.0: this terminal's conversation is deep enough that a fresh session saves savingPct per turn. Status only
+  // since AUTORELAY (1.63.6): the relay starts from onRelayContext (the context trigger, and a compaction).
   onAgentDepthOffer: (cb: (p: { terminalId: string; messages: number; savingPct: number }) => void) => {
     const handler = (_e: unknown, p: { terminalId: string; messages: number; savingPct: number }) => cb(p)
     ipcRenderer.on('agent:depth-offer', handler)
     return () => ipcRenderer.removeListener('agent:depth-offer', handler)
+  },
+  // AUTORELAY (1.63.6): this terminal's Claude session holds RELAY_CONTEXT_TOKENS of context at a clean turn end, or
+  // (compacted) Claude wrote a compaction into its transcript.
+  onRelayContext: (cb: (p: { terminalId: string; sessionId: string; context: number; compacted?: boolean }) => void) => {
+    const handler = (_e: unknown, p: { terminalId: string; sessionId: string; context: number; compacted?: boolean }) => cb(p)
+    ipcRenderer.on('relay:context', handler)
+    return () => ipcRenderer.removeListener('relay:context', handler)
   },
   /** v1.56.0 per-message routing: the model a submitted message runs on, for its pane's chip. */
   onRouterMessage: (cb: (e: import('../shared/smartRoute').RouteEvent) => void) => {
@@ -89,7 +89,7 @@ const api: TermpolisAPI = {
     return () => ipcRenderer.removeListener('router:message', handler)
   },
   routerConfigure: (opts: { mode?: string; tuning?: unknown }) => ipcRenderer.invoke('router:configure', opts),
-  routerHome: (opts: { terminalId: string; model: string }) => ipcRenderer.invoke('router:home', opts),
+  routerPin: (opts: { terminalId: string; pinned?: boolean }) => ipcRenderer.invoke('router:pin', opts),
   routerLearn: (opts: { prompt: string; label: string }) => ipcRenderer.invoke('router:learn', opts),
 
   getAvailableShells: () =>
@@ -291,58 +291,25 @@ const api: TermpolisAPI = {
   codeGraphImpact: (name: string) => ipcRenderer.invoke('code-graph:impact', { name }),
   codeGraphCallers: (name: string) => ipcRenderer.invoke('code-graph:callers', { name }),
   codeGraphBuild: (repoRoot: string) => ipcRenderer.invoke('code-graph:build', { repoRoot }),
-  // Lumopolis (the world view): compiled in a utility process; main pushes progress and updates.
-  worldGet: (root: string) => ipcRenderer.invoke('world:get', { root }),
-  worldCompile: (root: string) => ipcRenderer.invoke('world:compile', { root }),
-  worldRelayout: (root: string) => ipcRenderer.invoke('world:relayout', { root }),
-  worldSettingsGet: () => ipcRenderer.invoke('world:settings-get'),
-  worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat' }) => ipcRenderer.invoke('world:settings-set', patch),
-  worldAsk: (req) => ipcRenderer.invoke('world:ask', req),
-  worldAskCancel: (askId: string) => ipcRenderer.invoke('world:ask-cancel', { askId }),
-  worldDesignDraft: (description: string, cancelKey?: string, model?: string) => ipcRenderer.invoke('world:design-draft', { description, ...(cancelKey === undefined ? {} : { cancelKey }), ...(model === undefined ? {} : { model }) }),
-  worldDesignRefine: (key: string, message: string, summary: string, model?: string) => ipcRenderer.invoke('world:design-refine', { key, message, summary, ...(model === undefined ? {} : { model }) }),
-  worldDesignCancel: (key: string) => ipcRenderer.invoke('world:design-cancel', { key }),
-  worldDesignGet: (key: string) => ipcRenderer.invoke('world:design-get', { key }),
-  worldSourcesList: () => ipcRenderer.invoke('world:sources-list'),
-  worldMapProject: (root: string) => ipcRenderer.invoke('world:map-project', { root }),
-  // The `lumopolis` shell command's OSC 7377 payload, from terminal terminalId's own output: main checks it and answers the folder.
-  worldTerminalOpen: (args: { terminalId: string; payload: string; cwd?: string }) => ipcRenderer.invoke('world:terminal-open', args),
-  worldTerminalTypable: (terminalId: string) => ipcRenderer.invoke('world:terminal-typable', { terminalId }),
-  worldOpenFolder: () => ipcRenderer.invoke('world:open-folder'),
-  worldPickFolder: () => ipcRenderer.invoke('world:pick-folder'),
-  // `access` is how the person chose to sign in; a token travels only in this one request.
-  worldClone: (url: string, ref?: string, access?: import('../shared/world/repoAccess').RepoAccess) =>
-    ipcRenderer.invoke('world:clone', { url, ...(ref === undefined ? {} : { ref }), ...(access === undefined ? {} : { access }) }),
-  worldCloneCancel: (url: string, ref?: string) => ipcRenderer.invoke('world:clone-cancel', ref === undefined ? { url } : { url, ref }),
-  worldUpdateCancel: (key: string) => ipcRenderer.invoke('world:update-cancel', { key }),
-  worldCompileCancel: (root: string) => ipcRenderer.invoke('world:compile-cancel', { root }),
-  worldRemoveSource: (key: string) => ipcRenderer.invoke('world:remove-source', { key }),
-  worldAnnotate: (key: string, itemId: string, text: string) => ipcRenderer.invoke('world:annotate', { key, itemId, text }),
-  worldTouchSource: (key: string) => ipcRenderer.invoke('world:touch-source', { key }),
-  worldUpdateSource: (key: string, access?: import('../shared/world/repoAccess').RepoAccess) =>
-    ipcRenderer.invoke('world:update-source', access === undefined ? { key } : { key, access }),
-  worldBuildIt: (req: { key: string; root: string; agent: string; confirmNonEmpty?: boolean }) => ipcRenderer.invoke('world:build-it', req),
-  // Lumopolis export: the renderer names the world (a folder or a design key); main loads, titles and saves it.
-  worldExportInfo: (req: { root?: string; designKey?: string }) => ipcRenderer.invoke('world:export-info', req),
-  worldExport: (req: { exportId: string; root?: string; designKey?: string; smart: boolean; proposalId?: string }) => ipcRenderer.invoke('world:export', req),
-  worldExportCancel: (exportId: string) => ipcRenderer.invoke('world:export-cancel', { exportId }),
-  worldDocument: (req: { documentId?: string; root?: string; designKey?: string; title: string; picturePng?: string }) => ipcRenderer.invoke('world:document', req),
-  worldDocumentCancel: (documentId: string) => ipcRenderer.invoke('world:document-cancel', { documentId }),
-  worldShowFile: (path: string) => ipcRenderer.invoke('world:show-file', { path }),
-  worldOpenFile: (path: string) => ipcRenderer.invoke('world:open-file', { path }),
-  onWorldExportProgress: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldExportProgressEvent) => cb(e); ipcRenderer.on('world:export-progress', h); return () => ipcRenderer.removeListener('world:export-progress', h) },
-  onWorldProgress: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldProgressEvent) => cb(e); ipcRenderer.on('world:progress', h); return () => ipcRenderer.removeListener('world:progress', h) },
-  onWorldUpdated: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldUpdatedEvent) => cb(e); ipcRenderer.on('world:updated', h); return () => ipcRenderer.removeListener('world:updated', h) },
   // Brain export / import (portable .zip)
   brainExport: () => ipcRenderer.invoke('brain:export'),
   brainImport: () => ipcRenderer.invoke('brain:import'),
   memoryBuildPrimer: (query: string, limit?: number, cwd?: string) => ipcRenderer.invoke('memory:build-primer', { query, limit, cwd }),
   memoryPreparePrimerFile: (query: string, cwd?: string, accountId?: string) => ipcRenderer.invoke('memory:prepare-primer-file', { query, cwd, accountId }),
+  // AUTORELAY (1.63.6): the automatic fresh session (main/relayMain.ts).
+  // With a pane: also whether main follows that pane's Claude transcript (T4 run 6).
+  relayReady: (accountId?: string, terminalId?: string) => terminalId === undefined ? ipcRenderer.invoke('relay:ready', accountId) : ipcRenderer.invoke('relay:ready', accountId, terminalId),
+  // The pane's standing check behind its not-watching notice: the same question, always for a pane.
+  relayWatch: (accountId: string | undefined, terminalId: string) => ipcRenderer.invoke('relay:ready', accountId, terminalId),
+  relayBusy: (terminalId: string) => ipcRenderer.invoke('relay:busy', terminalId),
+  relayPrepare: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => ipcRenderer.invoke('relay:prepare', terminalId, memoryId, oldSessionId, askedAt),
+  relayReceipt: (terminalId: string, nonce: string) => ipcRenderer.invoke('relay:receipt', terminalId, nonce),
+  relayCancel: (terminalId: string, reason: string) => ipcRenderer.invoke('relay:cancel', terminalId, reason),
+  relayKeep: (terminalId: string, nonce: string) => ipcRenderer.invoke('relay:keep', terminalId, nonce),
   memoryPrepareCodexContext: (cwd: string, accountId?: string) =>
     ipcRenderer.invoke('memory:prepare-codex-context', { cwd, ...(accountId ? { accountId } : {}) }),
   // Agent integration: consent-gated writes into Claude Code / Codex / Gemini configs.
   agentIntegrationStatus: () => ipcRenderer.invoke('agents:integration-status'),
-  agentIntegrationMemoryHook: () => ipcRenderer.invoke('agents:integration-memory-hook'),
   agentIntegrationSet: (req) => ipcRenderer.invoke('agents:integration-set', req),
   agentFolderTrustAllowed: (terminalId: string, fallbackCwd: string) =>
     ipcRenderer.invoke('agents:folder-trust-allowed', { terminalId, fallbackCwd }),
@@ -417,10 +384,6 @@ const api: TermpolisAPI = {
   platformInfo: (ipcRenderer.sendSync?.('app:platform-info-sync') as PlatformInfo | undefined)
     ?? { platform: process.platform, windowsPty: null, homedir: '' },
 
-  // Whether the launch intro may play this time. Main decides once per process (first start, not an
-  // update restart); read once here, so a stubbed bridge with no sendSync reads as "off".
-  launchIntro: ipcRenderer.sendSync?.('launch-intro:should-play') === true,
-
   listAISessions: () => ipcRenderer.invoke('aiSessions:list'),
   digestAISession: (filePath: string) => ipcRenderer.invoke('aiSessions:digest', filePath),
   readActiveConversation: (cwd: string, agentType: string) =>
@@ -470,30 +433,12 @@ contextBridge.exposeInMainWorld('termpolisTestFlags', {
   agents: process.env.TERMPOLIS_TEST_AGENTS === '1',
   timing: process.env.TERMPOLIS_TEST_TIMING === '1',
   promptTrace: process.env.TERMPOLIS_TEST_PROMPT_TRACE === '1',
-  worldProbe: process.env.TERMPOLIS_TEST_WORLD_PROBE === '1',
-  echoNudgeProbe: process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE === '1',
-  // Only in a test run: it holds the first load of the Lumopolis chunk forever (OF-3).
-  worldHang: process.env.NODE_ENV === 'test' && process.env.TERMPOLIS_TEST_WORLD_HANG === '1',
 })
-
-// E2E only (SHELLFLAKE :425): the raw console list of a terminal (pids, never names), for the shellAlone e2e. Exposed only
-// in a test run that asks for it, the same two switches main registers its channel on (src/main/consoleListTestIpc.ts).
-if (process.env.NODE_ENV === 'test' && process.env.TERMPOLIS_TEST_CONSOLE_LIST === '1') {
-  contextBridge.exposeInMainWorld('termpolisTestConsole', {
-    list: (id: string) => ipcRenderer.invoke('test:console-list', { id }),
-  })
-}
 
 contextBridge.exposeInMainWorld('windowControls', {
   minimize: () => ipcRenderer.send('window:minimize'),
   maximize: () => ipcRenderer.send('window:maximize'),
   close: () => ipcRenderer.send('window:close'),
-  /** Whether the window can be seen, each time it is minimised, hidden, restored or shown. Returns an unsubscribe. */
-  onShown: (cb: (shown: boolean) => void) => {
-    const handler = (_e: unknown, shown: boolean): void => cb(shown === true)
-    ipcRenderer.on('window:shown', handler)
-    return () => ipcRenderer.removeListener('window:shown', handler)
-  },
 })
 
 // Global hotkey listeners from main process
