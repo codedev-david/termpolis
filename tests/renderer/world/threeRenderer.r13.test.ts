@@ -7,7 +7,8 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { GCProfiler } from 'node:v8'
-import { describe, expect, it, vi } from 'vitest'
+import { getHeapStatistics as r13memHeap } from 'node:v8'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { BUFFER_SETTLE_MS, LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
@@ -23,6 +24,27 @@ vi.mock('three/examples/jsm/postprocessing/UnrealBloomPass.js', async () => ({ U
 vi.mock('three/examples/jsm/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./threeHarness')).FakeOutputPass }))
 
 const h = withHarness()
+
+// R13MEM (R13WORKER demo arm M, test-only, side branch, never merges). After each test: the heap, its limit, and the
+// calls still recorded by every performance.now spy this file's tests made (vitest keeps every spy it ever made).
+type R13MemSpy = { mock: { calls: unknown[] } }
+const r13memSpies = new Set<R13MemSpy>()
+const r13memCalls = (): number => { let n = 0; for (const s of r13memSpies) n += s.mock.calls.length; return n }
+const r13memMb = (b: number): number => Math.round(b / 1048576 * 10) / 10
+let r13memI = 0
+const r13memNote = (): void => { if (vi.isMockFunction(performance.now)) r13memSpies.add(performance.now as unknown as R13MemSpy) }
+beforeEach(r13memNote)
+afterEach((ctx) => {
+  r13memNote()
+  const nowCalls = r13memCalls()
+  const mem = process.memoryUsage()
+  const heap = r13memHeap()
+  console.log(`R13MEM ${JSON.stringify({
+    arm: 'M', i: r13memI++, test: ctx.task.name.slice(0, 70), heapUsed: r13memMb(mem.heapUsed), limit: r13memMb(heap.heap_size_limit),
+    total: r13memMb(heap.total_heap_size), rss: r13memMb(mem.rss), maxRss: Math.round(process.resourceUsage().maxRSS / 1024),
+    nowCalls, nowCallsAfter: r13memCalls(), spies: r13memSpies.size,
+  })}`)
+})
 type Opts = typeof DEFAULT_OPTS
 type Cam = ReturnType<ThreeRenderer['getCamera']>
 
