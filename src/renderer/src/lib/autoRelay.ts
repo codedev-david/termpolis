@@ -27,7 +27,8 @@ import type { ModelCatalog } from './modelCatalog'
 import type { ClaudeModelWord } from '../../../shared/taskRouter'
 import type { ShellFamily } from '../../../shared/agentAccounts'
 import type { RelayProbe, RelayReady, RelayPrepareResult, RelayReceipt } from '../types'
-import { requestHandoff, launchFromHandoff, resumeOld, quitClaude, SHORTEN_PROMPT, type RelayIO, type RelayResult } from './relay'
+import { aloneNow } from '../../../shared/agentExit'
+import { requestHandoff, launchFromHandoff, resumeOld, resumeLine, quitClaude, SHORTEN_PROMPT, type RelayIO, type RelayResult } from './relay'
 import { relayDialogShown } from './relayDialog'
 import { testDelay } from './testAgents'
 
@@ -67,7 +68,8 @@ export type RelayView =
   /** `resume`: the old session was quit, so Retry relaunches from the same note and Go back resumes it. `from`
    *  'go-back': Go back itself failed, and the badge offers it again (the fresh session keeps running). */
   | { phase: 'failed'; reason: string; resume: RelayResume | null; from: 'relay' | 'go-back' }
-  | { phase: 'going-back' }
+  /** `waiting`: the resume line is typed, and Go back waits to see the old session start. */
+  | { phase: 'going-back'; waiting?: boolean }
   | { phase: 'back' }
 
 export interface RelayResume { id: string; oldSessionId: string; askedAt: number }
@@ -365,8 +367,25 @@ export interface GoBackDeps {
   noTurnYet?: () => Promise<boolean>
 }
 
-/** Go back: quit the fresh session and resume the old one, with the same care as the relay's own quit. */
-export async function runGoBack(d: GoBackDeps, resume: RelayResume): Promise<'back' | 'failed'> {
+/** Main's clock (performance.now in main) just before the resume line is typed, or null when main can't be asked. The
+ *  quit got here through the busy probe, so main has one; a probe that fails reads as no clock. */
+async function mainClock(d: GoBackDeps): Promise<number | null> {
+  const p = await safe(() => d.api.relayBusy!(d.terminalId))
+  return p?.at ?? null
+}
+
+/** GOBACKRACE: the old session is seen started only when main's SessionStart stamp for the pane is the old id, stamped
+ *  on main's clock after the line was typed, and Claude (not the shell) runs in the pane. Anything less is not seen. */
+async function oldStarted(d: GoBackDeps, oldSessionId: string, typedAt: number): Promise<boolean> {
+  const p = await safe(() => d.api.relayBusy!(d.terminalId))
+  if (!p || p.sessionId !== oldSessionId || typeof p.notedAt !== 'number' || !(p.notedAt > typedAt)) return false
+  return (await aloneNow(d.io)) === false
+}
+
+/** Go back: quit the fresh session and resume the old one, with the same care as the relay's own quit. "back" only once
+ *  the old session is seen started (oldStarted), polled every RECEIPT_POLL_MS for up to RECEIPT_WAIT_MS; when the line
+ *  was typed but the start is never seen, "unconfirmed", with what to type. */
+export async function runGoBack(d: GoBackDeps, resume: RelayResume): Promise<'back' | 'failed' | 'unconfirmed'> {
   d.view({ phase: 'going-back' })
   const fromKey = d.keyAt()
   const backgroundWork = async (): Promise<boolean | null> => {
@@ -375,8 +394,11 @@ export async function runGoBack(d: GoBackDeps, resume: RelayResume): Promise<'ba
     const p = d.api.relayBusy ? await d.api.relayBusy(d.terminalId) : null
     return p && p.known ? p.busy : null
   }
+  // Main's clock just before the line is typed (an object, so the closure's write is seen after the hold).
+  const typed: { at: number | null } = { at: null }
   const res = await safe(() => d.hold(async (write) => {
-    const r = await resumeOld({ ...d.io, write, backgroundWork }, d.launchCommand, resume.oldSessionId, d.model, d.catalog ?? null)
+    const r = await resumeOld({ ...d.io, write, backgroundWork }, d.launchCommand, resume.oldSessionId, d.model, d.catalog ?? null,
+      async () => { typed.at = await mainClock(d) })
     return r.started ? { started: true as const, id: resume.oldSessionId } : r
   }))
   if (!res || 'refused' in res || !res.started) {
@@ -384,8 +406,23 @@ export async function runGoBack(d: GoBackDeps, resume: RelayResume): Promise<'ba
     d.view({ phase: 'failed', reason: why, resume, from: 'go-back' })
     return 'failed'
   }
-  d.view({ phase: 'back' })
-  return 'back'
+  // The line is typed: the terminal is the user's again while the old session comes up.
+  d.view({ phase: 'going-back', waiting: true })
+  const at = typed.at
+  if (at !== null) {
+    const until = d.io.now() + RECEIPT_WAIT_MS
+    for (;;) {
+      if (await oldStarted(d, resume.oldSessionId, at)) {
+        d.view({ phase: 'back' })
+        return 'back'
+      }
+      if (d.io.now() >= until) break
+      await d.io.sleep(RECEIPT_POLL_MS)
+    }
+  }
+  const line = resumeLine(d.launchCommand, resume.oldSessionId, d.model, d.catalog ?? null)
+  d.view({ phase: 'failed', from: 'go-back', resume: null, reason: `Termpolis typed "${line}" but couldn't confirm the old session started. If the terminal shows its prompt, type that line; if Claude is asking a question, answer it.` })
+  return 'unconfirmed'
 }
 
 // ── The terminal's run, outside the pane ─────────────────────────────────────────────────────────
@@ -557,10 +594,11 @@ export function startAutoRelay(d: TerminalDeps<AutoRelayDeps> & { lateDone?: () 
 }
 
 /** Go back. Over a late watch: the watch stops while the waiting session is quit, and its note is dropped only once
- *  Go back has quit it; when Go back fails the watch goes on and the note stays. */
-export function startGoBack(d: TerminalDeps<GoBackDeps>, resume: RelayResume): Promise<'back' | 'failed' | 'running'> {
+ *  Go back has quit it ("back", or "unconfirmed": quit, line typed, start not seen); when Go back fails the watch goes
+ *  on and the note stays. */
+export function startGoBack(d: TerminalDeps<GoBackDeps>, resume: RelayResume): Promise<'back' | 'failed' | 'unconfirmed' | 'running'> {
   const id = d.terminalId
-  return owned<'back' | 'failed' | 'running'>(id, async () => {
+  return owned<'back' | 'failed' | 'unconfirmed' | 'running'>(id, async () => {
     const watch = lateWatches.get(id)
     watch?.stop()
     const out = await runGoBack({
@@ -570,7 +608,7 @@ export function startGoBack(d: TerminalDeps<GoBackDeps>, resume: RelayResume): P
       view: (v) => show(id, v),
     }, resume)
     if (watch) {
-      if (out === 'back') await safe(() => d.api.relayCancel ? d.api.relayCancel(id, 'go-back') : Promise.resolve())
+      if (out === 'back' || out === 'unconfirmed') await safe(() => d.api.relayCancel ? d.api.relayCancel(id, 'go-back') : Promise.resolve())
       else watch.restart()
     }
     return out

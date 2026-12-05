@@ -4354,7 +4354,7 @@ async function semanticPoolOptions(
       routePrompt: (opts) => routePrompt(opts),
       // AUTORELAY (1.63.6): the memory hook claims a pane's handoff note at SessionStart, and names its transcript.
       relayHandoff: (terminalId, nonce, sessionId, transcriptPath) => relayMain.claim(terminalId, nonce, sessionId, transcriptPath),
-      noteTranscript: (terminalId, sessionId, transcriptPath) => relayMain.noteTranscript(terminalId, sessionId, transcriptPath),
+      noteTranscript: (terminalId, sessionId, transcriptPath, started) => relayMain.noteTranscript(terminalId, sessionId, transcriptPath, started),
       memoryPrimer: async (opts) => {
         const project = opts.cwd ? normalizeProjectSlug(opts.cwd) : ''
         const query = (opts.query || '').trim() ||

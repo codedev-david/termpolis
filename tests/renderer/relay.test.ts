@@ -1,8 +1,7 @@
 // v1.55.0 Task 10: the relay hands a session on through a memory handoff note.
 import { describe, it, expect } from 'vitest'
-import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, type RelayIO } from '../../src/renderer/src/lib/relay'
+import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, HINT_POLL_MS, type RelayIO } from '../../src/renderer/src/lib/relay'
 import { RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
-import { QUIT_PRESS_GAP_MS } from '../../src/renderer/src/lib/modelRelaunch'
 import { PROMPT_SETTLE_MS } from '../../src/shared/agentExit'
 
 const ID = 'mem-1762600000000-3-a1b2c3'
@@ -249,8 +248,9 @@ describe('quitClaude', () => {
     const dialog = fakeIo({ alone: [false], output: () => 'Background work is running' })
     expect(await quitClaude(dialog)).toBe('busy')
     expect(dialog.writes).toEqual(['\x03', '\x1b'])
-    // answered at once, with no wait for an exit the dialog is holding back
-    expect(dialog.now?.()).toBe(QUIT_PRESS_GAP_MS)
+    // answered at the first look at the screen after the press (GOBACKRACE: the screen is read every HINT_POLL_MS,
+    // not after a fixed gap), with no wait for an exit the dialog is holding back
+    expect(dialog.now?.()).toBe(HINT_POLL_MS)
     const stuck = fakeIo({ alone: [false] })
     expect(await quitClaude(stuck)).toBe('stuck')
     expect(stuck.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])

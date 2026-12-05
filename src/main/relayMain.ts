@@ -41,6 +41,8 @@ export interface RelayMainDeps extends RelayServiceDeps {
   send?: (channel: string, payload: unknown) => void
   /** Whether a transcript can be read now; fs access by default. */
   canRead?: (file: string) => Promise<boolean>
+  /** Main's monotonic clock for session starts (GOBACKRACE); performance.now by default, never the wall clock. */
+  mono?: () => number
 }
 
 /** A pane whose session reached the context trigger, or (compacted) was compacted. */
@@ -74,6 +76,8 @@ interface Pane {
   since: number
   /** How many of the transcript's compactions main has looked at. */
   reported: number
+  /** Main's monotonic clock when a SessionStart delivery last named this transcript; null when none has. */
+  notedAt: number | null
 }
 interface Watch { nonce: string; newSessionId: string | null; afterLogged: boolean; begunLogged: boolean }
 
@@ -91,6 +95,7 @@ async function canAccess(file: string): Promise<boolean> {
 
 export function createRelayMain(deps: RelayMainDeps) {
   const now = deps.now ?? Date.now
+  const mono = deps.mono ?? (() => performance.now())
   const service = createRelayService(deps)
   const panes = new Map<string, Pane>()
   const watches = new Map<string, Watch>()
@@ -124,21 +129,27 @@ export function createRelayMain(deps: RelayMainDeps) {
   const main = {
     service,
 
-    /** The memory hook named the transcript a pane's Claude writes. */
-    noteTranscript(terminalId: unknown, sessionId: unknown, transcriptPath: unknown): void {
+    /** The memory hook named the transcript a pane's Claude writes. `started` (exactly true): a SessionStart delivery, so
+     *  the session just started (or resumed) in the pane; main stamps when, on its own clock. */
+    noteTranscript(terminalId: unknown, sessionId: unknown, transcriptPath: unknown, started?: unknown): void {
       if (typeof terminalId !== 'string' || !PANE_ID.test(terminalId)) return
       if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return
       if (typeof transcriptPath !== 'string' || !isAbsolute(transcriptPath) || basename(transcriptPath) !== `${sessionId}.jsonl`) return
+      const notedAt = started === true ? mono() : null
       const had = panes.get(terminalId)
       if (!had || had.file !== transcriptPath) {
         panes.delete(terminalId)
-        panes.set(terminalId, { sessionId, file: transcriptPath, probe: new TranscriptProbe(deps.probeRead), since: now(), reported: 0 })
+        panes.set(terminalId, { sessionId, file: transcriptPath, probe: new TranscriptProbe(deps.probeRead), since: now(), reported: 0, notedAt })
         if (panes.size > PANES_KEPT) panes.delete(panes.keys().next().value as string)
-      }
+      } else if (notedAt !== null) had.notedAt = notedAt
       void logAfter(terminalId)
     },
 
-    busy: probe,
+    /** The pane's probe, with when its session was last seen starting and main's clock now (both monotonic). */
+    async busy(terminalId: string): Promise<SessionProbe & { notedAt: number | null; at: number }> {
+      const p = await probe(terminalId)
+      return { ...p, notedAt: panes.get(terminalId)?.notedAt ?? null, at: mono() }
+    },
 
     /** The account's readiness; for a pane (terminalId a string), also whether main follows its transcript. */
     async ready(accountId: unknown, terminalId?: unknown): Promise<RelayReady> {
@@ -169,7 +180,7 @@ export function createRelayMain(deps: RelayMainDeps) {
       if (w && w.nonce === nonce) w.newSessionId = sessionId
       // The pane now runs the new session: the old transcript no longer says anything about it.
       panes.delete(terminalId)
-      main.noteTranscript(terminalId, sessionId, transcriptPath)
+      main.noteTranscript(terminalId, sessionId, transcriptPath, true)
       await log({ event: 'claimed', terminalId, sessionId })
       return text
     },

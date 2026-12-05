@@ -507,6 +507,11 @@ export interface RelayProbe {
   busy: boolean
   firstCalls: RelayCall[]
   lastCalls: RelayCall[]
+  /** Main's clock (performance.now) when a SessionStart hook last pointed this pane at its transcript; null when none
+   *  has. Go back compares it with `at` read just before it typed the resume line. */
+  notedAt?: number | null
+  /** Main's clock (performance.now) when this probe was answered. */
+  at?: number
 }
 export type RelayPrepareResult =
   | { ok: true; nonce: string; marker: string }

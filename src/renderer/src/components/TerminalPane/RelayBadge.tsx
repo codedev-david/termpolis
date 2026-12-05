@@ -40,7 +40,7 @@ export function relayBadgeText(view: RelayView, context: number | undefined): st
       : `Checking the fresh session picked up ${view.id}…`
     case 'done': return `Fresh session started from handoff ${view.resume.id}.`
     case 'failed': return view.reason
-    case 'going-back': return 'Going back to the old session…'
+    case 'going-back': return view.waiting ? 'Waiting for the old session to start…' : 'Going back to the old session…'
     case 'back': return 'Back on the old session.'
   }
 }
