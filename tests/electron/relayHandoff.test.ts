@@ -179,6 +179,65 @@ describe('consumePending', () => {
     expect(got.filter(Boolean)).toHaveLength(1)
   })
 
+  // OF-2: on Windows a rename opens the file by its name and then renames it through that handle, so two claims can
+  // both open it before either renames, and both renames succeed (1 in 13 Windows runs of the test above). This
+  // filesystem picks no winner on any OS: every rename succeeds and leaves its own copy of the note, and the
+  // original goes only once all of them are inside. Every other operation is the real one, and all the claims must
+  // be inside their claim together (the barrier), so the claim that holds here is one the filesystem makes atomic.
+  function noWinnerFs(claims: number) {
+    let arrived = 0
+    let release!: () => void
+    const together = new Promise<void>((r) => { release = r })
+    const timer = setTimeout(() => release(), 2_000)
+    const gate = async (): Promise<void> => {
+      arrived++
+      if (arrived === claims) release()
+      await together
+    }
+    const reads: string[] = []
+    const removes: string[] = []
+    const fs = {
+      rename: async (from: string, to: string): Promise<void> => {
+        await fsp.copyFile(from, to)
+        await gate()
+        await fsp.rm(from, { force: true })
+      },
+      open: async (file: string, flags: 'wx') => {
+        await gate()
+        return fsp.open(file, flags)
+      },
+      readFile: async (file: string): Promise<string> => {
+        reads.push(file)
+        return fsp.readFile(file, 'utf8')
+      },
+      rm: async (file: string): Promise<void> => {
+        removes.push(file)
+        await fsp.rm(file, { force: true })
+      },
+    }
+    return { fs, arrived: () => arrived, reads, removes, done: () => clearTimeout(timer) }
+  }
+
+  it('gives the note to exactly one of three claims even where a rename picks no winner (OF-2)', async () => {
+    const race = noWinnerFs(3)
+    const got = await Promise.all([1, 2, 3].map(() => consumePending(dir, 'term-1', NA, T0, undefined, race.fs)))
+    race.done()
+    expect(race.arrived()).toBe(3)
+    expect(got.filter(Boolean)).toHaveLength(1)
+    expect(got.find(Boolean)?.note).toBe('the note')
+    expect(race.reads.length).toBeGreaterThan(0)
+    expect(race.removes.length).toBeGreaterThan(0)
+    expect(files()).toEqual([])
+  })
+
+  it('a claim left by a session that died blocks a second claim of that note, and dropping the terminal clears it (OF-2)', async () => {
+    writeFileSync(join(dir, `term-1.${NA}.json.claim`), '')
+    expect(await consumePending(dir, 'term-1', NA, T0)).toBeNull()
+    expect(files()).toEqual([`term-1.${NA}.json`, `term-1.${NA}.json.claim`])
+    await dropPending(dir, 'term-1')
+    expect(files()).toEqual([])
+  })
+
   it('refuses a file whose note no longer matches its marker, whose ids differ from its name, or that is not JSON', async () => {
     const f = join(dir, `term-1.${NA}.json`)
     const good = JSON.parse(readFileSync(f, 'utf8'))

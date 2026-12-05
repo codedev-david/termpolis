@@ -82,19 +82,42 @@ export async function dropPending(dir: string, terminalId: string): Promise<void
 }
 
 /**
+ * Every file operation a claim makes. The app always uses the real ones; relayHandoff.test.ts passes its own to
+ * model a filesystem that picks no winner (OF-2).
+ */
+export interface ClaimFs {
+  rename: (from: string, to: string) => Promise<void>
+  readFile: (file: string) => Promise<string>
+  rm: (file: string) => Promise<void>
+}
+
+const realClaimFs: ClaimFs = {
+  rename: (from, to) => fsp.rename(from, to),
+  readFile: (file) => fsp.readFile(file, 'utf8'),
+  rm: (file) => fsp.rm(file, { force: true }),
+}
+
+/**
  * Hand the pending note to the session that carries its nonce, once. The rename is the claim: of two callers
  * only one renames the file, and the other finds nothing. Null for a missing, used, expired or unreadable one.
  * `keptAt`: when the relay last kept the note alive (it waits on a question in the new session), from main's memory
  * only; the note's life then runs from there. A restart loses it, and the note has its plain life again.
  */
-export async function consumePending(dir: string, terminalId: unknown, nonce: unknown, now: number = Date.now(), keptAt?: number): Promise<PendingHandoff | null> {
+export async function consumePending(
+  dir: string,
+  terminalId: unknown,
+  nonce: unknown,
+  now: number = Date.now(),
+  keptAt?: number,
+  claimFs: ClaimFs = realClaimFs,
+): Promise<PendingHandoff | null> {
   if (typeof terminalId !== 'string' || !TERMINAL_ID.test(terminalId)) return null
   if (typeof nonce !== 'string' || !NONCE.test(nonce)) return null
   const file = fileFor(dir, terminalId, nonce)
   const claimed = `${file}.claimed-${randomBytes(4).toString('hex')}`
-  try { await fsp.rename(file, claimed) } catch { return null }
+  try { await claimFs.rename(file, claimed) } catch { return null }
   try {
-    const p = JSON.parse(await fsp.readFile(claimed, 'utf8')) as PendingHandoff
+    const p = JSON.parse(await claimFs.readFile(claimed)) as PendingHandoff
     if (p.terminalId !== terminalId || p.nonce !== nonce) return null
     if (typeof p.note !== 'string' || p.marker !== endMarker(p.note)) return null
     const from = typeof keptAt === 'number' && keptAt > p.createdAt ? keptAt : p.createdAt
@@ -103,7 +126,7 @@ export async function consumePending(dir: string, terminalId: unknown, nonce: un
   } catch {
     return null
   } finally {
-    await fsp.rm(claimed, { force: true }).catch(() => {})
+    await claimFs.rm(claimed).catch(() => {})
   }
 }
 
