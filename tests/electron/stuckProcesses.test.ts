@@ -1548,11 +1548,11 @@ describe('classifyProcesses — Windows', () => {
 
   it('lists nested agents once, rooted at the outermost', () => {
     const outer = proc(1401, { name: 'claude', ppid: 20, cmd: 'claude -p "review" --output-format stream-json', created: NOW - 20 * MIN })
-    // A second older by the clock, so it is visited first and has to defer to its parent.
-    const inner = proc(1402, { name: 'claude', ppid: 1401, cmd: 'claude -p "sub-task"', created: NOW - 20 * MIN - 1000 })
+    // Started in the same millisecond with a lower pid, so it is visited first and has to defer to its parent.
+    const inner = proc(1400, { name: 'claude', ppid: 1401, cmd: 'claude -p "sub-task"', created: NOW - 20 * MIN })
     const cls = classify([...base(), code(), outer, inner])
     expect(pids(cls)).toEqual([1401])
-    expect(row(cls, 1401)).toMatchObject({ tree: [1401, 1402], owner: 'external', parentName: 'code' })
+    expect(row(cls, 1401)).toMatchObject({ tree: [1401, 1400], owner: 'external', parentName: 'code' })
     expect(row(cls, 1401).detail).toBeUndefined()
   })
 
@@ -1575,7 +1575,8 @@ describe('classifyProcesses — Windows', () => {
 
   it('lists long-running git once per tree, and never a git waiting on a pager or an editor', () => {
     const fetch = proc(1500, { name: 'git', ppid: 20, cmd: 'git fetch origin', created: NOW - 40 * MIN })
-    const remote = proc(1501, { name: 'git-remote-https', ppid: 1500, cmd: 'git-remote-https origin https://github.com/x/y.git', created: NOW - 40 * MIN - 500 })
+    // Started in the same millisecond with a lower pid, so it is visited first and has to defer to its parent.
+    const remote = proc(1499, { name: 'git-remote-https', ppid: 1500, cmd: 'git-remote-https origin https://github.com/x/y.git', created: NOW - 40 * MIN })
     const log = proc(1600, { name: 'git', ppid: 20, cmd: 'git log', created: NOW - 40 * MIN })
     const less = proc(1601, { name: 'less', ppid: 1600, cmd: 'less', created: NOW - 40 * MIN + 10 })
     const rebase = proc(1700, { name: 'git', ppid: 20, cmd: 'git rebase -i HEAD~3', created: NOW - 40 * MIN })
@@ -1584,7 +1585,7 @@ describe('classifyProcesses — Windows', () => {
     const cls = classify([...base(), code(), fetch, remote, log, less, rebase, sh, vim])
     expect(pids(cls)).toEqual([1500])
     expect(row(cls, 1500)).toMatchObject({
-      tree: [1500, 1501],
+      tree: [1500, 1499],
       reasons: ['long-running'],
       category: 'git',
       owner: 'external',
