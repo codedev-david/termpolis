@@ -11,28 +11,21 @@
  * In both the new session ran its first prompt only after its note. 95 s is past the 90 s wait, so a relay that kept
  * counting through the question would have failed. The 10 min bound is not reached here: the real timing runs
  * (auto-relay-dialog-bound.spec.ts runs the bound, under TERMPOLIS_TEST_TIMING).
+ * Each case has its own app and its own Claude started by hand, and checks it starts with no relay on the pane, so
+ * C runs the same whether A ran before it, failed, or was left out.
  */
 import { test, expect } from '@playwright/test'
 import { openRelayRig, expectNoteBeforeFirstPrompt, dialogOrder, QUESTION_TEXT, DONE_TEXT, type RelayRig, type LogLine } from './helpers/relayDialogRig'
 
 const ANSWER_AT_MS = 95_000
 
-let rig: RelayRig
-let current: LogLine
-
-test.beforeAll(async () => {
-  rig = await openRelayRig()
-})
-
-test.afterAll(async () => {
-  await rig.close()
-})
-
-const chip = () => rig.page.getByTestId('model-relay-chip')
-const text = () => rig.page.getByTestId('model-relay-text')
-
-/** Compacts the current session with a dialog due in the next one; answers it at +95 s; the handoff must be done. */
-async function relayAnsweredLate(when: 'before' | 'after'): Promise<void> {
+/**
+ * Compacts the current session with a dialog due in the next one; answers it at +95 s; the handoff must be done.
+ * Returns the new session.
+ */
+async function relayAnsweredLate(rig: RelayRig, current: LogLine, when: 'before' | 'after'): Promise<LogLine> {
+  const chip = () => rig.page.getByTestId('model-relay-chip')
+  const text = () => rig.page.getByTestId('model-relay-text')
   const before = rig.starts().length
   rig.dialog(when)
   await rig.typeLine('/compact-e2e')
@@ -61,24 +54,37 @@ async function relayAnsweredLate(when: 'before' | 'after'): Promise<void> {
   expectNoteBeforeFirstPrompt(rig, fresh, current.sid!)
   expect(rig.logLines().some((l) => l.ev === 'exit' && l.sid === current.sid)).toBe(true)
   expect(rig.logLines().filter((l) => l.ev === 'error')).toEqual([])
-  current = fresh
+  return fresh
 }
 
-test.describe.serial('A question from Claude Code in the new session (real app, real hook, mock Claude)', () => {
-  test('Claude is running by hand in a connected terminal', async () => {
-    test.setTimeout(120_000)
-    current = await rig.ready()
-  })
+/** One case in its own app: Claude started by hand, a known start with no relay on the pane, then the case. */
+function relayCase(title: string, when: 'before' | 'after'): void {
+  test.describe.serial(`${title} (real app, real hook, mock Claude)`, () => {
+    let rig: RelayRig
+    let current: LogLine
 
-  test('A: a question before SessionStart, answered at +95 s: the handoff is done', async () => {
-    test.setTimeout(420_000)
-    await relayAnsweredLate('before')
-  })
+    test.beforeAll(async () => {
+      rig = await openRelayRig()
+    })
 
-  test('C: a question after SessionStart (the note delivered), answered at +95 s: the handoff is done', async () => {
-    test.setTimeout(420_000)
-    await rig.page.getByTestId('model-relay-dismiss').click()
-    await expect(chip()).toHaveCount(0)
-    await relayAnsweredLate('after')
+    test.afterAll(async () => {
+      await rig.close()
+    })
+
+    test('Claude is running by hand in a connected terminal', async () => {
+      test.setTimeout(120_000)
+      current = await rig.ready()
+    })
+
+    test(`${title}: the handoff is done`, async () => {
+      test.setTimeout(420_000)
+      // The known start: this app has not relayed yet; one Claude, started by hand, and no badge on the pane.
+      expect(rig.starts().map((s) => s.sid)).toEqual([current.sid])
+      await expect(rig.page.getByTestId('model-relay-chip')).toHaveCount(0)
+      await relayAnsweredLate(rig, current, when)
+    })
   })
-})
+}
+
+relayCase('A: a question from Claude Code before SessionStart, answered at +95 s', 'before')
+relayCase('C: a question from Claude Code after SessionStart (the note delivered), answered at +95 s', 'after')
