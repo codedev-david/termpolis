@@ -349,6 +349,23 @@ describe('quitClaude: GOBACKRACE (no key once Claude is quitting, no fixed clock
     expect(held[held.length - 1][0] - held[0][0], JSON.stringify(reads)).toBeGreaterThanOrEqual(PROMPT_SETTLE_MS)
   })
 
+  it('GOBACKRACE: a shell alone at one look but not at the settle look is no exit; the line waits for a hold through the settle', async () => {
+    const OLD = '0b0e0f2a-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+    const io = fakeIo({ alone: [false, true, true, false, true] })
+    const reads: Array<[number, boolean | null]> = []
+    const alone = io.shellAlone!
+    io.shellAlone = async () => { const v = await alone(); reads.push([io.now!(), v]); return v }
+    let typedAt = -1
+    const write = io.write
+    io.write = (d) => { if (d.includes('--resume')) typedAt = io.now!(); write(d) }
+    expect(await resumeOld(io, 'claude', OLD)).toEqual({ started: true })
+    expect(io.writes.filter((w) => w === ''), JSON.stringify(io.writes)).toHaveLength(2)
+    const flip = reads.findIndex(([, v], i) => i > 0 && v === false && reads[i - 1][1] === true)
+    expect(flip, JSON.stringify(reads)).toBeGreaterThan(0)
+    expect(reads.filter(([t]) => t <= typedAt).length, JSON.stringify(reads)).toBeGreaterThan(flip + 2)
+    expect(typedAt - reads[flip][0], JSON.stringify(reads)).toBeGreaterThanOrEqual(EXIT_POLL_MS + PROMPT_SETTLE_MS)
+  })
+
   it('GOBACKRACE: the exit dialog that the exiting press opens is answered with Stay at the next look, not after the ceiling', async () => {
     for (const cost of [0, 1_000]) {
       const sim = claudeSim({ cost, dialogOnExit: true })
