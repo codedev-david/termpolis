@@ -3902,9 +3902,12 @@ ipcMain.handle(AGENT_INTEGRATION_IPC.set, async (_, req: AgentIntegrationSetRequ
     const primerHook = typeof req.primerHook === 'boolean' ? req.primerHook : undefined
     const removeForeignPrimerHooks = req.removeForeignPrimerHooks === true ? true : undefined
     const promptHook = typeof req.promptHook === 'boolean' ? req.promptHook : undefined
+    // LEANMODE (1.64.0): only a real true or false switches lean mode; anything else leaves the stored choice.
+    const leanMode = typeof req.leanMode === 'boolean' ? req.leanMode : undefined
     const result = setAgentIntegration(agentIntegrationRuntime(), {
       connect: req.connect, primerHook,
       ...(promptHook !== undefined ? { promptHook } : {}),
+      ...(leanMode !== undefined ? { leanMode } : {}),
       ...(removeForeignPrimerHooks ? { removeForeignPrimerHooks } : {}),
     })
     // The swarm conductor's config is Termpolis's own and is kept either way.
