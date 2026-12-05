@@ -36,6 +36,8 @@ describe('relayBadgeText', () => {
     [{ phase: 'done', resume: RESUME }, 120_000, 'Fresh session started from handoff mem-1-2-abc.'],
     [{ phase: 'failed', reason: 'Claude did not quit.', resume: null, from: 'relay' }, 120_000, 'Claude did not quit.'],
     [{ phase: 'going-back' }, 120_000, 'Going back to the old session…'],
+    // GOBACKRACE: the resume line is typed; the old session is not yet seen started.
+    [{ phase: 'going-back', waiting: true }, 120_000, 'Waiting for the old session to start…'],
     [{ phase: 'back' }, 120_000, 'Back on the old session.'],
   ])('%o with %s', (view, pct, text) => {
     expect(relayBadgeText(view, pct)).toBe(text)
@@ -89,6 +91,9 @@ describe('RelayBadge', () => {
     [{ phase: 'failed', reason: 'r', resume: RESUME, from: 'relay' }, ['model-relay-retry', 'model-relay-goback', 'model-relay-dismiss']],
     [{ phase: 'failed', reason: 'r', resume: RESUME, from: 'go-back' }, ['model-relay-goback', 'model-relay-dismiss']],
     [{ phase: 'going-back' }, []],
+    [{ phase: 'going-back', waiting: true }, []],
+    // GOBACKRACE: the line was typed but the old session wasn't seen starting: nothing to go back to, only close.
+    [{ phase: 'failed', reason: 'r', resume: null, from: 'go-back' }, ['model-relay-dismiss']],
     [{ phase: 'back' }, ['model-relay-dismiss']],
   ])('%o offers %o', (view, buttons) => {
     const { shown } = show(view)

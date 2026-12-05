@@ -166,7 +166,8 @@ describe("the pane's transcript, for the clean-point check", () => {
     const prompt = { cwd: '/r', query: 'q', limit: 5, source: 'prompt', prime: false, terminalId: 'term-1', sessionId: 's1', transcriptPath: '/p/s1.jsonl' }
     await executeTool('memory_primer', prompt, handlers)
     await executeTool('memory_primer', { cwd: '/r', limit: 12, source: 'session-start', terminalId: 'term-2', relayNonce: N, sessionId: 's2', transcriptPath: '/p/s2.jsonl' }, handlers)
-    expect(noteTranscript.mock.calls).toEqual([['term-1', 's1', '/p/s1.jsonl'], ['term-2', 's2', '/p/s2.jsonl']])
+    // GOBACKRACE: the fourth argument says whether this delivery is a session's start.
+    expect(noteTranscript.mock.calls).toEqual([['term-1', 's1', '/p/s1.jsonl', false], ['term-2', 's2', '/p/s2.jsonl', true]])
     for (const drop of ['terminalId', 'sessionId', 'transcriptPath']) {
       await executeTool('memory_primer', { ...prompt, [drop]: 5 }, handlers)
     }
@@ -175,6 +176,20 @@ describe("the pane's transcript, for the clean-point check", () => {
     await executeTool('memory_primer', prompt, handlers)
     expect(noteTranscript).toHaveBeenCalledTimes(3)
     await executeTool('memory_primer', prompt, { memoryPrimer } as unknown as Parameters<typeof executeTool>[2])
+  })
+
+  it("GOBACKRACE: only a session-start delivery says a session started, whatever Claude's own source was", async () => {
+    resetPrimerGuard()
+    const noteTranscript = vi.fn()
+    const memoryPrimer = vi.fn(async () => ({ project: 'p', primer: 'DIGEST' }))
+    const handlers = { memoryPrimer, noteTranscript } as unknown as Parameters<typeof executeTool>[2]
+    const named = { cwd: '/r', limit: 12, terminalId: 'term-1', sessionId: 's1', transcriptPath: '/p/s1.jsonl' }
+    for (const source of ['prompt', 'post-compact', 'session-start', undefined, 'Session-Start']) {
+      await executeTool('memory_primer', { ...named, source, ...(source === 'prompt' ? { query: 'q', prime: false } : {}) }, handlers)
+    }
+    expect(noteTranscript.mock.calls.map((c) => c[3])).toEqual([false, false, true, false, false])
+    // The hook sends source session-start for a resume of the old session too, so its start is seen.
+    expect(hook.sessionStartArgs('/r', 'resume', { TERMPOLIS_TERMINAL_ID: 'term-1' }, 's1', '/p/s1.jsonl')).toMatchObject({ source: 'session-start', sessionId: 's1' })
   })
 })
 

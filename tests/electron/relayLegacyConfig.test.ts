@@ -77,7 +77,7 @@ function session(m: ReturnType<typeof createRelayMain>, pane: string, sid: strin
   mkdirSync(join(sb.root, 'projects'), { recursive: true })
   const memoryPrimer = vi.fn(async () => ({ project: 'p', primer: 'DIGEST' }))
   const relayHandoff = vi.fn(async () => null)
-  const handlers = { memoryPrimer, relayHandoff, noteTranscript: (t: string, s: string, p: string) => m.noteTranscript(t, s, p) } as unknown as Parameters<typeof executeTool>[2]
+  const handlers = { memoryPrimer, relayHandoff, noteTranscript: (...a: unknown[]) => (m.noteTranscript as (...x: unknown[]) => void)(...a) } as unknown as Parameters<typeof executeTool>[2]
   const delivered: string[] = []
   /** Claude Code runs the hook for an event only when the profile registers it. */
   async function hook(event: string, input: Record<string, unknown> = {}): Promise<void> {
@@ -214,5 +214,33 @@ describe('a profile connected the legacy way (legacy: true, promptHook unset)', 
     expect(await m.contextTick()).toEqual([])
     await old.compactManual(6_500)
     expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-old', context: 6_500, compacted: true }])
+  })
+
+  // GOBACKRACE: Go back says "back" only once main has seen the old session start after the resume line was typed,
+  // both times on main's clock. On this profile SessionStart is the only delivery, and it is enough.
+  it('GOBACKRACE: Go back on this profile: main sees the old session start again, on its own clock, after the line is typed', async () => {
+    const m = mk()
+    const old = session(m, 'term-1', 'sid-old')
+    await old.start('startup')
+    await old.prompt('more work', 50_000)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string }
+    expect(prep.ok).toBe(true)
+    const neu = session(m, 'term-1', 'sid-new')
+    writeFileSync(neu.transcript, '')
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', neu.transcript)).not.toBeNull()
+    expect((await m.busy('term-1')).notedAt).toEqual(expect.any(Number))
+    // Go back quits the fresh session and reads main's clock just before it types the resume line.
+    await new Promise((r) => setTimeout(r, 5))
+    const typed = await m.busy('term-1')
+    expect(typed.notedAt!).toBeLessThan(typed.at)
+    await new Promise((r) => setTimeout(r, 5))
+    await old.start('resume')
+    const back = await m.busy('term-1')
+    expect(back).toMatchObject({ known: true, sessionId: 'sid-old' })
+    expect(back.notedAt!).toBeGreaterThan(typed.at)
+    // A turn after it is no new start (and on this profile no prompt hook runs at all).
+    await old.prompt('and on', 51_000)
+    expect((await m.busy('term-1')).notedAt).toBe(back.notedAt)
+    expect(old.delivered).toEqual(['SessionStart', 'SessionStart'])
   })
 })

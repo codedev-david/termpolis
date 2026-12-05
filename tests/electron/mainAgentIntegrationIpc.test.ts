@@ -495,7 +495,7 @@ vi.mock('../../src/main/codexLaunch', () => ({ codexHomeRoutes: H.codexHomeRoute
 // AUTORELAY (1.63.6): the real relay, with what main hands it kept, and its watch not started (no real clock here).
 // The watch starts once at startup, long before any beforeEach, and vi.clearAllMocks() there would wipe a spy's
 // calls: so its calls are kept in a plain list, as winOnHandlers keeps the window's listeners.
-const RELAY = vi.hoisted(() => ({ deps: null as any, watchCalls: [] as unknown[][] }))
+const RELAY = vi.hoisted(() => ({ deps: null as any, watchCalls: [] as unknown[][], notes: [] as unknown[][] }))
 vi.mock('../../src/main/relayMain', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/main/relayMain')>()
   return {
@@ -504,6 +504,9 @@ vi.mock('../../src/main/relayMain', async (importOriginal) => {
       RELAY.deps = d
       const m = real.createRelayMain(d)
       if ('watchContext' in m) (m as any).watchContext = (...args: unknown[]) => { RELAY.watchCalls.push(args); return () => {} }
+      // GOBACKRACE: what the hook's deliveries hand main's relay, every argument kept.
+      const note = m.noteTranscript.bind(m)
+      ;(m as any).noteTranscript = (...args: unknown[]) => { RELAY.notes.push(args); return (note as (...a: unknown[]) => void)(...args) }
       return m
     },
   }
@@ -1196,7 +1199,10 @@ describe('Settings ▸ Accounts wiring', () => {
     expect(await call('relay:receipt', 't-relay', 'f'.repeat(32))).toEqual({ state: 'unknown' })
     expect(await call('relay:keep', 't-relay', 'f'.repeat(32))).toBe(false)
     expect(await H.mcpHandlers!.relayHandoff('t-relay', 'f'.repeat(32), null, null)).toBeNull()
-    expect(H.mcpHandlers!.noteTranscript('t-relay', 'sid-1', 'not-absolute.jsonl')).toBeUndefined()
+    RELAY.notes.length = 0
+    expect((H.mcpHandlers!.noteTranscript as (...a: unknown[]) => unknown)('t-relay', 'sid-1', 'not-absolute.jsonl', true)).toBeUndefined()
+    // GOBACKRACE: whether the delivery was a session's start reaches main's relay as given.
+    expect(RELAY.notes).toEqual([['t-relay', 'sid-1', 'not-absolute.jsonl', true]])
     expect(await call('relay:busy', 't-relay')).toMatchObject({ known: false, busy: true })
   })
 
