@@ -518,6 +518,9 @@ export function withHarness(): { frames: Frames; host: HTMLDivElement } {
   })
   afterEach(() => {
     ctx.host.remove()
+    // Every mock's recorded calls dropped before the restore: vitest keeps every spy it ever made, and the calls they
+    // recorded (performance.now's every frame, a ray spy's every hit list) would build up over a file's tests (R13WORKER).
+    vi.clearAllMocks()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     // Last, so a failure leaves nothing of the test behind.
