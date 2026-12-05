@@ -245,6 +245,60 @@ describe('threeRenderer probe', () => {
     r.dispose()
   })
 
+  // A click's point reaches the page as float32 (Chromium), and a hand is never exact: a line's point
+  // must pick the line at its float32 copy and half a pixel round it. The e2e clicked a line at a
+  // point a hair from the line crossing it, and the card that opened was the other line's (WVTREE).
+  type Pt = { x: number; y: number }
+  const ring = (p: Pt): Pt[] => [[0.5, 0], [-0.5, 0], [0, 0.5], [0, -0.5]].map(([dx, dy]) => ({ x: p.x + dx, y: p.y + dy }))
+  const picksA = (r: ThreeRenderer, p: Pt): boolean => { const hit = r.pick(p.x, p.y); return hit?.kind === 'edge' && hit.id === 'a' }
+  /**
+   * Line a, straight along x at y 5, and line b nearer the camera (z 6), no building. From in front
+   * and above, b's band on screen lies under a's. The camera is raised until a's middle is a quarter
+   * pixel clear of b's band, halfway between where a click on that exact point starts to pick a and
+   * where every point of its half-pixel ring does: the exact point and its float32 copy pick a, a
+   * point of the ring picks b.
+   */
+  function grazing(b: ReturnType<typeof conduit>): ThreeRenderer {
+    const r = drawn({ districts: [], buildings: [], conduits: [conduit('a', [-10, 5, 0], [10, 5, 0], { ctrl: [0, 5, 0] }), b], orbs: [] })
+    const mid = (y0: number): Pt => { look(r, [0, y0, 30], [0, 5, 0]); return client([0, 5, 0]) }
+    const centre = (y0: number): boolean => picksA(r, mid(y0))
+    const steady = (y0: number): boolean => { const p = mid(y0); return picksA(r, p) && ring(p).every((q) => picksA(r, q)) }
+    const edgeOf = (ok: (y0: number) => boolean): number => {
+      let lo = 5 // level with the lines: b in front of a
+      let hi = 25 // well above: a far clear of b
+      expect([ok(lo), ok(hi)]).toEqual([false, true])
+      for (let i = 0; i < 30; i++) {
+        const m = (lo + hi) / 2
+        if (ok(m)) hi = m
+        else lo = m
+      }
+      return hi
+    }
+    const p = mid((edgeOf(centre) + edgeOf(steady)) / 2)
+    expect(picksA(r, p)).toBe(true)
+    expect(picksA(r, { x: Math.fround(p.x), y: Math.fround(p.y) })).toBe(true)
+    expect(ring(p).map((q) => r.pick(q.x, q.y))).toContainEqual({ kind: 'edge', id: 'b' })
+    return r
+  }
+
+  it('screenPoint: a line crossed by another gives a point whose float32 copy and half-pixel ring all pick it', () => {
+    // b rises to the right: right of a's middle its band covers a, left of it a is clear of it
+    const r = grazing(conduit('b', [-10, 3, 6], [10, 7, 6], { ctrl: [0, 5, 6] }))
+    const pt = r.screenPoint('a') as Pt
+    expect(pt, 'line a: no point').not.toBeNull()
+    for (const q of [{ x: Math.fround(pt.x), y: Math.fround(pt.y) }, ...ring(pt)]) {
+      expect(r.pick(q.x, q.y), `line a, a click at ${q.x}, ${q.y} near its point ${pt.x}, ${pt.y}`).toEqual({ kind: 'edge', id: 'a' })
+    }
+    r.dispose()
+  })
+
+  it('screenPoint: none for a line with no point that surely picks it (b beside it, half a pixel off, all the way)', () => {
+    // b runs beside a past both its ends: every point of a is a quarter pixel from b's band
+    const r = grazing(conduit('b', [-20, 5, 6], [20, 5, 6], { ctrl: [0, 5, 6] }))
+    expect(r.screenPoint('a'), 'line a').toBeNull()
+    r.dispose()
+  })
+
   it('linePoints: the points of a line on screen with no building in front, at any tier', () => {
     const r = drawn(wall())
     look(r, [0, 12, 40], [0, 9, 0])

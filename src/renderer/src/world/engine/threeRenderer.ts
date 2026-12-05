@@ -158,7 +158,8 @@ export interface ThreeRenderer {
    * orb's centre) when nothing stands in front of it, else the first of its other floors' centres
    * and roof corners that pick() gives to this node. Null when it is not drawn, or no such point is
    * in view (hidden behind other buildings or a conduit's pick tube). For a line: a point along it
-   * over open ground (no building along the ray) where a click picks the line, or null.
+   * over open ground (no building along the ray) where a click surely picks the line (at the point,
+   * at its float32 copy and half a pixel round it: LINE_POINT_RING), or null.
    */
   screenPoint(id: string): { x: number; y: number } | null
   /** Points of line `id` (client pixels) that are on screen with no building in front of them: where it can be seen. */
@@ -297,6 +298,12 @@ const LINE_END_SNAP = 2.5
  */
 const LINE_REACH = 2
 const MIN_LINE_REACH = 0.5
+/**
+ * Where else a click on a line's screenPoint must pick the line, in pixels from the point: half a
+ * pixel round it. A click reaches the page as float32 (Chromium), and a hand is never exact: a point
+ * a hair from a line crossing this one (WVTREE: 1e-5 px) gave the crossing line's card instead.
+ */
+const LINE_POINT_RING: ReadonlyArray<readonly [number, number]> = [[0.5, 0], [-0.5, 0], [0, 0.5], [0, -0.5]]
 /**
  * The camera's vertical field of view (degrees) over the view's own height. With a bottom reserve the
  * camera's picture is taller than the view (stretchFov), at the same scale.
@@ -2450,14 +2457,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     if (!n) {
       // A line: a point along it, from the middle outward, over open ground (no building anywhere
-      // along the ray) where a click picks this line.
+      // along the ray) where a click surely picks this line: there, at its float32 copy and on its
+      // half-pixel ring. None such: null, never a point with no margin.
       const line = e as EdgeRec
+      const picksLine = (x: number, y: number): boolean => {
+        const hit = pick(x, y)
+        return hit !== null && hit.kind === 'edge' && hit.id === id
+      }
       for (let k = 0; k <= 16; k++) {
         const t = 0.5 + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.05
         const pt = onScreen(line.curve.getPoint(t).applyMatrix4(world.matrixWorld))
         if (!pt) continue
-        const hit = pick(pt.x, pt.y)
-        if (hit && hit.kind === 'edge' && hit.id === id && !ray.intersectObjects(obstacles(), false).some((h) => solid(h.object))) return pt
+        // the ray of the pick at the point itself, before the ring's picks move it
+        if (!picksLine(pt.x, pt.y) || ray.intersectObjects(obstacles(), false).some((h) => solid(h.object))) continue
+        const near = [[Math.fround(pt.x), Math.fround(pt.y)], ...LINE_POINT_RING.map(([dx, dy]) => [pt.x + dx, pt.y + dy])]
+        if (near.every(([x, y]) => picksLine(x, y))) return pt
       }
       return null
     }
