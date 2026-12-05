@@ -37,6 +37,84 @@ async function timedScan(delaySec: number) {
   return { scan, ms }
 }
 
+// ---- PSORPHAN DIAGNOSTIC (diag/psorphan only; never merged) ----
+type Snap = Awaited<ReturnType<typeof classifyStuckProcesses>>['snap']
+type Cls = Awaited<ReturnType<typeof classifyStuckProcesses>>['cls']
+interface DiagIds {
+  s1: number
+  o1: number
+  s2: number
+  o2: number
+}
+const diagAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+/** One reading of the real scan: the same snapshot the assertions use, written out before any assertion. */
+function diagReading(label: string, ids: DiagIds, snap: Snap, cls: Cls, aliveBefore: boolean, aliveAfter: boolean) {
+  const byPid = new Map(snap.procs.map((p) => [p.pid, p]))
+  const o1 = byPid.get(ids.o1)
+  const holder = o1 ? byPid.get(o1.ppid) : undefined
+  const row = cls.rows.find((r) => r.pid === ids.o1)
+  const containing = cls.rows.find((r) => r.pid !== ids.o1 && r.tree.includes(ids.o1))
+  const o2 = byPid.get(ids.o2)
+  const o2Row = cls.rows.find((r) => r.pid === ids.o2)
+  // WMI CreationDate precision: how many start times are whole seconds, and how parent/child start times compare.
+  let whole = 0
+  let dated = 0
+  const parentYounger: Record<string, number> = { '0-1': 0, '1-16': 0, '16-100': 0, '100-2000': 0, '>2000': 0 }
+  for (const p of snap.procs) {
+    if (p.created > 0) {
+      dated++
+      if (p.created % 1000 === 0) whole++
+    }
+    const par = byPid.get(p.ppid)
+    if (!par || par.pid === p.pid || !(p.created > 0) || !(par.created > p.created)) continue
+    const d = par.created - p.created
+    parentYounger[d <= 1 ? '0-1' : d <= 16 ? '1-16' : d <= 100 ? '16-100' : d <= 2000 ? '100-2000' : '>2000']++
+  }
+  const rec = (p: typeof o1) => (p ? { pid: p.pid, ppid: p.ppid, name: p.name, created: p.created, scope: p.scope, exe: p.exe ?? null } : null)
+  const out = {
+    label,
+    ...ids,
+    aliveBefore,
+    aliveAfter,
+    incomplete: snap.incomplete === true,
+    basic: snap.basic === true,
+    warnings: cls.warnings,
+    total: snap.seen ?? snap.procs.length,
+    takenAt: snap.takenAt,
+    o1Rec: rec(o1),
+    holder: holder && o1 ? { ...rec(holder), deltaMs: holder.created - o1.created, cmd: holder.cmd.slice(0, 160) } : null,
+    o1Row: row ? { category: row.category, owner: row.owner, reasons: row.reasons, stuck: row.stuck, treeSize: row.tree.length } : null,
+    containing: containing ? { pid: containing.pid, name: containing.name, category: containing.category, owner: containing.owner, treeSize: containing.tree.length } : null,
+    o2Rec: rec(o2),
+    o2Row: o2Row ? { category: o2Row.category, owner: o2Row.owner, stuck: o2Row.stuck } : null,
+    createdPrecision: { dated, wholeSeconds: whole, sampleO1: o1?.created ?? null },
+    parentYounger,
+  }
+  console.log(`[psorphan] ${JSON.stringify(out)}`)
+  return out
+}
+/** A miss's mechanism in the lead's fixed order: H3 dead, H2 incomplete, H1 reused ppid within 2 s, else NEW. */
+function diagVerdict(r: ReturnType<typeof diagReading>) {
+  const h3 = !r.aliveAfter
+  const h2 = r.incomplete
+  const h1 = r.holder !== null && r.holder.deltaMs >= 0 && r.holder.deltaMs <= 2000
+  const held = [h3 && 'H3', h2 && 'H2', h1 && 'H1'].filter(Boolean) as string[]
+  return { mechanism: h3 ? 'H3' : h2 ? 'H2' : h1 ? 'H1' : 'NEW', held }
+}
+/** Start a detached node from `exe` through a starter that exits; both pids. */
+async function diagOrphanFrom(exe: string): Promise<{ starter: number; orphan: number }> {
+  const starter = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e9)'],{detached:true,stdio:'ignore',windowsHide:true});c.unref();console.log(process.pid+' '+c.pid)"
+  const [s, o] = (await promisify(execFile)(exe, ['-e', starter], { windowsHide: true })).stdout.trim().split(/\s+/).map(Number)
+  return { starter: s, orphan: o }
+}
+
 describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.3)', () => {
   it.concurrent('a WMI answer that takes 130 s, past the old 120 s limit, still gives the full list', async () => {
     const { scan, ms } = await timedScan(130)
@@ -71,8 +149,13 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
     expect(process.execPath.toLowerCase()).not.toBe(installed.toLowerCase())
     // A node that starts a second node from the same node.exe, detached, prints its pid and exits: the second one has
     // lost its parent, the way a node left behind by a closed Git Bash has.
-    const starter = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e9)'],{detached:true,stdio:'ignore',windowsHide:true});c.unref();console.log(c.pid)"
-    const orphanFrom = async (exe: string): Promise<number> => Number((await promisify(execFile)(exe, ['-e', starter], { windowsHide: true })).stdout.trim())
+    // PSORPHAN diag: the starter also prints its own pid, so the dead parent's pid is known.
+    const starters: number[] = []
+    const orphanFrom = async (exe: string): Promise<number> => {
+      const { starter, orphan } = await diagOrphanFrom(exe)
+      starters.push(starter)
+      return orphan
+    }
     const alive = (pid: number): boolean => {
       try {
         process.kill(pid, 0)
@@ -90,8 +173,15 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
       expect(pid).toBeGreaterThan(0)
       expect(vendor).toBeGreaterThan(0)
       const at = (minutes: number) => () => Date.now() + minutes * 60_000
+      // PSORPHAN diag: scanStuckProcesses is classifyStuckProcesses plus this map, so the rows asserted on and the
+      // reading written out come from one snapshot.
+      const ids: DiagIds = { s1: starters[0], o1: pid, s2: starters[1], o2: vendor }
       const rowsAt = async (minutes: number) => {
-        const { processes } = await scanStuckProcesses({ now: at(minutes) })
+        const aliveBefore = diagAlive(pid)
+        const { snap, cls } = await classifyStuckProcesses({ now: at(minutes) })
+        const reading = diagReading(`real+${minutes}`, ids, snap, cls, aliveBefore, diagAlive(pid))
+        if (minutes > 0 && !reading.o1Row) console.log(`[psorphan] MISS real+${minutes} ${JSON.stringify(diagVerdict(reading))}`)
+        const processes = cls.rows.map(({ tree: _tree, ...view }) => view)
         return [processes.find((r) => r.pid === pid), processes.find((r) => r.pid === vendor)]
       }
       // Their real age is seconds: too young to call orphaned.
@@ -137,6 +227,83 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
       }
     }
   }, 120_000)
+
+  // PSORPHAN diag loop: not concurrent, so it starts after the three tests above have finished; the whole-suite run
+  // supplies the churn. It asserts nothing and cannot fail; it writes one reading per iteration and a summary.
+  it('PSORPHAN diag loop (diagnostic only, asserts nothing)', async () => {
+    const installed = String.raw`C:\Program Files\nodejs\node.exe`
+    const at = (minutes: number) => () => Date.now() + minutes * 60_000
+    const ITER = 30
+    let misses = 0
+    let o2Misses = 0
+    const byMechanism: Record<string, number> = { H3: 0, H2: 0, H1: 0, NEW: 0 }
+    const multi: string[] = []
+    // Near miss: O1's dead parent's pid is held by a live record created at or after O1 (a reused pid); older holders
+    // are counted apart, since liveParent would take one as O1's real parent.
+    const near = { le2000: 0, gt2000: 0, holderOlder: 0 }
+    let incompleteCount = 0
+    const incompleteWarnings: string[][] = []
+    const leaks: number[] = []
+    for (let i = 0; i < ITER; i++) {
+      const pids: number[] = []
+      const ids: DiagIds = { s1: 0, o1: 0, s2: 0, o2: 0 }
+      try {
+        // The same order as the real test: the installed node's orphan, then at once the vendor's.
+        const a = await diagOrphanFrom(installed)
+        ids.s1 = a.starter
+        ids.o1 = a.orphan
+        pids.push(a.orphan)
+        const b = await diagOrphanFrom(process.execPath)
+        ids.s2 = b.starter
+        ids.o2 = b.orphan
+        pids.push(b.orphan)
+        const aliveBefore = diagAlive(ids.o1)
+        const { snap, cls } = await classifyStuckProcesses({ now: at(10) })
+        const r = diagReading(`loop${i}+10`, ids, snap, cls, aliveBefore, diagAlive(ids.o1))
+        if (r.incomplete) {
+          incompleteCount++
+          incompleteWarnings.push(r.warnings)
+        }
+        if (r.holder) {
+          if (r.holder.deltaMs < 0) near.holderOlder++
+          else if (r.holder.deltaMs <= 2000) near.le2000++
+          else near.gt2000++
+        }
+        if (!r.o2Row) o2Misses++
+        if (!r.o1Row) {
+          misses++
+          const v = diagVerdict(r)
+          byMechanism[v.mechanism]++
+          if (v.held.length > 1) multi.push(`loop${i}:${v.held.join('+')}`)
+          console.log(`[psorphan] MISS loop${i}+10 ${JSON.stringify(v)}`)
+        }
+      } catch (e) {
+        console.log(`[psorphan] loop${i} error ${e instanceof Error ? e.message : String(e)}`)
+      } finally {
+        // The starters were awaited until they exited (execFile), so their pids are not touched: a pid reused since
+        // would be someone else's process. The orphans are ended and checked.
+        for (const p of pids) {
+          try {
+            if (p > 0) process.kill(p)
+          } catch {
+            // already gone
+          }
+          let gone = false
+          for (let k = 0; k < 50 && !gone; k++) {
+            gone = !diagAlive(p)
+            if (!gone) await new Promise((res) => setTimeout(res, 100))
+          }
+          if (!gone) {
+            leaks.push(p)
+            console.log(`[psorphan] loop${i} could not end orphan ${p}`)
+          }
+        }
+      }
+    }
+    console.log(
+      `[psorphan] SUMMARY ${JSON.stringify({ iterations: ITER, misses, byMechanism, o2Misses, multi, nearMiss: near, incompleteCount, incompleteWarnings, leaks })}`,
+    )
+  }, 600_000)
 })
 
 describe.skipIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.3), elsewhere', () => {
