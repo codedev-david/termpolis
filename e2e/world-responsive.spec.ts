@@ -943,7 +943,107 @@ async function checkDialog(testid: string, label: string, open: () => Promise<vo
   await expect(page.locator(PANE)).toBeVisible()
 }
 
+// WRFIT observer, NEVER LANDS (A2.1, identical in both arms): through the loaded-world test, the renderer's long tasks
+// (a PerformanceObserver), each page.evaluate's round trip (timed in the test's process) and the renderer's timed tasks
+// and steps (wrfRun in threeRenderer: task:frame, task:ro, task:settle, task:slice, search, fit, check, resize, pick),
+// one [WRF] JSON line at the test's end and the whole record in test-results/wrf/.
+type WrfRec = { lt: number[][]; st: Array<[string, number, number]>; sum: Record<string, number[]>; origin: number; obs: boolean }
+let wrfDone: ((status: string) => Promise<void>) | null = null
+async function wrfStart(): Promise<void> {
+  const t0 = Date.now()
+  await page.evaluate(() => {
+    const w: WrfRec = { lt: [], st: [], sum: {}, origin: performance.timeOrigin, obs: false }
+    ;(window as unknown as { __wrf: WrfRec }).__wrf = w
+    try {
+      new PerformanceObserver((l) => {
+        for (const e of l.getEntries()) if (w.lt.length < 50_000) w.lt.push([e.startTime, e.duration])
+      }).observe({ type: 'longtask' })
+      w.obs = true
+    } catch {
+      // no long task timing in this renderer: the record says so (obs false)
+    }
+    ;(globalThis as unknown as { __wrfStamp: (k: string, s: number, d: number) => void }).__wrfStamp = (k, s, d) => {
+      const m = w.sum[k] ?? (w.sum[k] = [0, 0, 0])
+      m[0]++
+      m[1] += d
+      if (d > m[2]) m[2] = d
+      if (d >= 20 && w.st.length < 50_000) w.st.push([k, s, d])
+    }
+  })
+  const p = page
+  const orig = p.evaluate.bind(p) as (...a: unknown[]) => Promise<unknown>
+  const rts: number[][] = []
+  ;(p as unknown as { evaluate: unknown }).evaluate = async (...a: unknown[]) => {
+    const s = Date.now()
+    try {
+      return await orig(...a)
+    } finally {
+      rts.push([s, Date.now() - s])
+    }
+  }
+  wrfDone = async (status: string) => {
+    ;(p as unknown as { evaluate: unknown }).evaluate = orig
+    const t1 = Date.now()
+    const rec = (await Promise.race([
+      orig(() => (window as unknown as { __wrf?: unknown }).__wrf ?? null).catch(() => null),
+      new Promise<null>((r) => setTimeout(() => r(null), 30_000)),
+    ])) as WrfRec | null
+    const r1 = (x: number): number => Math.round(x)
+    const lt = (rec?.lt ?? []).map(([s, d]) => [rec!.origin + s, d]).filter(([s]) => s >= t0 && s <= t1)
+    const st = (rec?.st ?? []).map(([k, s, d]) => [k, rec!.origin + s, d] as [string, number, number])
+    const over = (a: number, b: number): Record<string, number> => {
+      const by: Record<string, number> = {}
+      for (const [k, s, d] of st) {
+        const o = Math.min(b, s + d) - Math.max(a, s)
+        if (o > 0) by[k] = r1((by[k] ?? 0) + o)
+      }
+      return by
+    }
+    const ltIn = (a: number, b: number): number[] => {
+      let sum = 0
+      let max = 0
+      for (const [s, d] of lt) {
+        const o = Math.min(b, s + d) - Math.max(a, s)
+        if (o > 0) {
+          sum += o
+          max = Math.max(max, d)
+        }
+      }
+      return [r1(sum), r1(max)]
+    }
+    const byLen = [...lt].sort((a, b) => b[1] - a[1])
+    const hist = [50, 200, 1000, 2000, 10_000].map((x) => lt.filter(([, d]) => d >= x).length)
+    const slow = rts.filter(([, d]) => d > 2000)
+    const out = {
+      status,
+      obs: rec ? rec.obs : null,
+      ms: t1 - t0,
+      longest: byLen.length > 0 ? r1(byLen[0][1]) : 0,
+      rtOver2s: slow.length,
+      rtMax: rts.reduce((m, [, d]) => Math.max(m, d), 0),
+      rtN: rts.length,
+      ltHist: hist,
+      ltMs: r1(lt.reduce((m, [, d]) => m + d, 0)),
+      top: byLen.slice(0, 12).map(([s, d]) => ({ at: r1(s - t0), ms: r1(d), by: over(s, s + d) })),
+      slowRt: slow.map(([s, d]) => ({ at: s - t0, ms: d, lt: ltIn(s, s + d), by: over(s, s + d) })),
+      sum: Object.fromEntries(Object.entries(rec?.sum ?? {}).map(([k, [n, ms, max]]) => [k, [n, r1(ms), r1(max)]])),
+    }
+    console.log(`[WRF] ${JSON.stringify(out)}`)
+    try {
+      fs.mkdirSync(path.join('test-results', 'wrf'), { recursive: true })
+      fs.writeFileSync(path.join('test-results', 'wrf', `wrf-${t0}.json`), JSON.stringify({ t0, t1, out, lt, st, rts }))
+    } catch {
+      // the [WRF] line is the record
+    }
+  }
+}
+
 test.describe.serial('Lumopolis at every screen size', () => {
+  test.afterEach(async () => {
+    const done = wrfDone
+    wrfDone = null
+    if (done) await done(test.info().status ?? 'unknown')
+  })
   test('the home and its dialogs fit at every size and width', async () => {
     test.setTimeout(900_000)
     await openPane()
@@ -977,6 +1077,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
   test('a loaded world, its card, More menu, 2D map, answer and dialogs fit at every size and width', async () => {
     // The full matrix walks 11 sizes at three widths, the 5K ones at several seconds a frame.
     test.setTimeout(FULL ? 10_800_000 : 3_000_000)
+    await wrfStart()
     await setViewport(RUN[RUN.length - 1])
     await createTerminal('Repo', path.resolve('.'))
     await openPane()

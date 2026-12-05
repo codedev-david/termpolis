@@ -26,6 +26,20 @@ import { HEAT_COLOR, heatMix, type SceneBuilding, SceneConduit, SceneDistrict, S
 import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 
+// WRFIT observer, NEVER LANDS (A2.1; the same helper in both arms, its call sites at each arm's like places): the time
+// a renderer task or step takes, told to the sink the e2e sets (globalThis.__wrfStamp). Unset, as in use, nothing is timed.
+type WrfSink = (kind: string, start: number, ms: number) => void
+function wrfRun<T>(kind: string, f: () => T): T {
+  const sink = (globalThis as unknown as { __wrfStamp?: WrfSink }).__wrfStamp
+  if (!sink) return f()
+  const start = performance.now()
+  try {
+    return f()
+  } finally {
+    sink(kind, start, performance.now() - start)
+  }
+}
+
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
   /** Building and orb captions, already chosen by the viewer (job name or technology, plus any tag). */
@@ -2135,7 +2149,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (!recheck || !kept.clear || keptLookHolds(kept, e, shot)) return shot
     }
     const { points } = lineFrame(e)
-    const { pos, target: aim, clear, balls } = searchLineShot(e, from)
+    const { pos, target: aim, clear, balls } = wrfRun('search', () => searchLineShot(e, from))
     const off = pos.clone().sub(aim)
     const dist = Math.max(1e-6, off.length())
     const dir: V3 = [off.x / dist, off.y / dist, off.z / dist]
@@ -2156,6 +2170,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * would search again, on every check, for a look the search already found the best.
    */
   function keptLookHolds(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
+    return wrfRun('search', () => keptLookHoldsWrf(kept, e, shot))
+  }
+  function keptLookHoldsWrf(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
     scene.updateMatrixWorld()
     takePickBalls()
     return !insideAny(shot.pos) && clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>) &&
@@ -2299,6 +2316,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * big world's overview still takes a click a pixel or two beside it. The probe's pickAt is this.
    */
   function pick(clientX: number, clientY: number): RenderPick | null {
+    return wrfRun('pick', () => pickWrf(clientX, clientY))
+  }
+  function pickWrf(clientX: number, clientY: number): RenderPick | null {
     const r = renderer.domElement.getBoundingClientRect()
     if (r.width === 0 || r.height === 0) return null
     // At the districts tier the ray sees the slabs, and a building (a tolerated pick, a line's end)
@@ -2542,7 +2562,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * takes it past the cap even for a moment: a ratio that comes down does so before the size changes (as far as the
    * old size needs, too), one that goes up does so after.
    */
-  const fitBuffer = (): void => {
+  const fitBuffer = (): void => wrfRun('fit', () => fitBufferWrf())
+  const fitBufferWrf = (): void => {
     breakChain() // a new buffer: the next frames redraw at its size
     if (budgetPixels !== null) shrinkScale = Math.min(1, Math.sqrt(budgetPixels / Math.max(1, fullRatio() ** 2 * width * height)))
     const ratio = pixelRatio()
@@ -2618,19 +2639,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * (settleCheck) either way.
    */
   const armSettle = (): void => {
-    settleTimer = setTimeout(() => {
+    settleTimer = setTimeout(() => wrfRun('task:settle', () => {
       settleTimer = null
       if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
       settleCheck()
       wake()
-    }, BUFFER_SETTLE_MS)
+    }), BUFFER_SETTLE_MS)
   }
   /**
    * The size has held (a divider let go): the camera's goal is asked for once more with a framing's look checked
    * (recheck), so a line close-up that each frame of the drag only re-aimed to where a tower hides an end searches again
    * (lineShot). The overview's camera is already home (resized put it there) and a camera moved by hand has no goal.
    */
-  const settleCheck = (): void => {
+  const settleCheck = (): void => wrfRun('check', () => settleCheckWrf())
+  const settleCheckWrf = (): void => {
     recheck = true
     try {
       rig.refit()
@@ -2638,7 +2660,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       recheck = false
     }
   }
-  const resizeNow = (drawn: boolean): void => {
+  const resizeNow = (drawn: boolean): void => wrfRun('resize', () => resizeNowWrf(drawn))
+  const resizeNowWrf = (drawn: boolean): void => {
     solids = null
     ;[width, height] = size()
     applyView()
@@ -2655,11 +2678,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   // One observer watches the host and the panels over it (setPanels): any change has the panels'
   // boxes measured again; the host's own changes resize the view.
-  const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((changed?: ResizeObserverEntry[]) => {
+  const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((changed?: ResizeObserverEntry[]) => wrfRun('task:ro', () => {
     panelBoxes = null
     wake() // the labels keep off the panels' new boxes; a pane shown again (size 0 before) draws again
     if (!changed || changed.some((e) => e.target === host)) resize()
-  })
+  }))
   ro?.observe(host)
   undo.push(() => { ro?.disconnect() })
   /**
@@ -3205,6 +3228,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
   function animate(): void {
+    wrfRun('task:frame', animateWrf)
+  }
+  function animateWrf(): void {
     raf = 0
     // A pane hidden (no size) draws nothing: the resize observer wakes it when it shows again.
     if (host.clientWidth === 0 || host.clientHeight === 0) return
