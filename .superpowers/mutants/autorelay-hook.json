@@ -8,7 +8,8 @@
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
    "tests/electron/memoryPrimerHook.test.ts"
-  ]
+  ],
+  "occurrence": 1
  },
  {
   "id": "hk-pa-tp-any",
@@ -19,7 +20,8 @@
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
    "tests/electron/memoryPrimerHook.test.ts"
-  ]
+  ],
+  "occurrence": 1
  },
  {
   "id": "hk-pa-tp-len",
@@ -30,7 +32,8 @@
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
    "tests/electron/memoryPrimerHook.test.ts"
-  ]
+  ],
+  "occurrence": 1
  },
  {
   "id": "hk-pa-tp-unpaned",
@@ -46,8 +49,8 @@
  {
   "id": "hk-ss-source",
   "file": "src/mcp-adapter/memory-primer-hook.cjs",
-  "find": "  if ((source || 'startup') !== 'startup') return args\n",
-  "replace": "",
+  "find": "(source || 'startup') === 'startup' && typeof nonce",
+  "replace": "typeof nonce",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
@@ -57,8 +60,8 @@
  {
   "id": "hk-ss-source-default",
   "file": "src/mcp-adapter/memory-primer-hook.cjs",
-  "find": "(source || 'startup') !== 'startup'",
-  "replace": "source !== 'startup'",
+  "find": "(source || 'startup') === 'startup'",
+  "replace": "source === 'startup'",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
@@ -68,8 +71,8 @@
  {
   "id": "hk-ss-tid-regex",
   "file": "src/mcp-adapter/memory-primer-hook.cjs",
-  "find": "typeof terminalId === 'string' && /^[\\w-]{1,128}$/.test(terminalId) && typeof nonce",
-  "replace": "typeof terminalId === 'string' && typeof nonce",
+  "find": "typeof terminalId !== 'string' || !/^[\\w-]{1,128}$/.test(terminalId) || quietRun(env)",
+  "replace": "typeof terminalId !== 'string' || quietRun(env)",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
@@ -101,8 +104,8 @@
  {
   "id": "hk-ss-nonce-drop",
   "file": "src/mcp-adapter/memory-primer-hook.cjs",
-  "find": "    args.relayNonce = nonce\n",
-  "replace": "",
+  "find": " args.relayNonce = nonce",
+  "replace": " void nonce",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
@@ -112,8 +115,8 @@
  {
   "id": "hk-ss-tid-drop",
   "file": "src/mcp-adapter/memory-primer-hook.cjs",
-  "find": "    args.terminalId = terminalId\n    args.relayNonce = nonce\n",
-  "replace": "    args.relayNonce = nonce\n",
+  "find": "  args.terminalId = terminalId\n  const nonce",
+  "replace": "  const nonce",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
@@ -134,7 +137,7 @@
  {
   "id": "hk-ss-sid-drop",
   "file": "src/mcp-adapter/memory-primer-hook.cjs",
-  "find": "      args.sessionId = sessionId\n",
+  "find": "    args.sessionId = sessionId\n",
   "replace": "",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts",
@@ -145,30 +148,32 @@
  {
   "id": "hk-ss-tp-drop",
   "file": "src/mcp-adapter/memory-primer-hook.cjs",
-  "find": "      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
   "replace": "",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
    "tests/electron/memoryPrimerHook.test.ts"
-  ]
+  ],
+  "occurrence": 2
  },
  {
   "id": "hk-ss-tp-len",
   "file": "src/mcp-adapter/memory-primer-hook.cjs",
-  "find": "      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
-  "replace": "      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4097) args.transcriptPath = transcriptPath\n",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "replace": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4097) args.transcriptPath = transcriptPath\n",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",
    "tests/electron/memoryPrimerHook.test.ts"
-  ]
+  ],
+  "occurrence": 2
  },
  {
   "id": "hk-ss-tp-nosid",
   "file": "src/mcp-adapter/memory-primer-hook.cjs",
-  "find": "      args.sessionId = sessionId\n      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n    }\n",
-  "replace": "      args.sessionId = sessionId\n    }\n    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "find": "    args.sessionId = sessionId\n    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n",
+  "replace": "    args.sessionId = sessionId\n  }\n  if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
   "tests": [
    "tests/electron/relayPrimerDelivery.test.ts",
    "tests/electron/relayHookMain.test.ts",

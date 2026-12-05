@@ -1041,4 +1041,54 @@ describe('checkRelayWatch: a Claude pane Termpolis cannot follow says so', () =>
     endRelayWatch('t1')
     expect(relayViewOf('t1')).toBe(own)
   })
+
+  it("a notice a relay's own view replaced: a later answer does not clear that view", async () => {
+    let a: unknown = NOT_WATCHING
+    const api = watchApi(async () => a) as RelayApi
+    await checkRelayWatch('t1', undefined, api)
+    expect(relayViewOf('t1')).toEqual({ phase: 'not-ready', reason: expect.stringMatching(TEXT) })
+    const x = rig()
+    const { relayReady: _ready, ...noReady } = x.r.api
+    const { keyAt: _k, cancelled: _c, view: _v, ...d } = x.deps()
+    expect(await startAutoRelay({ ...d, api: noReady })).toBe('not-ready')
+    const own = relayViewOf('t1')
+    expect(own).toEqual({ phase: 'not-ready', reason: 'This version of Termpolis has no automatic fresh session.' })
+    a = { ok: true }
+    await checkRelayWatch('t1', undefined, api)
+    expect(relayViewOf('t1')).toBe(own)
+    a = NOT_WATCHING
+    await checkRelayWatch('t1', undefined, api)
+    expect(relayViewOf('t1')).toBe(own)
+  })
+
+  it("a notice a relay's own view replaced: Claude leaving does not clear that view", async () => {
+    const api = watchApi(async () => NOT_WATCHING) as RelayApi
+    await checkRelayWatch('t1', undefined, api)
+    expect(relayViewOf('t1')).toEqual({ phase: 'not-ready', reason: expect.stringMatching(TEXT) })
+    const x = rig()
+    const { relayReady: _ready, ...noReady } = x.r.api
+    const { keyAt: _k, cancelled: _c, view: _v, ...d } = x.deps()
+    expect(await startAutoRelay({ ...d, api: noReady })).toBe('not-ready')
+    const own = relayViewOf('t1')
+    expect(own).toEqual({ phase: 'not-ready', reason: 'This version of Termpolis has no automatic fresh session.' })
+    endRelayWatch('t1')
+    expect(relayViewOf('t1')).toBe(own)
+  })
+
+  it('a relay that starts while the check is asked: the answer shows nothing', async () => {
+    let answer!: (v: unknown) => void
+    const api = { relayWatch: vi.fn(() => new Promise((res) => { answer = res })) } as unknown as RelayApi
+    const checking = checkRelayWatch('t1', undefined, api)
+    const x = rig()
+    let go!: (v: { ok: false; reason: 'no-hook' }) => void
+    x.r.api.relayReady.mockImplementation(() => new Promise((res) => { go = res }))
+    const { keyAt: _k, cancelled: _c, view: _v, ...d } = x.deps()
+    const run = startAutoRelay(d)
+    expect(relayRunning('t1')).toBe(true)
+    answer(NOT_WATCHING)
+    await checking
+    expect(relayViewOf('t1')).toBeNull()
+    go({ ok: false, reason: 'no-hook' })
+    expect(await run).toBe('not-ready')
+  })
 })

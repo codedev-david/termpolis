@@ -38,7 +38,7 @@
  {
   "id": "cx-fired-skip",
   "file": "src/main/relayMain.ts",
-  "find": "        if (fired.has(pane.sessionId)) continue\n",
+  "find": "fired.has(pane.sessionId) || ",
   "replace": "",
   "tests": [
    "tests/electron/relayMain.test.ts"
@@ -56,7 +56,7 @@
  {
   "id": "cx-moved",
   "file": "src/main/relayMain.ts",
-  "find": "panes.get(terminalId) !== pane || ",
+  "find": "        if (panes.get(terminalId) !== pane) continue\n",
   "replace": "",
   "tests": [
    "tests/electron/relayMain.test.ts"
@@ -87,7 +87,8 @@
   "replace": "deps.send?.('relay:ctx', t)",
   "tests": [
    "tests/electron/relayMain.test.ts"
-  ]
+  ],
+  "occurrence": 2
  },
  {
   "id": "cx-send-catch",
@@ -96,7 +97,8 @@
   "replace": "deps.send?.('relay:context', t)",
   "tests": [
    "tests/electron/relayMain.test.ts"
-  ]
+  ],
+  "occurrence": 2
  },
  {
   "id": "cx-log",
@@ -114,7 +116,8 @@
   "replace": "context: RELAY_CONTEXT_TOKENS }",
   "tests": [
    "tests/electron/relayMain.test.ts"
-  ]
+  ],
+  "occurrence": 2
  },
  {
   "id": "cx-poll",
@@ -230,8 +233,8 @@
  {
   "id": "tpc-id",
   "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
-  "find": "      if (p.terminalId !== terminalId) return\n      offerRelayRef.current(p.context)",
-  "replace": "      offerRelayRef.current(p.context)",
+  "find": "      if (p.terminalId !== terminalId) return\n      offerRelayRef.current(p.compacted",
+  "replace": "      offerRelayRef.current(p.compacted",
   "tests": [
    "tests/components/TerminalPane.test.tsx",
    "-t",
@@ -252,8 +255,8 @@
  {
   "id": "tpc-value",
   "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
-  "find": "offerRelayRef.current(p.context)",
-  "replace": "offerRelayRef.current(undefined)",
+  "find": "p.compacted ? undefined : p.context",
+  "replace": "p.compacted ? undefined : undefined",
   "tests": [
    "tests/components/TerminalPane.test.tsx",
    "-t",

@@ -492,6 +492,40 @@ describe('a compaction starts the relay, read from the transcript (T4 run 6)', (
     expect(sent).toHaveLength(2)
   })
 
+  it('one made the very millisecond the pane was named starts it', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go')))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    appendFileSync(f, jl(boundary(5_000), summary()))
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 9_000, compacted: true }])
+  })
+
+  it('one that leaves 120k or more starts one relay, not a second for the context', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go')))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    appendFileSync(f, jl(boundary(6_000, 'manual', 125_000), summary()))
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 125_000, compacted: true }])
+    expect(sent).toHaveLength(1)
+  })
+
+  it('starts nothing until the transcript is read to its end, then starts it once', async () => {
+    const filler = `${JSON.stringify({ type: 'progress', data: 'x'.repeat(1_000) })}
+`
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go')))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    // The boundary, then more than one check's budget of lines after it.
+    appendFileSync(f, jl(boundary(6_000), summary()) + filler.repeat(Math.ceil((CONTEXT_TICK_BYTES + 1) / filler.length)))
+    expect(await m.contextTick()).toEqual([])
+    expect(sent).toEqual([])
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 9_000, compacted: true }])
+    expect(await m.contextTick()).toEqual([])
+  })
+
   it('a pane that moves to another session while it is read is not started from the old one\'s compaction', async () => {
     const a = join(dir, 'sid-a.jsonl')
     const b = join(dir, 'sid-b.jsonl')
@@ -519,6 +553,9 @@ describe('readiness of one pane', () => {
     // A transcript that has gone (or cannot be read) is not watched.
     rmSync(f)
     expect(await m.ready('acc-1', 'term-1')).toEqual({ ok: false, reason: 'not-watching' })
+    // The profile's answer still comes first for a pane not watched.
+    ready.mockResolvedValueOnce({ ok: false, reason: 'not-connected' } as never)
+    expect(await m.ready('acc-1', 'term-1')).toEqual({ ok: false, reason: 'not-connected' })
     // No pane named, or not a string: the account's answer alone.
     expect(await m.ready('acc-1')).toEqual({ ok: true })
     expect(await m.ready('acc-1', 7)).toEqual({ ok: true })
