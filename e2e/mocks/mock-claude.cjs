@@ -26,6 +26,9 @@
  *      `--resume <id>` continues that session. Ctrl+C quits. Each start, note and exit is
  *      logged to <dir>/log.jsonl for the spec. A <dir>/dialog-next file gives the next session
  *      one of Claude Code's select dialogs, before or after SessionStart (auto-relay-dialog.spec.ts).
+ *      A <dir>/note-sizes file ("11000 8000") pads the next handoff notes to those lengths, one
+ *      number per note written. Each hook's additionalContext is capped the way 2.1.336 caps it
+ *      (HOOKCAP): past 10000 characters the transcript gets the persisted-output preview instead.
  *
  * In mode 2, MOCK_CLAUDE_RECORD=<file> writes the argv and prompt received there
  * as JSON, so a spec can check what the conductor was actually handed.
@@ -353,7 +356,28 @@ function runRelaySession() {
     }
     const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd, ...input }), env: hookEnv, encoding: 'utf8', timeout: 20000 });
     log({ ev: 'hook', event: input.hook_event_name, status: r.status, out: (r.stdout || '').length });
-    try { return JSON.parse(r.stdout || '{}').hookSpecificOutput.additionalContext || ''; } catch { return ''; }
+    let context = '';
+    try { context = JSON.parse(r.stdout || '{}').hookSpecificOutput.additionalContext || ''; } catch { return ''; }
+    return capped(context, input.hook_event_name);
+  };
+  // HOOKCAP: Claude Code 2.1.336 caps each hook's additionalContext at Oke = 1e4, a JS string length (UTF-16 code
+  // units, so exactly 10000 passes). Past it (iGt) the whole text is saved to
+  // <project>/<session>/tool-results/hook-<id>-<event>-<hash>-additionalContext.txt and the model, and the transcript's
+  // hook_additional_context, get only a preview: the first 2000 characters, cut back to the last newline when that is
+  // past 1000 (O4e), inside the <persisted-output> wrapper below. The relay's end marker and nonce sit at the END of
+  // what Termpolis injects, so an injection over the cap loses its receipt (T4 run 7 retry). The mock must model
+  // every limit of the real CLI that the relay depends on.
+  const HOOK_CONTEXT_CAP = 10000;
+  const capped = (text, event) => {
+    if (text.length <= HOOK_CONTEXT_CAP) return text;
+    const hash = crypto.createHash('sha256').update(text).digest('hex').slice(0, 32);
+    const file = path.join(dir, sid, 'tool-results', `hook-${crypto.randomUUID()}-${event}-${hash}-additionalContext.txt`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    const nl = text.slice(0, 2000).lastIndexOf('\n');
+    const preview = text.slice(0, nl > 1000 ? nl : 2000);
+    log({ ev: 'hook-persisted', sid, event, length: text.length });
+    return `<persisted-output>\nOutput too large (${Math.round(text.length / 1024)}KB). Full output saved to: ${file}\n\nPreview (first 2KB):\n${preview}${preview.length < text.length ? '\n...\n' : '\n'}</persisted-output>`;
   };
   const endTurn = (text, usage = { input_tokens: 10, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0 }) => {
     line({ type: 'assistant', message: { id: `msg_${crypto.randomBytes(8).toString('hex')}`, role: 'assistant', model: 'claude-mock-e2e', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { ...usage, output_tokens: 20 } } });
@@ -456,9 +480,22 @@ function runRelaySession() {
         // notes already logged, so it carries across resumed processes.
         let asked = 0;
         try { asked = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"ev":"note"')).length; } catch { /* first ask */ }
-        const e = await mcp('memory_write', { agentId: 'claude', kind: 'note', content: `Handoff from session ${sid}. Goal: the e2e relay. Done: the first part. Next step: check the receipt. Files: e2e/auto-relay.spec.ts. Written for ask ${asked + 1} at ${new Date().toISOString()}.` });
+        let content = `Handoff from session ${sid}. Goal: the e2e relay. Done: the first part. Next step: check the receipt. Files: e2e/auto-relay.spec.ts. Written for ask ${asked + 1} at ${new Date().toISOString()}.`;
+        // HOOKCAP: a note-sizes file pads this note, and the ones after it, to the lengths it lists (one each).
+        try {
+          const sizes = fs.readFileSync(path.join(dir, 'note-sizes'), 'utf8').trim().split(/\s+/).filter(Boolean);
+          const size = Number(sizes.shift());
+          if (sizes.length) fs.writeFileSync(path.join(dir, 'note-sizes'), sizes.join(' '));
+          else fs.rmSync(path.join(dir, 'note-sizes'), { force: true });
+          if (Number.isInteger(size) && size > content.length) {
+            const fill = ' Detail: the parser keeps each test in the suite green, one module at a time, with the files named above.';
+            while (content.length < size) content += fill;
+            content = content.slice(0, size - 1) + '.';
+          }
+        } catch { /* no padding asked for */ }
+        const e = await mcp('memory_write', { agentId: 'claude', kind: 'note', content });
         const id = e && e.id;
-        log({ ev: 'note', sid, id: id || null });
+        log({ ev: 'note', sid, id: id || null, length: content.length });
         endTurn(String(id));
         // Drawn by column, the id comes after words, the way a real reply puts it ("Saved as mem-…").
         out(drawCha ? `\r\x1b[2K● Handoff saved as ${id}\r\n\r\n` : `\r\x1b[2K● ${id}\r\n\r\n`);

@@ -13,6 +13,10 @@
  * Then the other trigger: a turn that ends with 119,999 tokens of context starts nothing; one that ends with
  * 120,000 starts the fresh session the same way, read by main from the pane's own transcript.
  *
+ * Last, HOOKCAP: Claude Code 2.1.336 gives a session only a 2 KB preview of any hook context over 10,000 characters,
+ * and the mock does the same. A note too long for that is refused and Claude is asked once for a shorter one; a note
+ * of the longest length allowed reaches the new session whole, with its end marker and the nonce, inside the cap.
+ *
  * The hook reads the app's token from the data dir it works out itself (APPDATA on Windows,
  * XDG_CONFIG_HOME on Linux, HOME on macOS), so the app's --user-data-dir is put where the mock points
  * those for the hook. The app's MCP server must have the hook's port, 9315 (workers: 1).
@@ -55,7 +59,7 @@ function notScratch(dir: string): string | null {
   return null
 }
 
-type LogLine = { ev: string; sid?: string; resume?: string | null; firstPrompt?: string | null; nonce?: string | null; terminal?: string | null; script?: string | null; dataDirOk?: boolean; port?: string; id?: string | null; event?: string; status?: number; message?: string; context?: number }
+type LogLine = { ev: string; sid?: string; resume?: string | null; firstPrompt?: string | null; nonce?: string | null; terminal?: string | null; script?: string | null; dataDirOk?: boolean; port?: string; id?: string | null; event?: string; status?: number; message?: string; context?: number; length?: number }
 
 function logLines(): LogLine[] {
   try {
@@ -308,6 +312,62 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     const ctx = (lines[att].attachment.content as string[]).join('\n')
     expect(ctx).toContain(`Handoff from session ${current.sid}. Goal: the e2e relay.`)
     expect(ctx).toContain(`relay ${fresh.nonce}`)
+    expect(logLines().some((l) => l.ev === 'exit' && l.sid === current.sid)).toBe(true)
+    expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
+  })
+
+  test('HOOKCAP: a note too long for the hook cap is refused and a shorter one asked for; the longest note allowed arrives whole within the cap', async () => {
+    test.setTimeout(300_000)
+    // The longest note the app takes (RELAY_NOTE_MAX_CHARS, 8,000 at the fix) and one well past it that the app took
+    // before the fix (12,000 then), whose injection is over Claude Code's 10,000-character hook cap.
+    const MAX_NOTE = 8_000
+    const OVER = 11_000
+    const CAP = 10_000
+    await page.getByTestId('model-relay-dismiss').click()
+    await expect(chip()).toHaveCount(0)
+    const all0 = starts()
+    const current = all0[all0.length - 1]
+    const before = { starts: all0.length, notes: notes().length, asks: await handoffAsks() }
+    const shorten = async (): Promise<number> => page.evaluate(async (id) => {
+      const r = await (window as any).termpolis.__testTerminalWrites()
+      return ((r && r.data) || []).filter((w: any) => w.id === id && typeof w.data === 'string' && w.data.includes('Write a shorter one with memory_write')).length
+    }, term)
+    const shortenBefore = await shorten()
+    fs.writeFileSync(path.join(relayDir, 'note-sizes'), `${OVER} ${MAX_NOTE}`)
+
+    await typeLine('/compact-e2e')
+    await expect(chip()).toHaveAttribute('data-phase', 'countdown', { timeout: 45_000 })
+    await expect(chip()).toHaveAttribute('data-phase', /^(done|failed)$/, { timeout: 240_000 })
+    const text = (await page.getByTestId('model-relay-text').textContent()) || ''
+    // Claude Code never had to cut a hook's context short.
+    expect(logLines().filter((l) => l.ev === 'hook-persisted'), text).toEqual([])
+    const shown = text.match(/^Fresh session started from handoff (mem-\d{10,}-\d+-[0-9a-f]{6})\.$/)
+    expect(shown, text).not.toBeNull()
+    // The over-long note was refused and Claude asked once to shorten it; the shorter note, at the longest length
+    // allowed, is the one handed over.
+    expect(await handoffAsks()).toBe(before.asks + 1)
+    expect(await shorten()).toBe(shortenBefore + 1)
+    const written = notes().slice(before.notes)
+    expect(written.map((n) => [n.sid, n.length])).toEqual([[current.sid, OVER], [current.sid, MAX_NOTE]])
+    expect(written[1].id).toBe(shown![1])
+    const all = starts()
+    expect(all).toHaveLength(before.starts + 1)
+    const fresh = all[all.length - 1]
+    expect(fresh).toMatchObject({ terminal: term, resume: null, firstPrompt: RELAY_FIRST_PROMPT })
+    const lines = transcript(fresh.sid!)
+    const att = lines.findIndex((l) => l.type === 'attachment' && l.attachment?.type === 'hook_additional_context' && l.attachment?.hookEvent === 'SessionStart')
+    expect(att).toBeGreaterThanOrEqual(0)
+    const ctx = (lines[att].attachment.content as string[]).join('\n')
+    expect(ctx.length).toBeLessThanOrEqual(CAP)
+    expect(ctx).not.toContain('<persisted-output>')
+    // The note whole (its padded text up to its last character), then the end marker and the nonce, in that order.
+    const head = `Handoff from session ${current.sid}. Goal: the e2e relay.`
+    const noteAt = ctx.indexOf(head)
+    expect(noteAt).toBeGreaterThanOrEqual(0)
+    const end = ctx.search(/\n\n\[termpolis-handoff-end [0-9a-f]{16}\] relay /)
+    expect(end - noteAt).toBe(MAX_NOTE)
+    expect(ctx.slice(end)).toMatch(new RegExp(`^\\n\\n\\[termpolis-handoff-end [0-9a-f]{16}\\] relay ${fresh.nonce}(\\n|$)`))
+    expect(lines.slice(att + 1).some((l) => l.type === 'assistant' && l.message?.model !== '<synthetic>')).toBe(true)
     expect(logLines().some((l) => l.ev === 'exit' && l.sid === current.sid)).toBe(true)
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
