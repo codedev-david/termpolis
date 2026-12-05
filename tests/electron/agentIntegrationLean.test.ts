@@ -196,7 +196,7 @@ describe('turning it off', () => {
     expect(installed(sb.paths.claudeDir)).toEqual(NONE)
   })
 
-  it('a file the user edited after Termpolis wrote it is kept: it is the user's now', () => {
+  it("a file the user edited after Termpolis wrote it is kept: it is the user's now", () => {
     writeLedger(sb, { consent: 'granted' })
     leanOn()
     const f = files(sb.paths.claudeDir)

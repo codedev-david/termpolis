@@ -145,11 +145,7 @@ describe('joinWithin', () => {
 // LEANMODE (1.64.0): the lean rule goes between the handoff and the digest. The handoff stays first and whole; the
 // rule comes whole or not at all; the digest is what gives way.
 describe('joinWithin3', () => {
-  const handoff = 'Handoff line.
-
-The note.
-
-[termpolis-handoff-end 0123456789abcdef] relay ' + 'c'.repeat(32)
+  const handoff = 'Handoff line.\n\nThe note.\n\n[termpolis-handoff-end 0123456789abcdef] relay ' + 'c'.repeat(32)
   const lean = 'Lean mode (on in Termpolis): read the code first; write little.'
 
   it('with no rule, is joinWithin exactly; with no handoff either, is fitPrimer exactly', () => {
