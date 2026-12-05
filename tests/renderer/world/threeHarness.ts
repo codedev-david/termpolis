@@ -100,7 +100,7 @@ export class FakeWebGLRenderer {
     autoReset: true,
     render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 },
     memory: { geometries: 0, textures: 0 },
-    reset: vi.fn((): void => { this.info.render.calls = 0 }),
+    reset: (): void => { this.info.render.calls = 0 },
   }
   toneMapping = 0
   toneMappingExposure = 1
