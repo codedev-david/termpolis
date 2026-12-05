@@ -371,4 +371,53 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     expect(logLines().some((l) => l.ev === 'exit' && l.sid === current.sid)).toBe(true)
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
+
+  // LEANMODE (1.64.0, C1): with lean mode on, the rule rides the same SessionStart context as the handoff. The longest
+  // note allowed and the rule still fit the 9,000-byte budget, nothing is persisted, the note arrives whole with its
+  // end marker and the nonce, and the receipt is still found (the chip says the fresh session started).
+  test('LEAN: with lean mode on, the longest note and the lean rule arrive together within the budget, and the receipt is verified', async () => {
+    test.setTimeout(300_000)
+    const MAX_NOTE = 8_000
+    const BUDGET = 9_000
+    await page.getByTestId('model-relay-dismiss').click()
+    await expect(chip()).toHaveCount(0)
+    const set = await page.evaluate(() => (window as any).termpolis.agentIntegrationSet({ connect: true, primerHook: true, leanMode: true }))
+    expect(set?.success, JSON.stringify(set)).toBe(true)
+    expect(set?.data?.status?.leanMode, JSON.stringify(set?.data?.status)).toBe(true)
+    expect(fs.existsSync(path.join(agentHome, '.claude', 'skills', 'termpolis-lean', 'SKILL.md'))).toBe(true)
+    const all0 = starts()
+    const current = all0[all0.length - 1]
+    const before = { starts: all0.length, notes: notes().length }
+    fs.writeFileSync(path.join(relayDir, 'note-sizes'), `${MAX_NOTE}`)
+
+    await typeLine('/compact-e2e')
+    await expect(chip()).toHaveAttribute('data-phase', 'countdown', { timeout: 45_000 })
+    await expect(chip()).toHaveAttribute('data-phase', /^(done|failed)$/, { timeout: 240_000 })
+    const text = (await page.getByTestId('model-relay-text').textContent()) || ''
+    // The receipt was read from the new transcript: only then does the chip say this.
+    expect(text, text).toMatch(/^Fresh session started from handoff mem-\d{10,}-\d+-[0-9a-f]{6}\.$/)
+    expect(logLines().filter((l) => l.ev === 'hook-persisted'), text).toEqual([])
+    expect(notes().slice(before.notes).map((n) => n.length)).toEqual([MAX_NOTE])
+    const all = starts()
+    expect(all).toHaveLength(before.starts + 1)
+    const fresh = all[all.length - 1]
+    const lines = transcript(fresh.sid!)
+    const att = lines.findIndex((l) => l.type === 'attachment' && l.attachment?.type === 'hook_additional_context' && l.attachment?.hookEvent === 'SessionStart')
+    expect(att).toBeGreaterThanOrEqual(0)
+    const ctx = (lines[att].attachment.content as string[]).join('\n')
+    expect(Buffer.byteLength(ctx, 'utf8')).toBeLessThanOrEqual(BUDGET)
+    expect(ctx).not.toContain('<persisted-output>')
+    const noteAt = ctx.indexOf(`Handoff from session ${current.sid}. Goal: the e2e relay.`)
+    expect(noteAt).toBeGreaterThanOrEqual(0)
+    const end = ctx.search(/\n\n\[termpolis-handoff-end [0-9a-f]{16}\] relay /)
+    expect(end - noteAt).toBe(MAX_NOTE)
+    expect(ctx.slice(end)).toMatch(new RegExp(`^\\n\\n\\[termpolis-handoff-end [0-9a-f]{16}\\] relay ${fresh.nonce}\\n\\nLean mode \\(on in Termpolis\\):`))
+    expect(ctx.split('Lean mode (on in Termpolis):')).toHaveLength(2)
+    expect(lines.slice(att + 1).some((l) => l.type === 'assistant' && l.message?.model !== '<synthetic>')).toBe(true)
+    expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
+
+    const off = await page.evaluate(() => (window as any).termpolis.agentIntegrationSet({ connect: true, leanMode: false }))
+    expect(off?.data?.status?.leanMode).toBe(false)
+    expect(fs.existsSync(path.join(agentHome, '.claude', 'skills', 'termpolis-lean', 'SKILL.md'))).toBe(false)
+  })
 })

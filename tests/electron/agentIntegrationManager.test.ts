@@ -161,6 +161,8 @@ describe('getAgentIntegrationStatus', () => {
       autoAllowedTools: [...MCP_TOOLS_AUTO_ALLOWED],
       trustedFolders: [],
       codexHomeTrusted: false,
+      leanMode: false,
+      leanFiles: [],
     })
     expect(s.autoAllowedTools).not.toBe(MCP_TOOLS_AUTO_ALLOWED)
     expect(readText(sb.ledgerFile)).toBe(JSON.stringify(freshLedger, null, 2) + '\n')
@@ -253,6 +255,8 @@ describe('getAgentIntegrationStatus', () => {
       autoAllowedTools: [...MCP_TOOLS_AUTO_ALLOWED],
       trustedFolders: [],
       codexHomeTrusted: false,
+      leanMode: false,
+      leanFiles: [],
     })
   })
 

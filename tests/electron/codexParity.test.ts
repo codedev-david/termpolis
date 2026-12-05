@@ -188,6 +188,36 @@ describe('buildCodexInstruction', () => {
     }
   })
 
+  // LEANMODE (1.64.0, R5): with lean mode on the rule takes the place of the answer-style steering.
+  it('lean mode: the rule follows the memory part (and the sudo line), and steering gives way to it', async () => {
+    const { LEAN_RULE } = await import('../../src/shared/leanText')
+    const { SUDO_AGENT_HINT } = await import('../../src/main/sudoAskpass')
+    expect(buildCodexInstruction(null, false, true)).toBe(`${CODEX_BASE_INSTRUCTION} ${LEAN_RULE}`)
+    expect(buildCodexInstruction(undefined, true, true)).toBe(`${CODEX_BASE_INSTRUCTION} ${SUDO_AGENT_HINT} ${LEAN_RULE}`)
+    expect(buildCodexInstruction('Be brief.', false, true)).toBe(`${CODEX_BASE_INSTRUCTION} ${LEAN_RULE}`)
+    expect(buildCodexInstruction('Be brief.', true, true)).toBe(`${CODEX_BASE_INSTRUCTION} ${SUDO_AGENT_HINT} ${LEAN_RULE}`)
+    for (const mode of ['conservative', 'balanced', 'aggressive', 'max'] as const) {
+      expect(buildCodexInstruction(steeringDirective(mode), false, true), mode).toBe(`${CODEX_BASE_INSTRUCTION} ${LEAN_RULE}`)
+    }
+    // Lean off is the third argument's default: nothing changes.
+    expect(buildCodexInstruction('Be brief.', false, false)).toBe(`${CODEX_BASE_INSTRUCTION} Be brief.`)
+  })
+
+  it('every steering mode x sudo x lean stays within the length limit and shell-safe', () => {
+    for (const mode of [null, 'conservative', 'balanced', 'aggressive', 'max'] as const) {
+      for (const sudo of [false, true]) {
+        for (const lean of [false, true]) {
+          const out = buildCodexInstruction(mode && steeringDirective(mode), sudo, lean)
+          const label = `${mode} sudo=${sudo} lean=${lean}`
+          expect(out.length, label).toBeLessThanOrEqual(CODEX_INSTRUCTION_MAX_CHARS)
+          expect(isShellSafeInstruction(out), label).toBe(true)
+          expect(out.startsWith(CODEX_BASE_INSTRUCTION), label).toBe(true)
+          expect(out.includes('Lean mode (on in Termpolis):'), label).toBe(lean)
+        }
+      }
+    }
+  })
+
   it('the base instruction is shell-safe and asks only for tools Codex runs without a prompt', () => {
     expect(isShellSafeInstruction(CODEX_BASE_INSTRUCTION)).toBe(true)
     const tools = CODEX_BASE_INSTRUCTION.match(/\bmemory_[a-z_]+/g) ?? []

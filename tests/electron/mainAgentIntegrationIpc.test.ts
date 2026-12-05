@@ -691,6 +691,21 @@ describe('agents:integration-set', () => {
     expect(H.setAgentIntegration.mock.calls[0][1]).toStrictEqual({ connect, primerHook: undefined })
   })
 
+  // LEANMODE (1.64.0): lean mode is switched through the same call (Settings, and BENCH headless).
+  it.each([true, false])('passes leanMode: %s on as given', async (leanMode) => {
+    await invoke(IPC.set, { connect: true, primerHook: true, leanMode })
+    expect(H.setAgentIntegration.mock.calls[0][1]).toStrictEqual({ connect: true, primerHook: true, leanMode })
+  })
+
+  it.each([
+    ['a string', 'true'],
+    ['a number', 1],
+    ['null', null],
+  ])('leaves leanMode out when it is %s, so the stored choice stands', async (_label, leanMode) => {
+    await invoke(IPC.set, { connect: true, primerHook: true, leanMode })
+    expect(H.setAgentIntegration.mock.calls[0][1]).toStrictEqual({ connect: true, primerHook: true })
+  })
+
   it.each([true, false])('rewrites the conductor config AFTER the manager call (connect: %s)', async (connect) => {
     await invoke(IPC.set, { connect })
     const writes = conductorWrites()
