@@ -235,6 +235,16 @@ jobs:
         shell: bash
         env: { PQS_PART: WB }
         run: npx vitest run tests/components/ps108Pqs.test.ts --retry=0 --reporter=verbose
+      # FS108 (F2 file soak, 2026-12-05): primerPointerShell.test.ts alone, under the shell Tests' unit step uses on each OS
+      # (no shell: key = pwsh on Windows, bash elsewhere), --retry=0, no coverage (one file cannot meet the gates).
+      - name: FS108 file soak (Windows, pwsh like Tests)
+        if: startsWith(inputs.label, 'FS108') && matrix.os == 'windows-latest'
+        shell: pwsh
+        run: npx vitest run tests/components/primerPointerShell.test.ts --retry=0 --reporter=verbose
+      - name: FS108 file soak (macOS and Linux, bash like Tests)
+        if: startsWith(inputs.label, 'FS108') && matrix.os != 'windows-latest'
+        shell: bash
+        run: npx vitest run tests/components/primerPointerShell.test.ts --retry=0 --reporter=verbose
       - name: PS108 sentinel after the suite
         if: always() && startsWith(inputs.label, 'PS108 ') && matrix.os == 'windows-latest'
         shell: pwsh
@@ -271,7 +281,7 @@ jobs:
         shell: pwsh
         run: Get-Content (Join-Path $env:RUNNER_TEMP 'ps108-sampler.log')
       - name: Unit tests
-        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108') && !startsWith(inputs.label, 'PQ108') && !startsWith(inputs.label, 'PQQ-') && !startsWith(inputs.label, 'PQF2') && !startsWith(inputs.label, 'PQS')
+        if: inputs.mutants == '' && !startsWith(inputs.label, 'PS108') && !startsWith(inputs.label, 'PQ108') && !startsWith(inputs.label, 'PQQ-') && !startsWith(inputs.label, 'PQF2') && !startsWith(inputs.label, 'PQS') && !startsWith(inputs.label, 'FS108')
         shell: bash
         env:
           FILES: ${{ inputs.files }}
