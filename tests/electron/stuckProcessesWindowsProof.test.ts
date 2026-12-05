@@ -23,7 +23,7 @@ import { describe, it, expect } from 'vitest'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { INCOMPLETE_WARNING, classifyStuckProcesses, killStuckProcesses, scanStuckProcesses } from '../../src/main/stuckProcesses'
+import { INCOMPLETE_WARNING, classifyProcesses, classifyStuckProcesses, killStuckProcesses, scanStuckProcesses } from '../../src/main/stuckProcesses'
 
 const onRunner = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
 
@@ -66,6 +66,7 @@ function diagReading(label: string, ids: DiagIds, snap: Snap, cls: Cls, aliveBef
   // WMI CreationDate precision: how many start times are whole seconds, and how parent/child start times compare.
   let whole = 0
   let dated = 0
+  const pairs: { child: (typeof snap.procs)[number]; holder: (typeof snap.procs)[number]; d: number }[] = []
   const parentYounger: Record<string, number> = { '0-1': 0, '1-16': 0, '16-100': 0, '100-2000': 0, '>2000': 0 }
   for (const p of snap.procs) {
     if (p.created > 0) {
@@ -76,7 +77,29 @@ function diagReading(label: string, ids: DiagIds, snap: Snap, cls: Cls, aliveBef
     if (!par || par.pid === p.pid || !(p.created > 0) || !(par.created > p.created)) continue
     const d = par.created - p.created
     parentYounger[d <= 1 ? '0-1' : d <= 16 ? '1-16' : d <= 100 ? '16-100' : d <= 2000 ? '100-2000' : '>2000']++
+    pairs.push({ child: p, holder: par, d })
   }
+  // D3: every pair whose recorded parent started after the child. "Zero tolerance" re-classifies this same snapshot
+  // with only this child's parent link cut (ppid -1, which no process holds), the way liveParent would cut it with no
+  // tolerance, and reads whether the child then lands on an orphaned row; withTol is its row as the app has it now.
+  const ownerOf = (c: Cls, pid: number) => {
+    const r = c.rows.find((x) => x.pid === pid) ?? c.rows.find((x) => x.tree.includes(pid))
+    return r ? { root: r.pid, rootName: r.name, owner: r.owner, category: r.category, stuck: r.stuck } : null
+  }
+  const pairOut = pairs.map(({ child, holder: h, d }) => {
+    const cut = { ...snap, procs: snap.procs.map((q) => (q.pid === child.pid ? { ...q, ppid: -1 } : q)) }
+    const zero = classifyProcesses(cut, { selfPid: cls.selfPid })
+    const zeroRow = ownerOf(zero, child.pid)
+    return {
+      child: { pid: child.pid, name: child.name, created: child.created, exe: child.exe ?? null, scope: child.scope },
+      holder: { pid: h.pid, name: h.name, created: h.created, exe: h.exe ?? null, scope: h.scope },
+      deltaMs: d,
+      sameExe: (child.exe ?? '').toLowerCase() === (h.exe ?? '').toLowerCase() && !!child.exe,
+      withTol: ownerOf(cls, child.pid),
+      zeroTol: zeroRow,
+      orphanAtZeroTol: zeroRow !== null && zeroRow.owner === 'orphaned' && zeroRow.root === child.pid,
+    }
+  })
   const rec = (p: typeof o1) => (p ? { pid: p.pid, ppid: p.ppid, name: p.name, created: p.created, scope: p.scope, exe: p.exe ?? null } : null)
   const out = {
     label,
@@ -89,13 +112,14 @@ function diagReading(label: string, ids: DiagIds, snap: Snap, cls: Cls, aliveBef
     total: snap.seen ?? snap.procs.length,
     takenAt: snap.takenAt,
     o1Rec: rec(o1),
-    holder: holder && o1 ? { ...rec(holder), deltaMs: holder.created - o1.created, cmd: holder.cmd.slice(0, 160) } : null,
+    holder: holder && o1 ? { ...rec(holder), deltaMs: holder.created - o1.created } : null,
     o1Row: row ? { category: row.category, owner: row.owner, reasons: row.reasons, stuck: row.stuck, treeSize: row.tree.length } : null,
     containing: containing ? { pid: containing.pid, name: containing.name, category: containing.category, owner: containing.owner, treeSize: containing.tree.length } : null,
     o2Rec: rec(o2),
     o2Row: o2Row ? { category: o2Row.category, owner: o2Row.owner, stuck: o2Row.stuck } : null,
     createdPrecision: { dated, wholeSeconds: whole, sampleO1: o1?.created ?? null },
     parentYounger,
+    pairs: pairOut,
   }
   console.log(`[psorphan] ${JSON.stringify(out)}`)
   return out
