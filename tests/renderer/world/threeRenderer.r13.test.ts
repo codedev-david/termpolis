@@ -25,7 +25,7 @@ vi.mock('three/examples/jsm/postprocessing/OutputPass.js', async () => ({ Output
 
 const h = withHarness()
 
-// R13MEM (R13WORKER demo arm M, test-only, side branch, never merges). After each test: the heap, its limit, and the
+// R13MEM (R13WORKER demo arm F, test-only, side branch, never merges). After each test: the heap, its limit, and the
 // calls still recorded by every performance.now spy this file's tests made (vitest keeps every spy it ever made).
 type R13MemSpy = { mock: { calls: unknown[] } }
 const r13memSpies = new Set<R13MemSpy>()
@@ -39,8 +39,9 @@ afterEach((ctx) => {
   const nowCalls = r13memCalls()
   const mem = process.memoryUsage()
   const heap = r13memHeap()
+  vi.clearAllMocks() // arm F: the fix, every registered mock's recorded calls dropped
   console.log(`R13MEM ${JSON.stringify({
-    arm: 'M', i: r13memI++, test: ctx.task.name.slice(0, 70), heapUsed: r13memMb(mem.heapUsed), limit: r13memMb(heap.heap_size_limit),
+    arm: 'F', i: r13memI++, test: ctx.task.name.slice(0, 70), heapUsed: r13memMb(mem.heapUsed), limit: r13memMb(heap.heap_size_limit),
     total: r13memMb(heap.total_heap_size), rss: r13memMb(mem.rss), maxRss: Math.round(process.resourceUsage().maxRSS / 1024),
     nowCalls, nowCallsAfter: r13memCalls(), spies: r13memSpies.size,
   })}`)
