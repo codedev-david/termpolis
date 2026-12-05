@@ -7,6 +7,8 @@
 // view (Opus R14-1); the pick's scans of a ray's hits are spread over steps as their sort is (Codex R15 Medium, Opus
 // R14-3); the merge's order of tied hits is read as the pick reads them (Codex R15 Low, Opus R14-4); and a search waits
 // out a divider's drag (Codex R15 Medium and Opus R14-2, as designed by the lead's ruling).
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -1453,4 +1455,170 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
       vi.useRealTimers()
     }
   })
+})
+
+describe("M1b, the lead's survivor again-no-aim: the probe camera is aimed by its own probe alone, so a probe's ray aimed again after a yield (castSteps's again) is on that probe's aim", () => {
+  // The argument, pinned: again() aims the probe camera (endsHidden's aim) and then the shared ray from it. The shared
+  // ray is moved between a probe's steps by a pick (Round 15's tests); the probe camera is not: it is written only by
+  // endsHidden's aim (its lens, place, up and look) and fitOverviewFrom's far and near (which aim does not set, and a
+  // ray's direction does not depend on); the steps of a search are those of the one run under way (sliceOf, from
+  // lineShot or lookSlice), a new run only with the one before dropped or begun over (onePose: a fresh endsHidden aims
+  // it first); and lens reads the view's size, which onePose checks before every step. So the aim() in again re-aims a
+  // camera nothing else has moved. A change to any of these sites makes the first test fail: look at the argument again.
+  const ENGINE = join(__dirname, '../../../src/renderer/src/world/engine')
+  /** A file's lines, comments blanked (r13's rule), each with the named functions it stands in, outermost first. */
+  const read = (file: string): { line: string; at: string }[] => {
+    const raw = readFileSync(join(ENGINE, file), 'utf8').replace(/\r\n/g, '\n')
+    const lines = raw.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/(^|[^:'"`\\])\/\/[^\n]*/g, (c, pre: string) => pre + ' '.repeat(c.length - pre.length)).split('\n')
+    const NAMED = /^(?:export )?(?:function\*? (\w+)[<(]|const (\w+) = (?:\(|function))/
+    return lines.map((l, i) => {
+      const names: string[] = []
+      let min = l.search(/\S/)
+      for (let j = i - 1; j >= 0 && min > 0; j--) {
+        const s = lines[j]
+        if (!s.trim()) continue
+        const ind = s.search(/\S/)
+        if (ind >= min) continue
+        min = ind
+        const m = s.trim().match(NAMED)
+        if (m) names.push(m[1] ?? m[2])
+      }
+      return { line: l.trim(), at: names.filter((n) => n !== 'createThreeRenderer' && n !== 'buildThreeRenderer').reverse().join('.') || '(the renderer)' }
+    })
+  }
+  const sites = (file: string, re: RegExp): string[] => read(file).filter((l) => re.test(l.line)).map((l) => `${l.at}: ${l.line}`)
+
+  it('static: the probe camera is written only by endsHidden\'s aim and the far/near loop, castSteps only reads its camera, no up is written but the probe\'s, and a search is stepped only from lineShot\'s and lookSlice\'s slices', () => {
+    const why = 'the probe camera\'s sites changed: look at the again-no-aim argument (castSteps\'s again) again, then this table'
+    expect(sites('threeRenderer.ts', /\bscout\b/).sort(), why).toEqual([
+      '(the renderer): const scout = new THREE.PerspectiveCamera(BASE_FOV, 1, camera.near, camera.far)',
+      'fitOverviewFrom: for (const cam of [camera, scout]) {',
+      'endsHidden.aim: lens(scout, a)',
+      'endsHidden.aim: scout.position.copy(eye)',
+      'endsHidden.aim: scout.up.copy(camera.up)',
+      'endsHidden.aim: scout.lookAt(target)',
+      'endsHidden.aim: scout.updateMatrixWorld()',
+      'endsHidden: scoutPt.copy(p).project(scout)',
+      'endsHidden: const hit = yield* castSteps(scout, x, y, objs, aim)',
+    ].sort())
+    // The far/near loop writes the planes only.
+    const src = read('threeRenderer.ts').map((l) => l.line)
+    const loop = src.indexOf('for (const cam of [camera, scout]) {')
+    expect(src.slice(loop + 1, loop + 5), why).toEqual(['cam.far = far', 'cam.near = far * NEAR_PER_FAR', 'cam.updateProjectionMatrix()', '}'])
+    // castSteps aims the shared ray from its camera and writes nothing of it.
+    expect(sites('threeRenderer.ts', /\bcam\b/).filter((s) => s.startsWith('castSteps')).sort(), why).toEqual([
+      'castSteps.again: ray.setFromCamera(mouse, cam)',
+      'castSteps.cast: ray.setFromCamera(mouse, cam)',
+    ])
+    // The probe's up is the camera's, and no up in the engine is written but the probe's.
+    const ups = readdirSync(ENGINE).filter((f) => f.endsWith('.ts')).flatMap((f) => sites(f, /\.up\.(copy|set|applyQuaternion|applyAxisAngle|applyMatrix4|normalize|negate)\(|\.up\s*=[^=]/).map((s) => `${f} ${s}`))
+    expect(ups, why).toEqual(['threeRenderer.ts endsHidden.aim: scout.up.copy(camera.up)'])
+    // A search's steps: the run lineShot starts (in its own task) and the run under way (lookSlice), each through
+    // sliceOf; onePose steps the run it began, drain only a pick's scans.
+    expect(sites('threeRenderer.ts', /\.next\(\)|(?<!function )\b(sliceOf|drain)[<(]|\blooking = /).sort(), why).toEqual([
+      'dropLook: looking = null',
+      'drain: const r = run.next()',
+      'lineShot: const out = sliceOf(run, t0 + (recheck ? lookSliceMs : lookShotMs), 0)',
+      'lineShot: looking = { e, key, run, best: !recheck && !best.shot ? best : null, paused: false, state }',
+      'lookSlice: const out = sliceOf(l.run, start + lookSliceMs, 1)',
+      'lookSlice: looking = null',
+      'onePose: const r = run.next()',
+      'rayHit: return drain(pickOf(ray.intersectObjects(objs, false), aim))',
+      'sliceOf: const r = run.next()',
+    ].sort())
+    // lineShot drops the search under way before it keeps a new one.
+    const at = src.indexOf('looking = { e, key, run, best: !recheck && !best.shot ? best : null, paused: false, state }')
+    expect(src[at - 1], why).toMatch(/^dropLook\(\)/)
+  })
+
+  it('a search paused inside a crowded probe: no frame or pick between two of its steps moves the probe camera, and once another line is framed no step aims it at the line before', () => {
+    fakeTimers()
+    let onStep = (): void => {}
+    const { r } = setup(800, 0, 0, { lookUnits: 3000, lookStep: () => { onStep() } }, lines())
+    const thing = new THREE.Object3D()
+    const nowhere = new THREE.Vector3()
+    // More hits than a step holds before any real one: a probe's sort and scans run on over steps, each step after the
+    // first beginning with again().
+    const crowd = Array.from({ length: 3100 }, (_, i) => ({ distance: 1e-9 * (i + 1), point: nowhere, object: thing }) as THREE.Intersection)
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const from = THREE.Raycaster.prototype.setFromCamera
+    const look = THREE.Object3D.prototype.lookAt
+    let picking = false
+    let main: THREE.Camera | null = null
+    const probeCams = new Set<THREE.Camera>()
+    let probed = false
+    let phase: 'e' | 'g' = 'e'
+    const looks: { o: THREE.Object3D; z: number; phase: 'e' | 'g' }[] = []
+    const spies = [
+      vi.spyOn(THREE.Raycaster.prototype, 'setFromCamera').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof from>) {
+        if (picking) main = a[1]
+        else {
+          probeCams.add(a[1])
+          probed = true
+        }
+        return from.apply(this, a)
+      } as typeof from),
+      vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+        const real = cast.apply(this, a)
+        return picking ? real : [...crowd, ...real]
+      } as typeof cast),
+      vi.spyOn(THREE.Object3D.prototype, 'lookAt').mockImplementation(function (this: THREE.Object3D, ...a: Parameters<typeof look>) {
+        if (main && this !== main && (this as THREE.PerspectiveCamera).isPerspectiveCamera) looks.push({ o: this, z: a[0] instanceof THREE.Vector3 ? a[0].z : (a[2] as number), phase })
+        return look.apply(this, a)
+      } as typeof look),
+    ]
+    let probes = 0
+    let due = false
+    onStep = () => {
+      if (phase === 'e' && probed && ++probes >= 2) due = true // the step ended inside a probe's sort or scans
+      probed = false
+    }
+    const probe = (): THREE.PerspectiveCamera | null => (probeCams.size === 1 ? ([...probeCams][0] as THREE.PerspectiveCamera) : null)
+    const pose = (): number[] => {
+      const s = probe()
+      return s ? [...s.matrixWorld.elements, s.fov, s.aspect, s.view?.offsetX ?? 0, s.view?.offsetY ?? 0, s.view?.fullWidth ?? 0, s.view?.fullHeight ?? 0] : []
+    }
+    try {
+      picking = true
+      r.pick(10, 10) // the renderer's own camera, learned
+      picking = false
+      expect(main).not.toBeNull()
+      void r.frame(['e'], true)
+      let idle = 0
+      let i = 0
+      let moved = 0
+      for (; i < 20000 && idle < 2; i++) {
+        const before = pose()
+        h.frames.step()
+        picking = true
+        r.pick(10, 10) // the pointer over the canvas's corner: the shared ray aimed there
+        picking = false
+        if (pose().some((v, k) => v !== before[k])) moved++
+        if (due && phase === 'e') {
+          phase = 'g'
+          void r.frame(['g'], true) // framed while e's search waits inside a probe
+        }
+        idle = vi.getTimerCount() === 0 ? idle + 1 : 0
+        vi.advanceTimersByTime(1)
+      }
+      expect(i).toBeLessThan(20000) // the search ended
+      expect(phase).toBe('g') // g was framed inside a probe of e's
+      expect(probeCams.size).toBe(1) // one probe camera, never the renderer's
+      expect([...probeCams][0]).not.toBe(main)
+      expect(moved, 'a frame drawn or a pick between two steps of a search moved the probe camera').toBe(0)
+      expect(looks.every((l) => l.o === probe())).toBe(true)
+      const e = looks.filter((l) => l.phase === 'e')
+      const g = looks.filter((l) => l.phase === 'g')
+      expect(e.length).toBeGreaterThan(0)
+      expect(g.length).toBeGreaterThan(0)
+      for (const l of e) expect(l.z).toBeGreaterThan(-150) // e's looks, round z 0
+      for (const l of g) expect(l.z, 'a step after g was framed aimed the probe camera at line e: the search before ran on').toBeLessThan(-150)
+      h.frames.run(400)
+      expect(r.getCamera().target[2]).toBeLessThan(-150) // g's look, e's never landed
+    } finally {
+      for (const s of spies) s.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  }, 120_000) // a whole search, each probe crowded: about Round 15's
 })
