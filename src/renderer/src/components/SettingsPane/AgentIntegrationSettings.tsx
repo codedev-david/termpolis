@@ -7,6 +7,7 @@ import type {
 } from '../../../../shared/agentIntegration'
 import { noteAgentAnswerSaved } from '../AgentIntegration/AgentReviewModal'
 import { AgentWritesList, PRIMER_HOOK_LABEL, PROMPT_HOOK_LABEL, homeFromStatus, tildify } from '../AgentIntegration/AgentWritesList'
+import { LEAN_CODEX_USER_SET, LEAN_MODE_HELP, LEAN_MODE_LABEL, LEAN_NEEDS_CONNECT, LEAN_NEEDS_HOOK } from '../../../../shared/leanText'
 
 // Settings ▸ Agent Integration: what Termpolis has written into the Claude Code, Codex and
 // Gemini / Antigravity CLI configs, and the switch that connects or disconnects them. Main applies each change
@@ -140,6 +141,8 @@ export function AgentIntegrationSettings() {
   }
 
   const home = homeFromStatus(status)
+  // Lean mode needs the agents connected and the memory hook on, which carries its rule.
+  const leanNote = !status.connected ? LEAN_NEEDS_CONNECT : !status.primerHook ? LEAN_NEEDS_HOOK : null
   const unreviewed = status.consent === null && status.legacyDetected
   const summary = unreviewed
     ? 'Connected by an earlier version — not yet reviewed'
@@ -196,6 +199,27 @@ export function AgentIntegrationSettings() {
             <span className="text-xs text-[#9ca3af]" data-testid="agent-integration-prompt-hook-new">
               New in 1.55: off until you turn it on. It searches memory with your first prompt, secrets removed, and adds at most six notes.
             </span>
+          )}
+        </span>
+      </label>
+
+      <label className={`flex items-start gap-3 p-3 border border-[#3c3c3c] rounded bg-[#252526] ${leanNote === null ? 'cursor-pointer' : 'opacity-50'}`}>
+        <input
+          type="checkbox"
+          checked={status.leanMode === true}
+          disabled={leanNote !== null || busy}
+          onChange={e => { void apply({ connect: true, leanMode: e.target.checked }) }}
+          className="mt-0.5 w-4 h-4 accent-[#22D3EE]"
+          data-testid="agent-integration-lean-mode"
+        />
+        <span className="flex flex-col gap-1">
+          <span className="text-sm">{LEAN_MODE_LABEL}</span>
+          <span className="text-xs text-[#9ca3af] leading-relaxed" data-testid="agent-integration-lean-help">{LEAN_MODE_HELP}</span>
+          {leanNote !== null && (
+            <span className="text-xs text-[#e5c07b]" data-testid="agent-integration-lean-note">{leanNote}</span>
+          )}
+          {status.leanMode && status.leanCodexUserSet && (
+            <span className="text-xs text-[#9ca3af]" data-testid="agent-integration-lean-codex">{LEAN_CODEX_USER_SET}</span>
           )}
         </span>
       </label>
