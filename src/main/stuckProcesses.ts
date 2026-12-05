@@ -1618,14 +1618,14 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
   // 3. Every other headless agent, alive or not — "what is running without a window?"
   for (const p of sorted) {
     if (!open(p) || info(p.pid).headless === null) continue
-    if (hasAncestor(p, (a) => !protectedPids.has(a.pid) && info(a.pid).headless !== null)) continue
+    // MUTANT: defer disabled
     addRow(p, treeOf(p.pid))
   }
 
   // 4. Git that has run for half an hour and is not waiting on a pager or an editor.
   for (const p of sorted) {
     if (!info(p.pid).git || !open(p) || age(p) < GIT_LONG_RUNNING_MS) continue
-    if (hasAncestor(p, (a) => !protectedPids.has(a.pid) && info(a.pid).git)) continue
+    // MUTANT: defer disabled
     const tree = treeOf(p.pid)
     if (tree.some(attended)) continue
     addRow(p, tree)
