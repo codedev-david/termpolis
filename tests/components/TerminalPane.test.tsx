@@ -1591,13 +1591,15 @@ describe('TerminalPane', () => {
       return feed
     }
     // AUTORELAY (1.63.6): main reads each pane's own transcript and says when its context reached 120k tokens at a
-    // clean turn end (relayMain.contextTick), once per session.
+    // clean turn end (relayMain.contextTick), once per session, and (T4 run 6) when Claude compacted it.
+    type ContextNote = { terminalId: string; sessionId: string; context: number; compacted?: boolean }
     function contextFeed() {
-      const feed: { send?: (p: { terminalId: string; sessionId: string; context: number }) => void } = {}
-      ;(window as any).termpolis.onRelayContext = vi.fn((cb: (p: { terminalId: string; sessionId: string; context: number }) => void) => { feed.send = cb; return () => {} })
+      const feed: { send?: (p: ContextNote) => void } = {}
+      ;(window as any).termpolis.onRelayContext = vi.fn((cb: (p: ContextNote) => void) => { feed.send = cb; return () => {} })
       return feed
     }
     const LONG = { terminalId: 'term-1', sessionId: 'a1b2c3d4-0000-4000-8000-000000000001', context: 120_000 }
+    const COMPACTED: ContextNote = { terminalId: 'term-1', sessionId: 'a1b2c3d4-0000-4000-8000-000000000001', context: 9_400, compacted: true }
     const typeLine = (line: string) => { for (const ch of line) act(() => { mockOnDataCb?.(ch) }); act(() => { mockOnDataCb?.('\r') }) }
 
     // AUTORELAY (1.63.6): the fresh session starts by itself; the badge is status only. Main's relay calls are
@@ -1606,7 +1608,7 @@ describe('TerminalPane', () => {
     const OLD = 'a1b2c3d4-0000-4000-8000-000000000001'
     const NONCE = 'N0nce' + 'a'.repeat(27)
     const CLEAN = { known: true, sessionId: OLD, context: 150_000, turnEnded: true, queued: 0, live: [], busy: false, firstCalls: [], lastCalls: [] }
-    const RELAY_CALLS = ['relayReady', 'relayBusy', 'relayPrepare', 'relayReceipt', 'relayCancel', 'relayKeep'] as const
+    const RELAY_CALLS = ['relayReady', 'relayWatch', 'relayBusy', 'relayPrepare', 'relayReceipt', 'relayCancel', 'relayKeep'] as const
     function relayApi(over: Record<string, unknown> = {}) {
       const api = {
         relayReady: vi.fn(async (_accountId?: string) => ({ ok: true })),
@@ -1642,15 +1644,18 @@ describe('TerminalPane', () => {
     it('after a compaction the fresh session counts down from 10 s, and Not now stops it with nothing typed', async () => {
       vi.useFakeTimers()
       const api = relayApi()
-      const feed = firstPromptFeed()
+      const feed = contextFeed()
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      act(() => feed.send?.({ ...COMPACTED, terminalId: 'other' }))
+      await tick()
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      act(() => feed.send?.(COMPACTED))
       await tick()
       expect(relayPhase()).toBe('countdown')
       expect(relayText()).toBe('Compacted. Fresh session in 10 s.')
-      expect(screen.getByTestId('model-reroute-chip').textContent).toContain('Continue on Haiku?')
-      expect(api.relayReady).toHaveBeenCalledWith(undefined)
+      // Asked for this pane: the relay starts only where main follows the pane's transcript (T4 run 6).
+      expect(api.relayReady).toHaveBeenCalledWith(undefined, 'term-1')
       expect(screen.queryByTestId('model-relay-dismiss')).toBeNull()
       await tick(1_000)
       expect(relayText()).toBe('Compacted. Fresh session in 9 s.')
@@ -1723,7 +1728,6 @@ describe('TerminalPane', () => {
       setAutoRelayOn(false)
       const api = relayApi()
       const feed = contextFeed()
-      const first = firstPromptFeed()
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.({ ...LONG, context: 131_400 }))
@@ -1733,7 +1737,7 @@ describe('TerminalPane', () => {
       expect(screen.queryByTestId('model-relay-notnow')).toBeNull()
       fireEvent.click(screen.getByTestId('model-relay-dismiss'))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      act(() => feed.send?.(COMPACTED))
       expect(relayText()).toBe('Compacted. Automatic fresh session is off (Settings ▸ Token Savings).')
       await tick(60_000)
       expect(api.relayReady).not.toHaveBeenCalled()
@@ -1780,8 +1784,8 @@ describe('TerminalPane', () => {
         const sent = sentData()
         expect(sent[0].startsWith(PASTE)).toBe(true)
         expect(sent[sent.length - 1]).toBe(nonceLine(FLAGS))
-        // A Claude started by hand runs on the default profile: no account is named.
-        expect(api.relayReady).toHaveBeenCalledWith(undefined)
+        // A Claude started by hand runs on the default profile: no account is named; the pane is.
+        expect(api.relayReady).toHaveBeenCalledWith(undefined, 'term-1')
         expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
       } finally {
         ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
@@ -1809,11 +1813,10 @@ describe('TerminalPane', () => {
     it.each([['swarm', { isSwarm: true }], ['conductor', { isConductor: true }]])('a %s pane never relays', (_kind, flag) => {
       const api = relayApi()
       const feed = contextFeed()
-      const first = firstPromptFeed()
       withClaudeTerminal(`${FLAGS} --model opus`, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: `${FLAGS} --model opus`, ...flag }] })
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.(LONG))
-      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      act(() => feed.send?.(COMPACTED))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
       expect(api.relayReady).not.toHaveBeenCalled()
     })
@@ -1942,7 +1945,6 @@ describe('TerminalPane', () => {
       exitPrints(`Saved the handoff as ${ID}`)
       const api = relayApi()
       const feed = contextFeed()
-      const first = firstPromptFeed()
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.(LONG))
@@ -1952,7 +1954,7 @@ describe('TerminalPane', () => {
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
       expect(api.relayCancel).not.toHaveBeenCalled()
       // the compaction is the second trigger
-      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      act(() => feed.send?.(COMPACTED))
       await tick()
       expect(relayText()).toBe('Compacted. Fresh session in 10 s.')
       await runAll()
@@ -2038,10 +2040,9 @@ describe('TerminalPane', () => {
       setAutoRelayOn(false)
       relayApi()
       const feed = contextFeed()
-      const first = firstPromptFeed()
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
-      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      act(() => feed.send?.(COMPACTED))
       expect(relayText()).toBe('Compacted. Automatic fresh session is off (Settings ▸ Token Savings).')
       fireEvent.click(screen.getByTestId('model-relay-dismiss'))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
@@ -2063,6 +2064,73 @@ describe('TerminalPane', () => {
       withClaudeTerminal(undefined)
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+    })
+
+    // T4 run 6: the prompt hook is not installed everywhere (a legacy ledger), so a compaction is read from the
+    // transcript (COMPACTED above). The prompt hook's own after-compaction flag still offers the model, never a relay.
+    it('the first prompt after a compaction offers the model only; the relay waits for the transcript to say so', async () => {
+      vi.useFakeTimers()
+      const api = relayApi()
+      const first = firstPromptFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      await tick(60_000)
+      expect(screen.getByTestId('model-reroute-chip').textContent).toContain('Continue on Haiku?')
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(api.relayReady).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    // T4 run 6: a Claude pane whose transcript main does not follow could never relay. Its badge says so a minute in,
+    // and the pane goes on being asked every 30 s while Claude is in it, so the notice goes once main follows it.
+    const NOT_WATCHING = { ok: false, reason: 'not-watching' }
+    const WATCH_TEXT = "No automatic fresh session. Termpolis can't see this Claude session's transcript, so it can't tell when Claude is at a clean point."
+    it('a Claude pane main does not follow says so on its badge a minute in, asked for this pane, until main follows it', async () => {
+      vi.useFakeTimers()
+      let answer: unknown = NOT_WATCHING
+      const watch = vi.fn(async (_a: string | undefined, _t: string) => answer)
+      const api = relayApi({ relayWatch: watch })
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      const view = render(<TerminalPane {...defaultProps} />)
+      await tick(59_999)
+      expect(watch).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      await tick(1)
+      expect(watch.mock.calls).toEqual([[undefined, 'term-1']])
+      expect(relayPhase()).toBe('not-ready')
+      expect(relayText()).toBe(WATCH_TEXT)
+      await tick(30_000)
+      expect(watch).toHaveBeenCalledTimes(2)
+      answer = { ok: true }
+      await tick(30_000)
+      expect(watch).toHaveBeenCalledTimes(3)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      // Still asked while Claude is here; never once the pane is gone.
+      answer = NOT_WATCHING
+      await tick(30_000)
+      expect(relayText()).toBe(WATCH_TEXT)
+      view.unmount()
+      await tick(120_000)
+      expect(watch).toHaveBeenCalledTimes(4)
+      expect(api.relayReady).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['a swarm pane', () => withClaudeTerminal(`${FLAGS} --model opus`, { terminals: [{ id: 'term-1', isSwarm: true, agentCommand: `${FLAGS} --model opus` }] })],
+      ['a conductor pane', () => withClaudeTerminal(`${FLAGS} --model opus`, { terminals: [{ id: 'term-1', isSwarm: false, isConductor: true, agentCommand: `${FLAGS} --model opus` }] })],
+      ['Automatic fresh session off', () => { setAutoRelayOn(false); withClaudeTerminal(`${FLAGS} --model opus`) }],
+      ['a pane not running Claude', () => withClaudeTerminal(undefined)],
+    ])('%s is never asked and shows no notice', async (_kind, setup) => {
+      vi.useFakeTimers()
+      const watch = vi.fn(async () => NOT_WATCHING)
+      relayApi({ relayWatch: watch })
+      setup()
+      render(<TerminalPane {...defaultProps} />)
+      await tick(150_000)
+      expect(watch).not.toHaveBeenCalled()
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
     })
 

@@ -445,6 +445,95 @@ describe('the context trigger', () => {
   })
 })
 
+describe('a compaction starts the relay, read from the transcript (T4 run 6)', () => {
+  // A profile connected the legacy way has no PostCompact hook: the compact_boundary line Claude Code writes is the
+  // only sign of a compaction, and main reads it with the context.
+  const turn = (id: string, context: number): unknown => ({ type: 'assistant', message: { id, model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: 1, cache_read_input_tokens: context - 1, cache_creation_input_tokens: 0, output_tokens: 5 } } })
+  const user = (content: unknown): unknown => ({ type: 'user', message: { content } })
+  const boundary = (at: number, trigger = 'manual', postTokens: unknown = 9_000): unknown => ({ type: 'system', subtype: 'compact_boundary', timestamp: new Date(at).toISOString(), compactMetadata: { trigger, preTokens: 140_000, postTokens } })
+  const summary = (): unknown => ({ type: 'user', isCompactSummary: true, message: { content: 'This session is being continued from a previous conversation.' } })
+  let sent: Array<[string, unknown]>
+  const send = (channel: string, payload: unknown): void => { sent.push([channel, payload]) }
+  beforeEach(() => { sent = [] })
+
+  it('one made after the pane was named starts it once, with the context it left, and is logged', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', 60_000)))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.contextTick()).toEqual([])
+    appendFileSync(f, jl(boundary(6_000), summary(), user('<command-name>/compact</command-name>'), user('<local-command-stdout>Compacted </local-command-stdout>')))
+    const t = { terminalId: 'term-1', sessionId: 'sid-1', context: 9_000, compacted: true }
+    expect(await m.contextTick()).toEqual([t])
+    expect(sent).toEqual([['relay:context', t]])
+    expect(await m.contextTick()).toEqual([])
+    expect(logLines()).toEqual([{ at: new Date(5_000).toISOString(), event: 'compacted', terminalId: 'term-1', sessionId: 'sid-1', context: 9_000 }])
+  })
+
+  it('one in the transcript from before the pane was named starts nothing, nor does one with no time', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', 60_000), boundary(4_000), summary(), turn('m2', 9_500), { ...(boundary(0) as object), timestamp: 'x' }))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.contextTick()).toEqual([])
+    // Only one made later.
+    appendFileSync(f, jl(user('more'), turn('m3', 30_000), boundary(7_000, 'auto', 4_000), summary()))
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 4_000, compacted: true }])
+  })
+
+  it('a session that already started a relay at 120k still starts one at its compaction; two at once start one', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', 130_000)))
+    const m = mk({ send })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 130_000 }])
+    appendFileSync(f, jl(boundary(6_000), summary(), boundary(6_500, 'manual', 8_000), summary()))
+    expect(await m.contextTick()).toEqual([{ terminalId: 'term-1', sessionId: 'sid-1', context: 8_000, compacted: true }])
+    expect(sent).toHaveLength(2)
+  })
+
+  it('a pane that moves to another session while it is read is not started from the old one\'s compaction', async () => {
+    const a = join(dir, 'sid-a.jsonl')
+    const b = join(dir, 'sid-b.jsonl')
+    writeFileSync(a, jl(user('go'), boundary(6_000), summary()))
+    writeFileSync(b, jl(user('go')))
+    let m: ReturnType<typeof mk> | null = null
+    m = mk({ send, probeRead: async (file, from, max) => { if (file === a) m!.noteTranscript('term-1', 'sid-b', b); return readFrom(file, from, max) } })
+    m.noteTranscript('term-1', 'sid-a', a)
+    expect(await m.contextTick()).toEqual([])
+    expect(sent).toEqual([])
+  })
+})
+
+describe('readiness of one pane', () => {
+  it('is the profile\'s answer first, then whether main follows the pane\'s transcript', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl({ type: 'user', message: { content: 'go' } }))
+    const m = mk()
+    expect(await m.ready('acc-1', 'term-1')).toEqual({ ok: false, reason: 'not-watching' })
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.ready('acc-1', 'term-1')).toEqual({ ok: true })
+    ready.mockResolvedValueOnce({ ok: false, reason: 'no-hook' } as never)
+    expect(await m.ready('acc-1', 'term-1')).toEqual({ ok: false, reason: 'no-hook' })
+    expect(ready.mock.calls).toEqual([['acc-1'], ['acc-1'], ['acc-1']])
+    // A transcript that has gone (or cannot be read) is not watched.
+    rmSync(f)
+    expect(await m.ready('acc-1', 'term-1')).toEqual({ ok: false, reason: 'not-watching' })
+    // No pane named, or not a string: the account's answer alone.
+    expect(await m.ready('acc-1')).toEqual({ ok: true })
+    expect(await m.ready('acc-1', 7)).toEqual({ ok: true })
+  })
+
+  it('whether the named transcript can be read is what decides it', async () => {
+    const m = mk({ canRead: async () => false })
+    m.noteTranscript('term-1', 'sid-1', join(dir, 'sid-1.jsonl'))
+    expect(await m.ready(undefined, 'term-1')).toEqual({ ok: false, reason: 'not-watching' })
+    const ok = mk({ canRead: async () => true })
+    ok.noteTranscript('term-1', 'sid-1', join(dir, 'sid-1.jsonl'))
+    expect(await ok.ready(undefined, 'term-1')).toEqual({ ok: true })
+  })
+})
+
 describe('IPC', () => {
   it('registers the six channels and passes their arguments through', async () => {
     const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>()
@@ -452,6 +541,8 @@ describe('IPC', () => {
     m.register({ handle: (ch, fn) => { handlers.set(ch, fn) } })
     expect([...handlers.keys()].sort()).toEqual(['relay:busy', 'relay:cancel', 'relay:keep', 'relay:prepare', 'relay:ready', 'relay:receipt'])
     expect(await handlers.get('relay:ready')!(null, 'acc')).toEqual({ ok: true })
+    // A pane named: readiness of that pane (T4 run 6).
+    expect(await handlers.get('relay:ready')!(null, 'acc', 'term-1')).toEqual({ ok: false, reason: 'not-watching' })
     expect(await handlers.get('relay:busy')!(null, 'term-1')).toEqual(UNKNOWN_PANE)
     const prep = await handlers.get('relay:prepare')!(null, 'term-1', ID, 'sid-old', '1000') as { ok: true; nonce: string }
     expect(prep.ok).toBe(true)

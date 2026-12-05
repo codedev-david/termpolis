@@ -1346,6 +1346,10 @@ describe('preload: accounts (Settings ▸ Accounts)', () => {
     const cases: Array<[() => unknown, unknown[]]> = [
       [() => t.relayReady!('acc_1'), ['relay:ready', 'acc_1']],
       [() => t.relayReady!(), ['relay:ready', undefined]],
+      [() => t.relayReady!('acc_1', 'term-1'), ['relay:ready', 'acc_1', 'term-1']],
+      [() => t.relayReady!(undefined, 'term-1'), ['relay:ready', undefined, 'term-1']],
+      [() => t.relayWatch!('acc_1', 'term-1'), ['relay:ready', 'acc_1', 'term-1']],
+      [() => t.relayWatch!(undefined, 'term-1'), ['relay:ready', undefined, 'term-1']],
       [() => t.relayBusy!('t1'), ['relay:busy', 't1']],
       [() => t.relayPrepare!('t1', 'mem-1', 'sid-old', 5), ['relay:prepare', 't1', 'mem-1', 'sid-old', 5]],
       [() => t.relayReceipt!('t1', 'n1'), ['relay:receipt', 't1', 'n1']],

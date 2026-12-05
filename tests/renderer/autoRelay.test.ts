@@ -3,10 +3,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
   runAutoRelay, runGoBack, startAutoRelay, startGoBack, cancelAutoRelay, noteRelayKey, relayViewOf, subscribeRelayViews,
-  clearRelayView, relayRunning, resetAutoRelayForTests, autoRelayOn, setAutoRelayOn, isUserKey, relayWatchingLate,
+  clearRelayView, relayRunning, resetAutoRelayForTests, autoRelayOn, setAutoRelayOn, isUserKey, relayWatchingLate, checkRelayWatch, endRelayWatch,
+  WATCH_FIRST_MS, WATCH_EVERY_MS,
   COUNTDOWN_S, CLEAN_POLL_MS, OFFER_WAIT_MS, SETTLE_WAIT_MS, RECEIPT_WAIT_MS, RECEIPT_POLL_MS, AUTO_RELAY_KEY,
   DIALOG_BOUND_MS, DIALOG_BOUND_TEXT, DIALOG_TEXT,
-  type AutoRelayDeps, type GoBackDeps, type RelayView, type RelayResume,
+  type AutoRelayDeps, type GoBackDeps, type RelayView, type RelayResume, type RelayApi,
 } from '../../src/renderer/src/lib/autoRelay'
 import { HANDOFF_PROMPT, SHORTEN_PROMPT, type RelayResult } from '../../src/renderer/src/lib/relay'
 import { RELAY_FIRST_PROMPT } from '../../src/shared/relayLaunch'
@@ -38,7 +39,7 @@ function rig() {
     onWrite: (_d: string) => {},
     writingAt: null as number | null,
     api: {
-      relayReady: vi.fn(async (_a?: string): Promise<{ ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' }> => ({ ok: true })),
+      relayReady: vi.fn(async (_a?: string, _t?: string): Promise<{ ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' | 'not-watching' }> => ({ ok: true })),
       relayBusy: vi.fn(async (_tid: string): Promise<RelayProbe> => {
         if (r.probe === 'throw') throw new Error('ipc gone')
         return r.probe as RelayProbe
@@ -82,7 +83,8 @@ describe('runAutoRelay: the whole relay', () => {
     expect(phases(r.views)).toEqual([...Array(COUNTDOWN_S).fill('countdown'), 'writing', 'switching', 'verifying', 'done'])
     expect(r.views.slice(0, COUNTDOWN_S).map((v) => (v as { secondsLeft: number }).secondsLeft)).toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
     expect(r.writes).toEqual([PASTE(HANDOFF_PROMPT), '\r', '\x03', '\x03', LINE])
-    expect(r.api.relayReady).toHaveBeenCalledWith('personal')
+    // This pane's readiness: the profile's hook, and main following this pane's transcript (T4 run 6).
+    expect(r.api.relayReady.mock.calls).toEqual([['personal', 't1']])
     expect(r.api.relayPrepare).toHaveBeenCalledWith('t1', ID, OLD, r.writingAt)
     expect(r.api.relayReceipt).toHaveBeenCalledWith('t1', NONCE)
     expect(r.api.relayCancel).not.toHaveBeenCalled()
@@ -118,8 +120,9 @@ describe('runAutoRelay: not ready (nothing is typed, the badge says why)', () =>
   })
 
   it('no memory hook in the profile, the account not connected, or the check failing', async () => {
-    const cases: Array<[() => Promise<never> | Promise<{ ok: false; reason: 'not-connected' | 'no-hook' }>, RegExp]> = [
+    const cases: Array<[() => Promise<never> | Promise<{ ok: false; reason: 'not-connected' | 'no-hook' | 'not-watching' }>, RegExp]> = [
       [async () => ({ ok: false, reason: 'no-hook' }), /memory hook isn't in this Claude profile/],
+      [async () => ({ ok: false, reason: 'not-watching' }), /can't see this Claude session's transcript/],
       [async () => ({ ok: false, reason: 'not-connected' }), /isn't connected to Termpolis/],
       [async () => { throw new Error('ipc') }, /couldn't check this Claude profile/],
     ]
@@ -413,6 +416,8 @@ describe('runAutoRelay: Retry after the quit, from the same note', () => {
     expect(r.api.relayPrepare).toHaveBeenCalledWith('t1', ID, OLD, resume.askedAt)
     expect(r.writes.at(-1)).toBe(LINE)
     expect(last(r.views)).toEqual({ phase: 'done', resume })
+    // The old session was quit: only the profile is asked, not whether this pane's transcript is followed.
+    expect(r.api.relayReady.mock.calls).toEqual([['personal']])
   })
 
   it('keeps Go back on every failure, and never asks for a shorter note', async () => {
@@ -941,5 +946,99 @@ describe('the late watch (RELAYDIALOG): a relay that failed on an unanswered que
     expect(x.r.writes.some((w) => w.includes('--resume'))).toBe(false)
     expect(x.r.api.relayCancel).not.toHaveBeenCalled()
     expect(relayWatchingLate('t1')).toBe(true)
+  })
+})
+
+// T4 run 6: a Claude pane whose transcript main does not follow can never relay, and the badge says so in plain words
+// before any trigger, instead of the relay staying silent. Only for that reason: a profile that was never connected
+// is the user's choice, and its reason shows when a relay is asked for.
+describe('checkRelayWatch: a Claude pane Termpolis cannot follow says so', () => {
+  const NOT_WATCHING = { ok: false as const, reason: 'not-watching' as const }
+  const TEXT = /can't see this Claude session's transcript/
+  const watchApi = (answer: () => Promise<unknown>) => ({ relayWatch: vi.fn(async (_a: string | undefined, _t: string) => answer()) })
+
+  it('checks a minute after the pane starts, then every 30 s', () => {
+    expect(WATCH_FIRST_MS).toBe(60_000)
+    expect(WATCH_EVERY_MS).toBe(30_000)
+  })
+
+  it('shows why on the badge, asking for this pane, and clears it once Termpolis follows the pane', async () => {
+    let a: unknown = NOT_WATCHING
+    const api = watchApi(async () => a)
+    await checkRelayWatch('t1', 'personal', api as RelayApi)
+    expect(api.relayWatch.mock.calls).toEqual([['personal', 't1']])
+    expect(relayViewOf('t1')).toEqual({ phase: 'not-ready', reason: expect.stringMatching(TEXT) })
+    expect(relayViewOf('t2')).toBeNull()
+    a = { ok: true }
+    await checkRelayWatch('t1', 'personal', api as RelayApi)
+    expect(relayViewOf('t1')).toBeNull()
+  })
+
+  it('says nothing for a profile not connected or without the hook, when the check fails, or on an older Termpolis', async () => {
+    for (const answer of [async () => ({ ok: false, reason: 'no-hook' }), async () => ({ ok: false, reason: 'not-connected' }), async () => { throw new Error('ipc') }, async () => null]) {
+      await checkRelayWatch('t1', undefined, watchApi(answer) as RelayApi)
+      expect(relayViewOf('t1')).toBeNull()
+    }
+    await checkRelayWatch('t1', undefined, {})
+    expect(relayViewOf('t1')).toBeNull()
+  })
+
+  it('closed with its x, it stays closed until the pane is followed; a later loss shows it again', async () => {
+    let a: unknown = NOT_WATCHING
+    const api = watchApi(async () => a) as RelayApi
+    await checkRelayWatch('t1', undefined, api)
+    clearRelayView('t1')
+    expect(relayViewOf('t1')).toBeNull()
+    await checkRelayWatch('t1', undefined, api)
+    expect(relayViewOf('t1')).toBeNull()
+    a = { ok: true }
+    await checkRelayWatch('t1', undefined, api)
+    a = NOT_WATCHING
+    await checkRelayWatch('t1', undefined, api)
+    expect(relayViewOf('t1')).toEqual({ phase: 'not-ready', reason: expect.stringMatching(TEXT) })
+  })
+
+  it("never covers a relay's own badge, never clears it, and checks nothing while a relay runs", async () => {
+    const x = rig()
+    const { relayReady: _ready, ...noReady } = x.r.api
+    const { keyAt: _k2, cancelled: _c2, view: _v2, ...d } = x.deps()
+    expect(await startAutoRelay({ ...d, api: noReady })).toBe('not-ready')
+    const own = relayViewOf('t1')
+    let a: unknown = NOT_WATCHING
+    const api = watchApi(async () => a)
+    await checkRelayWatch('t1', undefined, api as RelayApi)
+    expect(relayViewOf('t1')).toBe(own)
+    a = { ok: true }
+    await checkRelayWatch('t1', undefined, api as RelayApi)
+    expect(relayViewOf('t1')).toBe(own)
+    // A run in progress: not asked at all.
+    const y = rig()
+    let during: Promise<void> | null = null
+    y.r.onSleep = () => { if (!during) during = checkRelayWatch('t1', undefined, api as RelayApi) }
+    const { keyAt: _k3, cancelled: _c3, view: _v3, ...e } = y.deps()
+    api.relayWatch.mockClear()
+    expect(await startAutoRelay(e)).toBe('done')
+    await during
+    expect(api.relayWatch).not.toHaveBeenCalled()
+  })
+
+  it('Claude leaving the pane takes its notice away, never another view, and a later Claude is asked afresh', async () => {
+    const api = watchApi(async () => NOT_WATCHING) as RelayApi
+    await checkRelayWatch('t1', undefined, api)
+    clearRelayView('t1')
+    endRelayWatch('t1')
+    // Closed before Claude left: a new Claude in the pane shows it again.
+    await checkRelayWatch('t1', undefined, api)
+    expect(relayViewOf('t1')).toEqual({ phase: 'not-ready', reason: expect.stringMatching(TEXT) })
+    endRelayWatch('t1')
+    expect(relayViewOf('t1')).toBeNull()
+    // A relay's own view stays.
+    const x = rig()
+    const { relayReady: _ready, ...noReady } = x.r.api
+    const { keyAt: _k, cancelled: _c, view: _v, ...d } = x.deps()
+    await startAutoRelay({ ...d, api: noReady })
+    const own = relayViewOf('t1')
+    endRelayWatch('t1')
+    expect(relayViewOf('t1')).toBe(own)
   })
 })
