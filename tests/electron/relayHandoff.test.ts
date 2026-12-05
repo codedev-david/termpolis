@@ -160,18 +160,20 @@ describe('consumePending', () => {
     expect(files()).toEqual([`term-1.${NA}.json`])
   })
 
-  it('still hands the note over when the claimed copy cannot be removed afterwards', async () => {
+  it('still hands the note over when it cannot be removed afterwards, and keeps its claim so no one else gets it', async () => {
     const rm = vi.spyOn(fsp, 'rm').mockRejectedValue(new Error('EBUSY'))
     try {
       const p = await consumePending(dir, 'term-1', NA, T0 + 1000)
       expect(p?.note).toBe('the note')
+      // the note first; it would not go, so the claim is not removed
       expect(rm).toHaveBeenCalledTimes(1)
-      expect(String(rm.mock.calls[0][0])).toContain(`term-1.${NA}.json.claimed-`)
+      expect(String(rm.mock.calls[0][0])).toBe(join(dir, `term-1.${NA}.json`))
     } finally { rm.mockRestore() }
-    // the claimed copy is all that is left: the next session with that nonce gets nothing
-    expect(files()).toHaveLength(1)
-    expect(files()[0].startsWith(`term-1.${NA}.json.claimed-`)).toBe(true)
+    // the note and its claim are left: the next session with that nonce gets nothing, and a drop clears both
+    expect(files()).toEqual([`term-1.${NA}.json`, `term-1.${NA}.json.claim`])
     expect(await consumePending(dir, 'term-1', NA, T0 + 2000)).toBeNull()
+    await dropPending(dir, 'term-1')
+    expect(files()).toEqual([])
   })
 
   it('lets exactly one of two racing sessions claim it', async () => {
@@ -236,6 +238,40 @@ describe('consumePending', () => {
     expect(files()).toEqual([`term-1.${NA}.json`, `term-1.${NA}.json.claim`])
     await dropPending(dir, 'term-1')
     expect(files()).toEqual([])
+  })
+
+  it('a claim made after the winner cleaned up gets the claim, finds no note, and removes its claim (OF-2)', async () => {
+    expect((await consumePending(dir, 'term-1', NA, T0))?.note).toBe('the note')
+    const opened: string[] = []
+    const misses: string[] = []
+    const lateFs = {
+      open: async (file: string, flags: 'wx') => {
+        const h = await fsp.open(file, flags)
+        opened.push(file)
+        return h
+      },
+      readFile: async (file: string): Promise<string> => {
+        try { return await fsp.readFile(file, 'utf8') } catch (e) {
+          misses.push(String((e as NodeJS.ErrnoException).code))
+          throw e
+        }
+      },
+      rm: (file: string): Promise<void> => fsp.rm(file, { force: true }),
+    }
+    expect(await consumePending(dir, 'term-1', NA, T0, undefined, lateFs)).toBeNull()
+    expect(opened).toEqual([join(dir, `term-1.${NA}.json.claim`)])
+    expect(misses).toEqual(['ENOENT'])
+    expect(files()).toEqual([])
+  })
+
+  it('real files: 20 rounds of 8 claims at once give exactly one note a round and leave nothing (guard, OF-2)', async () => {
+    for (let round = 0; round < 20; round++) {
+      const nonce = round.toString(16).padStart(32, '0')
+      await createPending(dir, { terminalId: 'term-9', note: `note ${round}`, oldSessionId: null }, T0, nonce)
+      const got = await Promise.all(Array.from({ length: 8 }, () => consumePending(dir, 'term-9', nonce, T0)))
+      expect(got.filter(Boolean).map((p) => p!.note)).toEqual([`note ${round}`])
+      expect(files().filter((n) => n.startsWith('term-9.'))).toEqual([])
+    }
   })
 
   it('refuses a file whose note no longer matches its marker, whose ids differ from its name, or that is not JSON', async () => {
