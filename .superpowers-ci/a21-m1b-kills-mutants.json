@@ -1,0 +1,56 @@
+[
+  {
+    "id": "again-no-aim",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      aim()\n      mouse.set(x, y)\n      ray.setFromCamera(mouse, cam)\n    }\n    return yield* pickOf",
+    "replace": "      mouse.set(x, y)\n      ray.setFromCamera(mouse, cam)\n    }\n    return yield* pickOf",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts"
+    ]
+  },
+  {
+    "id": "measure-unfinished",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (m.run) yield* m.run\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/threeRenderer.m1bKills.test.ts"
+    ]
+  },
+  {
+    "id": "pick-node-scan-no-break",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "        node = h\n        break\n",
+    "replace": "        node = h\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.m1bKills.test.ts"
+    ]
+  },
+  {
+    "id": "movepose-always",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (write() !== false) poseVersion++",
+    "replace": "    write(); poseVersion++",
+    "tests": [
+      "tests/renderer/world/threeRenderer.m1bKills.test.ts"
+    ]
+  },
+  {
+    "id": "owner-no-poseset-frame",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide, loopFrom) && !turning) moving = true\n    poseSet()",
+    "replace": "    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide, loopFrom) && !turning) moving = true",
+    "tests": [
+      "tests/renderer/world/threeRenderer.m1bKills.test.ts"
+    ]
+  },
+  {
+    "id": "restart-reaim-fit",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      const { pos, target } = reaim(held, fitAspect(), fitFov(), fit)",
+    "replace": "      const { pos, target } = reaim(held, fitAspect(), fitFov(), { ...fit, margin: fit.margin * 2 })",
+    "tests": [
+      "tests/renderer/world/threeRenderer.m1bKills.test.ts"
+    ]
+  }
+]
