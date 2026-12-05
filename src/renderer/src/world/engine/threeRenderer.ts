@@ -415,6 +415,13 @@ export interface MotionState {
    * names its cause.
    */
   restHeld: RestHeld | null
+  /**
+   * The rest as the last frame drawn left it, before framedAt's check: the frame that found the framing quiet, null
+   * from whatever asked for a frame since (wake). For tests only, as framedAt: every start of a flight, a search or
+   * check, a settle or a change sets it to null in its own task (r14's start sites), which is why framedAt's check
+   * adds nothing.
+   */
+  restAt: number | null
 }
 export type RestHeld = 'flight' | 'looking' | 'settle' | 'changes' | 'names' | 'frame'
 /**
@@ -4666,6 +4673,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         // own task (restAt null: r14's table of entry points): the check is the definition's, kept as a guard.
         framedAt: framingQuiet() ? restAt : null,
         restHeld: restHeld(),
+        restAt,
         lineLabels,
         loopsHeld: pace.held,
       }
