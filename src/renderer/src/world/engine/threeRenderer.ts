@@ -2565,16 +2565,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const hits: THREE.Intersection[] = []
     let batch: THREE.Object3D[] = []
     let cost = 0
-    // Whether the shared ray is aimed through (x, y) in this step (a yield ends the step: a click picked meanwhile aims it elsewhere).
+    // Whether the shared ray is aimed through (x, y) in this step: never on entry (a click picked before this step, or
+    // in a yield of the search's before it, aims the shared ray elsewhere), and not after a yield (room).
     let aimed = false
-    const point = (): void => {
-      if (aimed) return
-      mouse.set(x, y)
-      ray.setFromCamera(mouse, cam)
-      aimed = true
-    }
-    const cast = (): void => {
-      point()
+    // The batch cast at the ray, aimed first if it is not (`aimOnly`: only aimed, for a tube's test, the batch kept).
+    const cast = (aimOnly = false): void => {
+      if (!aimed) {
+        mouse.set(x, y)
+        ray.setFromCamera(mouse, cam)
+        aimed = true
+      }
+      if (aimOnly) return
       for (const h of ray.intersectObjects(batch, false)) hits.push(h)
       units += cost
       batch = []
@@ -2600,7 +2601,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const test = MATRIX_UNITS + (caps ? caps.radii.length : 1)
         yield* room(test)
         units += test
-        point()
+        cast(true)
         meetInverse.copy(o.matrixWorld).invert()
         meetRay.copy(ray.ray).applyMatrix4(meetInverse)
         if (!capsulesMayMeet(caps, meetRay)) continue
