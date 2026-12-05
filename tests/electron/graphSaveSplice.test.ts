@@ -4,19 +4,16 @@
 // Windows at release/1.63.x). The two texts here have the same length and differ only in one file's line numbers, so
 // any such mix parses. A mix that loads is a graph that was never in memory: that is the red. graphSave.test.ts makes
 // the same meeting happen every time, on every OS.
-import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { initCodeGraph, reindexFile, codeGraphStats, codeGraphReady, graphKeyForRoot, _resetCodeGraphForTests } from '../../src/main/codeGraph'
+import { initCodeGraph, reindexFile, codeGraphStats, graphKeyForRoot, _resetCodeGraphForTests } from '../../src/main/codeGraph'
 
 const N = 8000 // one-line functions f0000..f7999: about 1.6 MB of graph JSON, so three 512 KiB chunks and more
-// A real folder: on main a load keeps a graph only once its paths are confined to its folder (WP6 W4-1).
-const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-splice-zz-'))
+const ROOT = path.join(path.sep, 'repos', 'zz')
 const ZZ = path.join(ROOT, 'zz.ts')
-fs.writeFileSync(ZZ, '')
 const key = graphKeyForRoot(ROOT)
-afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }))
 /** zz.ts pushed down by `k` lines: every symbol's startLine moves by k, and the text keeps its length. */
 const zz = (k: number): string => '\n'.repeat(1000 + k) + Array.from({ length: N }, (_, j) => `export function f${String(j).padStart(4, '0')}() { return ${j % 10} }`).join('\n') + '\n'
 
@@ -44,7 +41,7 @@ afterEach(() => {
 })
 
 describe.skipIf(coverageOn)('two saves of one graph at once, on the real fs', () => {
-  it('pin: never leave a file that loads as a mix of the two', async () => {
+  it('never leave a file that loads as a mix of the two', async () => {
     initCodeGraph(dir)
     await reindexFile(ZZ, zz(0), key)
     const names = fs.readdirSync(dir).filter((n) => /^code-graph-[0-9a-f]{16}\.json$/.test(n))
@@ -89,7 +86,6 @@ describe.skipIf(coverageOn)('two saves of one graph at once, on the real fs', ()
         console.log('[wp6-splice-mix]', process.platform, 'round', i, JSON.stringify(runs))
         _resetCodeGraphForTests()
         initCodeGraph(dir) // what the app does at its next start
-        await codeGraphReady()
         if (codeGraphStats(key).symbols === N) counts.loadedMixed++
       }
       console.log('[wp6-splice-round]', process.platform, i, Date.now() - t0, 'ms', JSON.stringify(counts))

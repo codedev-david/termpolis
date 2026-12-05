@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => {
     selectAll: vi.fn(),
     select: vi.fn(),
     loadAddon: vi.fn(),
-    parser: { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn(), registerDcsHandler: vi.fn() },
+    parser: { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn() },
     unicode: { activeVersion: '11', register: vi.fn() },
     options: {} as Record<string, any>,
     cols: 80,
@@ -136,6 +136,9 @@ vi.mock('../../src/renderer/src/lib/secondOpinion', async (importOriginal) => {
   return { ...actual, buildSecondOpinionMenu: mocks.mockBuildSecondOpinionMenu }
 })
 
+vi.mock('../../src/renderer/src/completions/completionEngine', () => ({
+  getCompletions: vi.fn(() => Promise.resolve([])),
+}))
 vi.mock('../../src/renderer/src/corrections/correctionEngine', () => ({
   getSuggestion: vi.fn(() => Promise.resolve(null)),
 }))
@@ -173,6 +176,21 @@ vi.mock('../../src/renderer/src/lib/outputPatterns', () => ({
   COMPACTION_PATTERN: /compacting conversation/i,
 }))
 
+vi.mock('../../src/renderer/src/hooks/useCompletionDropdown', () => ({
+  useCompletionDropdown: vi.fn(() => ({
+    suggestions: [],
+    selectedIndex: 0,
+    dropdownPosition: { x: 0, y: 0 },
+    dropdownVisible: false,
+    dismissDropdown: mocks.mockCompletionDismiss,
+    triggerCompletions: mocks.mockTriggerCompletions,
+    acceptSuggestion: vi.fn(),
+    handleDropdownKeyIntercept: mocks.mockHandleDropdownKeyIntercept,
+    isDropdownVisibleRef: { current: false },
+    suggestionsRef: { current: [] },
+    autocompleteEnabledRef: { current: true },
+  })),
+}))
 vi.mock('../../src/renderer/src/hooks/useAgentDetection', () => ({
   useAgentDetection: vi.fn(() => ({
     detectedAgent: detectedAgentValue,
@@ -194,6 +212,9 @@ vi.mock('../../src/renderer/src/lib/voice/voiceEngines', () => ({
 }))
 
 // --- Child components ---
+vi.mock('../../src/renderer/src/components/CompletionDropdown/CompletionDropdown', () => ({
+  CompletionDropdown: () => <div data-testid="completion-dropdown" />,
+}))
 vi.mock('../../src/renderer/src/components/CommandFix/CommandFixBanner', () => ({
   CommandFixBanner: () => <div data-testid="command-fix-banner" />,
 }))
@@ -253,7 +274,6 @@ beforeAll(() => {
 // Import after every mock is registered.
 import { TerminalPane } from '../../src/renderer/src/components/TerminalPane/TerminalPane'
 import { DEFAULT_KEYBINDINGS } from '../../src/renderer/src/lib/keybindings'
-import { resetHardwareWebglForTests } from '../../src/renderer/src/lib/webglSupport'
 
 const defaultProps = {
   terminalId: 'term-1',
@@ -294,8 +314,6 @@ const mountScreen = (container: HTMLElement, rect?: Partial<DOMRect>): HTMLEleme
 
 describe('TerminalPane — defensive branches', () => {
   beforeEach(() => {
-    // The probe keeps its answer for the page; each test here stubs its own GPU, so each asks afresh.
-    resetHardwareWebglForTests()
     // This suite drives the pane with a MOCK xterm whose write() never calls back, and asserts on write(data) with one
     // argument: the output throttle's call shape. It stays on that path (the kill switch's). The write scheduler, which
     // is the default and passes an ack callback, is tested against a REAL xterm in TerminalPaneScheduler.test.tsx.
@@ -320,6 +338,7 @@ describe('TerminalPane — defensive branches', () => {
       focusActiveTerminal: mocks.mockFocusActiveTerminal,
       setShowSettings: mocks.mockSetShowSettings,
       focusNonce: 0,
+      autocompleteEnabled: true,
       allowAppMouseControl: false,
       voiceSettings: { enabled: false },
       keybindings: { ...DEFAULT_KEYBINDINGS },
@@ -534,7 +553,6 @@ describe('TerminalPane — defensive branches', () => {
   describe('hardware WebGL gate', () => {
     const stubGl = (renderer: string | null): void => {
       const gl = {
-        isContextLost: () => false,
         getExtension: (name: string) => (renderer === null || name !== 'WEBGL_debug_renderer_info' ? null : { UNMASKED_RENDERER_WEBGL: 0x9246 }),
         getParameter: () => renderer,
       }

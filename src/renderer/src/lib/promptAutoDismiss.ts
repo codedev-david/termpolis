@@ -37,6 +37,7 @@
 // to track "already dismissed" so the same prompt isn't re-answered on every
 // tick.
 import { SIGN_IN_SCREEN } from '../../../shared/accountSwitch'
+import { cursorMovesAsText } from './ptyText'
 
 export interface DismissContext {
   agentName: string
@@ -197,13 +198,13 @@ export function trustDialogReply(tail: string): string | null {
 // can match terminal output reliably. Without this, sequences like
 // "\x1b[33mDo you trust\x1b[0m" silently fail to match "Do you trust".
 function normalize(s: string): string {
-  return s
-    // A cursor jump to another row starts a new line, and a jump right is a gap.
-    // TUIs that paint by position (Codex's ratatui, ConPTY repainting a Windows
-    // console) send no newline or space at all, so deleting these would glue rows
-    // and words together.
-    .replace(/\x1b\[[0-9;]*[Hf]|\x1b\[[0-9]*[dEF]/g, '\n')
-    .replace(/\x1b\[[0-9]*C/g, ' ')
+  // A cursor jump to another row starts a new line, and a move along the row is a gap.
+  // TUIs that paint by position (Codex's ratatui, ConPTY repainting a Windows
+  // console, Claude Code 2.1.336 placing every word at its column on Linux and
+  // macOS) send no newline or space at all, so deleting these would glue rows and
+  // words together. The row moves only this reader turns into breaks (d, E, F) go
+  // first; the rest is ptyText.ts, shared with the relay's output reader.
+  return cursorMovesAsText(s.replace(/\x1b\[[0-9]*[dEF]/g, '\n'))
     // Other CSI/SGR/cursor-control: ESC[ ... letter
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
     // OSC: ESC] ... BEL or ESC\

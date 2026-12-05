@@ -199,6 +199,9 @@ export function MemoryTour({ onClose }: { onClose: (opts?: { openWeek?: boolean 
             <p className="text-xs text-[#d4d4d4] leading-relaxed">
               To see what they learned and what got replaced, open Memory ▸ This week.
             </p>
+            <p className="text-xs text-[#d4d4d4] leading-relaxed">
+              When a Claude session holds 120k tokens of context, Termpolis starts a fresh one by itself and hands it a note from this memory.
+            </p>
             {saved && created && (
               <label className="flex items-center gap-2 text-xs text-[#9ca3af] mt-1 cursor-pointer">
                 <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />

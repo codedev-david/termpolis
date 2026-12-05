@@ -13,7 +13,7 @@
 // the file does not matter.
 //
 // The final describes re-import index.ts under a forced platform / env, so they must stay LAST.
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
 import { EventEmitter } from 'events'
 import { homedir } from 'os'
 import { globalHotkeys } from '../../src/main/appMenu'
@@ -21,7 +21,7 @@ import { globalHotkeys } from '../../src/main/appMenu'
 // Platform-specific accelerators (Super+Shift+* on Windows/Linux, Control+Alt+* on macOS). Derived
 // from the same source index.ts registers with, so these pass on every CI runner.
 const HK = globalHotkeys(process.platform)
-import { isAbsolute, join, resolve } from 'path'
+import { join } from 'path'
 
 // ---------------------------------------------------------------------------
 // Hoisted spies — referenced from inside vi.mock factories
@@ -124,7 +124,6 @@ const mockWebContents = { send: vi.fn(), executeJavaScript: vi.fn(), session: un
 const mockMainWindow = {
   minimize: vi.fn(), maximize: vi.fn(), unmaximize: vi.fn(),
   isMaximized: vi.fn(() => false), isMinimized: vi.fn(() => false),
-  isVisible: vi.fn(() => true), isDestroyed: vi.fn(() => false),
   restore: vi.fn(), focus: vi.fn(), close: vi.fn(), on: vi.fn(),
   setIcon: vi.fn(), loadURL: vi.fn(), loadFile: vi.fn(),
   webContents: mockWebContents,
@@ -319,7 +318,6 @@ const MEMC = vi.hoisted(() => ({
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn(() => 'host'),
-  onMemoryChanged: vi.fn(() => () => {}),
   memoryKnownHashes: vi.fn(async () => [] as string[]),
   weaveNeighboursBatch: vi.fn(async () => ({}) as Record<string, unknown[]>),
   memorySupersedePass: vi.fn(async () => ({ considered: 0, minted: 0 })),
@@ -349,8 +347,6 @@ vi.mock('fs', () => {
     readFileSync: vi.fn(() => '{}'),
     readdirSync: vi.fn(() => []),
     statSync: vi.fn(() => ({ isDirectory: () => false, isFile: () => true, mtimeMs: 0, size: 0 })),
-    // No hook file exists yet: the Commit Shield's lstat (I1) finds nothing.
-    lstatSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) }),
     mkdirSync: vi.fn(),
     appendFileSync: vi.fn(),
     renameSync: vi.fn(),
@@ -455,15 +451,6 @@ const X = vi.hoisted(() => ({
   proactiveSignals: vi.fn<(s: string) => string[]>(() => []),
   codeLocate: vi.fn<(issue: string, deps: any, opts: any) => unknown[]>(() => []),
   getProxyEnv: vi.fn<() => Record<string, string> | null>(() => null),
-  // SHELLFLAKE P5: the ask host and its helper, started from index.ts (boot, then did-finish-load on Windows)
-  // These two spies only count and order the calls. The promise index.ts gets comes from the wrapper in the
-  // vi.mock below, never through a spy: a vi.fn that returns a Promise attaches its own .then(ok, err) to record
-  // settledResults, which handles any rejection, so a missing .catch in index.ts could never surface.
-  prepareShellAlone: vi.fn<() => void>(),
-  primeShellAlone: vi.fn<() => void>(),
-  /** Arm one: the next call of that function returns a promise rejected with this error. */
-  shellAloneFails: {} as { prepare?: Error; prime?: Error },
-  startProcAskHost: vi.fn<() => void>(),
 }))
 
 // gpuPolicy is the whole Linux blank-window policy in one pure function. Stubbing it is how the
@@ -518,25 +505,6 @@ vi.mock('../../src/main/headroomProxy/proxySupervisor', async (importOriginal) =
   const actual = await importOriginal<typeof import('../../src/main/headroomProxy/proxySupervisor')>()
   return { ...actual, getProxyEnv: X.getProxyEnv }
 })
-// SHELLFLAKE P5: what index.ts starts for the console-list helper, stubbed so the boot and did-finish-load calls can be
-// counted, ordered and made to fail. The rest of each module stays real.
-vi.mock('../../src/main/shellAlone', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/main/shellAlone')>()
-  const settle = (k: 'prepare' | 'prime'): Promise<void> => {
-    const e = X.shellAloneFails[k]
-    delete X.shellAloneFails[k]
-    return e ? Promise.reject(e) : Promise.resolve()
-  }
-  return {
-    ...actual,
-    prepareShellAlone: () => { X.prepareShellAlone(); return settle('prepare') },
-    primeShellAlone: () => { X.primeShellAlone(); return settle('prime') },
-  }
-})
-vi.mock('../../src/main/procClient', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/main/procClient')>()
-  return { ...actual, startProcAskHost: X.startProcAskHost }
-})
 
 // ---------------------------------------------------------------------------
 // Harness additions
@@ -577,35 +545,6 @@ describe('createWindow — session-end is wired only when crash-watch produced a
     expect(X.installCleanExitGuards).toHaveBeenCalled()
     expect(channels).toContain('closed')           // createWindow() genuinely ran...
     expect(channels).not.toContain('session-end')  // ...and skipped the handler it did not have
-  })
-})
-
-// ===========================================================================
-// createWindow(): the renderer hears whether the window can be seen (Lumopolis stops drawing while it cannot)
-// ===========================================================================
-describe('createWindow — window:shown follows minimise, hide, restore, show and focus', () => {
-  const handler = (ev: string): (() => void) => {
-    const c = mockMainWindow.on.mock.calls.find((x: unknown[]) => x[0] === ev)
-    if (!c) throw new Error(`no ${ev} listener`)
-    return c[1] as () => void
-  }
-  const shownSends = (): unknown[] => mockWebContents.send.mock.calls.filter((c: unknown[]) => c[0] === 'window:shown').map((c: unknown[]) => c[1])
-
-  it('sends false when minimised or hidden, true when shown again, and nothing for a destroyed window', () => {
-    mockWebContents.send.mockClear()
-    mockMainWindow.isMinimized.mockReturnValueOnce(true)
-    handler('minimize')()
-    mockMainWindow.isVisible.mockReturnValueOnce(false)
-    handler('hide')()
-    handler('restore')()
-    handler('show')()
-    mockMainWindow.isMinimized.mockReturnValueOnce(true)
-    handler('minimize')()
-    handler('focus')() // a window manager that sends no restore: focus brings the map back
-    expect(shownSends()).toEqual([false, false, true, true, false, true])
-    mockMainWindow.isDestroyed.mockReturnValueOnce(true)
-    handler('show')()
-    expect(shownSends()).toHaveLength(6)
   })
 })
 
@@ -902,28 +841,10 @@ describe('Commit Shield registry — path folding is Windows-only', () => {
     realFs.writeFileSync(registryPath, JSON.stringify(['C:\\Repo']), 'utf8')
     const fs = (await import('fs')) as any
     fs.readFileSync.mockReturnValue(JSON.stringify(['C:\\Repo']))
-    // A plain repository at the folder asked about: git rev-parse --git-path hooks says `hooks`, the working tree is
-    // that folder and its git folder is in it (M2), and there is no core.hooksPath. git prints the working tree as a
-    // full path, the way this OS's path rules read the folder: `C:/repo` is already one on Windows, but a folder
-    // named `C:` in the current one on Linux and macOS, so echoing it back as given named a working tree the repo
-    // is not in, and the install was refused there (main b5a483cf, unit on ubuntu and macos).
-    M.execFileSync.mockImplementation((_bin: string, args: string[], opts?: { cwd?: string }) => {
-      const k = args.slice(Math.max(args.lastIndexOf('rev-parse'), args.lastIndexOf('config'))).join(' ')
-      if (k === 'rev-parse --show-toplevel') {
-        const cwd = opts?.cwd ?? ''
-        return Buffer.from(`${isAbsolute(cwd) ? cwd : resolve(cwd)}\n`)
-      }
-      if (k === 'rev-parse --git-common-dir') return Buffer.from('.git\n')
-      if (k === 'config --show-scope -z --get-all core.hooksPath') return Buffer.from('')
-      return Buffer.from('hooks\n')
-    })
-    // The hook is baked with a node found by its full path (M1): any absolute .../node is there.
-    M.existsSync.mockImplementation(((p: unknown) => /^(?:[A-Za-z]:)?[\\/](?:.*[\\/])?node(\.exe)?$/.test(String(p))) as () => boolean)
+    M.execFileSync.mockReturnValue(Buffer.from('hooks\n')) // git rev-parse --git-path hooks
   })
 
   afterAll(async () => {
-    M.execFileSync.mockReset()
-    M.execFileSync.mockReturnValue(Buffer.from('hooks\n'))
     try { realFs.unlinkSync(registryPath) } catch { /* never created */ }
     const fs = (await import('fs')) as any
     fs.readFileSync.mockReturnValue('{}')
@@ -932,9 +853,7 @@ describe('Commit Shield registry — path folding is Windows-only', () => {
   it('folds two spellings of the same repo into one entry on win32', async () => {
     M.writeFileSync.mockClear()
     await withPlatform('win32', async () => {
-      const r = await invoke('gitHooks:install', { cwd: 'C:/repo' })
-      // The refusal's words, when there is one, are what a red run needs to show.
-      expect({ success: r.success, error: r.error }).toEqual({ success: true, error: undefined })
+      expect((await invoke('gitHooks:install', { cwd: 'C:/repo' })).success).toBe(true)
     })
     // NTFS is case-insensitive and treats the separators as interchangeable, so these ARE one
     // repository -- storing both is what let uninstall-by-cwd leave a stale "PROTECTED" entry.
@@ -944,9 +863,7 @@ describe('Commit Shield registry — path folding is Windows-only', () => {
   it('keeps them apart on POSIX, where they are genuinely different paths', async () => {
     M.writeFileSync.mockClear()
     await withPlatform('linux', async () => {
-      const r = await invoke('gitHooks:install', { cwd: 'C:/repo' })
-      // The refusal's words, when there is one, are what a red run needs to show.
-      expect({ success: r.success, error: r.error }).toEqual({ success: true, error: undefined })
+      expect((await invoke('gitHooks:install', { cwd: 'C:/repo' })).success).toBe(true)
     })
     // A backslash is a legal filename character on POSIX and the filesystem is case-sensitive.
     // Folding here would silently drop a real, separately protected repo from the list.
@@ -998,20 +915,6 @@ describe('reflectOnTask — the edges a reflection asks for', () => {
     expect(M.memoryLink).toHaveBeenCalledWith(expect.objectContaining({
       from: 'task-1', to: 'lesson-1', relation: 'derived-from', weight: 2, createdBy: 'reflect',
     }))
-  })
-
-  it('writes its lessons on the background lane: nobody waits on a reflection (WPA final minors, R3-M1)', async () => {
-    let wrote: unknown = '<never called>'
-    X.onTaskComplete.mockImplementationOnce(async (_ep: unknown, deps: ReflexDeps) => {
-      wrote = await deps.write({ agentId: 'mneme', kind: 'note', content: 'a lesson' } as never)
-      return { fired: true, lessons: 1 }
-    })
-    M.memoryWrite.mockClear()
-
-    mcp().swarmUpdateTask('task-3', 'completed', 'done')
-
-    await vi.waitFor(() => expect(wrote).not.toBe('<never called>'))
-    expect(M.memoryWrite).toHaveBeenCalledWith({ agentId: 'mneme', kind: 'note', content: 'a lesson' }, { lane: 'background' })
   })
 
   it('resolves code references for an episode that carries no project', async () => {
@@ -1122,81 +1025,5 @@ describe('mneme distiller gate (fresh module with TERMPOLIS_MNEME_DISTILLER=1)',
     await vi.waitFor(() => expect(X.distillEpisode).toHaveBeenCalledTimes(2))
     expect(X.distillEpisode.mock.calls[0][1]).toHaveProperty('llm')  // high value -> LLM pass
     expect(X.distillEpisode.mock.calls[1][1]).toEqual({})            // ordinary -> deterministic only
-  })
-})
-
-describe('SHELLFLAKE P5: the ask host starts once the window has loaded (fresh module)', () => {
-  afterEach(() => { delete X.shellAloneFails.prepare; delete X.shellAloneFails.prime })
-
-  /** Re-import index.ts with a webContents that records its once() listeners, and hand back the did-finish-load ones. */
-  async function bootRecordingLoad(): Promise<Array<() => void>> {
-    const wc = mockWebContents as unknown as Record<string, unknown>
-    const once = vi.fn()
-    wc.once = once
-    try {
-      X.prepareShellAlone.mockClear()
-      X.primeShellAlone.mockClear()
-      X.startProcAskHost.mockClear()
-      X.gpuPolicy.mockReturnValue({ disableVaapi: false, disableHardwareAcceleration: false, disableGpuSwitch: false })
-      await reimportUnder(process.platform, {})
-    } finally {
-      delete wc.once
-    }
-    return once.mock.calls.filter((c: unknown[]) => c[0] === 'did-finish-load').map((c: unknown[]) => c[1] as () => void)
-  }
-
-  /** Every unhandled rejection raised while `fn` runs (a .catch missing from index.ts would land here). */
-  async function rejectionsDuring(fn: () => Promise<void>): Promise<unknown[]> {
-    const seen: unknown[] = []
-    const onRejection = (r: unknown) => { seen.push(r) }
-    process.on('unhandledRejection', onRejection)
-    try {
-      await fn()
-      await new Promise((r) => setTimeout(r, 20))
-    } finally {
-      process.off('unhandledRejection', onRejection)
-    }
-    return seen
-  }
-
-  it.runIf(process.platform === 'win32')('Windows: nothing starts before the load; at did-finish-load the ask host starts, then its helper is primed', async () => {
-    const loads = await bootRecordingLoad()
-    expect(X.prepareShellAlone).toHaveBeenCalledTimes(1) // at boot: files only, no process
-    expect(loads).toHaveLength(1)
-    expect(X.startProcAskHost).not.toHaveBeenCalled()
-    expect(X.primeShellAlone).not.toHaveBeenCalled()
-
-    loads[0]()
-    expect(X.startProcAskHost).toHaveBeenCalledTimes(1)
-    expect(X.primeShellAlone).toHaveBeenCalledTimes(1)
-    // The host first, so the prime's ask finds it already starting rather than forking it itself.
-    expect(X.startProcAskHost.mock.invocationCallOrder[0]).toBeLessThan(X.primeShellAlone.mock.invocationCallOrder[0])
-  })
-
-  it.runIf(process.platform === 'win32')('Windows: a prime that fails at did-finish-load is swallowed (the first ask finds out), never an unhandled rejection', async () => {
-    const loads = await bootRecordingLoad()
-    X.shellAloneFails.prime = new Error('helper would not start')
-    const seen = await rejectionsDuring(async () => { loads[0]() })
-    expect(X.primeShellAlone).toHaveBeenCalledTimes(1)
-    expect(X.shellAloneFails).toEqual({}) // control: the rejected promise really was handed to index.ts
-    expect(seen).toEqual([])
-  })
-
-  it('a prepare that fails at boot is swallowed too: the boot goes on, no unhandled rejection', async () => {
-    X.shellAloneFails.prepare = new Error('script folder not writable')
-    let loads: Array<() => void> = []
-    const seen = await rejectionsDuring(async () => { loads = await bootRecordingLoad() })
-    expect(X.prepareShellAlone).toHaveBeenCalledTimes(1)
-    expect(X.shellAloneFails).toEqual({}) // control: the rejected promise really was handed to index.ts
-    expect(seen).toEqual([])
-    // control: the boot carried on past it to the window
-    expect(loads).toHaveLength(process.platform === 'win32' ? 1 : 0)
-  })
-
-  it.runIf(process.platform !== 'win32')('macOS and Linux: no did-finish-load hook, and the ask host never starts', async () => {
-    const loads = await bootRecordingLoad()
-    expect(loads).toEqual([])
-    expect(X.startProcAskHost).not.toHaveBeenCalled()
-    expect(X.primeShellAlone).not.toHaveBeenCalled()
   })
 })

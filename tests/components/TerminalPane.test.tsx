@@ -1,7 +1,6 @@
 import React from 'react'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
-import { readFileSync } from 'node:fs'
 import { Terminal as HeadlessTerminal } from '@xterm/headless'
 import { consumePendingSettingsTab } from '../../src/renderer/src/lib/settingsNav'
 import { __setPlatformForTests } from '../../src/renderer/src/lib/platform'
@@ -31,7 +30,7 @@ const mocks = vi.hoisted(() => {
     selectAll: vi.fn(),
     select: vi.fn(),
     loadAddon: vi.fn(),
-    parser: { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn(), registerDcsHandler: vi.fn() },
+    parser: { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn() },
     unicode: { activeVersion: '11', register: vi.fn() },
     options: {} as Record<string, any>,
     cols: 80,
@@ -102,6 +101,7 @@ mocks.mockGetState.mockImplementation(() => ({
   removeTerminal: mocks.mockRemoveTerminal,
   focusActiveTerminal: mocks.mockFocusActiveTerminal,
   focusNonce: 0,
+  autocompleteEnabled: true,
   allowAppMouseControl: false,
   keybindings: { ...DEFAULT_KEYBINDINGS },
   customKeybindings: [],
@@ -170,6 +170,10 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => {
   return { useTerminalStore: fn }
 })
 
+// --- Mock completionEngine ---
+vi.mock('../../src/renderer/src/completions/completionEngine', () => ({
+  getCompletions: vi.fn(() => Promise.resolve([])),
+}))
 
 // --- Mock correctionEngine ---
 vi.mock('../../src/renderer/src/corrections/correctionEngine', () => ({
@@ -223,6 +227,21 @@ vi.mock('../../src/renderer/src/lib/outputPatterns', () => ({
 }))
 
 // --- Mock hooks ---
+vi.mock('../../src/renderer/src/hooks/useCompletionDropdown', () => ({
+  useCompletionDropdown: vi.fn(() => ({
+    suggestions: [],
+    selectedIndex: 0,
+    dropdownPosition: { x: 0, y: 0 },
+    dropdownVisible: false,
+    dismissDropdown: mocks.mockCompletionDismiss,
+    triggerCompletions: mocks.mockTriggerCompletions,
+    acceptSuggestion: vi.fn(),
+    handleDropdownKeyIntercept: mocks.mockHandleDropdownKeyIntercept,
+    isDropdownVisibleRef: { current: false },
+    suggestionsRef: { current: [] },
+    autocompleteEnabledRef: { current: true },
+  })),
+}))
 
 vi.mock('../../src/renderer/src/hooks/useAgentDetection', () => ({
   useAgentDetection: vi.fn(() => ({
@@ -250,6 +269,9 @@ vi.mock('../../src/renderer/src/lib/voice/voiceEngines', () => ({
 }))
 
 // --- Mock child components ---
+vi.mock('../../src/renderer/src/components/CompletionDropdown/CompletionDropdown', () => ({
+  CompletionDropdown: () => <div data-testid="completion-dropdown">CompletionDropdown</div>,
+}))
 vi.mock('../../src/renderer/src/components/CommandFix/CommandFixBanner', () => ({
   CommandFixBanner: ({ suggestion, onAccept, onDismiss }: any) => (
     <div data-testid="command-fix-banner">
@@ -358,7 +380,8 @@ import {
   CLAUDE_EXIT_AFTER_A_TURN, CLAUDE_EXIT_NO_TURN, AGY_EXIT_AFTER_A_TURN, CLAUDE_SESSION_ID, AGY_CONVERSATION_ID,
 } from '../fixtures/agentExitOutput'
 import { DEFAULT_KEYBINDINGS } from '../../src/renderer/src/lib/keybindings'
-import { MAX_RECORDING_MS, RECORDING_CAP_MESSAGE } from '../../src/renderer/src/hooks/useVoiceInput'
+import { resetAutoRelayForTests, setAutoRelayOn, AUTO_RELAY_KEY } from '../../src/renderer/src/lib/autoRelay'
+import { RELAY_FIRST_PROMPT } from '../../src/shared/relayLaunch'
 
 const defaultProps = {
   terminalId: 'term-1',
@@ -397,6 +420,7 @@ describe('TerminalPane', () => {
       terminals: [{ id: 'term-1', isSwarm: false }],
       addTerminal: mocks.mockAddTerminal,
       removeTerminal: mocks.mockRemoveTerminal,
+      autocompleteEnabled: true,
       allowAppMouseControl: false,
       keybindings: { ...DEFAULT_KEYBINDINGS },
       customKeybindings: [],
@@ -525,153 +549,6 @@ describe('TerminalPane', () => {
       mountPane()
       expect(readHook('term-1')).toBe('first')
     })
-
-    describe('__termpolis_cursor_line', () => {
-      const cursorLine = (id?: string): string =>
-        (window as unknown as { __termpolis_cursor_line?: (id?: string) => string }).__termpolis_cursor_line?.(id) ?? 'HOOK-MISSING'
-      const active = mocks.mockTerminal.buffer.active as unknown as { baseY: number; cursorY: number }
-      afterEach(() => { active.baseY = 0; active.cursorY = 0 })
-      /** Rows as [text, isWrapped]; the cursor row is trimmed, the rows it continues are not. */
-      const rows = (r: Array<[string, boolean] | null>): void => {
-        mocks.mockTerminal.buffer.active.length = r.length
-        mocks.mockTerminal.buffer.active.getLine.mockImplementation((i: number) => {
-          const row = r[i]
-          return row ? { translateToString: (trim?: boolean) => (trim ? row[0].trimEnd() : row[0]), isWrapped: row[1] } : null
-        })
-      }
-
-      it('reads only the row the cursor is on, counted from the scrolled base', () => {
-        rows([['old', false], ['PS> ab  ', false], ['below', false]])
-        active.baseY = 1
-        active.cursorY = 0
-        mountPane()
-        expect(cursorLine('term-1')).toBe('PS> ab')
-        expect(cursorLine()).toBe('PS> ab')
-      })
-
-      it('joins the rows a long line wrapped onto, and stops at the first row', () => {
-        rows([['PS> abc', true], ['def ', true], ['gh', true]])
-        active.cursorY = 2
-        mountPane()
-        expect(cursorLine('term-1')).toBe('PS> abcdef gh')
-      })
-
-      it('reads a missing row as empty, and empty with no terminal', () => {
-        rows([null, ['x', true]])
-        active.cursorY = 1
-        mountPane()
-        expect(cursorLine('term-1')).toBe('x')
-        active.cursorY = 0
-        expect(cursorLine('term-1')).toBe('')
-        expect(cursorLine('no-such-terminal')).toBe('')
-      })
-    })
-
-    describe('__termpolis_cursor_prefix', () => {
-      const cursorPrefix = (id?: string): string | null | 'HOOK-MISSING' => {
-        const read = (window as unknown as { __termpolis_cursor_prefix?: (id?: string) => string | null }).__termpolis_cursor_prefix
-        return read ? read(id) : 'HOOK-MISSING'
-      }
-      const active = mocks.mockTerminal.buffer.active as unknown as { baseY: number; cursorY: number; cursorX: number }
-      afterEach(() => { active.baseY = 0; active.cursorY = 0; active.cursorX = 0 })
-      /** Rows as [text, isWrapped]; translateToString(trim, start, end) cuts the row as xterm does. */
-      const rows = (r: Array<[string, boolean] | null>): void => {
-        mocks.mockTerminal.buffer.active.length = r.length
-        mocks.mockTerminal.buffer.active.getLine.mockImplementation((i: number) => {
-          const row = r[i]
-          if (!row) return null
-          return {
-            isWrapped: row[1],
-            translateToString: (trim?: boolean, start?: number, end?: number) => {
-              const cut = row[0].slice(start ?? 0, end ?? row[0].length)
-              return trim ? cut.trimEnd() : cut
-            },
-          }
-        })
-      }
-
-      it('is installed under exactly the gate __termpolis_cursor_line is, so it exists in a build only where that one does', () => {
-        // At run time the two are present together.
-        const w = window as unknown as { __termpolis_cursor_line?: unknown; __termpolis_cursor_prefix?: unknown }
-        expect(typeof w.__termpolis_cursor_prefix).toBe(typeof w.__termpolis_cursor_line)
-        expect(typeof w.__termpolis_cursor_prefix).toBe('function')
-        // In the source both are assigned in one guarded block, the only place either is assigned.
-        const src = readFileSync(`${__dirname}/../../src/renderer/src/components/TerminalPane/TerminalPane.tsx`, 'utf8')
-        const assigns = (name: string): number => src.split(`.${name} = `).length - 1
-        expect(assigns('__termpolis_cursor_line')).toBe(1)
-        expect(assigns('__termpolis_cursor_prefix')).toBe(1)
-        const blockOf = (name: string): string => {
-          const at = src.indexOf(`.${name} = `)
-          const open = src.lastIndexOf('\nif (', at)
-          return src.slice(open, src.indexOf('\n}', at))
-        }
-        expect(blockOf('__termpolis_cursor_prefix')).toBe(blockOf('__termpolis_cursor_line'))
-        expect(blockOf('__termpolis_cursor_line').startsWith("\nif (typeof window !== 'undefined') {")).toBe(true)
-      })
-
-      it('reads the cursor row up to the cursor, leaving out what is drawn after it, counted from the scrolled base', () => {
-        rows([['old', false], ['PS> echo ab cdefg', false], ['below', false]])
-        active.baseY = 1
-        active.cursorY = 0
-        active.cursorX = 'PS> echo ab'.length
-        mountPane()
-        expect(cursorPrefix('term-1')).toBe('PS> echo ab')
-        expect(cursorPrefix()).toBe('PS> echo ab')
-      })
-
-      it('keeps a space typed just before the cursor', () => {
-        rows([['PS> echo ', false]])
-        active.cursorX = 'PS> echo '.length
-        mountPane()
-        expect(cursorPrefix('term-1')).toBe('PS> echo ')
-      })
-
-      it('joins the rows a long line wrapped onto, untrimmed, and stops at the first row', () => {
-        rows([['PS> abc ', true], ['def ', true], ['ghXYZ', true]])
-        active.cursorY = 2
-        active.cursorX = 2
-        mountPane()
-        expect(cursorPrefix('term-1')).toBe('PS> abc def gh')
-      })
-
-      it('reads a missing row as empty, and null with no terminal', () => {
-        rows([null, ['xy', true]])
-        active.cursorY = 1
-        active.cursorX = 1
-        mountPane()
-        expect(cursorPrefix('term-1')).toBe('x')
-        active.cursorY = 0
-        expect(cursorPrefix('term-1')).toBe('')
-        expect(cursorPrefix('no-such-terminal')).toBeNull()
-      })
-    })
-
-    describe('__termpolis_terminal_lines', () => {
-      const terminalLines = (id?: string): string[] | string =>
-        (window as unknown as { __termpolis_terminal_lines?: (id?: string) => string[] }).__termpolis_terminal_lines?.(id) ?? 'HOOK-MISSING'
-      /** Rows as [text, isWrapped]; translateToString(true) trims, (false) keeps the row as is. */
-      const rows = (r: Array<[string, boolean] | null>): void => {
-        mocks.mockTerminal.buffer.active.length = r.length
-        mocks.mockTerminal.buffer.active.getLine.mockImplementation((i: number) => {
-          const row = r[i]
-          return row ? { translateToString: (trim?: boolean) => (trim ? row[0].trimEnd() : row[0]), isWrapped: row[1] } : null
-        })
-      }
-
-      it('joins the rows a long line wrapped onto, keeping the space at the wrap, and drops trailing blanks', () => {
-        rows([['user@host:~/a/long/path$ ', false], ['echo intro-ok  ', true], ['intro-ok  ', false], ['', false], ['  ', false]])
-        mountPane()
-        expect(terminalLines('term-1')).toEqual(['user@host:~/a/long/path$ echo intro-ok', 'intro-ok'])
-        expect(terminalLines()).toEqual(['user@host:~/a/long/path$ echo intro-ok', 'intro-ok'])
-      })
-
-      it('reads a missing row as empty, keeps a first row marked wrapped as its own line, and is empty with no terminal', () => {
-        rows([['cont', true], null, ['last', false]])
-        mountPane()
-        expect(terminalLines('term-1')).toEqual(['cont', '', 'last'])
-        expect(terminalLines('no-such-terminal')).toEqual([])
-      })
-    })
   })
 
   // Regression for Sentry issue #16: xterm's WebGL addon throws
@@ -799,6 +676,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         allowAppMouseControl: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
@@ -807,32 +685,6 @@ describe('TerminalPane', () => {
       const [, cb] = lastCsiHandler()
       expect(cb([1002])).toBe(false) // app keeps the mouse
       expect(cb([25])).toBe(false)
-    })
-  })
-
-  // TERMQUERY, and OF-6 leans on it: the pane's xterm answers no query, so no answer reaches writeToTerminal or the pty host's direct
-  // typing line, the two places a launch's wait for its prompt counts writes (shellLine.ts focusOnly counts an answer-shaped write
-  // there as the user's). Every query xterm would answer gets a handler from this pane that consumes it.
-  describe('the pane answers no query (TERMQUERY)', () => {
-    it('registers a consuming handler for every CSI, DCS and OSC colour query xterm answers', async () => {
-      const { ANSWERED_CSI, ANSWERED_DCS, ANSWERED_OSC_COLORS } = await import('../../src/shared/terminalQueries')
-      render(<TerminalPane {...defaultProps} />)
-      const csi = mocks.mockTerminal.parser.registerCsiHandler.mock.calls as Array<[unknown, (p: (number | number[])[]) => boolean]>
-      for (const q of ANSWERED_CSI) {
-        const mine = csi.filter(([id]) => JSON.stringify(id) === JSON.stringify(q.id))
-        expect(mine.length, q.name).toBeGreaterThan(0)
-        expect(mine.some(([, cb]) => cb([6]) === true), q.name).toBe(true)
-      }
-      const dcs = mocks.mockTerminal.parser.registerDcsHandler.mock.calls as Array<[unknown, (d: string, p: unknown) => boolean]>
-      for (const q of ANSWERED_DCS) {
-        const mine = dcs.filter(([id]) => JSON.stringify(id) === JSON.stringify(q.id))
-        expect(mine.some(([, cb]) => cb('m', [0]) === true), q.name).toBe(true)
-      }
-      const osc = mocks.mockTerminal.parser.registerOscHandler.mock.calls as Array<[number, (d: string) => boolean]>
-      for (const ident of ANSWERED_OSC_COLORS) {
-        const query = ident === 4 ? '1;?' : '?'
-        expect(osc.filter(([id]) => id === ident).some(([, cb]) => cb(query) === true), `OSC ${ident}`).toBe(true)
-      }
     })
   })
 
@@ -929,6 +781,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         allowAppMouseControl: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
@@ -1108,6 +961,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand: 'claude --dangerously-skip-permissions' }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         allowAppMouseControl: false,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
@@ -1222,6 +1076,7 @@ describe('TerminalPane', () => {
         activeTerminalId,
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
       }))
@@ -1429,6 +1284,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -1521,6 +1377,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -1546,6 +1403,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand: FLAGS, routed: { model: 'haiku', effort: 'low', rule: 'lookup', confidence: 0.7 } }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -1582,166 +1440,616 @@ describe('TerminalPane', () => {
       delete (window as any).termpolis.onAgentFirstPrompt
     })
 
-    it('after a compaction it offers a fresh session; dismissing it types nothing', () => {
-      const feed = firstPromptFeed()
-      withClaudeTerminal(`${FLAGS} --model opus`)
-      render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
-      expect(screen.getByTestId('model-relay-chip').textContent).toContain('Fresh session')
-      expect(screen.getByTestId('model-reroute-chip').textContent).toContain('Continue on Haiku?')
-      fireEvent.click(screen.getByTestId('model-relay-dismiss'))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      expect(mockWriteToTerminal).not.toHaveBeenCalled()
-      delete (window as any).termpolis.onAgentFirstPrompt
-    })
-
-    it('Fresh session asks for a handoff note, quits Claude and starts the offered model on it', async () => {
-      vi.useFakeTimers()
-      const ID = 'mem-1762600000000-3-a1b2c3'
-      osSaysShellAlone(false, true)
-      exitPrints(`Saved the handoff as ${ID}`)
-      const feed = firstPromptFeed()
-      withClaudeTerminal(`${FLAGS} --model opus`)
-      render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
-      fireEvent.click(screen.getByTestId('model-relay-start'))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      expect(screen.queryByTestId('model-reroute-chip')).toBeNull()
-      await vi.runAllTimersAsync()
-      const sent = mockWriteToTerminal.mock.calls.map((c) => c[1])
-      expect(sent[0]).toContain('handoff')
-      expect(sent[1]).toBe('\r')
-      expect(sent.slice(2, 5)).toEqual(['\x03', '\x03', '\x03'])
-      expect(sent[5]).toBe(`${FLAGS} --model haiku "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
-      expect(mockSetMemoryNotice).toHaveBeenLastCalledWith(`Fresh session started from handoff ${ID}.`)
-      delete (window as any).termpolis.onAgentFirstPrompt
-      vi.useRealTimers()
-    })
-
     // v1.59.0: main offers a fresh session BEFORE compaction, once the depth curve says it pays.
     function depthFeed() {
       const feed: { send?: (p: { terminalId: string; messages: number; savingPct: number }) => void } = {}
       ;(window as any).termpolis.onAgentDepthOffer = vi.fn((cb: (p: { terminalId: string; messages: number; savingPct: number }) => void) => { feed.send = cb; return () => {} })
       return feed
     }
+    // AUTORELAY (1.63.6): main reads each pane's own transcript and says when its context reached 120k tokens at a
+    // clean turn end (relayMain.contextTick), once per session, and (T4 run 6) when Claude compacted it.
+    type ContextNote = { terminalId: string; sessionId: string; context: number; compacted?: boolean }
+    function contextFeed() {
+      const feed: { send?: (p: ContextNote) => void } = {}
+      ;(window as any).termpolis.onRelayContext = vi.fn((cb: (p: ContextNote) => void) => { feed.send = cb; return () => {} })
+      return feed
+    }
+    const LONG = { terminalId: 'term-1', sessionId: 'a1b2c3d4-0000-4000-8000-000000000001', context: 120_000 }
+    const COMPACTED: ContextNote = { terminalId: 'term-1', sessionId: 'a1b2c3d4-0000-4000-8000-000000000001', context: 9_400, compacted: true }
     const typeLine = (line: string) => { for (const ch of line) act(() => { mockOnDataCb?.(ch) }); act(() => { mockOnDataCb?.('\r') }) }
 
-    it('a long session gets a fresh-session offer naming the saving; dismissing it types nothing', () => {
-      const feed = depthFeed()
+    // AUTORELAY (1.63.6): the fresh session starts by itself; the badge is status only. Main's relay calls are
+    // installed per test (relayApi), and the run belongs to the terminal (lib/autoRelay.ts), so it is reset after
+    // each one. A run that a test leaves waiting on a fake timer never resumes once the clock is put back.
+    const OLD = 'a1b2c3d4-0000-4000-8000-000000000001'
+    const NONCE = 'N0nce' + 'a'.repeat(27)
+    const CLEAN = { known: true, sessionId: OLD, context: 150_000, turnEnded: true, queued: 0, live: [], busy: false, firstCalls: [], lastCalls: [] }
+    const RELAY_CALLS = ['relayReady', 'relayWatch', 'relayBusy', 'relayPrepare', 'relayReceipt', 'relayCancel', 'relayKeep'] as const
+    function relayApi(over: Record<string, unknown> = {}) {
+      const api = {
+        relayReady: vi.fn(async (_accountId?: string) => ({ ok: true })),
+        relayBusy: vi.fn(async (_terminalId: string): Promise<unknown> => CLEAN),
+        relayPrepare: vi.fn(async (..._a: unknown[]) => ({ ok: true, nonce: NONCE, marker: 'END' })),
+        relayReceipt: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ state: 'begun', sessionId: 'new-session' })),
+        relayCancel: vi.fn(async (..._a: unknown[]) => {}),
+        ...over,
+      }
+      Object.assign((window as any).termpolis, api)
+      return api
+    }
+    afterEach(() => {
+      for (const k of RELAY_CALLS) delete (window as any).termpolis[k]
+      delete (window as any).termpolis.onAgentFirstPrompt
+      delete (window as any).termpolis.onAgentDepthOffer
+      delete (window as any).termpolis.onRelayContext
+      resetAutoRelayForTests()
+      localStorage.removeItem(AUTO_RELAY_KEY)
+    })
+    // Lets the relay's awaited calls run, with the clock held or moved on by `ms`.
+    const tick = (ms = 0) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+      for (let i = 0; i < 50; i++) await Promise.resolve()
+    })
+    const runAll = () => act(async () => { await vi.runAllTimersAsync() })
+    const relayText = () => screen.getByTestId('model-relay-text').textContent
+    const relayPhase = () => screen.getByTestId('model-relay-chip').getAttribute('data-phase')
+    const sentData = () => mockWriteToTerminal.mock.calls.map((c) => c[1] as string)
+    const PASTE = '\x1b[200~'
+    const nonceLine = (head: string) => `TERMPOLIS_RELAY_NONCE=${NONCE} ${head} "${RELAY_FIRST_PROMPT}"\r`
+
+    it('after a compaction the fresh session counts down from 10 s, and Not now stops it with nothing typed', async () => {
+      vi.useFakeTimers()
+      const api = relayApi()
+      const feed = contextFeed()
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'other', messages: 120, savingPct: 55 }))
+      act(() => feed.send?.({ ...COMPACTED, terminalId: 'other' }))
+      await tick()
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      const chip = screen.getByTestId('model-relay-chip')
-      expect(chip.textContent).toContain('Long session. A fresh one saves 55% a turn.')
-      expect(chip.getAttribute('title')).toContain('about 55% less per turn')
+      act(() => feed.send?.(COMPACTED))
+      await tick()
+      expect(relayPhase()).toBe('countdown')
+      expect(relayText()).toBe('Compacted. Fresh session in 10 s.')
+      // Asked for this pane: the relay starts only where main follows the pane's transcript (T4 run 6).
+      expect(api.relayReady).toHaveBeenCalledWith(undefined, 'term-1')
+      expect(screen.queryByTestId('model-relay-dismiss')).toBeNull()
+      await tick(1_000)
+      expect(relayText()).toBe('Compacted. Fresh session in 9 s.')
+      fireEvent.click(screen.getByTestId('model-relay-notnow'))
+      await tick(1_000)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(api.relayPrepare).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    it('120k tokens of context relays by itself: the note by id, Claude quit, the new session started with the nonce, then Go back', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-3-a1b2c3'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi()
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.({ ...LONG, terminalId: 'other' }))
+      // As long as this pane's own trigger takes to show its countdown: another pane's still shows nothing.
+      await tick()
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      act(() => feed.send?.(LONG))
+      await tick()
+      expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session in 10 s.')
+      await runAll()
+      const sent = sentData()
+      expect(sent[0].startsWith(PASTE)).toBe(true)
+      expect(sent[0]).toContain('memory_write')
+      expect(sent[1]).toBe('\r')
+      const presses = sent.slice(2, -1)
+      expect(presses.length).toBeGreaterThanOrEqual(1)
+      expect(presses.length).toBeLessThanOrEqual(3)
+      expect(presses.every((s) => s === '\x03')).toBe(true)
+      expect(sent[sent.length - 1]).toBe(nonceLine(`${FLAGS} --model opus`))
+      expect(api.relayPrepare).toHaveBeenCalledWith('term-1', ID, OLD, expect.any(Number))
+      expect(api.relayReceipt).toHaveBeenCalledWith('term-1', NONCE)
+      expect(api.relayCancel).not.toHaveBeenCalled()
+      expect(relayPhase()).toBe('done')
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      expect(screen.queryByTestId('model-relay-retry')).toBeNull()
+      // Go back quits the fresh session the same way and resumes the old one on the model the relay used.
+      mockWriteToTerminal.mockClear()
+      oldSessionComesUp(api, true)
+      fireEvent.click(screen.getByTestId('model-relay-goback'))
+      await runAll()
+      const back = sentData()
+      expect(back.slice(0, -1).every((s) => s === '\x03')).toBe(true)
+      expect(back[back.length - 1]).toBe(`${FLAGS} --model opus --resume ${OLD}\r`)
+      expect(relayText()).toBe('Back on the old session.')
       fireEvent.click(screen.getByTestId('model-relay-dismiss'))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      // the same saving again (a nested `claude -p` reset main's count) stays closed
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      // a deeper band brings it back with the bigger saving
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 210, savingPct: 68 }))
-      expect(screen.getByTestId('model-relay-chip').textContent).toContain('saves 68%')
-      expect(mockWriteToTerminal).not.toHaveBeenCalled()
-      delete (window as any).termpolis.onAgentDepthOffer
     })
 
-    it('the compaction offer keeps its own wording', () => {
-      const feed = firstPromptFeed()
+    // GOBACKRACE: main and the OS as Go back sees them. The fresh session runs until its first OS answer, then only the
+    // shell is left; main's clock (`at`) moves on with every probe. Once the resume line is typed Claude runs again, and
+    // with `starts` the old session's SessionStart is stamped on main's clock (`notedAt`) after the line, under its id.
+    function oldSessionComesUp(api: ReturnType<typeof relayApi>, starts: boolean) {
+      let mono = 1_000
+      let stamped: number | null = null
+      let asked = 0
+      const lineTyped = () => sentData().some((s) => s.includes(`--resume ${OLD}`))
+      api.relayBusy.mockImplementation(async () => {
+        mono += 1
+        if (starts && lineTyped() && stamped === null) stamped = mono
+        return { ...CLEAN, sessionId: stamped === null ? 'new-session' : OLD, notedAt: stamped, at: mono }
+      })
+      ;(window as any).termpolis.terminalShellAlone = vi.fn(async () => ({ success: true, data: lineTyped() ? false : asked++ > 0 }))
+    }
+
+    it('GOBACKRACE: Go back whose old session never shows its start ends "unconfirmed": the line typed, what to type, and no Go back or Retry', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-3-a1b2c3'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi()
+      const feed = contextFeed()
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
-      const chip = screen.getByTestId('model-relay-chip')
-      expect(chip.textContent).toContain('Compacted.')
-      expect(chip.getAttribute('title')).toContain('just compacted')
-      delete (window as any).termpolis.onAgentFirstPrompt
+      act(() => feed.send?.(LONG))
+      await tick()
+      await runAll()
+      expect(relayPhase()).toBe('done')
+      mockWriteToTerminal.mockClear()
+      oldSessionComesUp(api, false)
+      fireEvent.click(screen.getByTestId('model-relay-goback'))
+      await runAll()
+      const back = sentData()
+      expect(back.slice(0, -1).every((s) => s === '\x03')).toBe(true)
+      expect(back[back.length - 1]).toBe(`${FLAGS} --model opus --resume ${OLD}\r`)
+      expect(relayPhase()).toBe('failed')
+      expect(relayText()).toBe(`Termpolis typed "${FLAGS} --model opus --resume ${OLD}" but couldn't confirm the old session started. If the terminal shows its prompt, type that line; if Claude is asking a question, answer it.`)
+      // resume null: nothing more to retry or go back to
+      expect(screen.queryByTestId('model-relay-goback')).toBeNull()
+      expect(screen.queryByTestId('model-relay-retry')).toBeNull()
+      expect(screen.getByTestId('model-relay-dismiss')).toBeTruthy()
     })
 
-    it('a Claude typed by hand gets the offer, and the fresh session keeps the flags it was started with', async () => {
+    it('the message-count depth offer starts no relay and shows no badge: the trigger is 120k tokens of context', async () => {
+      vi.useFakeTimers()
+      const api = relayApi()
+      const depth = depthFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await tick(60_000)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(api.relayReady).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    it('with Automatic fresh session off the badge only says the session is long, and only closes', async () => {
+      vi.useFakeTimers()
+      setAutoRelayOn(false)
+      const api = relayApi()
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.({ ...LONG, context: 131_400 }))
+      await tick()
+      expect(relayPhase()).toBe('off')
+      expect(relayText()).toBe('Long session: 131k tokens of context. Automatic fresh session is off (Settings ▸ Token Savings).')
+      expect(screen.queryByTestId('model-relay-notnow')).toBeNull()
+      fireEvent.click(screen.getByTestId('model-relay-dismiss'))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      act(() => feed.send?.(COMPACTED))
+      expect(relayText()).toBe('Compacted. Automatic fresh session is off (Settings ▸ Token Savings).')
+      await tick(60_000)
+      expect(api.relayReady).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    it('without the relay calls in this version the badge says there is no automatic fresh session', () => {
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      expect(relayPhase()).toBe('not-ready')
+      expect(relayText()).toBe('No automatic fresh session. This version of Termpolis has no automatic fresh session.')
+      fireEvent.click(screen.getByTestId('model-relay-dismiss'))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    it('a Claude typed by hand relays too, waiting while you type, and the fresh session keeps the flags it was started with', async () => {
       const { useAgentDetection } = await import('../../src/renderer/src/hooks/useAgentDetection')
       vi.useFakeTimers()
       const ID = 'mem-1762600000000-4-d4e5f6'
       osSaysShellAlone(false, true)
       exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi()
       ;(useAgentDetection as any).mockReturnValue({ detectedAgent: { name: 'Claude Code', icon: 'fa-solid fa-robot', color: '#D97706' } })
-      const feed = depthFeed()
-      withClaudeTerminal(undefined)
-      render(<TerminalPane {...defaultProps} />)
-      // nothing typed that starts Claude: no offer
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      typeLine(FLAGS)
-      typeLine('fix the flaky test')
-      typeLine('claude keeps timing out, why?')
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 130, savingPct: 55 }))
-      mockWriteToTerminal.mockClear()
-      fireEvent.click(screen.getByTestId('model-relay-start'))
-      await vi.runAllTimersAsync()
-      const sent = mockWriteToTerminal.mock.calls.map((c) => c[1])
-      expect(sent[0]).toContain('handoff')
-      expect(sent.slice(2, 5)).toEqual(['\x03', '\x03', '\x03'])
-      expect(sent[5]).toBe(`${FLAGS} "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
-      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
-      delete (window as any).termpolis.onAgentDepthOffer
-      vi.useRealTimers()
+      try {
+        const feed = contextFeed()
+        withClaudeTerminal(undefined)
+        render(<TerminalPane {...defaultProps} />)
+        // nothing typed that starts Claude: no offer
+        act(() => feed.send?.(LONG))
+        expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+        typeLine(FLAGS)
+        typeLine('fix the flaky test')
+        typeLine('claude keeps timing out, why?')
+        mockWriteToTerminal.mockClear()
+        act(() => feed.send?.({ ...LONG, context: 120_001 }))
+        await tick()
+        expect(relayPhase()).toBe('waiting')
+        expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session waiting while you type.')
+        expect(screen.getByTestId('model-relay-notnow')).toBeTruthy()
+        await runAll()
+        const sent = sentData()
+        expect(sent[0].startsWith(PASTE)).toBe(true)
+        expect(sent[sent.length - 1]).toBe(nonceLine(FLAGS))
+        // A Claude started by hand runs on the default profile: no account is named; the pane is.
+        expect(api.relayReady).toHaveBeenCalledWith(undefined, 'term-1')
+        expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      } finally {
+        ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
+      }
     })
 
-    it('a Claude started with an inline account prefix gets no offer: a retyped claude would start on another account', async () => {
+    it('a Claude started with an inline account prefix gets no fresh session: a retyped claude would start on another account', async () => {
       const { useAgentDetection } = await import('../../src/renderer/src/hooks/useAgentDetection')
+      const api = relayApi()
       ;(useAgentDetection as any).mockReturnValue({ detectedAgent: { name: 'Claude Code', icon: 'fa-solid fa-robot', color: '#D97706' } })
-      const feed = depthFeed()
-      withClaudeTerminal(undefined)
-      render(<TerminalPane {...defaultProps} />)
-      typeLine(FLAGS)
-      typeLine('CLAUDE_CONFIG_DIR=~/.claude-work claude')
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
-      delete (window as any).termpolis.onAgentDepthOffer
+      try {
+        const feed = contextFeed()
+        withClaudeTerminal(undefined)
+        render(<TerminalPane {...defaultProps} />)
+        typeLine(FLAGS)
+        typeLine('CLAUDE_CONFIG_DIR=~/.claude-work claude')
+        act(() => feed.send?.(LONG))
+        expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+        expect(api.relayReady).not.toHaveBeenCalled()
+      } finally {
+        ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
+      }
     })
 
-    it('a compaction or a fresh session reopens a closed depth offer', async () => {
+    it.each([['swarm', { isSwarm: true }], ['conductor', { isConductor: true }]])('a %s pane never relays', (_kind, flag) => {
+      const api = relayApi()
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: `${FLAGS} --model opus`, ...flag }] })
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      act(() => feed.send?.(COMPACTED))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(api.relayReady).not.toHaveBeenCalled()
+    })
+
+    it('a key in the pane during the countdown cancels it, and Claude is never asked for a note', async () => {
       vi.useFakeTimers()
-      osSaysShellAlone(false, true)
-      exitPrints(null)
-      const depth = depthFeed()
-      const first = firstPromptFeed()
+      const api = relayApi()
+      const feed = contextFeed()
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
-      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      fireEvent.click(screen.getByTestId('model-relay-dismiss'))
-      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
-      fireEvent.click(screen.getByTestId('model-relay-dismiss'))
-      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.getByTestId('model-relay-chip').textContent).toContain('saves 55%')
-      fireEvent.click(screen.getByTestId('model-relay-start'))
-      await vi.runAllTimersAsync()
-      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.getByTestId('model-relay-chip').textContent).toContain('saves 55%')
-      delete (window as any).termpolis.onAgentDepthOffer
-      delete (window as any).termpolis.onAgentFirstPrompt
-      vi.useRealTimers()
+      act(() => feed.send?.(LONG))
+      await tick()
+      expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session in 10 s.')
+      await tick(1_000)
+      await tick(1_000)
+      await tick(1_000)
+      expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session in 7 s.')
+      // xterm's own replies (focus, a cursor report) are not keys
+      act(() => { mockOnDataCb?.('\x1b[I'); mockOnDataCb?.('\x1b[12;40R') })
+      await tick(1_000)
+      expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session in 6 s.')
+      act(() => { mockOnDataCb?.('x') })
+      await tick(1_000)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      await tick(60_000)
+      expect(sentData().some((s) => s.startsWith(PASTE))).toBe(false)
+      expect(api.relayPrepare).not.toHaveBeenCalled()
+      expect(api.relayCancel).not.toHaveBeenCalled()
     })
 
-    it('no depth offer reaches a pane that is not running Claude', () => {
-      const feed = depthFeed()
+    it('background work holds the relay at "waiting for background work", with Not now, and nothing is typed', async () => {
+      vi.useFakeTimers()
+      const api = relayApi({ relayBusy: vi.fn(async () => ({ ...CLEAN, live: [{ kind: 'shell', id: 'b1' }], busy: true })) })
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      await tick()
+      expect(relayPhase()).toBe('waiting')
+      expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session waiting for background work to finish.')
+      for (let i = 0; i < 3; i++) await tick(3_000)
+      expect(relayPhase()).toBe('waiting')
+      expect(api.relayBusy.mock.calls.length).toBeGreaterThanOrEqual(4)
+      fireEvent.click(screen.getByTestId('model-relay-notnow'))
+      await tick(3_000)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+      expect(api.relayPrepare).not.toHaveBeenCalled()
+    })
+
+    it('a new session that never takes the note fails with a plain reason, Retry and Go back; Retry launches again from the same note', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-5-0a0b0c'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi({ relayReceipt: vi.fn(async (): Promise<unknown> => ({ state: 'waiting' })) })
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      await runAll()
+      expect(relayPhase()).toBe('failed')
+      expect(relayText()).toBe(`The new session didn't ask for the handoff note (its memory hook didn't run). Go back resumes the old session; Retry starts a fresh one from the same note (${ID}).`)
+      expect(api.relayCancel).toHaveBeenCalledWith('term-1', 'receipt-waiting')
+      expect(screen.getByTestId('model-relay-goback')).toBeTruthy()
+      // Retry: no countdown, no new note; quit the session that didn't take it and launch again with a new nonce.
+      api.relayReceipt.mockImplementation(async () => ({ state: 'begun', sessionId: 'new-session' }))
+      mockWriteToTerminal.mockClear()
+      fireEvent.click(screen.getByTestId('model-relay-retry'))
+      await runAll()
+      const sent = sentData()
+      expect(sent.some((s) => s.startsWith(PASTE))).toBe(false)
+      expect(sent.slice(0, -1).every((s) => s === '\x03')).toBe(true)
+      expect(sent[sent.length - 1]).toBe(nonceLine(`${FLAGS} --model opus`))
+      expect(api.relayPrepare.mock.calls.map((c) => c.slice(0, 3))).toEqual([['term-1', ID, OLD], ['term-1', ID, OLD]])
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+    })
+
+    // KNOWN-LIMIT AR-DEDUP: memory stores a note once, so a handoff written word for word as before comes back as the
+    // older note (tests/electron/relayDedup.test.ts) and main refuses it. The pane must say so, quit nothing, never go
+    // on by itself, and Retry asks Claude once per click, never in a loop.
+    it('KNOWN-LIMIT AR-DEDUP: a handoff that memory dedups to an older note fails plainly with Retry; nothing quit, nothing goes on by itself', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-7-dedd00'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi({ relayPrepare: vi.fn(async (..._a: unknown[]) => ({ ok: false, reason: 'old-note' })) })
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      await runAll()
+      const asks = () => sentData().filter((s) => s.startsWith(PASTE)).length
+      const failedPlainly = () => {
+        expect(relayPhase()).toBe('failed')
+        expect(relayText()).toBe('Claude printed the id of an older note, not a new handoff, so nothing was quit; this session keeps running.')
+        expect(screen.getByTestId('model-relay-retry')).toBeTruthy()
+        expect(screen.queryByTestId('model-relay-goback')).toBeNull()
+        expect(sentData().includes('\x03')).toBe(false)
+        expect(sentData().some((s) => s.includes('TERMPOLIS_RELAY_NONCE'))).toBe(false)
+        expect(api.relayReceipt).not.toHaveBeenCalled()
+      }
+      failedPlainly()
+      expect(api.relayPrepare.mock.calls.map((c) => c.slice(0, 3))).toEqual([['term-1', ID, OLD]])
+      expect(asks()).toBe(1)
+      // Ten minutes on, nothing has gone on by itself.
+      await tick(600_000)
+      failedPlainly()
+      expect(api.relayPrepare).toHaveBeenCalledTimes(1)
+      expect(asks()).toBe(1)
+      // One click, one more ask; the same refusal; and again nothing more without another click.
+      fireEvent.click(screen.getByTestId('model-relay-retry'))
+      await runAll()
+      failedPlainly()
+      expect(api.relayPrepare).toHaveBeenCalledTimes(2)
+      expect(asks()).toBe(2)
+      await tick(600_000)
+      expect(api.relayPrepare).toHaveBeenCalledTimes(2)
+      expect(asks()).toBe(2)
+    })
+
+    it('after Not now a compaction still relays, and the fresh session relays again once it reaches 120k itself', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-6-abcdef'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi()
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      await tick()
+      fireEvent.click(screen.getByTestId('model-relay-notnow'))
+      await tick(1_000)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(api.relayCancel).not.toHaveBeenCalled()
+      // the compaction is the second trigger
+      act(() => feed.send?.(COMPACTED))
+      await tick()
+      expect(relayText()).toBe('Compacted. Fresh session in 10 s.')
+      await runAll()
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      // the new session reaches 120k: main says so for its own id, and it is offered again
+      act(() => feed.send?.({ terminalId: 'term-1', sessionId: 'new-session', context: 120_000 }))
+      await tick()
+      expect(relayPhase()).toBe('countdown')
+      expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session in 10 s.')
+      expect(api.relayReady).toHaveBeenCalledTimes(3)
+    })
+
+    it('a fresh session on a routed pane drops the route the old session was on', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-8-abc123'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      relayApi()
+      const updateTerminal = vi.fn()
+      const feed = contextFeed()
+      const cmd = `${FLAGS} --model opus`
+      withClaudeTerminal(cmd, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: cmd, routed: { model: 'haiku', effort: 'low', rule: 'lookup', confidence: 0.7 } }], updateTerminal })
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      await tick()
+      expect(updateTerminal).not.toHaveBeenCalled()
+      await runAll()
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      expect(updateTerminal.mock.calls).toEqual([['term-1', { routed: undefined }]])
+    })
+
+    // RELAYDIALOG: Claude Code asks a question in the new session (2.1.336's fullscreen-renderer offer, drawn as T4
+    // run 3 saw it). The relay waits on it, never types into it, fails naming it once it goes unanswered, and a late
+    // answer still starts the session on its note: the pane then treats it as a fresh session (the route dropped).
+    it('RELAYDIALOG: a Claude Code question in the new session pauses the handoff; unanswered it fails naming it, and a late answer still starts on the note', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-9-d1a10c'
+      const DIALOG = ' Try the new fullscreen renderer?\n · Flicker-free output\n\n ❯ 1. Yes, try it\n   2. Not now\n\n Enter to confirm · Esc to cancel\n'
+      const launched = () => sentData().some((s) => s.startsWith('TERMPOLIS_RELAY_NONCE='))
+      // The OS: Claude runs, quits on the presses, and the new Claude runs once the line is typed.
+      let quits = 0
+      ;(window as any).termpolis.terminalShellAlone = vi.fn(async () => ({ success: true, data: launched() ? false : quits++ > 0 }))
+      mockReadTerminalBuffer.mockImplementation(((_id: string, from?: number) => {
+        if (from === undefined) return Promise.resolve({ success: true, data: { output: '', nextOffset: 10, length: 0, missed: 0 } })
+        const output = launched() ? DIALOG : `Saved the handoff as ${ID}`
+        return Promise.resolve({ success: true, data: { output, nextOffset: 99, length: output.length, missed: 0 } })
+      }) as never)
+      const api = relayApi({ relayReceipt: vi.fn(async (): Promise<unknown> => ({ state: 'waiting' })), relayKeep: vi.fn(async () => true) })
+      const updateTerminal = vi.fn()
+      const feed = contextFeed()
+      const cmd = `${FLAGS} --model opus`
+      withClaudeTerminal(cmd, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: cmd, routed: { model: 'haiku', effort: 'low', rule: 'lookup', confidence: 0.7 } }], updateTerminal })
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      for (let i = 0; i < 60 && !launched(); i++) await tick(1_000)
+      expect(launched()).toBe(true)
+      await tick(3_000)
+      expect(relayPhase()).toBe('verifying')
+      expect(relayText()).toBe('Claude Code is asking something in the new session. Answer it and the handoff continues.')
+      // Past the plain 90 s receipt wait: still waiting on the question, the note kept alive, nothing typed.
+      const typed = sentData().length
+      for (let i = 0; i < 100; i++) await tick(1_000)
+      expect(relayPhase()).toBe('verifying')
+      expect(api.relayKeep).toHaveBeenCalledWith('term-1', NONCE)
+      for (let i = 0; i < 600 && relayPhase() !== 'failed'; i++) await tick(1_000)
+      expect(relayText()).toBe(`A Claude Code question in the new session wasn't answered. Go back resumes the old session; Retry starts a fresh one from the same note (${ID}).`)
+      expect(screen.getByTestId('model-relay-retry')).toBeTruthy()
+      expect(screen.getByTestId('model-relay-goback')).toBeTruthy()
+      expect(api.relayCancel).not.toHaveBeenCalled()
+      expect(updateTerminal).not.toHaveBeenCalled()
+      // The late answer: the session starts on its note.
+      api.relayReceipt.mockImplementation(async () => ({ state: 'begun', sessionId: 'new-session' }))
+      for (let i = 0; i < 3; i++) await tick(3_000)
+      expect(relayPhase()).toBe('done')
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      expect(updateTerminal.mock.calls).toEqual([['term-1', { routed: undefined }]])
+      expect(sentData()).toHaveLength(typed)
+      expect(api.relayCancel).not.toHaveBeenCalled()
+    })
+
+    it('with Automatic fresh session off, closing the badge a compaction raised still lets a long session say so', async () => {
+      vi.useFakeTimers()
+      setAutoRelayOn(false)
+      relayApi()
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(COMPACTED))
+      expect(relayText()).toBe('Compacted. Automatic fresh session is off (Settings ▸ Token Savings).')
+      fireEvent.click(screen.getByTestId('model-relay-dismiss'))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      act(() => feed.send?.(LONG))
+      expect(relayText()).toBe('Long session: 120k tokens of context. Automatic fresh session is off (Settings ▸ Token Savings).')
+    })
+
+    it('a pane that is not running Claude does not listen for the context trigger', () => {
+      const feed = contextFeed()
       withClaudeTerminal(undefined)
       render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      act(() => feed.send?.(LONG))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      expect((window as any).termpolis.onAgentDepthOffer).not.toHaveBeenCalled()
-      delete (window as any).termpolis.onAgentDepthOffer
+      expect((window as any).termpolis.onRelayContext).not.toHaveBeenCalled()
     })
 
-    it('a terminal where nothing started Claude gets no fresh-session offer', () => {
+    it('a terminal where nothing started Claude gets no fresh session', () => {
       const feed = firstPromptFeed()
       withClaudeTerminal(undefined)
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      delete (window as any).termpolis.onAgentFirstPrompt
+    })
+
+    // T4 run 6: the prompt hook is not installed everywhere (a legacy ledger), so a compaction is read from the
+    // transcript (COMPACTED above). The prompt hook's own after-compaction flag still offers the model, never a relay.
+    it('the first prompt after a compaction offers the model only; the relay waits for the transcript to say so', async () => {
+      vi.useFakeTimers()
+      const api = relayApi()
+      const first = firstPromptFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      await tick(60_000)
+      expect(screen.getByTestId('model-reroute-chip').textContent).toContain('Continue on Haiku?')
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(api.relayReady).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    // T4 run 6: a Claude pane whose transcript main does not follow could never relay. Its badge says so a minute in,
+    // and the pane goes on being asked every 30 s while Claude is in it, so the notice goes once main follows it.
+    const NOT_WATCHING = { ok: false, reason: 'not-watching' }
+    const WATCH_TEXT = "No automatic fresh session. Termpolis can't see this Claude session's transcript, so it can't tell when Claude is at a clean point."
+    it('a Claude pane main does not follow says so on its badge a minute in, asked for this pane, until main follows it', async () => {
+      vi.useFakeTimers()
+      let answer: unknown = NOT_WATCHING
+      const watch = vi.fn(async (_a: string | undefined, _t: string) => answer)
+      const api = relayApi({ relayWatch: watch })
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      const view = render(<TerminalPane {...defaultProps} />)
+      await tick(59_999)
+      expect(watch).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      await tick(1)
+      expect(watch.mock.calls).toEqual([[undefined, 'term-1']])
+      expect(relayPhase()).toBe('not-ready')
+      expect(relayText()).toBe(WATCH_TEXT)
+      await tick(30_000)
+      expect(watch).toHaveBeenCalledTimes(2)
+      answer = { ok: true }
+      await tick(30_000)
+      expect(watch).toHaveBeenCalledTimes(3)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      // Still asked while Claude is here; never once the pane is gone.
+      answer = NOT_WATCHING
+      await tick(30_000)
+      expect(relayText()).toBe(WATCH_TEXT)
+      view.unmount()
+      await tick(120_000)
+      expect(watch).toHaveBeenCalledTimes(4)
+      expect(api.relayReady).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['a swarm pane', () => withClaudeTerminal(`${FLAGS} --model opus`, { terminals: [{ id: 'term-1', isSwarm: true, agentCommand: `${FLAGS} --model opus` }] })],
+      ['a conductor pane', () => withClaudeTerminal(`${FLAGS} --model opus`, { terminals: [{ id: 'term-1', isSwarm: false, isConductor: true, agentCommand: `${FLAGS} --model opus` }] })],
+      ['Automatic fresh session off', () => { setAutoRelayOn(false); withClaudeTerminal(`${FLAGS} --model opus`) }],
+      ['a pane not running Claude', () => withClaudeTerminal(undefined)],
+    ])('%s is never asked and shows no notice', async (_kind, setup) => {
+      vi.useFakeTimers()
+      const watch = vi.fn(async () => NOT_WATCHING)
+      relayApi({ relayWatch: watch })
+      setup()
+      render(<TerminalPane {...defaultProps} />)
+      await tick(150_000)
+      expect(watch).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+    })
+
+    it('a Claude typed by hand is asked about with no account named, whatever account the pane was launched on', async () => {
+      const { useAgentDetection } = await import('../../src/renderer/src/hooks/useAgentDetection')
+      vi.useFakeTimers()
+      const watch = vi.fn(async (_a: string | undefined, _t: string) => NOT_WATCHING)
+      relayApi({ relayWatch: watch })
+      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: { name: 'Claude Code', icon: 'fa-solid fa-robot', color: '#D97706' } })
+      try {
+        withClaudeTerminal(undefined, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: undefined, agentAccountId: 'work' }] })
+        render(<TerminalPane {...defaultProps} />)
+        typeLine(FLAGS)
+        await tick(60_000)
+        expect(watch.mock.calls).toEqual([[undefined, 'term-1']])
+      } finally {
+        ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
+      }
     })
 
     it('up click records a misroute and switches through the picker', async () => {
@@ -1764,16 +2072,16 @@ describe('TerminalPane', () => {
     })
 
     // v1.56.0 per-message routing: main reports each pick; the chip shows it and learns a correction.
-    it('shows the per-message route, learns a correction, and a hand pick is the new home (MODELHOME)', async () => {
+    it('shows the per-message route, learns a correction, and a hand pick pins the pane', async () => {
       vi.useFakeTimers()
       osSaysShellAlone(false, true)
       exitPrints(CLAUDE_EXIT_AFTER_A_TURN)
       const feed: { send?: (e: unknown) => void } = {}
       const routerLearn = vi.fn(async () => ({ success: true, data: true }))
-      const routerHome = vi.fn(async () => ({ success: true }))
+      const routerPin = vi.fn(async () => ({ success: true }))
       Object.assign((window as any).termpolis, {
         onRouterMessage: vi.fn((cb: (e: unknown) => void) => { feed.send = cb; return () => {} }),
-        routerLearn, routerHome,
+        routerLearn, routerPin,
       })
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
@@ -1793,28 +2101,11 @@ describe('TerminalPane', () => {
       expect(routerLearn).toHaveBeenCalledWith({ prompt: 'what branch am I on', label: 'sonnet' })
       expect(mockSetMemoryNotice).toHaveBeenLastCalledWith(expect.stringContaining('The router will send messages like that one'))
       fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'sonnet' } })
+      expect(routerPin).toHaveBeenCalledWith({ terminalId: 'term-1', pinned: true })
       expect(screen.queryByTestId('model-route-chip')).toBeNull()
-      // MODELHOME: the home moves once the terminal runs the pick, not before (review M-2).
-      expect(routerHome).not.toHaveBeenCalled()
-      // A second pick while the first switch runs is refused, and does not void the first one's outcome.
-      fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'haiku' } })
       await vi.runAllTimersAsync()
-      // The pick is where this pane starts from now on; routing carries on from it.
-      expect(routerHome.mock.calls).toEqual([[{ terminalId: 'term-1', model: 'sonnet' }]])
-      for (const k of ['onRouterMessage', 'routerLearn', 'routerHome']) delete (window as any).termpolis[k]
+      for (const k of ['onRouterMessage', 'routerLearn', 'routerPin']) delete (window as any).termpolis[k]
       vi.useRealTimers()
-    })
-
-    it('MODELHOME: a home the router cannot place shows as not routed, with nothing to teach', () => {
-      const feed: { send?: (e: unknown) => void } = {}
-      Object.assign((window as any).termpolis, { onRouterMessage: vi.fn((cb: (e: unknown) => void) => { feed.send = cb; return () => {} }) })
-      withClaudeTerminal(FLAGS)
-      render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'x', model: 'opus', from: null, switched: false, reason: 'unplaced', unplaced: 'claude-nova-1', label: 'keep', source: 'rules', confidence: 0, ms: 0, saving: 0 }))
-      expect(screen.getByTestId('model-route-chip').textContent).toBe('claude-nova-1 · not routed')
-      expect(screen.getByTestId('model-route-chip').getAttribute('title')).toContain('can rank by price')
-      expect(screen.queryByTestId('model-route-teach')).toBeNull()
-      delete (window as any).termpolis.onRouterMessage
     })
 
     it('a Claude pane ignores a Codex route (v1.58.0)', () => {
@@ -2254,22 +2545,6 @@ describe('TerminalPane', () => {
       await waitFor(() => expect(picker).not.toBeDisabled())
     })
 
-    it('a refused switch puts the router\'s home back on the model the terminal still runs (MODELHOME, review M-2)', async () => {
-      const setMemoryNotice = vi.fn()
-      const routerHome = vi.fn(async () => ({ success: true }))
-      ;(window as any).termpolis.routerHome = routerHome
-      try {
-        withClaudeTerminal('claude --dangerously-skip-permissions --model opus', { beginRelaunch: vi.fn(() => false), setMemoryNotice })
-        render(<TerminalPane {...defaultProps} />)
-        fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'sonnet' } })
-        await waitFor(() => expect(setMemoryNotice).toHaveBeenCalledWith(expect.stringContaining("didn't change the model")))
-        // The refused pick never reaches the router: its home stays on Opus.
-        expect(routerHome).not.toHaveBeenCalledWith({ terminalId: 'term-1', model: 'sonnet' })
-      } finally {
-        delete (window as any).termpolis.routerHome
-      }
-    })
-
     it('types with the key of main\'s hold, and lets it go after (R7: MCP and the phone are refused meanwhile)', async () => {
       const modelHold = vi.fn(async () => ({ success: true, data: { key: 'k-picker' } }))
       const modelRelease = vi.fn(async () => ({ success: true, data: true }))
@@ -2312,6 +2587,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -2525,6 +2801,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -2664,6 +2941,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -2835,29 +3113,6 @@ describe('TerminalPane', () => {
       await act(async () => { fireEvent.click(screen.getByTestId('voice-toggle-btn')) })
       await waitFor(() => expect(screen.getByTestId('voice-groq-gate')).toBeInTheDocument())
       expect(screen.queryByTestId('voice-listening-badge')).not.toBeInTheDocument()
-    })
-
-    it('a recording that hits the 5-minute cap hands over its text, ends idle with a quiet note, and the next start clears it', async () => {
-      vi.useFakeTimers()
-      try {
-        withVoice()
-        render(<TerminalPane {...defaultProps} />)
-        await act(async () => { fireEvent.click(screen.getByTestId('voice-toggle-btn')); await vi.advanceTimersByTimeAsync(0) })
-        expect(screen.getByTestId('voice-listening-badge')).toBeInTheDocument()
-        feedAudio()
-        await act(async () => { await vi.advanceTimersByTimeAsync(MAX_RECORDING_MS) })
-        expect(screen.queryByTestId('voice-listening-badge')).not.toBeInTheDocument()
-        expect(screen.getByTestId('voice-toggle-btn')).toHaveTextContent(/voice/i)
-        expect(screen.getByTestId('voice-confirm-bar')).toHaveTextContent('hi there') // a shell asks before running
-        expect(screen.getByTestId('voice-notice')).toHaveTextContent(RECORDING_CAP_MESSAGE)
-        expect(screen.getByTestId('voice-notice')).toHaveAttribute('role', 'status')
-        expect(screen.queryByTestId('voice-error-bar')).not.toBeInTheDocument()
-        await act(async () => { fireEvent.click(screen.getByTestId('voice-toggle-btn')); await vi.advanceTimersByTimeAsync(0) })
-        expect(screen.getByTestId('voice-listening-badge')).toBeInTheDocument()
-        expect(screen.queryByTestId('voice-notice')).not.toBeInTheDocument()
-      } finally {
-        vi.useRealTimers()
-      }
     })
 
     it('clicking Voice WITH Groq connected starts capture and shows no gate', async () => {
@@ -3170,6 +3425,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS, ...over },
         customKeybindings: [],
       }))
@@ -3244,6 +3500,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [{ id: 'rogue', label: 'Rogue', combo: 'Ctrl+Shift+K', text: 'rm -rf /', runOnSend: true }],
       }))
@@ -3288,6 +3545,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }, { id: 'term-2', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         setActiveTerminal,
@@ -3315,6 +3573,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }, { id: 'term-2', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         setActiveTerminal,
@@ -3344,6 +3603,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [{ id: 'm', label: 'GS', combo: 'Ctrl+Alt+G', text: 'git status', runOnSend: true }],
       }))
@@ -4362,98 +4622,6 @@ describe('TerminalPane', () => {
       expect(mockWriteToTerminal).toHaveBeenLastCalledWith('term-1', `${E}[I`)
     })
 
-    // --- Queries (TERMQUERY) ----------------------------------------------------------
-    // A query is answered once, by the model beside the pty (main's hosts), pane or no pane. The pane answers none: one
-    // from here is a second answer to a live query, and the answer to a replayed one reaches the program as typing.
-    describe('terminal queries: the pane answers none, live or replayed', () => {
-      /** The real parser, answering as browser xterm would: DA, DSR, DECRQM and DECRQSS through onData (headless xterm
-       *  does those itself), and the colour reports browser xterm adds (Terminal._handleColorEvent), emulated here. */
-      const queryScreen = (): HeadlessTerminal => {
-        const screen = realScreen()
-        screen.onData((d) => { mockOnDataCb?.(d) })
-        for (const ident of [10, 11]) {
-          screen.parser.registerOscHandler(ident, (data) => {
-            if (data.split(';').includes('?')) mockOnDataCb?.(`${E}]${ident};rgb:0000/0000/0000${E}\\`)
-            return false
-          })
-        }
-        mocks.mockTerminal.parser.registerOscHandler.mockImplementation(
-          (ident: number, cb: (data: string) => boolean) => screen.parser.registerOscHandler(ident, cb),
-        )
-        mocks.mockTerminal.parser.registerDcsHandler.mockImplementation(
-          (id: Parameters<HeadlessTerminal['parser']['registerDcsHandler']>[0], cb: (data: string, p: (number | number[])[]) => boolean) =>
-            screen.parser.registerDcsHandler(id, cb),
-        )
-        return screen
-      }
-      const QUERIES = `${E}[6n${E}[c${E}[>c${E}[5n${E}[?6n${E}[?25$p${E}[4$p${E}P$qr${E}\\${E}]11;?${E}\\${E}]10;?\x07`
-
-      afterEach(() => {
-        mocks.mockTerminal.parser.registerOscHandler.mockReset()
-        mocks.mockTerminal.parser.registerDcsHandler.mockReset()
-      })
-
-      it('a remount that replays queries writes nothing to the pty', async () => {
-        const screen = queryScreen()
-        mockReadTerminalBuffer.mockResolvedValueOnce({
-          success: true,
-          data: { output: `prompt> ${QUERIES}`, nextOffset: 99, missed: 0, length: 99 },
-        } as never)
-        render(<TerminalPane {...defaultProps} />)
-        await act(async () => {})
-        await settle(screen)
-        expect(rows(screen)).toEqual(['prompt> ']) // the replay was parsed (its space is a written cell, kept)...
-        expect(mockWriteToTerminal).not.toHaveBeenCalled() // ...and nothing answered it
-      })
-
-      it('a live query in a mounted pane is not answered from the pane (the pty\'s model answers it)', async () => {
-        const screen = queryScreen()
-        render(<TerminalPane {...defaultProps} />)
-        await act(async () => {})
-        act(() => { mockOnTerminalDataCb?.('term-1', `PS> ${QUERIES}`, 120) })
-        await settle(screen)
-        expect(rows(screen)).toEqual(['PS> '])
-        expect(mockWriteToTerminal).not.toHaveBeenCalled()
-      })
-
-      it('a query that lands while the mount\'s replay is still on its way is not answered from the pane either', async () => {
-        const screen = queryScreen()
-        const release = deferredReplay()
-        render(<TerminalPane {...defaultProps} />)
-        await act(async () => {})
-        act(() => { mockOnTerminalDataCb?.('term-1', `${E}[6n`, 104) }) // live, ahead of the replay
-        await release({ output: `old${E}[6n`, nextOffset: 100, missed: 0, length: 100 })
-        act(() => { mockOnTerminalDataCb?.('term-1', `${E}[c`, 107) }) // live, after it
-        await settle(screen)
-        expect(mockWriteToTerminal).not.toHaveBeenCalled()
-      })
-
-      it('a colour set that shares its sequence with a query still applies to the pane', async () => {
-        const screen = queryScreen()
-        render(<TerminalPane {...defaultProps} />)
-        await act(async () => {})
-        mocks.mockTerminal.write.mockClear()
-        act(() => { mockOnTerminalDataCb?.('term-1', `${E}]10;#123456;?${E}\\`, 12) })
-        await settle(screen)
-        expect(mockWriteToTerminal).not.toHaveBeenCalled()
-        // the set half, written back to the screen on its own; the query half is not answered
-        expect(mocks.mockTerminal.write).toHaveBeenCalledWith(`${E}]10;#123456${E}\\`)
-      })
-
-      it('a colour set the parser reaches after the pane went away is not written back to it', async () => {
-        const screen = queryScreen()
-        const { unmount } = render(<TerminalPane {...defaultProps} />)
-        await act(async () => {})
-        unmount()
-        mocks.mockTerminal.write.mockClear()
-        // output xterm was still parsing when the pane was torn down
-        screen.write(`${E}]10;#123456;?${E}\\`)
-        await settle(screen)
-        expect(mocks.mockTerminal.write).not.toHaveBeenCalled()
-        expect(mockWriteToTerminal).not.toHaveBeenCalled()
-      })
-    })
-
     // --- Clear ---------------------------------------------------------------------
     // term.reset() wipes the screen AND every mode the running agent set — bracketed paste, the
     // alternate screen, the mouse — which the agent will not send again. Main folds the cleared
@@ -4738,6 +4906,32 @@ describe('TerminalPane', () => {
   // keys the dropdown used to intercept (Tab, arrows) now pass straight to the PTY.
   // =====================================================
   describe('autocomplete dropdown removed', () => {
+    it('typing does not trigger completion lookups', async () => {
+      const { getCompletions } = await import('../../src/renderer/src/completions/completionEngine')
+      ;(getCompletions as any).mockClear()
+
+      render(<TerminalPane {...defaultProps} />)
+
+      act(() => { mockOnDataCb?.('g') })
+      act(() => { mockOnDataCb?.('i') })
+      act(() => { mockOnDataCb?.('t') })
+
+      expect(getCompletions).not.toHaveBeenCalled()
+    })
+
+    it('Ctrl+Space no longer triggers completions (binding removed)', async () => {
+      const { getCompletions } = await import('../../src/renderer/src/completions/completionEngine')
+      ;(getCompletions as any).mockClear()
+
+      render(<TerminalPane {...defaultProps} />)
+
+      act(() => { mockOnDataCb?.('g') })
+      act(() => { mockOnDataCb?.('i') })
+      act(() => { mockKeyHandlerCb?.(new KeyboardEvent('keydown', { ctrlKey: true, key: ' ' })) })
+
+      expect(getCompletions).not.toHaveBeenCalled()
+    })
+
     it('Tab passes straight through to the PTY (no dropdown to intercept it)', () => {
       render(<TerminalPane {...defaultProps} />)
       mockWriteToTerminal.mockClear()
@@ -4913,6 +5107,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: true }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
       }))
 
       render(<TerminalPane {...defaultProps} />)
@@ -4924,6 +5119,7 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
+        autocompleteEnabled: true,
       }))
     })
   })
