@@ -1,13 +1,13 @@
 # Billed-usage benchmark: PILOT pre-registration
 
-Status: **accepted by the lead 2026-12-04 with three changes (applied, section 13); frozen.** Nothing below has used a login or a model call.
+Status: **accepted by the lead 2026-12-04 with three changes (applied, section 13); frozen. Amended 2026-12-05 before any pilot session: arm L (lean mode), section 15.** No pilot session has run.
 Frozen when the lead accepts it; any later change is a dated entry in section 13, made before the session it affects.
 
 ## 1. Purpose and what the pilot can claim
 
-- The pilot measures **variance and cost per session** so the full run can be sized. It is 4 tasks x 2 arms x 2 repeats (16 scored sessions).
+- The pilot measures **variance and cost per session** so the full run can be sized. It is 4 tasks x 2 arms x 2 repeats (16 scored sessions). **Amended 2026-12-05 (section 15): 4 tasks x 3 arms (A, B, L) x 2 repeats, 24 scored sessions.**
 - **The pilot makes no public claim.** Its saving figure is reported to the lead and David only, labelled "pilot, n=2 per arm, not a benchmark result".
-- **The full benchmark is not pre-registered here.** It waits for the TOKENLEVERS **V136-CHURN** finding to be explained: an unexplained rise in cache rewrites from v1.36 onward. A replay of the prefix-decay transform ruled decay itself out (net positive). The full run gets its own pre-registration. Arm B runs Termpolis's shipped defaults, so the pilot measures 1.63.6 as shipped.
+- **The full benchmark is not pre-registered here.** It waits for the TOKENLEVERS **V136-CHURN** finding to be explained: an unexplained rise in cache rewrites from v1.36 onward. A replay of the prefix-decay transform ruled decay itself out (net positive). The full run gets its own pre-registration. Arm B runs Termpolis's shipped defaults, so the pilot measures 1.63.6 as shipped. *Amended 2026-12-05: B and L run the 1.64.0 candidate (section 15).*
 
 ## 2. Arms
 
@@ -23,6 +23,7 @@ Frozen when the lead accepts it; any later change is a dated entry in section 13
 - Both containers are signed in to **David's personal account** (one sign-in each, inside the container). Never the work account.
 - `bench-wipe` runs before every session and must print `WIPE CLEAN`. It removes everything in the home except the login. That includes Termpolis userData and its memory DB, `~/.claude/projects`, settings, and every cache. The login file is never opened.
 - Image ids and the 1.63.6 `.deb` sha256 are filled in section 12 before the first session. `bench:a` is already built: `sha256:f6ca69eb…5c68`.
+- *Amended 2026-12-05:* arm L (lean mode on) is added, and B moves to the 1.64.0 candidate with lean mode off: section 15.1.
 
 ## 3. Tasks
 
@@ -76,6 +77,7 @@ Source: **Commit0**. A library's code has its function bodies removed. The agent
   - the all-tasks view;
   - a Fable 5.2 repricing of the same tokens.
 - **Success rate per arm** = successes / scored sessions. If B's rate is below A's, the output carries STOP and no saving is stated, internally or otherwise.
+- *Amended 2026-12-05:* three comparisons (L vs B, L vs A, B vs A), pricing and the STOP rule per comparison: sections 15.4 and 15.5.
 - **Also reported per session:**
   - the first request's cache read and cache write (checks the cross-session prefix sharing the randomized order is meant to wash out);
   - token totals by bucket;
@@ -114,6 +116,7 @@ Source: **Commit0**. A library's code has its function bodies removed. The agent
   - The hook writes nothing the model sees.
   - The hook is installed identically in both arms. In B, it sits beside Termpolis's own hooks.
 - **Session order** comes from `random.Random(20261203)`, with each repeat block shuffled. It interleaves arms and tasks. A void session is rerun at the end of the queue, the next possible night.
+- *Superseded 2026-12-05:* the 16-slot table below is replaced by the 24-slot table in section 15.3 (same seed and rule, three arms).
 
 | # | Task | Arm | Repeat | # | Task | Arm | Repeat |
 |---|---|---|---|---|---|---|---|
@@ -160,6 +163,7 @@ Everything else is left at 1.63.6's shipped defaults: the proxy on, prefix decay
 - **Pilot budget:** $400 at list price, hard stop.
   - No session starts once the pilot's cumulative list cost is ≥ $360. The $40 per-session cap guarantees the hard stop holds.
   - Void sessions count toward the budget.
+  - *Amended 2026-12-05:* hard stop $550, no start at ≥ $510; the success rule covers every comparison: section 15.5.
 - **Per-session cap: 3 h wall time or $40 list.** Cost is checked every 60 s from the live transcripts with `usage.py`. At the cap the agent is stopped (Ctrl+C x3) and the session is `capped`, which counts as a failure with its cost.
 - **Account gates, read in the arm's container with Claude Code's `/usage` before each session:**
   - weekly ≤ 60% and 5-hour ≤ 20%;
@@ -182,6 +186,8 @@ All of these must hold, or the session is void:
 4. proxy-totals cover ≥ 95% of the transcript requests;
 5. the pane video (`display.mp4`) exists and covers the session.
 
+*Amended 2026-12-05:* these apply to L sessions as to B sessions, and check 6 (lean mode matches the arm) is added for both: section 15.6.
+
 ## 11. What the pilot hands the lead
 
 - Per-session rows: task, arm, repeat, status, success, score, cost, token buckets, first-request cache figures, OTEL-only share, fresh sessions or compactions, and wall time.
@@ -200,6 +206,11 @@ All of these must hold, or the session is void:
 | tasks.json | `ed8981c259af82cd67ecd8d4db098ad124e55d51db12af3d3b48f4d553017d6c` |
 | turns.json | `8b204915c67485fba9de059acd4c6fd9f711f87669bca4ecc398ad4f3be2dbe8` |
 | reference-passing lists | cachetools `e73085c698c3410d8160b62e3b468e3ec01aaa106878aab319831618a5683c23`, simpy `072ab8056bb4e51ae32a43c79de696320e7e75d7bb05c9bf3be7de8a354cc1c2`, pyjwt `0b33973297e50bf9f8e059ff905d5e8d6487615d704c976300667d7b2f38c573`; marshmallow is compared normalized (section 6) |
+| Arms B and L image id (`bench:b164`, section 15) | blank until built from the 1.64.0 candidate; replaces the `bench:t4` row above for arm B (B validity check 1) |
+| Termpolis 1.64.0 candidate `.deb` sha256, size, source SHA | blank until the candidate passes its gates |
+| Lean mode: settings file path, key, B value (off), L value (on) | blank, from the candidate |
+| Lean instruction set: sha256 as shipped in the candidate, and how its presence in a session is detected | blank, from the candidate |
+| Harness and analysis trees carrying arm L | blank: the next dated section 13 entry replaces the tree pins above with them, before session 1 |
 
 ## 13. Changes
 
@@ -236,6 +247,8 @@ After freezing:
   3. *Harness pin.* `bench-login`, `bench-run` and `pilot.py run`/`check` refuse to start (exit 6, printing the pinned and actual shas and HEAD's commit) unless: they run from `~/bench/repo`; HEAD's `harness/` and `analysis/` git trees equal the pins in section 12 of the PREREG.md committed at HEAD; and nothing under `harness/`, `analysis/` or `prereg/` is uncommitted. The pin is the trees, not the commit, because a commit cannot name its own sha; the trees fix every byte of code that runs. Any harness change after this needs new pins and a new PREREG sha, ledgered before any pilot run. `mocktest.sh` covers a dirty tree, a mismatched HEAD (bench-login, bench-run, pilot.py) and a copy outside the checkout.
   4. *Order.* bench-b moves to `bench:t4` (B validity check 1) only after T4 passes; then `pins.env` and the startup check, inside the window.
 
+- **2026-12-05, arm L (lean mode) added, at David's approval (about $100-150 more usage) and the lead's ruling, before any pilot session, startup check or gate session:** set out in section 15. In short: arms A, B (the 1.64.0 candidate, lean mode off) and L (the same build, lean mode on); 24 scored slots from the registered seed over three arms; comparisons L vs B, L vs A and B vs A, each priced against the arm under test; the success STOP extended to every comparison; budget $550 hard stop, no start at ≥ $510; the start gated on the 1.64.0 candidate passing its gates; the agent keeps its shell and its own debugging is counted. Superseded: section 1's 16 sessions and "1.63.6 as shipped", section 2's B image, the section 7 table, section 9's $400 / $360 and its B-only success rule, and section 12's `bench:t4` and 1.63.6 rows for arm B (they stay T4's). The harness and analysis code are unchanged by this entry (the tree pins in section 12 stand); the code for arm L comes in its own dated entry with new tree pins, before session 1.
+
 ## 14. Diagnostic arm D (unscored)
 
 **Purpose.** To test H-BP (from Claude Code 2.1.234, the moved message cache markers cause the large cache rewrites) against a cause in the content, by seeing the request bodies of plain Claude Code. D is a diagnostic: **it is never scored and never enters any saving, success or cost-per-success number.** `analyze.py` drops every row whose arm is not A or B and lists them as `excluded_diagnostic_sessions`.
@@ -257,3 +270,89 @@ After freezing:
 - Verdict thresholds (BP events out of n classed events, Bin(n, 1/2) tail ≤ 0.05): 5 of 5, 7 of 8, 9 of 10.
 - Minimum: 5 events from at least 2 runs, with at least 3 controls per event; below that the result is **INCONCLUSIVE** and is reported as such (lead's ruling: acceptable at 4 slots).
 - D's big-rewrite rate (events per 1000 eligible requests) is reported beside arm A's, computed by the same rule from A's transcript usage rows. Descriptive only.
+- *Amended 2026-12-05:* with 24 pilot slots the D slots move (section 15.3); the rule and seed are unchanged.
+
+## 15. Arm L: lean mode (amendment of 2026-12-05, before any pilot data)
+
+Approved by David on 2026-12-05 (about $100-150 more usage) and ruled by the lead the same day. Entered before any pilot session, startup check or gate session has run. Where this section and an earlier one differ, this section holds.
+
+### 15.1 Arms
+
+| | A: plain Claude Code | B: Termpolis, lean mode off | L: Termpolis, lean mode on |
+|---|---|---|---|
+| Image | `bench:a` (unchanged) | `bench:b164`: the `bench:t4` Dockerfile and `bench-image` recipe with the **1.64.0 candidate** `.deb` | the same image as B (one image id) |
+| Claude Code | 2.1.336 | 2.1.336 | 2.1.336 |
+| Command, cwd, turns, cap | sections 2, 7, 9 | identical | identical |
+| Lean mode | n/a | **off**, written in Termpolis's settings file | **on**, written in the same settings file |
+| Container | `bench-a`, `bench-a-home` | `bench-b`, `bench-b-home` | `bench-b`, `bench-b-home` (the same container and login as B) |
+
+- B and L differ in exactly one thing: the lean-mode value in Termpolis's settings file. run-session writes it **explicitly in every B and L session** (off in B, on in L; never left to the shipped default), after `bench-wipe` and before Termpolis starts. It reads the value back at launch and at harvest and records both readings in `result.json`.
+- The settings file path, the key, the two values, and the sha256 of the lean instruction set the candidate ships (the text L puts before the agent) are pinned in section 12 from the candidate before session 1.
+- Everything else in B and L is the candidate's shipped defaults (proxy, prefix decay, relay, memory), plus the B-only settings of section 8, which apply to L too. Arm B therefore measures the 1.64.0 candidate with lean mode off, not 1.63.6.
+- Claude Code must report 2.1.336 in every arm at every session (`claude --version` in the container, recorded). If it reports anything else, the night stops and BENCH reports; nothing is scored on another version.
+- Notices, all arms: Claude Code's autocompact notice is answered "Apply (all models)" (its shipped default) and the renderer notice "Not now". The effective autocompact window is recorded per session and must be equal across the arms; a session whose window differs is void (validity) and rerun. Arm A remains plain Claude Code at its shipped defaults.
+
+### 15.2 The agent has a shell, and its own debugging is counted
+
+- In every arm the agent has Claude Code's full tool set, the Bash tool included, under `--dangerously-skip-permissions`. The only limit is the contamination rule of section 6, identical in all arms. The task venv is in the work tree, and the unchanged turn scripts have the agent write and run its own tests and fix what fails.
+- Every request the agent makes while debugging (test runs, failures, fixes, re-runs) is in that session's transcripts and OTEL rows, so it is in its arm's cost. Nothing is run or fixed for the agent outside the session. The hidden tests run only after the session, outside the container, and are never shown to the agent.
+- Lean mode is measured as shipped and must not remove a tool. Before session 1, BENCH checks what the candidate's lean mode writes (settings, hooks, instruction text). If it denies or disables any tool or shell use, L is not run and BENCH reports to the lead.
+- Also reported per session (descriptive): the number of Bash tool calls, and how many of them ran pytest.
+
+### 15.3 Sessions and order
+
+- 4 tasks x 3 arms x 2 repeats = **24 scored slots**, interleaved, arm order randomized. The order comes from `random.Random(20261203)` (the registered seed): each repeat block of 12 (tasks in the order marshmallow, simpy, pyjwt, cachetools, arms in the order A, B, L) is shuffled once. This replaces the table in section 7:
+
+| # | Task | Arm | Repeat | # | Task | Arm | Repeat |
+|---|---|---|---|---|---|---|---|
+| 1 | marshmallow | B | 1 | 13 | marshmallow | A | 2 |
+| 2 | simpy | A | 1 | 14 | cachetools | A | 2 |
+| 3 | simpy | L | 1 | 15 | simpy | B | 2 |
+| 4 | pyjwt | A | 1 | 16 | marshmallow | B | 2 |
+| 5 | pyjwt | B | 1 | 17 | cachetools | L | 2 |
+| 6 | cachetools | B | 1 | 18 | simpy | A | 2 |
+| 7 | cachetools | A | 1 | 19 | simpy | L | 2 |
+| 8 | pyjwt | L | 1 | 20 | marshmallow | L | 2 |
+| 9 | simpy | B | 1 | 21 | pyjwt | B | 2 |
+| 10 | cachetools | L | 1 | 22 | pyjwt | A | 2 |
+| 11 | marshmallow | A | 1 | 23 | pyjwt | L | 2 |
+| 12 | marshmallow | L | 1 | 24 | cachetools | B | 2 |
+
+- Arm D (section 14) keeps its rule and seed, now applied to slots 1..24: cachetools after slot 1, simpy after 13, pyjwt after 20, marshmallow after 21 (D slots 25-28). (The same code over 1..16 reproduces section 14's slots 1, 7, 11 and 16.)
+- A void session is rerun at the end of the queue, the next possible night, as before.
+
+### 15.4 Comparisons
+
+Three comparisons. Each is computed exactly as section 5 computes B vs A: per-task mean cost over scored sessions; saving `1 - cost_X / cost_Y`; a task counts only when both arms have at least one scored session; the headline is the median over the long tasks with the two-stage percentile bootstrap CI (10,000 resamples, seed 20261203); the pooled, all-tasks and Fable 5.2 views are reported too.
+
+1. **L vs B:** lean mode's own effect, on the same build.
+2. **L vs A:** Termpolis with lean mode against plain Claude Code.
+3. **B vs A:** as registered in section 5.
+
+- **Pricing against the arm under test.** Write tokens with no cache-write split, and OTEL-only requests, are priced at the 1-hour rate in the arm under test (L in comparisons 1 and 2, B in 3) and at the 5-minute rate in its comparator. B's cost in comparison 1 can therefore differ from its cost in comparison 3; both are reported.
+- Each comparison is resampled on its own with the same seed. No correction is made for three comparisons: the pilot is internal, n = 2 per arm per task, and is labelled so.
+- The success rate per arm (primary measure, section 6) is reported with its counts, and the secondary measure beside it.
+
+### 15.5 Stop rule and budget
+
+- **Success rule (extends section 9):** a comparison X vs Y carries STOP, and no saving is stated for it internally or otherwise, when X's success rate is below Y's. So L vs B carries STOP if L's rate is below B's, L vs A if L's is below A's, and B vs A as registered. Every STOP is reported to the lead and David with the rates, and no full run is proposed on the basis of a comparison that carries STOP.
+- **Budget:** hard stop **$550** at list price (was $400). No session starts once the pilot's cumulative list cost is ≥ **$510** ($550 less the $40 per-session cap, so the hard stop holds). Void sessions and arm D count toward it.
+- If the budget stops the pilot before all 24 slots are scored, the analysis runs on what was scored (each comparison only on tasks where both of its arms have a scored session), and the report lists the slots that did not run.
+- **Unchanged:** the per-session cap of 3 h or $40; one session at a time; 01:00-07:00 ET with no start after 05:00; weekly ≤ 60% and 5-hour ≤ 20% before each session; David's personal account only, never the work account; a usage-limit session is void, rerun, and stops the night; a login lapse stops the night with no automatic re-sign; unrecognized screens stop the night; no public claim, and nothing goes beyond the lead and David before David has seen it.
+
+### 15.6 Validity of B and L sessions
+
+Section 10 applies to L sessions as to B sessions (check 1 against the `bench:b164` image id). One check is added for both:
+
+6. The lean-mode readings at launch and at harvest equal the arm's value, and the lean instruction set (sha256 in section 12) is present in an L session and absent from a B session, by the detection pinned in section 12. Any mismatch voids the session (validity).
+
+### 15.7 Start
+
+- The pilot starts only when the **1.64.0 candidate build has passed its gates** (as the lead reports them), not on the 1.63.6 tag.
+- Before session 1, in this order:
+  1. the candidate `.deb` is verified (sha512 against its release metadata when it is published), and its sha256, size and source SHA are recorded in section 12;
+  2. `bench:b164` is built with the `bench-image` recipe and its `sha256sum -c` gate, and `bench-b` moves to it;
+  3. the harness carries arm L (pilot.py, run-session, usage and analysis), with new tree pins in section 12 under a dated section 13 entry;
+  4. `mocktest.sh` passes with 0 FAIL;
+  5. the startup check (section 13) runs in each arm container, with an L launch as well as a B launch.
+- AUTORELAY's 1.63.6 T4 work (`bench:t4`, ar-t4) is not affected.
