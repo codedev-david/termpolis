@@ -196,7 +196,7 @@ describe('turning it off', () => {
     expect(installed(sb.paths.claudeDir)).toEqual(NONE)
   })
 
-  it('a file the user edited after Termpolis wrote it is kept, and stays on record', () => {
+  it('a file the user edited after Termpolis wrote it is kept: it is the user's now', () => {
     writeLedger(sb, { consent: 'granted' })
     leanOn()
     const f = files(sb.paths.claudeDir)
@@ -243,6 +243,32 @@ describe('disconnect', () => {
     disconnectAgentIntegration(sb.paths)
     expect(ledger()).not.toHaveProperty('leanMode')
     expect(ledger().leanFiles).toEqual([recorded])
+  })
+
+  it.each<[string, () => unknown]>([
+    ['the next disconnect', () => disconnectAgentIntegration(sb.paths)],
+    ['the next apply (a connect with lean mode off)', () => setAgentIntegration(sb.rt, { connect: true })],
+    ['the next start', () => bootAgentIntegration(sb.rt)],
+  ])('%s tries a lean file it could not take back again, and forgets it once it is gone', (_label, retry) => {
+    writeLedger(sb, { consent: 'granted' })
+    leanOn()
+    const f = files(sb.paths.claudeDir)
+    rmSync(f.review)
+    mkdirSync(f.review)
+    const recorded = { path: f.review, sha256: sha(LEAN_REVIEW_TEXT) }
+    setAgentIntegration(sb.rt, { connect: true, leanMode: false } as never)
+    expect(ledger().leanFiles).toEqual([recorded])
+    expect(ledger()).not.toHaveProperty('leanMode')
+    // Still blocked: tried again, still on record, nothing else touched.
+    retry()
+    expect(ledger().leanFiles).toEqual([recorded])
+    // The obstacle is gone and the file Termpolis wrote is back in its place: the next try takes it back.
+    rmSync(f.review, { recursive: true })
+    writeText(f.review, LEAN_REVIEW_TEXT)
+    retry()
+    expect(existsSync(f.review)).toBe(false)
+    expect(ledger()).not.toHaveProperty('leanFiles')
+    expect(ledger()).not.toHaveProperty('leanMode')
   })
 })
 
