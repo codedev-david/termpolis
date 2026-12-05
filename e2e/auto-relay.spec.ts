@@ -388,6 +388,9 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     fs.writeFileSync(path.join(relayDir, 'start-lag'), String(START_LAG))
     try {
       await page.getByTestId('model-relay-goback').click()
+      // The line is typed and the old session is still coming up (START_LAG): the badge says it is waiting, not back.
+      await expect(page.getByTestId('model-relay-text')).toHaveText('Waiting for the old session to start…', { timeout: 60_000 })
+      await expect(chip()).toHaveAttribute('data-phase', 'going-back')
       await expect(chip()).toHaveAttribute('data-phase', /^(back|failed)$/, { timeout: 120_000 })
       // Read at the moment the badge settled.
       const after = logLines().slice(at)

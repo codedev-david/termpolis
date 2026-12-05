@@ -24,7 +24,11 @@ const MID_TURN: RelayProbe = { ...CLEAN, turnEnded: false, busy: true }
 const PASTE = (p: string) => `\x1b[200~${p}\x1b[201~`
 
 /** A pane with Claude in it: a clock that moves with every sleep, the handoff id once it is asked for, an exit on the
- *  second Ctrl+C, and main's relay API. Tests change `probe`, `key`, `draft` and the hooks as the run goes. */
+ *  second Ctrl+C, and main's relay API. Tests change `probe`, `key`, `draft` and the hooks as the run goes.
+ *  GOBACKRACE: main's busy probe also carries `notedAt` (main's clock when a SessionStart hook last pointed the pane at
+ *  its transcript) and `at` (main's clock now); this rig's main clock is `t`. Once a resume line is typed, the old
+ *  session comes up `startMs` later (null: never): its SessionStart points main at `startSid`, stamps `notedAt`, and,
+ *  if `startAlive`, Claude runs in the pane (the shell is no longer alone). */
 function rig() {
   const r = {
     t: T0,
@@ -38,20 +42,34 @@ function rig() {
     onSleep: (_t: number) => {},
     onWrite: (_d: string) => {},
     writingAt: null as number | null,
+    notedAt: null as number | null,
+    startMs: 0 as number | null,
+    startSid: OLD,
+    startAlive: true,
+    resumeTypedAt: null as number | null,
+    started: false,
+    tick: () => {},
     api: {
       relayReady: vi.fn(async (_a?: string, _t?: string): Promise<{ ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' | 'not-watching' }> => ({ ok: true })),
       relayBusy: vi.fn(async (_tid: string): Promise<RelayProbe> => {
         if (r.probe === 'throw') throw new Error('ipc gone')
-        return r.probe as RelayProbe
+        return (r.probe === null ? null : { ...r.probe, notedAt: r.notedAt, at: r.t }) as RelayProbe
       }),
       relayPrepare: vi.fn(async (_tid: string, _id: string, _old: string | null, _at: number): Promise<RelayPrepareResult> => ({ ok: true, nonce: NONCE, marker: 'END' })),
       relayReceipt: vi.fn(async (_tid: string, _n: string): Promise<RelayReceipt> => ({ state: 'begun', sessionId: 'new' })),
       relayCancel: vi.fn(async (_tid: string, _why: string): Promise<void> => undefined),
     },
   }
+  r.tick = () => {
+    if (r.started || r.resumeTypedAt === null || r.startMs === null || r.t < r.resumeTypedAt + r.startMs) return
+    r.started = true
+    r.probe = { ...CLEAN, sessionId: r.startSid }
+    r.notedAt = r.t
+    if (r.startAlive) r.presses = 0
+  }
   const io = {
-    write: (d: string) => { r.writes.push(d); if (d === '\x03') r.presses++; r.onWrite(d) },
-    sleep: async (ms: number) => { r.t += ms; r.onSleep(r.t) },
+    write: (d: string) => { r.writes.push(d); if (d === '\x03') r.presses++; if (d.includes('--resume')) r.resumeTypedAt = r.t; r.onWrite(d) },
+    sleep: async (ms: number) => { r.t += ms; r.onSleep(r.t); r.tick() },
     now: () => r.t,
     outputMark: async () => 0,
     outputSince: async () => {
@@ -476,7 +494,8 @@ describe('runGoBack', () => {
   it('quits the fresh session and resumes the old one', async () => {
     const x = rig()
     expect(await runGoBack(goDeps(x), resume)).toBe('back')
-    expect(phases(x.r.views)).toEqual(['going-back', 'back'])
+    // GOBACKRACE: after the line, it waits to see the old session start before it says so.
+    expect(x.r.views).toEqual([{ phase: 'going-back' }, { phase: 'going-back', waiting: true }, { phase: 'back' }])
     expect(x.r.writes).toEqual(['\x03', '\x03', `claude --verbose --resume ${OLD}\r`])
   })
 
@@ -504,48 +523,88 @@ describe('runGoBack', () => {
     }
   })
 
-  /** GOBACKRACE: the fresh session runs in the pane (main follows its transcript), and the old one, once its resume line
-   *  is typed, takes `startMs` to come up: then its SessionStart hook points main at the old transcript and it runs. */
+  /** GOBACKRACE: the fresh session runs in the pane (main follows its transcript). The old one, once its resume line is
+   *  typed, takes `startMs` to come up (the rig's tick): then its SessionStart points main at the old transcript, main
+   *  stamps notedAt on its own clock, and Claude runs. "back" needs all three: the old id, a stamp later than main's
+   *  clock when the line was typed, and a shell that is no longer alone. */
   const freshPane = (x: ReturnType<typeof rig>, startMs: number | null) => {
     x.r.probe = { ...CLEAN, sessionId: 'fresh' }
-    let typedAt: number | null = null
-    x.r.onWrite = (d) => { if (d.includes('--resume')) typedAt = x.r.t }
-    x.r.onSleep = (t) => {
-      if (typedAt !== null && startMs !== null && t >= typedAt + startMs) { x.r.probe = { ...CLEAN, sessionId: OLD }; x.r.presses = 0 }
-    }
-    return { typedAt: () => typedAt }
+    x.r.notedAt = T0 - 60_000
+    x.r.startMs = startMs
   }
+  const UNCONFIRMED = `Termpolis typed "claude --verbose --resume ${OLD}" but couldn't confirm the old session started. If the terminal shows its prompt, type that line; if Claude is asking a question, answer it.`
+  const unconfirmed = { phase: 'failed', from: 'go-back', resume: null, reason: UNCONFIRMED }
 
   it('GOBACKRACE: "back" only once the old session is seen started (its hook and a running Claude); until then it says it is waiting', async () => {
     const x = rig()
-    const pane = freshPane(x, 3_000)
+    freshPane(x, 3_000)
     let backAt: number | null = null
     const out = await runGoBack(goDeps(x, { view: (v: RelayView) => { x.r.views.push(v); if (v.phase === 'back') backAt = x.r.t } }), resume)
     expect(out).toBe('back')
     expect(x.r.writes).toEqual(['\x03', '\x03', `claude --verbose --resume ${OLD}\r`])
-    expect(pane.typedAt()).not.toBeNull()
+    expect(x.r.resumeTypedAt).not.toBeNull()
     expect(backAt).not.toBeNull()
-    expect(backAt! - pane.typedAt()!).toBeGreaterThanOrEqual(3_000)
+    expect(backAt! - x.r.resumeTypedAt!).toBeGreaterThanOrEqual(3_000)
+    expect(x.r.views).toEqual([{ phase: 'going-back' }, { phase: 'going-back', waiting: true }, { phase: 'back' }])
+  })
+
+  it('GOBACKRACE: the old session never shows up: "unconfirmed", a plain failure that says what to type, after the whole bound, never "back"', async () => {
+    const x = rig()
+    freshPane(x, null)
+    expect(await runGoBack(goDeps(x), resume)).toBe('unconfirmed')
+    expect(phases(x.r.views)).not.toContain('back')
     expect(x.r.views).toContainEqual({ phase: 'going-back', waiting: true })
-    expect(last(x.r.views)).toEqual({ phase: 'back' })
+    expect(last(x.r.views)).toEqual(unconfirmed)
+    expect(x.r.t - x.r.resumeTypedAt!).toBeGreaterThanOrEqual(RECEIPT_WAIT_MS)
+    expect(x.r.t - x.r.resumeTypedAt!).toBeLessThanOrEqual(RECEIPT_WAIT_MS + RECEIPT_POLL_MS)
   })
 
-  it('GOBACKRACE: the old session never shows up: a plain failure that says what to type, within the bound, never "back"', async () => {
+  it('GOBACKRACE: a pane that already showed the old session: its start is told apart by the new stamp, so "back" once it is seen', async () => {
     const x = rig()
-    const pane = freshPane(x, null)
-    const out = await runGoBack(goDeps(x), resume)
-    expect(out).not.toBe('back')
-    expect(phases(x.r.views)).not.toContain('back')
-    expect(last(x.r.views)).toEqual({ phase: 'failed', from: 'go-back', resume: null, reason: expect.stringContaining(`claude --verbose --resume ${OLD}`) })
-    expect(x.r.t - pane.typedAt()!).toBeLessThanOrEqual(RECEIPT_WAIT_MS + RECEIPT_POLL_MS)
+    x.r.notedAt = T0 - 60_000
+    x.r.startMs = 2_000
+    expect(await runGoBack(goDeps(x), resume)).toBe('back')
+    expect(x.r.views).toEqual([{ phase: 'going-back' }, { phase: 'going-back', waiting: true }, { phase: 'back' }])
   })
 
-  it("GOBACKRACE: a pane that already showed the old session before Go back can't tell its start apart: no \"back\"", async () => {
+  it('GOBACKRACE: a pane that already showed the old session and never sees it start (an old stamp only): "unconfirmed", never "back"', async () => {
     const x = rig()
-    const out = await runGoBack(goDeps(x), resume)
-    expect(out).not.toBe('back')
+    x.r.notedAt = T0 - 60_000
+    x.r.startMs = null
+    expect(await runGoBack(goDeps(x), resume)).toBe('unconfirmed')
     expect(phases(x.r.views)).not.toContain('back')
-    expect(last(x.r.views)).toEqual({ phase: 'failed', from: 'go-back', resume: null, reason: expect.stringContaining(`claude --verbose --resume ${OLD}`) })
+    expect(last(x.r.views)).toEqual(unconfirmed)
+  })
+
+  it('GOBACKRACE: the old session\'s hook ran but Claude is not running in the pane (the shell is alone): "unconfirmed"', async () => {
+    const x = rig()
+    freshPane(x, 1_000)
+    x.r.startAlive = false
+    expect(await runGoBack(goDeps(x), resume)).toBe('unconfirmed')
+    expect(x.r.started).toBe(true)
+    expect(last(x.r.views)).toEqual(unconfirmed)
+  })
+
+  it('GOBACKRACE: a session that is not the old one starts in the pane: "unconfirmed"', async () => {
+    const x = rig()
+    freshPane(x, 1_000)
+    x.r.startSid = 'someone-else'
+    expect(await runGoBack(goDeps(x), resume)).toBe('unconfirmed')
+    expect(x.r.started).toBe(true)
+    expect(last(x.r.views)).toEqual(unconfirmed)
+  })
+
+  it('GOBACKRACE: main can\'t be asked for its clock once the fresh session is quit: the line is still typed, and the outcome is "unconfirmed"', async () => {
+    const x = rig()
+    freshPane(x, 1_000)
+    const real = x.r.api.relayBusy.getMockImplementation()!
+    x.r.api.relayBusy.mockImplementation(async (tid: string) => {
+      if (x.r.presses >= 2 && x.r.resumeTypedAt === null) throw new Error('ipc gone')
+      return real(tid)
+    })
+    expect(await runGoBack(goDeps(x), resume)).toBe('unconfirmed')
+    expect(x.r.writes).toEqual(['\x03', '\x03', `claude --verbose --resume ${OLD}\r`])
+    expect(last(x.r.views)).toEqual(unconfirmed)
   })
 
   it('without the busy probe, the state is unknown and nothing is pressed', async () => {
@@ -744,6 +803,7 @@ function dialogRig(o: { screen?: (since: number) => Screen; receipt?: (since: nu
     sleep: async (ms: number) => {
       r.t += ms
       r.onSleep(r.t)
+      r.tick()
       // Only the late watch sleeps CLEAN_POLL_MS here (the pane is clean throughout).
       if (ms === CLEAN_POLL_MS) await new Promise<void>((res) => { d.parked.push(res) })
     },
@@ -991,6 +1051,25 @@ describe('the late watch (RELAYDIALOG): a relay that failed on an unanswered que
     expect(x.d.log).toEqual(['C-c', 'C-c', `claude --resume ${OLD}\r`, 'cancel:go-back'])
     expect(relayWatchingLate('t1')).toBe(false)
     expect(relayViewOf('t1')).toEqual({ phase: 'back' })
+  })
+
+  it('GOBACKRACE (Q1): Go back whose old session is never seen started, after a verified quit: "unconfirmed", the note dropped as for "back", and the watch never restarts', async () => {
+    const x = await failedOnQuestion()
+    x.r.probe = { ...CLEAN, known: false }
+    x.r.startMs = null
+    x.d.log.length = 0
+    expect(await startGoBack(goBackDeps(x), x.resume)).toBe('unconfirmed')
+    expect(x.d.log).toEqual(['C-c', 'C-c', `claude --resume ${OLD}\r`, 'cancel:go-back'])
+    expect(x.r.api.relayCancel).toHaveBeenCalledWith('t1', 'go-back')
+    expect(relayWatchingLate('t1')).toBe(false)
+    expect(relayViewOf('t1')).toEqual({ phase: 'failed', from: 'go-back', resume: null, reason: expect.stringContaining(`"claude --resume ${OLD}"`) })
+    // A restarted watch would keep the note on its next poll and park again; none does.
+    const keeps = x.keep.mock.calls.length
+    await x.poll()
+    await x.poll()
+    expect(x.d.parked).toEqual([])
+    expect(x.keep.mock.calls.length).toBe(keeps)
+    expect(x.lateDone).not.toHaveBeenCalled()
   })
 
   it("Go back when the waiting session won't quit: the note kept, the watch goes on", async () => {

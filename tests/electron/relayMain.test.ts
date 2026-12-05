@@ -23,6 +23,8 @@ const jl = (...o: unknown[]): string => o.map((x) => `${JSON.stringify(x)}\n`).j
 const req = (id: string, input: number, output = 1): unknown => ({ type: 'assistant', message: { id, stop_reason: 'end_turn', usage: { input_tokens: input, output_tokens: output } } })
 const logLines = (): Array<Record<string, unknown>> => readFileSync(join(dir, 'relay-log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
 const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 20))
+/** GOBACKRACE: what busy answers for a pane main does not follow: unknown, never seen starting, at main's clock now. */
+const UNKNOWN_SEEN = { ...UNKNOWN_PANE, notedAt: null, at: expect.any(Number) }
 
 beforeEach(() => {
   dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'relay-main-')))
@@ -34,7 +36,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
 describe('panes and the clean-point check', () => {
   it('a pane with no transcript named is unknown, and unknown is busy', async () => {
-    expect(await mk().busy('term-1')).toEqual(UNKNOWN_PANE)
+    expect(await mk().busy('term-1')).toEqual(UNKNOWN_SEEN)
     expect(UNKNOWN_PANE.busy).toBe(true)
   })
 
@@ -46,7 +48,7 @@ describe('panes and the clean-point check', () => {
       ['bad pane', 'sid-1', f], [5, 'sid-1', f], ['term-1', 'a/b', f], ['term-1', 7, f],
       ['term-1', 'sid-1', 'sid-1.jsonl'], ['term-1', 'sid-1', join(dir, 'other.jsonl')], ['term-1', 'sid-1', 9],
     ] as const) m.noteTranscript(t, s, p)
-    expect(await m.busy('term-1')).toEqual(UNKNOWN_PANE)
+    expect(await m.busy('term-1')).toEqual(UNKNOWN_SEEN)
     m.noteTranscript('term-1', 'sid-1', f)
     expect(await m.busy('term-1')).toMatchObject({ known: true, sessionId: 'sid-1', context: 100, turnEnded: true, busy: false })
   })
@@ -66,7 +68,7 @@ describe('panes and the clean-point check', () => {
     m.noteTranscript('term-1', 'sid-b', b)
     expect(await m.busy('term-1')).toMatchObject({ context: 7 })
     for (let i = 0; i < PANES_KEPT; i++) m.noteTranscript(`p${i}`, 'sid-b', b)
-    expect(await m.busy('term-1')).toEqual(UNKNOWN_PANE)
+    expect(await m.busy('term-1')).toEqual(UNKNOWN_SEEN)
     expect((await m.busy(`p${PANES_KEPT - 1}`)).known).toBe(true)
     expect((await m.busy('p0')).known).toBe(true)
   })
@@ -151,7 +153,7 @@ describe('a relay, end to end through main, and its log', () => {
     m.noteTranscript('term-1', 'sid-old', old)
     const prep = await m.prepare('term-1', ID, null, 0) as { nonce: string }
     expect(await m.claim('term-1', prep.nonce, null, null)).not.toBeNull()
-    expect(await m.busy('term-1')).toEqual(UNKNOWN_PANE)
+    expect(await m.busy('term-1')).toEqual(UNKNOWN_SEEN)
   })
 
   it('a stale claim after another prepare does not take over the newer relay\'s log', async () => {
@@ -580,7 +582,7 @@ describe('IPC', () => {
     expect(await handlers.get('relay:ready')!(null, 'acc')).toEqual({ ok: true })
     // A pane named: readiness of that pane (T4 run 6).
     expect(await handlers.get('relay:ready')!(null, 'acc', 'term-1')).toEqual({ ok: false, reason: 'not-watching' })
-    expect(await handlers.get('relay:busy')!(null, 'term-1')).toEqual(UNKNOWN_PANE)
+    expect(await handlers.get('relay:busy')!(null, 'term-1')).toEqual(UNKNOWN_SEEN)
     const prep = await handlers.get('relay:prepare')!(null, 'term-1', ID, 'sid-old', '1000') as { ok: true; nonce: string }
     expect(prep.ok).toBe(true)
     expect(await handlers.get('relay:receipt')!(null, 'term-1', prep.nonce)).toEqual({ state: 'waiting' })
@@ -612,5 +614,96 @@ describe('IPC', () => {
 
   it('names its files under userData', () => {
     expect(relayPaths(join('u', 'd'))).toEqual({ dir: join('u', 'd', 'relay-pending'), logFile: join('u', 'd', 'relay-log.jsonl') })
+  })
+})
+
+describe('GOBACKRACE: when a session started, on main\'s own monotonic clock', () => {
+  let mono: number
+  const mkm = () => mk({ mono: () => mono })
+  const file = (sid: string): string => { const f = join(dir, `${sid}.jsonl`); writeFileSync(f, jl({ type: 'user', sessionId: sid, message: { content: 'go' } }, req(`${sid}-1`, 100))); return f }
+  beforeEach(() => { mono = 70_000 })
+
+  it('busy carries main\'s clock now, and no start for a pane it does not follow', async () => {
+    const m = mkm()
+    expect(await m.busy('term-1')).toEqual({ ...UNKNOWN_PANE, notedAt: null, at: 70_000 })
+    // The wall clock is not the clock here.
+    clock = 1
+    mono = 70_500
+    expect((await m.busy('term-1')).at).toBe(70_500)
+  })
+
+  it('only a delivery that says a session started stamps it: a prompt\'s note never does', async () => {
+    const m = mkm()
+    const f = file('sid-1')
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.busy('term-1')).toMatchObject({ known: true, sessionId: 'sid-1', notedAt: null, at: 70_000 })
+    for (const started of [false, 'true', 1, undefined, null, {}]) {
+      mono += 100
+      m.noteTranscript('term-1', 'sid-1', f, started)
+      expect((await m.busy('term-1')).notedAt).toBeNull()
+    }
+    mono = 80_000
+    m.noteTranscript('term-1', 'sid-1', f, true)
+    mono = 80_250
+    expect(await m.busy('term-1')).toMatchObject({ sessionId: 'sid-1', notedAt: 80_000, at: 80_250 })
+  })
+
+  it('a start of the same transcript again (a resume) restamps it and keeps reading where it was', async () => {
+    const f = file('sid-1')
+    const read = vi.fn(readFrom)
+    const m = mk({ mono: () => mono, probeRead: read })
+    m.noteTranscript('term-1', 'sid-1', f, true)
+    expect((await m.busy('term-1')).notedAt).toBe(70_000)
+    mono = 95_000
+    m.noteTranscript('term-1', 'sid-1', f, true)
+    // A prompt's note after it leaves the stamp alone.
+    mono = 96_000
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.busy('term-1')).toMatchObject({ sessionId: 'sid-1', notedAt: 95_000, at: 96_000, context: 100 })
+    expect(read.mock.calls.map((c) => c[1])).toEqual([0, readFileSync(f).length])
+  })
+
+  it('a new transcript is stamped only if its session started; otherwise its stamp is cleared', async () => {
+    const m = mkm()
+    const a = file('sid-a')
+    const b = file('sid-b')
+    m.noteTranscript('term-1', 'sid-a', a, true)
+    mono = 71_000
+    m.noteTranscript('term-1', 'sid-b', b)
+    expect(await m.busy('term-1')).toMatchObject({ sessionId: 'sid-b', notedAt: null })
+    mono = 72_000
+    m.noteTranscript('term-1', 'sid-a', a, true)
+    expect(await m.busy('term-1')).toMatchObject({ sessionId: 'sid-a', notedAt: 72_000 })
+  })
+
+  it('a refused delivery stamps nothing', async () => {
+    const m = mkm()
+    const f = file('sid-1')
+    m.noteTranscript('term-1', 'sid-1', f, true)
+    mono = 90_000
+    m.noteTranscript('term-1', 'sid-1', 'sid-1.jsonl', true)
+    m.noteTranscript('term-1', 'sid-x', f, true)
+    expect((await m.busy('term-1')).notedAt).toBe(70_000)
+  })
+
+  it('the new session\'s claim at its start stamps it', async () => {
+    const m = mkm()
+    const old = file('sid-old')
+    m.noteTranscript('term-1', 'sid-old', old)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string }
+    mono = 77_000
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', file('sid-new'))).not.toBeNull()
+    expect(await m.busy('term-1')).toMatchObject({ sessionId: 'sid-new', notedAt: 77_000, at: 77_000 })
+  })
+
+  it('by default the clock is performance.now, never the wall clock', async () => {
+    const m = mk()
+    m.noteTranscript('term-1', 'sid-1', file('sid-1'), true)
+    const spy = vi.spyOn(performance, 'now').mockReturnValue(123_456.5)
+    try {
+      expect((await m.busy('term-1')).at).toBe(123_456.5)
+      m.noteTranscript('term-1', 'sid-1', join(dir, 'sid-1.jsonl'), true)
+      expect((await m.busy('term-1')).notedAt).toBe(123_456.5)
+    } finally { spy.mockRestore() }
   })
 })
