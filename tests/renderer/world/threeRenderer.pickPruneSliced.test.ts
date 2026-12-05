@@ -3,7 +3,8 @@
 // runs over many steps, no tube a probe ray passes wide of is ever handed to the raycast, the test did rule tubes out,
 // and it ruled some out in later steps of a search, not only in its first. And the search so sliced, with a click picked
 // between each two of its steps (which aims the shared ray at the canvas's corner), tests each object with the very ray
-// the search in one piece tests it with, and frames each line the same, bit for bit.
+// the search in one piece tests it with, and frames each line the same, bit for bit. A tube whose capsules can't be taken (capsulesOf
+// null) is never left out: it is raycast, and each line frames as it does with the capsules taken.
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
@@ -18,7 +19,7 @@ vi.mock('three/examples/jsm/postprocessing/UnrealBloomPass.js', async () => ({ U
 vi.mock('three/examples/jsm/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./threeHarness')).FakeOutputPass }))
 vi.mock('../../../src/renderer/src/world/engine/pickCapsules', async (orig) => {
   const real = await orig<typeof import('../../../src/renderer/src/world/engine/pickCapsules')>()
-  return { ...real, capsulesMayMeet: vi.fn(real.capsulesMayMeet) }
+  return { ...real, capsulesMayMeet: vi.fn(real.capsulesMayMeet), capsulesOf: vi.fn(real.capsulesOf) }
 })
 
 const h = withHarness()
@@ -222,5 +223,70 @@ describe('threeRenderer pick pruning inside the sliced search (A2.1 on SETTLEFRE
     expect(rays).toBeGreaterThan(0) // objects were raycast
     expect(stepsSliced).toBeGreaterThan(stepsWhole) // the sliced searches ran over more steps
     expect(clicks).toBe(stepsSliced) // a click between each two of them
+  })
+
+  it("a tube whose capsules can't be taken is never left out of the sliced search, and each line frames as it does with them", async () => {
+    const real = await vi.importActual<typeof capsules>('../../../src/renderer/src/world/engine/pickCapsules')
+    vi.mocked(capsules.capsulesMayMeet).mockImplementation(real.capsulesMayMeet)
+    let on = false
+    let tubes = 0 // line tubes handed to a raycast during framings
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      if (on) for (const o of a[0]) if (typeof o.userData.edgeId === 'string') tubes++
+      return cast.apply(this, a)
+    } as typeof cast)
+    /** Every line of every world framed from the same look, sliced (64 units a step): the cameras landed on, the tubes raycast, and the tubes left out. */
+    const framings = async (): Promise<{ cams: number[]; tubes: number; out: number }> => {
+      tubes = 0
+      let out = 0
+      vi.mocked(capsules.capsulesMayMeet).mockImplementation((caps, ray) => {
+        const may = real.capsulesMayMeet(caps, ray)
+        if (on && !may) out++
+        return may
+      })
+      const cams: number[] = []
+      for (const world of worlds) {
+        const model = world()
+        const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, lookShotMs: Infinity, lookSliceMs: Infinity, lookUnits: 64 })
+        try {
+          boxCanvas(r.canvas, 800, 600)
+          r.draw(model, smallText(), false)
+          h.frames.step()
+          for (const c of model.conduits) {
+            void r.flyTo({ pos: [40, 60, 90], target: [0, 0, 0] }, true)
+            h.frames.step()
+            r.setSelected(c.id)
+            on = true
+            await r.frame([c.id], true)
+            on = false
+            h.frames.step()
+            const cam = r.getCamera()
+            cams.push(...cam.pos, ...cam.target)
+          }
+        } finally {
+          on = false
+          r.dispose()
+        }
+      }
+      return { cams, tubes, out }
+    }
+    let none = 0 // capsules asked for and not taken
+    try {
+      const taken = await framings()
+      vi.mocked(capsules.capsulesOf).mockImplementation(() => {
+        none++
+        return null
+      })
+      const notTaken = await framings()
+      expect(none).toBeGreaterThan(0) // the search asked for the tubes' capsules, and got none
+      expect(notTaken.out).toBe(0) // no tube left out without its capsules
+      expect(taken.out).toBeGreaterThan(0) // with them, some were
+      expect(notTaken.tubes).toBe(taken.tubes + taken.out) // so each tube left out with them is raycast without them
+      expect(notTaken.cams.length).toBe(taken.cams.length)
+      notTaken.cams.forEach((v, k) => expect(Object.is(v, taken.cams[k]), `camera number ${k}`).toBe(true))
+    } finally {
+      vi.mocked(capsules.capsulesOf).mockImplementation(real.capsulesOf)
+      spy.mockRestore()
+    }
   })
 })
