@@ -1669,6 +1669,11 @@ function basicList(snap: ProcSnapshot, selfPid: number): BasicProcess[] {
 
 export async function scanStuckProcesses(deps: StuckScanDeps = {}): Promise<StuckScan> {
   const { snap, cls } = await classifyStuckProcesses(deps)
+  return stuckScanOf(snap, cls)
+}
+
+/** What a scan reports for a classified snapshot: the rows without their trees, plus the scan's facts. */
+export function stuckScanOf(snap: ProcSnapshot, cls: StuckClassification): StuckScan {
   return {
     processes: cls.rows.map(({ tree: _tree, ...view }) => view),
     scannedAt: snap.takenAt,
