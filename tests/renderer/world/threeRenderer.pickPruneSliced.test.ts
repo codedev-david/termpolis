@@ -1,10 +1,12 @@
 // threeRenderer: a line close-up's test of its ends leaves out each pick tube its ray passes wide of (SETTLEFREEZE L7,
 // pickCapsules) inside A2.1's sliced search, not round it. With a step's units cut small, so that each framing's search
 // runs over many steps, no tube a probe ray passes wide of is ever handed to the raycast, the test did rule tubes out,
-// and it ruled some out in later steps of a search, not only in its first.
+// and it ruled some out in later steps of a search, not only in its first. And the search so sliced, with a click picked
+// between each two of its steps (which aims the shared ray at the canvas's corner), tests each object with the very ray
+// the search in one piece tests it with, and frames each line the same, bit for bit.
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
-import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import * as capsules from '../../../src/renderer/src/world/engine/pickCapsules'
 import { bldg, boxCanvas, conduit, DEFAULT_OPTS, district, orb, smallCity, smallText, withHarness } from './threeHarness'
@@ -130,5 +132,95 @@ describe('threeRenderer pick pruning inside the sliced search (A2.1 on SETTLEFRE
     expect(wide).toBe(0) // none of them one its ray passes wide of
     expect(ruled).toBeGreaterThan(0) // the prefilter left tubes out
     expect(ruledLater).toBeGreaterThan(0) // in later steps of a search too
+  })
+
+  it('sliced, with a click picked between each two steps, tests each object with the ray the search in one piece does and frames each line the same, bit for bit', async () => {
+    vi.mocked(capsules.capsulesMayMeet).mockImplementation((await vi.importActual<typeof capsules>('../../../src/renderer/src/world/engine/pickCapsules')).capsulesMayMeet)
+    // Each object a framing's search hands to a raycast, with the ray it is tested with (a click's own raycast left out).
+    let on = false
+    let clicking = false
+    let trace: Array<string | number> = []
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      if (on && !clicking) {
+        const { origin: o, direction: d } = this.ray
+        for (const obj of a[0]) trace.push(String(obj.userData.edgeId ?? obj.userData.nodeId ?? obj.type), o.x, o.y, o.z, d.x, d.y, d.z)
+      }
+      return cast.apply(this, a)
+    } as typeof cast)
+    /** Every line of `model` framed from the same look: the rays of its search, then the camera it lands on. */
+    const framings = async (model: SceneModel, sliced: boolean): Promise<{ rays: Array<Array<string | number>>; cams: number[]; steps: number; clicks: number }> => {
+      let steps = 0
+      let clicks = 0
+      let clicked: ThreeRenderer | null = null // the renderer clicked between steps (sliced)
+      const lookStep = (): void => {
+        steps++
+        if (!clicked) return
+        clicking = true
+        try {
+          clicked.pick(10, 10) // the pointer over the canvas's corner: the shared ray aimed there
+          clicks++
+        } finally {
+          clicking = false
+        }
+      }
+      const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, lookShotMs: Infinity, lookSliceMs: Infinity, ...(sliced ? { lookUnits: 64 } : {}), lookStep })
+      if (sliced) clicked = r
+      const rays: Array<Array<string | number>> = []
+      const cams: number[] = []
+      try {
+        boxCanvas(r.canvas, 800, 600)
+        r.draw(model, smallText(), false)
+        h.frames.step()
+        for (const c of model.conduits) {
+          void r.flyTo({ pos: [40, 60, 90], target: [0, 0, 0] }, true)
+          h.frames.step()
+          r.setSelected(c.id)
+          trace = []
+          on = true
+          await r.frame([c.id], true)
+          on = false
+          rays.push(trace)
+          h.frames.step()
+          const cam = r.getCamera()
+          cams.push(...cam.pos, ...cam.target)
+        }
+      } finally {
+        on = false
+        r.dispose()
+      }
+      return { rays, cams, steps, clicks }
+    }
+    /** The first index where `a` and `b` differ, bit for bit (Object.is); -2 for lengths that differ, -1 for none. */
+    const firstDiff = (a: Array<string | number>, b: Array<string | number>): number => {
+      if (a.length !== b.length) return -2
+      for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return i
+      return -1
+    }
+    let stepsWhole = 0
+    let stepsSliced = 0
+    let clicks = 0
+    let rays = 0
+    try {
+      for (const world of worlds) {
+        const whole = await framings(world(), false)
+        const sliced = await framings(world(), true)
+        stepsWhole += whole.steps
+        stepsSliced += sliced.steps
+        clicks += sliced.clicks
+        expect(sliced.rays.length).toBe(whole.rays.length)
+        for (let k = 0; k < whole.rays.length; k++) {
+          rays += whole.rays[k].length / 7
+          expect(firstDiff(sliced.rays[k], whole.rays[k]), `line ${k}: the object tested and its ray`).toBe(-1)
+        }
+        expect(firstDiff(sliced.cams, whole.cams), 'the cameras the lines are framed with').toBe(-1)
+        expect(sliced.cams.every(Number.isFinite)).toBe(true)
+      }
+    } finally {
+      spy.mockRestore()
+    }
+    expect(rays).toBeGreaterThan(0) // objects were raycast
+    expect(stepsSliced).toBeGreaterThan(stepsWhole) // the sliced searches ran over more steps
+    expect(clicks).toBe(stepsSliced) // a click between each two of them
   })
 })
