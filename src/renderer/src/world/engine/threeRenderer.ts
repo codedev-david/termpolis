@@ -27,7 +27,7 @@ import { HEAT_COLOR, heatMix, type SceneBuilding, SceneConduit, SceneDistrict, S
 import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SHOT_MS, LOOK_SLICE_MS, LOOK_UNITS, RESIZE_MEASURE } from './bufferFit'
-import { capsulesMayMeet, capsulesOf, chunkBalls } from './pickCapsules'
+import { chunkBalls } from './pickCapsules'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -2308,16 +2308,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     chunkBallsOf.set(geo, out)
     return out
   }
-  /** The pick tubes whose capsules (pickCapsules.capsulesOf, kept with the shape) castSteps has taken. */
-  const capsTaken = new WeakSet<THREE.BufferGeometry>()
-  /** What taking a tube's capsules costs (castSteps): reading each of its corners, twice over, the first time. */
-  function capsCost(geo: THREE.BufferGeometry): number {
-    if (capsTaken.has(geo)) return 1
-    return 2 * Math.max(indexOf(geo).count, geo.getAttribute('position').count)
-  }
-  /** The tube's inverse matrix and the pick ray in its space (castSteps), worked out and read within one step. */
-  const meetInverse = new THREE.Matrix4()
-  const meetRay = new THREE.Ray()
   /** How many triangles a ray cast at `o` may test (its pick shape's, all of them at worst). */
   function trianglesOf(o: THREE.Object3D): number {
     const geo = (o as THREE.Mesh).geometry
@@ -2591,21 +2581,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
     }
     for (const o of objs) {
-      if (typeof o.userData.edgeId === 'string') {
-        const geo = (o as THREE.Mesh).geometry
-        const take = capsCost(geo)
-        yield* room(take)
-        units += take
-        const caps = capsulesOf(geo)
-        capsTaken.add(geo)
-        const test = MATRIX_UNITS + (caps ? caps.radii.length : 1)
-        yield* room(test)
-        units += test
-        cast(true)
-        meetInverse.copy(o.matrixWorld).invert()
-        meetRay.copy(ray.ray).applyMatrix4(meetInverse)
-        if (!capsulesMayMeet(caps, meetRay)) continue
-      }
       const c = RAY_UNITS + TRIANGLE_UNITS * trianglesOf(o)
       yield* room(c)
       batch.push(o)
