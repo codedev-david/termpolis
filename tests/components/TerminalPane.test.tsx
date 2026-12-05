@@ -1700,6 +1700,7 @@ describe('TerminalPane', () => {
       expect(screen.queryByTestId('model-relay-retry')).toBeNull()
       // Go back quits the fresh session the same way and resumes the old one on the model the relay used.
       mockWriteToTerminal.mockClear()
+      oldSessionComesUp(api, true)
       fireEvent.click(screen.getByTestId('model-relay-goback'))
       await runAll()
       const back = sentData()
@@ -1708,6 +1709,50 @@ describe('TerminalPane', () => {
       expect(relayText()).toBe('Back on the old session.')
       fireEvent.click(screen.getByTestId('model-relay-dismiss'))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+    })
+
+    // GOBACKRACE: main and the OS as Go back sees them. The fresh session runs until its first OS answer, then only the
+    // shell is left; main's clock (`at`) moves on with every probe. Once the resume line is typed Claude runs again, and
+    // with `starts` the old session's SessionStart is stamped on main's clock (`notedAt`) after the line, under its id.
+    function oldSessionComesUp(api: ReturnType<typeof relayApi>, starts: boolean) {
+      let mono = 1_000
+      let stamped: number | null = null
+      let asked = 0
+      const lineTyped = () => sentData().some((s) => s.includes(`--resume ${OLD}`))
+      api.relayBusy.mockImplementation(async () => {
+        mono += 1
+        if (starts && lineTyped() && stamped === null) stamped = mono
+        return { ...CLEAN, sessionId: stamped === null ? 'new-session' : OLD, notedAt: stamped, at: mono }
+      })
+      ;(window as any).termpolis.terminalShellAlone = vi.fn(async () => ({ success: true, data: lineTyped() ? false : asked++ > 0 }))
+    }
+
+    it('GOBACKRACE: Go back whose old session never shows its start ends "unconfirmed": the line typed, what to type, and no Go back or Retry', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-3-a1b2c3'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi()
+      const feed = contextFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.(LONG))
+      await tick()
+      await runAll()
+      expect(relayPhase()).toBe('done')
+      mockWriteToTerminal.mockClear()
+      oldSessionComesUp(api, false)
+      fireEvent.click(screen.getByTestId('model-relay-goback'))
+      await runAll()
+      const back = sentData()
+      expect(back.slice(0, -1).every((s) => s === '\x03')).toBe(true)
+      expect(back[back.length - 1]).toBe(`${FLAGS} --model opus --resume ${OLD}\r`)
+      expect(relayPhase()).toBe('failed')
+      expect(relayText()).toBe(`Termpolis typed "${FLAGS} --model opus --resume ${OLD}" but couldn't confirm the old session started. If the terminal shows its prompt, type that line; if Claude is asking a question, answer it.`)
+      // resume null: nothing more to retry or go back to
+      expect(screen.queryByTestId('model-relay-goback')).toBeNull()
+      expect(screen.queryByTestId('model-relay-retry')).toBeNull()
+      expect(screen.getByTestId('model-relay-dismiss')).toBeTruthy()
     })
 
     it('the message-count depth offer starts no relay and shows no badge: the trigger is 120k tokens of context', async () => {
