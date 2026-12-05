@@ -1969,5 +1969,143 @@
    "tests/electron/relayHookMain.test.ts",
    "tests/electron/memoryPrimerHook.test.ts"
   ]
+ },
+ {
+  "id": "cv-key",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (keyAt() !== fromKey || d.draft()",
+  "replace": "if (false && keyAt() !== fromKey || d.draft()",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-draft",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "keyAt() !== fromKey || d.draft().replace(CONTROL, '').trim() !== '') return true",
+  "replace": "keyAt() !== fromKey) return true",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "cv-turnless",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (await turnless()) return false",
+  "replace": "if ((await turnless()) || true) return false",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-busycall",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "const p = d.api.relayBusy ? await safe(() => d.api.relayBusy!(id)) : null",
+  "replace": "const p = d.api.relayBusy ? null : null",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-busyval",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "return p && p.known ? p.busy : null",
+  "replace": "return p && p.known ? p.busy : false",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "cv-busyflag",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "return p && p.known ? p.busy : null",
+  "replace": "return p && p.known ? false : null",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "cv-why-partway",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!quit ? 'quitting it failed partway'",
+  "replace": "!quit ? 'x'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-why-refused",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "`Termpolis didn't quit it: ${quit.refused}`",
+  "replace": "'x'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-why-busy",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "quit.reason === 'busy' ? 'it has background work running'",
+  "replace": "quit.reason === 'nope' ? 'it has background work running'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-receipt-stopped",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "      if (stopped) return\n      if (r?.state === 'begun')",
+  "replace": "      if (r?.state === 'begun')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-alone-absent",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "w.io.shellAlone ? w.io.shellAlone() : Promise.resolve(null)",
+  "replace": "w.io.shellAlone ? w.io.shellAlone() : Promise.resolve(true)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-alone-stopped",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "        if (stopped) return\n        entry.stop()",
+  "replace": "        entry.stop()",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-screen-absent",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.io.outputSince ? d.io.outputSince(at.mark) : Promise.resolve(null)",
+  "replace": "d.io.outputSince ? d.io.outputSince(at.mark) : Promise.resolve('\\n Try the new fullscreen renderer?\\n\\n ❯ 1. Yes, try it\\n   2. Not now\\n\\n Enter to confirm · Esc to cancel\\n')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-compact-meta",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const meta = isObj(o.compactMetadata) ? o.compactMetadata : {}",
+  "replace": "const meta = isObj(o.compactMetadata) ? o.compactMetadata : { trigger: 'manual' }",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts"
+  ]
+ },
+ {
+  "id": "cv-claim-close",
+  "file": "src/main/relayHandoff.ts",
+  "find": "await held.close().catch(() => {})",
+  "replace": "await held.close()",
+  "tests": [
+   "tests/electron/relayHandoff.test.ts"
+  ]
  }
 ]
