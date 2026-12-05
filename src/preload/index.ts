@@ -77,15 +77,16 @@ const api: TermpolisAPI = {
     return () => ipcRenderer.removeListener('agent:first-prompt', handler)
   },
   // v1.59.0: this terminal's conversation is deep enough that a fresh session saves savingPct per turn. Status only
-  // since AUTORELAY (1.63.6): the relay starts from onRelayContext and from a compaction.
+  // since AUTORELAY (1.63.6): the relay starts from onRelayContext (the context trigger, and a compaction).
   onAgentDepthOffer: (cb: (p: { terminalId: string; messages: number; savingPct: number }) => void) => {
     const handler = (_e: unknown, p: { terminalId: string; messages: number; savingPct: number }) => cb(p)
     ipcRenderer.on('agent:depth-offer', handler)
     return () => ipcRenderer.removeListener('agent:depth-offer', handler)
   },
-  // AUTORELAY (1.63.6): this terminal's Claude session holds RELAY_CONTEXT_TOKENS of context at a clean turn end.
-  onRelayContext: (cb: (p: { terminalId: string; sessionId: string; context: number }) => void) => {
-    const handler = (_e: unknown, p: { terminalId: string; sessionId: string; context: number }) => cb(p)
+  // AUTORELAY (1.63.6): this terminal's Claude session holds RELAY_CONTEXT_TOKENS of context at a clean turn end, or
+  // (compacted) Claude wrote a compaction into its transcript.
+  onRelayContext: (cb: (p: { terminalId: string; sessionId: string; context: number; compacted?: boolean }) => void) => {
+    const handler = (_e: unknown, p: { terminalId: string; sessionId: string; context: number; compacted?: boolean }) => cb(p)
     ipcRenderer.on('relay:context', handler)
     return () => ipcRenderer.removeListener('relay:context', handler)
   },
@@ -346,7 +347,10 @@ const api: TermpolisAPI = {
   memoryBuildPrimer: (query: string, limit?: number, cwd?: string) => ipcRenderer.invoke('memory:build-primer', { query, limit, cwd }),
   memoryPreparePrimerFile: (query: string, cwd?: string, accountId?: string) => ipcRenderer.invoke('memory:prepare-primer-file', { query, cwd, accountId }),
   // AUTORELAY (1.63.6): the automatic fresh session (main/relayMain.ts).
-  relayReady: (accountId?: string) => ipcRenderer.invoke('relay:ready', accountId),
+  // With a pane: also whether main follows that pane's Claude transcript (T4 run 6).
+  relayReady: (accountId?: string, terminalId?: string) => terminalId === undefined ? ipcRenderer.invoke('relay:ready', accountId) : ipcRenderer.invoke('relay:ready', accountId, terminalId),
+  // The pane's standing check behind its not-watching notice: the same question, always for a pane.
+  relayWatch: (accountId: string | undefined, terminalId: string) => ipcRenderer.invoke('relay:ready', accountId, terminalId),
   relayBusy: (terminalId: string) => ipcRenderer.invoke('relay:busy', terminalId),
   relayPrepare: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => ipcRenderer.invoke('relay:prepare', terminalId, memoryId, oldSessionId, askedAt),
   relayReceipt: (terminalId: string, nonce: string) => ipcRenderer.invoke('relay:receipt', terminalId, nonce),

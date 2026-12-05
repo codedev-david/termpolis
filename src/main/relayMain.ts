@@ -8,8 +8,14 @@
 //              then), parsed PARSE_SLICE_BYTES at a time with a yield between; one whose last request carried
 //              RELAY_CONTEXT_TOKENS or more at a clean turn end starts the relay (relay:context to the window), once
 //              per session, so Go back to that session does not start another. Busy waits for a later check.
+//   compaction a compaction Claude wrote into the pane's transcript after the pane was named (its compact_boundary
+//              line, dated at or after the note) starts the relay too, with compacted: true, whether or not the
+//              session already started one (T4 run 6: a profile connected before v1.55 has no PostCompact hook, so the
+//              transcript is the only sign of it). An older one, or one with no time, starts nothing.
 //   ready      the relay needs Termpolis's memory hook in the profile Claude runs on; without it (the agents not
 //              connected, or the hook removed) there is no relay and the badge says why. Nothing types the note.
+//              Asked for one pane, it also needs main to follow that pane's transcript ('not-watching' otherwise):
+//              never ok while main cannot tell when that Claude is at a clean point.
 //   prepare / claim / receipt / cancel   relayService.ts, plus the local log.
 //   log        one JSON line per step in userData/relay-log.jsonl: ids, states and token counts only, never the note
 //              or any message. The five requests before the relay go in at prepare, the new session's first five
@@ -21,7 +27,7 @@ import { TranscriptProbe, CALLS_KEPT, PROBE_READ_BYTES, type CallUsage, type Ses
 import { createRelayService, type PrepareResult, type RelayReceiptState, type RelayServiceDeps } from './relayService'
 import { RELAY_CONTEXT_TOKENS } from '../shared/relayLaunch'
 
-export type RelayReady = { ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' }
+export type RelayReady = { ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' | 'not-watching' }
 
 export interface RelayMainDeps extends RelayServiceDeps {
   /** Whether the profile of that account has Termpolis's memory hook. */
@@ -33,10 +39,12 @@ export interface RelayMainDeps extends RelayServiceDeps {
   probeRead?: ConstructorParameters<typeof TranscriptProbe>[0]
   /** Tells the window; none means the trigger is only returned. */
   send?: (channel: string, payload: unknown) => void
+  /** Whether a transcript can be read now; fs access by default. */
+  canRead?: (file: string) => Promise<boolean>
 }
 
-/** A pane whose session reached the context trigger. */
-export interface RelayContextTrigger { terminalId: string; sessionId: string; context: number }
+/** A pane whose session reached the context trigger, or (compacted) was compacted. */
+export interface RelayContextTrigger { terminalId: string; sessionId: string; context: number; compacted?: true }
 
 export const PANES_KEPT = 200
 export const LOG_MAX_BYTES = 2 * 1024 * 1024
@@ -58,7 +66,15 @@ async function appendWithCap(file: string, line: string): Promise<void> {
   await fsp.appendFile(file, line, 'utf8')
 }
 
-interface Pane { sessionId: string; file: string; probe: TranscriptProbe }
+interface Pane {
+  sessionId: string
+  file: string
+  probe: TranscriptProbe
+  /** When main was told of this transcript: a compaction from before then is not news. */
+  since: number
+  /** How many of the transcript's compactions main has looked at. */
+  reported: number
+}
 interface Watch { nonce: string; newSessionId: string | null; afterLogged: boolean; begunLogged: boolean }
 
 const calls = (c: CallUsage[]): Array<Omit<CallUsage, 'id'>> =>
@@ -67,6 +83,10 @@ const calls = (c: CallUsage[]): Array<Omit<CallUsage, 'id'>> =>
 /** A clean turn end at or past the trigger. Anything unknown is not. */
 export function contextTriggered(p: SessionProbe): boolean {
   return p.known && p.turnEnded && !p.busy && p.context >= RELAY_CONTEXT_TOKENS
+}
+
+async function canAccess(file: string): Promise<boolean> {
+  try { await fsp.access(file); return true } catch { return false }
 }
 
 export function createRelayMain(deps: RelayMainDeps) {
@@ -112,7 +132,7 @@ export function createRelayMain(deps: RelayMainDeps) {
       const had = panes.get(terminalId)
       if (!had || had.file !== transcriptPath) {
         panes.delete(terminalId)
-        panes.set(terminalId, { sessionId, file: transcriptPath, probe: new TranscriptProbe(deps.probeRead) })
+        panes.set(terminalId, { sessionId, file: transcriptPath, probe: new TranscriptProbe(deps.probeRead), since: now(), reported: 0 })
         if (panes.size > PANES_KEPT) panes.delete(panes.keys().next().value as string)
       }
       void logAfter(terminalId)
@@ -120,7 +140,13 @@ export function createRelayMain(deps: RelayMainDeps) {
 
     busy: probe,
 
-    ready: (accountId: unknown): Promise<RelayReady> => deps.ready(typeof accountId === 'string' ? accountId : undefined),
+    /** The account's readiness; for a pane (terminalId a string), also whether main follows its transcript. */
+    async ready(accountId: unknown, terminalId?: unknown): Promise<RelayReady> {
+      const r = await deps.ready(typeof accountId === 'string' ? accountId : undefined)
+      if (!r.ok || typeof terminalId !== 'string') return r
+      const p = panes.get(terminalId)
+      return p && await (deps.canRead ?? canAccess)(p.file) ? r : { ok: false, reason: 'not-watching' }
+    },
 
     async prepare(terminalId: string, memoryId: unknown, oldSessionId: unknown, askedAt: number): Promise<PrepareResult> {
       const r = await service.prepare(terminalId, memoryId, oldSessionId, askedAt)
@@ -180,12 +206,25 @@ export function createRelayMain(deps: RelayMainDeps) {
       let budget = CONTEXT_TICK_BYTES
       for (const [terminalId, pane] of [...list.slice(i + 1), ...list.slice(0, i + 1)]) {
         if (budget <= 0) break
-        if (fired.has(pane.sessionId)) continue
         const got = await pane.probe.probe(pane.file, now(), budget)
         budget -= pane.probe.lastRead
         cursor = terminalId
         // The pane moved to another session while it was read: what was read is not about it.
-        if (panes.get(terminalId) !== pane || !contextTriggered(got)) continue
+        if (panes.get(terminalId) !== pane) continue
+        // A compaction, once the transcript is read to its end: only the last one counts, and only one made after
+        // main was told of the transcript (Go back to an older session does not replay its old ones).
+        if (got.known && pane.probe.compactions > pane.reported) {
+          pane.reported = pane.probe.compactions
+          const at = pane.probe.lastCompactAt
+          if (at !== null && at >= pane.since) {
+            const t: RelayContextTrigger = { terminalId, sessionId: pane.sessionId, context: got.context, compacted: true }
+            out.push(t)
+            try { deps.send?.('relay:context', t) } catch { /* the window is gone */ }
+            await log({ event: 'compacted', terminalId, sessionId: pane.sessionId, context: got.context })
+            continue
+          }
+        }
+        if (fired.has(pane.sessionId) || !contextTriggered(got)) continue
         fired.add(pane.sessionId)
         if (fired.size > CONTEXT_FIRED_KEPT) fired.delete(fired.values().next().value as string)
         const t: RelayContextTrigger = { terminalId, sessionId: pane.sessionId, context: got.context }
@@ -210,7 +249,7 @@ export function createRelayMain(deps: RelayMainDeps) {
 
     /** The IPC the renderer's relay uses. */
     register(ipc: { handle: (channel: string, fn: (e: unknown, ...a: unknown[]) => unknown) => void }): void {
-      ipc.handle('relay:ready', (_e, accountId) => main.ready(accountId))
+      ipc.handle('relay:ready', (_e, accountId, terminalId) => main.ready(accountId, terminalId))
       ipc.handle('relay:busy', (_e, terminalId) => main.busy(String(terminalId)))
       ipc.handle('relay:prepare', (_e, terminalId, memoryId, oldSessionId, askedAt) => main.prepare(String(terminalId), memoryId, oldSessionId, Number(askedAt)))
       ipc.handle('relay:receipt', (_e, terminalId, nonce) => main.receipt(String(terminalId), String(nonce)))

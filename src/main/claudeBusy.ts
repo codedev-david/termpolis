@@ -19,6 +19,10 @@
 //              is running" dialog at the quit, relay.ts answers Esc (Stay) and nothing is lost.
 // Queued input: queue-operation enqueue not yet dequeued or removed (popAll and clear empty it).
 // A turn has ended when the last main-chain assistant message stopped with end_turn and no user message followed.
+// A compaction is a main-chain system compact_boundary line (T4 run 6: on a profile connected before v1.55 the memory
+// hook's PostCompact event is not installed, so the transcript is the only sign of one). Its compactMetadata.postTokens
+// is the context left. A manual /compact adds no assistant line: after its boundary, the summary and the /compact
+// command's own lines (caveat, command, stdout or stderr) keep the turn ended, until any other user line or a reply.
 
 import { promises as fsp } from 'fs'
 
@@ -42,6 +46,14 @@ function textOf(c: unknown): string {
   if (typeof c === 'string') return c
   if (!Array.isArray(c)) return ''
   return c.map((p) => (!isObj(p) ? '' : p.type === 'text' ? str(p.text) : str(p.content))).join(' ')
+}
+
+/** The user lines a manual /compact writes after its boundary, none of them a new turn. */
+function compactCommandLine(o: Obj, text: string): boolean {
+  if (o.isCompactSummary === true) return true
+  const t = text.trimStart()
+  if (o.isMeta === true && t.startsWith('<local-command-caveat>')) return true
+  return t.includes('<command-name>/compact</command-name>') || t.startsWith('<local-command-stdout>') || t.startsWith('<local-command-stderr>')
 }
 
 export type WorkKind = 'bash' | 'agent' | 'monitor' | 'workflow'
@@ -69,6 +81,11 @@ export class ClaudeBusyTracker {
   context = 0
   turnEnded = false
   sessionId: string | null = null
+  /** How many compactions the session's transcript holds, and when the last one was written (ms; null when its line had no readable time). */
+  compactions = 0
+  lastCompactAt: number | null = null
+  /** After a manual compaction's boundary, until a reply or a user line that is not the /compact command's own. */
+  private afterManualCompact = false
   /** The session's first and (so far) last CALLS_KEPT requests. */
   readonly firstCalls: CallUsage[] = []
   readonly lastCalls: CallUsage[] = []
@@ -128,6 +145,16 @@ export class ClaudeBusyTracker {
     const msg = isObj(o.message) ? o.message : {}
     const content = msg.content
     const side = o.isSidechain === true
+    if (type === 'system' && o.subtype === 'compact_boundary' && !side) {
+      this.compactions += 1
+      this.lastCompactAt = Number.isFinite(when) ? when : null
+      const meta = isObj(o.compactMetadata) ? o.compactMetadata : {}
+      const post = meta.postTokens
+      this.context = typeof post === 'number' && Number.isFinite(post) && post >= 0 ? post : 0
+      if (meta.trigger === 'manual') { this.turnEnded = true; this.afterManualCompact = true }
+      return
+    }
+    if (type === 'assistant' && !side) this.afterManualCompact = false
     if (type === 'assistant' && Array.isArray(content)) {
       for (const p of content) {
         if (!isObj(p) || p.type !== 'tool_use') continue
@@ -155,8 +182,11 @@ export class ClaudeBusyTracker {
       this.turnEnded = msg.stop_reason === 'end_turn'
     }
     if (type === 'user') {
-      if (!side) this.turnEnded = false
-      this.closeBlocks(textOf(content))
+      const text = textOf(content)
+      if (!side) {
+        if (!(this.afterManualCompact && compactCommandLine(o, text))) { this.turnEnded = false; this.afterManualCompact = false }
+      }
+      this.closeBlocks(text)
       const r = o.toolUseResult
       if (!isObj(r)) return
       let useId = ''
@@ -232,6 +262,9 @@ export class TranscriptProbe {
   private queue: Promise<unknown> = Promise.resolve()
   /** How many bytes the last probe read. */
   lastRead = 0
+  /** The compactions read so far in the file being followed (a new file starts over). */
+  get compactions(): number { return this.tracker.compactions }
+  get lastCompactAt(): number | null { return this.tracker.lastCompactAt }
 
   constructor(
     private readonly read: (file: string, from: number, max: number) => Promise<Buffer | null> = readFrom,
