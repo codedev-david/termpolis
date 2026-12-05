@@ -504,6 +504,50 @@ describe('runGoBack', () => {
     }
   })
 
+  /** GOBACKRACE: the fresh session runs in the pane (main follows its transcript), and the old one, once its resume line
+   *  is typed, takes `startMs` to come up: then its SessionStart hook points main at the old transcript and it runs. */
+  const freshPane = (x: ReturnType<typeof rig>, startMs: number | null) => {
+    x.r.probe = { ...CLEAN, sessionId: 'fresh' }
+    let typedAt: number | null = null
+    x.r.onWrite = (d) => { if (d.includes('--resume')) typedAt = x.r.t }
+    x.r.onSleep = (t) => {
+      if (typedAt !== null && startMs !== null && t >= typedAt + startMs) { x.r.probe = { ...CLEAN, sessionId: OLD }; x.r.presses = 0 }
+    }
+    return { typedAt: () => typedAt }
+  }
+
+  it('GOBACKRACE: "back" only once the old session is seen started (its hook and a running Claude); until then it says it is waiting', async () => {
+    const x = rig()
+    const pane = freshPane(x, 3_000)
+    let backAt: number | null = null
+    const out = await runGoBack(goDeps(x, { view: (v: RelayView) => { x.r.views.push(v); if (v.phase === 'back') backAt = x.r.t } }), resume)
+    expect(out).toBe('back')
+    expect(x.r.writes).toEqual(['\x03', '\x03', `claude --verbose --resume ${OLD}\r`])
+    expect(pane.typedAt()).not.toBeNull()
+    expect(backAt).not.toBeNull()
+    expect(backAt! - pane.typedAt()!).toBeGreaterThanOrEqual(3_000)
+    expect(x.r.views).toContainEqual({ phase: 'going-back', waiting: true })
+    expect(last(x.r.views)).toEqual({ phase: 'back' })
+  })
+
+  it('GOBACKRACE: the old session never shows up: a plain failure that says what to type, within the bound, never "back"', async () => {
+    const x = rig()
+    const pane = freshPane(x, null)
+    const out = await runGoBack(goDeps(x), resume)
+    expect(out).not.toBe('back')
+    expect(phases(x.r.views)).not.toContain('back')
+    expect(last(x.r.views)).toEqual({ phase: 'failed', from: 'go-back', resume: null, reason: expect.stringContaining(`claude --verbose --resume ${OLD}`) })
+    expect(x.r.t - pane.typedAt()!).toBeLessThanOrEqual(RECEIPT_WAIT_MS + RECEIPT_POLL_MS)
+  })
+
+  it("GOBACKRACE: a pane that already showed the old session before Go back can't tell its start apart: no \"back\"", async () => {
+    const x = rig()
+    const out = await runGoBack(goDeps(x), resume)
+    expect(out).not.toBe('back')
+    expect(phases(x.r.views)).not.toContain('back')
+    expect(last(x.r.views)).toEqual({ phase: 'failed', from: 'go-back', resume: null, reason: expect.stringContaining(`claude --verbose --resume ${OLD}`) })
+  })
+
   it('without the busy probe, the state is unknown and nothing is pressed', async () => {
     const x = rig()
     expect(await runGoBack(goDeps(x, { api: { ...x.r.api, relayBusy: undefined } }), resume)).toBe('failed')

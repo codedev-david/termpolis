@@ -371,4 +371,40 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     expect(logLines().some((l) => l.ev === 'exit' && l.sid === current.sid)).toBe(true)
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
+
+  test('GOBACKRACE: Go back presses nothing while the fresh session tears down, and says "back" only once the old session started', async () => {
+    test.setTimeout(240_000)
+    // A real Claude Code takes seconds to hand the terminal back after the exiting press (4 to 11 s measured), and to
+    // come up again; the mock does the same from these files (EXIT_LAG once quitting, START_LAG for the next start).
+    const EXIT_LAG = 2_500
+    const START_LAG = 4_000
+    await expect(chip()).toHaveAttribute('data-phase', 'done')
+    const all0 = starts()
+    const fresh = all0[all0.length - 1]
+    // The session that wrote the note handed over, which Go back resumes.
+    const from = notes()[notes().length - 1].sid
+    const at = logLines().length
+    fs.writeFileSync(path.join(relayDir, 'exit-lag'), String(EXIT_LAG))
+    fs.writeFileSync(path.join(relayDir, 'start-lag'), String(START_LAG))
+    try {
+      await page.getByTestId('model-relay-goback').click()
+      await expect(chip()).toHaveAttribute('data-phase', /^(back|failed)$/, { timeout: 120_000 })
+      // Read at the moment the badge settled.
+      const after = logLines().slice(at)
+      const phase = await chip().getAttribute('data-phase')
+      const text = (await page.getByTestId('model-relay-text').textContent()) || ''
+      const story = `${phase}: ${text}\n${after.map((l) => JSON.stringify(l)).join('\n')}`
+      // Not one key reached the fresh session after its exiting press: each would have landed in the shell.
+      expect(after.filter((l) => l.ev === 'stray'), story).toEqual([])
+      expect(after.some((l) => l.ev === 'exit' && l.sid === fresh.sid), story).toBe(true)
+      expect(phase, story).toBe('back')
+      // "back" means the old session started: its start is logged, by its id, and its SessionStart hook ran.
+      const started = after.filter((l) => l.ev === 'start')
+      expect(started, story).toHaveLength(1)
+      expect(started[0], story).toMatchObject({ sid: from, resume: from, terminal: term, nonce: null, firstPrompt: null })
+      expect(after.slice(after.indexOf(started[0]) + 1).some((l) => l.ev === 'hook' && l.event === 'SessionStart'), story).toBe(true)
+    } finally {
+      for (const f of ['exit-lag', 'start-lag']) try { fs.rmSync(path.join(relayDir, f), { force: true }) } catch {}
+    }
+  })
 })

@@ -23,8 +23,12 @@
  *      it is registered for only, at session start, on each prompt and after `/compact-e2e` and
  *      `/compact-manual-e2e`, which stand in for an automatic and a typed compaction. A
  *      prompt that asks for memory_write writes a handoff note over MCP and replies with its id.
- *      `--resume <id>` continues that session. Ctrl+C quits. Each start, note and exit is
- *      logged to <dir>/log.jsonl for the spec. A <dir>/dialog-next file gives the next session
+ *      `--resume <id>` continues that session. Ctrl+C quits the way 2.1.336 does: the first press
+ *      draws "Press Ctrl-C again to exit", a second within 800 ms exits. Each start, note and exit is
+ *      logged to <dir>/log.jsonl for the spec. GOBACKRACE: a <dir>/exit-lag file (ms) keeps each
+ *      session that long after its exiting press, the way a real Claude takes seconds to tear down,
+ *      and logs every key that arrives then as a stray (it would land in the shell); a
+ *      <dir>/start-lag file (ms) holds the next session's start, hook included, back that long. A <dir>/dialog-next file gives the next session
  *      one of Claude Code's select dialogs, before or after SessionStart (auto-relay-dialog.spec.ts).
  *      A <dir>/note-sizes file ("11000 8000") pads the next handoff notes to those lengths, one
  *      number per note written. Each hook's additionalContext is capped the way 2.1.336 caps it
@@ -403,6 +407,17 @@ function runRelaySession() {
     if (firstPrompt === null) firstPrompt = a;
   }
   const sid = resume || crypto.randomUUID();
+  // GOBACKRACE: a start-lag file (ms) holds this session's start back, before its start log and SessionStart hook,
+  // the way a real Claude can take seconds to come up. The rename claims it for one session.
+  try {
+    const mine = path.join(dir, `start-lag-${sid}-${process.pid}`);
+    fs.renameSync(path.join(dir, 'start-lag'), mine);
+    const lag = Number(fs.readFileSync(mine, 'utf8').trim());
+    if (Number.isInteger(lag) && lag > 0) {
+      log({ ev: 'start-lag', sid, ms: lag });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, lag);
+    }
+  } catch { /* no start lag for this session */ }
   const transcript = path.join(dir, `${sid}.jsonl`);
   const cwd = process.cwd();
   const line = (o) => fs.appendFileSync(transcript, JSON.stringify({ sessionId: sid, cwd, timestamp: new Date().toISOString(), uuid: crypto.randomUUID(), ...o }) + '\n');
@@ -530,6 +545,21 @@ function runRelaySession() {
   stdin.on('end', () => process.exit(0));
   let typed = '';
   let busy = false;
+  // GOBACKRACE: how 2.1.336 quits on Ctrl+C (measured, ITEM 6): the first press draws the hint below, and a second
+  // within the window exits; a press after the window draws the hint again. An exit-lag file (ms, read at the exiting
+  // press) keeps the process that long after it, as a real Claude tearing down for 4 to 11 s; every key that arrives
+  // then is one a real terminal would hand to the shell, so each is logged as a stray.
+  const EXIT_WINDOW_MS = 800;
+  let hintAt = 0;
+  let exiting = false;
+  const quit = () => {
+    log({ ev: 'exit', sid });
+    let lag = 0;
+    try { lag = Number(fs.readFileSync(path.join(dir, 'exit-lag'), 'utf8').trim()); } catch { /* none */ }
+    if (!Number.isInteger(lag) || lag <= 0) process.exit(0);
+    exiting = true;
+    setTimeout(() => process.exit(0), lag);
+  };
   const submit = async (text) => {
     busy = true;
     out('\r\n✢ Working… (esc to interrupt)');
@@ -604,13 +634,20 @@ function runRelaySession() {
   let pasting = false;
   stdin.on('data', (buf) => {
     let s = buf.toString('utf8');
+    if (exiting) { log({ ev: 'stray', sid, data: s }); return; }
     if (asking) {
       dialogPresses += (s.match(/\x03/g) || []).length;
-      if (dialogPresses >= 2) { log({ ev: 'exit', sid }); process.exit(0); }
+      if (dialogPresses >= 2) { quit(); return; }
       if (/[\r\n]/.test(s)) answer();
       return;
     }
-    if (s.includes('\x03')) { log({ ev: 'exit', sid }); process.exit(0); } // Ctrl+C
+    if (s.includes('\x03')) { // Ctrl+C
+      const now = Date.now();
+      if (hintAt && now - hintAt <= EXIT_WINDOW_MS) { quit(); return; }
+      hintAt = now;
+      out('\r\n  Press Ctrl-C again to exit\r\n');
+      return;
+    }
     if (busy) return;
     // A bracketed paste goes into the box as text, Enter and all, and waits for a real Enter.
     while (s) {
