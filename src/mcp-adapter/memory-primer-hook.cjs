@@ -232,22 +232,23 @@ function promptArgs(cwd, query, sessionId, env, transcriptPath) {
   return args
 }
 
-// The session-start call. A Claude that Termpolis started as an automatic fresh session (AUTORELAY, 1.63.6)
-// carries TERMPOLIS_RELAY_NONCE in its environment; with the pane id it lets the app hand this session the
-// previous session's note, once. Only a new session (source startup) forwards it, never resume, clear or compaction.
-// The session's id and transcript path go with it, so the app can read the receipt from that session's own transcript.
+// The session-start call. Every session in a Termpolis pane names the pane, its session id and its transcript, on
+// every source (startup, resume, clear, compact): main follows that transcript for the automatic fresh session
+// (AUTORELAY, 1.63.6), and on a profile connected before v1.55 SessionStart is the only event this hook is installed
+// for (T4 run 6). A linked job or a read-only run names nothing. A Claude that Termpolis started as an automatic fresh
+// session also carries TERMPOLIS_RELAY_NONCE in its environment; with the pane id it lets the app hand this session
+// the previous session's note, once. Only a new session (source startup) forwards the nonce, never resume, clear or
+// compaction.
 function sessionStartArgs(cwd, source, env, sessionId, transcriptPath) {
   const args = { cwd, limit: LIMIT, source: 'session-start' }
-  if ((source || 'startup') !== 'startup') return args
   const terminalId = env && env.TERMPOLIS_TERMINAL_ID
-  const nonce = env && env.TERMPOLIS_RELAY_NONCE
-  if (typeof terminalId === 'string' && /^[\w-]{1,128}$/.test(terminalId) && typeof nonce === 'string' && /^[A-Za-z0-9]{16,64}$/.test(nonce)) {
-    args.terminalId = terminalId
-    args.relayNonce = nonce
-    if (typeof sessionId === 'string' && /^[\w-]{1,128}$/.test(sessionId)) {
-      args.sessionId = sessionId
-      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath
-    }
+  if (typeof terminalId !== 'string' || !/^[\w-]{1,128}$/.test(terminalId) || quietRun(env)) return args
+  args.terminalId = terminalId
+  const nonce = env.TERMPOLIS_RELAY_NONCE
+  if ((source || 'startup') === 'startup' && typeof nonce === 'string' && /^[A-Za-z0-9]{16,64}$/.test(nonce)) args.relayNonce = nonce
+  if (typeof sessionId === 'string' && /^[\w-]{1,128}$/.test(sessionId)) {
+    args.sessionId = sessionId
+    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath
   }
   return args
 }

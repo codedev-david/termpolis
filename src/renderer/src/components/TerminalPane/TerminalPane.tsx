@@ -50,7 +50,7 @@ import { tapOrHoldKeydownAction, tapOrHoldKeyupAction, pushToTalkMainKey, comput
 import { modelSwitchCommand } from '../../lib/modelBroker'
 import { relaunchHeld, holdTerminal, modelHoldBridge, terminalRelaunchIo } from '../../lib/modelRelaunch'
 import { claudeLaunchIn } from '../../lib/relay'
-import { autoRelayOn, startAutoRelay, startGoBack, cancelAutoRelay, clearRelayView, noteRelayKey, isUserKey, relayRunning, relayViewOf, subscribeRelayViews, type RelayResume } from '../../lib/autoRelay'
+import { autoRelayOn, startAutoRelay, startGoBack, cancelAutoRelay, clearRelayView, noteRelayKey, isUserKey, relayRunning, relayViewOf, subscribeRelayViews, checkRelayWatch, endRelayWatch, WATCH_FIRST_MS, WATCH_EVERY_MS, type RelayResume } from '../../lib/autoRelay'
 import { familyOf } from '../../../../shared/agentAccounts'
 import { RelayBadge } from './RelayBadge'
 import { relaunchNotice } from '../../lib/modelRelaunchNotice'
@@ -598,6 +598,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   // The latest render's offer handler: the IPC listeners below are bound once per agent, and the relay must start on
   // the model, flags and account the pane has now. It starts as this render's own handler (a hoisted declaration).
   const offerRelayRef = useRef(offerRelay)
+  // The latest render's check that main follows this pane's Claude transcript (the timer below is set once per agent).
+  const relayWatchRef = useRef<() => boolean>(() => false)
   // Re-entrancy guard for the authoritative relaunch path only: relaunchAgentWithModel is an
   // async multi-step PTY sequence that runs for seconds (Ctrl+C x3, a wait for the OS to say the
   // agent has exited, the retype). A second pick landing before the first settles would interleave
@@ -2139,27 +2141,43 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   }, [isActiveTerminal, isVisible, terminalId, focusNonce])
 
   // The first prompt of a Claude session in this pane (main sends it from the memory hook's call):
-  // offer a better-fitting model while switching still costs little. Only an offer.
+  // offer a better-fitting model while switching still costs little. Only an offer. A compaction no longer starts the
+  // relay from here: that hook is not installed on a profile connected before v1.55 (T4 run 6), so main reads the
+  // compaction from the transcript and sends it as relay:context with compacted: true.
   useEffect(() => {
     if (badgeProvider !== 'claude') return
     return window.termpolis.onAgentFirstPrompt?.((p) => {
       if (p.terminalId !== terminalId) return
       // Right after a compaction the cache is cold, so a switch costs nothing extra: turn 0.
       setReroute(rerouteOffer(p.prompt, runningClaudeModel({ liveModel, routed, agentCommand }), p.afterCompact ? 0 : 1, routerTuning()))
-      if (p.afterCompact) offerRelayRef.current(undefined)
     })
   }, [terminalId, badgeProvider, liveModel, routed, agentCommand, authoritativeProvider])
 
   // AUTORELAY (1.63.6): main read RELAY_CONTEXT_TOKENS of context at a clean turn end in this pane's Claude session. Main
   // sends it once per session, so a closed offer does not come back, and a fresh session reaching it again is new.
+  // compacted: main read a compaction in the transcript, made after it was told of it (no context figure on the badge).
   // The message-count depth offer (headroom/depthOffer.ts) starts nothing here.
   useEffect(() => {
     if (badgeProvider !== 'claude') return
     return window.termpolis.onRelayContext?.((p) => {
       if (p.terminalId !== terminalId) return
-      offerRelayRef.current(p.context)
+      offerRelayRef.current(p.compacted ? undefined : p.context)
     })
   }, [terminalId, badgeProvider, agentCommand, authoritativeProvider])
+
+  // AUTORELAY (T4 run 6): a Claude pane the relay would run in, whose transcript main does not follow, says so on its
+  // badge a minute in and every 30 s after, instead of looking ready while no relay can ever start there. A Termpolis
+  // without the check (a test's stub) stops asking, so no timer outlives the reason for it.
+  useEffect(() => {
+    if (badgeProvider !== 'claude') return
+    let timer = setTimeout(function check(): void {
+      if (relayWatchRef.current()) timer = setTimeout(check, WATCH_EVERY_MS)
+    }, WATCH_FIRST_MS)
+    return () => {
+      clearTimeout(timer)
+      endRelayWatch(terminalId)
+    }
+  }, [terminalId, badgeProvider])
 
   // The line the relay starts the fresh session from, or undefined when Claude here can't be quit for one. Termpolis
   // launched it, or the user typed `claude` here: either way the relay quits nothing until Claude has printed the
@@ -2225,6 +2243,16 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     if (autoRelayOn()) runRelay(true, null)
   }
   offerRelayRef.current = offerRelay
+
+  // Asked only where a relay would run: the setting on, Claude's line known, not a swarm or conductor pane.
+  // True while the pane should go on being checked: always, unless this Termpolis has no such check.
+  relayWatchRef.current = (): boolean => {
+    if (!window.termpolis.relayWatch) return false
+    const info = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
+    if (!autoRelayOn() || relayLaunch() === undefined || info?.isConductor || info?.isSwarm) return true
+    void checkRelayWatch(terminalId, authoritativeProvider === 'claude' ? info?.agentAccountId : undefined, window.termpolis)
+    return true
+  }
 
   const relayGoBack = (resume: RelayResume): void => {
     const d = relayDeps()

@@ -491,7 +491,7 @@ export interface ElisionHealthView {
 }
 
 /** AUTORELAY (1.63.6), as main's relayMain.ts answers. */
-export type RelayReady = { ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' }
+export type RelayReady = { ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' | 'not-watching' }
 export interface RelayCall { at: number | null; context: number; input: number; cacheRead: number; cacheWrite: number; output: number }
 export interface RelayProbe {
   /** False while the transcript isn't known or wasn't read whole: then it counts as busy. */
@@ -557,8 +557,8 @@ export interface TermpolisAPI {
   onAgentFirstPrompt?: (cb: (p: { terminalId: string; prompt: string; afterCompact?: boolean }) => void) => () => void
   /** v1.59.0: the terminal's conversation is deep enough that a fresh session costs savingPct less per turn. */
   onAgentDepthOffer?: (cb: (p: { terminalId: string; messages: number; savingPct: number }) => void) => () => void
-  /** AUTORELAY (1.63.6): main read RELAY_CONTEXT_TOKENS of context at a clean turn end in this terminal's Claude session. */
-  onRelayContext?: (cb: (p: { terminalId: string; sessionId: string; context: number }) => void) => () => void
+  /** AUTORELAY (1.63.6): main read RELAY_CONTEXT_TOKENS of context at a clean turn end in this terminal's Claude session, or (compacted) a compaction in its transcript. */
+  onRelayContext?: (cb: (p: { terminalId: string; sessionId: string; context: number; compacted?: boolean }) => void) => () => void
   /** v1.56.0 per-message routing (lib/messageRoute.ts). */
   onRouterMessage?: (cb: (e: import('../../../shared/smartRoute').RouteEvent) => void) => () => void
   routerConfigure?: (opts: { mode?: string; tuning?: unknown }) => Promise<IpcResponse<string>>
@@ -730,7 +730,9 @@ export interface TermpolisAPI {
    *  when relevant memory exists) and returns its path for --append-system-prompt-file. */
   memoryPreparePrimerFile: (query: string, cwd?: string, accountId?: string) => Promise<IpcResponse<{ file: string | null; count: number }>>
   /** AUTORELAY (1.63.6): the automatic fresh session. Optional: a test's stub may leave them out, and then no relay runs. */
-  relayReady?: (accountId?: string) => Promise<RelayReady>
+  relayReady?: (accountId?: string, terminalId?: string) => Promise<RelayReady>
+  /** The pane's standing check behind its not-watching notice (lib/autoRelay.ts checkRelayWatch). */
+  relayWatch?: (accountId: string | undefined, terminalId: string) => Promise<RelayReady>
   relayBusy?: (terminalId: string) => Promise<RelayProbe>
   relayPrepare?: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => Promise<RelayPrepareResult>
   relayReceipt?: (terminalId: string, nonce: string) => Promise<RelayReceipt>
