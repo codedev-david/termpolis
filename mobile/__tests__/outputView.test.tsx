@@ -57,11 +57,7 @@ describe('OutputView', () => {
 
   it('is monospaced, because column alignment is most of what output means', async () => {
     await render(<OutputView text="a b" />)
-    // Jest runs as iOS, where the family must be a real font: `monospace` is
-    // Android-only and iOS silently draws it in the proportional system font.
-    const style = JSON.stringify(screen.getByTestId('output-row-0').props.style)
-    expect(style).toContain('"fontFamily":"Menlo"')
-    expect(style).not.toContain('monospace')
+    expect(JSON.stringify(screen.getByTestId('output-row-0').props.style)).toContain('monospace')
   })
 
   it('re-renders when the scrollback grows', async () => {

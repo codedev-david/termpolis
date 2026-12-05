@@ -25,9 +25,9 @@
 // validation gates and the happy-path hook install; this file deliberately does not repeat
 // them and goes after the error arms, the clamps and the verdict gates instead.
 
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
-import { join, delimiter } from 'node:path'
+import { join } from 'node:path'
 import { createZip } from '../../src/main/zipArchive'
 import { RULES } from '../../src/main/aiSecurity'
 import { RULES as SENSITIVE_FILE_RULES } from '../../src/main/sensitiveFileWatcher'
@@ -51,11 +51,8 @@ const H = vi.hoisted(() => {
   const inSandbox = (p: unknown): boolean =>
     typeof p === 'string' && rpath.resolve(p).startsWith(SANDBOX)
 
-  // The dev build's scanner, which an installed hook names (index.ts hookPathsFor): status asks whether it is still
-  // there (gitHooks.ts hookStatus, I1). Only whether it exists is seen through the fence; nothing is read or written.
-  const DEV_SCANNER = rpath.resolve(__dirname, '../../src/mcp-adapter/termpolis-githook.cjs')
   const fsMock = {
-    existsSync: vi.fn((p: any) => (inSandbox(p) || (typeof p === 'string' && rpath.resolve(p) === DEV_SCANNER) ? rfs.existsSync(p) : false)),
+    existsSync: vi.fn((p: any) => (inSandbox(p) ? rfs.existsSync(p) : false)),
     readFileSync: vi.fn((p: any, o?: any) => (inSandbox(p) ? rfs.readFileSync(p, o) : '{}')),
     writeFileSync: vi.fn((p: any, d: any, o?: any) => {
       if (!inSandbox(p)) return
@@ -66,26 +63,13 @@ const H = vi.hoisted(() => {
     mkdirSync: vi.fn((p: any, o?: any) => { if (inSandbox(p)) rfs.mkdirSync(p, o) }),
     readdirSync: vi.fn((p: any, o?: any) => (inSandbox(p) ? rfs.readdirSync(p, o) : [])),
     statSync: vi.fn((p: any, o?: any) => (inSandbox(p) ? rfs.statSync(p, o) : { size: 0, isDirectory: () => false })),
-    // The Commit Shield asks what a hook file is before it reads or writes one (I1); outside the sandbox nothing exists.
-    lstatSync: vi.fn((p: any, o?: any) => {
-      if (inSandbox(p)) return rfs.lstatSync(p, o)
-      throw Object.assign(new Error(`ENOENT: ${String(p)}`), { code: 'ENOENT' })
-    }),
     renameSync: vi.fn((a: any, b: any) => { if (inSandbox(a) && inSandbox(b)) rfs.renameSync(a, b) }),
     unlinkSync: vi.fn((p: any) => { if (inSandbox(p)) rfs.unlinkSync(p) }),
     rmSync: vi.fn((p: any, o?: any) => { if (inSandbox(p)) rfs.rmSync(p, o) }),
     chmodSync: vi.fn(),
-    // Whether the node a hook names can be run (index.ts realHookDeps.canRun, I1); outside the sandbox nothing can.
-    accessSync: vi.fn((p: any, m?: any) => {
-      if (inSandbox(p)) return rfs.accessSync(p, m)
-      throw Object.assign(new Error(`ENOENT: ${String(p)}`), { code: 'ENOENT' })
-    }),
-    constants: rfs.constants,
     openSync: vi.fn(() => 3),
     closeSync: vi.fn(),
     fsyncSync: vi.fn(),
-    // index.ts reads fs.promises as it loads (the world export's file operations), so the mock carries it too.
-    promises: { readFile: vi.fn(), writeFile: vi.fn(), rename: vi.fn(), unlink: vi.fn(), stat: vi.fn(), readdir: vi.fn() },
   }
 
   return {
@@ -268,7 +252,6 @@ vi.mock('../../src/main/memoryClient', () => ({
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn(() => 'host'),
-  onMemoryChanged: vi.fn(() => () => {}),
   setMemoryScrubber: vi.fn(),
   memoryWrite: vi.fn(async () => ({ id: 'm1' })),
   memorySearch: vi.fn(async () => []),
@@ -747,27 +730,14 @@ describe('gitHooks', () => {
   const REPO = join(H.SANDBOX, 'repo')
   const HOOKS = join(REPO, '.git', 'hooks')
 
-  // safeGit(['rev-parse','--git-path','hooks']) is how index.ts finds the REAL hooks dir. A plain repository at the
-  // folder asked about: its working tree and git folder are where the shield looks (M2), and no core.hooksPath.
-  const asRepo = () => H.mockExecFileSync.mockImplementation((_bin: string, args: string[], opts?: { cwd?: string }) => {
-    const k = args.slice(args.lastIndexOf('rev-parse') >= 0 ? args.lastIndexOf('rev-parse') : args.lastIndexOf('config')).join(' ')
-    if (k === 'rev-parse --show-toplevel') return Buffer.from(`${opts?.cwd ?? ''}\n`)
-    if (k === 'rev-parse --git-common-dir') return Buffer.from('.git\n')
-    if (k === 'config --show-scope -z --get-all core.hooksPath') return Buffer.from('')
-    return Buffer.from('.git/hooks\n')
-  })
-  // The hook is baked with a node found by its full path (M1): one sits in the sandbox, first on PATH.
-  const NODE_DIR = join(H.SANDBOX, 'node-bin')
-  mkdirSync(NODE_DIR, { recursive: true })
-  writeFileSync(join(NODE_DIR, process.platform === 'win32' ? 'node.exe' : 'node'), '', { mode: 0o755 })
+  // safeGit(['rev-parse','--git-path','hooks']) is how index.ts finds the REAL hooks dir.
+  const asRepo = () => H.mockExecFileSync.mockReturnValue(Buffer.from('.git/hooks\n'))
 
   beforeEach(() => {
     rmSync(HOOKS, { recursive: true, force: true })
     mkdirSync(HOOKS, { recursive: true })
     asRepo()
-    vi.stubEnv('PATH', `${NODE_DIR}${delimiter}${process.env.PATH ?? ''}`)
   })
-  afterEach(() => { vi.unstubAllEnvs() })
 
   it('installs both hooks, and a re-read off disk reports them installed', async () => {
     const r = await invoke('gitHooks:install', { cwd: REPO })

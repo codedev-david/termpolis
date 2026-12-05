@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
@@ -16,7 +16,6 @@ import { createPaneEffects, trackPaneEffects, paneEffectsSnapshot, type PaneEffe
 import { subscribeTerminalOutput } from '../../lib/paneRouting'
 import { createPaneFitter, type PaneFitter } from '../../lib/paneFitter'
 import { echoTraceAttach } from '../../lib/echoTrace'
-import { createEchoNudge } from '../../lib/echoNudge'
 import { registerWebglPane, setWebglPaneVisible } from '../../lib/webglBudget'
 import { stripAnsi, generateFilename, formatAsCodeBlockFromTerm, formatAsCodeBlockHtmlFromTerm, formatAsPlainTextFromTerm, formatAsMessageHtmlFromTerm, formatAsMessagePlainTextFromTerm } from '../../lib/exportTerminal'
 import { computeMenuPosition, type MenuPosition } from '../../lib/contextMenuPosition'
@@ -34,17 +33,12 @@ import { createTrailingThrottle } from '../../lib/trailingThrottle'
 import { tracesPromptParses } from '../../lib/testAgents'
 import { decodeOsc7, normalizeShellPath, osc7PathPart, samePath } from '../../../../shared/cwdPath'
 import { hostHomedir } from '../../lib/platform'
-import { lumopolisOscHandler } from '../../lib/lumopolisOsc'
-import { LUMOPOLIS_OSC } from '../../../../shared/world/lumopolisCommand'
-import { swallowQueries } from '../../../../shared/terminalQueries'
-import { openLumopolis } from '../World/worldOpen'
 import { DiffViewer } from '../DiffViewer/DiffViewer'
 import { PastAISessions } from '../PastAISessions/PastAISessions'
 import { AccountChip } from '../Accounts/AccountChip'
 import { SwitchOverlay } from '../Accounts/SwitchOverlay'
 import { LimitCard } from '../Accounts/LimitCard'
 import { SwarmRestartPaneCard } from '../Accounts/SwarmRestartOffers'
-import { LaunchStallCard } from './LaunchStallCard'
 import { agentOfCommand, canSwitchAccount, hasAccounts } from '../../lib/accountsView'
 import { VoiceGroqGate } from './VoiceGroqGate'
 import { useTerminalStore } from '../../store/terminalStore'
@@ -55,7 +49,10 @@ import { useVoiceInput } from '../../hooks/useVoiceInput'
 import { tapOrHoldKeydownAction, tapOrHoldKeyupAction, pushToTalkMainKey, computeDisplayLevel, RELIABLE_SPEECH_RMS } from '../../lib/voice/voicePipeline'
 import { modelSwitchCommand } from '../../lib/modelBroker'
 import { relaunchHeld, holdTerminal, modelHoldBridge, terminalRelaunchIo } from '../../lib/modelRelaunch'
-import { requestHandoff, launchFromHandoff, claudeLaunchIn } from '../../lib/relay'
+import { claudeLaunchIn } from '../../lib/relay'
+import { autoRelayOn, startAutoRelay, startGoBack, cancelAutoRelay, clearRelayView, noteRelayKey, isUserKey, relayRunning, relayViewOf, subscribeRelayViews, checkRelayWatch, endRelayWatch, WATCH_FIRST_MS, WATCH_EVERY_MS, type RelayResume } from '../../lib/autoRelay'
+import { familyOf } from '../../../../shared/agentAccounts'
+import { RelayBadge } from './RelayBadge'
 import { relaunchNotice } from '../../lib/modelRelaunchNotice'
 import { beginModelSwitch, endModelSwitch, useModelSwitch } from '../../lib/modelSwitchState'
 
@@ -74,10 +71,10 @@ import { useSessionRecording } from '../../hooks/useSessionRecording'
 import type { ShellType } from '../../types'
 import '@xterm/xterm/css/xterm.css'
 
-import { hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
+import { hasHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
-import { routeChipText, routeChipTitle, setRouteHome, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
+import { pinRoute, routeChipText, routeChipTitle, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
 
 interface Props {
   terminalId: string
@@ -304,60 +301,8 @@ function readTerminalSize(terminalId?: string): { cols: number; rows: number } |
   return term ? { cols: term.cols, rows: term.rows } : null
 }
 
-/** The logical line the cursor is on (its wrapped rows joined), from xterm's buffer: what an e2e
- *  spec polls for a keystroke's echo, a few rows instead of the whole buffer. */
-function readCursorLine(terminalId?: string): string {
-  const term = (terminalId ? liveTerminals.get(terminalId) : activeTerminal())?.term
-  if (!term) return ''
-  const buf = term.buffer.active
-  let y = buf.baseY + buf.cursorY
-  let text = buf.getLine(y)?.translateToString(true) ?? ''
-  while (y > 0 && buf.getLine(y)?.isWrapped) {
-    y--
-    text = (buf.getLine(y)?.translateToString(false) ?? '') + text
-  }
-  return text
-}
-
-/** The logical line the cursor is on, up to the cursor (its wrapped rows joined, nothing trimmed):
- *  the text typed so far, without what a shell draws after the cursor, such as PSReadLine's inline
- *  prediction. null when there is no terminal to read, so a spec can tell "no cursor" from "no text". */
-function readCursorPrefix(terminalId?: string): string | null {
-  const term = (terminalId ? liveTerminals.get(terminalId) : activeTerminal())?.term
-  if (!term) return null
-  const buf = term.buffer.active
-  let y = buf.baseY + buf.cursorY
-  let text = buf.getLine(y)?.translateToString(false, 0, buf.cursorX) ?? ''
-  while (y > 0 && buf.getLine(y)?.isWrapped) {
-    y--
-    text = (buf.getLine(y)?.translateToString(false) ?? '') + text
-  }
-  return text
-}
-
-/** A terminal's logical lines from xterm's buffer: each row a long line wrapped onto is joined to the
- *  row it continues (that row kept untrimmed, so a space at the wrap survives), trailing blank lines
- *  dropped. What an e2e spec reads when a long prompt plus command may span rows. */
-function readTerminalLines(terminalId?: string): string[] {
-  const term = (terminalId ? liveTerminals.get(terminalId) : activeTerminal())?.term
-  if (!term) return []
-  const buf = term.buffer.active
-  const lines: string[] = []
-  for (let i = 0; i < buf.length; i++) {
-    const row = buf.getLine(i)
-    const text = row?.translateToString(!buf.getLine(i + 1)?.isWrapped) ?? ''
-    if (row?.isWrapped && lines.length > 0) lines[lines.length - 1] += text
-    else lines.push(text)
-  }
-  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-  return lines
-}
-
 if (typeof window !== 'undefined') {
-  ;(window as unknown as { __termpolis_terminal_lines?: typeof readTerminalLines }).__termpolis_terminal_lines = readTerminalLines
   ;(window as unknown as { __termpolis_terminal_size?: typeof readTerminalSize }).__termpolis_terminal_size = readTerminalSize
-  ;(window as unknown as { __termpolis_cursor_line?: typeof readCursorLine }).__termpolis_cursor_line = readCursorLine
-  ;(window as unknown as { __termpolis_cursor_prefix?: typeof readCursorPrefix }).__termpolis_cursor_prefix = readCursorPrefix
   // Read-only test inspection hook — used by e2e terminal tests.
   ;(window as unknown as { __termpolis_terminal_text?: typeof readTerminalText }).__termpolis_terminal_text =
     readTerminalText
@@ -644,12 +589,17 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   const [reroute, setReroute] = useState<RerouteOffer | null>(null)
   // v1.56.0: the model main routed this pane's last message to (lib/messageRoute.ts).
   const [routeEvent, setRouteEvent] = useState<RouteEvent | null>(null)
-  // v1.55.0 relay: after a compaction, offer a fresh session started from a handoff note. v1.59.0: also before one,
-  // once main's depth curve says this conversation is long enough that a fresh session costs savingPct less per turn.
-  const [relayOffer, setRelayOffer] = useState<{ savingPct?: number } | null>(null)
-  // The saving of a depth offer the user closed: one no bigger stays closed. Main sends one offer per band, but a nested
-  // `claude -p` in this terminal resets its count, and that offer would otherwise come straight back.
-  const relayDismissedPctRef = useRef(0)
+  // v1.55.0 relay: after a compaction, offer a fresh session started from a handoff note. AUTORELAY (1.63.6): also
+  // once main reads RELAY_CONTEXT_TOKENS of context at a clean turn end in this pane's session (main/relayMain.ts,
+  // once per session). The offer starts the automatic fresh session (lib/autoRelay.ts) unless Settings turned it off;
+  // the badge shows the run's state from the terminal's store, which outlives a remount of this pane.
+  const [relayOffer, setRelayOffer] = useState<{ context?: number } | null>(null)
+  const relayView = useSyncExternalStore(subscribeRelayViews, () => relayViewOf(terminalId))
+  // The latest render's offer handler: the IPC listeners below are bound once per agent, and the relay must start on
+  // the model, flags and account the pane has now. It starts as this render's own handler (a hoisted declaration).
+  const offerRelayRef = useRef(offerRelay)
+  // The latest render's check that main follows this pane's Claude transcript (the timer below is set once per agent).
+  const relayWatchRef = useRef<() => boolean>(() => false)
   // Re-entrancy guard for the authoritative relaunch path only: relaunchAgentWithModel is an
   // async multi-step PTY sequence that runs for seconds (Ctrl+C x3, a wait for the OS to say the
   // agent has exited, the retype). A second pick landing before the first settles would interleave
@@ -677,13 +627,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   voiceStartRef.current = voice.start
   voiceStopRef.current = voice.stop
   voiceListeningRef.current = voice.listening
-  // Lumopolis opening stops this terminal's dictation: left running behind the pane, it would type the
-  // words meant for the Ask mic into this terminal, with two microphones open at once.
-  useEffect(() => {
-    const stop = (): void => { if (voiceListeningRef.current) voiceStopRef.current() }
-    window.addEventListener('termpolis:stopDictation', stop)
-    return () => window.removeEventListener('termpolis:stopDictation', stop)
-  }, [])
 
   // Voice dictation is Groq-cloud-only (local Whisper was removed in v1.13.0), so
   // starting a capture with no Groq key connected can only fail. BOTH entry points
@@ -1114,12 +1057,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       windowsPty: window.termpolis?.platformInfo?.windowsPty ?? null,
     }))
 
-    // TERMQUERY: the pane answers no query. A model beside the pty answers each one once, whether or not a pane shows
-    // the terminal (terminalAnswerer.ts); an answer from here would be a second one, and an answer to a query replayed
-    // from history would reach the program as typing. So xterm never sees them: a cursor, device, mode, status or
-    // colour query is consumed here. A colour SET sent with a query (`OSC 10;#fff;?`) still applies to this screen.
-    swallowQueries(term.parser, (seq) => { if (!disposed) term.write(seq) })
-
     // Keep the mouse free for text selection unless the user opted into app mouse
     // control: swallow mouse-tracking DECSET (CSI ? 1000-1003 h) so a click-drag
     // selects text — making right-click Copy work — instead of being captured by the
@@ -1199,14 +1136,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       reportCwd(normalizeShellPath(raw, { homedir: hostHomedir() }) ?? raw)
       return true
     })
-    // The `lumopolis` command: always stripped, never acted on while history replays; main checks it.
-    term.parser.registerOscHandler(LUMOPOLIS_OSC, lumopolisOscHandler({
-      terminalId,
-      replaying: () => historyParses.count > 0,
-      active: () => useTerminalStore.getState().activeTerminalId === terminalId,
-      cwd: () => useTerminalStore.getState().terminals.find((t) => t.id === terminalId)?.cwd,
-      open: (folder) => { if (!disposed) openLumopolis(folder) },
-    }))
     // Wheel forwarding. When we swallowed the app's mouse tracking, xterm no longer
     // delivers wheel events to the app — so synthesize wheel reports to the pty here so
     // the app can scroll its own content (Claude Code's transcript, vim, lazygit, htop).
@@ -1277,11 +1206,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // budget hands contexts to the panes actually on screen and takes them back from the
     // ones you looked at longest ago. Writes still reach xterm either way: only the GPU
     // renderer is leased, so a background agent's buffer, search and export stay live.
-    //
-    // The probe's answer is kept for the page and asked off this thread (lib/webglSupport.ts): a pane that mounts
-    // before it comes stays on the DOM renderer and takes its lease when it does (BUILDFLAKE).
     let releaseWebglPane: (() => void) | null = null
-    const leaseWebgl = (): void => {
+    if (hasHardwareWebgl()) {
       try {
         let addon: WebglAddon | null = null
         releaseWebglPane = registerWebglPane(terminalId, {
@@ -1302,20 +1228,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           },
         })
       } catch { /* WebGL load failed late — DOM renderer stays */ }
-    }
-    // A pane on the DOM renderer is offered each answer that comes after it mounts (the worker's first, or the one asked
-    // for after a context lost in the page), until it takes its lease or closes (FLAKES R1, FR-3).
-    let stopWatchingWebgl: (() => void) | null = null
-    if (hardwareWebglNow()) leaseWebgl()
-    else {
-      stopWatchingWebgl = watchHardwareWebgl((ok) => {
-        if (!ok) return
-        stopWatchingWebgl?.()
-        stopWatchingWebgl = null
-        leaseWebgl()
-        // Registered after the visibility effect's first report, so it reports here (a pane registers unseen).
-        setWebglPaneVisible(terminalId, isVisibleRef.current)
-      })
     }
 
     // 5. Load Unicode11 addon
@@ -1442,9 +1354,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       }
     }
 
-    // Each real key's echo gets xterm's one synchronous parse back (MACTYPE, echoNudge.ts): the key handler's last line
-    // earns the credit, onData confirms the key went in, and the live-output write spends it.
-    const nudge = createEchoNudge(term)
     term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
       // A relaunch (an account switch, a model change) is typing into this terminal: keys typed
       // meanwhile would sit on the shell's line, and its Enter would run them (R7).
@@ -1683,8 +1592,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         }).catch(() => {})
         return false
       }
-      // The one point a keydown is handed to xterm as typing: only here does a key earn the echo nudge's credit.
-      nudge.keyDown(e)
       return true // let terminal handle all other keys
     })
 
@@ -1693,7 +1600,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // A focus-out report xterm sent because it is REPLAYING an old `?1004h` (see writeHistory):
       // not the user's input, and not news to the app. Dropped before it is forwarded or recorded.
       if (historyParses.count > 0 && data === FOCUS_OUT) return
-      nudge.data(data)
+      // AUTORELAY: a key cancels a fresh-session countdown, and the relay never quits Claude while the user types.
+      if (isUserKey(data)) noteRelayKey(terminalId)
       // Pass data to PTY
       echo.write(data)
       throttledWrite.typed(data) // a key is going in: the write scheduler serves this terminal first
@@ -1753,14 +1661,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // this pane its own output throttle again (paneOutput.ts).
     const throttledWrite = createPaneOutput({
       id: terminalId,
-      // Live output only: the echo nudge looks at each chunk just before xterm gets it.
-      term: {
-        // Rest args: xterm gets exactly the arguments it got before (the throttle path passes no callback).
-        write: (...args: [data: string, cb?: () => void]) => {
-          nudge.beforeWrite(args[0])
-          term.write(...args)
-        },
-      },
+      term,
       tap: echo.tap,
       chunked: chunkedOutput,
       isVisible: () => isVisibleRef.current,
@@ -2145,7 +2046,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // instance, and leaving a dead pane in the budget would hold a slot that a live
       // terminal needs for TERMINAL_DISPOSE_DELAY_MS.
       releaseWebglPane?.()
-      stopWatchingWebgl?.()
       hiddenSelectionHold?.dispose()
       if (hiddenSelectionHoldRef.current === hiddenSelectionHold) hiddenSelectionHoldRef.current = null
       // Everything above is synchronous, so `disposed` is already true and every pending
@@ -2241,27 +2141,43 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   }, [isActiveTerminal, isVisible, terminalId, focusNonce])
 
   // The first prompt of a Claude session in this pane (main sends it from the memory hook's call):
-  // offer a better-fitting model while switching still costs little. Only an offer.
+  // offer a better-fitting model while switching still costs little. Only an offer. A compaction no longer starts the
+  // relay from here: that hook is not installed on a profile connected before v1.55 (T4 run 6), so main reads the
+  // compaction from the transcript and sends it as relay:context with compacted: true.
   useEffect(() => {
     if (badgeProvider !== 'claude') return
     return window.termpolis.onAgentFirstPrompt?.((p) => {
       if (p.terminalId !== terminalId) return
       // Right after a compaction the cache is cold, so a switch costs nothing extra: turn 0.
       setReroute(rerouteOffer(p.prompt, runningClaudeModel({ liveModel, routed, agentCommand }), p.afterCompact ? 0 : 1, routerTuning()))
-      if (p.afterCompact) relayDismissedPctRef.current = 0
-      if (p.afterCompact && relayLaunch() !== undefined) setRelayOffer({})
     })
   }, [terminalId, badgeProvider, liveModel, routed, agentCommand, authoritativeProvider])
 
-  // v1.59.0: main says this pane's conversation has grown long enough that restarting it pays (headroom/depthOffer.ts).
-  // Main sends a terminal one offer per depth band, so a dismissed offer comes back only once the saving has grown.
+  // AUTORELAY (1.63.6): main read RELAY_CONTEXT_TOKENS of context at a clean turn end in this pane's Claude session. Main
+  // sends it once per session, so a closed offer does not come back, and a fresh session reaching it again is new.
+  // compacted: main read a compaction in the transcript, made after it was told of it (no context figure on the badge).
+  // The message-count depth offer (headroom/depthOffer.ts) starts nothing here.
   useEffect(() => {
     if (badgeProvider !== 'claude') return
-    return window.termpolis.onAgentDepthOffer?.((p) => {
-      if (p.terminalId !== terminalId || relayLaunch() === undefined || p.savingPct <= relayDismissedPctRef.current) return
-      setRelayOffer({ savingPct: p.savingPct })
+    return window.termpolis.onRelayContext?.((p) => {
+      if (p.terminalId !== terminalId) return
+      offerRelayRef.current(p.compacted ? undefined : p.context)
     })
   }, [terminalId, badgeProvider, agentCommand, authoritativeProvider])
+
+  // AUTORELAY (T4 run 6): a Claude pane the relay would run in, whose transcript main does not follow, says so on its
+  // badge a minute in and every 30 s after, instead of looking ready while no relay can ever start there. A Termpolis
+  // without the check (a test's stub) stops asking, so no timer outlives the reason for it.
+  useEffect(() => {
+    if (badgeProvider !== 'claude') return
+    let timer = setTimeout(function check(): void {
+      if (relayWatchRef.current()) timer = setTimeout(check, WATCH_EVERY_MS)
+    }, WATCH_FIRST_MS)
+    return () => {
+      clearTimeout(timer)
+      endRelayWatch(terminalId)
+    }
+  }, [terminalId, badgeProvider])
 
   // The line the relay starts the fresh session from, or undefined when Claude here can't be quit for one. Termpolis
   // launched it, or the user typed `claude` here: either way the relay quits nothing until Claude has printed the
@@ -2278,34 +2194,74 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     })
   }, [terminalId])
 
-  // The relay: the agent writes a handoff note, then a new session starts on it (lib/relay.ts), on the
-  // model the re-route offer names, else the one running. The quit and launch run under the
-  // terminal's relaunch lock, like a model pick; the wait for the note does not hold it.
-  const startRelay = (): void => {
-    setRelayOffer(null)
-    relayDismissedPctRef.current = 0
-    const launchCommand = relayLaunch() ?? null
-    const model = reroute?.model ?? runningClaudeModel({ liveModel, routed, agentCommand })
-    setReroute(null)
-    setMemoryNotice?.('Asking Claude for a handoff note for the fresh session…')
-    const io = terminalRelaunchIo(terminalId)
-    void (async () => {
-      const asked = await requestHandoff({ ...io, write: (d) => window.termpolis.writeToTerminal(terminalId, d) })
-      if (!asked.started) { setMemoryNotice?.(`⚠️ ${asked.reason}`); return }
-      const handoffId = asked.id
-      const res = await holdTerminal({
+  // The relay's view of this pane (lib/autoRelay.ts): its IO, the relaunch lock a model pick uses, and the model, flags
+  // and account Claude runs on here. A Claude started by hand runs on the default profile, so no account is named.
+  const relayDeps = () => {
+    const info = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
+    return {
+      terminalId,
+      accountId: authoritativeProvider === 'claude' ? info?.agentAccountId : undefined,
+      family: familyOf(shellType),
+      api: window.termpolis,
+      io: { ...terminalRelaunchIo(terminalId), now: Date.now, write: (d: string) => window.termpolis.writeToTerminal(terminalId, d) },
+      hold: <T,>(fn: (write: (data: string) => void) => Promise<T>) => holdTerminal({
         terminalId,
         begin: () => useTerminalStore.getState().beginRelaunch(terminalId, 'model'),
         end: () => useTerminalStore.getState().endRelaunch(terminalId),
         main: modelHoldBridge(),
         write: (id: string, data: string, key?: string) => (key === undefined ? window.termpolis.writeToTerminal(id, data) : window.termpolis.writeToTerminal(id, data, undefined, key)),
-      }, (write) => launchFromHandoff({ ...io, write }, handoffId, model, modelCatalog, launchCommand))
-      if ('refused' in res) { setMemoryNotice?.(`⚠️ Termpolis didn't start the fresh session: ${res.refused}. The handoff is saved as ${handoffId}.`); return }
-      if (!res.started) { setMemoryNotice?.(`⚠️ ${res.reason}`); return }
-      if (model) setLiveModel(model)
-      if (routed) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
-      setMemoryNotice?.(`Fresh session started from handoff ${handoffId}.`)
-    })().catch(() => setMemoryNotice?.('⚠️ The fresh session failed partway, so nothing more was typed.'))
+      }, fn),
+      model: runningClaudeModel({ liveModel, routed, agentCommand }),
+      catalog: modelCatalog,
+      launchCommand: relayLaunch(),
+      draft: unsubmittedLine,
+    }
+  }
+
+  // One relay run: the countdown and clean-point wait when it was offered, straight on for Retry. A run that was
+  // cancelled (Not now, a key, or no clean point in time) closes the offer: main does not send this session's again.
+  const runRelay = (countdown: boolean, resume: RelayResume | null): void => {
+    const d = relayDeps()
+    const wasRouted = !!routed
+    // The fresh session runs: on the relay's own done, or on a late answer to a question that had failed it.
+    const started = (): void => {
+      setReroute(null)
+      if (d.model) setLiveModel(d.model)
+      if (wasRouted) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
+    }
+    void startAutoRelay({ ...d, countdown, resume, lateDone: started }).then((out) => {
+      if (out === 'cancelled') setRelayOffer(null)
+      if (out === 'done') started()
+    })
+  }
+
+  // Claude only, never in a swarm or conductor pane, and only where the line Claude was started with can be typed again.
+  function offerRelay(context: number | undefined): void {
+    const info = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
+    if (relayLaunch() === undefined || info?.isConductor || info?.isSwarm || relayRunning(terminalId)) return
+    setRelayOffer({ context })
+    if (autoRelayOn()) runRelay(true, null)
+  }
+  offerRelayRef.current = offerRelay
+
+  // Asked only where a relay would run: the setting on, Claude's line known, not a swarm or conductor pane.
+  // True while the pane should go on being checked: always, unless this Termpolis has no such check.
+  relayWatchRef.current = (): boolean => {
+    if (!window.termpolis.relayWatch) return false
+    const info = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
+    if (!autoRelayOn() || relayLaunch() === undefined || info?.isConductor || info?.isSwarm) return true
+    void checkRelayWatch(terminalId, authoritativeProvider === 'claude' ? info?.agentAccountId : undefined, window.termpolis)
+    return true
+  }
+
+  const relayGoBack = (resume: RelayResume): void => {
+    const d = relayDeps()
+    void startGoBack({ terminalId, api: d.api, io: d.io, hold: d.hold, model: d.model, catalog: d.catalog, launchCommand: d.launchCommand, draft: d.draft }, resume)
+  }
+
+  const closeRelayBadge = (): void => {
+    clearRelayView(terminalId)
+    setRelayOffer(null)
   }
 
   return (
@@ -2322,7 +2278,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       <SwitchOverlay terminalId={terminalId} />
       <LimitCard terminalId={terminalId} />
       <SwarmRestartPaneCard terminalId={terminalId} />
-      <LaunchStallCard terminalId={terminalId} />
       {relaunching === 'model' && anyAccount && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/40 pointer-events-none" data-testid="relaunch-overlay">
           <span className="text-xs text-[#e0e0e0] bg-[#2d2d2d] border border-[#3c3c3c] rounded px-3 py-1.5">
@@ -2435,9 +2390,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           </div>
         )}
         <div className="absolute top-1.5 right-8 z-30 flex items-center gap-1.5">
-          {voiceEnabled && voice.notice && (
-            <span data-testid="voice-notice" role="status" className="text-[10px] text-[#9ca3af] bg-[#2d2d2d]/90 rounded px-2 py-1">{voice.notice}</span>
-          )}
           {voiceEnabled && (
             <button
               type="button"
@@ -2465,6 +2417,16 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           {/* Past AI Sessions / Model / Second Opinion only apply to AI terminals — an
               agent launched here, OR an AI CLI (claude/codex/…) the user started in a
               plain shell (picked up by output detection). `badgeAgent` captures both. */}
+          {/* AUTORELAY (1.63.6): the automatic fresh session's status. Outside the model badge, which goes when Claude quits. */}
+          <RelayBadge
+            view={relayView}
+            context={relayOffer?.context}
+            offeredOff={!relayView && !!relayOffer && !autoRelayOn()}
+            onNotNow={() => cancelAutoRelay(terminalId)}
+            onRetry={(resume) => runRelay(false, resume)}
+            onGoBack={relayGoBack}
+            onDismiss={closeRelayBadge}
+          />
           {/* Which account this terminal's agent runs on, once it has more than one. */}
           <AccountChip terminalId={terminalId} />
           {/* Clear is offered on AI terminals because it is the only place it is hard to
@@ -2541,20 +2503,13 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
               // The "Model…" placeholder is not a choice: leave the picker on what it shows.
               if (!alias) return
               setReroute(null)
-              // MODELHOME: a model picked by hand is this pane's new home. Routing carries on from it: simple
-              // messages still step down to a cheaper model, and nothing goes above it. The home moves only
-              // once the terminal runs the picked model (review M-2): a refused, reverted or failed switch
-              // leaves the router starting from the model the terminal still runs. The switch claim below is
-              // held until a pick's outcome is in, so no other pick can run meanwhile: each outcome belongs
-              // to the one switch that ran, and no older one can land on top of a newer pick.
-              const homeHere = (): void => { if (provider === 'claude') setRouteHome(terminalId, alias) }
-              if (provider === 'claude') setRouteEvent(null)
+              // A model picked by hand holds: the router stops moving this pane's messages.
+              if (provider === 'claude' && routeEvent) { pinRoute(terminalId); setRouteEvent(null) }
               if (authoritativeProvider === provider) {
                 // Claim the terminal first: one call both checks and takes it, so two picks
                 // cannot both pass, and a pane remounted mid-switch is refused too.
                 if (!beginModelSwitch(terminalId, alias)) return
                 const previous = liveModel
-                const back = (): void => setLiveModel(previous)
                 setLiveModel(alias)
                 const target = options.find((o) => o.alias === alias)?.label ?? alias
                 // Under the terminal's relaunch lock: nothing else types into it meanwhile, and a lock an
@@ -2572,25 +2527,20 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                   io: terminalRelaunchIo(terminalId),
                 }).then((result) => {
                   if ('refused' in result) {
-                    back()
+                    setLiveModel(previous)
                     setMemoryNotice?.(`⚠️ Termpolis didn't change the model: ${result.refused}.`)
                     return
                   }
                   const { text, reverted } = relaunchNotice(result.outcome, { provider, label, target, agentCommand })
                   // Nothing was started: do not leave the picker claiming a model that is not running.
-                  if (reverted) back()
-                  else {
-                    homeHere()
-                    if (routed) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
-                  }
+                  if (reverted) setLiveModel(previous)
+                  else if (routed) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
                   if (text) setMemoryNotice?.(text)
                 }).catch(() => {
-                  back()
+                  setLiveModel(previous)
                   setMemoryNotice?.(`⚠️ Switching ${label} to ${target} failed, so nothing more was typed. The terminal is as the failure left it.`)
                 }).finally(() => endModelSwitch(terminalId))
               } else if (provider === 'claude') {
-                // A /model typed into the session: it takes effect at once, so the home moves with it.
-                homeHere()
                 setLiveModel(alias)
                 const cmd = modelSwitchCommand(alias)
                 if (cmd) window.termpolis.writeToTerminal(terminalId, cmd + '\r')
@@ -2670,7 +2620,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                 >
                   <i className="fa-solid fa-bolt text-[9px] text-[#d7ba7d]" aria-hidden="true"></i>
                   {routeChipText(routeEvent)}
-                  {routeEvent.reason !== 'unplaced' && (
                   <select
                     data-testid="model-route-teach"
                     aria-label="What this message should have run on"
@@ -2691,35 +2640,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                     <option value="opus">{routeEvent.codex ? 'High effort' : 'Opus'}</option>
                     <option value="keep">{routeEvent.codex ? 'The effort it was on' : 'The model it was on'}</option>
                   </select>
-                  )}
-                </span>
-              )}
-              {provider === 'claude' && relayOffer && !relaunchInFlight && (
-                <span
-                  data-testid="model-relay-chip"
-                  className="flex items-center gap-1 text-[10px] font-medium text-[#e0e0e0] bg-[#2d2d2d]/90 border border-[#1177bb] rounded px-1.5 py-0.5 whitespace-nowrap"
-                  title={relayOffer.savingPct === undefined
-                    ? 'Claude just compacted this conversation, so its cache is cold. A fresh session started from a short handoff note reads less on every turn from here on.'
-                    : `This conversation is long, and Claude rereads all of it on every turn. Measured on your own sessions, a fresh session started from a short handoff note costs about ${relayOffer.savingPct}% less per turn. Termpolis saves the handoff in memory first.`}
-                >
-                  {relayOffer.savingPct === undefined ? 'Compacted.' : `Long session. A fresh one saves ${relayOffer.savingPct}% a turn.`}
-                  <button
-                    type="button"
-                    data-testid="model-relay-start"
-                    className="px-1 rounded bg-[#0e639c] hover:bg-[#1177bb] text-white"
-                    onClick={(e) => { e.stopPropagation(); startRelay() }}
-                  >
-                    Fresh session
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="model-relay-dismiss"
-                    aria-label="Keep this session"
-                    className="px-1 rounded hover:bg-[#3c3c3c] text-[#9ca3af]"
-                    onClick={(e) => { e.stopPropagation(); relayDismissedPctRef.current = relayOffer.savingPct ?? 0; setRelayOffer(null) }}
-                  >
-                    <i className="fa-solid fa-xmark text-[9px]"></i>
-                  </button>
                 </span>
               )}
               </>
@@ -2899,7 +2819,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
             {(onSplitRight || onSplitDown) && (
               <>
                 {/* No shortcut hint: splitting has no keybinding (Ctrl+Shift+D is the Redundancy
-                    panel, Ctrl+Shift+R opens Lumopolis), so a hint here would name the wrong key. */}
+                    panel, Ctrl+Shift+R is unbound), so a hint here would name the wrong key. */}
                 <div className="border-t border-[#454545] my-1"></div>
                 {onSplitRight && (
                   <button

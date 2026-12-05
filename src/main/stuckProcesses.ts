@@ -212,8 +212,11 @@ const GIT_LONG_RUNNING_MS = 30 * MINUTE_MS
  * its start: a scan keeps no state, so when it lost its parent is not known.
  */
 const AGENT_ORPHAN_STUCK_MS = 60 * MINUTE_MS
-/** Windows hands out a dead parent's pid again, so a "parent" younger than its child is not one. */
-const CREATED_TOLERANCE_MS = 2_000
+/**
+ * How far Kill's fresh scan may put a Windows process's start time from the listed one and still take
+ * it for the same process.
+ */
+const WINDOWS_KILL_TOLERANCE_MS = 2_000
 /** POSIX start times come from whole-second `etime` plus scan latency, so two scans disagree more. */
 const POSIX_KILL_TOLERANCE_MS = 5_000
 const KILL_GRACE_MS = 3_000
@@ -1121,12 +1124,6 @@ export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
 
 const PORTS_UNKNOWN = 'Could not read which processes are listening on ports, so nothing was marked stuck.'
 
-/** The default runner. Main's proc client stops a command on an abort only in a `tree` run: the host ends the run's
- *  whole tree, then answers it cancelled. So a command with the scan's cancel signal runs as a tree run, and one
- *  without a signal runs as it always did. */
-export const scanRunner: StuckRunner = (bin, args, opts, signal) =>
-  signal ? execCaptureOffThread(bin, args, { ...opts, tree: true }, signal) : execCaptureOffThread(bin, args, opts)
-
 /** A runner that rejects (the proc host timed out) reads as a failed command, not a crash. The cancel signal is
  *  passed only when there is one. */
 async function run(runner: StuckRunner, bin: string, args: string[], signal?: AbortSignal): Promise<ProcOutcome> {
@@ -1186,13 +1183,18 @@ function trustedMsysDir(dir: string, env: NodeJS.ProcessEnv): boolean {
 }
 
 /**
- * The parent `p` really has. Windows never re-parents and hands a dead parent's pid to the next
- * process, so there a "parent" created after its child is a stranger. POSIX re-parents on death.
+ * The parent `p` really has. Windows never re-parents, hands a dead parent's pid to the next process
+ * at once, and reads start times to the millisecond, so there a "parent" created even 1 ms after its
+ * child is a stranger (an allowance of a second or two let a pid taken that fast pass for the parent).
+ * The cost: if the clock steps back between a real parent's start and its child's, that child looks
+ * orphaned. That is acceptable because an orphan is only listed, and not before it is 5 minutes old:
+ * nothing ends a row unless the user clicks Kill and confirms, and Kill re-scans and checks start times first.
+ * POSIX re-parents on death, so a live ppid is always the real parent.
  */
 function liveParent(p: ProcRecord, byPid: Map<number, ProcRecord>, win: boolean): ProcRecord | undefined {
   const par = byPid.get(p.ppid)
   if (!par || par.pid === p.pid) return undefined
-  if (win && p.created > 0 && par.created > p.created + CREATED_TOLERANCE_MS) return undefined
+  if (win && p.created > 0 && par.created > p.created) return undefined
   return par
 }
 
@@ -1331,7 +1333,7 @@ async function findManagedPids(
 }
 
 export async function takeProcessSnapshot(deps: StuckScanDeps = {}): Promise<ProcSnapshot> {
-  const runner = deps.runner ?? scanRunner
+  const runner = deps.runner ?? execCaptureOffThread
   const platform = deps.platform ?? process.platform
   const now = deps.now ?? Date.now
   const signal = deps.signal
@@ -1667,6 +1669,11 @@ function basicList(snap: ProcSnapshot, selfPid: number): BasicProcess[] {
 
 export async function scanStuckProcesses(deps: StuckScanDeps = {}): Promise<StuckScan> {
   const { snap, cls } = await classifyStuckProcesses(deps)
+  return stuckScanOf(snap, cls)
+}
+
+/** What a scan reports for a classified snapshot: the rows without their trees, plus the scan's facts. */
+export function stuckScanOf(snap: ProcSnapshot, cls: StuckClassification): StuckScan {
   return {
     processes: cls.rows.map(({ tree: _tree, ...view }) => view),
     scannedAt: snap.takenAt,
@@ -1728,7 +1735,7 @@ export async function killStuckProcesses(
   const kill = deps.kill ?? ((pid: number, signal?: NodeJS.Signals) => void process.kill(pid, signal))
   const alive = deps.alive ?? defaultAlive
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
-  const tolerance = platform === 'win32' ? CREATED_TOLERANCE_MS : POSIX_KILL_TOLERANCE_MS
+  const tolerance = platform === 'win32' ? WINDOWS_KILL_TOLERANCE_MS : POSIX_KILL_TOLERANCE_MS
   // The fresh check could only get the basic list, or part of the list: nothing on it can be confirmed, so nothing is
   // ended.
   if (cls.basic || cls.incomplete) {

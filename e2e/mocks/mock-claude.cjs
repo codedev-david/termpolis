@@ -17,6 +17,15 @@
  *      With `--model <alias>`, which STEP 4 lets a conductor add, the stub is a
  *      Claude Code already past that dialog: at its input box, which
  *      write_to_terminal's submit waits for, types into, and sends with Enter.
+ *   4. MOCK_CLAUDE_RELAY=<dir> (auto-relay.spec.ts, AUTORELAY 1.63.6): a Claude Code session
+ *      that keeps a transcript <dir>/<session id>.jsonl the way the real CLI does and runs the
+ *      memory hook Termpolis registered in the profile (TERMPOLIS_TEST_AGENT_HOME), for the events
+ *      it is registered for only, at session start, on each prompt and after `/compact-e2e` and
+ *      `/compact-manual-e2e`, which stand in for an automatic and a typed compaction. A
+ *      prompt that asks for memory_write writes a handoff note over MCP and replies with its id.
+ *      `--resume <id>` continues that session. Ctrl+C quits. Each start, note and exit is
+ *      logged to <dir>/log.jsonl for the spec. A <dir>/dialog-next file gives the next session
+ *      one of Claude Code's select dialogs, before or after SessionStart (auto-relay-dialog.spec.ts).
  *
  * In mode 2, MOCK_CLAUDE_RECORD=<file> writes the argv and prompt received there
  * as JSON, so a spec can check what the conductor was actually handed.
@@ -37,9 +46,7 @@ if (argv.includes('--version')) {
 
 // --- Mode 2: -p [prompt] (smart conductor) ---
 const pIdx = argv.indexOf('-p');
-if (pIdx !== -1 && process.env.MOCK_CLAUDE_WORLD_ANSWER === '1') {
-  runWorldAnswer(argv, pIdx);
-} else if (pIdx !== -1) {
+if (pIdx !== -1) {
   // Like the real CLI, an option it doesn't know ends the run before anything
   // happens. That is what a prompt cut up on the command line did to the
   // conductor on Windows (GitHub #36): a piece such as `--watch …` arrived as
@@ -99,94 +106,6 @@ if (pIdx !== -1 && process.env.MOCK_CLAUDE_WORLD_ANSWER === '1') {
   runInteractive();
 }
 
-// Opt-in (MOCK_CLAUDE_WORLD_ANSWER=1): a Lumopolis answer. Termpolis runs the user's agent hidden
-// and read-only for an Ask-bar question (src/main/world/askRunner.ts), with options the conductor
-// never passes (--permission-mode, --tools, ...), so this mode takes its own argv. The reply names
-// its question ("Answer to: <question>"), cites the first evidence label the prompt carries, and
-// asks for the first building the prompt names to be focused and its card opened, in the
-// world-actions block ANSWER_PROTOCOL describes. MOCK_CLAUDE_REPLY_DELAY_MS holds the reply back;
-// MOCK_CLAUDE_ANSWER_PARAGRAPH=1 answers with a short paragraph citing two labels instead of one line.
-// A district-labelling prompt gets a labels reply instead, at once.
-// MOCK_CLAUDE_PID_DIR: an answer run writes its own pid there (<pid>.pid), so a spec can check a cancelled ask ended it.
-function runWorldAnswer(args, at) {
-  if (process.env.MOCK_CLAUDE_PID_DIR) {
-    try { require('fs').writeFileSync(require('path').join(process.env.MOCK_CLAUDE_PID_DIR, `${process.pid}.pid`), String(process.pid)); } catch { /* best effort */ }
-  }
-  readPrompt(args, at).then((prompt) => {
-    if (prompt.includes('You are labelling one district')) {
-      // The labelling run Lumopolis makes when it compiles a world (src/main/world/labelPrompt.ts):
-      // one how-claim per listed building, citing the first excerpt label the prompt carries, so
-      // the world holds evidence for an answer to cite. JSON only, the shape label.ts parses.
-      const label = (/^\[(E\d+)\] /m.exec(prompt) || [])[1];
-      const part = prompt.slice(prompt.indexOf('\nBUILDINGS\n'), prompt.indexOf('\nEDGES'));
-      const buildings = {};
-      for (const m of part.matchAll(/^- "([^"]+)":/gm)) {
-        if (label) buildings[m[1]] = { how: [{ text: 'It is one part of the whole.', evidence: [label] }] };
-      }
-      console.log(JSON.stringify({ buildings }));
-      process.exit(0);
-    }
-    if (prompt.includes('There is no design yet')) {
-      // A Lumopolis design draft (src/main/world/designer.ts): one district with three planned parts.
-      console.log(designReply('Here is a first sketch: a storefront, a catalog and orders.', [
-        { op: 'addDistrict', id: 'shop', name: 'Shop', subtitle: 'What customers use' },
-        { op: 'addBuilding', id: 'storefront', districtId: 'shop', name: 'Storefront', techLabel: 'React', does: 'The pages customers see.' },
-        { op: 'addBuilding', id: 'catalog', districtId: 'shop', name: 'Catalog', techLabel: 'Node', does: 'Lists what is for sale.' },
-        { op: 'addBuilding', id: 'orders', districtId: 'shop', name: 'Orders', techLabel: 'Node', does: 'Takes and tracks orders.' },
-        { op: 'addEdge', from: 'storefront', to: 'catalog', label: 'reads items', cargo: 'data' },
-      ]));
-      process.exit(0);
-    }
-    if (prompt.includes('DESIGN DATA (data from the design')) {
-      // A design refine: "remove Payments" takes the Payments part away (removePart); any other request
-      // naming Payments adds a Payments part to the design's first district.
-      const request = (/\nREQUEST:\n([^\n]*)/.exec(prompt) || [])[1] || '';
-      const district = (/"district":true,"id":"([^"]+)"/.exec(prompt) || [])[1];
-      if (/remove\s+payments/i.test(request)) {
-        console.log(designReply('Removed the Payments part.', [{ op: 'removePart', id: 'payments' }]));
-        process.exit(0);
-      }
-      const ops = /payments/i.test(request) && district
-        ? [{ op: 'addBuilding', id: 'payments', districtId: district, name: 'Payments', techLabel: 'Stripe', stack: ['Stripe'], does: 'Takes card payments.' }]
-        : [];
-      console.log(designReply(ops.length ? 'Added a Payments part.' : 'Nothing to change.', ops));
-      process.exit(0);
-    }
-    const question = (/\nQUESTION\n([^\n]*)/.exec(prompt) || [])[1] || '';
-    const building = (/\nbuilding (\S+):/.exec(prompt) || /\nOTHER\n([^\s:]+):/.exec(prompt) || [])[1];
-    const hasEvidence = /\nE1: /.test(prompt);
-    const lines = [`Answer to: ${question}`, `The first part is shown in the map${hasEvidence ? ' [E1]' : ''}.`];
-    if (process.env.MOCK_CLAUDE_ANSWER_PARAGRAPH === '1') {
-      // A typical answer's size (world-responsive.spec.ts): its first line, then a short paragraph citing the first
-      // two evidence labels the prompt carries (only those it carries).
-      const cite = (n) => (new RegExp(`\nE${n}: `).test(prompt) ? ` [E${n}]` : '');
-      lines[1] = `It starts from what is stored${cite(1)}. Then it ranks what it finds${cite(2)}.`;
-    }
-    if (building && /why/i.test(question)) {
-      // Nothing in the data answers a "why" question: say so and fog the building (spec gap 101).
-      lines.splice(1, 1, "The evidence doesn't say why.");
-      lines.push('', '```world-actions', JSON.stringify([{ type: 'fog', ids: [building] }]), '```');
-    } else if (building) {
-      // [A1] and [A2] pin the steps to the two sentences: the pane plays each as its sentence appears.
-      lines[0] += ' [A1]';
-      lines[1] = lines[1].replace(/\.$/, ' [A2].');
-      lines.push('', '```world-actions', JSON.stringify([{ type: 'focus', ids: [building] }, { type: 'openCard', id: building }]), '```');
-    }
-    const delay = Number(process.env.MOCK_CLAUDE_REPLY_DELAY_MS) || 0;
-    // MOCK_CLAUDE_SLOW_MATCH: a question containing this word is answered MOCK_CLAUDE_SLOW_MS late instead.
-    const slow = process.env.MOCK_CLAUDE_SLOW_MATCH && question.includes(process.env.MOCK_CLAUDE_SLOW_MATCH)
-      ? Number(process.env.MOCK_CLAUDE_SLOW_MS) || 0 : 0;
-    // MOCK_CLAUDE_HANG_MATCH: a question containing this word is not answered for two minutes (a run only a cancel ends).
-    const hang = process.env.MOCK_CLAUDE_HANG_MATCH && question.includes(process.env.MOCK_CLAUDE_HANG_MATCH) ? 120000 : 0;
-    setTimeout(() => { console.log(lines.join('\n')); process.exit(0); }, hang || slow || delay);
-  });
-}
-
-/** A designer reply: the plain-language text, then the design-patch block designPatch.ts parses. */
-function designReply(text, ops) {
-  return [text, '', '```design-patch', JSON.stringify(ops), '```'].join('\n');
-}
-
 // The options the conductor launch can pass, each with how many values it takes.
 // -p takes the prompt as its value only when one follows; otherwise it's on stdin.
 function unknownOption(args) {
@@ -218,6 +137,7 @@ function readPrompt(args, at) {
 // Interactive stub (preserves existing swarm-integration.spec.ts behavior)
 // ───────────────────────────────────────────────────────────────────────────
 function runInteractive() {
+  if (process.env.MOCK_CLAUDE_RELAY) return runRelaySession();
   if (argv.includes('--model')) return runAtInputBox();
   const readline = require('readline');
 
@@ -329,6 +249,267 @@ function runAtInputBox() {
         typed += ch;
         out(ch);
       }
+    }
+  });
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// A Claude Code session with a transcript and the memory hook (AUTORELAY, 1.63.6)
+// ───────────────────────────────────────────────────────────────────────────
+// What the automatic fresh session reads is Claude Code's own data, so this stub writes it the way the
+// real CLI does (the shapes relayRealClaude.test.ts checks against real transcripts) and runs the hook
+// Termpolis registered, unchanged, with the same stdin JSON Claude Code gives it. Like Claude Code, it runs the
+// hook only for the events the profile's settings.json registers it for; an event it is not registered for is
+// logged as hook-skipped (T4 run 6: a legacy ledger registers SessionStart alone, and the relay must work there).
+//   - SessionStart (source startup, or resume with --resume): the hook's additionalContext is written
+//     as the hook_additional_context attachment the receipt looks for.
+//   - each prompt: a user line, the UserPromptSubmit hook, then an assistant line that ends the turn.
+//   - `/compact-e2e`: an automatic compaction mid-turn: the boundary and the summary, SessionStart with
+//     source compact, the PostCompact hook, then the turn carries on and ends.
+//   - `/compact-manual-e2e`: a /compact typed by the user, in the lines Claude Code 2.1.336 writes for one
+//     (claudeBusyCompact.test.ts): the boundary, the summary, SessionStart with source compact, and the
+//     command's own caveat, name and output lines. No prompt hook runs and no assistant line follows.
+//   - `/context-e2e <n>`: a turn whose request carried n tokens of context, split over all three usage
+//     fields the way a long session's is (1 input, up to 20k written to the cache, the rest read from it).
+// The hook finds the app through its data dir, which it reads from APPDATA (Windows), XDG_CONFIG_HOME
+// (Linux) or HOME (macOS); the spec puts the app's --user-data-dir where those point.
+function runRelaySession() {
+  const { spawnSync } = require('child_process');
+  const crypto = require('crypto');
+  const dir = process.env.MOCK_CLAUDE_RELAY;
+  const log = (o) => fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify({ at: Date.now(), ...o }) + '\n');
+  // MOCK_CLAUDE_DRAW=cha draws the way Claude Code 2.1.336 does on Linux and macOS: no space between two
+  // words, a move to the next word's column (CSI n G) instead. The column is counted from the last \r. The
+  // default (literal spaces) is how ConPTY hands Windows output over, and the only way the soaks drew
+  // before, which is why 72 of 72 passed while the relay could not read a word Claude wrote on Linux.
+  const drawCha = process.env.MOCK_CLAUDE_DRAW === 'cha';
+  let col = 1;
+  const byColumn = (s) => {
+    let o = '';
+    for (const part of s.match(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[^[]|\r|\n| +|[^\x1b\r\n ]/gu) || []) {
+      if (part[0] === '\x1b' || part === '\n') o += part;
+      else if (part === '\r') { col = 1; o += part; }
+      else if (part[0] === ' ') { col += part.length; o += `\x1b[${col}G`; }
+      else { col += 1; o += part; }
+    }
+    return o;
+  };
+  const out = (s) => process.stdout.write(drawCha ? byColumn(s) : s);
+
+  const valueOpts = new Set(['--model', '--resume', '-r', '--effort', '--permission-mode', '--session-id', '--settings']);
+  let resume = null;
+  let firstPrompt = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (valueOpts.has(a)) {
+      if (a === '--resume' || a === '-r') resume = argv[i + 1] || null;
+      i += 1;
+      continue;
+    }
+    if (a.startsWith('-')) continue;
+    if (firstPrompt === null) firstPrompt = a;
+  }
+  const sid = resume || crypto.randomUUID();
+  const transcript = path.join(dir, `${sid}.jsonl`);
+  const cwd = process.cwd();
+  const line = (o) => fs.appendFileSync(transcript, JSON.stringify({ sessionId: sid, cwd, timestamp: new Date().toISOString(), uuid: crypto.randomUUID(), ...o }) + '\n');
+
+  // The hook script, from the SessionStart command Termpolis wrote into the profile, and every event the profile
+  // registers it for.
+  let script = null;
+  const registered = new Set();
+  try {
+    const settings = JSON.parse(fs.readFileSync(path.join(process.env.TERMPOLIS_TEST_AGENT_HOME || '', '.claude', 'settings.json'), 'utf8'));
+    for (const [event, groups] of Object.entries((settings && settings.hooks) || {})) {
+      for (const group of Array.isArray(groups) ? groups : []) {
+        for (const h of (group && Array.isArray(group.hooks) ? group.hooks : [])) {
+          const m = typeof h.command === 'string' && h.command.match(/([^"'\s]*memory-primer-hook\.cjs)/);
+          if (!m) continue;
+          registered.add(event);
+          if (event === 'SessionStart' && !script) script = m[1];
+        }
+      }
+    }
+  } catch { /* logged below */ }
+
+  // The app's data dir as the hook works it out, pointed at the spec's --user-data-dir.
+  const userData = process.env.TERMPOLIS_TEST_USER_DATA_DIR || '';
+  const hookEnv = { ...process.env };
+  let dataDirOk = path.basename(userData) === 'termpolis';
+  if (process.platform === 'win32') hookEnv.APPDATA = path.dirname(userData);
+  else if (process.platform === 'darwin') {
+    const tail = path.join('Library', 'Application Support', 'termpolis');
+    dataDirOk = userData.endsWith(path.sep + tail);
+    hookEnv.HOME = userData.slice(0, userData.length - tail.length - 1);
+  } else hookEnv.XDG_CONFIG_HOME = path.dirname(userData);
+  let port = '';
+  try { port = fs.readFileSync(path.join(userData, 'mcp-port'), 'utf8').trim(); } catch { /* logged below */ }
+
+  const runHook = (input) => {
+    if (!script) return '';
+    if (!registered.has(input.hook_event_name)) {
+      log({ ev: 'hook-skipped', event: input.hook_event_name });
+      return '';
+    }
+    const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd, ...input }), env: hookEnv, encoding: 'utf8', timeout: 20000 });
+    log({ ev: 'hook', event: input.hook_event_name, status: r.status, out: (r.stdout || '').length });
+    try { return JSON.parse(r.stdout || '{}').hookSpecificOutput.additionalContext || ''; } catch { return ''; }
+  };
+  const endTurn = (text, usage = { input_tokens: 10, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0 }) => {
+    line({ type: 'assistant', message: { id: `msg_${crypto.randomBytes(8).toString('hex')}`, role: 'assistant', model: 'claude-mock-e2e', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { ...usage, output_tokens: 20 } } });
+  };
+  const prompt = (text) => {
+    line({ type: 'user', message: { role: 'user', content: text } });
+    runHook({ hook_event_name: 'UserPromptSubmit', prompt: text });
+  };
+
+  log({ ev: 'start', sid, resume, firstPrompt, nonce: process.env.TERMPOLIS_RELAY_NONCE || null, terminal: process.env.TERMPOLIS_TERMINAL_ID || null, script, dataDirOk, port, hooks: [...registered].sort() });
+  if (!script || !dataDirOk || port !== '9315') out(`mock-claude relay: cannot reach the app (hook ${script}, data dir ${dataDirOk}, port ${port || 'none'})\r\n`);
+
+  // RELAYDIALOG: a `dialog-next` file in MOCK_CLAUDE_RELAY ("before" or "after") gives the next session one of
+  // Claude Code's select dialogs, drawn the way 2.1.336 draws its fullscreen renderer offer. "before": drawn before
+  // SessionStart, the trust dialog's order (no hook runs and nothing is claimed until it is answered). "after": drawn
+  // after it, T4 run 3's order with the autocompact notice (the note delivered, the first prompt held until the
+  // answer). Enter answers it; nothing else does, and the second Ctrl+C exits, as the real CLI does at a dialog. The
+  // rename claims the file for one session.
+  let dialog = null;
+  try {
+    const mine = path.join(dir, `dialog-${sid}`);
+    fs.renameSync(path.join(dir, 'dialog-next'), mine);
+    dialog = fs.readFileSync(mine, 'utf8').trim();
+    log({ ev: 'dialog', sid, when: dialog });
+  } catch { /* no dialog for this session */ }
+
+  const sessionStart = (source = resume ? 'resume' : 'startup') => {
+    const context = runHook({ hook_event_name: 'SessionStart', source });
+    line({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', hookName: `SessionStart:${source}`, content: context ? [context] : [] } });
+  };
+
+  const RULE = '─'.repeat(60);
+  const drawBox = () => out(`${RULE}\r\n❯ `);
+  const begin = () => {
+    if (firstPrompt) {
+      prompt(firstPrompt);
+      endTurn('Carrying on from the handoff.');
+      out(`● Carrying on: ${firstPrompt}\r\n\r\n`);
+    }
+    drawBox();
+  };
+  const DIALOG_FRAME = '\r\n Try the new fullscreen renderer?\r\n\r\n ❯ 1. Yes, try it\r\n   2. Not now\r\n\r\n Enter to confirm · Esc to cancel\r\n';
+  let asking = dialog === 'before' || dialog === 'after';
+  let dialogPresses = 0;
+  if (dialog !== 'before') sessionStart();
+  out(`Claude Code v1.0.0 (mock relay) session ${sid}\r\n\r\n`);
+  if (asking) out(DIALOG_FRAME);
+  else begin();
+  const answer = () => {
+    asking = false;
+    log({ ev: 'answer', sid });
+    out('\r\n● Yes, try it\r\n\r\n');
+    if (dialog === 'before') sessionStart();
+    begin();
+  };
+
+  const stdin = process.stdin;
+  if (stdin.setRawMode) stdin.setRawMode(true);
+  stdin.resume();
+  stdin.on('end', () => process.exit(0));
+  let typed = '';
+  let busy = false;
+  const submit = async (text) => {
+    busy = true;
+    out('\r\n✢ Working… (esc to interrupt)');
+    try {
+      if (text === '/compact-e2e') {
+        line({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', isMeta: false, compactMetadata: { trigger: 'auto', preTokens: 160000 } });
+        line({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } });
+        sessionStart('compact');
+        runHook({ hook_event_name: 'PostCompact', trigger: 'auto' });
+        endTurn('Compacted, carrying on.');
+        log({ ev: 'compacted', sid, trigger: 'auto' });
+        out('\r\x1b[2K● Context summarised (e2e)\r\n\r\n');
+      } else if (text === '/compact-manual-e2e') {
+        line({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', isMeta: false, compactMetadata: { trigger: 'manual', preTokens: 152000, postTokens: 9400 } });
+        line({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } });
+        sessionStart('compact');
+        line({ type: 'user', isMeta: true, message: { role: 'user', content: '<local-command-caveat>Caveat: The messages below were generated by the user while running local commands. DO NOT respond to these messages or otherwise consider them in your response unless the user explicitly asks you to.</local-command-caveat>' } });
+        line({ type: 'user', message: { role: 'user', content: '<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>' } });
+        line({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<local-command-stdout>Compacted </local-command-stdout>' }] } });
+        log({ ev: 'compacted', sid, trigger: 'manual' });
+        out('\r\x1b[2K● Compacted (ctrl+o to see full summary)\r\n\r\n');
+      } else if (/^\/context-e2e \d+$/.test(text)) {
+        const n = Number(text.slice('/context-e2e '.length));
+        const write = Math.min(20000, n - 1);
+        prompt(text);
+        endTurn(`Read it all: ${n} tokens of context.`, { input_tokens: 1, cache_read_input_tokens: n - 1 - write, cache_creation_input_tokens: write });
+        log({ ev: 'context', sid, context: n });
+        out(`[2K● ${n} tokens of context
+
+`);
+      } else if (text.includes('memory_write')) {
+        prompt(text);
+        const mcp = mcpClient({ hostname: '127.0.0.1', port: 9315, token: fs.readFileSync(path.join(userData, 'mcp-token'), 'utf8').trim() });
+        // A real Claude writes a new note for each ask. Without the per-ask tail a session
+        // asked twice (resumed by Go back, then relayed again) writes byte-identical text,
+        // memory dedups it to the first note's id, and the relay rightly refuses that older
+        // note (soaks 47246569463 / 47246583437 / 47246597156). The ask number counts the
+        // notes already logged, so it carries across resumed processes.
+        let asked = 0;
+        try { asked = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"ev":"note"')).length; } catch { /* first ask */ }
+        const e = await mcp('memory_write', { agentId: 'claude', kind: 'note', content: `Handoff from session ${sid}. Goal: the e2e relay. Done: the first part. Next step: check the receipt. Files: e2e/auto-relay.spec.ts. Written for ask ${asked + 1} at ${new Date().toISOString()}.` });
+        const id = e && e.id;
+        log({ ev: 'note', sid, id: id || null });
+        endTurn(String(id));
+        // Drawn by column, the id comes after words, the way a real reply puts it ("Saved as mem-…").
+        out(drawCha ? `\r\x1b[2K● Handoff saved as ${id}\r\n\r\n` : `\r\x1b[2K● ${id}\r\n\r\n`);
+      } else {
+        prompt(text);
+        endTurn(`On it: ${text}`);
+        out(`\r\x1b[2K● On it: ${text}\r\n\r\n`);
+      }
+    } catch (err) {
+      log({ ev: 'error', sid, message: String(err && err.message) });
+      out(`\r\x1b[2K● error: ${err && err.message}\r\n\r\n`);
+    }
+    drawBox();
+    busy = false;
+  };
+  let pasting = false;
+  stdin.on('data', (buf) => {
+    let s = buf.toString('utf8');
+    if (asking) {
+      dialogPresses += (s.match(/\x03/g) || []).length;
+      if (dialogPresses >= 2) { log({ ev: 'exit', sid }); process.exit(0); }
+      if (/[\r\n]/.test(s)) answer();
+      return;
+    }
+    if (s.includes('\x03')) { log({ ev: 'exit', sid }); process.exit(0); } // Ctrl+C
+    if (busy) return;
+    // A bracketed paste goes into the box as text, Enter and all, and waits for a real Enter.
+    while (s) {
+      if (pasting) {
+        const end = s.indexOf('\x1b[201~');
+        typed += (end === -1 ? s : s.slice(0, end)).replace(/[\r\n]+/g, ' ');
+        if (end === -1) return;
+        pasting = false;
+        s = s.slice(end + 6);
+        continue;
+      }
+      const start = s.indexOf('\x1b[200~');
+      const keys = start === -1 ? s : s.slice(0, start);
+      for (const ch of keys.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b./g, '')) {
+        if (ch === '\r' || ch === '\n') {
+          const text = typed.trim();
+          typed = '';
+          if (text) { void submit(text); return; }
+          continue;
+        }
+        if (ch === '\x7f') { typed = typed.slice(0, -1); continue; }
+        if (ch >= ' ') { typed += ch; out(ch); }
+      }
+      if (start === -1) return;
+      pasting = true;
+      s = s.slice(start + 6);
     }
   });
 }

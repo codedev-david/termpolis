@@ -753,6 +753,12 @@ describe('terminalRelaunchIo: what a relaunch reads off the preload\'s bridge', 
     expect(tp.readTerminalBuffer).toHaveBeenLastCalledWith('t9', undefined)
   })
 
+  it('AUTORELAY: a jump to another place on the screen reads as a line break, so text drawn there stays apart', async () => {
+    const tp = bridge()
+    tp.readTerminalBuffer = vi.fn(async () => ({ success: true, data: { output: 'mem-1\x1b[35;3HBlov\x1b[2;1fX\x1b[HY\x1b[3dZ', nextOffset: 9, missed: 0 } }))
+    expect(await terminalRelaunchIo('t9').outputSince!(1)).toBe('mem-1\nBlov\nX\nYZ')
+  })
+
   it('reports output that fell out of the buffer, or a read that failed, as unreadable', async () => {
     const tp = bridge()
     tp.readTerminalBuffer = vi.fn(async () => ({ success: true, data: { output: 'x', nextOffset: 5, missed: 3 } }))

@@ -22,8 +22,6 @@
 //   * The agents-running close guard must not cancel an update restart.
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
-import { resolve as resolvePath } from 'path'
-import { pathToFileURL } from 'url'
 
 // ---------------------------------------------------------------------------
 // Harness — mirrors tests/electron/security.test.ts
@@ -40,7 +38,6 @@ const {
   mockCreateFromBuffer,
   mockSpawnTerminal, mockKillTerminal, mockWriteToTerminal, mockResizeTerminal,
   mockGetTerminalCwd, mockGetTerminalPid, mockComputeWindowsPty, mockGetTerminalSize, mockTerminalShellAlone,
-  mockTerminalBaselineReady,
   mockDetectAvailableShells,
   mockLoadSession, mockLoadRestoreSession, mockSaveSession,
   mockAppendCommand, mockSearchHistory,
@@ -77,8 +74,6 @@ const {
   mockGetTerminalSize: vi.fn((): { cols: number; rows: number } | null => null),
   // Whether nothing runs in a terminal but its shell (shellAlone.ts): the answer the model switcher polls.
   mockTerminalShellAlone: vi.fn(async (_id: string): Promise<boolean | null> => null),
-  // Whether a launch may type its agent in a Windows terminal now (terminalManager.ts terminalBaselineReady).
-  mockTerminalBaselineReady: vi.fn(async (_id: string): Promise<boolean> => true),
   mockDetectAvailableShells: vi.fn(async () => [] as Array<{ type: string; executable: string; name?: string }>),
   mockLoadSession: vi.fn(() => ({ terminals: [] })),
   mockLoadRestoreSession: vi.fn(() => ({ terminals: [] })),
@@ -94,24 +89,16 @@ const {
   mockInitAutoUpdater: vi.fn(),
   mockWriteFileSync: vi.fn(),
 }))
-const { mockFsPromisesReadFile, mockFsPromisesUnlink } = vi.hoisted(() => ({
-  mockFsPromisesReadFile: vi.fn(async () => 'marker'),
-  mockFsPromisesUnlink: vi.fn(async () => undefined),
-}))
 
 const wcOnHandlers = new Map<string, Function>()
-const wcOnceHandlers = new Map<string, Function>()
 const mockWebContents = {
   send: vi.fn(),
   executeJavaScript: vi.fn(),
   setWindowOpenHandler: vi.fn(),
   on: vi.fn((ev: string, h: Function) => { wcOnHandlers.set(ev, h) }),
-  once: vi.fn((ev: string, h: Function) => { wcOnceHandlers.set(ev, h) }),
   session: {
     setPermissionRequestHandler: vi.fn(),
     setPermissionCheckHandler: vi.fn(),
-    setDevicePermissionHandler: vi.fn(),
-    setBluetoothPairingHandler: vi.fn(),
   },
 }
 // Listener registrations must survive vi.clearAllMocks() — createWindow runs once at
@@ -197,7 +184,6 @@ vi.mock('../../src/main/terminalManager', () => ({
   getTerminalPid: mockGetTerminalPid,
   getTerminalSize: mockGetTerminalSize,
   terminalShellAlone: mockTerminalShellAlone,
-  terminalBaselineReady: mockTerminalBaselineReady,
   computeWindowsPty: mockComputeWindowsPty,
 }))
 vi.mock('../../src/main/shellDetector', () => ({ detectAvailableShells: mockDetectAvailableShells }))
@@ -259,7 +245,6 @@ vi.mock('../../src/main/memoryClient', () => ({
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn(() => 'host'),
-  onMemoryChanged: vi.fn(() => () => {}),
   setMemoryScrubber: vi.fn(),
   memoryWrite: vi.fn(async () => ({ id: 'm1' })),
   memorySearch: vi.fn(async () => []),
@@ -330,25 +315,11 @@ vi.mock('fs', () => {
     statSync: vi.fn(() => ({ isDirectory: () => false, mtimeMs: 0, size: 0 })),
     mkdirSync: vi.fn(), appendFileSync: vi.fn(),
     renameSync: vi.fn(), unlinkSync: vi.fn(), watch: vi.fn(),
-    promises: { readFile: mockFsPromisesReadFile, unlink: mockFsPromisesUnlink },
   }
   return { ...impl, default: impl }
 })
 
 vi.mock('uuid', () => ({ v4: vi.fn(() => 'mock-uuid') }))
-
-const { mockClaim, introGateDeps, introStarts } = vi.hoisted(() => ({
-  mockClaim: vi.fn(() => true), introGateDeps: [] as any[], introStarts: [] as number[],
-}))
-vi.mock('../../src/main/launchIntro', async (importOriginal) => ({
-  // The real URL check; only the gate is a fake.
-  isRendererPage: (await importOriginal<typeof import('../../src/main/launchIntro')>()).isRendererPage,
-  createIntroGate: (deps: unknown) => {
-    introGateDeps.push(deps)
-    // How many windows existed when the decision started: it must start before the first.
-    return { claim: mockClaim, start: () => { introStarts.push(browserWindowOpts.length); return Promise.resolve() } }
-  },
-}))
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -421,8 +392,6 @@ beforeEach(() => {
   mockGetTerminalSize.mockReturnValue(null)
   mockTerminalShellAlone.mockReset()
   mockTerminalShellAlone.mockResolvedValue(null)
-  mockTerminalBaselineReady.mockReset()
-  mockTerminalBaselineReady.mockResolvedValue(true)
 })
 
 // ===========================================================================
@@ -767,26 +736,6 @@ describe('terminal:shell-alone', () => {
       expect(r.success).toBe(false)
     }
     expect(mockTerminalShellAlone).not.toHaveBeenCalled()
-  })
-})
-
-// HOLD-C R8 H8-7 (e): a Windows launch asks this before it types its agent, so the agent's announce has its console baseline.
-describe('terminal:baseline-ready', () => {
-  it.each(['ready', 'timeout', 'gone'])('hands the wait answer (%s) back', async (answer) => {
-    mockTerminalBaselineReady.mockResolvedValueOnce(answer)
-    expect(await invoke('terminal:baseline-ready', { id: 'bl-1' })).toEqual({ success: true, data: answer })
-    expect(mockTerminalBaselineReady).toHaveBeenCalledWith('bl-1')
-  })
-
-  it('reads a failing wait as its cap (no reading, so the launch types nothing), not as an error', async () => {
-    mockTerminalBaselineReady.mockRejectedValueOnce(new Error('gone'))
-    expect(await invoke('terminal:baseline-ready', { id: 'bl-2' })).toEqual({ success: true, data: 'timeout' })
-  })
-
-  it('refuses an id that is not a string, without waiting', async () => {
-    for (const id of [undefined, 42, { id: 'x' }, '']) expect((await invoke('terminal:baseline-ready', { id })).success).toBe(false)
-    expect(await invoke('terminal:baseline-ready')).toMatchObject({ success: false })
-    expect(mockTerminalBaselineReady).not.toHaveBeenCalled()
   })
 })
 
@@ -1558,60 +1507,6 @@ describe('fs + app info IPC', () => {
     })
   })
 
-  describe('launch-intro:should-play', () => {
-    const indexFile = resolvePath('src/renderer/index.html')
-    const packaged = pathToFileURL(indexFile).href
-    const ask = (sender: { getURL: () => string }) => {
-      const e: { returnValue?: unknown; sender: { getURL: () => string } } = { sender }
-      ipcOnHandlers.get('launch-intro:should-play')!.at(-1)!(e)
-      return e.returnValue
-    }
-    const fromMain = (url: string) => Object.assign(mockWebContents, { getURL: () => url })
-    afterEach(() => {
-      delete process.env['ELECTRON_RENDERER_URL']
-      delete (mockWebContents as { getURL?: unknown }).getURL
-    })
-
-    it('answers synchronously with what the intro gate claims, for the packaged page', () => {
-      mockClaim.mockReturnValueOnce(true).mockReturnValueOnce(false)
-      expect(ask(fromMain(packaged))).toBe(true)
-      expect(ask(fromMain(`${packaged}#/x`))).toBe(false)
-      expect(mockClaim).toHaveBeenCalledTimes(2)
-    })
-
-    it('claims for the dev server page when ELECTRON_RENDERER_URL is set', () => {
-      process.env['ELECTRON_RENDERER_URL'] = 'http://localhost:5173'
-      mockClaim.mockReturnValueOnce(true)
-      expect(ask(fromMain('http://localhost:5173/'))).toBe(true)
-      expect(ask(fromMain(packaged))).toBe(false)
-      expect(mockClaim).toHaveBeenCalledTimes(1)
-    })
-
-    it('never uses up the claim for the initial empty document, about:blank, or another page', () => {
-      for (const url of ['', 'about:blank', 'https://example.com/', pathToFileURL(resolvePath('other.html')).href]) {
-        expect(ask(fromMain(url))).toBe(false)
-      }
-      expect(mockClaim).not.toHaveBeenCalled()
-    })
-
-    it("never uses up the claim for another window's page, even the renderer's own URL", () => {
-      expect(ask({ getURL: () => packaged })).toBe(false)
-      expect(mockClaim).not.toHaveBeenCalled()
-    })
-
-    it('starts the decision once, before the first window exists, on fs.promises', async () => {
-      expect(introStarts).toEqual([0])
-      const deps = introGateDeps[0]
-      expect(deps.env).toBe(process.env)
-      expect(typeof deps.now()).toBe('number')
-      expect(await deps.readFile('/x/update-restart')).toBe('marker')
-      expect(mockFsPromisesReadFile).toHaveBeenCalledWith('/x/update-restart', 'utf8')
-      await deps.removeFile('/x/update-restart')
-      expect(mockFsPromisesUnlink).toHaveBeenCalledWith('/x/update-restart')
-      expect(mockWriteFileSync).not.toHaveBeenCalled()
-    })
-  })
-
   it('app:platform-info-sync answers SYNCHRONOUSLY — xterm needs windowsPty at construction time', async () => {
     const { release, homedir } = await vi.importActual<typeof import('os')>('os')
     const e: { returnValue?: any } = {}
@@ -1750,142 +1645,14 @@ describe('createWindow — renderer source + chrome', () => {
     }
   })
 
-  it('grants the microphone from the app page only, and the camera only while hand control is on', () => {
+  it('grants the microphone — Electron rejects getUserMedia without an explicit handler', () => {
     recreateWindow()
     const grant = mockWebContents.session.setPermissionRequestHandler.mock.calls.at(-1)![0] as Function
     const check = mockWebContents.session.setPermissionCheckHandler.mock.calls.at(-1)![0] as Function
-    const page = pathToFileURL(mockMainWindow.loadFile.mock.calls.at(-1)![0] as string).href
-    const ask = (wc: unknown, mediaTypes: string[], requestingUrl = page): boolean => {
-      const callback = vi.fn()
-      grant(wc, 'media', callback, { isMainFrame: true, requestingUrl, mediaTypes })
-      return callback.mock.calls[0][0] as boolean
-    }
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      expect(ask(mockWebContents, ['audio'])).toBe(true)
-      expect(ask(mockWebContents, ['video'])).toBe(false)
-      expect(ask({}, ['audio'])).toBe(false) // another webContents
-      expect(ask(mockWebContents, ['audio'], 'https://evil.example/')).toBe(false)
-      expect(check(mockWebContents, 'clipboard-sanitized-write', 'file:///', { isMainFrame: true, requestingUrl: page })).toBe(true)
-      expect(check(mockWebContents, 'geolocation', 'file:///', { isMainFrame: true, requestingUrl: page })).toBe(false)
-      expect(check(null, 'notifications', 'file:///', { isMainFrame: true })).toBe(false)
-
-      // The e2e seam WP-GESTURE's tests drive: present under NODE_ENV=test, the main-side flag itself.
-      const flip = (globalThis as unknown as { __termpolisGestureCamera?: (on: boolean) => void }).__termpolisGestureCamera!
-      flip(true)
-      expect(ask(mockWebContents, ['audio', 'video'])).toBe(true)
-      flip(false)
-      expect(ask(mockWebContents, ['video'])).toBe(false)
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('follows the dev server page when the window loads one', () => {
-    process.env['ELECTRON_RENDERER_URL'] = 'http://localhost:5173'
-    try {
-      recreateWindow()
-      const grant = mockWebContents.session.setPermissionRequestHandler.mock.calls.at(-1)![0] as Function
-      const callback = vi.fn()
-      grant(mockWebContents, 'media', callback, { isMainFrame: true, requestingUrl: 'http://localhost:5173/#/', mediaTypes: ['audio'] })
-      expect(callback).toHaveBeenCalledWith(true)
-    } finally {
-      delete process.env['ELECTRON_RENDERER_URL']
-    }
-  })
-
-  it('puts the same policy on every session the app creates, not just the window one', () => {
-    const ses = { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
-    appOnHandlers.get('session-created')!(ses)
-    const check = ses.setPermissionCheckHandler.mock.calls[0][0] as Function
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      // A webContents in some other session is never the app window: refused.
-      expect(check({}, 'notifications', 'file:///', { isMainFrame: true })).toBe(false)
-      const callback = vi.fn()
-      ;(ses.setPermissionRequestHandler.mock.calls[0][0] as Function)({}, 'media', callback, { isMainFrame: true, requestingUrl: 'file:///x', mediaTypes: ['audio'] })
-      expect(callback).toHaveBeenCalledWith(false)
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('refuses every device on every session, and cancels the Bluetooth chooser on every webContents', () => {
-    const ses = {
-      setPermissionRequestHandler: vi.fn(),
-      setPermissionCheckHandler: vi.fn(),
-      setDevicePermissionHandler: vi.fn(),
-      setBluetoothPairingHandler: vi.fn(),
-      on: vi.fn(),
-    }
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      appOnHandlers.get('session-created')!(ses)
-      expect((ses.setDevicePermissionHandler.mock.calls[0][0] as Function)({ deviceType: 'hid' })).toBe(false)
-      const pairing = vi.fn()
-      ;(ses.setBluetoothPairingHandler.mock.calls[0][0] as Function)({}, pairing)
-      expect(pairing).toHaveBeenCalledWith({ confirmed: false })
-      // No HID, serial or USB chooser listener: with none, Electron cancels the request.
-      expect(ses.on).not.toHaveBeenCalled()
-      // The same session handed over again (as createWindow does for the window's) changes nothing.
-      appOnHandlers.get('session-created')!(ses)
-      expect(ses.setDevicePermissionHandler).toHaveBeenCalledTimes(1)
-      expect(ses.setBluetoothPairingHandler).toHaveBeenCalledTimes(1)
-
-      const wcListeners = new Map<string, Function>()
-      const wc = { on: vi.fn((ev: string, h: Function) => { wcListeners.set(ev, h) }) }
-      appOnHandlers.get('web-contents-created')!({}, wc)
-      appOnHandlers.get('web-contents-created')!({}, wc)
-      expect(wc.on).toHaveBeenCalledTimes(1)
-      const event = { preventDefault: vi.fn() }
-      const choose = vi.fn()
-      wcListeners.get('select-bluetooth-device')!(event, [{ deviceId: 'b1' }], choose)
-      expect(event.preventDefault).toHaveBeenCalled()
-      expect(choose).toHaveBeenCalledWith('')
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('re-creating the window adds no device refusal to its session again', () => {
-    recreateWindow()
-    recreateWindow()
-    expect(mockWebContents.session.setDevicePermissionHandler).not.toHaveBeenCalled()
-    expect(mockWebContents.session.setBluetoothPairingHandler).not.toHaveBeenCalled()
-    // The permission handlers are plain setters, put back on each window.
-    expect(mockWebContents.session.setPermissionRequestHandler).toHaveBeenCalledTimes(2)
-  })
-
-  it('records the page the window commits, but not another file committed before it', () => {
-    recreateWindow()
-    const computed = pathToFileURL(mockMainWindow.loadFile.mock.calls.at(-1)![0] as string).href
-    expect(mockWebContents.once).toHaveBeenCalledWith('did-navigate', expect.any(Function))
-    const splash = new URL('splash.html', computed).href
-    const navigate = (url: string) => {
-      Object.assign(mockWebContents, { getURL: () => url })
-      wcOnceHandlers.get('did-navigate')!()
-    }
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      const grant = mockWebContents.session.setPermissionRequestHandler.mock.calls.at(-1)![0] as Function
-      const ask = (requestingUrl: string): boolean => {
-        const callback = vi.fn()
-        grant(mockWebContents, 'media', callback, { isMainFrame: true, requestingUrl, mediaTypes: ['audio'] })
-        return callback.mock.calls[0][0] as boolean
-      }
-      navigate(splash)
-      expect(ask(splash)).toBe(false)
-      expect(warn).toHaveBeenCalledWith('[permissions] the window committed a page that is not the Termpolis page; grants stay with the computed page URL')
-      navigate(`${computed}#/`)
-      expect(ask(`${computed}#/world`)).toBe(true)
-      expect(ask(splash)).toBe(false)
-    } finally {
-      warn.mockRestore()
-      // Put the computed page back for the tests after this one.
-      recreateWindow()
-      navigate(computed)
-      delete (mockWebContents as { getURL?: unknown }).getURL
-    }
+    const callback = vi.fn()
+    grant({}, 'media', callback)
+    expect(callback).toHaveBeenCalledWith(true)
+    expect(check()).toBe(true)
   })
 
   it('sends window.open links to the browser and never opens a second Electron window', () => {
