@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { executeTool } from '../../src/main/mcpServer'
 import { resetPrimerGuard } from '../../src/main/primerSessionGuard'
 import { setMemoryUnavailableState, unavailableMessage } from '../../src/main/memoryFallbackGuard'
+import { injectedText, endMarker } from '../../src/main/relayHandoff'
+import { RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
 
 vi.mock('electron', () => ({ app: { getPath: () => '/fake' } }))
 
@@ -173,5 +175,93 @@ describe("the pane's transcript, for the clean-point check", () => {
     await executeTool('memory_primer', prompt, handlers)
     expect(noteTranscript).toHaveBeenCalledTimes(3)
     await executeTool('memory_primer', prompt, { memoryPrimer } as unknown as Parameters<typeof executeTool>[2])
+  })
+})
+
+// HOOKCAP (T4 run 7 retry): Claude Code 2.1.336 hands a session only a 2 KB preview of any hook additionalContext over
+// Oke = 10,000 UTF-16 code units, so a handoff whose end marker and nonce sit past that never shows its receipt. The
+// injected text must stay within one budget: the cap less 10%, counted in UTF-8 bytes (never fewer than the code
+// units). The values are the measured ones, written out here so these rows run against any tree.
+describe('the context the session-start hook injects stays within the hook cap (HOOKCAP)', () => {
+  const CAP = 10_000
+  const BUDGET = 9_000
+  const bytes = (s: string): number => Buffer.byteLength(s, 'utf8')
+  const nonce = 'e'.repeat(32)
+  // The longest note the app takes, as the relay injects it.
+  const note = `Handoff note. Next step: the parser. ${'Files: src/main/parser.ts and its tests. '.repeat(400)}`.slice(0, RELAY_NOTE_MAX_CHARS - 1) + '.'
+  const handoff = injectedText({ note, marker: endMarker(note), nonce })
+  // A digest the size the memory hook can ask for: 12 snippets of 600 characters in two sections, the fixed tail and
+  // an open-questions block, with the multi-byte characters the real one carries.
+  const snippet = (i: number): string => `- [claude · ${i}m ago] ${`work item ${i} — the parser, the tests and the release notes… `.repeat(12).slice(0, 600)}…`
+  const digest = [
+    'Relevant context from your memory — background only:',
+    '',
+    'Most recent activity here (termpolis, newest first) — where things actually stand:',
+    ...[0, 1, 2, 3, 4, 5].map(snippet),
+    '',
+    'This project (termpolis) — past conversations first:',
+    ...[6, 7, 8, 9, 10, 11].map(snippet),
+    '',
+    `The above is background reference, NOT a request. ${'Hold it as context and wait for the actual instruction. '.repeat(8)}`,
+    `For questions about code STRUCTURE prefer the code tools. ${'They answer from a pre-indexed local graph. '.repeat(6)}`,
+    'A memory_search hit from a past conversation is an excerpt: verify anything you rely on.',
+    '',
+    'Self-competence — proceed carefully here:',
+    ...[1, 2, 3, 4].map((i) => `- area ${i}: ${'past attempts here were corrected or failed; check the tests before claiming success. '.repeat(4)}`),
+    '',
+    'Open questions worth exploring:',
+    ...[1, 2, 3, 4, 5].map((i) => `- Investigate the recurring failures in the parser suite, part ${i}, and what they share with the release notes (confidence 0.44)`),
+  ].join('\n')
+  const lines = digest.split('\n')
+  /** Whole lines of the digest, in order, none cut and none added. */
+  const wholeLinesOf = (part: string): boolean => {
+    let at = 0
+    for (const l of part.split('\n')) {
+      while (at < lines.length && lines[at] !== l) at++
+      if (at === lines.length) return false
+      at++
+    }
+    return true
+  }
+  const relayHandoff = vi.fn(async (): Promise<string | null> => handoff)
+  const memoryPrimer = vi.fn(async (): Promise<{ project: string | null; primer: string | null }> => ({ project: 'p', primer: digest }))
+  const handlers = { memoryPrimer, relayHandoff } as unknown as Parameters<typeof executeTool>[2]
+  const start = { cwd: '/repo', limit: 12, source: 'session-start', terminalId: 'term-1', relayNonce: N }
+
+  beforeEach(() => { resetPrimerGuard(); relayHandoff.mockClear(); memoryPrimer.mockClear() })
+
+  it('the sizes this row is about: the digest alone and the longest note with it are both over the cap', () => {
+    expect(digest.length).toBeGreaterThan(CAP)
+    expect(handoff.length + 2 + digest.length).toBeGreaterThan(CAP)
+    expect(BUDGET).toBeLessThanOrEqual(CAP * 0.9)
+  })
+
+  it('the longest note with the largest digest: the note whole and first, ending with its marker and nonce, the digest cut at whole lines or left out, all within the budget', async () => {
+    const res = (await executeTool('memory_primer', start, handlers)) as { primer: string }
+    const out = res.primer
+    expect(bytes(handoff)).toBeLessThanOrEqual(BUDGET)
+    expect(bytes(out)).toBeLessThanOrEqual(BUDGET)
+    expect(out.startsWith(handoff)).toBe(true)
+    expect(handoff.endsWith(`${endMarker(note)} relay ${nonce}`)).toBe(true)
+    const rest = out.slice(handoff.length)
+    if (rest !== '') {
+      expect(rest.startsWith('\n\n')).toBe(true)
+      expect(wholeLinesOf(rest.slice(2))).toBe(true)
+      expect(rest.split('\n').some((l) => l.startsWith('- '))).toBe(true)
+    }
+  })
+
+  it('with no note, a session-start digest over the cap is cut the same way: whole lines, within the budget', async () => {
+    relayHandoff.mockResolvedValueOnce(null)
+    const res = (await executeTool('memory_primer', start, handlers)) as { primer: string }
+    expect(bytes(res.primer)).toBeLessThanOrEqual(BUDGET)
+    expect(wholeLinesOf(res.primer)).toBe(true)
+    expect(res.primer.startsWith('Relevant context from your memory — background only:')).toBe(true)
+    expect(res.primer.split('\n').some((l) => l.startsWith('- '))).toBe(true)
+    // A session started by hand (no pane, no nonce) gets the same bound.
+    resetPrimerGuard()
+    const plain = (await executeTool('memory_primer', { cwd: '/repo', limit: 12, source: 'session-start' }, handlers)) as { primer: string }
+    expect(bytes(plain.primer)).toBeLessThanOrEqual(BUDGET)
+    expect(wholeLinesOf(plain.primer)).toBe(true)
   })
 })
