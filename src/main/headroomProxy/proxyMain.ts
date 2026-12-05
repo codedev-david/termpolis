@@ -47,9 +47,6 @@ export interface ProxyResult {
   status: number
   /** The family of the model the request asked for (opus, sonnet, haiku, fable, other), never a build id. */
   model?: ModelFamily
-  /** MODELHOME: the family the request asked for, when routing sent it on another (`model` is then the
-   *  one it ran on). */
-  asked?: ModelFamily
   /** The request's `output_config.effort`, when it is one of the known levels. */
   effort?: string
   /** v1.56.0 routing: the terminal the session runs in, when it carries the header. */
@@ -178,7 +175,7 @@ export function createProxyServer(opts: ProxyOpts): http.Server {
     async function handle(): Promise<void> {
       let body = Buffer.concat(chunks)
       let rewritten: { changed: boolean; stats: WireStats; stashes: StashEntry[] } | null = null
-      let asked: { model?: ModelFamily; effort?: string; asked?: ModelFamily } = {}
+      let asked: { model?: ModelFamily; effort?: string } = {}
       let plan: RoutePlan | null = null
       let conv: ConvInfo | null = null
       if (isMessages) {
@@ -203,8 +200,7 @@ export function createProxyServer(opts: ProxyOpts): http.Server {
             }
             if (plan.original !== undefined) {
               body = Buffer.from(plan.body, 'utf8')
-              // A rewritten request always named its model (planRequest), so asked is set.
-              if (plan.modelChanged && plan.used) asked = { ...asked, model: plan.used, asked: plan.asked as ModelFamily }
+              if (plan.modelChanged && plan.used) asked = { ...asked, model: plan.used }
               if (plan.effortChanged && plan.effort) asked = { ...asked, effort: plan.effort }
             }
           } catch { plan = null }
@@ -305,7 +301,6 @@ export function createProxyServer(opts: ProxyOpts): http.Server {
 export function resultFrame(r: ProxyResult): ProxyResultMsg {
   const msg: ProxyResultMsg = { kind: 'result', changed: r.changed, stats: r.stats, usage: r.usage, turn: r.turn, stashes: r.stashes, status: r.status }
   if (r.model) msg.model = r.model
-  if (r.asked) msg.asked = r.asked
   if (r.effort) msg.effort = r.effort
   if (r.terminal) msg.terminal = r.terminal
   if (r.main) msg.main = true
@@ -317,16 +312,6 @@ export function resultFrame(r: ProxyResult): ProxyResultMsg {
 }
 export function stashFrame(stashes: StashEntry[]): ProxyStashMsg {
   return { kind: 'stash', stashes }
-}
-
-/** Applies a router frame from main: `route` (the terminal's main conversation, with `down` for a step
- *  down from home) or `agent-route` (a subagent, with `home` for a home pane's). True when it was one.
- *  Every flag is passed on: dropping `down` or `home` here would undo the home rules (review R3-M3). */
-export function applyRouteFrame(msg: unknown): boolean {
-  const r = msg as { kind?: unknown; terminal?: unknown; key?: unknown; family?: unknown; effort?: unknown; on?: unknown; down?: unknown; home?: unknown } | null
-  if (r?.kind === 'route') { setRoute(r.terminal, r.family, r.effort, r.on, r.down); return true } // v1.56.0 per-message routing
-  if (r?.kind === 'agent-route') { setAgentRoute(r.terminal, r.key, r.family, r.effort, r.on, r.home); return true } // v1.57.0 subagents
-  return false
 }
 
 /* v8 ignore start -- utilityProcess child entry: exercised at runtime in the fork, not unit-testable */
@@ -345,9 +330,10 @@ if (parentPort) {
     const msg = e && (e.data as { kind?: string; port?: number; upstreamHost?: string })
     if (!msg) return
     if (msg.kind === 'config') { applyProxyConfig(msg); return } // live mode/cap change (Settings → supervisor)
-    if (applyRouteFrame(msg)) return // route and agent-route
+    if (msg.kind === 'route') { const r = msg as { terminal?: unknown; family?: unknown; effort?: unknown; on?: unknown }; setRoute(r.terminal, r.family, r.effort, r.on); return } // v1.56.0 per-message routing
     if (msg.kind === 'codex-route') { const r = msg as { terminal?: unknown; key?: unknown; effort?: unknown }; setCodexRoute(r.terminal, r.key, r.effort); return } // v1.58.0 Codex effort
     if (msg.kind === 'codex-forget') { forgetCodexTerminal((msg as { terminal?: unknown }).terminal); return }
+    if (msg.kind === 'agent-route') { const r = msg as { terminal?: unknown; key?: unknown; family?: unknown; effort?: unknown; on?: unknown }; setAgentRoute(r.terminal, r.key, r.family, r.effort, r.on); return } // v1.57.0 subagents
     if (msg.kind !== 'init' || server) return
     applyProxyConfig(msg) // honor the config carried on init — and re-applied on every respawn
     // v1.57.0: a subagent's task goes to main, where the local classifier routes it (agent-route back).

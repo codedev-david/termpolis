@@ -11,7 +11,6 @@
   },
   "include": [
     "electron.vite.config.*",
-    "vite.world.config.ts",
     "src/main/**/*",
     "src/shared/**/*",
     "src/preload/**/*",

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import React from 'react'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { TokenSavingsSettings } from '../../src/renderer/src/components/SettingsPane/TokenSavingsSettings'
 import { billBreakdown } from '../../src/main/headroom/effectiveUnits'
+import { AUTO_RELAY_KEY, autoRelayOn } from '../../src/renderer/src/lib/autoRelay'
 
 const proxyTotals = (over: Record<string, number> = {}) => ({
   requests: 40, textOrigTokens: 200000, textSavedTokens: 100000, savedPct: 50,
@@ -1110,5 +1111,39 @@ describe('TokenSavingsSettings — the retrieval notices in the singular', () =>
     expect(await screen.findByTestId('hr-retrieve-misses')).toHaveTextContent('1 retrieve_full call asked')
     expect(screen.getByTestId('hr-unbacked-evictions')).toHaveTextContent('1 cached original was dropped')
     expect(screen.getByTestId('hr-retrieve-expired')).toHaveTextContent('1 retrieve_full call asked')
+  })
+})
+
+describe('TokenSavingsSettings — Automatic fresh session', () => {
+  afterEach(() => { localStorage.removeItem(AUTO_RELAY_KEY) })
+
+  it('is on by default and says what it does and how to stop it', async () => {
+    localStorage.removeItem(AUTO_RELAY_KEY)
+    render(<TokenSavingsSettings />)
+    const box = await screen.findByTestId('hr-toggle-auto-relay') as HTMLInputElement
+    expect(box.checked).toBe(true)
+    const note = screen.getByTestId('hr-auto-relay-note')
+    expect(note).toHaveTextContent('counts down 10 seconds: any key or Not now stops it')
+    expect(note).toHaveTextContent('Go back')
+    expect(note).toHaveTextContent('never in a swarm')
+  })
+
+  it('turning it off and on again is remembered for every terminal', async () => {
+    render(<TokenSavingsSettings />)
+    const box = await screen.findByTestId('hr-toggle-auto-relay') as HTMLInputElement
+    fireEvent.click(box)
+    expect(box.checked).toBe(false)
+    expect(localStorage.getItem(AUTO_RELAY_KEY)).toBe('off')
+    expect(autoRelayOn()).toBe(false)
+    fireEvent.click(box)
+    expect(box.checked).toBe(true)
+    expect(localStorage.getItem(AUTO_RELAY_KEY)).toBe('on')
+    expect(autoRelayOn()).toBe(true)
+  })
+
+  it('opens unchecked when it was turned off before', async () => {
+    localStorage.setItem(AUTO_RELAY_KEY, 'off')
+    render(<TokenSavingsSettings />)
+    expect((await screen.findByTestId('hr-toggle-auto-relay') as HTMLInputElement).checked).toBe(false)
   })
 })

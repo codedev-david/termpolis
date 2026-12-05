@@ -18,7 +18,7 @@ import { homedir, tmpdir } from 'os'
 import { join } from 'path'
 import { RealTerminal, cleanEnv, loadPty, sleep } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
-import { typeAt } from './_switchTerminal'
+import { typeAtPrompt } from '../../src/main/accountSwitch'
 import { LINE_CLEAR } from '../../src/shared/accountSwitch'
 import { POWERSHELL_INTEGRATION_SCRIPT, integrationArgs, integrationEnv } from '../../src/main/shellIntegration'
 
@@ -120,14 +120,12 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
     spec = { shellType: process.platform === 'win32' ? 'gitbash' : 'bash', family: 'posix', file: shell.file!, args: ['--noprofile', '--norc', '-i'] }
     extra = { ...extra, ...integrationEnv('bash', {}) }
   } else {
-    // zsh with no Termpolis integration, as the release's harness started it (it gave no shell one): -f reads no rc file of the
-    // runner's. Started bare, so RealTerminal gives it no integration of its own either: it is spawned with the posix family's
-    // shellType, and an integrated start would hand zsh bash's --rcfile launch (integrationLaunch), which zsh refuses.
+    // zsh has no Termpolis integration (shellIntegration.ts: deliberately absent); -f reads no rc file of the runner's.
     spec = { shellType: 'bash', family: 'posix', file: shell.file!, args: ['-f', '-i'] }
     extra = { ...extra, ZDOTDIR: home }
   }
   // Wide enough that no line here wraps.
-  const t = new RealTerminal(pty as PtyModule, spec, { cwd: dir, env: cleanEnv(extra), cols: 220, rows: 30, bare: shell.kind === 'zsh' })
+  const t = new RealTerminal(pty as PtyModule, spec, { cwd: dir, env: cleanEnv(extra), cols: 220, rows: 30 })
   terminals.push(t)
   await t.until(() => t.total > 0, 30_000, 'the shell to start')
   let last = -1
@@ -226,7 +224,7 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
             const writes: string[] = []
             let outcome = 'threw'
             try {
-              outcome = (await typeAt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice)).outcome
+              outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice)).outcome
             } catch (e) {
               outcome = `threw ${(e as Error).message}`
             }
@@ -264,7 +262,7 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
             const writes: string[] = []
             let outcome = 'threw'
             try {
-              outcome = (await typeAt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice)).outcome
+              outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice)).outcome
             } catch (e) {
               outcome = `threw ${(e as Error).message}`
             }
@@ -304,7 +302,7 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
           const writes: string[] = []
           let outcome = 'threw'
           try {
-            outcome = (await typeAt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice, agentHadUntil)).outcome
+            outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice, agentHadUntil)).outcome
           } catch (e) {
             outcome = `threw ${(e as Error).message}`
           }
@@ -339,7 +337,7 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
           const writes: string[] = []
           let outcome = 'threw'
           try {
-            outcome = (await typeAt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
+            outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
           } catch (e) {
             outcome = `threw ${(e as Error).message}`
           }
@@ -360,7 +358,7 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
           const writes: string[] = []
           let outcome = 'threw'
           try {
-            outcome = (await typeAt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
+            outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
           } catch (e) {
             outcome = `threw ${(e as Error).message}`
           }

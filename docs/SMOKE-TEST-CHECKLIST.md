@@ -24,6 +24,7 @@
 - [ ] Create terminal via Add Terminal modal
 - [ ] Copy/paste works (Ctrl+Shift+C / Ctrl+Shift+V)
 - [ ] Context menu appears on right-click with expected actions
+- [ ] Command autocomplete: type `git`, see suggestions
 - [ ] Command fix: type `gti` instead of `git`, see correction banner
 - [ ] Export terminal output to file
 - [ ] Drag a file onto the terminal -- path is pasted

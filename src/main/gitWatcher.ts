@@ -34,21 +34,10 @@
 // and, when more than 200 events/s arrive for 3 s, to one repaint per back-off (4 s .. 60 s). A ref
 // that moves in `.git` (a commit, a checkout) is the answer changing, not noise, so it does not wait
 // out a flood's back-off: it repaints as soon as the window since the last repaint allows.
-//
-// GIVING A ROOT BACK (GITUNWATCH). On macOS every directory watch is an FSEvents path, and closing one blocks
-// the calling thread while libuv rebuilds the process-wide stream over every path still watched: one
-// fseventsd round trip per close. Closing a root's handles inside git:unwatch held the main loop 10-36 ms
-// per pane remount. So the last remove PARKS the root for a grace period with its handles open (a remount
-// sends unwatch then watch, and the add takes the root back with no OS call at all), and when the grace
-// ends its handles are closed ONE PER EVENT-LOOP TURN, across every root being released. A parked or
-// released root delivers nothing. closeAll (quit) still closes everything at once.
 
-/** What a watch hands back: an fs.FSWatcher, or a scoped watch (scopedWatch.ts). */
+/** What a watch hands back: an fs.FSWatcher, or a scoped watch (scopedWatch.ts). Only close() is used. */
 export interface WatchHandle {
   close(): void
-  /** Stop delivering at once and hand back one closer per OS handle, for the caller to run on separate turns
-   *  (scopedWatch.ts). A handle without it is one OS handle: its close() is its one closer. */
-  detach?(): Array<() => void>
 }
 import { promises as fsp } from 'fs'
 import { createIgnoreFilter, createRunGate, isIgnoredWatchPath, type IgnoreFilter, type RunGate } from './watchGuard'
@@ -76,14 +65,9 @@ export interface GitWatcherDeps {
   /** Async: the submodule paths (relative to the root) declared in `.gitmodules`. A submodule is a
    *  nested repository whose edits DO show in the parent's status, so it stays watched. */
   readSubmodulePaths?: (root: string) => Promise<string[]>
-  /** How long a root no one watches keeps its handles open, in case it is watched again. Default 2 s. */
-  releaseGraceMs?: number
-  /** Run `fn` on a later event-loop turn: each OS close of a released root gets a turn of its own. Default: setImmediate. */
-  yieldTurn?: (fn: () => void) => void
 }
 
 export const DEFAULT_THROTTLE_MS = 1000
-export const DEFAULT_RELEASE_GRACE_MS = 2000
 
 /** Paths whose churn says nothing about the repo's git status but can produce thousands of events a
  *  second: dependency and build folders, `.git` (it has its own dedicated watcher, and letting the
@@ -111,13 +95,10 @@ export function isIgnoredGitPath(filename: string): boolean {
 }
 
 interface RepoWatch {
-  /** 0: parked (in its grace period) or released. Either way it delivers nothing. */
   refs: number
   watchers: WatchHandle[]
   gate: RunGate
   filter: IgnoreFilter
-  /** The grace timer while parked. */
-  grace: ReturnType<typeof setTimeout> | null
 }
 
 export interface GitWatcherRegistry {
@@ -144,81 +125,19 @@ async function readGitmodulePaths(root: string): Promise<string[]> {
   }
 }
 
-/** A log that says each distinct thing once: a failure that repeats on every call is one line, not a flood.
- *  Bounded: after 64 distinct lines it starts over, so a long session still hears about a cause again. */
-export function createOnceLog(log: ((msg: string) => void) | undefined): (key: string, msg: string) => void {
-  const seen = new Set<string>()
-  return (key, msg) => {
-    if (seen.has(key)) return
-    if (seen.size >= 64) seen.clear()
-    seen.add(key)
-    try { log?.(msg) } catch { /* a log that throws must not turn a handled failure into an unhandled one */ }
-  }
-}
-
-/** A failure's reason in words. Total: a value that cannot be put into words (String() throws on it, or reading its
- *  message does) reads as a fixed text, so reporting a failure can never change the outcome of what failed. */
-const reasonOf = (e: unknown): string => {
-  try { return String(e instanceof Error ? e.message : e) } catch { return '[unprintable reason]' }
-}
-
 export function createGitWatcherRegistry(deps: GitWatcherDeps): GitWatcherRegistry {
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
   const clearTimer = deps.clearTimer ?? ((t) => clearTimeout(t))
   const throttleMs = deps.throttleMs ?? DEFAULT_THROTTLE_MS
   const readSubmodules = deps.readSubmodulePaths ?? readGitmodulePaths
-  const graceMs = deps.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS
-  const yieldTurn = deps.yieldTurn ?? ((fn) => { setImmediate(fn) })
   const repos = new Map<string, RepoWatch>()
-  /** One closer per OS handle of every released root, run one per turn. */
-  const closing: Array<() => void> = []
-  let turnQueued = false
-  const warnOnce = createOnceLog(deps.log)
 
   function fire(root: string): void {
     try { deps.onChange(root) } catch { /* a listener must not take the watcher down */ }
   }
 
-  function makeGate(root: string): RunGate {
-    return createRunGate({
-      mode: 'leading',
-      windowMs: throttleMs,
-      setTimer,
-      clearTimer: (t) => clearTimer(t as ReturnType<typeof setTimeout>),
-      now: deps.now,
-      label: `git ${root}`,
-      log: deps.log,
-      run: () => fire(root),
-    })
-  }
-
-  function runQuietly(close: () => void): void {
-    try { close() } catch { /* already closed, or its directory is gone */ }
-  }
-
-  function closeNext(): void {
-    turnQueued = false
-    const next = closing.shift()
-    if (next) runQuietly(next)
-    queueTurn()
-  }
-
-  function queueTurn(): void {
-    if (turnQueued || closing.length === 0) return
-    turnQueued = true
-    yieldTurn(closeNext)
-  }
-
-  function release(root: string, w: RepoWatch): void {
-    w.grace = null
-    repos.delete(root)
-    w.filter.close()
-    for (const h of w.watchers) closing.push(...(h.detach?.() ?? [() => h.close()]))
-    queueTurn()
-  }
-
   function open(
-    w: RepoWatch,
+    gate: RunGate,
     target: string,
     recursive: boolean,
     ignore: (name: string, event: string) => boolean,
@@ -227,12 +146,11 @@ export function createGitWatcherRegistry(deps: GitWatcherDeps): GitWatcherRegist
     try {
       // persistent:false — a file watcher must never be the reason the process stays alive.
       return deps.watch(target, { recursive, persistent: false }, (event, filename) => {
-        if (w.refs === 0) return // parked or released: nobody is listening
         if (filename) {
           const name = typeof filename === 'string' ? filename : filename.toString()
           if (ignore(name, event)) return
         }
-        w.gate.note({ priority })
+        gate.note({ priority })
       })
     } catch {
       // ENOSPC (inotify limit), ENOENT (not a repo), EPERM, or a platform without recursive watch.
@@ -244,131 +162,50 @@ export function createGitWatcherRegistry(deps: GitWatcherDeps): GitWatcherRegist
   return {
     add(root) {
       const existing = repos.get(root)
-      if (existing) {
-        if (existing.refs === 0) {
-          // Parked: take it back as it is, handles and all. Its gate was disposed when it was parked.
-          clearTimer(existing.grace!)
-          existing.grace = null
-          existing.gate = makeGate(root)
-        }
-        existing.refs++
-        return
-      }
+      if (existing) { existing.refs++; return }
       const filter = createIgnoreFilter({ root, probeNested: deps.probeNested })
-      const w: RepoWatch = { refs: 1, watchers: [], gate: makeGate(root), filter, grace: null }
+      const gate = createRunGate({
+        mode: 'leading',
+        windowMs: throttleMs,
+        setTimer,
+        clearTimer: (t) => clearTimer(t as ReturnType<typeof setTimeout>),
+        now: deps.now,
+        label: `git ${root}`,
+        log: deps.log,
+        run: () => fire(root),
+      })
+      const watchers: WatchHandle[] = []
       // `.git` events are the low-volume ones that say the answer changed: they get priority.
-      const gitDir = open(w, joinPath(root, '.git'), true, isIgnoredGitPath, true)
-      if (gitDir) w.watchers.push(gitDir)
-      const tree = open(w, root, true, (name, event) => filter.shouldIgnore(name, event), false)
-      if (tree) w.watchers.push(tree)
-      repos.set(root, w)
-      // Submodules stay watched. Asked once, async, and only matters once a nested repo is learned. The root is
-      // registered by now, so nothing below may throw out of add: a ref the caller never got would never go.
-      try {
-        void readSubmodules(root).then(
-          (paths) => { if (repos.get(root)?.filter === filter) filter.setKeep(paths) },
-          () => { /* no list: every nested repository is ignored */ },
-        )
-      } catch { /* no list: every nested repository is ignored */ }
+      const gitDir = open(gate, joinPath(root, '.git'), true, isIgnoredGitPath, true)
+      if (gitDir) watchers.push(gitDir)
+      const tree = open(gate, root, true, (name, event) => filter.shouldIgnore(name, event), false)
+      if (tree) watchers.push(tree)
+      repos.set(root, { refs: 1, watchers, gate, filter })
+      // Submodules stay watched. Asked once, async, and only matters once a nested repo is learned.
+      void readSubmodules(root).then(
+        (paths) => { if (repos.get(root)?.filter === filter) filter.setKeep(paths) },
+        () => { /* no list: every nested repository is ignored */ },
+      )
     },
     remove(root) {
       const w = repos.get(root)
-      if (!w || w.refs === 0) return
+      if (!w) return
       w.refs--
       if (w.refs > 0) return
-      // Park: no event is delivered from now on (its pending throttle window goes with the gate), and no OS
-      // handle is closed on this turn.
       w.gate.dispose()
-      try {
-        w.grace = setTimer(() => release(root, w), graceMs)
-      } catch (e) {
-        // No timer, no grace: let it go now (still one OS close per turn), never leave it parked for good.
-        warnOnce(`grace:${reasonOf(e)}`, `git watch: no grace timer for ${root} (${reasonOf(e)}); released at once`)
-        release(root, w)
-      }
+      w.filter.close()
+      for (const fsw of w.watchers) { try { fsw.close() } catch { /* already closed */ } }
+      repos.delete(root)
     },
     closeAll() {
-      // Quit: everything at once, each handle exactly once (closers already queued run here, not later).
-      for (const w of repos.values()) {
-        if (w.grace !== null) clearTimer(w.grace)
-        w.grace = null
-        w.refs = 0
-        w.gate.dispose()
-        w.filter.close()
-        for (const h of w.watchers) runQuietly(() => h.close())
+      for (const root of [...repos.keys()]) {
+        const w = repos.get(root)!
+        w.refs = 1
+        this.remove(root)
       }
-      repos.clear()
-      for (const close of closing.splice(0)) runQuietly(close)
     },
-    watchedRoots() { return [...repos].filter(([, w]) => w.refs > 0).map(([root]) => root) },
-    isWatching(root) {
-      const w = repos.get(root)
-      return w !== undefined && w.refs > 0 && w.watchers.length > 0
-    },
-  }
-}
-
-/** What main keeps per cwd a panel asked to watch (git:watch / git:unwatch). */
-export interface CwdWatchTable {
-  /** Resolve `cwd` to its repository root and hold one ref on that root's watch. Null: not a repository. */
-  watch(cwd: string): Promise<string | null>
-  /** Give back one ref taken by watch(cwd). Null: nothing was held for it. */
-  unwatch(cwd: string): Promise<string | null>
-}
-
-/**
- * The renderer sends one git:watch and one git:unwatch per cwd per mount, and a pane that remounts while its
- * first watch is still resolving sends watch, unwatch, watch back to back. Each cwd's requests therefore run
- * one after another, in the order they arrived (an unwatch waits for the watch before it to resolve), and each
- * is counted: two windows on one cwd hold two refs. Without the order, the unwatch finds nothing yet, the
- * second watch adds a second ref, and the repository's handles are never closed.
- */
-export function createCwdWatchTable(deps: {
-  resolveRoot: (cwd: string) => Promise<string | null>
-  registry: Pick<GitWatcherRegistry, 'add' | 'remove'>
-  /** Where a registry failure is reported: once per cause (createOnceLog). */
-  log?: (msg: string) => void
-}): CwdWatchTable {
-  const held = new Map<string, { refs: number; root: string }>()
-  const warnOnce = createOnceLog(deps.log)
-  const failed = (op: string, root: string, e: unknown): void =>
-    warnOnce(`${op}:${reasonOf(e)}`, `git watch: ${op} ${root} failed (${reasonOf(e)})`)
-  const tails = new Map<string, Promise<void>>()
-
-  function inOrder<T>(cwd: string, op: () => Promise<T> | T): Promise<T> {
-    const run = (tails.get(cwd) ?? Promise.resolve()).then(op)
-    const tail = Promise.allSettled([run]).then(() => undefined) // settles either way: one failure never stops the cwd's queue
-    tails.set(cwd, tail)
-    void tail.then(() => { if (tails.get(cwd) === tail) tails.delete(cwd) })
-    return run
-  }
-
-  return {
-    watch(cwd) {
-      if (!cwd) return Promise.resolve(null)
-      return inOrder(cwd, async () => {
-        const cur = held.get(cwd)
-        if (cur) { cur.refs++; return cur.root }
-        let root: string | null
-        try { root = await deps.resolveRoot(cwd) } catch { root = null }
-        if (!root) return null
-        try { deps.registry.add(root) } catch (e) { failed('add', root, e); return null } // nothing held
-        held.set(cwd, { refs: 1, root })
-        return root
-      })
-    },
-    unwatch(cwd) {
-      return inOrder(cwd, () => {
-        const cur = held.get(cwd)
-        if (!cur) return null
-        cur.refs--
-        if (cur.refs === 0) {
-          held.delete(cwd)
-          try { deps.registry.remove(cur.root) } catch (e) { failed('remove', cur.root, e) } // let go either way
-        }
-        return cur.root
-      })
-    },
+    watchedRoots() { return [...repos.keys()] },
+    isWatching(root) { return (repos.get(root)?.watchers.length ?? 0) > 0 },
   }
 }
 

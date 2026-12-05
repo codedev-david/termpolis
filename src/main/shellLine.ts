@@ -35,17 +35,6 @@ export function setLineOutputEnd(fn: (id: string) => number): void {
   outputEnd = fn
 }
 
-/** A write a launch's wait for its prompt does not count as typed (terminalManager.ts noteTerminalWritten, OF-6): nothing, or focus
- *  reports and nothing else. Reports reach no shell's line (FOCUS_ONLY above) and draw no prompt, so counted, one sent as the user
- *  clicks away while an agent starts left the prompt stale for good, and the launch timed out at its stall card.
- *  Answers to queries are counted on purpose, unlike writeEnds: since TERMQUERY none passes the two places that count (the pane
- *  answers no query, TerminalPane.tsx swallowQueries, and the models write theirs straight to the pty: ptyHost.ts, and
- *  answerHostClient.ts deliver through terminalManager.ts's sink), so a write shaped like one there is the user's, a key that makes
- *  that shape (Shift+F3 is ESC [ 1 ; 2 R) or a paste, and needs a new prompt like any other. Anything not a string is counted too. */
-export function focusOnly(data: unknown): boolean {
-  return typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))
-}
-
 /** What a write does to the shell's line: null where it is no input to it (nothing, the terminal's own answer to a query: the
  *  cursor's position, device attributes; a focus report), else whether it ends in an Enter or a Ctrl+C. */
 export function writeEnds(data: unknown): boolean | null {
