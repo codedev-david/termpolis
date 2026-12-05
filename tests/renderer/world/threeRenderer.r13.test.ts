@@ -6,6 +6,7 @@
 // in an owned slot, none left after dispose.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { GCProfiler, getHeapStatistics } from 'node:v8'
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
@@ -119,6 +120,105 @@ function bigWorld(floors: number, over: Partial<Opts>): ThreeRenderer {
   return r
 }
 
+/**
+ * R13CPU instrumentation (test-only, never a gate; branch wip/r13cpu-instr, never merged): one timed task of the framing
+ * taken apart. i: the task's index (0 = the framing's own task, then each slice). cpu: the thread's CPU time in the task
+ * (the reading the bar is on). wall: its wall time. gc: main-thread GC pause time inside it (v8.GCProfiler, ms) and gcs
+ * the number of GCs. units: the work units its steps spent (lookStep), steps how many. stepCpu, stepWall: the most CPU
+ * and wall time any one step took (the first counted from the task's start). pre: CPU before the first step ended.
+ * post: CPU after the last step ended. ics: the process's involuntary context switches during the task.
+ */
+type TaskCost = { i: number; cpu: number; wall: number; gc: number; gcs: number; units: number; steps: number; stepCpu: number; stepWall: number; pre: number; post: number; ics: number }
+
+/**
+ * The framing in the 1002-building all-miss world at `floors` floors, each task timed on the thread's CPU clock: the
+ * harness's performance.now is moved on by the thread's own CPU time inside the task, so the search's deadline reads
+ * that clock too. Only the framing's task and each slice's task are timed (the frames between are not).
+ */
+function framingCost(floors: number): TaskCost[] {
+  let cur: TaskCost | null = null
+  let cpuAt = (): number => 0
+  let wallAt = (): number => 0
+  let lastCpu = 0
+  let lastWall = 0
+  const r = bigWorld(floors, { lookStep: (u) => {
+    if (!cur) return
+    const c = cpuAt()
+    const w = wallAt()
+    if (cur.steps === 0) cur.pre = c
+    cur.units += u
+    cur.steps++
+    cur.stepCpu = Math.max(cur.stepCpu, c - lastCpu)
+    cur.stepWall = Math.max(cur.stepWall, w - lastWall)
+    lastCpu = c
+    lastWall = w
+  } })
+  fakeTimers()
+  const hit = allMiss()
+  const clock = vi.mocked(performance.now)
+  const fake = clock.getMockImplementation() as () => number
+  const tasks: TaskCost[] = []
+  const timed = (fn: () => void): void => {
+    const t: TaskCost = { i: tasks.length, cpu: 0, wall: 0, gc: 0, gcs: 0, units: 0, steps: 0, stepCpu: 0, stepWall: 0, pre: 0, post: 0, ics: 0 }
+    const ics = process.resourceUsage().involuntaryContextSwitches
+    const gc = new GCProfiler() // one a task: a stopped profiler does not start again
+    gc.start()
+    const start = process.threadCpuUsage()
+    const wall0 = process.hrtime.bigint()
+    const since = (): number => {
+      const { user, system } = process.threadCpuUsage(start)
+      return (user + system) / 1000
+    }
+    cpuAt = since
+    wallAt = () => Number(process.hrtime.bigint() - wall0) / 1e6
+    lastCpu = 0
+    lastWall = 0
+    cur = t
+    clock.mockImplementation(() => fake() + since())
+    try {
+      fn()
+      t.cpu = since()
+      t.wall = wallAt()
+    } finally {
+      clock.mockImplementation(fake)
+      cur = null
+      const stats = gc.stop()?.statistics ?? []
+      t.gc = stats.reduce((a, g) => a + g.cost, 0) / 1000
+      t.gcs = stats.length
+      t.ics = process.resourceUsage().involuntaryContextSwitches - ics
+    }
+    t.post = t.steps ? t.cpu - lastCpu : 0
+    tasks.push(t)
+  }
+  try {
+    timed(() => { void r.frame(['e'], true) })
+    for (let i = 0; i < 400; i++) {
+      h.frames.step()
+      if (!vi.getTimerCount()) break
+      timed(() => vi.advanceTimersByTime(1))
+    }
+    return tasks
+  } finally {
+    hit()
+    r.dispose()
+    vi.useRealTimers()
+  }
+}
+
+/** A task over this much CPU is logged whole (the R13CPU stop rule counts them). */
+const R13CPU_OVER_MS = 30
+
+/**
+ * Logs a framing's tasks: for the gate, the reading the bar is on (the same line as before); then one "R13CPU" line with the most
+ * costly task, the first task and every task over R13CPU_OVER_MS taken apart.
+ */
+function logCost(what: string, floors: number, tasks: TaskCost[]): void {
+  const round = (t: TaskCost): Record<string, number> => Object.fromEntries(Object.entries(t).map(([k, v]) => [k, +v.toFixed(3)]))
+  const most = tasks.reduce((a, t) => (t.cpu > a.cpu ? t : a), tasks[0])
+  if (what === 'gate') console.info('Round 13 task thread CPU', { floors, most: Math.max(...tasks.map((t) => t.cpu)), tasks: tasks.length })
+  console.info('R13CPU ' + JSON.stringify({ what, floors, os: process.platform, tasks: tasks.length, most: round(most), first: round(tasks[0]), unitsMost: Math.max(...tasks.map((t) => t.units)), gcMost: Math.max(...tasks.map((t) => t.gc)), over: tasks.filter((t) => t.cpu > R13CPU_OVER_MS).map(round), heapMb: +(getHeapStatistics().used_heap_size / 1048576).toFixed(1), limitMb: +(getHeapStatistics().heap_size_limit / 1048576).toFixed(1) }))
+}
+
 describe('Round 13, LR13-1: a search step does a bounded number of work units', () => {
   // Deterministic: the units each step of the search spent (lookStep), on the 1002-building fixture whose rays all miss
   // (the search tries every look), at 6 and 30 floors a building, the framing searched a step a slice from its start.
@@ -181,43 +281,22 @@ describe('Round 13, LR13-1: a search step does a bounded number of work units', 
 
   it('Codex R13 High (taskCost.test.ts:23): a framing in the 1002-building all-miss world at 6 and 30 floors takes under 50 ms of thread CPU in any task', () => {
     // A real thread-CPU measurement: the harness's clock moved on by the thread's own CPU time inside each task.
+    // Windows: coarse: catches regressions over about 47 ms, cannot resolve 16 vs 31. Its thread clock (GetThreadTimes)
+    // counts in ticks of about 15.6 ms, so every reading there is 31 or 32 and the bar can only fail above 3 ticks; the
+    // fine-grained evidence for the bar comes from ubuntu and macOS.
     for (const floors of [6, 30]) {
-      const r = bigWorld(floors, {})
-      fakeTimers()
-      const hit = allMiss()
-      const clock = vi.mocked(performance.now)
-      const fake = clock.getMockImplementation() as () => number
-      const costs: number[] = []
-      const timed = (fn: () => void): void => {
-        const start = process.threadCpuUsage()
-        const since = (): number => {
-          const { user, system } = process.threadCpuUsage(start)
-          return (user + system) / 1000
-        }
-        clock.mockImplementation(() => fake() + since())
-        try {
-          fn()
-          costs.push(since())
-        } finally {
-          clock.mockImplementation(fake)
-        }
-      }
-      try {
-        timed(() => { void r.frame(['e'], true) })
-        for (let i = 0; i < 400; i++) {
-          h.frames.step()
-          if (!vi.getTimerCount()) break
-          timed(() => vi.advanceTimersByTime(1))
-        }
-        console.info('Round 13 task thread CPU', { floors, most: Math.max(...costs), tasks: costs.length })
-        expect(Math.max(...costs), `${floors} floors`).toBeLessThan(50)
-      } finally {
-        hit()
-        r.dispose()
-        vi.useRealTimers()
-      }
+      const tasks = framingCost(floors)
+      logCost('gate', floors, tasks)
+      expect(Math.max(...tasks.map((t) => t.cpu)), `${floors} floors`).toBeLessThan(50)
     }
   }, 240_000)
+
+  it('R13CPU diagnostic, never a gate: the same framing twice more at each floor count, every task taken apart and logged', () => {
+    // Test-only instrumentation (wip/r13cpu-instr): more framings a run, warm, so a rare slow task is caught taken apart.
+    for (let n = 1; n <= 2; n++) {
+      for (const floors of [6, 30]) logCost(`repeat ${n}`, floors, framingCost(floors))
+    }
+  }, 600_000)
 })
 
 describe('Round 13, LR13-2: the pose version is derived', () => {
