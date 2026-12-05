@@ -6,13 +6,16 @@
 // in an owned slot, none left after dispose.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { setFlagsFromString as r13gcFlags, getHeapStatistics as r13gcHeap } from 'node:v8'
+import { runInNewContext as r13gcCtx } from 'node:vm'
+import { setImmediate as r13gcTick } from 'node:timers'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
-import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { createThreeRenderer as r13gcCreate, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { BUFFER_SETTLE_MS, LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import {
-  bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, measureHook, resizeHost, sceneOf, searchesBegun, smallText, withData, withHarness, worldOf,
+  bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, gpu, measureHook, resizeHost, sceneOf, searchesBegun, smallText, withData, withHarness, worldOf,
 } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
@@ -21,6 +24,49 @@ vi.mock('three/examples/jsm/postprocessing/RenderPass.js', async () => ({ Render
 vi.mock('three/examples/jsm/postprocessing/UnrealBloomPass.js', async () => ({ UnrealBloomPass: (await import('./threeHarness')).FakeUnrealBloomPass }))
 vi.mock('three/examples/jsm/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./threeHarness')).FakeOutputPass }))
 
+// R13GC (the ~900 MB decisive check, lead-approved, test-only, side branch, never merges). WeakRefs to every renderer
+// root this file's tests create and every scene the fake GPU drew; after each test, as the harness leaves it, gc()
+// twice with a tick between, then deref() (reading R1); then the known test-side holders dropped (vi.clearAllMocks(),
+// the landing commit's clear, and gpu.reset() + measureHook.run = null, the next beforeEach's reset) and read again
+// (reading R2). This afterEach is registered before withHarness() so it runs after the harness's (hooks: 'stack').
+r13gcFlags('--expose-gc')
+const r13gc = r13gcCtx('gc') as () => void
+type R13GcRef = { i: number; kind: 'root' | 'scene' | 'gl'; ref: WeakRef<object> }
+const r13gcRefs: R13GcRef[] = []
+let r13gcI = 0
+const r13gcSeen = new WeakSet<object>()
+const r13gcAdd = (kind: R13GcRef['kind'], o: object): void => { if (!r13gcSeen.has(o)) { r13gcSeen.add(o); r13gcRefs.push({ i: r13gcI, kind, ref: new WeakRef(o) }) } }
+const createThreeRenderer: typeof r13gcCreate = (...a) => { const r = r13gcCreate(...a); r13gcAdd('root', r); return r }
+const r13gcMb = (b: number): number => Math.round(b / 1048576 * 10) / 10
+const r13gcFull = async (): Promise<void> => { r13gc(); await new Promise<void>((done) => { r13gcTick(done) }); r13gc() }
+const r13gcLive = (): Record<string, number> => {
+  const n: Record<string, number> = { ownRoot: 0, ownScene: 0, ownGl: 0, earlierRoot: 0, earlierScene: 0, earlierGl: 0 }
+  const at: number[] = []
+  for (const x of r13gcRefs) {
+    if (x.ref.deref() === undefined) continue
+    const k = (x.i === r13gcI ? 'own' : 'earlier') + x.kind[0].toUpperCase() + x.kind.slice(1)
+    n[k]++
+    if (x.i !== r13gcI && !at.includes(x.i)) at.push(x.i)
+  }
+  return { ...n, earlierFrom: at.slice(0, 12) as unknown as number }
+}
+afterEach(async (ctx) => {
+  for (const g of gpu.renderers) { r13gcAdd('gl', g); for (const d of g.renders) r13gcAdd('scene', d.scene) }
+  for (const p of gpu.renderPasses) r13gcAdd('scene', (p as unknown as { scene: object }).scene)
+  await r13gcFull()
+  const r1 = r13gcLive()
+  vi.clearAllMocks()
+  gpu.reset()
+  measureHook.run = null
+  await r13gcFull()
+  const r2 = r13gcLive()
+  const mem = process.memoryUsage()
+  console.log(`R13GC ${JSON.stringify({
+    i: r13gcI, test: ctx.task.name.slice(0, 70), refs: r13gcRefs.length, r1, r2,
+    heapAfterGc: r13gcMb(mem.heapUsed), limit: r13gcMb(r13gcHeap().heap_size_limit), rss: r13gcMb(mem.rss),
+  })}`)
+  r13gcI++
+})
 const h = withHarness()
 type Opts = typeof DEFAULT_OPTS
 type Cam = ReturnType<ThreeRenderer['getCamera']>
