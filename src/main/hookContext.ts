@@ -51,3 +51,28 @@ export function joinWithin(handoff: string, primer: string | null, budget: numbe
   const rest = fitPrimer(primer, budget - contextSize(handoff) - contextSize('\n\n'))
   return rest ? `${handoff}\n\n${rest}` : handoff
 }
+
+/**
+ * LEANMODE (1.64.0): the handoff whole and first, then the lean rule whole if it fits after it, then as much of the
+ * digest as fits in what is left of `budget`, each after a blank line. The rule is never cut: it comes whole or not
+ * at all, and never at the handoff's cost. With no rule this is joinWithin; with neither, fitPrimer.
+ */
+export function joinWithin3(handoff: string | null, lean: string | null, primer: string | null, budget: number = HOOK_CONTEXT_BUDGET): string | null {
+  const head: string[] = []
+  let used = 0
+  if (handoff) {
+    head.push(handoff)
+    used += contextSize(handoff)
+  }
+  if (lean) {
+    const add = (head.length ? contextSize('\n\n') : 0) + contextSize(lean)
+    if (used + add <= budget) {
+      head.push(lean)
+      used += add
+    }
+  }
+  if (!head.length) return fitPrimer(primer, budget)
+  const out = head.join('\n\n')
+  const rest = fitPrimer(primer, budget - used - contextSize('\n\n'))
+  return rest ? `${out}\n\n${rest}` : out
+}
