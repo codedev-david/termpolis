@@ -253,10 +253,12 @@ const FLOOR_W = 5
 export const BUFFER_SETTLE_MS = 150
 // RZAB3, NEVER LANDS (OPENDIFF, symmetric in both arms): each settle task's and each search slice's own ms, from the
 // task's first line to its last (a slice's ms takes in the job's completion: keepSearch, the refit and wake).
-type Rz3 = { tasks: Array<{ kind: 'settle' | 'slice'; start: number; ms: number; job: number; last: boolean }>; jobs: { started: number; done: number; staleSlices: number }; pending: () => boolean; ray: { calls: number; cands: number; ms: number; pruned: number; chunkMiss: number }; cam: Float64Array }
+type Rz3 = { tasks: Array<{ kind: 'settle' | 'slice'; start: number; ms: number; job: number; last: boolean; fits?: number; fitMs?: number; ratioMs?: number; setSizeMs?: number; composerMs?: number }>; jobs: { started: number; done: number; staleSlices: number }; pending: () => boolean; ray: { calls: number; cands: number; ms: number; pruned: number; chunkMiss: number }; cam: Float64Array; fit: RzFit }
+/** SETTLEFREEZE fitBuffer stamp (never lands): wall ms summed over every fitBuffer call, and its parts. */
+type RzFit = { n: number; ms: number; ratioMs: number; setSizeMs: number; composerMs: number }
 function rz3(): Rz3 {
   const g = globalThis as unknown as { __rz3?: Rz3 }
-  if (!g.__rz3) g.__rz3 = { tasks: [], jobs: { started: 0, done: 0, staleSlices: 0 }, pending: () => false, ray: { calls: 0, cands: 0, ms: 0, pruned: 0, chunkMiss: 0 }, cam: new Float64Array(8) }
+  if (!g.__rz3) g.__rz3 = { tasks: [], jobs: { started: 0, done: 0, staleSlices: 0 }, pending: () => false, ray: { calls: 0, cands: 0, ms: 0, pruned: 0, chunkMiss: 0 }, cam: new Float64Array(8), fit: { n: 0, ms: 0, ratioMs: 0, setSizeMs: 0, composerMs: 0 } }
   return g.__rz3
 }
 /** A changed part's outline shell is this much larger than the building. */
@@ -2641,16 +2643,28 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * old size needs, too), one that goes up does so after.
    */
   const fitBuffer = (): void => {
+    const rzF = rz3().fit // SETTLEFREEZE fitBuffer stamp, never lands
+    const rzF0 = performance.now()
     breakChain() // a new buffer: the next frames redraw at its size
     if (budgetPixels !== null) shrinkScale = Math.min(1, Math.sqrt(budgetPixels / Math.max(1, fullRatio() ** 2 * width * height)))
     const ratio = pixelRatio()
+    let rzT = performance.now()
     setRatio(Math.min(ratio, bufferRatio(shown.ratio, shown.width, shown.height, bufferCap)))
+    rzF.ratioMs += performance.now() - rzT
     shown.width = width
     shown.height = height
+    rzT = performance.now()
     renderer.setSize(width, height)
+    rzF.setSizeMs += performance.now() - rzT
+    rzT = performance.now()
     composer?.setSize(width, height)
+    rzF.composerMs += performance.now() - rzT
+    rzT = performance.now()
     setRatio(ratio)
+    rzF.ratioMs += performance.now() - rzT
     fitShrunk()
+    rzF.ms += performance.now() - rzF0
+    rzF.n++
   }
   /**
    * Chromium gives a smaller drawing buffer, without an error, when it cannot allocate the one asked for (look spec
@@ -2719,13 +2733,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     rz3().pending = () => settleTimer !== null
     settleTimer = setTimeout(() => {
       const rz0 = performance.now()
+      const rzF = rz3().fit
+      const rzF1 = { n: rzF.n, ms: rzF.ms, ratioMs: rzF.ratioMs, setSizeMs: rzF.setSizeMs, composerMs: rzF.composerMs }
       try {
       settleTimer = null
       if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
       settleCheck()
       wake()
       } finally {
-        rz3().tasks.push({ kind: 'settle', start: rz0, ms: performance.now() - rz0, job: 0, last: false })
+        rz3().tasks.push({ kind: 'settle', start: rz0, ms: performance.now() - rz0, job: 0, last: false, fits: rzF.n - rzF1.n, fitMs: rzF.ms - rzF1.ms, ratioMs: rzF.ratioMs - rzF1.ratioMs, setSizeMs: rzF.setSizeMs - rzF1.setSizeMs, composerMs: rzF.composerMs - rzF1.composerMs })
       }
     }, BUFFER_SETTLE_MS)
   }
