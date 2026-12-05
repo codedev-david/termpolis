@@ -1147,6 +1147,114 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
     }
   })
 
+  /**
+   * The lead's ruling on the equivalent mutants (framed-no-recheck, quiet-no-changes, quiet-no-flying), test 2: from the
+   * rest (restAt set, nothing holding it off, the loop asleep), each start site ends the rest in the act's own task,
+   * before any frame runs. r13's table of start sites names these rows (and r15wake's, for the flights). A panel's
+   * change is shown to reach the look's check (lineShot's search under way: 'looking'), the rest by what holds it off.
+   */
+  // A2.1 FROM-REST ROWS
+  it.each<[string, (c: Ctx) => void, string | null]>([
+    ['reframe', (c) => c.r.setCardReserve(380, 100), 'looking'],
+    ['the resize observer', (c) => c.resize(700), null],
+    ['keepGhosts', (c) => c.r.keepGhosts(['p']), null],
+    ['animateChanges', (c) => c.r.animateChanges({ rise: ['p'], pulse: ['q'] }), null],
+  ])("A2.1 start sites, %s from the rest: restAt null in the act's own task, before any frame", (_, act, holds) => {
+    const c = base()
+    try {
+      sleep(c.r)
+      expect(c.r.motionState().restAt, 'at rest before the act').not.toBeNull()
+      expect(held(c.r)).toBeNull()
+      const at = drawn(c.r)
+      act(c)
+      expect(drawn(c.r), 'nothing drawn in the act').toBe(at)
+      expect(c.r.motionState().restAt, "the rest ended in the act's own task").toBeNull()
+      if (holds) expect(held(c.r)).toBe(holds)
+    } finally {
+      c.r.dispose()
+      vi.useRealTimers()
+    }
+  })
+  // A2.1 END OF ROWS
+
+  /**
+   * The same ruling, for the start sites reached only with the rest already ended: a search's (lookSlice's settle,
+   * aimAt's refit, the rig's glide), a framing's flight or search (draw's and setExploded's reissue) and a settle's (its
+   * own re-arm and check, onRatio's and setTier's settle put off). Through every frame and task of each, and after each
+   * act, whatever of a search, a flight, a settle or a change holds the rest off, restAt is null.
+   */
+  interface Watch { seen: Record<string, number>; check: (what: string) => void; step: (n: number, what: string) => void }
+  const watchEnded = (c: Ctx): Watch => {
+    const seen: Record<string, number> = {}
+    const check = (what: string): void => {
+      const m = c.r.motionState()
+      if (m.restHeld === 'looking' || m.restHeld === 'flight' || m.restHeld === 'settle' || m.restHeld === 'changes') {
+        seen[m.restHeld] = (seen[m.restHeld] ?? 0) + 1
+        expect(m.restAt, `${what}: held by ${m.restHeld}`).toBeNull()
+      }
+    }
+    const step = (n: number, what: string): void => {
+      for (let i = 0; i < n; i++) {
+        h.frames.step()
+        check(`${what}, frame ${i}`)
+        vi.advanceTimersByTime(1)
+        check(`${what}, task ${i}`)
+      }
+    }
+    return { seen, check, step }
+  }
+
+  // A2.1 ENDED ROWS
+  it.each<[string, () => Ctx, (c: Ctx, w: Watch) => void, string]>([
+    ['a search under way', () => searching(), (c, w) => {
+      w.check('searching')
+      w.step(5, 'the search')
+      c.r.draw(model(), smallText(), false) // draw's reissue: the framing searching
+      w.check('draw')
+      w.step(5, 'after draw')
+      c.r.setExploded('p') // setExploded's reissue
+      w.check('setExploded')
+      for (let i = 0; i < 20000 && held(c.r) === 'looking'; i++) w.step(1, 'to its end')
+    }, 'looking'],
+    ['a flight under way', () => base({}, false), (c, w) => {
+      void c.r.frame(['p'], false)
+      w.check('frame')
+      w.step(3, 'the flight')
+      c.r.draw(model(), smallText(), false) // draw's reissue: the framing flying
+      w.check('draw')
+      w.step(3, 'after draw')
+      c.r.setExploded('p') // setExploded's reissue
+      w.check('setExploded')
+      for (let i = 0; i < 3000 && held(c.r) !== null; i++) w.step(1, 'to its end')
+    }, 'flight'],
+    ['a settle pending', () => base(), (c, w) => {
+      c.resize(700)
+      w.check('resized')
+      for (let i = 0; i < 20; i++) {
+        h.frames.step() // frames alone: the settle waits for its time
+        w.check(`frame alone ${i}`)
+      }
+      c.ratio() // onRatio, the settle owed: put off
+      w.check('onRatio')
+      c.r.setTier('low') // setTier, the settle owed: put off
+      w.check('setTier')
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS) // the fit, and the check armed in a task of its own
+      w.check('the fit')
+      w.step(400, 'the check and after')
+    }, 'settle'],
+  ])("A2.1 start sites reached only with the rest ended, %s: restAt null whenever a search, a flight, a settle or a change holds the rest off", (_, arrange, act, holds) => {
+    const c = arrange()
+    try {
+      const w = watchEnded(c)
+      act(c, w)
+      expect(w.seen[holds] ?? 0, `the row was held by ${holds}`).toBeGreaterThan(0)
+    } finally {
+      c.r.dispose()
+      vi.useRealTimers()
+    }
+  })
+  // A2.1 END OF ROWS
+
   it('a hand on the camera too small for the controls to see, during a search with the loop running: the search drops, framed on a frame after it, never on one before', () => {
     const c = searching(false)
     try {

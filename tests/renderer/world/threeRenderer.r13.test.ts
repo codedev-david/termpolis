@@ -316,10 +316,12 @@ describe('Round 13, LR13-2: the pose version is derived', () => {
     }
     walk(root)
     // The only places either name may stand, comments aside: the type's fields, motionState's own two lines and the
-    // function it calls, and the 2D viewer's still view (noVisual).
+    // function it calls, and the 2D viewer's still view (noVisual). The rest's raw record (motionState's restAt, the
+    // A2.1 ruling's start-site test reads it) is held the same way outside the renderer, whose own state it is: on
+    // noVisual's line only.
     const allowed: Record<string, string[]> = {
       'renderer/src/world/engine/threeRenderer.ts': ['framedAt: number | null', 'restHeld: RestHeld | null', 'framedAt: framingQuiet() ? restAt : null,', 'restHeld: restHeld(),', 'function restHeld(): RestHeld | null {'],
-      'renderer/src/world/engine/createWorldViewer.ts': ['lineLabels: 0, framedAt: 0, restHeld: null,'],
+      'renderer/src/world/engine/createWorldViewer.ts': ['lineLabels: 0, framedAt: 0, restHeld: null, restAt: 0,'],
     }
     const found: Record<string, string[]> = {}
     for (const f of files) {
@@ -327,9 +329,10 @@ describe('Round 13, LR13-2: the pose version is derived', () => {
       const src = raw.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/(^|[^:'"`\\])\/\/[^\n]*/g, (c, pre: string) => pre + ' '.repeat(c.length - pre.length))
       const rel = f.slice(root.length + 1).split('\\').join('/')
       src.split('\n').forEach((line, i) => {
-        if (!/\b(framedAt|restHeld)\b/.test(line)) return
-        // (noVisual's one long line: the two names there, each once, and nowhere else on it)
-        const once = (line.match(/\b(framedAt|restHeld)\b/g) ?? []).length === 2
+        const names = rel.endsWith('threeRenderer.ts') ? /\b(framedAt|restHeld)\b/ : /\b(framedAt|restHeld|restAt)\b/
+        if (!names.test(line)) return
+        // (noVisual's one long line: the three names there, each once, and nowhere else on it)
+        const once = (line.match(new RegExp(names.source, 'g')) ?? []).length === 3
         const ok = (allowed[rel] ?? []).some((a) => (rel.endsWith('createWorldViewer.ts') ? line.includes(a) && once : line.trim() === a))
         expect(ok, `${rel}:${i + 1} reads the rest signal: ${line.trim()}`).toBe(true)
         ;(found[rel] ??= []).push(line.trim())
@@ -1111,5 +1114,112 @@ describe('Round 13: every piece of a search, a step of its own, lands where the 
     const during = land(true)
     expect([after.went, during.went]).toEqual([true, true])
     expect(during.camera).toEqual(after.camera)
+  })
+})
+
+describe("A2.1, the lead's ruling on the equivalent mutants (framed-no-recheck, quiet-no-changes, quiet-no-flying): the start sites, pinned", () => {
+  /**
+   * The three mutants are equivalent only while every start of a flight, a search or check, a settle or a change runs
+   * with the rest already ended (restAt null) in its own task: framedAt's check of framingQuiet, and its flight and
+   * change terms, then add nothing. That rests on this list of start sites. Each is matched by its call and the function
+   * it stands in, never by its line, and each names the rows that reach it: the from-rest rows (r14's and r15wake's
+   * "restAt null in the act's own task") or, for a site reachable only while the rest is already ended, r14's
+   * precondition rows. A site gained or lost fails here, and so asks for that argument to be looked at again.
+   */
+  const FROM_REST_R14 = "restAt null in the act's own task, before any frame (r14)"
+  const FROM_REST_R15 = "restAt null in the act's own task, before any frame (r15wake)"
+  const ENDED = 'reached only with the rest already ended (r14)'
+  const rows = (where: string, ...labels: string[]): string[] => labels.map((l) => `${where}: ${l}`)
+  const SITES: Array<[string, string[]]> = [
+    ['threeRenderer.ts draw: if (open) rig.reissue()', rows(ENDED, 'a search under way', 'a flight under way')],
+    ['threeRenderer.ts shot: const s = shotFor(f.ids, f.around, f.from)', [...rows(FROM_REST_R15, 'frame'), ...rows(FROM_REST_R14, 'reframe')]],
+    ["threeRenderer.ts shotFor: if ('curve' in single) return lineShot(single, from)", rows(FROM_REST_R14, 'reframe')],
+    ['threeRenderer.ts frame: const flight = rig.frame({ ids: [...ids], around, from }, instant)', rows(FROM_REST_R15, 'frame')],
+    ['threeRenderer.ts reframe: rig.refit()', rows(FROM_REST_R14, 'reframe')],
+    ['threeRenderer.ts lookSlice: armSettle()', rows(ENDED, 'a search under way')],
+    ['threeRenderer.ts aimAt: rig.refit()', rows(ENDED, 'a search under way')],
+    ['threeRenderer.ts lineShot: looking = { e, key, run, best: !recheck && !best.shot ? best : null, paused: false, state }', rows(FROM_REST_R14, 'reframe')],
+    ['threeRenderer.ts fitBufferFor: armSettle()', rows(FROM_REST_R14, 'the resize observer')],
+    ["threeRenderer.ts armSettle: arm('settle', () => {", rows(FROM_REST_R14, 'the resize observer')],
+    ['threeRenderer.ts armSettle: armSettle()', rows(ENDED, 'a settle pending')],
+    ["threeRenderer.ts armSettle: arm('settle', () => {", rows(ENDED, 'a settle pending')],
+    ['threeRenderer.ts armSettle: armSettle()', rows(ENDED, 'a settle pending')],
+    ['threeRenderer.ts settleCheck: rig.refit()', rows(ENDED, 'a settle pending')],
+    ['threeRenderer.ts resizeNow: rig.resized()', rows(FROM_REST_R14, 'the resize observer')],
+    ['threeRenderer.ts onRatio: if (owed) armSettle()', rows(ENDED, 'a settle pending')],
+    ['threeRenderer.ts setExploded: if (open) rig.reissue()', rows(ENDED, 'a search under way', 'a flight under way')],
+    ['threeRenderer.ts overview: const flight = rig.overview(instant)', rows(FROM_REST_R15, 'overview')],
+    ['threeRenderer.ts flyTo: const flight = rig.to(pose, instant)', rows(FROM_REST_R15, 'flyTo')],
+    ['threeRenderer.ts keepGhosts: movePose(() => changes.keep(groups, performance.now()))', rows(FROM_REST_R14, 'keepGhosts')],
+    ['threeRenderer.ts animateChanges: movePose(() => changes.start(groups, mats, performance.now()))', rows(FROM_REST_R14, 'animateChanges')],
+    ['threeRenderer.ts setTier: if (owed) armSettle()', rows(ENDED, 'a settle pending')],
+    ['cameraRig.ts fly: flight = { from: deps.current(), to, start: deps.now(), dur: seconds * 1000, done: resolve }', rows(FROM_REST_R15, 'frame', 'overview', 'flyTo')],
+    ['cameraRig.ts glide: void fly(to, false, GLIDE_S)', rows(ENDED, 'a search under way')],
+    ["cameraRig.ts goal: return mode === 'framing' && framing !== null ? deps.shot(framing) : null", rows(FROM_REST_R14, 'reframe', 'the resize observer')],
+    ['cameraRig.ts overview: return fly(deps.home(), instant, OVERVIEW_FLIGHT_S)', rows(FROM_REST_R15, 'overview')],
+    ['cameraRig.ts frame: const to = deps.shot(f)', rows(FROM_REST_R15, 'frame')],
+    ['cameraRig.ts frame: return fly(to, instant, FRAME_FLIGHT_S)', rows(FROM_REST_R15, 'frame')],
+    ['cameraRig.ts to: return fly({ pos: [...pose.pos], target: [...pose.target] }, instant, FRAME_FLIGHT_S)', rows(FROM_REST_R15, 'flyTo')],
+    ['cameraRig.ts refit: const to = goal()', rows(FROM_REST_R14, 'reframe')],
+    ['cameraRig.ts refit: if (to) glide(to)', [...rows(FROM_REST_R14, 'reframe'), ...rows(ENDED, 'a search under way')]],
+    ['cameraRig.ts resized: const to = goal()', rows(FROM_REST_R14, 'the resize observer')],
+    ['cameraRig.ts resized: if (to) glide(to)', rows(FROM_REST_R14, 'the resize observer')],
+    ['cameraRig.ts reissue: const to = deps.shot(framing)', rows(ENDED, 'a search under way', 'a flight under way')],
+    ['cameraRig.ts reissue: glide(to)', rows(ENDED, 'a search under way', 'a flight under way')],
+    ['changeAnimation.ts keep: fades.push({ obj, mats, t0: now })', rows(FROM_REST_R14, 'keepGhosts')],
+    ['changeAnimation.ts start: rises.push({ obj, t0: now })', rows(FROM_REST_R14, 'animateChanges')],
+    ['changeAnimation.ts start: pulses.push({ m: sm, base: sm.emissiveIntensity, t0: now })', rows(FROM_REST_R14, 'animateChanges')],
+  ]
+
+  it("static: every call that starts a flight, a search or check, a settle or a change, by call and the function it stands in, is one of the listed start sites, each with its rows (A2.1 ruling)", () => {
+    const engine = join(__dirname, '../../../src/renderer/src/world/engine')
+    // Comments blanked (r13's rule for the rest signal); the function a line stands in is the first line above it, less
+    // indented, that names one: a function, a const arrow or class-like method, or an object's method or arrow member.
+    const NAMED = [/^function (\w+)\(/, /^const (\w+) = (?:\(|typeof )/, /^(\w+)\([^)]*\)(?:: [\w<>| ]+)? \{$/, /^(\w+): \([^)]*\) => \{$/, /^(\w+)\(\{[^}]*\}\) \{$/, /^(\w+): \(/]
+    const sites = (file: string, re: RegExp): string[] => {
+      const raw = readFileSync(join(engine, file), 'utf8').replace(/\r\n/g, '\n')
+      const lines = raw.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/(^|[^:'"`\\])\/\/[^\n]*/g, (c, pre: string) => pre + ' '.repeat(c.length - pre.length)).split('\n')
+      const out: string[] = []
+      lines.forEach((l, i) => {
+        if (!re.test(l)) return
+        let min = l.search(/\S/)
+        let name = '?'
+        for (let j = i - 1; j >= 0; j--) {
+          const s = lines[j]
+          if (!s.trim()) continue
+          const ind = s.search(/\S/)
+          if (ind >= min) continue
+          min = ind
+          const m = NAMED.map((r) => s.trim().match(r)).find(Boolean)
+          if (m) { name = m[1]; break }
+        }
+        out.push(`${file} ${name}: ${l.trim()}`)
+      })
+      return out
+    }
+    const found = [
+      // The renderer's: the rig's flights and re-aims, a look's search or check (lineShot, and the shot that reaches it),
+      // a settle, a change.
+      ...sites('threeRenderer.ts', /\brig\.(overview|frame|to|refit|resized|reissue)\(|\blooking = \{|(?<!function )\b(lineShot|shotFor)\(|\barmSettle\(\)|\barm\('settle'|\bchanges\.(keep|start)\(/),
+      // The rig's: every flight is made in fly, and reached through glide, goal or the renderer's shot.
+      ...sites('cameraRig.ts', /(^|[^\w.])(fly|glide|goal)\(|deps\.shot\(|\bflight = \{/),
+      // The changes': a rise, a pulse or a fade is a change under way (active counts them).
+      ...sites('changeAnimation.ts', /\b(rises|pulses|fades)\.push\(/),
+    ]
+    expect([...found].sort(), 'the start sites changed: look at the A2.1 equivalence argument again, then this table').toEqual(SITES.map(([s]) => s).sort())
+    // Each site names rows, and each row is in its file under that name.
+    const r14 = readFileSync(join(__dirname, 'threeRenderer.r14.test.ts'), 'utf8')
+    const r15 = readFileSync(join(__dirname, 'threeRenderer.r15wake.test.ts'), 'utf8')
+    for (const [site, covered] of SITES) {
+      expect(covered.length, site).toBeGreaterThan(0)
+      for (const c of covered) {
+        const [where, label] = [c.slice(0, c.indexOf(': ')), c.slice(c.indexOf(': ') + 2)]
+        const src = where === FROM_REST_R15 ? r15 : r14
+        const table = where === ENDED ? '// A2.1 ENDED ROWS' : '// A2.1 FROM-REST ROWS'
+        const at = src.indexOf(table)
+        expect(at, `${site}: ${where} has its table`).toBeGreaterThan(-1)
+        expect(src.slice(at, src.indexOf('// A2.1 END OF ROWS', at)), `${site}: the row "${label}" in ${where}`).toContain(`['${label}',`)
+      }
+    }
   })
 })

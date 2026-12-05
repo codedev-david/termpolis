@@ -154,6 +154,35 @@ describe('Round 15, the lead\'s survivors frame-, overview- and flyto-no-wake: a
       vi.useRealTimers()
     }
   })
+
+  /**
+   * The lead's ruling on the equivalent mutants (framed-no-recheck, quiet-no-changes, quiet-no-flying), test 2: from the
+   * rest (restAt set, nothing holding it off, the loop asleep), a flight's start ends the rest in the act's own task,
+   * before any frame runs. Here the controls' update answers no change, so the start site's own wake is the only one
+   * (start-no-wake drops flyTo's). r13's table of start sites names these rows.
+   */
+  // A2.1 FROM-REST ROWS
+  it.each<[string, (r: ThreeRenderer) => void]>([
+    ['frame', (r) => { void r.frame(['p'], false) }],
+    ['overview', (r) => { void r.overview(false) }],
+    ['flyTo', (r) => { void r.flyTo(TO, false) }],
+  ])("A2.1 start sites, %s from the rest: restAt null in the act's own task, before any frame (start-no-wake)", (_, act) => {
+    const c = calm()
+    try {
+      expect(c.r.motionState().restAt, 'at rest before the act').not.toBeNull()
+      const seen = c.changes()
+      const at = drawn(c.r)
+      act(c.r)
+      expect(c.changes(), "the controls' change, a wake of its own").toBe(seen)
+      expect(drawn(c.r), 'nothing drawn in the act').toBe(at)
+      expect(c.r.motionState().restAt, "the rest ended in the act's own task").toBeNull()
+      expect(held(c.r)).toBe('flight')
+    } finally {
+      c.r.dispose()
+      vi.useRealTimers()
+    }
+  })
+  // A2.1 END OF ROWS
 })
 
 describe("Round 15, the lead's survivor settle-inner-no-wake: a settle's check, in its own task after the fit's, wakes the loop asleep between them", () => {
