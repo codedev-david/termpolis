@@ -18,9 +18,21 @@ const hook = require(join(process.cwd(), 'src', 'mcp-adapter', 'memory-primer-ho
 const N = 'c'.repeat(32)
 
 describe('the memory hook at session start', () => {
-  it('asks for the primer as before when there is no relay', () => {
+  it('asks for the primer as before outside a pane; in a pane with no relay, it names the pane', () => {
     expect(hook.sessionStartArgs('/r', 'startup', {})).toEqual({ cwd: '/r', limit: 12, source: 'session-start' })
-    expect(hook.sessionStartArgs('/r', 'startup', { TERMPOLIS_TERMINAL_ID: 'term-1' })).toEqual({ cwd: '/r', limit: 12, source: 'session-start' })
+    expect(hook.sessionStartArgs('/r', 'startup', { TERMPOLIS_TERMINAL_ID: 'term-1' })).toEqual({ cwd: '/r', limit: 12, source: 'session-start', terminalId: 'term-1' })
+  })
+
+  // T4 run 6: on a profile connected the legacy way (promptHook unset) only SessionStart runs the hook, so it is the
+  // only time main learns which transcript a pane writes. Every source names it.
+  it('names the pane, session and transcript on every source, with no relay nonce', () => {
+    for (const source of ['startup', 'resume', 'clear', 'compact', undefined]) {
+      expect(hook.sessionStartArgs('/r', source, { TERMPOLIS_TERMINAL_ID: 'term-1' }, 'sid-1', '/h/p/sid-1.jsonl')).toEqual({ cwd: '/r', limit: 12, source: 'session-start', terminalId: 'term-1', sessionId: 'sid-1', transcriptPath: '/h/p/sid-1.jsonl' })
+    }
+    // A linked job or a read-only run is not a pane the user works in: nothing named.
+    for (const quiet of [{ TERMPOLIS_LINKED_JOB: 'j1' }, { TERMPOLIS_READ_ONLY_RUN: '1' }]) {
+      expect(hook.sessionStartArgs('/r', 'startup', { TERMPOLIS_TERMINAL_ID: 'term-1', ...quiet }, 'sid-1', '/h/p/sid-1.jsonl')).toEqual({ cwd: '/r', limit: 12, source: 'session-start' })
+    }
   })
 
   it('forwards the relay nonce with the pane id for a new session', () => {
@@ -43,7 +55,7 @@ describe('the memory hook at session start', () => {
     expect(hook.sessionStartArgs('/r', 'startup', env, 'sid-1', 5)).not.toHaveProperty('transcriptPath')
     expect(hook.sessionStartArgs('/r', 'startup', env, 'sid-1', 'x'.repeat(4097))).not.toHaveProperty('transcriptPath')
     expect(hook.sessionStartArgs('/r', 'startup', env, 'sid-1', 'x'.repeat(4096))).toHaveProperty('transcriptPath')
-    expect(hook.sessionStartArgs('/r', 'resume', env, 'sid-1', '/h/p/sid-1.jsonl')).not.toHaveProperty('transcriptPath')
+    expect(hook.sessionStartArgs('/r', 'resume', env, 'sid-1', '/h/p/sid-1.jsonl')).toEqual({ cwd: '/r', limit: 12, source: 'session-start', terminalId: 'term-1', sessionId: 'sid-1', transcriptPath: '/h/p/sid-1.jsonl' })
   })
 
   it('never forwards it on resume, clear or compaction, or without a well-formed pane id and nonce', () => {
@@ -53,13 +65,15 @@ describe('the memory hook at session start', () => {
     for (const env of [
       { TERMPOLIS_RELAY_NONCE: N },
       { TERMPOLIS_TERMINAL_ID: 'a b', TERMPOLIS_RELAY_NONCE: N },
-      { TERMPOLIS_TERMINAL_ID: 'term-1', TERMPOLIS_RELAY_NONCE: 'short' },
-      { TERMPOLIS_TERMINAL_ID: 'term-1', TERMPOLIS_RELAY_NONCE: `${N}$` },
-      { TERMPOLIS_TERMINAL_ID: 'term-1', TERMPOLIS_RELAY_NONCE: 'd'.repeat(65) },
+      { TERMPOLIS_TERMINAL_ID: 'x'.repeat(129), TERMPOLIS_RELAY_NONCE: N },
     ]) {
-      const args = hook.sessionStartArgs('/r', 'startup', env)
-      expect(args).not.toHaveProperty('relayNonce')
-      expect(args).not.toHaveProperty('terminalId')
+      const args = hook.sessionStartArgs('/r', 'startup', env, 'sid-1', '/h/p/sid-1.jsonl')
+      expect(args).toEqual({ cwd: '/r', limit: 12, source: 'session-start' })
+    }
+    // A malformed nonce: the pane is still named, the nonce never.
+    for (const nonce of ['short', `${N}$`, 'd'.repeat(65)]) {
+      const args = hook.sessionStartArgs('/r', 'startup', { TERMPOLIS_TERMINAL_ID: 'term-1', TERMPOLIS_RELAY_NONCE: nonce })
+      expect(args).toEqual({ cwd: '/r', limit: 12, source: 'session-start', terminalId: 'term-1' })
     }
   })
 })

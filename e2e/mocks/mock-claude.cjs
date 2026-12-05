@@ -19,8 +19,9 @@
  *      write_to_terminal's submit waits for, types into, and sends with Enter.
  *   4. MOCK_CLAUDE_RELAY=<dir> (auto-relay.spec.ts, AUTORELAY 1.63.6): a Claude Code session
  *      that keeps a transcript <dir>/<session id>.jsonl the way the real CLI does and runs the
- *      memory hook Termpolis registered in the profile (TERMPOLIS_TEST_AGENT_HOME) at session
- *      start, on each prompt and after `/compact-e2e`, which stands in for a compaction. A
+ *      memory hook Termpolis registered in the profile (TERMPOLIS_TEST_AGENT_HOME), for the events
+ *      it is registered for only, at session start, on each prompt and after `/compact-e2e` and
+ *      `/compact-manual-e2e`, which stand in for an automatic and a typed compaction. A
  *      prompt that asks for memory_write writes a handoff note over MCP and replies with its id.
  *      `--resume <id>` continues that session. Ctrl+C quits. Each start, note and exit is
  *      logged to <dir>/log.jsonl for the spec. A <dir>/dialog-next file gives the next session
@@ -257,13 +258,17 @@ function runAtInputBox() {
 // ───────────────────────────────────────────────────────────────────────────
 // What the automatic fresh session reads is Claude Code's own data, so this stub writes it the way the
 // real CLI does (the shapes relayRealClaude.test.ts checks against real transcripts) and runs the hook
-// Termpolis registered, unchanged, with the same stdin JSON Claude Code gives it:
+// Termpolis registered, unchanged, with the same stdin JSON Claude Code gives it. Like Claude Code, it runs the
+// hook only for the events the profile's settings.json registers it for; an event it is not registered for is
+// logged as hook-skipped (T4 run 6: a legacy ledger registers SessionStart alone, and the relay must work there).
 //   - SessionStart (source startup, or resume with --resume): the hook's additionalContext is written
 //     as the hook_additional_context attachment the receipt looks for.
-//   - each prompt: a user line, the UserPromptSubmit hook (which tells the app this pane's transcript),
-//     then an assistant line that ends the turn.
-//   - `/compact-e2e`: an automatic compaction mid-turn: the boundary and the summary, the PostCompact
-//     hook, then the turn carries on and ends.
+//   - each prompt: a user line, the UserPromptSubmit hook, then an assistant line that ends the turn.
+//   - `/compact-e2e`: an automatic compaction mid-turn: the boundary and the summary, SessionStart with
+//     source compact, the PostCompact hook, then the turn carries on and ends.
+//   - `/compact-manual-e2e`: a /compact typed by the user, in the lines Claude Code 2.1.336 writes for one
+//     (claudeBusyCompact.test.ts): the boundary, the summary, SessionStart with source compact, and the
+//     command's own caveat, name and output lines. No prompt hook runs and no assistant line follows.
 //   - `/context-e2e <n>`: a turn whose request carried n tokens of context, split over all three usage
 //     fields the way a long session's is (1 input, up to 20k written to the cache, the rest read from it).
 // The hook finds the app through its data dir, which it reads from APPDATA (Windows), XDG_CONFIG_HOME
@@ -309,14 +314,20 @@ function runRelaySession() {
   const cwd = process.cwd();
   const line = (o) => fs.appendFileSync(transcript, JSON.stringify({ sessionId: sid, cwd, timestamp: new Date().toISOString(), uuid: crypto.randomUUID(), ...o }) + '\n');
 
-  // The hook script, from the SessionStart command Termpolis wrote into the profile.
+  // The hook script, from the SessionStart command Termpolis wrote into the profile, and every event the profile
+  // registers it for.
   let script = null;
+  const registered = new Set();
   try {
     const settings = JSON.parse(fs.readFileSync(path.join(process.env.TERMPOLIS_TEST_AGENT_HOME || '', '.claude', 'settings.json'), 'utf8'));
-    for (const group of (settings.hooks && settings.hooks.SessionStart) || []) {
-      for (const h of (group && group.hooks) || []) {
-        const m = typeof h.command === 'string' && h.command.match(/([^"'\s]*memory-primer-hook\.cjs)/);
-        if (m && !script) script = m[1];
+    for (const [event, groups] of Object.entries((settings && settings.hooks) || {})) {
+      for (const group of Array.isArray(groups) ? groups : []) {
+        for (const h of (group && Array.isArray(group.hooks) ? group.hooks : [])) {
+          const m = typeof h.command === 'string' && h.command.match(/([^"'\s]*memory-primer-hook\.cjs)/);
+          if (!m) continue;
+          registered.add(event);
+          if (event === 'SessionStart' && !script) script = m[1];
+        }
       }
     }
   } catch { /* logged below */ }
@@ -336,6 +347,10 @@ function runRelaySession() {
 
   const runHook = (input) => {
     if (!script) return '';
+    if (!registered.has(input.hook_event_name)) {
+      log({ ev: 'hook-skipped', event: input.hook_event_name });
+      return '';
+    }
     const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd, ...input }), env: hookEnv, encoding: 'utf8', timeout: 20000 });
     log({ ev: 'hook', event: input.hook_event_name, status: r.status, out: (r.stdout || '').length });
     try { return JSON.parse(r.stdout || '{}').hookSpecificOutput.additionalContext || ''; } catch { return ''; }
@@ -348,7 +363,7 @@ function runRelaySession() {
     runHook({ hook_event_name: 'UserPromptSubmit', prompt: text });
   };
 
-  log({ ev: 'start', sid, resume, firstPrompt, nonce: process.env.TERMPOLIS_RELAY_NONCE || null, terminal: process.env.TERMPOLIS_TERMINAL_ID || null, script, dataDirOk, port });
+  log({ ev: 'start', sid, resume, firstPrompt, nonce: process.env.TERMPOLIS_RELAY_NONCE || null, terminal: process.env.TERMPOLIS_TERMINAL_ID || null, script, dataDirOk, port, hooks: [...registered].sort() });
   if (!script || !dataDirOk || port !== '9315') out(`mock-claude relay: cannot reach the app (hook ${script}, data dir ${dataDirOk}, port ${port || 'none'})\r\n`);
 
   // RELAYDIALOG: a `dialog-next` file in MOCK_CLAUDE_RELAY ("before" or "after") gives the next session one of
@@ -365,8 +380,7 @@ function runRelaySession() {
     log({ ev: 'dialog', sid, when: dialog });
   } catch { /* no dialog for this session */ }
 
-  const source = resume ? 'resume' : 'startup';
-  const sessionStart = () => {
+  const sessionStart = (source = resume ? 'resume' : 'startup') => {
     const context = runHook({ hook_event_name: 'SessionStart', source });
     line({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', hookName: `SessionStart:${source}`, content: context ? [context] : [] } });
   };
@@ -407,11 +421,22 @@ function runRelaySession() {
     out('\r\n✢ Working… (esc to interrupt)');
     try {
       if (text === '/compact-e2e') {
-        line({ type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'auto', preTokens: 160000 } });
-        line({ type: 'user', isCompactSummary: true, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } });
+        line({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', isMeta: false, compactMetadata: { trigger: 'auto', preTokens: 160000 } });
+        line({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } });
+        sessionStart('compact');
         runHook({ hook_event_name: 'PostCompact', trigger: 'auto' });
         endTurn('Compacted, carrying on.');
+        log({ ev: 'compacted', sid, trigger: 'auto' });
         out('\r\x1b[2K● Context summarised (e2e)\r\n\r\n');
+      } else if (text === '/compact-manual-e2e') {
+        line({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', isMeta: false, compactMetadata: { trigger: 'manual', preTokens: 152000, postTokens: 9400 } });
+        line({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } });
+        sessionStart('compact');
+        line({ type: 'user', isMeta: true, message: { role: 'user', content: '<local-command-caveat>Caveat: The messages below were generated by the user while running local commands. DO NOT respond to these messages or otherwise consider them in your response unless the user explicitly asks you to.</local-command-caveat>' } });
+        line({ type: 'user', message: { role: 'user', content: '<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>' } });
+        line({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<local-command-stdout>Compacted </local-command-stdout>' }] } });
+        log({ ev: 'compacted', sid, trigger: 'manual' });
+        out('\r\x1b[2K● Compacted (ctrl+o to see full summary)\r\n\r\n');
       } else if (/^\/context-e2e \d+$/.test(text)) {
         const n = Number(text.slice('/context-e2e '.length));
         const write = Math.min(20000, n - 1);

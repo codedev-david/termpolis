@@ -69,14 +69,24 @@ describe('the memory hook main(), run as Claude Code runs it', () => {
     expect(r.stdout).toBe(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'PRIMER' } }))
   })
 
-  it('a resumed session with the same nonce still set asks for the plain primer, with no relay', () => {
+  // T4 run 6: on a profile with only the SessionStart hook (legacy, promptHook unset), SessionStart is the only time
+  // main learns which transcript a pane writes. So every SessionStart names it, whatever its source; only a relay's
+  // own startup carries the nonce.
+  it('a resumed session with the same nonce still set names its pane, session and transcript, with no relay', () => {
     const r = runHook({ hook_event_name: 'SessionStart', source: 'resume', session_id: 'sid-1', transcript_path: TRANSCRIPT }, RELAY_ENV)
-    expect(r.sent!.body.params.arguments).toEqual({ cwd: dir, limit: 12, source: 'session-start' })
+    expect(r.sent!.body.params.arguments).toEqual({ cwd: dir, limit: 12, source: 'session-start', terminalId: 'term-1', sessionId: 'sid-1', transcriptPath: TRANSCRIPT })
     expect(r.stdout).toBe(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'PRIMER' } }))
   })
 
-  it('a session with no relay asks for the plain primer', () => {
-    const r = runHook({ hook_event_name: 'SessionStart', source: 'startup', session_id: 'sid-1', transcript_path: TRANSCRIPT }, { TERMPOLIS_TERMINAL_ID: 'term-1' })
+  it('a session with no relay names its pane, session and transcript', () => {
+    for (const source of ['startup', 'resume', 'clear', 'compact']) {
+      const r = runHook({ hook_event_name: 'SessionStart', source, session_id: 'sid-1', transcript_path: TRANSCRIPT }, { TERMPOLIS_TERMINAL_ID: 'term-1' })
+      expect(r.sent!.body.params.arguments).toEqual({ cwd: dir, limit: 12, source: 'session-start', terminalId: 'term-1', sessionId: 'sid-1', transcriptPath: TRANSCRIPT })
+    }
+  })
+
+  it('a session outside a Termpolis pane asks for the plain primer', () => {
+    const r = runHook({ hook_event_name: 'SessionStart', source: 'startup', session_id: 'sid-1', transcript_path: TRANSCRIPT }, {})
     expect(r.sent!.body.params.arguments).toEqual({ cwd: dir, limit: 12, source: 'session-start' })
   })
 
