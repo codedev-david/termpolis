@@ -22,9 +22,24 @@ vi.mock('three/examples/jsm/postprocessing/RenderPass.js', async () => ({ Render
 vi.mock('three/examples/jsm/postprocessing/UnrealBloomPass.js', async () => ({ UnrealBloomPass: (await import('./threeHarness')).FakeUnrealBloomPass }))
 vi.mock('three/examples/jsm/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./threeHarness')).FakeOutputPass }))
 
+// R13MEM arm B' (the landing shape): the log is registered before withHarness(), so with vitest's stacked after-hooks
+// it runs after the harness's own afterEach (its clearAllMocks and restoreAllMocks): the heap and the recorded calls
+// as the harness leaves them. The spies are still noted in a beforeEach after the harness's (below).
+afterEach((ctx) => {
+  r13memNote()
+  const nowCalls = r13memCalls()
+  const mem = process.memoryUsage()
+  const heap = r13memHeap()
+  console.log(`R13MEM ${JSON.stringify({
+    arm: "B'", i: r13memI++, test: ctx.task.name.slice(0, 70), heapUsed: r13memMb(mem.heapUsed), limit: r13memMb(heap.heap_size_limit),
+    total: r13memMb(heap.total_heap_size), rss: r13memMb(mem.rss), maxRss: Math.round(process.resourceUsage().maxRSS / 1024),
+    nowCalls, nowCallsAfter: r13memCalls(), spies: r13memSpies.size,
+  })}`)
+})
+
 const h = withHarness()
 
-// R13MEM (R13WORKER demo arm B, test-only, side branch, never merges). After each test: the heap, its limit, and the
+// R13MEM (R13WORKER demo arm B', test-only, side branch, never merges). After each test: the heap, its limit, and the
 // calls still recorded by every performance.now spy this file's tests made (vitest keeps every spy it ever made).
 type R13MemSpy = { mock: { calls: unknown[] } }
 const r13memSpies = new Set<R13MemSpy>()
@@ -33,17 +48,6 @@ const r13memMb = (b: number): number => Math.round(b / 1048576 * 10) / 10
 let r13memI = 0
 const r13memNote = (): void => { if (vi.isMockFunction(performance.now)) r13memSpies.add(performance.now as unknown as R13MemSpy) }
 beforeEach(r13memNote)
-afterEach((ctx) => {
-  r13memNote()
-  const nowCalls = r13memCalls()
-  const mem = process.memoryUsage()
-  const heap = r13memHeap()
-  console.log(`R13MEM ${JSON.stringify({
-    arm: 'B', i: r13memI++, test: ctx.task.name.slice(0, 70), heapUsed: r13memMb(mem.heapUsed), limit: r13memMb(heap.heap_size_limit),
-    total: r13memMb(heap.total_heap_size), rss: r13memMb(mem.rss), maxRss: Math.round(process.resourceUsage().maxRSS / 1024),
-    nowCalls, nowCallsAfter: r13memCalls(), spies: r13memSpies.size,
-  })}`)
-})
 type Opts = typeof DEFAULT_OPTS
 type Cam = ReturnType<ThreeRenderer['getCamera']>
 
