@@ -351,6 +351,7 @@ const api: TermpolisAPI = {
   relayPrepare: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => ipcRenderer.invoke('relay:prepare', terminalId, memoryId, oldSessionId, askedAt),
   relayReceipt: (terminalId: string, nonce: string) => ipcRenderer.invoke('relay:receipt', terminalId, nonce),
   relayCancel: (terminalId: string, reason: string) => ipcRenderer.invoke('relay:cancel', terminalId, reason),
+  relayKeep: (terminalId: string, nonce: string) => ipcRenderer.invoke('relay:keep', terminalId, nonce),
   memoryPrepareCodexContext: (cwd: string, accountId?: string) =>
     ipcRenderer.invoke('memory:prepare-codex-context', { cwd, ...(accountId ? { accountId } : {}) }),
   // Agent integration: consent-gated writes into Claude Code / Codex / Gemini configs.

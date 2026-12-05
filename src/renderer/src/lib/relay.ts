@@ -47,8 +47,11 @@ export function handoffIdFrom(text: string | null): string | null {
   return all ? all[all.length - 1] : null
 }
 
-/** Which relay a launch belongs to: main's nonce, and the shell family its line is typed for. */
-export interface RelayTicket { nonce: string; family: ShellFamily }
+/** Which relay a launch belongs to: main's nonce, and the shell family its line is typed for. `marked` is handed where
+ *  the terminal's output stands just before the line is typed, after the quit (null when that can't be read), so the
+ *  new session's screen is read apart from the old one's. `quit: false`: Claude has already exited, so nothing is
+ *  pressed. */
+export interface RelayTicket { nonce: string; family: ShellFamily; marked?: (mark: number | null) => void; quit?: false }
 
 /** The new session's line: the nonce in its environment, the agent's carried flags, the model when one is known, and
  *  the fixed first prompt. '' when it can't be typed here. */
@@ -161,10 +164,13 @@ export async function quitClaude(io: RelayIO): Promise<'exited' | 'busy' | 'stuc
 export async function launchFromHandoff(io: RelayIO, id: string, model: ClaudeModelWord | null, catalog: ModelCatalog | null | undefined, launchCommand: string | null | undefined, ticket: RelayTicket): Promise<RelayResult> {
   const line = relayLaunchLine(model, catalog, launchCommand, ticket)
   if (!line) return { started: false, reason: `That model can't be started here; the handoff is saved as ${id}.` }
-  const quit = await quitClaude(io)
-  if (quit === 'busy') return { started: false, reason: BUSY_REASON(id) }
-  if (quit === 'stuck') return { started: false, reason: `Claude did not quit, so nothing was typed; the handoff is saved as ${id}.` }
+  if (ticket.quit !== false) {
+    const quit = await quitClaude(io)
+    if (quit === 'busy') return { started: false, reason: BUSY_REASON(id) }
+    if (quit === 'stuck') return { started: false, reason: `Claude did not quit, so nothing was typed; the handoff is saved as ${id}.` }
+  }
   await io.sleep(PROMPT_SETTLE_MS)
+  if (ticket.marked) ticket.marked(await read(io.outputMark))
   io.write(`${line}\r`)
   return { started: true, id }
 }

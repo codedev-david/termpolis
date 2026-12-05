@@ -11,7 +11,7 @@
 
 import { basename, isAbsolute } from 'path'
 import { readFrom } from './claudeBusy'
-import { createPending, consumePending, dropPending, injectedText, receiptFrom, type CreateResult } from './relayHandoff'
+import { createPending, consumePending, dropPending, injectedText, receiptFrom, PENDING_TTL_MS, type CreateResult } from './relayHandoff'
 
 export type PrepareResult = CreateResult | { ok: false; reason: 'no-note' | 'old-note' | 'memory-unavailable' }
 
@@ -51,6 +51,9 @@ interface Relay {
   nonce: string
   marker: string
   claimed: { sessionId: string | null; transcript: string | null } | null
+  /** When the note was made pending, and when the relay last kept it alive (keep). Memory only. */
+  since: number
+  keptAt?: number
 }
 
 export function createRelayService(deps: RelayServiceDeps) {
@@ -69,14 +72,16 @@ export function createRelayService(deps: RelayServiceDeps) {
       if (!(note.ts >= askedAt)) return { ok: false, reason: 'old-note' }
       const old = typeof oldSessionId === 'string' && SESSION_ID.test(oldSessionId) ? oldSessionId : null
       relays.delete(terminalId)
-      const r = await createPending(deps.dir, { terminalId, note: note.content, oldSessionId: old }, now())
-      if (r.ok) relays.set(terminalId, { nonce: r.nonce, marker: r.marker, claimed: null })
+      const since = now()
+      const r = await createPending(deps.dir, { terminalId, note: note.content, oldSessionId: old }, since)
+      if (r.ok) relays.set(terminalId, { nonce: r.nonce, marker: r.marker, claimed: null, since })
       return r
     },
 
     /** The memory hook's claim: the text to inject, once, or null. */
     async claim(terminalId: unknown, nonce: unknown, sessionId: unknown, transcriptPath: unknown): Promise<string | null> {
-      const p = await consumePending(deps.dir, terminalId, nonce, now())
+      const held = typeof terminalId === 'string' ? relays.get(terminalId) : undefined
+      const p = await consumePending(deps.dir, terminalId, nonce, now(), held && held.nonce === nonce ? held.keptAt : undefined)
       if (!p) return null
       const sid = typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? sessionId : null
       // Only the session's own transcript is read later: an absolute path whose file is named by that session id.
@@ -97,6 +102,17 @@ export function createRelayService(deps: RelayServiceDeps) {
       const got = receiptFrom(text, nonce, r.marker)
       if (!got.delivered) return { state: 'claimed', sessionId }
       return got.turnBegun ? { state: 'begun', sessionId } : { state: 'delivered', sessionId }
+    },
+
+    /** The relay waits on a question in the new session: its unclaimed note lives PENDING_TTL_MS from now. A note
+     *  already past its life is never brought back. */
+    keep(terminalId: string, nonce: string): boolean {
+      const r = relays.get(terminalId)
+      if (!r || r.nonce !== nonce || r.claimed) return false
+      const t = now()
+      if (!(t - (r.keptAt ?? r.since) <= PENDING_TTL_MS)) return false
+      r.keptAt = t
+      return true
     },
 
     async cancel(terminalId: string): Promise<void> {

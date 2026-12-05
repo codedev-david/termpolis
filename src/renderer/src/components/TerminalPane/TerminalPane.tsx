@@ -2315,12 +2315,15 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   const runRelay = (countdown: boolean, resume: RelayResume | null): void => {
     const d = relayDeps()
     const wasRouted = !!routed
-    void startAutoRelay({ ...d, countdown, resume }).then((out) => {
-      if (out === 'cancelled') setRelayOffer(null)
-      if (out !== 'done') return
+    // The fresh session runs: on the relay's own done, or on a late answer to a question that had failed it.
+    const started = (): void => {
       setReroute(null)
       if (d.model) setLiveModel(d.model)
       if (wasRouted) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
+    }
+    void startAutoRelay({ ...d, countdown, resume, lateDone: started }).then((out) => {
+      if (out === 'cancelled') setRelayOffer(null)
+      if (out === 'done') started()
     })
   }
 

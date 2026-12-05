@@ -12,7 +12,11 @@
 //   switching  main makes the note pending under a nonce; once the turn that wrote it has ended, Claude is quit and
 //              the new session starts with the nonce in its environment (lib/relay.ts launchFromHandoff).
 //   verifying  the receipt from the new session's own transcript: the note and its end marker delivered at
-//              SessionStart, and its first turn begun.
+//              SessionStart, and its first turn begun. While the new session shows one of Claude Code's own questions
+//              (lib/relayDialog.ts), the wait pauses, the note is kept, and the badge asks the user to answer it;
+//              nothing is typed into it. Once it closes the wait starts again. An unanswered question fails the
+//              relay after DIALOG_BOUND_MS but keeps the note while the new session lives, so a late answer still
+//              starts on it (the late watch); Go back and Retry quit that session first.
 //   done       the badge names the handoff used and offers Go back (claude --resume <old session>).
 //   failed     a plain reason and Retry. Before the quit the old session keeps running; after it, Go back resumes it.
 //
@@ -23,7 +27,9 @@ import type { ModelCatalog } from './modelCatalog'
 import type { ClaudeModelWord } from '../../../shared/taskRouter'
 import type { ShellFamily } from '../../../shared/agentAccounts'
 import type { RelayProbe, RelayReady, RelayPrepareResult, RelayReceipt } from '../types'
-import { requestHandoff, launchFromHandoff, resumeOld, SHORTEN_PROMPT, type RelayIO, type RelayResult } from './relay'
+import { requestHandoff, launchFromHandoff, resumeOld, quitClaude, SHORTEN_PROMPT, type RelayIO, type RelayResult } from './relay'
+import { relayDialogShown } from './relayDialog'
+import { testDelay } from './testAgents'
 
 export const COUNTDOWN_S = 10
 export const CLEAN_POLL_MS = 3_000
@@ -35,6 +41,8 @@ export const SETTLE_WAIT_MS = 120_000
 export const OFFER_WAIT_MS = 30 * 60_000
 export const RECEIPT_WAIT_MS = 90_000
 export const RECEIPT_POLL_MS = 1_000
+/** How long one question from Claude Code in the new session may stay unanswered before the relay says so. */
+export const DIALOG_BOUND_MS = 10 * 60_000
 export const AUTO_RELAY_KEY = 'termpolis.agent.autoRelay'
 
 /** Settings ▸ Token Savings ▸ Automatic fresh session: on unless the user turned it off. */
@@ -52,7 +60,8 @@ export type RelayView =
   | { phase: 'countdown'; secondsLeft: number }
   | { phase: 'writing' }
   | { phase: 'switching'; id: string }
-  | { phase: 'verifying'; id: string }
+  /** `question`: the new session shows a question from Claude Code, and the relay waits for the user's answer. */
+  | { phase: 'verifying'; id: string; question?: boolean }
   /** `resume.id` is the handoff used; Go back resumes `resume.oldSessionId`. */
   | { phase: 'done'; resume: RelayResume }
   /** `resume`: the old session was quit, so Retry relaunches from the same note and Go back resumes it. `from`
@@ -69,6 +78,9 @@ export interface RelayApi {
   relayPrepare?: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => Promise<RelayPrepareResult>
   relayReceipt?: (terminalId: string, nonce: string) => Promise<RelayReceipt>
   relayCancel?: (terminalId: string, reason: string) => Promise<void>
+  /** Keeps a pending note past its usual life while the new session waits on a question. Optional: without it the
+   *  note keeps its plain life, and a late answer is refused it. */
+  relayKeep?: (terminalId: string, nonce: string) => Promise<boolean>
 }
 
 type Held = RelayResult | { refused: string }
@@ -97,6 +109,10 @@ export interface AutoRelayDeps {
   countdown: boolean
   /** Retry after the quit: launch again from this note, without asking Claude for another. */
   resume?: RelayResume | null
+  /** Retry when the fresh session was already quit: nothing is pressed before the launch. */
+  quitDone?: boolean
+  /** A relay that failed on an unanswered question keeps its note: this watches for the late answer. */
+  late?: (nonce: string, resume: RelayResume) => void
 }
 
 export type AutoRelayOutcome = 'done' | 'failed' | 'cancelled' | 'not-ready'
@@ -124,6 +140,11 @@ const RECEIPT_TEXT: Record<string, string> = {
   'claimed': "The handoff note was handed over, but the new session's transcript doesn't show it",
   'delivered': "The new session got the handoff note but didn't start on it",
 }
+
+/** A question was still open when DIALOG_BOUND_MS ran out. */
+export const DIALOG_BOUND_TEXT = "A Claude Code question in the new session wasn't answered"
+/** A question was answered, and the new session still didn't start on the note. */
+export const DIALOG_TEXT = "Claude Code asked a question in the new session, and the handoff didn't continue after it"
 
 async function safe<T>(f: () => Promise<T>): Promise<T | null> {
   try { return await f() } catch { return null }
@@ -239,7 +260,8 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
 
   // 3. The turn that wrote the note ends (on Retry, the fresh session's turn), and still nothing else runs and
   //    nobody types.
-  const idle = await waitClean(d, SETTLE_WAIT_MS, typed, !!d.resume)
+  // A Retry whose fresh session was already quit has nothing left to wait for.
+  const idle = d.quitDone ? true : await waitClean(d, SETTLE_WAIT_MS, typed, !!d.resume)
   if (!idle) {
     await dropPending(d, typed() ? 'typing' : 'not-clean')
     const which = d.resume ? 'the fresh session keeps running' : 'this session keeps running'
@@ -255,7 +277,10 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
     const p = await api.relayBusy!(d.terminalId)
     return p.known ? p.busy : null
   }
-  const res = await safe(() => d.hold((write) => launchFromHandoff({ ...d.io, write, backgroundWork }, id, d.model, d.catalog, d.launchCommand, { nonce, family: d.family! })))
+  // Where the terminal's output stands when the line is typed: the new session's screen is read from there.
+  const at: { mark: number | null } = { mark: null }
+  const ticket = { nonce, family: d.family!, marked: (m: number | null) => { at.mark = m }, ...(d.quitDone ? { quit: false as const } : {}) }
+  const res = await safe(() => d.hold((write) => launchFromHandoff({ ...d.io, write, backgroundWork }, id, d.model, d.catalog, d.launchCommand, ticket)))
   const resume = { id, oldSessionId, askedAt }
   const keeps = d.resume ? 'the fresh session keeps running' : 'this session keeps running'
   if (!res) {
@@ -271,21 +296,48 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
     return fail(d, res.reason, d.resume ? resume : null)
   }
 
-  // 5. The receipt, from the new session's own transcript.
+  // 5. The receipt, from the new session's own transcript. A question from Claude Code on the new session's screen
+  //    pauses the wait (bounded per question); its closing starts the wait again. Nothing is typed from here on.
   d.view({ phase: 'verifying', id })
-  const deadline = d.io.now() + RECEIPT_WAIT_MS
+  let deadline = d.io.now() + RECEIPT_WAIT_MS
   let last: RelayReceipt = { state: 'waiting' }
-  while (d.io.now() < deadline) {
+  let asking = false
+  let askedSince = 0
+  let dialogSeen = false
+  for (;;) {
     await d.io.sleep(RECEIPT_POLL_MS)
     last = (await safe(() => api.relayReceipt!(d.terminalId, nonce))) ?? last
     if (last.state === 'begun') {
-      d.view({ phase: 'done', resume: { id, oldSessionId, askedAt } })
+      d.view({ phase: 'done', resume })
       return 'done'
     }
     if (last.state === 'unknown') break
+    // An unreadable screen keeps the last judgement.
+    const screen = at.mark === null ? null : await safe(() => d.io.outputSince ? d.io.outputSince(at.mark) : Promise.resolve(null))
+    const shown = screen === null ? asking : relayDialogShown(screen)
+    if (shown && !asking) {
+      asking = true
+      askedSince = d.io.now()
+      dialogSeen = true
+      d.view({ phase: 'verifying', id, question: true })
+    } else if (!shown && asking) {
+      asking = false
+      deadline = d.io.now() + RECEIPT_WAIT_MS
+      d.view({ phase: 'verifying', id })
+    }
+    if (asking) {
+      await safe(async () => { await api.relayKeep?.(d.terminalId, nonce) })
+      if (d.io.now() - askedSince >= testDelay(DIALOG_BOUND_MS)) break
+    } else if (d.io.now() >= deadline) break
   }
-  await dropPending(d, `receipt-${last.state}`)
-  return fail(d, `${RECEIPT_TEXT[last.state]}. Go back resumes the old session; Retry starts a fresh one from the same note (${id}).`, resume)
+  const retry = `. Go back resumes the old session; Retry starts a fresh one from the same note (${id}).`
+  if (!dialogSeen || last.state === 'unknown') {
+    await dropPending(d, `receipt-${last.state}`)
+    return fail(d, `${RECEIPT_TEXT[last.state]}${retry}`, resume)
+  }
+  // The new session may still get its answer: the note stays, and a late answer starts on it.
+  d.late?.(nonce, resume)
+  return fail(d, `${asking ? DIALOG_BOUND_TEXT : DIALOG_TEXT}${retry}`, resume)
 }
 
 export interface GoBackDeps {
@@ -299,6 +351,8 @@ export interface GoBackDeps {
   keyAt: () => number
   draft: () => string
   view: (v: RelayView) => void
+  /** True while the fresh session has not begun a turn (it sits on a question), so it has no background work. */
+  noTurnYet?: () => Promise<boolean>
 }
 
 /** Go back: quit the fresh session and resume the old one, with the same care as the relay's own quit. */
@@ -307,6 +361,7 @@ export async function runGoBack(d: GoBackDeps, resume: RelayResume): Promise<'ba
   const fromKey = d.keyAt()
   const backgroundWork = async (): Promise<boolean | null> => {
     if (d.keyAt() !== fromKey || d.draft().replace(CONTROL, '').trim() !== '') return true
+    if (d.noTurnYet && (await d.noTurnYet())) return false
     const p = d.api.relayBusy ? await d.api.relayBusy(d.terminalId) : null
     return p && p.known ? p.busy : null
   }
@@ -330,6 +385,10 @@ const listeners = new Set<() => void>()
 const running = new Set<string>()
 const cancels = new Set<string>()
 const keys = new Map<string, number>()
+
+/** A relay that failed on an unanswered question, still watched for the late answer: one per terminal. */
+interface LateWatch { nonce: string; resume: RelayResume; stop: () => void; restart: () => void }
+const lateWatches = new Map<string, LateWatch>()
 
 function show(terminalId: string, v: RelayView | null): void {
   if (v) views.set(terminalId, v)
@@ -394,27 +453,133 @@ async function owned<R>(terminalId: string, run: () => Promise<R>, busy: R): Pro
   }
 }
 
-/** Starts the terminal's relay unless one is running there. A cancelled run clears its badge. */
-export function startAutoRelay(d: TerminalDeps<AutoRelayDeps>): Promise<AutoRelayOutcome | 'running'> {
+/** The receipt says the fresh session's first turn has not begun (so it has no background work), for that note. */
+function noTurnYet(api: RelayApi, terminalId: string, nonce: string): () => Promise<boolean> {
+  return async () => {
+    const r = await safe(() => api.relayReceipt!(terminalId, nonce))
+    return !!r && r.state !== 'begun' && r.state !== 'unknown'
+  }
+}
+
+/** Starts the terminal's relay unless one is running there. A cancelled run clears its badge. `lateDone` runs when a
+ *  relay that failed on an unanswered question gets its late answer and starts on the note. */
+export function startAutoRelay(d: TerminalDeps<AutoRelayDeps> & { lateDone?: () => void }): Promise<AutoRelayOutcome | 'running'> {
   const id = d.terminalId
   return owned<AutoRelayOutcome | 'running'>(id, async () => {
+    const keyAt = (): number => keys.get(id) ?? 0
+    const view = (v: RelayView): void => show(id, v)
+    // A new relay here ends the late watch of the last one; a Retry over it quits the waiting session first, with
+    // the note still kept, and drops that note only once Claude has exited.
+    const watch = lateWatches.get(id)
+    watch?.stop()
+    let quitDone = false
+    if (watch && d.resume && d.api.relayCancel) {
+      const fromKey = keyAt()
+      const turnless = noTurnYet(d.api, id, watch.nonce)
+      const backgroundWork = async (): Promise<boolean | null> => {
+        if (keyAt() !== fromKey || d.draft().replace(CONTROL, '').trim() !== '') return true
+        if (await turnless()) return false
+        const p = d.api.relayBusy ? await safe(() => d.api.relayBusy!(id)) : null
+        return p && p.known ? p.busy : null
+      }
+      view({ phase: 'switching', id: d.resume.id })
+      const quit = await safe(() => d.hold(async (write) => {
+        const q = await quitClaude({ ...d.io, write, backgroundWork })
+        return q === 'exited' ? { started: true as const, id: d.resume!.id } : { started: false as const, reason: q }
+      }))
+      if (!quit || 'refused' in quit || !quit.started) {
+        watch.restart()
+        const why = !quit ? 'quitting it failed partway' : 'refused' in quit ? `Termpolis didn't quit it: ${quit.refused}` : quit.reason === 'busy' ? 'it has background work running' : "it didn't quit"
+        view({ phase: 'failed', reason: `The new session wasn't quit (${why}), so Retry typed nothing. Answer its question, or try Retry or Go back again (${d.resume.id}).`, resume: d.resume, from: 'relay' })
+        return 'failed'
+      }
+      await safe(() => d.api.relayCancel!(id, 'retry'))
+      quitDone = true
+    }
     const out = await runAutoRelay({
       ...d,
-      keyAt: () => keys.get(id) ?? 0,
+      quitDone,
+      late: (nonce, resume) => watchLate({ terminalId: id, api: d.api, io: d.io, lateDone: d.lateDone }, nonce, resume),
+      keyAt,
       cancelled: () => cancels.has(id),
-      view: (v) => show(id, v),
+      view,
     })
     if (out === 'cancelled') show(id, null)
     return out
   }, 'running')
 }
 
+/** Go back. Over a late watch: the watch stops while the waiting session is quit, and its note is dropped only once
+ *  Go back has quit it; when Go back fails the watch goes on and the note stays. */
 export function startGoBack(d: TerminalDeps<GoBackDeps>, resume: RelayResume): Promise<'back' | 'failed' | 'running'> {
   const id = d.terminalId
-  return owned<'back' | 'failed' | 'running'>(id, () => runGoBack({ ...d, keyAt: () => keys.get(id) ?? 0, view: (v) => show(id, v) }, resume), 'running')
+  return owned<'back' | 'failed' | 'running'>(id, async () => {
+    const watch = lateWatches.get(id)
+    watch?.stop()
+    const out = await runGoBack({
+      ...d,
+      ...(watch && d.api.relayReceipt ? { noTurnYet: noTurnYet(d.api, id, watch.nonce) } : {}),
+      keyAt: () => keys.get(id) ?? 0,
+      view: (v) => show(id, v),
+    }, resume)
+    if (watch) {
+      if (out === 'back') await safe(() => d.api.relayCancel ? d.api.relayCancel(id, 'go-back') : Promise.resolve())
+      else watch.restart()
+    }
+    return out
+  }, 'running')
+}
+
+interface LateDeps { terminalId: string; api: RelayApi; io: RelayIO & { now: () => number }; lateDone?: () => void }
+
+/**
+ * The late watch: the relay failed while the new session asked a question, and its note is kept. Every CLEAN_POLL_MS
+ * the note's life is extended and the receipt read; the first turn begun shows done. It ends when main has lost the
+ * relay, when the new session exits (the note is dropped then), when a new relay or Go back starts on the terminal,
+ * or when the watch is stopped. It types nothing. Closing the badge does not end it.
+ */
+function watchLate(w: LateDeps, nonce: string, resume: RelayResume): void {
+  const id = w.terminalId
+  lateWatches.get(id)?.stop()
+  let stopped = false
+  const entry: LateWatch = {
+    nonce,
+    resume,
+    stop: () => { stopped = true; if (lateWatches.get(id) === entry) lateWatches.delete(id) },
+    restart: () => watchLate(w, nonce, resume),
+  }
+  lateWatches.set(id, entry)
+  void (async () => {
+    while (!stopped) {
+      await w.io.sleep(CLEAN_POLL_MS)
+      if (stopped) return
+      await safe(async () => { await w.api.relayKeep?.(id, nonce) })
+      const r = await safe(() => w.api.relayReceipt!(id, nonce))
+      if (stopped) return
+      if (r?.state === 'begun') {
+        entry.stop()
+        show(id, { phase: 'done', resume })
+        w.lateDone?.()
+        return
+      }
+      if (r?.state === 'unknown') { entry.stop(); return }
+      if ((await safe(() => w.io.shellAlone ? w.io.shellAlone() : Promise.resolve(null))) === true) {
+        if (stopped) return
+        entry.stop()
+        await safe(() => w.api.relayCancel!(id, 'fresh-exited'))
+        return
+      }
+    }
+  })()
+}
+
+/** Whether the terminal's relay is waiting on a late answer (tests and the pane). */
+export function relayWatchingLate(terminalId: string): boolean {
+  return lateWatches.has(terminalId)
 }
 
 /** Tests only. */
 export function resetAutoRelayForTests(): void {
-  views.clear(); listeners.clear(); running.clear(); cancels.clear(); keys.clear()
+  for (const w of [...lateWatches.values()]) w.stop()
+  views.clear(); listeners.clear(); running.clear(); cancels.clear(); keys.clear(); lateWatches.clear()
 }
