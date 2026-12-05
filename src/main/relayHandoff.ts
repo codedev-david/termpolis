@@ -74,11 +74,18 @@ export async function createPending(
   }
 }
 
-/** Drop every pending handoff of one terminal (a cancel, a new handoff, the pane closing). */
+/**
+ * Drop every pending handoff of one terminal (a cancel, a new handoff, the pane closing), with any claim left on one
+ * (a session that died while it held it). The notes go first and their claims after, so a claim made once its old
+ * claim is gone finds no note.
+ */
 export async function dropPending(dir: string, terminalId: string): Promise<void> {
   let names: string[] = []
   try { names = await fsp.readdir(dir) } catch { return }
-  await Promise.all(names.filter((n) => n.startsWith(`${terminalId}.`) && n.endsWith('.json')).map((n) => fsp.rm(join(dir, n), { force: true }).catch(() => {})))
+  const mine = names.filter((n) => n.startsWith(`${terminalId}.`))
+  const drop = (list: string[]): Promise<unknown> => Promise.all(list.map((n) => fsp.rm(join(dir, n), { force: true }).catch(() => {})))
+  await drop(mine.filter((n) => n.endsWith('.json')))
+  await drop(mine.filter((n) => n.endsWith('.json.claim')))
 }
 
 /**
@@ -86,20 +93,24 @@ export async function dropPending(dir: string, terminalId: string): Promise<void
  * model a filesystem that picks no winner (OF-2).
  */
 export interface ClaimFs {
-  rename: (from: string, to: string) => Promise<void>
+  open: (file: string, flags: 'wx') => Promise<{ close: () => Promise<void> }>
   readFile: (file: string) => Promise<string>
   rm: (file: string) => Promise<void>
 }
 
 const realClaimFs: ClaimFs = {
-  rename: (from, to) => fsp.rename(from, to),
+  open: (file, flags) => fsp.open(file, flags),
   readFile: (file) => fsp.readFile(file, 'utf8'),
   rm: (file) => fsp.rm(file, { force: true }),
 }
 
 /**
- * Hand the pending note to the session that carries its nonce, once. The rename is the claim: of two callers
- * only one renames the file, and the other finds nothing. Null for a missing, used, expired or unreadable one.
+ * Hand the pending note to the session that carries its nonce, once. The claim is creating `<note>.claim` with
+ * 'wx' (O_EXCL; CREATE_NEW on Windows), which the filesystem gives to one caller only on every OS; the others find
+ * it there and get nothing. A rename is not used: on Windows two renames of one file can both succeed (OF-2).
+ * Whoever holds the claim removes the note, then the claim, so a claim made after that finds no note. A note that
+ * cannot be removed keeps its claim, so no one else gets it; dropPending clears both. Null for a missing, used,
+ * claimed, expired or unreadable one.
  * `keptAt`: when the relay last kept the note alive (it waits on a question in the new session), from main's memory
  * only; the note's life then runs from there. A restart loses it, and the note has its plain life again.
  */
@@ -114,10 +125,12 @@ export async function consumePending(
   if (typeof terminalId !== 'string' || !TERMINAL_ID.test(terminalId)) return null
   if (typeof nonce !== 'string' || !NONCE.test(nonce)) return null
   const file = fileFor(dir, terminalId, nonce)
-  const claimed = `${file}.claimed-${randomBytes(4).toString('hex')}`
-  try { await claimFs.rename(file, claimed) } catch { return null }
+  const claim = `${file}.claim`
+  let held: { close: () => Promise<void> }
+  try { held = await claimFs.open(claim, 'wx') } catch { return null }
+  await held.close().catch(() => {})
   try {
-    const p = JSON.parse(await claimFs.readFile(claimed)) as PendingHandoff
+    const p = JSON.parse(await claimFs.readFile(file)) as PendingHandoff
     if (p.terminalId !== terminalId || p.nonce !== nonce) return null
     if (typeof p.note !== 'string' || p.marker !== endMarker(p.note)) return null
     const from = typeof keptAt === 'number' && keptAt > p.createdAt ? keptAt : p.createdAt
@@ -126,7 +139,10 @@ export async function consumePending(
   } catch {
     return null
   } finally {
-    await claimFs.rm(claimed).catch(() => {})
+    try {
+      await claimFs.rm(file)
+      await claimFs.rm(claim)
+    } catch { /* the note stays claimed until dropPending */ }
   }
 }
 
