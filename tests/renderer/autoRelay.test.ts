@@ -420,6 +420,17 @@ describe('runAutoRelay: Retry after the quit, from the same note', () => {
     expect(r.api.relayReady.mock.calls).toEqual([['personal']])
   })
 
+  it('a pane that cannot read its output since the launch: the screen is unknown, so the receipt alone decides', async () => {
+    const { r, io, deps } = rig()
+    r.api.relayReceipt
+      .mockImplementationOnce(async () => ({ state: 'waiting' }))
+      .mockImplementationOnce(async () => ({ state: 'delivered', sessionId: 'new' }))
+    expect(await runAutoRelay(deps({ countdown: false, resume, io: { ...io, outputSince: undefined } }))).toBe('done')
+    expect(r.api.relayReceipt).toHaveBeenCalledTimes(3)
+    expect(r.views.filter((v) => v.phase === 'verifying')).toEqual([{ phase: 'verifying', id: ID }])
+    expect(last(r.views)).toEqual({ phase: 'done', resume })
+  })
+
   it('keeps Go back on every failure, and never asks for a shorter note', async () => {
     const a = rig()
     a.r.api.relayPrepare.mockImplementation(async () => ({ ok: false, reason: 'too-long' }))
@@ -946,6 +957,125 @@ describe('the late watch (RELAYDIALOG): a relay that failed on an unanswered que
     expect(x.r.writes.some((w) => w.includes('--resume'))).toBe(false)
     expect(x.r.api.relayCancel).not.toHaveBeenCalled()
     expect(relayWatchingLate('t1')).toBe(true)
+  })
+
+  // The Retry's quit, over a late watch: what counts as background work in the waiting session, and each way the quit
+  // can fail. Every failure types nothing, drops nothing and keeps the watch on.
+  const busyText = (why: string): string => `The new session wasn't quit (${why}), so Retry typed nothing. Answer its question, or try Retry or Go back again (${ID}).`
+  async function retryRefused(x: Awaited<ReturnType<typeof failedOnQuestion>>, why: string, over: Partial<AutoRelayDeps> = {}) {
+    x.d.log.length = 0
+    expect(await startAutoRelay(x.store({ resume: x.resume, ...over }))).toBe('failed')
+    expect(relayViewOf('t1')).toEqual({ phase: 'failed', reason: busyText(why), resume: x.resume, from: 'relay' })
+    expect(x.d.log).toEqual([])
+    expect(x.r.api.relayPrepare).toHaveBeenCalledTimes(1)
+    expect(relayWatchingLate('t1')).toBe(true)
+  }
+
+  it('Retry while the user has typed into the waiting session (a draft, or a key since the Retry began): busy, nothing pressed', async () => {
+    const x = await failedOnQuestion()
+    x.r.draft = 'my answer'
+    await retryRefused(x, 'it has background work running')
+    x.r.draft = ''
+    x.hold.mockImplementationOnce(async (fn) => { noteRelayKey('t1', 5); return fn(x.io.write) })
+    await retryRefused(x, 'it has background work running')
+    x.hold.mockImplementationOnce(async (fn) => { noteRelayKey('t1', 6); return fn(x.io.write) })
+    await retryRefused(x, 'it has background work running')
+  })
+
+  it('Retry once the waiting session has begun a turn: main\'s busy probe decides, and an unknown or missing probe is busy', async () => {
+    for (const [probe, why] of [[{ ...CLEAN, busy: true }, 'it has background work running'], [{ ...CLEAN, known: false }, 'it has background work running'], ['throw', 'it has background work running']] as const) {
+      resetAutoRelayForTests()
+      const x = await failedOnQuestion()
+      x.d.receipt = () => BEGUN
+      x.r.probe = probe
+      await retryRefused(x, why)
+    }
+    resetAutoRelayForTests()
+    const y = await failedOnQuestion()
+    y.d.receipt = () => BEGUN
+    const asked = y.r.api.relayBusy.mock.calls.length
+    await retryRefused(y, 'it has background work running', { api: { ...y.api, relayBusy: undefined } })
+    expect(y.r.api.relayBusy.mock.calls.length).toBe(asked)
+  })
+
+  it('Retry once the waiting session has begun a turn and main says it is idle: quits it, drops its note, and launches', async () => {
+    const x = await failedOnQuestion()
+    x.d.receipt = () => BEGUN
+    x.r.probe = { ...CLEAN, busy: false }
+    x.d.log.length = 0
+    expect(await startAutoRelay(x.store({ resume: x.resume }))).toBe('done')
+    expect(x.d.log).toEqual(['C-c', 'C-c', 'cancel:retry', LINE])
+    expect(x.r.api.relayBusy).toHaveBeenCalledWith('t1')
+    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: x.resume })
+    expect(relayWatchingLate('t1')).toBe(false)
+  })
+
+  it('Retry whose quit fails partway, or that Termpolis refuses: nothing typed, the note kept, the watch goes on', async () => {
+    const x = await failedOnQuestion()
+    x.hold.mockImplementationOnce(async () => { throw new Error('the terminal went away') })
+    await retryRefused(x, 'quitting it failed partway')
+    x.hold.mockImplementationOnce(async () => ({ refused: 'another relay holds this terminal' }))
+    await retryRefused(x, "Termpolis didn't quit it: another relay holds this terminal")
+    x.d.receipt = () => BEGUN
+    await x.poll()
+    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: x.resume })
+    expect(x.lateDone).toHaveBeenCalledTimes(1)
+  })
+
+  it('Go back over a late watch with no cancel call in the API: resumes the old session and ends the watch', async () => {
+    const x = await failedOnQuestion()
+    x.r.probe = { ...CLEAN, known: false }
+    x.d.log.length = 0
+    expect(await startGoBack({ ...goBackDeps(x), api: { ...x.api, relayCancel: undefined } }, x.resume)).toBe('back')
+    expect(x.d.log).toEqual(['C-c', 'C-c', `claude --resume ${OLD}\r`])
+    expect(relayWatchingLate('t1')).toBe(false)
+    expect(relayViewOf('t1')).toEqual({ phase: 'back' })
+  })
+
+  it('a watch stopped (Go back) while its receipt read is out does nothing with the late answer', async () => {
+    const x = await failedOnQuestion()
+    let answer!: (r: RelayReceipt) => void
+    x.r.api.relayReceipt.mockImplementationOnce(() => new Promise<RelayReceipt>((res) => { answer = res }))
+    await x.poll()
+    expect(answer).toBeDefined()
+    x.r.probe = { ...CLEAN, known: false }
+    expect(await startGoBack(goBackDeps(x), x.resume)).toBe('back')
+    answer(BEGUN)
+    await new Promise((res) => setTimeout(res, 0))
+    expect(relayViewOf('t1')).toEqual({ phase: 'back' })
+    expect(x.lateDone).not.toHaveBeenCalled()
+    expect(relayWatchingLate('t1')).toBe(false)
+  })
+
+  it('a watch stopped (Go back) while it asks whether the session exited drops nothing for it', async () => {
+    const x = await failedOnQuestion()
+    const real = x.io.shellAlone
+    let alone!: (v: boolean) => void
+    x.io.shellAlone = () => new Promise<boolean>((res) => { alone = res; x.io.shellAlone = real })
+    await x.poll()
+    expect(alone).toBeDefined()
+    x.r.probe = { ...CLEAN, known: false }
+    x.d.log.length = 0
+    expect(await startGoBack(goBackDeps(x), x.resume)).toBe('back')
+    alone(true)
+    await new Promise((res) => setTimeout(res, 0))
+    expect(x.d.log).toEqual(['C-c', 'C-c', `claude --resume ${OLD}\r`, 'cancel:go-back'])
+    expect(relayWatchingLate('t1')).toBe(false)
+  })
+
+  it('a watch whose pane cannot tell whether its shell is alone keeps watching and drops nothing', async () => {
+    const x = await failedOnQuestion()
+    ;(x.io as { shellAlone?: unknown }).shellAlone = undefined
+    x.d.exited = true
+    const keeps = x.keep.mock.calls.length
+    await x.poll()
+    await x.poll()
+    expect(x.keep.mock.calls.length).toBe(keeps + 2)
+    expect(relayWatchingLate('t1')).toBe(true)
+    expect(x.r.api.relayCancel).not.toHaveBeenCalled()
+    x.d.receipt = () => BEGUN
+    await x.poll()
+    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: x.resume })
   })
 })
 

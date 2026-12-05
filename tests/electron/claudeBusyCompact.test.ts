@@ -124,3 +124,18 @@ describe('the count and time of the compactions', () => {
     expect(p.lastCompactAt).toBeNull()
   })
 })
+
+describe('a compaction line with no usable metadata', () => {
+  it('still counts, knows nothing of the new context, and is not taken for a manual /compact (no clean point)', () => {
+    const midTurn = { ...turn('m1', 152_000), message: { ...(turn('m1', 152_000).message as object), stop_reason: 'tool_use' } }
+    const bare = boundary('manual', T0 + 1)
+    delete bare.compactMetadata
+    for (const line of [bare, { ...bare, compactMetadata: 'manual' }, { ...bare, compactMetadata: null }]) {
+      const t = feed(typed('go'), midTurn, line)
+      expect(t.compactions).toBe(1)
+      expect(t.lastCompactAt).toBe(T0 + 1)
+      expect(t.context).toBe(0)
+      expect(t.turnEnded).toBe(false)
+    }
+  })
+})
