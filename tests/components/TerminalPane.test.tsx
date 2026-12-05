@@ -2134,6 +2134,23 @@ describe('TerminalPane', () => {
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
     })
 
+    it('a Claude typed by hand is asked about with no account named, whatever account the pane was launched on', async () => {
+      const { useAgentDetection } = await import('../../src/renderer/src/hooks/useAgentDetection')
+      vi.useFakeTimers()
+      const watch = vi.fn(async (_a: string | undefined, _t: string) => NOT_WATCHING)
+      relayApi({ relayWatch: watch })
+      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: { name: 'Claude Code', icon: 'fa-solid fa-robot', color: '#D97706' } })
+      try {
+        withClaudeTerminal(undefined, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: undefined, agentAccountId: 'work' }] })
+        render(<TerminalPane {...defaultProps} />)
+        typeLine(FLAGS)
+        await tick(60_000)
+        expect(watch.mock.calls).toEqual([[undefined, 'term-1']])
+      } finally {
+        ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
+      }
+    })
+
     it('up click records a misroute and switches through the picker', async () => {
       vi.useFakeTimers()
       localStorage.clear()

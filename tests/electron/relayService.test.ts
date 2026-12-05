@@ -168,6 +168,14 @@ describe('claim and receipt', () => {
     expect(readdirSync(join(dir, 'pending'))).toEqual([])
   })
 
+  it('a claim whose terminal id is not a string gets nothing and leaves the note for its own terminal', async () => {
+    const s = svc()
+    const { nonce } = await s.prepare('term-1', ID, null, 0) as { nonce: string }
+    for (const bad of [undefined, null, 7, { id: 'term-1' }]) expect(await s.claim(bad, nonce, 'sid', null)).toBeNull()
+    expect(await s.receipt('term-1', nonce)).toEqual({ state: 'waiting' })
+    expect(await s.claim('term-1', nonce, 'sid', null)).toContain(NOTE)
+  })
+
   it('a claim that outlived a newer prepare for the terminal still hands its note out but records nothing', async () => {
     // Two pending files cannot coexist (createPending drops older ones); this pins the record check itself.
     const s = svc()

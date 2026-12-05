@@ -176,6 +176,21 @@ describe('consumePending', () => {
     expect(files()).toEqual([])
   })
 
+  it('a claim whose handle fails to close still holds: the note is handed over once and nothing is left (OF-2)', async () => {
+    const closeFails = {
+      open: async (file: string, flags: 'wx') => {
+        const h = await fsp.open(file, flags)
+        await h.close()
+        return { close: (): Promise<void> => Promise.reject(new Error('EIO')) }
+      },
+      readFile: (file: string): Promise<string> => fsp.readFile(file, 'utf8'),
+      rm: (file: string): Promise<void> => fsp.rm(file, { force: true }),
+    }
+    expect((await consumePending(dir, 'term-1', NA, T0, undefined, closeFails))?.note).toBe('the note')
+    expect(files()).toEqual([])
+    expect(await consumePending(dir, 'term-1', NA, T0, undefined, closeFails)).toBeNull()
+  })
+
   it('lets exactly one of two racing sessions claim it', async () => {
     const got = await Promise.all([consumePending(dir, 'term-1', NA, T0), consumePending(dir, 'term-1', NA, T0), consumePending(dir, 'term-1', NA, T0)])
     expect(got.filter(Boolean)).toHaveLength(1)
