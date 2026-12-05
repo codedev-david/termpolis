@@ -87,7 +87,7 @@ let shimDir: string
 let shims: Record<string, string>
 let current: Viewport | null = null
 
-interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number; visual: { framedAt: number | null; restHeld: string | null } } }
+interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number; visual: { framedAt: number | null; restHeld: string | null; restAt?: number | null } } }
 
 test.beforeAll(async () => {
   ensureE2eBuild()
@@ -277,6 +277,71 @@ async function reEmulate(): Promise<void> {
   await ratioHeard(current)
 }
 
+/** SABOTAGE (LOOK-A2.1 R5c, never to land): how much the page is zoomed by, from the main process. */
+const R5C_ZOOM = 1.5
+
+/**
+ * SABOTAGE (R5c, never to land): a real pixel-ratio change after settled reads the rest. The page is zoomed from the
+ * main process (webContents.setZoomFactor, the one webContents showing the page), which changes devicePixelRatio and
+ * the resolution media query by the path a move to another display takes, then put back.
+ *
+ * Proof gate, before anything is put back: the renderer's onRatio must be shown to have run. The only call in the app
+ * that asks matchMedia for a `(resolution: ...)` query is threeRenderer's watchRatio, made at the renderer's start and
+ * by onRatio; the page's matchMedia is wrapped to count those calls (watchWakes asks the original, so its own are not
+ * counted). The gate passes only when the count grew with a query for the zoomed ratio, and the rest the last frame
+ * left (motionState's restAt) moved from the one read before. Otherwise the test fails with "R5c proof gate", a VOID
+ * run: the sabotage never reached the gate.
+ */
+async function zoomedRatio(): Promise<void> {
+  const before = await page.evaluate(() => {
+    type Ratio = { original: typeof matchMedia; calls: string[] }
+    const w = window as unknown as { __e2eRatio?: Ratio; __termpolis_world?: Probe }
+    if (!w.__e2eRatio) {
+      const original = window.matchMedia
+      const r: Ratio = { original, calls: [] }
+      w.__e2eRatio = r
+      window.matchMedia = function (q: string): MediaQueryList {
+        if (q.startsWith('(resolution:')) r.calls.push(q)
+        return original.call(window, q)
+      } as typeof matchMedia
+    }
+    return { dpr: devicePixelRatio, calls: w.__e2eRatio.calls.length, restAt: w.__termpolis_world?.drawn().visual.restAt ?? null }
+  })
+  const url = page.url()
+  const was = await app.evaluate(({ webContents }, u) => {
+    const all = webContents.getAllWebContents().filter((c) => c.getURL() === u)
+    if (all.length !== 1) throw new Error(`R5c: ${all.length} webContents show ${u}`)
+    return all[0].getZoomFactor()
+  }, url)
+  const zoomTo = (f: number): Promise<void> =>
+    app.evaluate(({ webContents }, { u, f }) => { webContents.getAllWebContents().filter((c) => c.getURL() === u)[0].setZoomFactor(f) }, { u: url, f })
+  const twoFrames = (): Promise<void> => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+  const b = before.dpr * R5C_ZOOM
+  try {
+    await zoomTo(was * R5C_ZOOM)
+    const reached = await page.waitForFunction((r) => Math.abs(devicePixelRatio - r) < 0.01, b, { timeout: 30_000 }).then(() => true, () => false)
+    if (reached) await twoFrames()
+    const after = await page.evaluate((from) => {
+      const w = window as unknown as { __e2eRatio?: { calls: string[] }; __termpolis_world?: Probe; __e2eWakes?: { log: Array<{ what: string }> } }
+      return {
+        dpr: devicePixelRatio,
+        queries: (w.__e2eRatio?.calls ?? []).slice(from),
+        restAt: w.__termpolis_world?.drawn().visual.restAt ?? null,
+        seen: (w.__e2eWakes?.log ?? []).map((x) => x.what),
+      }
+    }, before.calls)
+    const asked = after.queries.some((q) => Math.abs(Number(/\(resolution: ([\d.e+-]+)dppx\)/.exec(q)?.[1]) - b) < 0.01)
+    const moved = before.restAt !== null && after.restAt !== before.restAt
+    const proof = `zoom ${was} to ${was * R5C_ZOOM}; devicePixelRatio ${before.dpr} to ${after.dpr} (wanted ${b}${reached ? '' : ', never reached'}); the renderer's resolution queries since: ${after.queries.length > 0 ? after.queries.join(', ') : 'none'}; restAt ${before.restAt} to ${after.restAt}; the page saw: ${after.seen.join(', ') || 'nothing'}`
+    console.log(`[R5c proof] ${test.info().title}: ${asked && moved ? 'onRatio ran' : 'onRatio NOT shown'}: ${proof}`)
+    expect(asked && moved, `R5c proof gate: onRatio not shown to run (VOID run): ${proof}`).toBe(true)
+  } finally {
+    await zoomTo(was)
+    await page.waitForFunction((r) => Math.abs(devicePixelRatio - r) < 0.01, before.dpr, { timeout: 30_000 }).catch(() => undefined)
+    await twoFrames()
+  }
+}
+
 /**
  * The screenshot's own ratio and the override's back again are a change of the resolution media query, which the map's
  * renderer hears (onRatio, which wakes the loop and so ends a rest) only at the page's next rendering step, whether or
@@ -458,6 +523,9 @@ async function settled(compileMs = 120_000): Promise<void> {
     console.log(`[world size] ${test.info().title}: the rest read at ${mark.name}, frame ${restFrame}, size ${at?.taken === 'ok' ? 'taken' : `mismatch (${at?.taken})`}`)
     expect(at?.taken, `the rest read at ${mark.name} is from frame ${restFrame}, read while the renderer still drew the old size (${at?.taken}): a stale rest, the renderer had not yet taken the new size`).toBe('ok')
   }
+  // SABOTAGE (R5c): a real pixel-ratio change (a zoom from the main process) after the rest was read, proven to reach
+  // the renderer's onRatio, then put back, before the samples start.
+  await zoomedRatio()
   // Each of the pane's samples reads the rest again: the first that finds it ended keeps what held it off then.
   let broke = null as Rest | null
   const holds = async (): Promise<void> => {
@@ -497,7 +565,9 @@ const watchWakes = (): Promise<void> =>
     function arm(): void {
       q?.removeEventListener('change', onRatio)
       dpr = devicePixelRatio
-      q = matchMedia(`(resolution: ${dpr}dppx)`)
+      // R5c: the original matchMedia, so the proof gate's count is the renderer's own.
+      const mm = (window as unknown as { __e2eRatio?: { original: typeof matchMedia } }).__e2eRatio?.original ?? matchMedia
+      q = mm.call(window, `(resolution: ${dpr}dppx)`)
       q.addEventListener('change', onRatio)
     }
     function onRatio(): void {
