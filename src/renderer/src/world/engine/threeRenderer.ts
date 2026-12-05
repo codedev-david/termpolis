@@ -3190,7 +3190,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       units++
       if (typeof h.object.userData.nodeId === 'string' || Array.isArray(h.object.userData.slabIds)) {
         node = h
-        break
       }
     }
     // In front of a building, only a line the ray really touches counts (LINE_REACH).
