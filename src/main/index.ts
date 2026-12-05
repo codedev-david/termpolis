@@ -780,6 +780,7 @@ import {
   getAgentIntegrationStatus,
   isAgentIntegrationGrantedAsync,
   agentMemoryHookAsync,
+  isLeanModeOnAsync,
   setAgentIntegration,
   isFolderTrustAllowed,
   trustFolderForAgents,
@@ -791,6 +792,7 @@ import {
   type AgentIntegrationPaths,
   type AgentIntegrationRuntime,
 } from './agentIntegrationManager'
+import { LEAN_RULE } from '../shared/leanText'
 import {
   accountSettingsEnv, codexHomeFor, connectedProfileTargets, endAccountSignIns, forgetTerminalAccount, isTerminalAccountConnected,
   firstPromptTerminal, noteSwarmWorker, noteTypedInput, noteWorkerCommand, noteWorkerInput, registerAccountsIpc, resolveAccountTarget, resolveLaunchTarget, withLimitChooser, workerStopCarried,
@@ -5068,6 +5070,8 @@ async function semanticPoolOptions(
       routePrompt: (opts) => routePrompt(opts),
       // AUTORELAY (1.63.6): the memory hook claims a pane's handoff note at SessionStart, and names its transcript.
       relayHandoff: (terminalId, nonce, sessionId, transcriptPath) => relayMain.claim(terminalId, nonce, sessionId, transcriptPath),
+      // LEANMODE (1.64.0): the rule while lean mode is on, read from the ledger at each session start.
+      leanRule: async () => ((await isLeanModeOnAsync(agentIntegrationPaths())) ? LEAN_RULE : null),
       noteTranscript: (terminalId, sessionId, transcriptPath, started) => relayMain.noteTranscript(terminalId, sessionId, transcriptPath, started),
       memoryPrimer: async (opts) => {
         const project = opts.cwd ? normalizeProjectSlug(opts.cwd) : ''
