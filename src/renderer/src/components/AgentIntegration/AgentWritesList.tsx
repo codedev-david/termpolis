@@ -5,6 +5,7 @@ import {
   type AgentId,
   type AgentIntegrationStatus,
 } from '../../../../shared/agentIntegration'
+import { LEAN_CODEX_DESCRIPTION, LEAN_FILES_DESCRIPTION, LEAN_RULE_DESCRIPTION } from '../../../../shared/leanText'
 
 // What connecting writes into each agent's config, word for word from the shared list main
 // writes by, so onboarding, the one-time review and Settings can never promise less than main
@@ -40,6 +41,8 @@ export function tildify(file: string, home: string | null): string {
 
 export function AgentWritesList({ status }: { status?: AgentIntegrationStatus | null }) {
   const home = status ? homeFromStatus(status) : null
+  // LEANMODE (1.64.0): listed only while lean mode is on; Codex's row not when its own developer_instructions win.
+  const lean = status?.leanMode === true
   return (
     <div className="flex flex-col gap-2" data-testid="agent-writes-list">
       {AGENT_ORDER.map(id => {
@@ -73,6 +76,11 @@ export function AgentWritesList({ status }: { status?: AgentIntegrationStatus | 
               )}
               {id === 'claude' && (
                 <li data-testid="agent-writes-prompt-hook">Optional: {PROMPT_HOOK_DESCRIPTION}</li>
+              )}
+              {lean && id === 'claude' && <li data-testid="agent-writes-lean-rule">{LEAN_RULE_DESCRIPTION}</li>}
+              {lean && id === 'claude' && <li data-testid="agent-writes-lean-files">{LEAN_FILES_DESCRIPTION}</li>}
+              {lean && id === 'codex' && !status?.leanCodexUserSet && (
+                <li data-testid="agent-writes-lean-codex">{LEAN_CODEX_DESCRIPTION}</li>
               )}
             </ul>
           </div>
