@@ -2586,7 +2586,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (units + cost > 0 && units + cost + c > unitCap) {
         if (batch.length > 0) cast()
         yield
-        aimed = false
         aim()
       }
     }
