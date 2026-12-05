@@ -162,7 +162,7 @@ export interface WorldLoadOptions {
 export type WorldDrawnVisual = MotionState
 const noVisual = (): WorldDrawnVisual => ({
   ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0,
-  floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, loopsHeld: false,
+  floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, framedAt: 0, restHeld: null, loopsHeld: false,
 })
 
 /** The 3D map's frame times (look spec §6.1), and whether its tier is chosen for you (the quality is 'auto'). */
@@ -639,7 +639,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let outlined: string[] = []
   let fading: string[] = []
   let hot: string[] = []
-  function redraw(): void {
+  /**
+   * Draws the world held now. `restyle` (a statusOnly load, LOOK-A2.1): the renderer recolours the world it drew in
+   * place when only the parts' looks changed (ThreeRenderer.restyle), so nothing under way stops; else it draws anew.
+   */
+  function redraw(restyle = false): void {
     const d = doc
     if (!d) return
     if (!r3) { drawFallback(d); return }
@@ -648,7 +652,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     outlined = model.buildings.filter((b) => b.outline).map((b) => b.id)
     fading = model.buildings.filter((b) => b.look === 'fading').map((b) => b.id)
     hot = model.buildings.filter((b) => b.heat > 0).map((b) => b.id)
-    r3.draw(model, sceneText(d), layers.allLineLabels)
+    const text = sceneText(d)
+    if (!restyle || !r3.restyle(model, text, layers.allLineLabels)) r3.draw(model, text, layers.allLineLabels)
     r3.setExploded(exploded)
     if (selection && kindOf(selection.id)) {
       const { focus } = focusFor(selection)
@@ -912,7 +917,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     return true
   }
   /** The frame times of the 2D map: no frames, at the flat tier. */
-  const noPerf = (): RendererPerf => ({ tier: 'flat', ...frameStats([]), drops: 0, firstFrameMs: null, resizeWorstMs: 0 })
+  const noPerf = (): RendererPerf => ({ tier: 'flat', ...frameStats([]), drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
   /** The counts with whether the tier is chosen for you added to their frame times. */
   const withAuto = <T extends { perf: RendererPerf }>(d: T): T & { perf: WorldPerf } => ({ ...d, perf: { ...d.perf, auto: quality === 'auto' } })
   function watchTick(): void {
@@ -1158,7 +1163,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (loadOpts.statusOnly === true && doc !== null && sameParts(doc, d)) {
         doc = d
         // redraw() lights the selection again, or the tour's or an answer's highlight (baseFocus) while none is open.
-        redraw()
+        redraw(true)
         if (selection) renderCard(cardFor(selection))
         return
       }
