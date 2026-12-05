@@ -4434,7 +4434,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const spent = controls.dampingFactor
     const glide = spent > 0 ? (1 - spent) / spent : 0
     if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide, loopFrom) && !turning) moving = true
-    poseSet()
     // Semantic zoom: districts (blocks, district names), buildings (blocks, building names), floors (floors, seams, floor labels).
     retier()
     // Semantic zoom and no overlaps (layLabels); then how strongly each shown label reads. District
