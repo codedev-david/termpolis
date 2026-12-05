@@ -7,19 +7,13 @@
 //
 // The transport is injected so the orchestration below — correlation, timeouts, restart budget,
 // the in-process fallback — is testable without forking anything.
-//
-// Two hosts, one per role (procHost.ts, "the split"): the console-list helper's requests go to the ask host and
-// everything else to the background host, by procRouteOf. Each has its own transport, calls in flight, restart budget
-// and fallback, through the same code, so the ask host is restarted, shut down and fallen back from exactly as the
-// background host is.
 
-import type { ProcHostMessage, ProcHostRole, ProcOptions, ProcRequest, ProcResult, ProcTreeMsg, SerializedProcError } from './procHost'
-import { cancelledError, procRouteOf, runExec, runShell, serializeProcError, treeGroupsInFlight, TREE_STOP_MAX_MS } from './procHost'
-import { signalProcessGroup, TREE_KILL_GRACE_MS } from './processTree'
+import type { ProcOptions, ProcRequest, ProcResult, SerializedProcError } from './procHost'
+import { runExec, runShell, serializeProcError } from './procHost'
 
 export interface ProcTransport {
-  postMessage(msg: ProcHostMessage): void
-  onMessage(cb: (msg: ProcResult | ProcTreeMsg) => void): void
+  postMessage(msg: ProcRequest): void
+  onMessage(cb: (msg: ProcResult) => void): void
   onExit(cb: (code: number) => void): void
   kill(): void
   readonly pid?: number | undefined
@@ -62,138 +56,35 @@ const RESTART_WINDOW_MS = 60_000
 /** Head-room over the per-call timeout so the child, not the client, reports a genuine timeout. */
 const CLIENT_TIMEOUT_SLACK_MS = 5_000
 
-/** One host's side of the wire. */
-interface Channel {
-  readonly role: ProcHostRole
-  transport: ProcTransport | null
-  /** Shut down for a quit, or past its restart budget: calls for it run in-process. */
-  disabled: boolean
-  readonly pending: Map<number, Pending>
-  readonly restartTimes: number[]
-}
-
-const newChannel = (role: ProcHostRole): Channel => ({ role, transport: null, disabled: false, pending: new Map(), restartTimes: [] })
-
-let spawner: ((role: ProcHostRole) => ProcTransport) | null = null
-const channels: Record<ProcHostRole, Channel> = { ask: newChannel('ask'), background: newChannel('background') }
-const allChannels = (): Channel[] => [channels.ask, channels.background]
-/** Shared by both hosts, so a request id names one request whichever host has it. */
+let spawner: (() => ProcTransport) | null = null
+let transport: ProcTransport | null = null
+let disabled = false
+const pending = new Map<number, Pending>()
+const restartTimes: number[] = []
 let nextId = 1
 
-/**
- * macOS and Linux: the process groups the host's `tree` runs lead, by request id, from the host's
- * ProcTreeMsg on. They are detached, so a host that dies leaves them running: a host killed outright
- * cannot end them itself. Main then does, with process.kill(-pid) only (no spawn, nothing listed):
- * SIGTERM, then SIGKILL after the grace, and SIGKILL for any left at quit.
- *
- *   * A group whose host is alive is kept until that request's result, the host's word that the run is
- *     over, and then forgotten: after that the pid may be someone else's.
- *   * A group main is ending (its host exited or was shut down) is kept until its SIGKILL, even if a
- *     result arrives first: a result only means the run's pipes closed, and a member that ignores
- *     SIGTERM and let go of them is still there. A group the SIGTERM found gone is dropped at once.
- *   * A group reported after its host's exit (a child's last message can trail its exit) is ended at once.
- *
- * A group stays reserved while any member lives, so the one window left is a group whose last member dies
- * in the grace before its SIGKILL, the window processTree accepts too. Windows never reports one (see
- * ProcTreeMsg).
- */
-interface TrackedGroup {
-  pid: number
-  /** The host that runs it; null once that host is gone or shut down and main is ending the group. */
-  host: ProcTransport | null
-  escalation?: ReturnType<typeof setTimeout>
-}
-const groups = new Map<number, TrackedGroup>()
-/**
- * Hosts whose exit main has seen. Neither Node nor Electron promises that a child's last message
- * arrives before its exit, so a group can be reported after its host is gone: it is ended at once.
- */
-const exitedHosts = new WeakSet<ProcTransport>()
-
-function forgetGroup(id: number): void {
-  const g = groups.get(id)
-  if (!g) return
-  clearTimeout(g.escalation)
-  groups.delete(id)
-}
-
-/** SIGTERM now, SIGKILL after the grace unless the group was gone. Kept until then, so a quit in the grace still ends it. */
-function endGroup(id: number, g: TrackedGroup): void {
-  if (g.host === null) return
-  g.host = null
-  if (signalProcessGroup(g.pid, 'SIGTERM') === 'gone') return void groups.delete(id)
-  g.escalation = setTimeout(() => {
-    groups.delete(id)
-    signalProcessGroup(g.pid, 'SIGKILL')
-  }, TREE_KILL_GRACE_MS)
-  g.escalation.unref()
-}
-
-/** Ends the groups `host` left behind, or every group when `host` is undefined. */
-function endGroupsOf(host?: ProcTransport): void {
-  for (const [id, g] of [...groups]) if (host === undefined || g.host === host) endGroup(id, g)
-}
-
-/**
- * At quit (will-quit): SIGKILL for every process group a labelling run still leads, those the host
- * reported and those of runs main made itself while the host was down. The app exits right after, so
- * the grace's timer could not be counted on. No spawn: process.kill(-pid) only.
- */
-export function endProcHostGroupsNow(): void {
-  for (const [id, g] of [...groups]) {
-    forgetGroup(id)
-    signalProcessGroup(g.pid, 'SIGKILL')
-  }
-  for (const pid of treeGroupsInFlight()) signalProcessGroup(pid, 'SIGKILL')
-}
-
-/** The pids main would end if the host went now. Tests only. */
-export function _trackedGroupsForTests(): number[] {
-  return [...groups.values()].map((g) => g.pid)
-}
-
-/** Wired by the app at startup; never in tests, which inject their own. Called with the role of the host to fork. */
-export function setProcSpawner(fn: ((role: ProcHostRole) => ProcTransport) | null): void {
+/** Wired by the app at startup; never in tests, which inject their own. */
+export function setProcSpawner(fn: (() => ProcTransport) | null): void {
   spawner = fn
 }
 
-function rejectAll(ch: Channel, why: string): void {
-  for (const p of ch.pending.values()) {
-    clearTimeout(p.timer)
-    p.reject(new Error(why))
-  }
-  ch.pending.clear()
-}
-
 export function _resetProcClientForTests(): void {
-  for (const ch of allChannels()) {
-    rejectAll(ch, 'proc client reset')
-    try { ch.transport?.kill() } catch { /* already gone */ }
-    ch.transport = null
-    ch.disabled = false
-    ch.restartTimes.length = 0
+  for (const p of pending.values()) {
+    clearTimeout(p.timer)
+    p.reject(new Error('proc client reset'))
   }
-  for (const id of [...groups.keys()]) forgetGroup(id)
+  pending.clear()
+  try { transport?.kill() } catch { /* already gone */ }
+  transport = null
   spawner = null
+  disabled = false
+  restartTimes.length = 0
   nextId = 1
 }
 
-/** True when the background host is up and owning spawns. Exposed for the diagnostics panel. */
+/** True when the host is up and owning spawns. Exposed for the diagnostics panel. */
 export function procHostActive(): boolean {
-  return channels.background.transport !== null
-}
-
-/** True when the ask host (the console-list helper's) is up. */
-export function procAskHostActive(): boolean {
-  return channels.ask.transport !== null
-}
-
-/**
- * Windows, at start-up once the window has loaded: fork the ask host now, so the first ask to an agent's console does
- * not pay a utility process's start. A no-op once it is up, after a quit's shutdown and past its restart budget.
- */
-export function startProcAskHost(): void {
-  ensureTransport(channels.ask)
+  return transport !== null
 }
 
 /**
@@ -206,65 +97,50 @@ export function startProcAskHost(): void {
  * that can only settle by firing its own 15 s timeout is a promise nothing can await during a quit.
  */
 export function shutdownProcHost(): void {
-  // Both hosts, the same way: latched off, their calls rejected, killed.
-  for (const ch of allChannels()) {
-    ch.disabled = true
-    rejectAll(ch, 'proc host shut down')
+  disabled = true
+  for (const p of pending.values()) {
+    clearTimeout(p.timer)
+    p.reject(new Error('proc host shut down'))
   }
-  // The host ends its groups on the SIGTERM below, unless it is wedged or dies first: main does too,
-  // and endProcHostGroupsNow sends SIGKILL to whatever is left at will-quit.
-  endGroupsOf()
-  for (const ch of allChannels()) {
-    const t = ch.transport
-    ch.transport = null
-    try { t?.kill() } catch { /* already gone */ }
-  }
+  pending.clear()
+  const t = transport
+  transport = null
+  try { t?.kill() } catch { /* already gone */ }
 }
 
-function withinRestartBudget(ch: Channel, now: number): boolean {
-  while (ch.restartTimes.length > 0 && now - ch.restartTimes[0] > RESTART_WINDOW_MS) ch.restartTimes.shift()
-  return ch.restartTimes.length < RESTART_BUDGET
+function withinRestartBudget(now: number): boolean {
+  while (restartTimes.length > 0 && now - restartTimes[0] > RESTART_WINDOW_MS) restartTimes.shift()
+  return restartTimes.length < RESTART_BUDGET
 }
 
-function onHostExit(ch: Channel, host: ProcTransport, code: number): void {
-  if (ch.transport === host) ch.transport = null
-  exitedHosts.add(host)
-  // Its labelling runs' groups did not die with it (they are detached): end them here.
-  endGroupsOf(host)
+function onHostExit(code: number): void {
+  transport = null
   // Everything in flight died with it. Reject rather than hang: a git dot that reports nothing is
   // recoverable, a promise that never settles wedges whatever awaited it forever.
-  rejectAll(ch, `proc host exited (code ${code}) with the call in flight`)
+  for (const p of pending.values()) {
+    clearTimeout(p.timer)
+    p.reject(new Error(`proc host exited (code ${code}) with the call in flight`))
+  }
+  pending.clear()
   const now = Date.now()
-  if (!withinRestartBudget(ch, now)) {
-    ch.disabled = true
+  if (!withinRestartBudget(now)) {
+    disabled = true
     return
   }
-  ch.restartTimes.push(now)
+  restartTimes.push(now)
 }
 
-function ensureTransport(ch: Channel): ProcTransport | null {
-  if (ch.disabled) return null
-  if (ch.transport) return ch.transport
+function ensureTransport(): ProcTransport | null {
+  if (disabled) return null
+  if (transport) return transport
   if (!spawner) return null
   try {
-    const t = spawner(ch.role)
+    const t = spawner()
     t.onMessage((msg) => {
-      if (msg?.kind === 'tree') {
-        if (typeof msg.id === 'number' && Number.isInteger(msg.pid) && msg.pid > 1) {
-          const g: TrackedGroup = { pid: msg.pid, host: t }
-          groups.set(msg.id, g)
-          if (exitedHosts.has(t)) endGroup(msg.id, g)
-        }
-        return
-      }
       if (!msg || msg.kind !== 'result') return
-      // The run is over: its pid is no longer the host's to report, nor main's to signal. Unless main is
-      // already ending the group: the answer only means its pipes closed, and a member that ignores
-      // SIGTERM and let go of them is still there, so the SIGKILL stays armed (endProcessTree's rule).
-      if (groups.get(msg.id)?.host !== null) forgetGroup(msg.id)
-      const p = ch.pending.get(msg.id)
+      const p = pending.get(msg.id)
       if (!p) return
-      ch.pending.delete(msg.id)
+      pending.delete(msg.id)
       clearTimeout(p.timer)
       p.resolve({
         stdout: msg.stdout ?? '',
@@ -272,21 +148,28 @@ function ensureTransport(ch: Channel): ProcTransport | null {
         ...(msg.ok ? {} : { error: msg.error ?? { message: 'proc host failed with no error' } }),
       })
     })
-    t.onExit((code) => onHostExit(ch, t, code))
-    ch.transport = t
+    t.onExit(onHostExit)
+    transport = t
     return t
   } catch {
     // A fork that cannot even start is not worth retrying every call.
-    ch.disabled = true
+    disabled = true
     return null
   }
 }
 
-async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'id'>, timeout: number, signal?: AbortSignal): Promise<ProcOutcome> {
-  // Cancelled before it was asked: nothing starts.
-  if (signal?.aborted) return { stdout: '', stderr: '', error: serializeProcError(cancelledError()) }
-  const ch = channels[procRouteOf(req)]
-  const t = ensureTransport(ch)
+/** What a call stopped by its abort signal settles with: an outcome like any failed command, never a throw. */
+function cancelled(): ProcOutcome {
+  return { stdout: '', stderr: '', error: { message: 'cancelled', code: 'ABORT_ERR' } }
+}
+
+async function send(
+  req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'id'>,
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<ProcOutcome> {
+  if (signal?.aborted) return cancelled()
+  const t = ensureTransport()
   if (!t) {
     // No host: do it here. This is the fallback, taken only while the host is down or after it has used up
     // its restart budget: it exists so the app degrades to "as slow as v1.47" rather than to "git does not
@@ -294,34 +177,44 @@ async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'i
     // taskkill and a few user-started actions are others): tests/electron/main-thread-allowlist.json lists every
     // one and why it may stay, and tests/electron/mainThreadScan.test.ts fails on a new one.
     const r = req.kind === 'exec'
-      ? await runExec(req.bin, req.args, req.opts, signal)
+      ? await (signal ? runExec(req.bin, req.args, req.opts, signal) : runExec(req.bin, req.args, req.opts))
       : await runShell(req.cmd, req.opts)
     // Same shape either way, so a caller can never tell (or accidentally depend on) which path ran.
     return { stdout: r.stdout, stderr: r.stderr, ...(r.error ? { error: serializeProcError(r.error) } : {}) }
   }
   const id = nextId++
-  // A cancel is the host's to carry out: it ends the request's tree and answers it, so the call settles
-  // once the tree is stopped (or by the host's backstop), never while the CLI still runs.
-  const onAbort = (): void => { try { t.postMessage({ kind: 'cancel', id }) } catch { /* the host is gone, and the call with it */ } }
-  // A tree run that is stopped (cancelled, or at its timeout) is answered once its tree is ended, which on
-  // Windows can take two taskkills: up to TREE_STOP_MAX_MS after the stop. The host answers it, not this timer.
-  const limit = timeout + CLIENT_TIMEOUT_SLACK_MS + (req.kind === 'exec' && req.opts.tree ? TREE_STOP_MAX_MS : 0)
-  return new Promise<ProcOutcome>((resolve, reject) => {
+  return new Promise((resolve, reject) => {
+    // An abort settles the call at once and asks the host to stop the command; whatever the host answers later
+    // finds no pending call and is dropped. Every way the call settles first removes this listener.
+    const onAbort = (): void => {
+      pending.delete(id)
+      clearTimeout(timer)
+      try {
+        t.postMessage({ kind: 'cancel', id })
+      } catch { /* the host is gone, and the command with it */ }
+      resolve(cancelled())
+    }
+    const done = (): void => signal?.removeEventListener('abort', onAbort)
     const timer = setTimeout(() => {
-      ch.pending.delete(id)
-      reject(new Error(`proc host call timed out after ${limit}ms`))
-    }, limit)
-    ch.pending.set(id, { resolve, reject, timer })
+      done()
+      pending.delete(id)
+      reject(new Error(`proc host call timed out after ${timeout + CLIENT_TIMEOUT_SLACK_MS}ms`))
+    }, timeout + CLIENT_TIMEOUT_SLACK_MS)
+    pending.set(id, {
+      resolve: (v) => { done(); resolve(v) },
+      reject: (e) => { done(); reject(e) },
+      timer,
+    })
+    signal?.addEventListener('abort', onAbort, { once: true })
     try {
       t.postMessage({ ...req, id } as ProcRequest)
     } catch (e) {
-      ch.pending.delete(id)
+      done()
+      pending.delete(id)
       clearTimeout(timer)
       reject(e)
-      return
     }
-    signal?.addEventListener('abort', onAbort, { once: true })
-  }).finally(() => signal?.removeEventListener('abort', onAbort))
+  })
 }
 
 type ProcExecRequest = Extract<ProcRequest, { kind: 'exec' }>
@@ -346,10 +239,10 @@ export async function execShellOffThread(cmd: string, opts: ProcOptions = {}): P
 }
 
 /** Non-throwing variants, for the caller that reports a failed command's own output as its result
- *  rather than treating failure as an exception. With `opts.tree`, `signal` cancels the command and
- *  ends its whole tree; the call then settles with a `cancelled` error (code ABORT_ERR) and no output. */
+ *  rather than treating failure as an exception. An abort `signal` stops the command and settles the call
+ *  with an ABORT_ERR outcome. */
 export function execCaptureOffThread(bin: string, args: string[], opts: ProcOptions = {}, signal?: AbortSignal): Promise<ProcOutcome> {
-  return send({ kind: 'exec', bin, args, opts }, opts.timeout ?? DEFAULT_TIMEOUT, opts.tree ? signal : undefined)
+  return send({ kind: 'exec', bin, args, opts }, opts.timeout ?? DEFAULT_TIMEOUT, signal)
 }
 
 export function execShellCaptureOffThread(cmd: string, opts: ProcOptions = {}): Promise<ProcOutcome> {

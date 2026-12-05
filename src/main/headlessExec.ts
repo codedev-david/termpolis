@@ -34,19 +34,15 @@ import {
   secondOpinionSpawnPlan,
   claudeReadOnlyArgs,
   agyReadOnlyArgs,
-  agyDroppedPlanMode,
   modelArgs,
   deliverWithDeadline,
   DELIVER_GRACE_MS,
   PROMPT_TOKEN,
   CLAUDE_MUTATING_TOOLS,
   CODEX_ISOLATE_MCP_ARGS,
-  isMissingCli,
   type SecondOpinionAgent,
   type DeliverFn,
 } from './secondOpinion'
-import type { ServerEntry } from './agentMcpRegistry'
-import { prepareIsolatedLaunch, ISOLATION_SETUP_FAILED, type IsolatedLaunch, type IsolationOptions, type McpListRun } from './readOnlyIsolation'
 import { CODEX_AUTO_APPROVED_TOOLS, RESTRICTED_RUN_TOOLS } from '../shared/agentIntegration'
 import { PRIMER_CLOSE, PRIMER_OPEN, PRIMER_PREFACE } from '../shared/headlessPrompt'
 
@@ -67,25 +63,6 @@ export const EXEC_DEFAULT_TIMEOUT_MS = 15 * 60_000
  *  as "no limit", so an unclamped 0 would start a run nothing ever stops. */
 export const EXEC_MIN_TIMEOUT_MS = 10_000
 export const EXEC_MAX_TIMEOUT_MS = 60 * 60_000
-/** How old an agy run home must be before the startup sweep removes it: past the longest run's
- *  deadline, with room to spare, so it can't belong to a live run. */
-export const AGY_HOME_STALE_MS = EXEC_MAX_TIMEOUT_MS + 10 * 60_000
-
-/** True when a failed run says the agent's program could not be found. Second Opinion's check needs it
- *  too, and this module imports that one, so it lives there. */
-export { isMissingCli }
-
-/** What `termpolis exec` and `agent_exec` say when a read-only run can't be isolated, ahead of the
- *  reason: their caller is a script or an agent, which reads the error itself. */
-export const EXEC_ISOLATION_FAILED = "Termpolis couldn't set up a safe read-only run for this agent, so it did not start:"
-
-/** PENDING SIGN-OFF (HOLD-A M4): what a read-only agy run answers when agy says it ran outside plan mode
- *  (agyDroppedPlanMode). A Lumopolis map's isolated run gets ISOLATION_SETUP_FAILED, the words it shows for a run
- *  it could not make safe. */
-export const EXEC_PLAN_MODE_DROPPED = "agy ran this read-only task outside its plan mode, so Termpolis did not use its answer."
-
-/** The MCP list check found the agent's CLI isn't installed: the run answers as a run of a missing CLI does. */
-class MissingCli extends Error {}
 
 /** A caller's timeout, clamped to [EXEC_MIN_TIMEOUT_MS, EXEC_MAX_TIMEOUT_MS]. Anything that isn't
  *  a number (JSON turns a NaN into null) is left to the default. Pure. */
@@ -117,8 +94,6 @@ export interface ExecRequest {
    *  another machine started gets this machine's memory and code index, read-only, and can't
    *  reach terminals, memory writes or other machines. */
   linkedJob?: string
-  /** Codex only: the base URL its requests go through (the token proxy), as `-c openai_base_url="<url>"`. Other agents ignore it. */
-  baseUrl?: string
   /** Variables set on top of the agent's environment. */
   env?: Record<string, string>
   /** Aborting stops the run, its whole process tree included. */
@@ -126,14 +101,6 @@ export interface ExecRequest {
   /** Don't write the outcome to the brain. For output another machine asked for, which
    *  must not become a later run's primer. */
   noRemember?: boolean
-  /** A read-only run that can read its folder and nothing else: no MCP server of the person's, no
-   *  command, no file write, whatever the agent (see readOnlyIsolation.ts). A run whose isolation
-   *  can't be set up doesn't start. Ignored with `write`. */
-  isolated?: boolean
-  /** With `isolated`: a run whose isolation can't be set up answers EXEC_ISOLATION_FAILED and the
-   *  reason, not the Lumopolis sentence (ISOLATION_SETUP_FAILED). For a caller that reads the
-   *  error itself. */
-  isolationReason?: boolean
 }
 
 /** The `agent_exec` verb's arguments, as executeTool passes them on. */
@@ -149,9 +116,7 @@ export interface ExecVerbArgs {
 /** The verb, checked and bounded at the edge. An unknown agent is refused rather than run as
  *  some other one, the timeout is clamped, and only the verb's own fields are copied, so no
  *  caller can set a linked job's options (linkedJob, env, noRemember). Fields are copied only
- *  when present: an explicit `agent: undefined` would override runHeadless's default. A
- *  read-only run is always isolated (no MCP server of the person's, no command, no file write),
- *  and says why when it can't be; a write run is what the caller asked for, as it was. Throws a
+ *  when present: an explicit `agent: undefined` would override runHeadless's default. Throws a
  *  message that starts with "Invalid", which the MCP server passes on rather than masking. */
 export function execRequestFromVerb(opts: ExecVerbArgs): ExecRequest {
   const agent = opts.agent || undefined
@@ -164,7 +129,6 @@ export function execRequestFromVerb(opts: ExecVerbArgs): ExecRequest {
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
     ...(opts.write !== undefined ? { write: opts.write } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-    ...(opts.write === true ? {} : { isolated: true, isolationReason: true }),
   }
 }
 
@@ -301,15 +265,13 @@ function claudeLinkedReadOnlyArgs(model: string | undefined, mcpConfig: string):
  *  saving its session (`noPersist`) is told to: claude's flag goes ahead of `-p`, codex's with its
  *  other options; agy has none. `opts.cwd` is the spawn's to use, and codex is also told it with
  *  `-C`. The caller checks it first: runHeadless takes only an absolute path, which can never be
- *  read as a flag. `opts.isolateArgs` are an isolated run's options (readOnlyIsolation.ts): codex's
- *  with its other options, claude's read-only launch's ahead of `-p`; agy's isolation is in its
- *  environment. */
+ *  read as a flag. */
 export function execCommand(
   agent: ExecAgent,
   model: string | undefined,
   write: boolean,
   timeoutMs: number = EXEC_DEFAULT_TIMEOUT_MS,
-  opts: { linkedJob?: LinkedJobArgs; cwd?: string; baseUrl?: string; isolateArgs?: readonly string[] } = {},
+  opts: { linkedJob?: LinkedJobArgs; cwd?: string } = {},
 ): { bin: string; args: string[] } {
   const job = opts.linkedJob
   if (agent === 'codex') {
@@ -329,9 +291,7 @@ export function execCommand(
       ...(job ? codexLinkedJobArgs(job) : []),
       ...(job && write ? CODEX_LINKED_WRITE_ARGS : []),
       ...(job?.noPersist ? [CODEX_NO_PERSIST] : []),
-      ...(opts.isolateArgs ?? []),
       ...(opts.cwd ? ['-C', opts.cwd] : []),
-      ...(opts.baseUrl ? ['-c', `openai_base_url=${JSON.stringify(opts.baseUrl)}`] : []),
     )
     return { bin: base.bin, args }
   }
@@ -352,16 +312,15 @@ export function execCommand(
     const args = job?.claudeMcpConfig
       ? claudeLinkedReadOnlyArgs(model, job.claudeMcpConfig)
       : claudeReadOnlyArgs(model, EXEC_READ_ONLY_CLAUDE_TOOLS)
-    return { bin, args: beforePrint(args, [...(noPersist ? [CLAUDE_NO_PERSIST] : []), ...(opts.isolateArgs ?? [])]) }
+    return { bin, args: noPersist ? beforePrint(args, [CLAUDE_NO_PERSIST]) : args }
   }
   return { bin, args: agyReadOnlyArgs(model, timeoutMs) }
 }
 
 export interface ExecDeps {
   deliver: DeliverFn
-  /** Mneme's primer for the target cwd. Failures are non-fatal — a cold run beats no run. `signal` is the run's own: a
-   *  cancelled run stops reading memory too. */
-  primer?: (cwd: string, signal?: AbortSignal) => Promise<string | null>
+  /** Mneme's primer for the target cwd. Failures are non-fatal — a cold run beats no run. */
+  primer?: (cwd: string) => Promise<string | null>
   /** Write the outcome back to the brain so the next run starts warmer. */
   remember?: (input: { content: string; project: string }) => Promise<unknown>
   isWindows?: boolean
@@ -377,12 +336,6 @@ export interface ExecDeps {
    *  Linked machines job, whose session must not become this computer's memory. Absent, or failing,
    *  and the job runs without the flag, as on a CLI that has none. */
   noPersist?: (agent: ExecAgent) => Promise<boolean>
-  /** Sets up an isolated run's launch (ExecRequest.isolated); `run` spawns its MCP list check through
-   *  `deliver`, as the run itself is spawned. A linked job's run keeps Termpolis's server (`opts`).
-   *  Test seam; prepareIsolatedLaunch when absent. */
-  isolation?: (agent: ExecAgent, cwd: string, env: Readonly<Record<string, string>>, run: McpListRun, opts: IsolationOptions) => Promise<IsolatedLaunch>
-  /** Where a setup failure's reason is written. console.warn (the app log) when absent. */
-  log?: (line: string) => void
 }
 
 /** Per-run MCP plumbing for one Linked machines job. */
@@ -393,9 +346,6 @@ export interface LinkedJobMcp {
   /** Codex's config.toml holds Termpolis's own server, so the marker and approvals can be set
    *  on it for one run. */
   codexHasTermpolis?: boolean
-  /** Termpolis's own registration of that server, which an isolated run pins it to. Without it, an
-   *  isolated run switches the server off. */
-  codexServer?: ServerEntry
   /** Called once the run has settled, however it ended. */
   dispose?: () => void
 }
@@ -433,7 +383,7 @@ export async function runHeadless(req: ExecRequest, deps: ExecDeps): Promise<Exe
   let primer: string | null = null
   if (!req.noPrimer && deps.primer) {
     try {
-      primer = await deps.primer(cwd, req.signal)
+      primer = await deps.primer(cwd)
     } catch {
       /* a cold run is still a run */
     }
@@ -442,73 +392,28 @@ export async function runHeadless(req: ExecRequest, deps: ExecDeps): Promise<Exe
   const prompt = buildExecPrompt(req.task, primer)
   const primerChars = prompt.length - req.task.length
   const timeoutMs = req.timeoutMs ?? EXEC_DEFAULT_TIMEOUT_MS
-  // Codex's plumbing writes nothing, so it is asked first: an isolated run pins the server it names.
-  // Every other agent's is set up after the isolation, so a run that can't be isolated has nothing to
-  // dispose of.
-  const codexMcp = req.linkedJob !== undefined && agent === 'codex' ? linkedJobMcpFor(deps, req.linkedJob, agent) : null
-  const kept = codexMcp?.codexHasTermpolis ? codexMcp.codexServer : undefined
-  let isolation: IsolatedLaunch | null = null
-  if (req.isolated && req.write !== true) {
-    // The MCP list check is spawned exactly as the run will be: same deliver, folder, environment and signal.
-    // A CLI that isn't installed fails here first, and says so as the run itself would.
-    const run: McpListRun = async (bin, args, o) => {
-      const res = await deliverWithDeadline(deps.deliver, bin, args, '', o.timeoutMs, DELIVER_GRACE_MS, {
-        cwd: o.cwd, env: o.env, ...(req.signal ? { signal: req.signal } : {}),
-      })
-      const stderr = (res.stderr ?? '').trim()
-      if (res.code !== 0 && isMissingCli(stderr)) throw new MissingCli(stderr)
-      return { stdout: res.stdout, code: res.code }
-    }
-    try {
-      // A linked Codex job keeps Termpolis's own server, pinned to its registration, which its marker
-      // narrows (HOLD-A I2, N1).
-      const opts: IsolationOptions = kept ? { keepTermpolis: kept } : {}
-      isolation = await (deps.isolation
-        ? deps.isolation(agent, cwd, req.env ?? {}, run, opts)
-        : prepareIsolatedLaunch(agent, cwd, req.env ?? {}, run, undefined, opts))
-    } catch (err) {
-      if (err instanceof MissingCli) return { ok: false, agent, output: '', error: err.message, code: -1, durationMs: now() - started, primerChars }
-      // The reason is for the log: a path or a Node error code means nothing on a map. A caller that
-      // reads the error itself (isolationReason) gets it as well.
-      const reason = err instanceof Error ? err.message : String(err)
-      ;(deps.log ?? console.warn)(`[exec] isolated ${agent} run not started: ${reason}`)
-      const error = req.isolationReason ? `${EXEC_ISOLATION_FAILED} ${reason}` : ISOLATION_SETUP_FAILED
-      codexMcp?.dispose?.()
-      return { ok: false, agent, output: '', error, code: -1, durationMs: now() - started, primerChars }
-    }
-  }
   // Asked before the job's MCP plumbing is made, so nothing is left to dispose of while it waits.
   const noPersist = req.linkedJob !== undefined && (await canRunUnsaved(deps, agent))
-  const mcp = req.linkedJob === undefined ? null : agent === 'codex' ? codexMcp : linkedJobMcpFor(deps, req.linkedJob, agent)
+  const mcp = req.linkedJob === undefined ? null : linkedJobMcpFor(deps, req.linkedJob, agent)
   const linkedJob: LinkedJobArgs | undefined = req.linkedJob === undefined ? undefined : {
     id: req.linkedJob,
     ...(mcp?.claudeMcpConfig ? { claudeMcpConfig: mcp.claudeMcpConfig } : {}),
-    // An isolated run that kept nothing has the server off: no marker or approvals go on it.
-    ...(mcp?.codexHasTermpolis && (isolation === null || kept !== undefined) ? { codexHasTermpolis: true } : {}),
+    ...(mcp?.codexHasTermpolis ? { codexHasTermpolis: true } : {}),
     ...(noPersist ? { noPersist: true } : {}),
   }
   const { bin, args } = execCommand(agent, req.model, req.write === true, timeoutMs, {
     ...(linkedJob ? { linkedJob } : {}),
     ...(req.cwd ? { cwd: req.cwd } : {}),
-    ...(req.baseUrl ? { baseUrl: req.baseUrl } : {}),
-    ...(isolation && isolation.args.length > 0 ? { isolateArgs: isolation.args } : {}),
   })
-  // Only what this run has, so deliver's options never carry an explicit undefined. The isolation's
-  // variables go on top of the caller's: a caller's HOME must not undo agy's own home for the run.
-  const env = isolation ? { ...req.env, ...isolation.env } : req.env
+  // Only what this run has, so deliver's options never carry an explicit undefined.
   const extra = {
     ...(req.cwd ? { cwd: req.cwd } : {}),
-    ...(env ? { env } : {}),
+    ...(req.env ? { env: req.env } : {}),
     ...(req.signal ? { signal: req.signal } : {}),
   }
 
   try {
     const { stdout, stderr, code } = await deliverWithDeadline(deps.deliver, bin, args, prompt, timeoutMs, DELIVER_GRACE_MS, extra)
-    if (agent === 'gemini' && req.write !== true && agyDroppedPlanMode(stderr ?? '')) {
-      ;(deps.log ?? console.warn)(`[exec] gemini run dropped: agy ran it outside plan mode`)
-      const error = req.isolated && !req.isolationReason ? ISOLATION_SETUP_FAILED : EXEC_PLAN_MODE_DROPPED
-      return { ok: false, agent, output: '', error, code, durationMs: now() - started, primerChars }
-    }
     const ok = code === 0
     const output = stdout.trim()
 
@@ -550,8 +455,6 @@ export async function runHeadless(req: ExecRequest, deps: ExecDeps): Promise<Exe
     } catch {
       /* a temp file left behind must not change the run's outcome */
     }
-    // A temp folder left behind must not change the run's outcome either.
-    if (isolation) await isolation.dispose().catch(() => undefined)
   }
 }
 

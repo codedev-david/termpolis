@@ -20,7 +20,6 @@ import React from 'react'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { MAX_WEBGL_CONTEXTS, resetWebglBudget } from '../../src/renderer/src/lib/webglBudget'
-import { forgetHardwareWebgl, resetHardwareWebglForTests, warmHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
 import { __setHomedirForTests } from '../../src/renderer/src/lib/platform'
 
 // ---------------------------------------------------------------------------
@@ -49,7 +48,7 @@ const H = vi.hoisted(() => {
     reset: vi.fn(),
     scrollToBottom: vi.fn(),
     loadAddon: vi.fn(),
-    parser: { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn(), registerDcsHandler: vi.fn() },
+    parser: { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn() },
     unicode: { activeVersion: '11', register: vi.fn() },
     options: {} as Record<string, any>,
     cols: 80,
@@ -321,6 +320,7 @@ function setStore(over: Record<string, any> = {}): void {
     activeTerminalId: null,
     focusNonce: 0,
     allowAppMouseControl: false,
+    autocompleteEnabled: true,
     keybindings: { ...DEFAULT_KEYBINDINGS },
     customKeybindings: [],
     voiceSettings: {
@@ -372,8 +372,6 @@ function setAgent(detectedAgent: any = null): void {
 }
 
 beforeEach(() => {
-  // The probe keeps its answer for the page; each test here stubs its own GPU, so each asks afresh.
-  resetHardwareWebglForTests()
   // This suite drives the pane with a MOCK xterm whose write() never calls back, and asserts on write(data) with one
   // argument: the output throttle's call shape. It stays on that path (the kill switch's). The write scheduler, which
   // is the default and passes an ack callback, is tested against a REAL xterm in TerminalPaneScheduler.test.tsx.
@@ -507,7 +505,6 @@ function stubWebgl(opts: { renderer?: string | null; noDebugExt?: boolean; throw
     if (opts.throws) throw new Error('getContext blew up')
     if (type !== 'webgl2') return null
     return {
-      isContextLost: () => false,
       getExtension: () => (opts.noDebugExt ? null : { UNMASKED_RENDERER_WEBGL: 37446 }),
       getParameter: () => opts.renderer,
     }
@@ -528,120 +525,6 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
       } finally {
         spy.mockRestore()
       }
-    })
-
-    // BUILDFLAKE: the probe is a context made on the main thread, and with the GPU busy it froze the page for
-    // seconds each time a pane mounted (Build it's agent terminal, right after its dialog closed).
-    it('probes the GPU once for the page, not at every pane mount', () => {
-      const spy = stubWebgl({ renderer: 'ANGLE (NVIDIA GeForce RTX 4090 Direct3D11)' })
-      try {
-        const first = render(<TerminalPane {...defaultProps} />)
-        first.unmount()
-        render(<TerminalPane {...defaultProps} terminalId="term-2" />)
-        expect(spy.mock.calls.filter(([type]) => type === 'webgl2')).toHaveLength(1)
-        expect(H.webglAddons).toHaveLength(2)
-      } finally {
-        spy.mockRestore()
-      }
-    })
-
-    // BUILDFLAKE, part two: the app asks in a worker, so the page never waits on the GPU. A pane mounted before the
-    // answer stays on the DOM renderer and takes its lease when the answer comes, and never after it is gone.
-    describe('asked in the probe worker', () => {
-      class ProbeWorker {
-        static made: ProbeWorker[] = []
-        onmessage: ((e: MessageEvent) => void) | null = null
-        onerror: ((e: Event) => void) | null = null
-        terminate = vi.fn()
-        constructor() { ProbeWorker.made.push(this) }
-        answer(data: unknown): void { this.onmessage?.({ data } as MessageEvent) }
-        fail(): void { this.onerror?.(new Event('error')) }
-      }
-      const answered = (): Promise<void> => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-      beforeEach(() => {
-        ProbeWorker.made = []
-        warmHardwareWebgl(ProbeWorker as unknown as new () => Worker)
-      })
-
-      it('makes no context on the page, and leases WebGL when a hardware answer comes', async () => {
-        const spy = stubWebgl({ renderer: 'ANGLE (NVIDIA GeForce RTX 4090 Direct3D11)' })
-        try {
-          render(<TerminalPane {...defaultProps} />)
-          expect(H.webglAddons).toHaveLength(0)
-          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
-          await answered()
-          expect(H.webglAddons).toHaveLength(1)
-          expect(spy).not.toHaveBeenCalled()
-          render(<TerminalPane {...defaultProps} terminalId="term-2" />) // the kept answer: at once, no second worker
-          expect(H.webglAddons).toHaveLength(2)
-          expect(ProbeWorker.made).toHaveLength(1)
-        } finally {
-          spy.mockRestore()
-        }
-      })
-
-      it('stays on the DOM renderer when the answer is software', async () => {
-        render(<TerminalPane {...defaultProps} />)
-        ProbeWorker.made[0].answer('Google SwiftShader')
-        await answered()
-        expect(H.webglAddons).toHaveLength(0)
-        render(<TerminalPane {...defaultProps} terminalId="term-2" />)
-        expect(H.webglAddons).toHaveLength(0)
-      })
-
-      it('takes no lease for a pane closed before the answer', async () => {
-        const pane = render(<TerminalPane {...defaultProps} />)
-        pane.unmount()
-        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
-        await answered()
-        expect(H.webglAddons).toHaveLength(0)
-      })
-
-      it('a hidden pane registers unseen when the answer comes, and leases once shown', async () => {
-        const pane = render(<TerminalPane {...defaultProps} isVisible={false} />)
-        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
-        await answered()
-        expect(H.webglAddons).toHaveLength(0)
-        pane.rerender(<TerminalPane {...defaultProps} isVisible />)
-        expect(H.webglAddons).toHaveLength(1)
-      })
-
-      // FLAKES R1 (FR-3, Codex webglSupport.ts:46/:104/:124): every pane still on the DOM renderer when an answer
-      // comes is offered it, whether it mounted before the first answer or after a none.
-      it('every pane waiting takes its lease when the answer comes', async () => {
-        render(<TerminalPane {...defaultProps} />)
-        render(<TerminalPane {...defaultProps} terminalId="term-2" />)
-        expect(ProbeWorker.made).toHaveLength(1)
-        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
-        await answered()
-        expect(H.webglAddons).toHaveLength(2)
-      })
-
-      it('panes left on the DOM by a none take their lease when a context lost in the page brings a hardware answer, once each', async () => {
-        render(<TerminalPane {...defaultProps} />)
-        ProbeWorker.made[0].fail()
-        await answered()
-        render(<TerminalPane {...defaultProps} terminalId="term-2" />) // the kept none: on the DOM, no worker of its own
-        expect(H.webglAddons).toHaveLength(0)
-        expect(ProbeWorker.made).toHaveLength(1)
-        act(() => forgetHardwareWebgl())
-        expect(ProbeWorker.made).toHaveLength(2) // panes wait: asked again at once
-        ProbeWorker.made[1].answer('ANGLE (Apple M2)')
-        await answered()
-        expect(H.webglAddons).toHaveLength(2)
-        // A pane that has its lease watches no more: a later answer leases nothing twice.
-        act(() => forgetHardwareWebgl())
-        expect(ProbeWorker.made).toHaveLength(2)
-      })
-
-      it('a pane closed while it waits watches no more', async () => {
-        const pane = render(<TerminalPane {...defaultProps} />)
-        ProbeWorker.made[0].fail()
-        await answered()
-        pane.unmount()
-        act(() => forgetHardwareWebgl())
-        expect(ProbeWorker.made).toHaveLength(1) // nobody waits, so nothing is asked
-      })
     })
 
     it('disposes the WebGL addon on context loss so xterm falls back to the DOM renderer', () => {
@@ -1029,27 +912,6 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
 
       expect(H.voiceToggle).toHaveBeenCalledTimes(1)
       expect(mockGroqGetKeyStatus).not.toHaveBeenCalled() // stopping never needs a key
-    })
-
-    it('Lumopolis opening (termpolis:stopDictation) stops a listening dictation, and only a listening one', () => {
-      withVoiceOn()
-      setVoice({ listening: true, status: 'listening' })
-      const view = render(<TerminalPane {...defaultProps} />)
-      act(() => { window.dispatchEvent(new Event('termpolis:stopDictation')) })
-      expect(H.voiceStop).toHaveBeenCalledTimes(1)
-      view.unmount()
-      H.voiceStop.mockClear()
-      // Unmounted: the listener is gone.
-      act(() => { window.dispatchEvent(new Event('termpolis:stopDictation')) })
-      expect(H.voiceStop).not.toHaveBeenCalled()
-    })
-
-    it('termpolis:stopDictation with no dictation running stops nothing', () => {
-      withVoiceOn()
-      setVoice({ listening: false, status: 'idle' })
-      render(<TerminalPane {...defaultProps} />)
-      act(() => { window.dispatchEvent(new Event('termpolis:stopDictation')) })
-      expect(H.voiceStop).not.toHaveBeenCalled()
     })
 
     it('toggle mode: the hotkey while listening STOPS and skips the Groq check', () => {
@@ -2086,62 +1948,6 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
       expect(H.updateTerminal).not.toHaveBeenCalled()
     })
 
-    it('OSC 7377 from a terminal that is not the active one takes no screen: a notice offers the open', async () => {
-      H.state.current = { ...H.state.current, activeTerminalId: 'term-2', terminals: [{ id: 'term-1', isSwarm: false, cwd: 'C:/repo' }] }
-      ;(window as any).termpolis.worldTerminalOpen = vi.fn(async () => ({ success: true, data: 'C:/repo/app' }))
-      const opened = vi.fn()
-      const noticed = vi.fn()
-      window.addEventListener('termpolis:openWorld', opened)
-      window.addEventListener('termpolis:lumopolisNotice', noticed)
-      try {
-        render(<TerminalPane {...defaultProps} />)
-        expect(oscHandler(7377)('lumopolis;n;app')).toBe(true)
-        await waitFor(() => expect(noticed).toHaveBeenCalledTimes(1))
-        expect((noticed.mock.calls[0][0] as CustomEvent).detail).toEqual({ message: 'Another terminal asked to map app in Lumopolis.', folder: 'C:/repo/app' })
-        expect(opened).not.toHaveBeenCalled()
-      } finally {
-        window.removeEventListener('termpolis:openWorld', opened)
-        window.removeEventListener('termpolis:lumopolisNotice', noticed)
-        delete (window as any).termpolis.worldTerminalOpen
-      }
-    })
-
-    it('OSC 7377 (the lumopolis command) is always swallowed, asks main with the terminal and its folder, and opens what main answers', async () => {
-      H.state.current = { ...H.state.current, activeTerminalId: 'term-1', terminals: [{ id: 'term-1', isSwarm: false, cwd: 'C:/repo' }] }
-      const worldTerminalOpen = vi.fn(async () => ({ success: true, data: 'C:/repo/app' }))
-      ;(window as any).termpolis.worldTerminalOpen = worldTerminalOpen
-      const opened = vi.fn()
-      window.addEventListener('termpolis:openWorld', opened)
-      try {
-        render(<TerminalPane {...defaultProps} />)
-        expect(oscHandler(7377)('lumopolis;n;app')).toBe(true)
-        expect(worldTerminalOpen).toHaveBeenCalledWith({ terminalId: 'term-1', payload: 'lumopolis;n;app', cwd: 'C:/repo' })
-        await waitFor(() => expect(opened).toHaveBeenCalledTimes(1))
-        expect((opened.mock.calls[0][0] as CustomEvent).detail).toEqual({ folder: 'C:/repo/app' })
-      } finally {
-        window.removeEventListener('termpolis:openWorld', opened)
-        delete (window as any).termpolis.worldTerminalOpen
-      }
-    })
-
-    it('OSC 7377 opens nothing once the pane is gone', async () => {
-      let answer: (v: unknown) => void = () => undefined
-      ;(window as any).termpolis.worldTerminalOpen = vi.fn(() => new Promise((r) => { answer = r }))
-      const opened = vi.fn()
-      window.addEventListener('termpolis:openWorld', opened)
-      try {
-        const { unmount } = render(<TerminalPane {...defaultProps} />)
-        expect(oscHandler(7377)('lumopolis;n;C:/x')).toBe(true)
-        unmount()
-        answer({ success: true, data: 'C:/x' })
-        await new Promise((r) => setTimeout(r, 0))
-        expect(opened).not.toHaveBeenCalled()
-      } finally {
-        window.removeEventListener('termpolis:openWorld', opened)
-        delete (window as any).termpolis.worldTerminalOpen
-      }
-    })
-
     it('does NOT write to the store when the reported cwd is the current one', () => {
       // Same perf guard as the prompt path: a shell re-reports its directory on every
       // prompt, and each write replaces the whole terminals array.
@@ -2315,32 +2121,5 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         expect(mockMemoryBuildPrimer).not.toHaveBeenCalled()
       })
     })
-  })
-})
-
-// OPENHANG (OF-3): a stuck GPU process froze the page, because the page made WebGL contexts on its own thread, each a
-// synchronous round trip to the GPU process. A terminal pane that mounts while the probe worker has not answered must
-// not make one: it starts on the DOM renderer and waits for the worker. (The fix is 0f8c6302 and b1ff9aff.)
-describe('OPENHANG: a pane mounted before the probe worker answers', () => {
-  class NeverAnswers {
-    onmessage: ((e: MessageEvent) => void) | null = null
-    onerror: ((e: Event) => void) | null = null
-    terminate = vi.fn()
-  }
-  type Probe = { warmHardwareWebgl?: (w: new () => Worker) => void; resetHardwareWebglForTests?: () => void }
-
-  it('makes no WebGL context on the page, and starts on the DOM renderer', async () => {
-    const probe = (await import('../../src/renderer/src/lib/webglSupport')) as unknown as Probe
-    probe.resetHardwareWebglForTests?.()
-    probe.warmHardwareWebgl?.(NeverAnswers as unknown as new () => Worker)
-    const spy = stubWebgl({ renderer: 'ANGLE (Apple M2)' })
-    try {
-      render(<TerminalPane {...defaultProps} />)
-      expect(spy).not.toHaveBeenCalled()
-      expect(H.webglAddons).toHaveLength(0)
-    } finally {
-      spy.mockRestore()
-      probe.resetHardwareWebglForTests?.()
-    }
   })
 })

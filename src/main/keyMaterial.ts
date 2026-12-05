@@ -612,10 +612,6 @@ function bodyLooksRandom(body: string, st: (Structure & { head: string }) | null
   // (a short key of a verified structure: 24 of the 72 characters of an ML-DSA seed-only key are the header every such key has, and the count of distinct
   // characters that looksRandom asks of all 72 is missed by about 1 key in 300. Judged without the header, it is a random body's alone.)
   if (st && st.declared > 0 && body.length < SHORT_BODY && looksRandom(body.slice(SHORT_BODY_HEADER))) return true
-  // (and from its private value on, for a structure that locates one: everything before it is the header every key of its algorithm has. A P-256
-  // PKCS#8 key re-wrapped at 64 and 50 shows 114 characters before its uneven line, 48 of them that header, and about 1 key in 600 has fewer than the
-  // 40 distinct characters looksRandom asks of 114: the key then went out whole, only named in a note. Its 66 characters after the header are judged.)
-  if (st && st.declared > 0 && st.priv !== undefined && looksRandom(st.head.slice(Math.ceil((st.priv[0] * 4) / 3)))) return true
   if (!st || !st.fixed) return false
   if (st.priv !== undefined) {
     // (what of the value the decoded head holds: a key's last line is short, and is not part of the payload)
@@ -2261,20 +2257,14 @@ export function rsaKeyValues(text: string, start = 0): KeySpan[] {
 // ---------------------------------------------------------------------------------------------
 // Placeholders: a JWK's or an RSAKeyValue's value that is a test value or a template, not a key.
 // ---------------------------------------------------------------------------------------------
-// A placeholder word, in one case form: all lower, all upper, or capitalised. One of 7 letters or more
-// counts anywhere in the value (`myExampleKey9Zq`): random base64url holds one about once in 10^10. A
-// shorter one (`dummy`, `sample`, `insert`, `elided`) counts only as a whole part of the value, between
-// its ends or the characters that are not letters or digits (`my-dummy-key`, `sample_value`): found
-// anywhere, it was in about 1 random 32-byte value in 9 million and 1 48-byte value in 6 million (dummy
-// in 3 forms at 39 or 60 places, 64^5 values each), and the key it was then went out only flagged.
+// A placeholder word, in one case form: all lower, all upper, or capitalised. Random base62 hits
+// a 5-letter word in one of 3 forms about 3 x 32 / 62^5 = 1e-7 of the time.
 const WORDS = ['example', 'sample', 'dummy', 'placeholder', 'changeme', 'redacted', 'truncated', 'elided', 'omitted', 'insert', 'replace', 'yourkey', 'your_key', 'yourtoken', 'your_token', 'yoursecret', 'your_secret']
 // The words a key is spoken of in. A value holding two of them is a description or an identifier
 // (PrivateExponentBase64UrlEncodedValueGoesHere, mySuperSecretKeyForSigning2026); one is not enough: a
 // random 43-character value holds one of these about once in 10^4 (two about once in 10^9).
 const NAME_WORDS = /private|public|exponent|secret|signing|base64|encoded|value|goes|here|material|config/g
-const wordForms = (w: string): string[] => [w, w.toUpperCase(), w[0].toUpperCase() + w.slice(1)]
-const PLACEHOLDER_WORDS = new RegExp(WORDS.filter((w) => w.length >= 7).flatMap(wordForms).join('|'))
-const SHORT_PLACEHOLDER_WORDS = new Set(WORDS.filter((w) => w.length < 7).flatMap(wordForms))
+const PLACEHOLDER_WORDS = new RegExp(WORDS.flatMap((w) => [w, w.toUpperCase(), w[0].toUpperCase() + w.slice(1)]).join('|'))
 
 /** Why a value is a placeholder and not key material, or null. Each check is set so a random value
  *  of its alphabet trips it less than once in a million: case-sensitive repeats of 6 (hex 8), an
@@ -2300,7 +2290,7 @@ export function placeholderWhy(body: string, alphabet: 'hex' | 'b62', cut = fals
     seq = core.charCodeAt(i) - core.charCodeAt(i - 1) === 1 ? seq + 1 : 1
     if (seq >= 8) return 'sequence'
   }
-  if (PLACEHOLDER_WORDS.test(body) || body.split(/[^A-Za-z0-9]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))) return 'word'
+  if (PLACEHOLDER_WORDS.test(body)) return 'word'
   // An environment variable's name (JWT_SIGNING_SECRET_BASE64URL), or a description made of the words a key is spoken of in.
   if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(body)) return 'env-name'
   if (new Set(body.toLowerCase().match(NAME_WORDS) ?? []).size >= 2) return 'named'
