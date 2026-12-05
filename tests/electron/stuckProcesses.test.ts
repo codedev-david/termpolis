@@ -1363,18 +1363,20 @@ describe('classifyProcesses — Windows', () => {
     expect(cls.children.get(601)).toBeUndefined()
   })
 
-  it('allows a parent up to two seconds younger than its child, and trusts an unknown start time', () => {
+  it('does not take a parent created after its child for its parent, even by 1 ms, and trusts an unknown start time', () => {
     const procs = [
       ...base(),
       proc(700, { ppid: 701, created: NOW - 10 * MIN }),
-      proc(701, { created: NOW - 10 * MIN + 2000 }),
+      proc(701, { created: NOW - 10 * MIN + 1 }),
       proc(702, { ppid: 703, created: NOW - 10 * MIN }),
-      proc(703, { created: NOW - 10 * MIN + 2001 }),
+      proc(703, { created: NOW - 10 * MIN }),
       proc(704, { ppid: 703, created: 0 }),
     ]
     const cls = classify(procs)
-    expect(cls.children.get(701)).toEqual([700])
-    expect(cls.children.get(703)).toEqual([704])
+    expect(cls.children.get(701)).toBeUndefined()
+    // Started in the same millisecond: still its parent.
+    expect(cls.children.get(703)).toEqual([702, 704])
+    expect(classify(procs, { platform: 'linux' }).children.get(701)).toEqual([700])
     // POSIX re-parents on death, so a live ppid is always the real parent.
     expect(classify(procs, { platform: 'linux' }).children.get(703)).toEqual([702, 704])
   })
@@ -1863,6 +1865,16 @@ describe('orphaned runtimes (Windows)', () => {
     const cls = classify([...base(), ...orphan({ created: NOW - 59 * MIN })])
     expect(pids(cls)).toEqual([940])
     expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: false })
+  })
+
+  it("lists an orphan whose dead parent's pid went to another orphan half a second later, and keeps the two apart", () => {
+    // The starter of 940 exited and Windows handed its pid, 2999, to the next process: here another orphaned node.
+    const holder = proc(2999, { name: 'node', ppid: 3999, cmd: String.raw`"C:\Program Files\nodejs\node.exe" C:\Users\Dev\other.js`, exe: NODE_EXE, created: NOW - 61 * MIN + 500 })
+    const cls = classify([...base(), ...orphan(), holder])
+    expect(pids(cls).sort((a, b) => a - b)).toEqual([940, 2999])
+    expect(cls.children.get(2999)).toBeUndefined()
+    expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: true, tree: [940, 941] })
+    expect(row(cls, 2999)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: true, tree: [2999] })
   })
 
   it('never lists one under 5 minutes old', () => {
