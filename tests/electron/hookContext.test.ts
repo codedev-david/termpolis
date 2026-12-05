@@ -1,7 +1,7 @@
 // @vitest-environment node
 // HOOKCAP (1.63.6): what the session-start hook injects stays within Claude Code's hook cap.
 import { describe, it, expect } from 'vitest'
-import { HOOK_CONTEXT_BUDGET, contextSize, fitPrimer, joinWithin } from '../../src/main/hookContext'
+import { HOOK_CONTEXT_BUDGET, contextSize, fitPrimer, joinWithin, joinWithin3 } from '../../src/main/hookContext'
 import { HOOK_CONTEXT_CAP } from '../../src/shared/relayLaunch'
 
 const digest = [
@@ -139,5 +139,86 @@ describe('joinWithin', () => {
 
   it('ends with the marker and nonce when the digest is left out', () => {
     expect(joinWithin(handoff, digest, 50).endsWith(`relay ${'c'.repeat(32)}`)).toBe(true)
+  })
+})
+
+// LEANMODE (1.64.0): the lean rule goes between the handoff and the digest. The handoff stays first and whole; the
+// rule comes whole or not at all; the digest is what gives way.
+describe('joinWithin3', () => {
+  const handoff = 'Handoff line.
+
+The note.
+
+[termpolis-handoff-end 0123456789abcdef] relay ' + 'c'.repeat(32)
+  const lean = 'Lean mode (on in Termpolis): read the code first; write little.'
+
+  it('with no rule, is joinWithin exactly; with no handoff either, is fitPrimer exactly', () => {
+    for (const budget of [HOOK_CONTEXT_BUDGET, contextSize(handoff) + 2 + contextSize(digest) - 1, contextSize(handoff) + 2, 10]) {
+      expect(joinWithin3(handoff, null, digest, budget)).toBe(joinWithin(handoff, digest, budget))
+      expect(joinWithin3(handoff, null, null, budget)).toBe(joinWithin(handoff, null, budget))
+      expect(joinWithin3(null, null, digest, budget)).toBe(fitPrimer(digest, budget))
+    }
+    expect(joinWithin3(handoff, null, digest)).toBe(joinWithin(handoff, digest))
+    expect(joinWithin3(null, null, digest)).toBe(fitPrimer(digest))
+    expect(joinWithin3(null, null, null)).toBeNull()
+    expect(joinWithin3(null, '', '')).toBeNull()
+  })
+
+  it('orders handoff, rule, digest, each after a blank line', () => {
+    expect(joinWithin3(handoff, lean, digest)).toBe(`${handoff}
+
+${lean}
+
+${digest}`)
+    expect(joinWithin3(null, lean, digest)).toBe(`${lean}
+
+${digest}`)
+    expect(joinWithin3(handoff, lean, null)).toBe(`${handoff}
+
+${lean}`)
+    expect(joinWithin3(null, lean, null)).toBe(lean)
+  })
+
+  it('cuts the digest first: with one byte too few the rule stays whole and the digest loses its last snippet', () => {
+    const full = contextSize(handoff) + 2 + contextSize(lean) + 2 + contextSize(digest)
+    expect(joinWithin3(handoff, lean, digest, full)).toBe(`${handoff}
+
+${lean}
+
+${digest}`)
+    const out = joinWithin3(handoff, lean, digest, full - 1)!
+    expect(out).toBe(`${handoff}
+
+${lean}
+
+${fitPrimer(digest, contextSize(digest) - 1)}`)
+    expect(contextSize(out)).toBeLessThanOrEqual(full - 1)
+    // No room for a single snippet: the digest is left out, the rule kept.
+    expect(joinWithin3(handoff, lean, digest, contextSize(handoff) + 2 + contextSize(lean) + 2)).toBe(`${handoff}
+
+${lean}`)
+    expect(joinWithin3(handoff, lean, digest, contextSize(handoff) + 2 + contextSize(lean))).toBe(`${handoff}
+
+${lean}`)
+  })
+
+  it('comes whole or not at all: with no room for the rule, the handoff comes alone and never cut', () => {
+    const justShort = contextSize(handoff) + 2 + contextSize(lean) - 1
+    expect(joinWithin3(handoff, lean, digest, justShort)).toBe(handoff)
+    expect(joinWithin3(handoff, lean, null, justShort)).toBe(handoff)
+    expect(joinWithin3(handoff, lean, digest, 10)).toBe(handoff)
+    expect(joinWithin3(handoff, lean, digest, 10).endsWith(`relay ${'c'.repeat(32)}`)).toBe(true)
+  })
+
+  it('without a handoff, a rule that does not fit is left out and the digest gets the whole budget', () => {
+    expect(joinWithin3(null, lean, digest, contextSize(lean))).toBe(lean)
+    expect(joinWithin3(null, lean, digest, contextSize(lean) - 1)).toBe(fitPrimer(digest, contextSize(lean) - 1))
+    expect(joinWithin3(null, lean, null, contextSize(lean) - 1)).toBeNull()
+  })
+
+  it('counts the rule in bytes', () => {
+    const wide = `Lean mode (on in Termpolis): ${'é'.repeat(20)}`
+    expect(joinWithin3(null, wide, null, wide.length)).toBeNull()
+    expect(joinWithin3(null, wide, null, contextSize(wide))).toBe(wide)
   })
 })

@@ -5,9 +5,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { executeTool } from '../../src/main/mcpServer'
-import { resetPrimerGuard } from '../../src/main/primerSessionGuard'
+import { armOf, resetPrimerGuard } from '../../src/main/primerSessionGuard'
 import { setMemoryUnavailableState, unavailableMessage } from '../../src/main/memoryFallbackGuard'
-import { injectedText, endMarker } from '../../src/main/relayHandoff'
+import { injectedText, endMarker, receiptFrom } from '../../src/main/relayHandoff'
+import { fitPrimer, joinWithin } from '../../src/main/hookContext'
 import { RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
 
 vi.mock('electron', () => ({ app: { getPath: () => '/fake' } }))
@@ -278,5 +279,117 @@ describe('the context the session-start hook injects stays within the hook cap (
     const plain = (await executeTool('memory_primer', { cwd: '/repo', limit: 12, source: 'session-start' }, handlers)) as { primer: string }
     expect(bytes(plain.primer)).toBeLessThanOrEqual(BUDGET)
     expect(wholeLinesOf(plain.primer)).toBe(true)
+  })
+
+  // LEANMODE C1 (1.64.0): lean mode on, the longest note and the largest digest. The rule rides after the note; the
+  // whole context stays within the budget, the note's marker and nonce arrive whole, and the receipt check finds them.
+  it('lean mode on: the note whole and first, the rule whole after it, the digest cut, all within the budget, and the receipt verified', async () => {
+    const { LEAN_RULE } = await import('../../src/shared/leanText')
+    const leanHandlers = { memoryPrimer, relayHandoff, leanRule: () => LEAN_RULE } as unknown as Parameters<typeof executeTool>[2]
+    const res = (await executeTool('memory_primer', start, leanHandlers)) as { primer: string }
+    const out = res.primer
+    expect(bytes(out)).toBeLessThanOrEqual(BUDGET)
+    expect(out.startsWith(`${handoff}\n\n${LEAN_RULE}`)).toBe(true)
+    expect(out.split(LEAN_RULE)).toHaveLength(2)
+    const rest = out.slice(handoff.length + 2 + LEAN_RULE.length)
+    if (rest !== '') {
+      expect(rest.startsWith('\n\n')).toBe(true)
+      expect(wholeLinesOf(rest.slice(2))).toBe(true)
+    }
+    // What Claude Code records for the hook's context, as the relay's receipt check reads it.
+    const marker = endMarker(note)
+    const line = (content: unknown): string => JSON.stringify({
+      type: 'attachment', sessionId: 'new-sid', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', content },
+    })
+    expect(out).toContain(`${marker} relay ${nonce}`)
+    expect(receiptFrom(line([out]), nonce, marker)).toEqual({ delivered: true, turnBegun: false, sessionId: 'new-sid' })
+    expect(receiptFrom(line(out), nonce, marker).delivered).toBe(true)
+  })
+
+  it('the receipt check does not depend on where the note sits in the context', async () => {
+    const { LEAN_RULE } = await import('../../src/shared/leanText')
+    const marker = endMarker(note)
+    const line = (content: unknown): string => JSON.stringify({
+      type: 'attachment', sessionId: 'new-sid', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', content },
+    })
+    for (const ctx of [`${LEAN_RULE}\n\n${handoff}`, `${LEAN_RULE}\n\n${handoff}\n\n- a snippet`, `${handoff}\n\n${LEAN_RULE}`]) {
+      expect(receiptFrom(line([ctx]), nonce, marker).delivered).toBe(true)
+    }
+    // A context cut before the marker is never taken for a delivery.
+    expect(receiptFrom(line([`${handoff}\n\n${LEAN_RULE}`.slice(0, handoff.length - 50)]), nonce, marker).delivered).toBe(false)
+  })
+})
+
+// LEANMODE C2 (1.64.0): with lean mode off, memory_primer gives exactly what it gave at 8f22d81b0 (1.63.6), on every
+// source, with memory up and down, the throw included. "Off" is both no lean handler and one that answers null.
+describe('memory_primer with lean mode off is unchanged (C2)', () => {
+  const relayHandoff = vi.fn(async (): Promise<string | null> => 'HANDOFF')
+  const memoryPrimer = vi.fn(async (_o: unknown): Promise<{ project: string | null; primer: string | null } | null> => ({ project: 'p', primer: 'DIGEST' }))
+  const leanRule = vi.fn((): string | null => null)
+  type H = Parameters<typeof executeTool>[2]
+  const offSets: Array<[string, H]> = [
+    ['no lean handler', { memoryPrimer, relayHandoff } as unknown as H],
+    ['a lean handler that answers null', { memoryPrimer, relayHandoff, leanRule } as unknown as H],
+  ]
+  const start = { cwd: '/repo', limit: 12, source: 'session-start', terminalId: 'term-1', relayNonce: N }
+  const down = (): void => setMemoryUnavailableState({ attempt: 1, nextRetryAt: Date.now() + 10_000, retrying: false, storeBytes: 1, limitBytes: 1, reason: 'x', since: Date.now() } as never)
+  let focusedSid = ''
+  for (let i = 0; !focusedSid; i++) if (armOf(`lean-c2-${i}`) === 'focused') focusedSid = `lean-c2-${i}`
+
+  beforeEach(() => { resetPrimerGuard(); relayHandoff.mockClear(); memoryPrimer.mockClear(); leanRule.mockClear() })
+  afterEach(() => setMemoryUnavailableState(null))
+
+  it.each(offSets)('memory up, every source (%s)', async (_label, h) => {
+    const run = async (args: Record<string, unknown>): Promise<unknown> => { resetPrimerGuard(); return executeTool('memory_primer', args, h) }
+    expect(await run(start)).toEqual({ project: 'p', primer: 'HANDOFF\n\nDIGEST' })
+    expect(await run({ ...start, relayNonce: undefined })).toEqual({ project: 'p', primer: 'DIGEST' })
+    expect(await run({ cwd: '/repo', limit: 12, source: 'session-start' })).toEqual({ project: 'p', primer: 'DIGEST' })
+    expect(await run({ cwd: '/repo', limit: 12 })).toEqual({ project: 'p', primer: 'DIGEST' })
+    expect(await run({ cwd: '/repo', source: 'prompt', query: 'fix the parser', sessionId: focusedSid })).toEqual({ project: 'p', primer: 'DIGEST' })
+    expect(await run({ cwd: '/repo', source: 'prompt', query: 'fix the parser', sessionId: focusedSid, prime: false })).toEqual({ project: null, primer: null })
+    expect(await run({ cwd: '/repo', source: 'prompt', query: '', sessionId: focusedSid })).toEqual({ project: null, primer: null })
+    expect(await run({ cwd: '/repo', source: 'post-compact', query: 'fix the parser', sessionId: focusedSid })).toEqual({ project: null, primer: null })
+  })
+
+  it.each(offSets)('memory down: the claimed note alone, or the same error as before (%s)', async (_label, h) => {
+    down()
+    expect(await executeTool('memory_primer', start, h)).toEqual({ project: null, primer: 'HANDOFF' })
+    relayHandoff.mockResolvedValueOnce(null)
+    await expect(executeTool('memory_primer', start, h)).rejects.toThrow(unavailableMessage())
+    await expect(executeTool('memory_primer', { cwd: '/repo', limit: 12, source: 'session-start' }, h)).rejects.toThrow(unavailableMessage())
+    await expect(executeTool('memory_primer', { cwd: '/repo', limit: 12 }, h)).rejects.toThrow(unavailableMessage())
+    await expect(executeTool('memory_primer', { cwd: '/repo', source: 'prompt', query: 'q', sessionId: focusedSid }, h)).rejects.toThrow(unavailableMessage())
+    expect(memoryPrimer).not.toHaveBeenCalled()
+  })
+
+  it.each(offSets)('a failing digest: the claimed note alone, or the same throw as before (%s)', async (_label, h) => {
+    memoryPrimer.mockRejectedValueOnce(new Error('search failed'))
+    expect(await executeTool('memory_primer', start, h)).toEqual({ project: null, primer: 'HANDOFF' })
+    memoryPrimer.mockRejectedValueOnce(new Error('search failed'))
+    await expect(executeTool('memory_primer', { cwd: '/repo', limit: 12, source: 'session-start' }, h)).rejects.toThrow('search failed')
+    resetPrimerGuard()
+    memoryPrimer.mockRejectedValueOnce(new Error('search failed'))
+    await expect(executeTool('memory_primer', { cwd: '/repo', limit: 12 }, h)).rejects.toThrow('search failed')
+  })
+
+  it.each(offSets)('no digest at all: null, or the note alone (%s)', async (_label, h) => {
+    memoryPrimer.mockResolvedValueOnce(null)
+    expect(await executeTool('memory_primer', { cwd: '/repo', limit: 12, source: 'session-start' }, h)).toBeNull()
+    memoryPrimer.mockResolvedValueOnce(null)
+    expect(await executeTool('memory_primer', start, h)).toEqual({ project: null, primer: 'HANDOFF' })
+    memoryPrimer.mockResolvedValueOnce({ project: 'p', primer: null })
+    expect(await executeTool('memory_primer', { cwd: '/repo', limit: 12, source: 'session-start' }, h)).toEqual({ project: 'p', primer: null })
+  })
+
+  it.each(offSets)('a digest over the budget is cut exactly as before (%s)', async (_label, h) => {
+    const big = ['Head:', ...Array.from({ length: 400 }, (_, i) => `- snippet ${i} ${'x'.repeat(40)}`)].join('\n')
+    memoryPrimer.mockResolvedValue({ project: 'p', primer: big })
+    try {
+      expect(await executeTool('memory_primer', { cwd: '/repo', limit: 12, source: 'session-start' }, h)).toEqual({ project: 'p', primer: fitPrimer(big) })
+      resetPrimerGuard()
+      expect(await executeTool('memory_primer', start, h)).toEqual({ project: 'p', primer: joinWithin('HANDOFF', big) })
+    } finally {
+      memoryPrimer.mockResolvedValue({ project: 'p', primer: 'DIGEST' })
+    }
   })
 })

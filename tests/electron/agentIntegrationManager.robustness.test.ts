@@ -56,6 +56,7 @@ const DISCONNECTED = {
   consent: null, legacyDetected: false, connected: false, primerHook: true, promptHook: true,
   agents: { claude: NONE, codex: NONE, gemini: NONE },
   autoAllowedTools: [...MCP_TOOLS_AUTO_ALLOWED], trustedFolders: [], codexHomeTrusted: false,
+  leanMode: false, leanFiles: [],
 }
 /** What every entry point reports when there is no home folder to find agent configs in. */
 const NO_HOME_ROW = {
