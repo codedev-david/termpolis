@@ -25,6 +25,7 @@ import { createFrameSampler, frameStats, type FrameStats } from './frameSampler'
 import { HEAT_COLOR, heatMix, type SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from './sceneModel'
 import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
+import { capsulesMayMeet, capsulesOf, chunkBalls } from './pickCapsules'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -1926,9 +1927,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * space), kept for as long as the shape: a line's long pick tube is then near a sight line only where one of its
    * stretches is, not wherever its one big bounding ball reaches (most of a busy city's lines).
    */
-  const chunkBalls = new WeakMap<THREE.BufferGeometry, Float64Array>()
+  const chunkBallsOf = new WeakMap<THREE.BufferGeometry, Float64Array>()
   function chunksOf(geo: THREE.BufferGeometry): Float64Array {
-    const known = chunkBalls.get(geo)
+    const known = chunkBallsOf.get(geo)
     if (known) return known
     const at = geo.getAttribute('position')
     const ix = geo.getIndex() as THREE.BufferAttribute // every pick shape (a box, a sphere, a tube) is indexed
@@ -1939,20 +1940,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       geo.computeBoundingSphere()
       const b = geo.boundingSphere as THREE.Sphere
       const one = new Float64Array([b.center.x, b.center.y, b.center.z, b.radius])
-      chunkBalls.set(geo, one)
+      chunkBallsOf.set(geo, one)
       return one
     }
-    const out = new Float64Array(tris * 4)
-    const pts: THREE.Vector3[] = []
-    for (let k = 0; k < tris; k++) {
-      pts.length = 0
-      for (let c = k * PICK_CHUNK * 3; c < Math.min(corners, (k + 1) * PICK_CHUNK * 3); c++) {
-        pts.push(new THREE.Vector3().fromBufferAttribute(at, ix.getX(c)))
-      }
-      pickBall.setFromPoints(pts)
-      out.set([pickBall.center.x, pickBall.center.y, pickBall.center.z, pickBall.radius], k * 4)
-    }
-    chunkBalls.set(geo, out)
+    // Each chunk's ball as THREE.Sphere.setFromPoints gives it, bit for bit, with no Vector3 per corner (pickCapsules).
+    const out = chunkBalls(at, ix, PICK_CHUNK)
+    chunkBallsOf.set(geo, out)
     return out
   }
   /**
@@ -1963,44 +1956,64 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   let pickBalls = new Float64Array(0)
   let pickFrom = new Int32Array(1)
-  let pickGroups: Array<{ ball: THREE.Sphere; members: number[] }> = []
-  const pickBall = new THREE.Sphere()
+  /**
+   * The groups: the first `pickGroupCount` are this close-up's, the rest kept for the next. The buffers above only grow:
+   * nothing reads past pickFrom[pickables.length] balls, or past pickGroupCount groups.
+   */
+  const pickGroups: Array<{ ball: THREE.Sphere; members: number[] }> = []
+  let pickGroupCount = 0
+  const pickOwners = new Map<unknown, number>()
+  const pickBox = new THREE.Box3()
   function takePickBalls(): void {
-    const own = pickables.map((o) => chunksOf((o as THREE.Mesh).geometry))
-    pickFrom = new Int32Array(pickables.length + 1)
-    own.forEach((c, i) => { pickFrom[i + 1] = pickFrom[i] + c.length / 4 })
-    pickBalls = new Float64Array(pickFrom[pickables.length] * 4)
-    pickables.forEach((o, i) => {
+    // In place (no buffer, map, box or ball per close-up once they are big enough), in the same arithmetic as ever.
+    const n = pickables.length
+    if (pickFrom.length < n + 1) pickFrom = new Int32Array(n + 1)
+    for (let i = 0; i < n; i++) pickFrom[i + 1] = pickFrom[i] + chunksOf((pickables[i] as THREE.Mesh).geometry).length / 4
+    if (pickBalls.length < pickFrom[n] * 4) pickBalls = new Float64Array(pickFrom[n] * 4)
+    for (let i = 0; i < n; i++) {
+      const o = pickables[i]
       const m = o.matrixWorld.elements
       const grow = o.matrixWorld.getMaxScaleOnAxis()
-      const c = own[i]
+      const c = chunksOf((o as THREE.Mesh).geometry)
       for (let k = 0, j = pickFrom[i] * 4; k < c.length; k += 4, j += 4) {
-        const [x, y, z] = [c[k], c[k + 1], c[k + 2]]
+        const x = c[k]
+        const y = c[k + 1]
+        const z = c[k + 2]
         pickBalls[j] = m[0] * x + m[4] * y + m[8] * z + m[12]
         pickBalls[j + 1] = m[1] * x + m[5] * y + m[9] * z + m[13]
         pickBalls[j + 2] = m[2] * x + m[6] * y + m[10] * z + m[14]
         pickBalls[j + 3] = c[k + 3] * grow
       }
-    })
-    const owners = new Map<unknown, number[]>()
-    pickables.forEach((o, i) => {
-      const key = o.userData.nodeId ?? o.userData.edgeId
-      const list = owners.get(key)
-      if (list) list.push(i)
-      else owners.set(key, [i])
-    })
-    pickGroups = [...owners.values()].map((members) => {
-      const box = new THREE.Box3()
-      for (const i of members) {
+    }
+    // Each building's, orb's and line's pick objects, its groups in the order their first object comes.
+    pickOwners.clear()
+    pickGroupCount = 0
+    for (let i = 0; i < n; i++) {
+      const key = pickables[i].userData.nodeId ?? pickables[i].userData.edgeId
+      const had = pickOwners.get(key)
+      if (had !== undefined) {
+        pickGroups[had].members.push(i)
+        continue
+      }
+      pickOwners.set(key, pickGroupCount)
+      const g = pickGroups[pickGroupCount] ?? (pickGroups[pickGroupCount] = { ball: new THREE.Sphere(), members: [] })
+      g.members.length = 0
+      g.members.push(i)
+      pickGroupCount++
+    }
+    for (let k = 0; k < pickGroupCount; k++) {
+      const g = pickGroups[k]
+      pickBox.makeEmpty()
+      for (const i of g.members) {
         for (let j = pickFrom[i] * 4; j < pickFrom[i + 1] * 4; j += 4) {
           const r = pickBalls[j + 3]
-          box.expandByPoint(scoutPt.set(pickBalls[j] - r, pickBalls[j + 1] - r, pickBalls[j + 2] - r))
-          box.expandByPoint(scoutPt.set(pickBalls[j] + r, pickBalls[j + 1] + r, pickBalls[j + 2] + r))
+          pickBox.expandByPoint(scoutPt.set(pickBalls[j] - r, pickBalls[j + 1] - r, pickBalls[j + 2] - r))
+          pickBox.expandByPoint(scoutPt.set(pickBalls[j] + r, pickBalls[j + 1] + r, pickBalls[j + 2] + r))
         }
       }
       // A ball round the box round the members' balls: it holds them all.
-      return { ball: box.getBoundingSphere(new THREE.Sphere()), members }
-    })
+      pickBox.getBoundingSphere(g.ball)
+    }
   }
   /**
    * The pick objects (their indices in `pickables`, out of `among`) with a ball (takePickBalls) within `reach` of the
@@ -2025,7 +2038,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
     }
     if (among) among.forEach(test)
-    else for (const g of pickGroups) if (near(g.ball.center.x, g.ball.center.y, g.ball.center.z, g.ball.radius)) g.members.forEach(test)
+    else {
+      for (let k = 0; k < pickGroupCount; k++) {
+        const g = pickGroups[k]
+        if (near(g.ball.center.x, g.ball.center.y, g.ball.center.z, g.ball.radius)) g.members.forEach(test)
+      }
+    }
     return out
   }
   /**
@@ -2054,7 +2072,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const shows = spots[k].some(([x, y, p]) => {
         // (a hair of room round the sight line: the click's ray comes back through the point with rounding)
         const objs = pickablesToward(eye, p, 1e-3 * (1 + eye.distanceTo(p)), near).map((i) => pickables[i])
-        const hit = rayHit(scout, x, y, objs)
+        const hit = rayHit(scout, x, y, objs, true)
         return !!hit && hit.kind === 'node' && hit.id === node.id
       })
       if (!shows) hidden++
@@ -2320,16 +2338,38 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return rayHit(camera, ((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1, objs)
   }
   /**
-   * What a ray from `cam` through the view point (ndcX, ndcY) picks (rayPick, for any camera: a
-   * framing is tried before the flight). The scene's matrices must be current.
+   * `objs` less each line's pick tube the pick ray passes wide of: further than any of its capsules reaches (pickCapsules,
+   * in the tube's own space, the ray turned into it as Mesh.raycast turns it). Such a tube has no hit on the ray, so the
+   * raycast finds the same hits, in the same order, without testing its triangles. The list is reused from call to call.
    */
-  function rayHit(cam: THREE.Camera, ndcX: number, ndcY: number, objs: THREE.Object3D[] = pickables): RenderPick | null {
+  const meets: THREE.Object3D[] = []
+  const meetInverse = new THREE.Matrix4()
+  const meetRay = new THREE.Ray()
+  function meeting(objs: THREE.Object3D[]): THREE.Object3D[] {
+    meets.length = 0
+    for (const o of objs) {
+      if (typeof o.userData.edgeId === 'string') {
+        meetInverse.copy(o.matrixWorld).invert()
+        meetRay.copy(ray.ray).applyMatrix4(meetInverse)
+        if (!capsulesMayMeet(capsulesOf((o as THREE.Mesh).geometry), meetRay)) continue
+      }
+      meets.push(o)
+    }
+    return meets
+  }
+  /**
+   * What a ray from `cam` through the view point (ndcX, ndcY) picks (rayPick, for any camera: a
+   * framing is tried before the flight). The scene's matrices must be current. `prune` (a line close-up's test of
+   * its ends, endsHidden) first leaves out each line's pick tube the ray passes wide of (meeting): the hits, and so
+   * the pick, are the same.
+   */
+  function rayHit(cam: THREE.Camera, ndcX: number, ndcY: number, objs: THREE.Object3D[] = pickables, prune = false): RenderPick | null {
     mouse.set(ndcX, ndcY)
     ray.setFromCamera(mouse, cam)
     // Hits come nearest first. The nearest one wins, except that a node just behind an edge's
     // fat pick tube (within PICK_NODE_EPS) still wins: a conduit runs into the building it ends
     // at, and its tube must not swallow clicks on that building's face.
-    const hits = ray.intersectObjects(objs, false)
+    const hits = ray.intersectObjects(prune ? meeting(objs) : objs, false)
     const node = hits.find((h) => typeof h.object.userData.nodeId === 'string' || Array.isArray(h.object.userData.slabIds))
     // In front of a building, only a line the ray really touches counts (LINE_REACH).
     const edge = hits.find((h) => {
