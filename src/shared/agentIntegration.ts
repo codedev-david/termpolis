@@ -55,6 +55,9 @@ export interface AgentIntegrationStatus {
   leanMode: boolean
   /** The lean files Termpolis wrote, by full path; after off, the ones it could not take back yet. */
   leanFiles: string[]
+  /** Lean mode is on but Codex's config.toml sets its own developer_instructions, which win, so the rule is not
+   *  added for Codex. Absent otherwise. */
+  leanCodexUserSet?: true
 }
 
 export interface AgentIntegrationSetRequest {

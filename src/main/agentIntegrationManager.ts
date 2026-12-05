@@ -1080,6 +1080,8 @@ export function codexHasTermpolisServer(paths: AgentIntegrationPaths): boolean {
 
 function statusOf(paths: AgentIntegrationPaths, ledger: Ledger): AgentIntegrationStatus {
   let foreign: string[] = []
+  // LEANMODE: lean mode is on but Codex's own developer_instructions win, so its rule is not added there.
+  let leanCodexUserSet = false
   const status = (agents: AgentIntegrationStatus['agents'], codexHomeTrusted: boolean): AgentIntegrationStatus => ({
     consent: ledger.consent,
     legacyDetected: ledger.legacy,
@@ -1094,6 +1096,7 @@ function statusOf(paths: AgentIntegrationPaths, ledger: Ledger): AgentIntegratio
     ...(foreign.length > 0 ? { foreignPrimerHooks: foreign } : {}),
     leanMode: isLeanOn(ledger),
     leanFiles: (ledger.leanFiles ?? []).map((r) => r.path),
+    ...(leanCodexUserSet ? { leanCodexUserSet: true as const } : {}),
   })
   // With no home folder no config is read, so no agent shows as installed.
   if (!agentPaths(paths)) return status({ claude: noAgent(), codex: noAgent(), gemini: noAgent() }, false)
@@ -1107,6 +1110,8 @@ function statusOf(paths: AgentIntegrationPaths, ledger: Ledger): AgentIntegratio
   const gemini = readJson(geminiFile)
   const antigravity = readJson(antigravityFiles(paths.geminiDir).mcpConfig)
   const codexTrusted = codex === null ? [] : codexTrustedProjects(codex)
+  leanCodexUserSet = isLeanOn(ledger) && codex !== null && codexOwner(codex) === 'ours'
+    && codexConfigSets(codex, 'developer_instructions') === true
   return status({
     claude: { installed: existsSync(paths.claudeDir), configPath: paths.claudeJson, registered: !!claudeJson && hasServerEntry(claudeJson) },
     codex: { installed: existsSync(paths.codexHome), configPath: codexFile, registered: codex !== null && codexOwner(codex) === 'ours' },
@@ -1505,7 +1510,8 @@ export function prepareCodexLaunch(
   }
   const base = cleaned ? { agentsMdCleaned: cleaned } : {}
   try {
-    if (!isConnected(loadLedger(paths))) return { developerInstructions: null, skipped: 'no-consent', approvals: 0, ...base }
+    const ledger = loadLedger(paths)
+    if (!isConnected(ledger)) return { developerInstructions: null, skipped: 'no-consent', approvals: 0, ...base }
     if (opts.accountConnected === false) return { developerInstructions: null, skipped: 'account-not-connected', approvals: 0, ...base }
     // No home folder: Codex's config.toml can't be found, so Codex counts as not connected.
     if (!agentPaths(paths)) return { developerInstructions: null, skipped: 'disabled', approvals: 0, ...base }
@@ -1526,7 +1532,7 @@ export function prepareCodexLaunch(
     const userSet = codexConfigSets(text, 'developer_instructions')
     if (typeof userSet === 'object') return { developerInstructions: null, skipped: 'disabled', approvals, ...base }
     if (userSet) return { developerInstructions: null, skipped: 'user-set', approvals, ...base }
-    return { developerInstructions: buildCodexInstruction(opts.steering, sudoAskpassPath() !== null), approvals, ...base }
+    return { developerInstructions: buildCodexInstruction(opts.steering, sudoAskpassPath() !== null, isLeanOn(ledger)), approvals, ...base }
   } catch {
     return { developerInstructions: null, skipped: 'disabled', approvals: 0, ...base }
   }

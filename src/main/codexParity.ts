@@ -3,6 +3,7 @@ import { join } from 'path'
 import { atomicWriteText, errorText, readTextFile } from './agentConfigIO'
 import { isShellSafeInstruction } from '../shared/agentIntegration'
 import { SUDO_AGENT_HINT } from './sudoAskpass'
+import { LEAN_RULE } from '../shared/leanText'
 
 /**
  * Cross-agent memory parity for OpenAI Codex.
@@ -97,11 +98,15 @@ export const CODEX_BASE_INSTRUCTION =
 /**
  * The instruction plus the output-steering directive when one is on. The directive is written
  * for a file, so its typographic dashes, ellipses and quotes are flattened first; if it still
- * would not survive the shell, it is dropped and the memory part is sent alone.
+ * would not survive the shell, it is dropped and the memory part is sent alone. With lean mode on
+ * (LEANMODE, 1.64.0) its rule takes the steering's place: the two would give the agent two answers to
+ * the same question about how much to write.
  */
-export function buildCodexInstruction(steering?: string | null, sudoAskpass = false): string {
+export function buildCodexInstruction(steering?: string | null, sudoAskpass = false, lean = false): string {
   // The sudo line is shell-safe as written (sudoAskpass.ts), so it never costs the memory part.
   const base = sudoAskpass ? `${CODEX_BASE_INSTRUCTION} ${SUDO_AGENT_HINT}` : CODEX_BASE_INSTRUCTION
+  // The rule is shell-safe as written and frozen (leanText.ts), so it is never dropped.
+  if (lean) return `${base} ${LEAN_RULE}`
   if (!steering || !steering.trim()) return base
   const plain = steering
     .replace(/[–—]/g, '-')
