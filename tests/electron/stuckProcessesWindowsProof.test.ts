@@ -120,6 +120,11 @@ function diagReading(label: string, ids: DiagIds, snap: Snap, cls: Cls, aliveBef
     createdPrecision: { dated, wholeSeconds: whole, sampleO1: o1?.created ?? null },
     parentYounger,
     pairs: pairOut,
+    // The boot window of the amended D3 reading is measured from the snapshot's oldest start time.
+    oldest: (() => {
+      const o = snap.procs.filter((q) => q.created > 0).reduce<(typeof snap.procs)[number] | undefined>((a, q) => (!a || q.created < a.created ? q : a), undefined)
+      return o ? { pid: o.pid, name: o.name, created: o.created } : null
+    })(),
   }
   console.log(`[psorphan] ${JSON.stringify(out)}`)
   return out
