@@ -1,6 +1,6 @@
 import * as http from 'http'
 import { primerGuardKey, resetServed, servedIds, markServed, alreadyLoadedLine, claimFirstPrompt, claimOffer, emitFirstPrompt, armOf, PROMPT_PRIMER_LIMIT } from './primerSessionGuard'
-import { fitPrimer, joinWithin } from './hookContext'
+import { fitPrimer, joinWithin, joinWithin3 } from './hookContext'
 import { getLastPrimerIds, getLastPrimerLines } from './contextPrimer'
 import * as crypto from 'crypto'
 import * as fs from 'fs'
@@ -727,6 +727,8 @@ export interface McpToolHandlers {
   /** AUTORELAY (1.63.6): claim the pending handoff note of a pane once (relayHandoff.consumePending) and give the
    *  text to inject, or null when there is none for that pane and nonce. */
   relayHandoff?: (terminalId: string, nonce: string, sessionId: string | null, transcriptPath: string | null) => Promise<string | null>
+  /** LEANMODE (1.64.0): the lean rule while lean mode is on, else null. Asked for at session start only. */
+  leanRule?: () => string | null | Promise<string | null>
   /** AUTORELAY: the memory hook names the transcript the pane's Claude session writes; `started`: it was a SessionStart
    *  delivery (GOBACKRACE: main stamps when the session started). */
   noteTranscript?: (terminalId: string, sessionId: string, transcriptPath: string, started: boolean) => void
@@ -1638,9 +1640,19 @@ export async function executeTool(
         const transcript = typeof args.transcriptPath === 'string' ? args.transcriptPath : null
         try { handoff = await handlers.relayHandoff(args.terminalId, args.relayNonce, sid, transcript) } catch { handoff = null }
       }
+      // LEANMODE (1.64.0): with lean mode on, the rule goes in the session-start context after the note and before
+      // the digest, also when memory is down or the digest fails. A handler that throws or answers nothing is off.
+      let lean: string | null = null
+      if (args.source === 'session-start' && handlers.leanRule) {
+        try {
+          const rule = await handlers.leanRule()
+          lean = typeof rule === 'string' && rule ? rule : null
+        } catch { lean = null }
+      }
       // The primer builder turns a failing search into an empty primer, which an agent that asked for
       // it would read as "no context saved". While memory is unavailable, say so (v1.54.5).
       if (isMemoryUnavailable()) {
+        if (lean) return { project: null, primer: joinWithin3(handoff, lean, null) }
         if (handoff) return { project: null, primer: handoff }
         throw new Error(unavailableMessage())
       }
@@ -1691,6 +1703,7 @@ export async function executeTool(
           ...(seen.size > 0 ? { excludeIds: seen } : {}),
         })
       } catch (err) {
+        if (lean) return { project: null, primer: joinWithin3(handoff, lean, null) }
         if (handoff) return { project: null, primer: handoff }
         throw err
       }
@@ -1702,7 +1715,8 @@ ${res.primer}` : head
       }
       // HOOKCAP (1.63.6): what the session-start hook injects stays within Claude Code's hook cap. The handoff goes
       // first and whole; the digest after it only as far as it fits, cut at whole snippet lines (hookContext.ts).
-      if (handoff) res = res ? { ...res, primer: joinWithin(handoff, res.primer) } : { project: null, primer: handoff }
+      if (lean) res = { ...(res ?? {}), project: res?.project ?? null, primer: joinWithin3(handoff, lean, res?.primer ?? null) }
+      else if (handoff) res = res ? { ...res, primer: joinWithin(handoff, res.primer) } : { project: null, primer: handoff }
       else if (args.source === 'session-start' && res) res = { ...res, primer: fitPrimer(res.primer) }
       // WP-E: audit what context was injected into an agent (the primer). Size only, no content.
       const primerText = res?.primer ?? ''
