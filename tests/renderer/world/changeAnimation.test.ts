@@ -48,6 +48,24 @@ describe('createChangeAnimator', () => {
     expect(RISE_MS).toBe(900)
   })
 
+  it("counts the rises running apart from the pulses and fades: only a rise changes a part's height", () => {
+    const { world, anim } = setup()
+    const a = part(new THREE.SphereGeometry(1))
+    const b = part(new THREE.SphereGeometry(1))
+    world.add(a.g, b.g)
+    expect(anim.rising()).toBe(0)
+    anim.start([a.g], [a.floorMat], 0)
+    anim.keep([b.g], 0)
+    expect(anim.rising()).toBe(1)
+    expect(anim.active()).toBe(3)
+    anim.tick(RISE_MS)
+    expect(anim.rising()).toBe(0) // the rise (and the fade) done, the pulse still running
+    expect(anim.active()).toBe(1)
+    anim.start([a.g], [], RISE_MS)
+    anim.stop()
+    expect(anim.rising()).toBe(0)
+  })
+
   it('pulses the emissive glow of standard materials for PULSE_MS, then restores it', () => {
     const { anim } = setup()
     const a = part(new THREE.SphereGeometry(1))
