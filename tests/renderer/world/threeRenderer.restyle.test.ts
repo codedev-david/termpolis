@@ -355,6 +355,60 @@ describe('ThreeRenderer.restyle: the world drawn in its new looks', () => {
     p.done()
   })
 
+  // The pin for changeAnimation's setGlow (its comment points here). setGlow carries a running pulse's offset onto the
+  // new glow; what a frame draws is the pulse's own value from its base, which tick writes before the draw whatever the
+  // fill held between frames. That is why setGlow writing the bare glow (rs-setglow-no-carry) draws the same frames,
+  // the lead's equivalence ruling; this fails if a frame ever draws a pulsing fill's glow without writing it first.
+  it('pin: restyled mid-pulse, the glow a frame draws is the pulse\'s own value round the new glow, whatever the fill held between frames', () => {
+    const p = pair(before(), after())
+    p.at(0.5)
+    p.both((r) => r.animateChanges({ rise: [], pulse: ['h', 'o', 'b'] }))
+    h.frames.run(25) // 400 ms of the 1200 ms pulse
+    expect(p.a.restyle(after(), cityText(), false)).toBe(true)
+    for (const id of ['h', 'o', 'b']) fillOf(p.sceneA, id).emissiveIntensity = 99 // no glow a pulse has
+    h.frames.step()
+    expect(p.a.drawnCounts().changing).toBeGreaterThan(0)
+    for (const id of ['h', 'o', 'b']) expect(fillOf(p.sceneA, id).emissiveIntensity, id).toBeCloseTo(fillOf(p.sceneB, id).emissiveIntensity, 9)
+    p.same()
+    p.done()
+  })
+
+  it('a building with no ring put into the fog: its veil stands where a draw puts it, after its floors and before its name', () => {
+    const into = (): SceneModel => {
+      const m = before()
+      m.buildings[1].look = 'fog' // b: no ring
+      return m
+    }
+    const p = pair(before(), into())
+    p.at(0.5)
+    expect(p.a.restyle(into(), cityText(), false)).toBe(true)
+    p.settle()
+    expect([rings(groupOf(p.sceneA, 'b')), veil(groupOf(p.sceneA, 'b'))]).toEqual([0, 3])
+    p.same()
+    p.done()
+  })
+
+  it('a fading district\'s slab built again (a fading building in it runs hotter): the old slab\'s materials are pulsed no more', () => {
+    const fading = (heat: number): SceneModel => {
+      const m = before()
+      for (const b of m.buildings) if (b.id === 'c' || b.id === 'f2') b.look = 'fading' // all of d2: its slab fades
+      m.buildings[6].heat = heat // c
+      return m
+    }
+    const p = pair(fading(0), fading(0.6))
+    p.at(0.5)
+    const world = worldOf(p.sceneA)
+    const kids = [...world.children]
+    expect(p.a.restyle(fading(0.6), cityText(), false)).toBe(true)
+    const gone = kids.filter((o) => !world.children.includes(o))
+    expect(gone.length, 'the slabs were built again').toBeGreaterThan(0)
+    const mats = gone.map((o) => (o as THREE.Mesh).material as THREE.Material)
+    for (const m of mats) m.opacity = -1 // disposed: nothing writes it now
+    p.settle()
+    for (const m of mats) expect(m.opacity, 'a disposed slab material, pulsed').toBe(-1)
+    p.done()
+  })
+
   it('restyled under a selection, a hover and a focus that dims a building, it is the world drawn in the new looks under the same, and stays so as they change', () => {
     const p = pair(before(), after())
     p.at(0.5)

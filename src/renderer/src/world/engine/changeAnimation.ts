@@ -118,7 +118,7 @@ export function createChangeAnimator(layer: THREE.Object3D, shared: Set<THREE.Bu
     setGlow(m, glow) {
       const p = pulses.find((x) => x.m === m)
       if (p) {
-        m.emissiveIntensity += glow - p.base
+        m.emissiveIntensity += glow - p.base // drawn only after tick rewrites it: pinned by threeRenderer.restyle.test's "pin: restyled mid-pulse"
         p.base = glow
       } else m.emissiveIntensity = glow
     },
