@@ -2349,7 +2349,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // which holds only because no search is ever ended by its generator's return() or throw(): a search is dropped by
     // being forgotten (dropLook). A return() would end the run too, half done, `m.run` still set, and every later
     // search would take its half-filled bounds (Opus R13-4): end a search only by forgetting it.
-    if (m.run) yield* m.run
     return m
   }
   /** Takes the world's measure `m` (Measure), a part at a time, each piece charged (the units). */
