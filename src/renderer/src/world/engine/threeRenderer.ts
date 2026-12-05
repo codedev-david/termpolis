@@ -2598,7 +2598,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         units += take
         const caps = capsulesOf(geo)
         capsTaken.add(geo)
-        const test = MATRIX_UNITS + (caps ? caps.radii.length : 1)
+        const test = MATRIX_UNITS + caps!.radii.length
         yield* room(test)
         units += test
         cast(true)
