@@ -90,6 +90,12 @@ export interface RendererOptions {
    */
   firstFrameSlowdown?: () => number
   /**
+   * Test only (BREAKDOWN-0, OPENDIFF, never lands; the e2e harness, through WorldView under the worldProbe test flag,
+   * as firstFrameSlowdown; never set in use): a sink told of each presented frame and of the camera's and the line
+   * search's steps. Unset, nothing is stamped.
+   */
+  brk?: BrkSink
+  /**
    * A window of frame times (look spec §5.1): every WINDOW_FRAMES counted frames, or once they cover WINDOW_MS,
    * whichever comes first, with the time its counted frames cover. A tier change starts a new window.
    */
@@ -245,6 +251,14 @@ const FLOOR_W = 5
  * stretches the buffer it has over the new size and has it fitted once, when the drag holds still.
  */
 export const BUFFER_SETTLE_MS = 150
+// RZAB3, NEVER LANDS (OPENDIFF, symmetric in both arms): each settle task's and each search slice's own ms, from the
+// task's first line to its last (a slice's ms takes in the job's completion: keepSearch, the refit and wake).
+type Rz3 = { tasks: Array<{ kind: 'settle' | 'slice'; start: number; ms: number; job: number; last: boolean }>; jobs: { started: number; done: number; staleSlices: number }; pending: () => boolean; ray: { calls: number; cands: number; ms: number; pruned: number; chunkMiss: number }; cam: Float64Array }
+function rz3(): Rz3 {
+  const g = globalThis as unknown as { __rz3?: Rz3 }
+  if (!g.__rz3) g.__rz3 = { tasks: [], jobs: { started: 0, done: 0, staleSlices: 0 }, pending: () => false, ray: { calls: 0, cands: 0, ms: 0, pruned: 0, chunkMiss: 0 }, cam: new Float64Array(8) }
+  return g.__rz3
+}
 /** A changed part's outline shell is this much larger than the building. */
 const OUTLINE_SCALE = 1.08
 /** A removed part's opacity pulse: between 0.15 and 0.45. */
@@ -471,6 +485,13 @@ export function createThreeRenderer(host: HTMLElement, opts: RendererOptions): T
   }
 }
 
+/** BREAKDOWN-0 (OPENDIFF, never lands): the test-only stamp sink (RendererOptions.brk). */
+export interface BrkSink {
+  frame(t: number, active: boolean, pos: { x: number; y: number; z: number }, target: { x: number; y: number; z: number }): void
+  ev(kind: string, t: number, a?: number | string): void
+  geom?: () => unknown
+}
+
 function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Array<() => void>): ThreeRenderer {
   ensureStyle()
   /** Reduced motion, as it stands now (setReducedMotion follows the system setting while the view is open). */
@@ -637,6 +658,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * from the same side, when a panel opens, closes or changes size, or the view is resized), or left
    * where a hand moved it. Its deps are only called once the camera and controls exist.
    */
+  const brk = opts.brk ?? null
   const rig = createCameraRig<Framing>({
     home: () => ({ pos: v3(overviewPos), target: v3(overviewTarget) }),
     shot: (f) => {
@@ -653,6 +675,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     halt: () => { spendGlide() },
     onMode: () => applyView(false),
     now: () => performance.now(),
+    ...(brk ? { stamp: (ev: string, t: number, d?: number) => brk.ev('rig:' + ev, t, d) } : {}),
     // No frame comes while paused or with the context lost: a flight then lands at once, as under reduced motion.
     get reduced() { return reduced || paused || lost },
   })
@@ -953,6 +976,33 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** Buildings and orbs, the most lines first (then the tallest): the order their names show in at a distance. */
   let ranked: NodeRec[] = []
   let edges = new Map<string, EdgeRec>()
+  // BREAKDOWN-0: the pick tubes' geometry for a/R, read by the test after its timed spans. Per tube: arc length L,
+  // radius R, and the least and most a/R over its 12-triangle pieces (a: the chord its rings span); hist: every piece's
+  // a/R by 0.25 up to 40 (the last bin, over 40).
+  if (brk) brk.geom = () => {
+    const tubes: number[][] = []
+    const hist: number[] = new Array<number>(161).fill(0)
+    for (const e of edges.values()) {
+      const p = (e.pick.geometry as THREE.TubeGeometry).parameters
+      if (!p || !p.path) continue
+      const n = p.tubularSegments
+      const ring: THREE.Vector3[] = []
+      for (let i = 0; i <= n; i++) ring.push(p.path.getPointAt(i / n))
+      const per = 2 * p.radialSegments
+      let lo = Infinity
+      let hi = 0
+      for (let k = 0; k * 12 < n * per; k++) {
+        const s0 = Math.floor((12 * k) / per)
+        const s1 = Math.min(n - 1, Math.floor((12 * k + 11) / per))
+        const x = ring[s0].distanceTo(ring[s1 + 1]) / p.radius
+        lo = Math.min(lo, x)
+        hi = Math.max(hi, x)
+        hist[Math.min(160, Math.floor(x / 0.25))]++
+      }
+      tubes.push([Math.round(p.path.getLength() * 100) / 100, Math.round(p.radius * 1000) / 1000, Math.round(lo * 1000) / 1000, Math.round(hi * 1000) / 1000])
+    }
+    return { scale, tubes, hist }
+  }
   let pickables: THREE.Object3D[] = []
   // The pick's tolerance boxes (screenBoxes): see there.
   const boxes: ScreenBox[] = []
@@ -1924,6 +1974,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function chunksOf(geo: THREE.BufferGeometry): Float64Array {
     const known = chunkBallsOf.get(geo)
     if (known) return known
+    rz3().ray.chunkMiss++ // SETTLEFREEZE stamp, never lands
     const at = geo.getAttribute('position')
     const ix = geo.getIndex() as THREE.BufferAttribute // every pick shape (a box, a sphere, a tube) is indexed
     const corners = ix.count
@@ -2065,7 +2116,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const shows = spots[k].some(([x, y, p]) => {
         // (a hair of room round the sight line: the click's ray comes back through the point with rounding)
         const objs = pickablesToward(eye, p, 1e-3 * (1 + eye.distanceTo(p)), near).map((i) => pickables[i])
+        const rzR0 = performance.now()
         const hit = rayHit(scout, x, y, objs, true)
+        const rzRay = rz3().ray
+        rzRay.calls++
+        rzRay.cands += objs.length
+        rzRay.ms += performance.now() - rzR0
         return !!hit && hit.kind === 'node' && hit.id === node.id
       })
       if (!shows) hidden++
@@ -2153,7 +2209,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (!recheck || !kept.clear || keptLookHolds(kept, e, shot)) return shot
     }
     const { points } = lineFrame(e)
+    const brkS0 = brk ? performance.now() : 0
     const { pos, target: aim, clear, balls } = searchLineShot(e, from)
+    if (brk) brk.ev('search', brkS0, performance.now() - brkS0)
     const off = pos.clone().sub(aim)
     const dist = Math.max(1e-6, off.length())
     const dir: V3 = [off.x / dist, off.y / dist, off.z / dist]
@@ -2344,7 +2402,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (typeof o.userData.edgeId === 'string') {
         meetInverse.copy(o.matrixWorld).invert()
         meetRay.copy(ray.ray).applyMatrix4(meetInverse)
-        if (!capsulesMayMeet(capsulesOf((o as THREE.Mesh).geometry), meetRay)) continue
+        if (!capsulesMayMeet(capsulesOf((o as THREE.Mesh).geometry), meetRay)) { rz3().ray.pruned++; continue } // SETTLEFREEZE stamp
       }
       meets.push(o)
     }
@@ -2658,11 +2716,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * (settleCheck) either way.
    */
   const armSettle = (): void => {
+    rz3().pending = () => settleTimer !== null
     settleTimer = setTimeout(() => {
+      const rz0 = performance.now()
+      try {
       settleTimer = null
       if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
       settleCheck()
       wake()
+      } finally {
+        rz3().tasks.push({ kind: 'settle', start: rz0, ms: performance.now() - rz0, job: 0, last: false })
+      }
     }, BUFFER_SETTLE_MS)
   }
   /**
@@ -3459,6 +3523,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     drawnTarget.copy(controls.target)
     cameraDrawn = true
     const done = performance.now()
+    if (brk) brk.frame(done, rig.flight().active, drawnPos, drawnTarget)
+    { const rc = rz3().cam; rc[0] = drawnPos.x; rc[1] = drawnPos.y; rc[2] = drawnPos.z; rc[3] = drawnTarget.x; rc[4] = drawnTarget.y; rc[5] = drawnTarget.z; rc[6] = width; rc[7] = height } // SETTLEFREEZE stamp
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles

@@ -14,6 +14,7 @@ import { renderFallback } from './fallback2d'
 import { neighbours } from './interaction'
 import { buildSceneModel, DEFAULT_LAYERS, type LayerState } from './sceneModel'
 import type { SlabSignals } from './slabSignals'
+import type { BrkSink } from './threeRenderer'
 import { createThreeRenderer, type MotionState, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer } from './threeRenderer'
 import { frameStats, type FrameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
@@ -258,6 +259,8 @@ export interface WorldViewerOptions {
   onTourStop?: (stop: TourStop | null) => void
   /** Test only: passed to the renderer (RendererOptions.firstFrameSlowdown). */
   firstFrameSlowdown?: () => number
+  /** Test only (BREAKDOWN-0, OPENDIFF, never lands): passed to the renderer (RendererOptions.brk). */
+  brk?: BrkSink
   /**
    * The page's probe worker said a WebGL context can be made (OPENHANG, OF-3), so the viewer does not ask again on the
    * main thread first: with the GPU process stuck, that one ask froze the whole page.
@@ -441,6 +444,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         ...(opts.rightReserve !== undefined ? { rightReserve: opts.rightReserve } : {}),
         ...(opts.bottomReserve !== undefined ? { bottomReserve: opts.bottomReserve } : {}),
         ...(opts.firstFrameSlowdown ? { firstFrameSlowdown: opts.firstFrameSlowdown } : {}),
+        ...(opts.brk ? { brk: opts.brk } : {}),
       })
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })

@@ -33,6 +33,9 @@ export interface CameraRigDeps<F> {
   now(): number
   /** Reduced motion: every flight and glide lands at once. */
   reduced: boolean
+  /** Test only (BREAKDOWN-0, OPENDIFF, never lands; the renderer passes it only with a worldProbe sink): told of each
+   *  flight's start (with its length), a jump, a re-aim, an arrival and an end. */
+  stamp?(ev: 'fly' | 'jump' | 'aim' | 'arrive' | 'end', t: number, dur?: number): void
 }
 
 export interface CameraRig<F> {
@@ -123,6 +126,7 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
   const stop = (): void => {
     const f = flight
     flight = null
+    if (f) deps.stamp?.('end', deps.now())
     f?.done()
   }
   const fly = (to: Pose, instant: boolean, seconds: number): Promise<void> => {
@@ -130,15 +134,18 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
     own(deps.halt)
     if (instant || deps.reduced) {
       put({ pos: [...to.pos], target: [...to.target] })
+      deps.stamp?.('jump', deps.now())
       return Promise.resolve()
     }
     return new Promise<void>((resolve) => {
-      flight = { from: deps.current(), to, start: deps.now(), dur: seconds * 1000, done: resolve }
+      const fl: Flight = { from: deps.current(), to, start: deps.now(), dur: seconds * 1000, done: resolve }
+      flight = fl
+      deps.stamp?.('fly', fl.start, fl.dur)
     })
   }
   /** The camera moves to `to` without a new flight: one under way is re-aimed, a still camera glides. */
   const glide = (to: Pose): void => {
-    if (flight) { flight.to = to; return }
+    if (flight) { flight.to = to; deps.stamp?.('aim', deps.now()); return }
     const now = deps.current()
     if (near(now.pos, to.pos) && near(now.target, to.target)) return
     void fly(to, false, GLIDE_S)
@@ -208,7 +215,7 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
       if (!f) return
       const k = Math.min(1, (deps.now() - f.start) / f.dur)
       put(poseAlong(f.from, f.to, k))
-      if (k >= 1) stop()
+      if (k >= 1) { deps.stamp?.('arrive', deps.now()); stop() }
     },
     stop,
     land() {

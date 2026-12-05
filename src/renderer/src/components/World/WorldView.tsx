@@ -157,11 +157,36 @@ const frameRateLine = (p: WorldDrawn['perf']): string =>
  * (window.__worldFirstFrameSlowdown, read when the first frame is drawn) and the tier an Auto map starts at
  * (window.__worldStartTier, read when the viewer is made; anything but a tier's name is ignored).
  */
-const probeOptions = (): Pick<WorldViewerOptions, 'firstFrameSlowdown' | 'startTier'> => {
+/** BREAKDOWN-0 (OPENDIFF, never lands; test only, made only by probeOptions): the stamp sink, kept on window.__brk. */
+type BrkRec = NonNullable<WorldViewerOptions['brk']> & { frames: number[][]; evs: Array<[string, number, number | string | null]>; over: number; reset(): void }
+const brkSink = (): BrkRec => {
+  const w = window as unknown as { __brk?: BrkRec }
+  if (w.__brk) return w.__brk
+  const last: number[] = []
+  const s: BrkRec = {
+    frames: [], evs: [], over: 0,
+    reset() { s.frames = []; s.evs = []; s.over = 0 },
+    frame(t, active, p, q) {
+      const d = last.length ? Math.max(Math.hypot(p.x - last[0], p.y - last[1], p.z - last[2]), Math.hypot(q.x - last[3], q.y - last[4], q.z - last[5])) : -1
+      last[0] = p.x; last[1] = p.y; last[2] = p.z; last[3] = q.x; last[4] = q.y; last[5] = q.z
+      if (s.frames.length < 6000) s.frames.push([Math.round(t * 10) / 10, active ? 1 : 0, Math.round(d * 1e6) / 1e6])
+      else s.over++
+    },
+    ev(kind, t, a) {
+      if (s.evs.length < 3000) s.evs.push([kind, Math.round(t * 10) / 10, a ?? null])
+      else s.over++
+    },
+  }
+  w.__brk = s
+  return s
+}
+
+const probeOptions = (): Pick<WorldViewerOptions, 'firstFrameSlowdown' | 'startTier' | 'brk'> => {
   const w = window as unknown as { __worldFirstFrameSlowdown?: unknown; __worldStartTier?: unknown }
   const start = w.__worldStartTier
   return {
     firstFrameSlowdown: () => Number(w.__worldFirstFrameSlowdown) || 1,
+    brk: brkSink(),
     ...(start === 'high' || start === 'low' || start === 'flat' ? { startTier: start } : {}),
   }
 }
