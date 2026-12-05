@@ -1291,6 +1291,7 @@ describe('Settings ▸ Accounts wiring', () => {
     expect(H.memoryNoteById).toHaveBeenCalledWith('mem-1764790000000-3-abcdef')
     await call('relay:cancel', 't-relay', 'not-now')
     expect(await call('relay:receipt', 't-relay', 'f'.repeat(32))).toEqual({ state: 'unknown' })
+    expect(await call('relay:keep', 't-relay', 'f'.repeat(32))).toBe(false)
     expect(await H.mcpHandlers!.relayHandoff('t-relay', 'f'.repeat(32), null, null)).toBeNull()
     expect(H.mcpHandlers!.noteTranscript('t-relay', 'sid-1', 'not-absolute.jsonl')).toBeUndefined()
     expect(await call('relay:busy', 't-relay')).toMatchObject({ known: false, busy: true })

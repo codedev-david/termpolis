@@ -3,8 +3,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
   runAutoRelay, runGoBack, startAutoRelay, startGoBack, cancelAutoRelay, noteRelayKey, relayViewOf, subscribeRelayViews,
-  clearRelayView, relayRunning, resetAutoRelayForTests, autoRelayOn, setAutoRelayOn, isUserKey,
-  COUNTDOWN_S, CLEAN_POLL_MS, OFFER_WAIT_MS, SETTLE_WAIT_MS, RECEIPT_WAIT_MS, AUTO_RELAY_KEY,
+  clearRelayView, relayRunning, resetAutoRelayForTests, autoRelayOn, setAutoRelayOn, isUserKey, relayWatchingLate,
+  COUNTDOWN_S, CLEAN_POLL_MS, OFFER_WAIT_MS, SETTLE_WAIT_MS, RECEIPT_WAIT_MS, RECEIPT_POLL_MS, AUTO_RELAY_KEY,
+  DIALOG_BOUND_MS, DIALOG_BOUND_TEXT, DIALOG_TEXT,
   type AutoRelayDeps, type GoBackDeps, type RelayView, type RelayResume,
 } from '../../src/renderer/src/lib/autoRelay'
 import { HANDOFF_PROMPT, SHORTEN_PROMPT, type RelayResult } from '../../src/renderer/src/lib/relay'
@@ -630,5 +631,315 @@ describe('the setting and the key filter', () => {
   it('keys and pastes count; focus reports, terminal query replies and mouse reports do not', () => {
     for (const k of ['a', '\r', '\x7f', '\x03', '\x1b', '\x1b[A', '\x1b[200~text\x1b[201~', 'hello']) expect(isUserKey(k)).toBe(true)
     for (const k of ['', '\x1b[I', '\x1b[O', '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[12;40R', '\x1b[0n', '\x1b[<0;10;5M', '\x1b[<35;1;1m', '\x1b[M !!']) expect(isUserKey(k)).toBe(false)
+  })
+})
+
+// ── RELAYDIALOG: a question from Claude Code in the new session ─────────────────────────────────
+
+/** One of Claude Code's select dialogs as the relay's reader gives it, and the prompt box it leaves once answered. */
+const DIALOG = '\n Try the new fullscreen renderer?\n\n ❯ 1. Yes, try it\n   2. Not now\n\n Enter to confirm · Esc to cancel\n'
+const PLAIN = `\n Welcome back\n${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n  ⏵⏵ bypass permissions on\n`
+const BEGUN: RelayReceipt = { state: 'begun', sessionId: 'new' }
+const STATES = ['waiting', 'claimed', 'delivered'] as const
+const receiptOf = (state: (typeof STATES)[number]): RelayReceipt => (state === 'waiting' ? { state } : { state, sessionId: 'new' })
+/** Before SessionStart: the question is on screen from the first look. After: it is drawn 5 s on (T4 run 3's order). */
+const ORDERS = [['before', 0], ['after', 5_000]] as const
+
+type Screen = string | null | 'throw'
+
+/**
+ * The rig, with the new session drawn: `screen` and `receipt` say what the pane shows and what the new transcript says,
+ * by the time since the launch line was typed. Each line that starts Claude starts a session that two Ctrl+C exit
+ * (unless `stuck`), `exited` is the user leaving it, and the late watch's polls wait for `poll()`. `log` has the
+ * keys, lines and dropped notes in order.
+ */
+function dialogRig(o: { screen?: (since: number) => Screen; receipt?: (since: number) => RelayReceipt } = {}) {
+  const x = rig()
+  const { r } = x
+  const d = {
+    screen: o.screen ?? ((): Screen => DIALOG),
+    receipt: o.receipt ?? ((): RelayReceipt => ({ state: 'waiting' })),
+    launchAt: null as number | null,
+    launches: 0,
+    stuck: false,
+    exited: false,
+    marks: [] as Array<number | null>,
+    parked: [] as Array<() => void>,
+    log: [] as string[],
+  }
+  const keep = vi.fn(async (_t: string, _n: string): Promise<boolean> => true)
+  const api = { ...r.api, relayKeep: keep }
+  r.api.relayCancel.mockImplementation(async (_t: string, why: string) => { d.log.push(`cancel:${why}`) })
+  r.api.relayReceipt.mockImplementation(async () => (d.launchAt === null ? { state: 'waiting' } : d.receipt(r.t - d.launchAt)))
+  r.onWrite = (w) => {
+    d.log.push(w === '\x03' ? 'C-c' : w)
+    if (w.endsWith('\r') && w.includes('claude')) {
+      r.presses = 0
+      if (w === LINE) { d.launchAt = r.t; d.launches++ }
+    }
+  }
+  const io = {
+    ...x.io,
+    outputMark: async (): Promise<number | null> => 0,
+    sleep: async (ms: number) => {
+      r.t += ms
+      r.onSleep(r.t)
+      // Only the late watch sleeps CLEAN_POLL_MS here (the pane is clean throughout).
+      if (ms === CLEAN_POLL_MS) await new Promise<void>((res) => { d.parked.push(res) })
+    },
+    outputSince: async (mark: number | null): Promise<string | null> => {
+      // The handoff id is read from the old session's output; once a session is launched, its screen.
+      if (d.launchAt === null || r.writes.lastIndexOf(PASTE(HANDOFF_PROMPT)) > r.writes.lastIndexOf(LINE)) return x.io.outputSince()
+      d.marks.push(mark)
+      const s = d.screen(r.t - d.launchAt)
+      if (s === 'throw') throw new Error('gone')
+      return s
+    },
+    shellAlone: async () => d.exited || (!d.stuck && r.presses >= 2),
+  }
+  const deps = (over: Partial<AutoRelayDeps> = {}): AutoRelayDeps => x.deps({ api, io, countdown: false, ...over })
+  const store = (over: Partial<AutoRelayDeps> = {}) => {
+    const { keyAt: _k, cancelled: _c, view: _v, ...rest } = deps(over)
+    return rest
+  }
+  /** One poll of every parked late watch. */
+  const poll = async (): Promise<void> => {
+    for (const f of d.parked.splice(0)) f()
+    await new Promise((res) => setTimeout(res, 0))
+  }
+  const resumeOf = (): RelayResume => ({ id: ID, oldSessionId: OLD, askedAt: r.writingAt! })
+  return { ...x, d, api, keep, io, deps, store, poll, resumeOf }
+}
+
+const reasonOf = (v: RelayView | null | undefined): string => (v as { reason: string }).reason
+const RETRY_TAIL = `. Go back resumes the old session; Retry starts a fresh one from the same note (${ID}).`
+
+describe('runAutoRelay: a question from Claude Code in the new session (RELAYDIALOG)', () => {
+  const ANSWER = 95_000
+  for (const state of STATES) {
+    for (const [order, from] of ORDERS) {
+      it(`drawn ${order} SessionStart (receipt ${state}): the wait pauses past ${RECEIPT_WAIT_MS / 1_000} s, the note is kept, and the answer at +95 s lets the session start on it`, async () => {
+        const x = dialogRig({
+          screen: (s) => (s >= from && s < ANSWER ? DIALOG : PLAIN),
+          receipt: (s) => (s < ANSWER + 2_000 ? receiptOf(state) : BEGUN),
+        })
+        const late = vi.fn()
+        expect(await runAutoRelay(x.deps({ late }))).toBe('done')
+        expect(x.r.views.slice(x.r.views.findIndex((v) => v.phase === 'verifying'))).toEqual([
+          { phase: 'verifying', id: ID },
+          { phase: 'verifying', id: ID, question: true },
+          { phase: 'verifying', id: ID },
+          { phase: 'done', resume: x.resumeOf() },
+        ])
+        expect(x.r.t - x.d.launchAt!).toBeGreaterThanOrEqual(ANSWER + 2_000)
+        expect(x.keep).toHaveBeenCalledWith('t1', NONCE)
+        expect(x.keep.mock.calls.length).toBeGreaterThanOrEqual((ANSWER - from) / RECEIPT_POLL_MS - 2)
+        expect(x.r.api.relayCancel).not.toHaveBeenCalled()
+        expect(late).not.toHaveBeenCalled()
+        // Nothing is typed into the question, or after the launch line.
+        expect(x.r.writes.slice(x.r.writes.indexOf(LINE))).toEqual([LINE])
+      })
+
+      it(`drawn ${order} SessionStart (receipt ${state}), never answered: after ${DIALOG_BOUND_MS / 60_000} min it fails naming the question, keeps the note for a late answer, and offers Go back and Retry`, async () => {
+        const x = dialogRig({ screen: (s) => (s >= from ? DIALOG : PLAIN), receipt: () => receiptOf(state) })
+        const late = vi.fn()
+        expect(await runAutoRelay(x.deps({ late }))).toBe('failed')
+        const took = x.r.t - x.d.launchAt!
+        expect(took).toBeGreaterThanOrEqual(from + DIALOG_BOUND_MS)
+        expect(took).toBeLessThan(from + DIALOG_BOUND_MS + 5_000)
+        expect(last(x.r.views)).toEqual({ phase: 'failed', reason: `${DIALOG_BOUND_TEXT}${RETRY_TAIL}`, resume: x.resumeOf(), from: 'relay' })
+        expect(x.r.api.relayCancel).not.toHaveBeenCalled()
+        expect(late).toHaveBeenCalledWith(NONCE, x.resumeOf())
+        expect(x.keep.mock.calls.length).toBeGreaterThanOrEqual(DIALOG_BOUND_MS / RECEIPT_POLL_MS - 5)
+        expect(x.r.writes.slice(x.r.writes.indexOf(LINE))).toEqual([LINE])
+      })
+    }
+  }
+
+  it("the bound is per question: one answered at 8 min and another drawn 30 s later gets its own 10 min", async () => {
+    const x = dialogRig({ screen: (s) => (s < 480_000 || s >= 510_000 ? DIALOG : PLAIN) })
+    expect(await runAutoRelay(x.deps({ late: vi.fn() }))).toBe('failed')
+    expect(x.r.t - x.d.launchAt!).toBeGreaterThanOrEqual(510_000 + DIALOG_BOUND_MS)
+    expect(reasonOf(last(x.r.views))).toBe(`${DIALOG_BOUND_TEXT}${RETRY_TAIL}`)
+  })
+
+  it('answered, then no receipt within 90 s: the failure names the question, never the hook, and the note stays', async () => {
+    const x = dialogRig({ screen: (s) => (s < 20_000 ? DIALOG : PLAIN) })
+    const late = vi.fn()
+    expect(await runAutoRelay(x.deps({ late }))).toBe('failed')
+    const took = x.r.t - x.d.launchAt!
+    expect(took).toBeGreaterThanOrEqual(20_000 + RECEIPT_WAIT_MS)
+    expect(took).toBeLessThan(20_000 + RECEIPT_WAIT_MS + 3_000)
+    expect(reasonOf(last(x.r.views))).toBe(`${DIALOG_TEXT}${RETRY_TAIL}`)
+    expect(reasonOf(last(x.r.views))).not.toMatch(/hook/)
+    expect(x.r.api.relayCancel).not.toHaveBeenCalled()
+    expect(late).toHaveBeenCalledWith(NONCE, x.resumeOf())
+  })
+
+  it('main loses the relay during a question: it stops at once, drops the note and watches for nothing', async () => {
+    const x = dialogRig({ receipt: (s) => (s < 30_000 ? { state: 'waiting' } : { state: 'unknown' }) })
+    const late = vi.fn()
+    expect(await runAutoRelay(x.deps({ late }))).toBe('failed')
+    expect(x.r.t - x.d.launchAt!).toBeLessThan(32_000)
+    expect(reasonOf(last(x.r.views))).toMatch(/lost track/)
+    expect(x.r.api.relayCancel).toHaveBeenCalledWith('t1', 'receipt-unknown')
+    expect(late).not.toHaveBeenCalled()
+  })
+
+  it('a screen that cannot be read keeps the last judgement: a question stays a question', async () => {
+    const x = dialogRig({
+      screen: (s) => (s < 5_000 ? DIALOG : s < 120_000 ? (s % 2_000 < 1_000 ? null : 'throw') : PLAIN),
+      receipt: (s) => (s < 122_000 ? { state: 'waiting' } : BEGUN),
+    })
+    expect(await runAutoRelay(x.deps({ late: vi.fn() }))).toBe('done')
+    expect(x.r.views.filter((v) => v.phase === 'verifying')).toEqual([
+      { phase: 'verifying', id: ID }, { phase: 'verifying', id: ID, question: true }, { phase: 'verifying', id: ID },
+    ])
+  })
+
+  it('a screen never read is no question: the plain 90 s wait, the hook named, the note dropped', async () => {
+    for (const unreadable of ['screen', 'mark'] as const) {
+      const x = dialogRig({ screen: () => (unreadable === 'screen' ? null : DIALOG) })
+      // No mark after the quit: the new session's screen can't be told apart from the old one's, so it isn't read.
+      if (unreadable === 'mark') x.io.outputMark = async () => (x.r.presses >= 2 ? null : 0)
+      const late = vi.fn()
+      expect(await runAutoRelay(x.deps({ late }))).toBe('failed')
+      expect(x.r.t - x.d.launchAt!).toBeLessThan(RECEIPT_WAIT_MS + 2_000)
+      expect(reasonOf(last(x.r.views))).toMatch(/memory hook didn't run/)
+      expect(x.r.api.relayCancel).toHaveBeenCalledWith('t1', 'receipt-waiting')
+      expect(late).not.toHaveBeenCalled()
+      expect(x.r.views.some((v) => v.phase === 'verifying' && v.question)).toBe(false)
+      if (unreadable === 'mark') expect(x.d.marks).toEqual([])
+    }
+  })
+
+  it("the screen is read from where the output stood after the quit, just before the line was typed", async () => {
+    const x = dialogRig({ screen: (s) => (s < 10_000 ? DIALOG : PLAIN), receipt: (s) => (s < 12_000 ? { state: 'waiting' } : BEGUN) })
+    x.io.outputMark = async () => x.r.writes.length
+    expect(await runAutoRelay(x.deps({ late: vi.fn() }))).toBe('done')
+    const at = x.r.writes.indexOf(LINE)
+    expect(at).toBeGreaterThan(0)
+    expect(new Set(x.d.marks)).toEqual(new Set([at]))
+  })
+})
+
+describe('the late watch (RELAYDIALOG): a relay that failed on an unanswered question', () => {
+  /** A relay run through the store to the bound: failed, its note kept, the late watch on. */
+  async function failedOnQuestion() {
+    const x = dialogRig()
+    const lateDone = vi.fn()
+    expect(await startAutoRelay({ ...x.store(), lateDone })).toBe('failed')
+    expect(reasonOf(relayViewOf('t1'))).toBe(`${DIALOG_BOUND_TEXT}${RETRY_TAIL}`)
+    expect(relayWatchingLate('t1')).toBe(true)
+    // The store keeps its own views; the resume is the one the failed badge offers.
+    const resume = (relayViewOf('t1') as { resume: RelayResume }).resume
+    expect(resume).toEqual({ id: ID, oldSessionId: OLD, askedAt: expect.any(Number) })
+    return { ...x, lateDone, resume }
+  }
+  const goBackDeps = (x: ReturnType<typeof dialogRig>) => {
+    const { countdown: _c, family: _f, accountId: _a, resume: _r, late: _l, quitDone: _q, ...rest } = x.store()
+    return rest
+  }
+
+  it('each poll keeps the note; the late answer shows done and hands the pane its new session, typing nothing; × does not end it', async () => {
+    const x = await failedOnQuestion()
+    clearRelayView('t1')
+    const keeps = x.keep.mock.calls.length
+    await x.poll()
+    await x.poll()
+    expect(x.keep.mock.calls.length).toBe(keeps + 2)
+    expect(x.lateDone).not.toHaveBeenCalled()
+    const writes = x.r.writes.length
+    x.d.receipt = () => BEGUN
+    await x.poll()
+    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: x.resume })
+    expect(x.lateDone).toHaveBeenCalledTimes(1)
+    expect(relayWatchingLate('t1')).toBe(false)
+    expect(x.d.parked).toEqual([])
+    expect(x.r.writes.length).toBe(writes)
+    expect(x.r.api.relayCancel).not.toHaveBeenCalled()
+  })
+
+  it('the new session exits: its note is dropped and the watch ends', async () => {
+    const x = await failedOnQuestion()
+    x.d.exited = true
+    await x.poll()
+    expect(x.r.api.relayCancel).toHaveBeenCalledWith('t1', 'fresh-exited')
+    expect(relayWatchingLate('t1')).toBe(false)
+    expect(x.d.parked).toEqual([])
+    expect(relayViewOf('t1')?.phase).toBe('failed')
+  })
+
+  it('main has lost the relay (a Termpolis restart, the note gone): the watch ends quietly', async () => {
+    const x = await failedOnQuestion()
+    x.d.receipt = () => ({ state: 'unknown' })
+    await x.poll()
+    expect(relayWatchingLate('t1')).toBe(false)
+    expect(x.d.parked).toEqual([])
+    expect(x.r.api.relayCancel).not.toHaveBeenCalled()
+    expect(x.lateDone).not.toHaveBeenCalled()
+  })
+
+  it('a new relay on the terminal ends the watch, so two never run on one pane', async () => {
+    const x = await failedOnQuestion()
+    let during: boolean | undefined
+    x.r.onSleep = () => { during ??= relayWatchingLate('t1') }
+    // The new relay fails on a question of its own, and starts its own watch.
+    expect(await startAutoRelay({ ...x.store(), lateDone: vi.fn() })).toBe('failed')
+    expect(during).toBe(false)
+    expect(x.d.launches).toBe(2)
+    expect(relayWatchingLate('t1')).toBe(true)
+    const keeps = x.keep.mock.calls.length
+    await x.poll()
+    expect(x.keep.mock.calls.length).toBe(keeps + 1)
+    expect(x.d.parked).toHaveLength(1)
+  })
+
+  it('Retry quits the waiting session first (no turn yet, so no background work), drops its note once Claude has exited, then launches from the same note with nothing pressed again', async () => {
+    const x = await failedOnQuestion()
+    // The busy probe can't tell; the receipt says the first turn hasn't begun.
+    x.r.probe = { ...CLEAN, known: false }
+    x.d.receipt = (s) => (x.d.launches < 2 || s < 3_000 ? { state: 'waiting' } : BEGUN)
+    x.d.log.length = 0
+    expect(await startAutoRelay(x.store({ resume: x.resume }))).toBe('done')
+    expect(x.d.log).toEqual(['C-c', 'C-c', 'cancel:retry', LINE])
+    expect(x.r.api.relayPrepare).toHaveBeenCalledTimes(2)
+    expect(x.r.api.relayPrepare).toHaveBeenLastCalledWith('t1', ID, OLD, x.resume.askedAt)
+    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: x.resume })
+    expect(relayWatchingLate('t1')).toBe(false)
+  })
+
+  it("Retry when the waiting session won't quit: no line typed, the note kept, the watch goes on", async () => {
+    const x = await failedOnQuestion()
+    x.d.stuck = true
+    expect(await startAutoRelay(x.store({ resume: x.resume }))).toBe('failed')
+    expect(relayViewOf('t1')).toEqual({ phase: 'failed', reason: `The new session wasn't quit (it didn't quit), so Retry typed nothing. Answer its question, or try Retry or Go back again (${ID}).`, resume: x.resume, from: 'relay' })
+    expect(x.r.writes.filter((w) => w === LINE)).toHaveLength(1)
+    expect(x.r.api.relayPrepare).toHaveBeenCalledTimes(1)
+    expect(x.r.api.relayCancel).not.toHaveBeenCalled()
+    expect(relayWatchingLate('t1')).toBe(true)
+    x.d.receipt = () => BEGUN
+    await x.poll()
+    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: x.resume })
+  })
+
+  it('Go back quits the waiting session (no turn yet, so no background work), resumes the old one, and drops the note only after', async () => {
+    const x = await failedOnQuestion()
+    x.r.probe = { ...CLEAN, known: false }
+    x.d.log.length = 0
+    expect(await startGoBack(goBackDeps(x), x.resume)).toBe('back')
+    expect(x.d.log).toEqual(['C-c', 'C-c', `claude --resume ${OLD}\r`, 'cancel:go-back'])
+    expect(relayWatchingLate('t1')).toBe(false)
+    expect(relayViewOf('t1')).toEqual({ phase: 'back' })
+  })
+
+  it("Go back when the waiting session won't quit: the note kept, the watch goes on", async () => {
+    const x = await failedOnQuestion()
+    x.d.stuck = true
+    expect(await startGoBack(goBackDeps(x), x.resume)).toBe('failed')
+    expect(relayViewOf('t1')).toEqual(expect.objectContaining({ phase: 'failed', from: 'go-back' }))
+    expect(x.r.writes.some((w) => w.includes('--resume'))).toBe(false)
+    expect(x.r.api.relayCancel).not.toHaveBeenCalled()
+    expect(relayWatchingLate('t1')).toBe(true)
   })
 })

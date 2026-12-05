@@ -23,7 +23,8 @@
  *      start, on each prompt and after `/compact-e2e`, which stands in for a compaction. A
  *      prompt that asks for memory_write writes a handoff note over MCP and replies with its id.
  *      `--resume <id>` continues that session. Ctrl+C quits. Each start, note and exit is
- *      logged to <dir>/log.jsonl for the spec.
+ *      logged to <dir>/log.jsonl for the spec. A <dir>/dialog-next file gives the next session
+ *      one of Claude Code's select dialogs, before or after SessionStart (auto-relay-dialog.spec.ts).
  *
  * In mode 2, MOCK_CLAUDE_RECORD=<file> writes the argv and prompt received there
  * as JSON, so a spec can check what the conductor was actually handed.
@@ -440,19 +441,50 @@ function runRelaySession() {
   log({ ev: 'start', sid, resume, firstPrompt, nonce: process.env.TERMPOLIS_RELAY_NONCE || null, terminal: process.env.TERMPOLIS_TERMINAL_ID || null, script, dataDirOk, port });
   if (!script || !dataDirOk || port !== '9315') out(`mock-claude relay: cannot reach the app (hook ${script}, data dir ${dataDirOk}, port ${port || 'none'})\r\n`);
 
+  // RELAYDIALOG: a `dialog-next` file in MOCK_CLAUDE_RELAY ("before" or "after") gives the next session one of
+  // Claude Code's select dialogs, drawn the way 2.1.336 draws its fullscreen renderer offer. "before": drawn before
+  // SessionStart, the trust dialog's order (no hook runs and nothing is claimed until it is answered). "after": drawn
+  // after it, T4 run 3's order with the autocompact notice (the note delivered, the first prompt held until the
+  // answer). Enter answers it; nothing else does, and the second Ctrl+C exits, as the real CLI does at a dialog. The
+  // rename claims the file for one session.
+  let dialog = null;
+  try {
+    const mine = path.join(dir, `dialog-${sid}`);
+    fs.renameSync(path.join(dir, 'dialog-next'), mine);
+    dialog = fs.readFileSync(mine, 'utf8').trim();
+    log({ ev: 'dialog', sid, when: dialog });
+  } catch { /* no dialog for this session */ }
+
   const source = resume ? 'resume' : 'startup';
-  const context = runHook({ hook_event_name: 'SessionStart', source });
-  line({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', hookName: `SessionStart:${source}`, content: context ? [context] : [] } });
+  const sessionStart = () => {
+    const context = runHook({ hook_event_name: 'SessionStart', source });
+    line({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', hookName: `SessionStart:${source}`, content: context ? [context] : [] } });
+  };
 
   const RULE = '─'.repeat(60);
   const drawBox = () => out(`${RULE}\r\n❯ `);
+  const begin = () => {
+    if (firstPrompt) {
+      prompt(firstPrompt);
+      endTurn('Carrying on from the handoff.');
+      out(`● Carrying on: ${firstPrompt}\r\n\r\n`);
+    }
+    drawBox();
+  };
+  const DIALOG_FRAME = '\r\n Try the new fullscreen renderer?\r\n\r\n ❯ 1. Yes, try it\r\n   2. Not now\r\n\r\n Enter to confirm · Esc to cancel\r\n';
+  let asking = dialog === 'before' || dialog === 'after';
+  let dialogPresses = 0;
+  if (dialog !== 'before') sessionStart();
   out(`Claude Code v1.0.0 (mock relay) session ${sid}\r\n\r\n`);
-  if (firstPrompt) {
-    prompt(firstPrompt);
-    endTurn('Carrying on from the handoff.');
-    out(`● Carrying on: ${firstPrompt}\r\n\r\n`);
-  }
-  drawBox();
+  if (asking) out(DIALOG_FRAME);
+  else begin();
+  const answer = () => {
+    asking = false;
+    log({ ev: 'answer', sid });
+    out('\r\n● Yes, try it\r\n\r\n');
+    if (dialog === 'before') sessionStart();
+    begin();
+  };
 
   const stdin = process.stdin;
   if (stdin.setRawMode) stdin.setRawMode(true);
@@ -510,6 +542,12 @@ function runRelaySession() {
   let pasting = false;
   stdin.on('data', (buf) => {
     let s = buf.toString('utf8');
+    if (asking) {
+      dialogPresses += (s.match(/\x03/g) || []).length;
+      if (dialogPresses >= 2) { log({ ev: 'exit', sid }); process.exit(0); }
+      if (/[\r\n]/.test(s)) answer();
+      return;
+    }
     if (s.includes('\x03')) { log({ ev: 'exit', sid }); process.exit(0); } // Ctrl+C
     if (busy) return;
     // A bracketed paste goes into the box as text, Enter and all, and waits for a real Enter.
