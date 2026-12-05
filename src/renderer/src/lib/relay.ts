@@ -11,11 +11,11 @@
 // nonce; the launch line puts that nonce in the new process's environment (shared/relayLaunch.ts), Termpolis's
 // memory hook claims the note at SessionStart, and the first prompt is a fixed sentence (RELAY_FIRST_PROMPT).
 
-import { waitForExit, PROMPT_SETTLE_MS } from '../../../shared/agentExit'
+import { aloneNow, EXIT_CEILING_MS, EXIT_POLL_MS, PROMPT_SETTLE_MS } from '../../../shared/agentExit'
 import { agentCommandIn, agentOfLaunch, carriedLaunchArgs } from '../../../shared/launchCarry'
 import type { ClaudeModelWord } from '../../../shared/taskRouter'
 import { relaunchCommandFor, type ModelCatalog } from './modelCatalog'
-import { QUIT_PRESSES, QUIT_PRESS_GAP_MS, type RelaunchIO } from './modelRelaunch'
+import { QUIT_PRESSES, type RelaunchIO } from './modelRelaunch'
 import { stripAnsi } from './exportTerminal'
 import { relayNonceLine, RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../../shared/relayLaunch'
 import type { ShellFamily } from '../../../shared/agentAccounts'
@@ -130,31 +130,68 @@ async function read<T>(f: (() => Promise<T>) | undefined): Promise<T | null> {
   try { return f ? await f() : null } catch { return null }
 }
 
+/** Claude Code's answer to a first Ctrl+C at its prompt (2.1.33x): a second press within ~800 ms exits. Word gaps
+ *  may be drawn as cursor moves, which leave no space once the escapes are stripped. */
+const QUIT_HINT = /press\s*ctrl[-+]?\s*c\s*again\s*to\s*exit/i
+/** How often the screen is read for that hint after a press: the next press follows the hint within this. */
+export const HINT_POLL_MS = 50
+/** How long a press is watched for the hint (or the exit dialog). Under Claude's ~800 ms window, so a hint seen
+ *  inside it is still answered inside it. */
+export const HINT_WAIT_MS = 700
+
 /**
- * Quit Claude in this pane (AUTORELAY, measured on Claude Code 2.1.335 through a real ConPTY): nothing is pressed
- * while Claude has background work open, because the press that would exit then opens "Background work is
- * running · 1. Exit and stop tasks 2. Stay" and Claude never exits. Otherwise Ctrl+C is pressed until the OS
- * says only the shell is left, at most three times 400 ms apart (two exit an idle prompt; a turn still
- * finishing takes three). If Claude has not exited within the ceiling, or the dialog shows anyway (work that
- * started after the check), Esc answers it with Stay, nothing else is typed, and the session keeps running.
- * Enter is never pressed there: it would stop the user's tasks.
+ * Quit Claude in this pane (AUTORELAY; GOBACKRACE, measured on Claude Code 2.1.336 through a real PTY). Nothing is
+ * pressed while Claude has background work open: the press that would exit then opens "Background work is running
+ * · 1. Exit and stop tasks 2. Stay" and Claude never exits. Otherwise each Ctrl+C is answered by what the screen
+ * shows, not by a clock: at its prompt Claude prints "Press Ctrl-C again to exit", and the press after that hint is
+ * the one that exits; mid-turn the first press only interrupts, and the hint follows the second. Once the exiting
+ * press is sent nothing more is pressed: Claude then takes seconds (4 to 11 s measured) to hand the terminal back,
+ * and every key in that time lands in the shell. At most three presses. Exited means the OS said only the shell is
+ * left, and said so again PROMPT_SETTLE_MS later, the time the shell takes to draw its prompt. If the dialog shows
+ * (work that started after the check), or Claude has not exited within EXIT_CEILING_MS, Esc answers it with Stay
+ * and the session keeps running. Enter is never pressed there: it would stop the user's tasks.
  */
 export async function quitClaude(io: RelayIO): Promise<'exited' | 'busy' | 'stuck'> {
   if ((await read(io.backgroundWork)) !== false) return 'busy'
-  const mark = await read(io.outputMark)
-  const dialogShown = async (): Promise<boolean> =>
-    mark !== null && BACKGROUND_DIALOG.test((await read(io.outputSince ? () => io.outputSince!(mark) : undefined)) ?? '')
-  let exited = false
-  for (let i = 0; i < QUIT_PRESSES; i++) {
-    if (i > 0) {
-      await io.sleep(QUIT_PRESS_GAP_MS)
-      if (await dialogShown()) break
-      if ((await read(io.shellAlone)) === true) { exited = true; break }
-    }
+  const now = io.now ?? Date.now
+  const since = async (mark: number | null): Promise<string> =>
+    mark === null ? '' : stripAnsi((await read(io.outputSince ? () => io.outputSince!(mark) : undefined)) ?? '')
+  const first = await read(io.outputMark)
+  const dialogShown = async (): Promise<boolean> => BACKGROUND_DIALOG.test(await since(first))
+  /** One Ctrl+C, then what the screen answered within HINT_WAIT_MS. */
+  const press = async (): Promise<'dialog' | 'hint' | 'none'> => {
+    const mark = await read(io.outputMark)
     io.write('\x03')
+    const until = now() + HINT_WAIT_MS
+    while (now() < until) {
+      await io.sleep(HINT_POLL_MS)
+      if (await dialogShown()) return 'dialog'
+      if (QUIT_HINT.test(await since(mark))) return 'hint'
+    }
+    return 'none'
   }
-  if (!exited && !(await dialogShown())) exited = await waitForExit(io, true)
-  if (exited) return 'exited'
+  let presses = 0
+  let seen: 'dialog' | 'hint' | 'none' = 'none'
+  while (presses < QUIT_PRESSES) {
+    seen = await press()
+    presses++
+    if (seen !== 'none') break
+    // No hint: the press interrupted a turn, or this Claude draws none. Ask the OS before pressing again.
+    if ((await aloneNow(io)) === true) break
+  }
+  if (seen === 'hint' && presses < QUIT_PRESSES) io.write('\x03')
+  if (seen !== 'dialog') {
+    const deadline = now() + EXIT_CEILING_MS
+    for (;;) {
+      await io.sleep(EXIT_POLL_MS)
+      if (await dialogShown()) break
+      if ((await aloneNow(io)) === true) {
+        await io.sleep(PROMPT_SETTLE_MS)
+        if ((await aloneNow(io)) === true) return 'exited'
+      }
+      if (now() >= deadline) break
+    }
+  }
   // Stay: the one answer to Claude's exit dialog that keeps the user's work. Harmless at a plain prompt.
   io.write(ESC)
   return (await dialogShown()) ? 'busy' : 'stuck'
@@ -175,14 +212,16 @@ export async function launchFromHandoff(io: RelayIO, id: string, model: ClaudeMo
   return { started: true, id }
 }
 
-/** Go back: quit the fresh session the same way and resume the old one. */
-export async function resumeOld(io: RelayIO, launchCommand: string | null | undefined, oldSessionId: string, model: ClaudeModelWord | null = null, catalog: ModelCatalog | null = null): Promise<{ started: true } | { started: false; reason: string }> {
+/** Go back: quit the fresh session the same way and resume the old one. `beforeLine` runs once the fresh session has
+ *  quit, just before the line is typed (Go back reads main's clock there, to know a later session start is the old one's). */
+export async function resumeOld(io: RelayIO, launchCommand: string | null | undefined, oldSessionId: string, model: ClaudeModelWord | null = null, catalog: ModelCatalog | null = null, beforeLine?: () => Promise<void>): Promise<{ started: true } | { started: false; reason: string }> {
   const line = resumeLine(launchCommand, oldSessionId, model, catalog)
   if (!line) return { started: false, reason: "That session id can't be typed here, so nothing was quit." }
   const quit = await quitClaude(io)
   if (quit === 'busy') return { started: false, reason: 'The fresh session has background work running, so it was not quit. Try Go back again when it is idle.' }
   if (quit === 'stuck') return { started: false, reason: 'The fresh session did not quit, so nothing was typed.' }
-  await io.sleep(PROMPT_SETTLE_MS)
+  // quitClaude's exit already held through PROMPT_SETTLE_MS: the shell has drawn its prompt.
+  if (beforeLine) await beforeLine()
   io.write(`${line}\r`)
   return { started: true }
 }

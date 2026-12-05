@@ -727,8 +727,9 @@ export interface McpToolHandlers {
   /** AUTORELAY (1.63.6): claim the pending handoff note of a pane once (relayHandoff.consumePending) and give the
    *  text to inject, or null when there is none for that pane and nonce. */
   relayHandoff?: (terminalId: string, nonce: string, sessionId: string | null, transcriptPath: string | null) => Promise<string | null>
-  /** AUTORELAY: the memory hook names the transcript the pane's Claude session writes. */
-  noteTranscript?: (terminalId: string, sessionId: string, transcriptPath: string) => void
+  /** AUTORELAY: the memory hook names the transcript the pane's Claude session writes; `started`: it was a SessionStart
+   *  delivery (GOBACKRACE: main stamps when the session started). */
+  noteTranscript?: (terminalId: string, sessionId: string, transcriptPath: string, started: boolean) => void
   memoryRelated: (opts: { id?: string; query?: string; limit?: number }) => Promise<any>
   memoryLink: (opts: { from: string; to: string; relation?: string }) => any
   memoryGraph: (opts: { id?: string; query?: string; relation?: string; depth?: number; limit?: number }) => Promise<any>
@@ -1629,7 +1630,7 @@ export async function executeTool(
       // AUTORELAY (1.63.6): which transcript a pane's Claude writes, so the app can tell from Claude's own data
       // whether it is at a clean point. Only what the hook sent; main checks the file is named by the session id.
       if (handlers.noteTranscript && typeof args.terminalId === 'string' && typeof args.sessionId === 'string' && typeof args.transcriptPath === 'string') {
-        try { handlers.noteTranscript(args.terminalId, args.sessionId, args.transcriptPath) } catch { /* only a hint */ }
+        try { handlers.noteTranscript(args.terminalId, args.sessionId, args.transcriptPath, args.source === 'session-start') } catch { /* only a hint */ }
       }
       let handoff: string | null = null
       if (args.source === 'session-start' && handlers.relayHandoff && typeof args.terminalId === 'string' && typeof args.relayNonce === 'string') {
