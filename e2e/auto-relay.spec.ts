@@ -315,6 +315,8 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     const before = { starts: all0.length, forks: forks().length, ends: forkEnds().length, notes: (await relayNotes(page)).length }
     const exits = (): number => logLines().filter((l) => l.ev === 'exit' && l.sid === current.sid).length
     const prompts = (): number => logLines().filter((l) => l.ev === 'hook' && l.event === 'UserPromptSubmit').length
+    // This session may have ended before (Go back resumed an earlier one): only what happens in this test is counted.
+    const exits0 = exits()
     // The next two forks fail: one exits with an error, one answers with an empty note (a failed or empty fork is tried once more).
     fs.writeFileSync(path.join(relayDir, 'fork-fail'), 'exit empty')
 
@@ -327,13 +329,13 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     expect(await handoffAsks()).toBe(0)
     expect(forks().slice(before.forks).map((f) => f.sid)).toEqual([current.sid, current.sid])
     expect(forkEnds().slice(before.ends).map((f) => f.how)).toEqual(['exit', 'empty'])
-    expect({ starts: starts().length, exits: exits(), notes: (await relayNotes(page)).length }).toEqual({ starts: before.starts, exits: 0, notes: before.notes })
+    expect({ starts: starts().length, exits: exits(), notes: (await relayNotes(page)).length }).toEqual({ starts: before.starts, exits: exits0, notes: before.notes })
 
     // The old session was never touched: it still answers a prompt, in the same pane, in the same Claude.
     const submitted = prompts()
     await typeLine('Still here after the failed handoff, so keep going with the parser tests')
     await expect.poll(prompts, { timeout: 20_000 }).toBe(submitted + 1)
-    expect(exits()).toBe(0)
+    expect(exits()).toBe(exits0)
     expect(starts()).toHaveLength(before.starts)
     expect(await handoffAsks()).toBe(0)
 
@@ -348,7 +350,7 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     expect(forkEnds().slice(before.ends).map((f) => f.how)).toEqual(['exit', 'empty', 'note'])
     expect(await relayNote(page, shown![1])).toContain(`Handoff from session ${current.sid}. Goal: the e2e relay.`)
     expect(starts()).toHaveLength(before.starts + 1)
-    expect(exits()).toBe(1)
+    expect(exits()).toBe(exits0 + 1)
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
 
@@ -359,6 +361,7 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     const all0 = starts()
     const current = all0[all0.length - 1]
     const before = { starts: all0.length, notes: (await relayNotes(page)).length }
+    const exits0 = logLines().filter((l) => l.ev === 'exit' && l.sid === current.sid).length
     // The fork takes a while, so there is time to type while it writes.
     fs.writeFileSync(path.join(relayDir, 'fork-lag'), '8000')
 
@@ -373,7 +376,7 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     await page.waitForTimeout(10_000)
     expect(await handoffAsks()).toBe(0)
     expect({ starts: starts().length, notes: (await relayNotes(page)).length }).toEqual(before)
-    expect(logLines().some((l) => l.ev === 'exit' && l.sid === current.sid)).toBe(false)
+    expect(logLines().filter((l) => l.ev === 'exit' && l.sid === current.sid)).toHaveLength(exits0)
     // Clear the draft the key left in Claude's input box.
     await page.keyboard.press('Backspace')
     fs.rmSync(path.join(relayDir, 'fork-lag'), { force: true })
