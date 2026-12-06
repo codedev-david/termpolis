@@ -1342,7 +1342,9 @@ function disconnect(paths: AgentIntegrationPaths, recordDecline: boolean): { row
   if (!at) {
     rows.push(noHomeRow())
   } else {
-    for (const dir of attempt('claude', at.claudeDir, () => claudeDirs(paths), [])) {
+    // Listed once: a failure listing them is one row, and the lean pass below reuses the same list.
+    const dirs = attempt('claude', at.claudeDir, () => claudeDirs(paths), [])
+    for (const dir of dirs) {
       const settings = join(dir, 'settings.json')
       run('claude', settings, () => editConfig('claude', settings, [
         { what: 'Tool permissions', run: removeAllowRules },
@@ -1390,7 +1392,7 @@ function disconnect(paths: AgentIntegrationPaths, recordDecline: boolean): { row
     // LEANMODE: the lean files in every Claude folder, and every one on record wherever it is. Disconnect clears lean
     // mode itself; only a file that could not be taken back stays on record, for the next try.
     const profileDirs = profiles.filter((t) => t.agent === 'claude').map((t) => t.dir)
-    const lean = attempt('claude', at.claudeDir, () => removeLeanFiles([...claudeDirs(paths), ...profileDirs], leanKept), { rows: [], kept: leanKept })
+    const lean = attempt('claude', at.claudeDir, () => removeLeanFiles([...dirs, ...profileDirs], leanKept), { rows: [], kept: leanKept })
     rows.push(...lean.rows)
     leanKept = lean.kept
   }
