@@ -292,8 +292,8 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
     await dropPending(d, typed() ? 'typing' : 'not-clean')
     const which = d.resume ? 'the fresh session keeps running' : 'this session keeps running'
     return fail(d, typed()
-      ? `You started typing, so nothing was quit; ${which}. The handoff is saved as ${id}.`
-      : `Claude was still busy${d.resume ? '' : ' after writing the handoff'}, so nothing was quit; ${which}. The handoff is saved as ${id}.`, d.resume ?? null)
+      ? `You started typing, so nothing was quit; ${which}. The handoff is saved.`
+      : `Claude was still busy${d.resume ? '' : ' after writing the handoff'}, so nothing was quit; ${which}. The handoff is saved.`, d.resume ?? null)
   }
 
   // 4. Quit and launch under the terminal's lock. Typing counts as busy right up to the first key pressed.
@@ -311,11 +311,11 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
   const keeps = d.resume ? 'the fresh session keeps running' : 'this session keeps running'
   if (!res) {
     await dropPending(d, 'failed')
-    return fail(d, `The fresh session failed partway; ${keeps}. The handoff is saved as ${id}.`, d.resume ? resume : null)
+    return fail(d, `The fresh session failed partway; ${keeps}. The handoff is saved.`, d.resume ? resume : null)
   }
   if ('refused' in res) {
     await dropPending(d, 'refused')
-    return fail(d, `Termpolis didn't start the fresh session: ${res.refused}. ${keeps[0].toUpperCase()}${keeps.slice(1)}; the handoff is saved as ${id}.`, d.resume ? resume : null)
+    return fail(d, `Termpolis didn't start the fresh session: ${res.refused}. ${keeps[0].toUpperCase()}${keeps.slice(1)}; the handoff is saved.`, d.resume ? resume : null)
   }
   if (!res.started) {
     await dropPending(d, 'not-quit')
