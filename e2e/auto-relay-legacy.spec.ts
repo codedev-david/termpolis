@@ -67,6 +67,14 @@ function logLines(): LogLine[] {
   }
 }
 const starts = (): LogLine[] => logLines().filter((l) => l.ev === 'start')
+/** Main's own relay log (userData/relay-log.jsonl): one JSON line per step. */
+function relayLog(): Array<{ event?: string; sessionId?: string; calls?: unknown[] }> {
+  try {
+    return fs.readFileSync(path.join(userData, 'relay-log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  } catch {
+    return []
+  }
+}
 const notes = (): LogLine[] => logLines().filter((l) => l.ev === 'note')
 const ran = (event: string): number => logLines().filter((l) => l.ev === 'hook' && l.event === event).length
 const skipped = (event: string): number => logLines().filter((l) => l.ev === 'hook-skipped' && l.event === event).length
@@ -257,7 +265,18 @@ test.describe.serial('Automatic fresh session on a legacy profile: the SessionSt
     expect(contexts()[0]).toMatchObject({ sid: first.sid, context: 120_000 })
     await expect(chip()).toHaveAttribute('data-phase', 'countdown', { timeout: 45_000 })
     await expect(page.getByTestId('model-relay-text')).toHaveText(/^Long session: 120k tokens of context\. Fresh session in \d+ s\.$/)
-    await relayedFrom(first, before)
+    const fresh = await relayedFrom(first, before)
+    expect(ran('UserPromptSubmit')).toBe(0)
+    // AFTERLOG (T4 run 9): main heard of the fresh session once, from its SessionStart, before its first request, and
+    // no prompt hook re-notes it here. Its first five requests still reach main's relay log, once.
+    const after = (): Array<{ sessionId?: string; calls?: unknown[] }> => relayLog().filter((l) => l.event === 'after' && l.sessionId === fresh.sid)
+    expect(after()).toEqual([])
+    for (const step of ['Next step one', 'Next step two', 'Next step three', 'Next step four']) await typeLine(step)
+    await expect.poll(() => after().length, { timeout: 30_000 }).toBe(1)
+    expect(after()[0].calls).toHaveLength(5)
+    await typeLine('Next step five')
+    await page.waitForTimeout(7_000)
+    expect(after()).toHaveLength(1)
     expect(ran('UserPromptSubmit')).toBe(0)
   })
 
