@@ -129,7 +129,8 @@ describe('a relay, end to end through main, and its log', () => {
   it('AFTERLOG: a new session noted once, at its start, gets its first five logged by the context check, once', async () => {
     const old = join(dir, 'sid-old.jsonl')
     writeFileSync(old, jl(...[1, 2, 3, 4, 5, 6, 7].map((i) => req(`o${i}`, i * 1_000, i))))
-    const m = mk()
+    const read = vi.fn(readFrom)
+    const m = mk({ probeRead: read })
     m.noteTranscript('term-1', 'sid-old', old, true)
     const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string }
     expect(prep.ok).toBe(true)
@@ -151,8 +152,11 @@ describe('a relay, end to end through main, and its log', () => {
       expect(after(), `after request ${i + 1}`).toEqual([])
     }
     appendFileSync(neu, jl(req('n5', 1_300)))
+    const reads = read.mock.calls.length
     await m.contextTick()
     await flush()
+    // The check that logs it reads the transcript once, as every check does: no read of its own.
+    expect(read.mock.calls.length - reads).toBe(1)
     expect(after()).toHaveLength(1)
     expect(after()[0]).toMatchObject({ event: 'after', terminalId: 'term-1', sessionId: 'sid-new' })
     expect((after()[0].calls as Array<{ context: number }>).map((c) => c.context)).toEqual([900, 1_000, 1_100, 1_200, 1_300])
@@ -162,6 +166,11 @@ describe('a relay, end to end through main, and its log', () => {
     await m.contextTick()
     await flush()
     expect(after()).toHaveLength(1)
+    // Once it is logged, a later delivery for the pane reads nothing more for it.
+    const logged = read.mock.calls.length
+    m.noteTranscript('term-1', 'sid-new', neu)
+    await flush()
+    expect(read.mock.calls.length).toBe(logged)
     expect(logLines().map((l) => l.event)).toEqual(['prepared', 'claimed', 'after'])
   })
 
@@ -205,12 +214,41 @@ describe('a relay, end to end through main, and its log', () => {
     await m.contextTick()
     await flush()
     appendFileSync(neu, jl(req('n5', 500)))
+    // The context check reads first and logs it; the prompt hook's delivery comes while that read is under way.
+    const tick = m.contextTick()
+    m.noteTranscript('term-1', 'sid-new', neu)
+    await tick
+    await flush()
+    expect(logLines().filter((l) => l.event === 'after')).toHaveLength(1)
     // Both at once, three times over: the prompt hook's delivery (started unset) and the context check.
     for (let i = 0; i < 3; i++) {
       m.noteTranscript('term-1', 'sid-new', neu)
       await Promise.all([m.contextTick(), m.contextTick()])
       m.noteTranscript('term-1', 'sid-new', neu)
     }
+    await flush()
+    const after = logLines().filter((l) => l.event === 'after')
+    expect(after).toHaveLength(1)
+    expect((after[0].calls as Array<{ context: number }>).map((c) => c.context)).toEqual([100, 200, 300, 400, 500])
+  })
+
+  it('AFTERLOG: the context check logs the first five only at a clean turn end, never mid-turn', async () => {
+    const m = mk()
+    const old = join(dir, 'sid-old.jsonl')
+    writeFileSync(old, jl(req('o1', 1_000)))
+    m.noteTranscript('term-1', 'sid-old', old, true)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string }
+    const neu = join(dir, 'sid-new.jsonl')
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', neu)).toContain(NOTE)
+    await flush()
+    // The fifth request asks for a tool: the turn goes on.
+    writeFileSync(neu, jl(...[1, 2, 3, 4].map((i) => req(`n${i}`, i * 100)),
+      { type: 'assistant', message: { id: 'n5', stop_reason: 'tool_use', usage: { input_tokens: 500, output_tokens: 9 } } }))
+    for (let i = 0; i < 3; i++) await m.contextTick()
+    await flush()
+    expect(logLines().filter((l) => l.event === 'after')).toEqual([])
+    appendFileSync(neu, jl({ type: 'user', sessionId: 'sid-new', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }, req('n6', 600)))
+    await m.contextTick()
     await flush()
     const after = logLines().filter((l) => l.event === 'after')
     expect(after).toHaveLength(1)

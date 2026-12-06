@@ -2560,5 +2560,85 @@
   "tests": [
    "tests/electron/mainAgentIntegrationIpc.test.ts"
   ]
+ },
+ {
+  "id": "af-tick-call",
+  "file": "src/main/relayMain.ts",
+  "find": "        await logAfter(terminalId, got)\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-tick-seen",
+  "file": "src/main/relayMain.ts",
+  "find": "        await logAfter(terminalId, got)\n",
+  "replace": "        await logAfter(terminalId)\n",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-seen",
+  "file": "src/main/relayMain.ts",
+  "find": "const got = seen ?? await probe(terminalId)",
+  "replace": "const got = await probe(terminalId)",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-guard",
+  "file": "src/main/relayMain.ts",
+  "find": "    if (w.afterLogged || got.firstCalls.length < CALLS_KEPT) return\n",
+  "replace": "    if (got.firstCalls.length < CALLS_KEPT) return\n",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-guard-entry",
+  "file": "src/main/relayMain.ts",
+  "find": "if (!w || w.afterLogged || !w.newSessionId",
+  "replace": "if (!w || !w.newSessionId",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-guard-set",
+  "file": "src/main/relayMain.ts",
+  "find": "    w.afterLogged = true\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-clean",
+  "file": "src/main/relayMain.ts",
+  "find": "    if (seen && !seen.turnEnded) return\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-clean-flip",
+  "file": "src/main/relayMain.ts",
+  "find": "if (seen && !seen.turnEnded) return",
+  "replace": "if (seen && seen.turnEnded) return",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
  }
 ]
