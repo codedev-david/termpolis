@@ -8,11 +8,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 const refuse = vi.hoisted(() => new Set<string>())
+const unlinked = vi.hoisted(() => [] as string[])
+// 'fs' exactly as src/main/leanFiles.ts imports it.
 vi.mock('fs', async () => {
   const actual = await vi.importActual<typeof import('fs')>('fs')
   return {
     ...actual,
     unlinkSync: (p: import('fs').PathLike): void => {
+      unlinked.push(String(p))
       if (refuse.has(String(p))) throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${String(p)}'`), { code: 'EPERM' })
       actual.unlinkSync(p)
     },
@@ -33,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   refuse.clear()
+  unlinked.length = 0
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -41,7 +45,10 @@ describe('removeLeanFiles when a delete is refused', () => {
     const { records } = installLeanFiles([dir], [])
     const [skillFile, reviewFile, auditFile] = records.map((r) => r.path)
     refuse.add(skillFile)
+    unlinked.length = 0
     const r = removeLeanFiles([dir], records)
+    // The fake was the unlinkSync the code called: once per file, the refused one included (no false green).
+    expect(unlinked).toEqual([skillFile, reviewFile, auditFile])
     expect(r.rows).toEqual([
       { agent: 'claude', file: skillFile, action: 'skipped', what: 'Lean mode skill', error: expect.stringMatching(/EPERM/) },
       expect.objectContaining({ file: reviewFile, action: 'remove' }),
