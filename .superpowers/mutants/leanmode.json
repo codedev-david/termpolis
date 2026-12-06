@@ -292,5 +292,27 @@
    "-t",
    "a drive that is not there"
   ]
+ },
+ {
+  "id": "im-lean-async-truthy",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "if (v.leanMode === true) ledger.leanMode = true",
+  "replace": "if (v.leanMode) ledger.leanMode = true",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts",
+   "-t",
+   "is true only for a ledger that has lean mode on"
+  ]
+ },
+ {
+  "id": "im-lean-rule-always",
+  "file": "src/main/index.ts",
+  "find": "leanRule: async () => ((await isLeanModeOnAsync(agentIntegrationPaths())) ? LEAN_RULE : null),",
+  "replace": "leanRule: async () => (await isLeanModeOnAsync(agentIntegrationPaths()), LEAN_RULE),",
+  "tests": [
+   "tests/electron/mainAgentIntegrationIpc.test.ts",
+   "-t",
+   "hands the memory hook the lean rule only while"
+  ]
  }
 ]
