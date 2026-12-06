@@ -3,12 +3,14 @@
 // first in the context the hook injects.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { executeTool } from '../../src/main/mcpServer'
 import { resetPrimerGuard } from '../../src/main/primerSessionGuard'
 import { setMemoryUnavailableState, unavailableMessage } from '../../src/main/memoryFallbackGuard'
 import { injectedText, endMarker } from '../../src/main/relayHandoff'
 import { RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
+import { buildContextPrimer, type PrimerHit, type PrimerSearch } from '../../src/main/contextPrimer'
 
 vi.mock('electron', () => ({ app: { getPath: () => '/fake' } }))
 
@@ -279,4 +281,48 @@ describe('the context the session-start hook injects stays within the hook cap (
     expect(bytes(plain.primer)).toBeLessThanOrEqual(BUDGET)
     expect(wholeLinesOf(plain.primer)).toBe(true)
   })
+})
+
+// TRIMSERVED (forward-port of 1.63.6): the session-start digest is cut to fit the hook cap (HOOKCAP), and the session's
+// record of what it was shown must hold only the notes that were really injected. A note cut away is not "already
+// loaded": a later primer in the session (the first-prompt hook, the agent asking again) may still give it.
+describe('the session records as shown only the notes the hook really injected (TRIMSERVED)', () => {
+  const NOW = 1_800_000_000_000
+  const ROOT = '/srv/work/termpolis'
+  const KEY = createHash('sha1').update(ROOT).digest('hex').slice(0, 16)
+  const rows: PrimerHit[] = Array.from({ length: 12 }, (_, i) => ({
+    id: `n${i}`,
+    content: `note ${i}: ${Array.from({ length: 24 }, (_, k) => createHash('sha1').update(`${i}-${k}`).digest('hex')).join(' ')}`.slice(0, 900), // distinct words: no two notes are near duplicates
+    score: 0.9 - i / 100,
+    kind: 'fact',
+    source: 'claude',
+    ts: NOW - 3_600_000,
+    project: 'termpolis',
+    projectKey: KEY,
+  }))
+  const search: PrimerSearch = async () => rows
+  const memoryPrimer = vi.fn(async (o: { excludeIds?: ReadonlySet<string> }) => ({
+    project: 'termpolis',
+    primer: await buildContextPrimer(search, { query: 'q', limit: 12, project: 'termpolis', projectPath: ROOT, combined: true, now: NOW, fileExists: () => true, maxSnippetChars: 1000, ...(o.excludeIds ? { excludeIds: o.excludeIds } : {}) }),
+  }))
+  const note = 'Handoff note. Next step: the parser.'
+  const relayHandoff = vi.fn(async (): Promise<string | null> => injectedText({ note, marker: endMarker(note), nonce: 'e'.repeat(32) }))
+  const handlers = { memoryPrimer, relayHandoff } as unknown as Parameters<typeof executeTool>[2]
+  const start = { cwd: ROOT, limit: 12, source: 'session-start', terminalId: 'term-1', relayNonce: N }
+  const shownIn = (text: string): string[] => rows.filter((r) => text.split('\n').some((l) => l.startsWith('- ') && l.includes(`note ${r.id.slice(1)}: `))).map((r) => r.id)
+
+  beforeEach(() => { resetPrimerGuard(); memoryPrimer.mockClear(); relayHandoff.mockClear() })
+
+  for (const [name, withNote] of [['cut by fitPrimer (no note)', false], ['cut by joinWithin (after the note)', true]] as const) {
+    it(`a digest ${name}: the next primer of the session leaves out only what was injected`, async () => {
+      if (!withNote) relayHandoff.mockResolvedValueOnce(null)
+      const first = (await executeTool('memory_primer', start, handlers)) as { primer: string }
+      const injected = shownIn(first.primer)
+      expect(injected.length).toBeGreaterThan(0)
+      expect(injected.length).toBeLessThan(rows.length) // the cap really cut notes away
+      await executeTool('memory_primer', { cwd: ROOT, limit: 12 }, handlers)
+      const excluded = memoryPrimer.mock.calls[1][0].excludeIds
+      expect([...(excluded ?? [])].sort()).toEqual([...injected].sort())
+    })
+  }
 })
