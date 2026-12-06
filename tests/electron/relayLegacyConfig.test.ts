@@ -123,7 +123,13 @@ function session(m: ReturnType<typeof createRelayMain>, pane: string, sid: strin
 }
 
 function mk(send?: (channel: string, payload: unknown) => void) {
-  return createRelayMain({ dir: join(sb.root, 'pending'), noteById: async () => ({ content: 'Goal: ship.', ts: 2_000 }), ready: async () => ({ ok: true as const }), send })
+  return createRelayMain({ dir: join(sb.root, 'pending'), logFile: join(sb.root, 'relay-log.jsonl'), noteById: async () => ({ content: 'Goal: ship.', ts: 2_000 }), ready: async () => ({ ok: true as const }), send })
+}
+
+/** The relay log main wrote: one JSON line per step. */
+function relayLog(): Array<Record<string, unknown>> {
+  const f = join(sb.root, 'relay-log.jsonl')
+  return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : []
 }
 
 describe('a profile connected the legacy way (legacy: true, promptHook unset)', () => {
@@ -242,5 +248,39 @@ describe('a profile connected the legacy way (legacy: true, promptHook unset)', 
     await old.prompt('and on', 51_000)
     expect((await m.busy('term-1')).notedAt).toBe(back.notedAt)
     expect(old.delivered).toEqual(['SessionStart', 'SessionStart'])
+  })
+
+  // AFTERLOG (T4 run 9): main hears of the fresh session once, from its SessionStart, before any request; no prompt hook
+  // re-notes it here. Its first five still reach the relay log, from the context check, once.
+  it('AFTERLOG: the fresh session\'s first five reach the relay log on this profile, where SessionStart is the only delivery', async () => {
+    const m = mk()
+    const old = session(m, 'term-1', 'sid-old')
+    await old.start('startup')
+    for (const c of [50_000, 60_000, 70_000, 80_000, 90_000]) await old.prompt('more work', c)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string }
+    expect(prep.ok).toBe(true)
+    const neu = session(m, 'term-1', 'sid-new')
+    writeFileSync(neu.transcript, '')
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', neu.transcript)).not.toBeNull()
+    await neu.start('startup')
+    const after = (): Array<Record<string, unknown>> => relayLog().filter((l) => l.event === 'after')
+    for (const [i, c] of [9_000, 10_000, 11_000, 12_000].entries()) {
+      await neu.prompt(`step ${i + 1}`, c)
+      await m.contextTick()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(after(), `after step ${i + 1}`).toEqual([])
+    }
+    await neu.prompt('step 5', 13_000)
+    await m.contextTick()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(after()).toHaveLength(1)
+    expect(after()[0]).toMatchObject({ terminalId: 'term-1', sessionId: 'sid-new' })
+    expect((after()[0].calls as Array<{ context: number }>).map((c) => c.context)).toEqual([9_000, 10_000, 11_000, 12_000, 13_000])
+    await neu.prompt('step 6', 14_000)
+    await m.contextTick()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(after()).toHaveLength(1)
+    expect(neu.delivered).toEqual(['SessionStart'])
+    expect(old.delivered).toEqual(['SessionStart'])
   })
 })

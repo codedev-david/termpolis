@@ -123,6 +123,100 @@ describe('a relay, end to end through main, and its log', () => {
     expect(readFileSync(join(dir, 'relay-log.jsonl'), 'utf8')).not.toContain('Carry on')
   })
 
+  // AFTERLOG (T4 run 9): on a profile with the SessionStart hook alone (David's legacy ledger), main is told of the new
+  // session once, at its start, before it made any request; nothing re-notes it. The context check reads the pane anyway,
+  // so the new session's first five come from there.
+  it('AFTERLOG: a new session noted once, at its start, gets its first five logged by the context check, once', async () => {
+    const old = join(dir, 'sid-old.jsonl')
+    writeFileSync(old, jl(...[1, 2, 3, 4, 5, 6, 7].map((i) => req(`o${i}`, i * 1_000, i))))
+    const m = mk()
+    m.noteTranscript('term-1', 'sid-old', old, true)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string }
+    expect(prep.ok).toBe(true)
+    const neu = join(dir, 'sid-new.jsonl')
+    const text = await m.claim('term-1', prep.nonce, 'sid-new', neu)
+    expect(text).toContain(NOTE)
+    // The SessionStart delivery, the only one this profile makes, came before any request.
+    m.noteTranscript('term-1', 'sid-new', neu, true)
+    await flush()
+    const after = (): Array<Record<string, unknown>> => logLines().filter((l) => l.event === 'after')
+    writeFileSync(neu, jl(
+      { type: 'attachment', sessionId: 'sid-new', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', content: [text] } },
+      { type: 'user', sessionId: 'sid-new', message: { content: 'Carry on' } },
+    ))
+    for (const [i, input] of [900, 1_000, 1_100, 1_200].entries()) {
+      appendFileSync(neu, jl(req(`n${i + 1}`, input)))
+      await m.contextTick()
+      await flush()
+      expect(after(), `after request ${i + 1}`).toEqual([])
+    }
+    appendFileSync(neu, jl(req('n5', 1_300)))
+    await m.contextTick()
+    await flush()
+    expect(after()).toHaveLength(1)
+    expect(after()[0]).toMatchObject({ event: 'after', terminalId: 'term-1', sessionId: 'sid-new' })
+    expect((after()[0].calls as Array<{ context: number }>).map((c) => c.context)).toEqual([900, 1_000, 1_100, 1_200, 1_300])
+    // Later checks and later requests add nothing.
+    appendFileSync(neu, jl(req('n6', 1_400)))
+    await m.contextTick()
+    await m.contextTick()
+    await flush()
+    expect(after()).toHaveLength(1)
+    expect(logLines().map((l) => l.event)).toEqual(['prepared', 'claimed', 'after'])
+  })
+
+  it('AFTERLOG: the context check logs no first five for a pane that never relayed, before the claim, or after Go back', async () => {
+    const m = mk()
+    // term-2 never relays: a session with seven requests, checked again and again.
+    const other = join(dir, 'sid-other.jsonl')
+    writeFileSync(other, jl(...[1, 2, 3, 4, 5, 6, 7].map((i) => req(`x${i}`, i * 100))))
+    m.noteTranscript('term-2', 'sid-other', other, true)
+    // term-1 relays: between prepare and the claim its pane still runs the old session, seven requests long.
+    const old = join(dir, 'sid-old.jsonl')
+    writeFileSync(old, jl(...[1, 2, 3, 4, 5, 6, 7].map((i) => req(`o${i}`, i * 1_000))))
+    m.noteTranscript('term-1', 'sid-old', old, true)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string }
+    expect(prep.ok).toBe(true)
+    for (let i = 0; i < 3; i++) await m.contextTick()
+    await flush()
+    expect(logLines().filter((l) => l.event === 'after')).toEqual([])
+    // The claim, two requests in the new session, then Go back: the pane runs the old session again.
+    const neu = join(dir, 'sid-new.jsonl')
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', neu)).toContain(NOTE)
+    writeFileSync(neu, jl(req('n1', 900), req('n2', 1_000)))
+    await m.contextTick()
+    m.noteTranscript('term-1', 'sid-old', old, true)
+    appendFileSync(old, jl(req('o8', 8_000)))
+    for (let i = 0; i < 3; i++) await m.contextTick()
+    await flush()
+    expect(logLines().map((l) => l.event)).toEqual(['prepared', 'claimed'])
+  })
+
+  it('AFTERLOG: the prompt hook and the context check both seeing the fifth request still log it once', async () => {
+    const m = mk()
+    const old = join(dir, 'sid-old.jsonl')
+    writeFileSync(old, jl(...[1, 2, 3, 4, 5].map((i) => req(`o${i}`, i * 1_000))))
+    m.noteTranscript('term-1', 'sid-old', old, true)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string }
+    const neu = join(dir, 'sid-new.jsonl')
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', neu)).toContain(NOTE)
+    writeFileSync(neu, jl(...[1, 2, 3, 4].map((i) => req(`n${i}`, i * 100))))
+    m.noteTranscript('term-1', 'sid-new', neu)
+    await m.contextTick()
+    await flush()
+    appendFileSync(neu, jl(req('n5', 500)))
+    // Both at once, three times over: the prompt hook's delivery (started unset) and the context check.
+    for (let i = 0; i < 3; i++) {
+      m.noteTranscript('term-1', 'sid-new', neu)
+      await Promise.all([m.contextTick(), m.contextTick()])
+      m.noteTranscript('term-1', 'sid-new', neu)
+    }
+    await flush()
+    const after = logLines().filter((l) => l.event === 'after')
+    expect(after).toHaveLength(1)
+    expect((after[0].calls as Array<{ context: number }>).map((c) => c.context)).toEqual([100, 200, 300, 400, 500])
+  })
+
   it('logs a refusal, and a prepare for a pane with no transcript logs no requests', async () => {
     const m = mk()
     noteById.mockResolvedValueOnce(null as never)
