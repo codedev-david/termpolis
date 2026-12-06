@@ -499,7 +499,6 @@ describe('RELAUNCH_HELD: what the conductor and the phone are told while a relau
       account: 'Termpolis is switching this agent\'s account; try again in a few seconds',
       model: 'Termpolis is changing this agent\'s model; try again in a few seconds',
       worker: 'Termpolis is restarting this worker; wait for system\'s next message',
-      submit: 'Termpolis is sending a prompt to this terminal. Try again in a moment.',
     })
   })
 })

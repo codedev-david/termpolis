@@ -48,6 +48,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type MockIns
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { AGENT_INTEGRATION_IPC as IPC } from '../../src/shared/agentIntegration'
+import { LEAN_RULE } from '../../src/shared/leanText'
 import { sanitizeAgentCommand } from '../../src/main/agentCommandSanitizer'
 
 // ---------------------------------------------------------------------------
@@ -81,6 +82,7 @@ const H = vi.hoisted(() => {
     userData: nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'tp-agent-ipc-')),
     agentPaths, status, setResult, runner, conductorCfg, bootChanges,
     appExit: vi.fn((_code?: number) => undefined),
+    memoryNoteById: vi.fn(async (_id: string): Promise<{ content: string; ts: number; agentId: string } | null> => null),
     existsSync: vi.fn((_p: string) => false),
     safeGitAsync: vi.fn(async (_args: string[], _opts?: unknown) => ''),
     resolveNodeRunner: vi.fn(() => runner),
@@ -88,7 +90,6 @@ const H = vi.hoisted(() => {
     bootAgentIntegration: vi.fn((_rt: unknown) => ({ status, changes: bootChanges })),
     disconnectAgentIntegration: vi.fn((_paths: unknown): Array<Record<string, string>> => []),
     getAgentIntegrationStatus: vi.fn((_paths: unknown) => status),
-    agentMemoryHookAsync: vi.fn(async (_paths: unknown) => ({ connected: true, primerHook: true })),
     setAgentIntegration: vi.fn((_rt: unknown, _req: unknown) => setResult),
     isFolderTrustAllowed: vi.fn((_paths: unknown, _cwd: string, _root?: string | null) => true),
     trustFolderForAgents: vi.fn(() => ({ changed: false, keys: [] as string[] })),
@@ -96,6 +97,7 @@ const H = vi.hoisted(() => {
     removeCodexHomeTrust: vi.fn((_paths: unknown): { changed: boolean; error?: string } => ({ changed: true })),
     conductorMcpConfig: vi.fn((_rt: unknown) => conductorCfg),
     isAgentIntegrationConnected: vi.fn((_paths: unknown) => true),
+    isLeanModeOnAsync: vi.fn(async (_paths: unknown): Promise<boolean> => false),
     // Settings ▸ Accounts, whole: the sentinel profiles prove the runtime hands them on untouched.
     profiles,
     registerAccountsIpc: vi.fn((_ipc: unknown, _deps: unknown) => undefined),
@@ -119,14 +121,6 @@ const H = vi.hoisted(() => {
     getTerminalSize: vi.fn((_id: string): { cols: number; rows: number } | null => null),
     isShellInForeground: vi.fn((_id: string): boolean | null => null),
     terminalShellAlone: vi.fn(async (_id: string): Promise<boolean | null> => null),
-    shellAloneSince: vi.fn((_id: string, _since: number): boolean | null => null),
-    terminalInputHolder: vi.fn(async (_id: string): Promise<{ shell: boolean } | null> => null),
-    terminalPromptState: vi.fn((_id: string): { marks: number; entered: boolean; hooked: boolean; path: string | null } | null => null),
-    terminalShellKind: vi.fn((_id: string): string | null => null),
-    noteLaunch: vi.fn((_id: string, _holder: unknown) => undefined),
-    announceAgent: vi.fn(async (_id: string, _spawn: unknown, _pid: unknown): Promise<'ok' | 'no-terminal' | 'unproven'> => 'no-terminal'),
-    takeLease: vi.fn((_id: string, _kind: string, _now?: number, _until?: number): null | { held: () => boolean } => null),
-    releaseLease: vi.fn(),
     mcpHandlers: null as null | Record<string, (...a: any[]) => any>,
     getProxyEnv: vi.fn((_env: unknown, _settingsEnv?: unknown): Record<string, string> | null => null),
     mkdirSync: vi.fn(),
@@ -289,12 +283,6 @@ vi.mock('../../src/main/terminalManager', () => ({
   getTerminalSize: H.getTerminalSize,
   isShellInForeground: H.isShellInForeground,
   terminalShellAlone: H.terminalShellAlone,
-  shellAloneSince: H.shellAloneSince,
-  terminalInputHolder: H.terminalInputHolder,
-  terminalPromptState: H.terminalPromptState,
-  terminalShellKind: H.terminalShellKind,
-  noteLaunch: H.noteLaunch,
-  announceAgent: H.announceAgent,
 }))
 vi.mock('../../src/main/shellDetector', () => ({ detectAvailableShells: mockDetectAvailableShells }))
 vi.mock('../../src/main/sessionStore', () => ({ loadSession: mockLoadSession, loadRestoreSession: mockLoadRestoreSession, saveSession: mockSaveSession }))
@@ -352,12 +340,12 @@ vi.mock('../../src/main/swarmMemory', () => ({
 // Vitest's factory mock THROWS on access to a name it does not define, so this must cover every
 // export index.ts touches — including the lifecycle it calls in app.whenReady().
 vi.mock('../../src/main/memoryClient', () => ({
+  memoryNoteById: H.memoryNoteById,
   startMemoryHost: vi.fn(async () => 'host'),
   setMemoryHostSpawner: vi.fn(),
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn(() => 'host'),
-  onMemoryChanged: vi.fn(() => () => {}),
   setMemoryScrubber: vi.fn(),
   memoryWrite: vi.fn(async () => ({ id: 'm1' })),
   memorySearch: vi.fn(async () => []),
@@ -428,10 +416,6 @@ vi.mock('fs', () => {
     statSync: vi.fn(() => ({ isDirectory: () => false, mtimeMs: 0, size: 0 })),
     mkdirSync: H.mkdirSync, appendFileSync: vi.fn(),
     renameSync: vi.fn(), unlinkSync: vi.fn(), watch: vi.fn(),
-    // index.ts reads fs.promises as it loads (the world export's file operations), so the mock carries it too.
-    // readdir answers an empty folder, as the real one does for a folder with nothing in it: the first terminal's sweep of
-    // leftover integration temp files (terminalSpawnPrep.ts) lists the data folder through it.
-    promises: { readFile: vi.fn(), writeFile: vi.fn(), rename: vi.fn(), unlink: vi.fn(), stat: vi.fn(), readdir: vi.fn(async () => []) },
   }
   return { ...impl, default: impl }
 })
@@ -445,7 +429,6 @@ vi.mock('../../src/main/agentIntegrationManager', () => ({
   bootAgentIntegration: H.bootAgentIntegration,
   disconnectAgentIntegration: H.disconnectAgentIntegration,
   getAgentIntegrationStatus: H.getAgentIntegrationStatus,
-  agentMemoryHookAsync: H.agentMemoryHookAsync,
   isAgentIntegrationGranted: () => true, // the saved-notes pass asks it; this suite never runs one
   setAgentIntegration: H.setAgentIntegration,
   isFolderTrustAllowed: H.isFolderTrustAllowed,
@@ -454,6 +437,7 @@ vi.mock('../../src/main/agentIntegrationManager', () => ({
   removeCodexHomeTrust: H.removeCodexHomeTrust,
   conductorMcpConfig: H.conductorMcpConfig,
   isAgentIntegrationConnected: H.isAgentIntegrationConnected,
+  isLeanModeOnAsync: H.isLeanModeOnAsync,
 }))
 // Settings ▸ Accounts, whole, for the same reason as the manager.
 vi.mock('../../src/main/accountsIpc', () => ({
@@ -475,7 +459,7 @@ vi.mock('../../src/main/accountsIpc', () => ({
   endAccountSignIns: vi.fn(),
 }))
 // The switch's lock, so a test can hold a terminal as a switch would.
-vi.mock('../../src/main/accountSwitch', () => ({ relaunchLockReason: H.relaunchLockReason, takeLease: H.takeLease, releaseLease: H.releaseLease, locks: Object.assign(new Map(), { onChange: () => {} }) }))
+vi.mock('../../src/main/accountSwitch', () => ({ relaunchLockReason: H.relaunchLockReason, locks: Object.assign(new Map(), { onChange: () => {} }) }))
 // The git-root probe, so a test can say what `git rev-parse --show-toplevel` answered.
 vi.mock('../../src/main/gitCommand', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/main/gitCommand')>()),
@@ -511,6 +495,25 @@ vi.mock('../../src/main/headroomProxy/proxySupervisor', async (importOriginal) =
   }
 })
 vi.mock('../../src/main/codexLaunch', () => ({ codexHomeRoutes: H.codexHomeRoutes }))
+// AUTORELAY (1.63.6): the real relay, with what main hands it kept, and its watch not started (no real clock here).
+// The watch starts once at startup, long before any beforeEach, and vi.clearAllMocks() there would wipe a spy's
+// calls: so its calls are kept in a plain list, as winOnHandlers keeps the window's listeners.
+const RELAY = vi.hoisted(() => ({ deps: null as any, watchCalls: [] as unknown[][], notes: [] as unknown[][] }))
+vi.mock('../../src/main/relayMain', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/relayMain')>()
+  return {
+    ...real,
+    createRelayMain: (d: Parameters<typeof real.createRelayMain>[0]) => {
+      RELAY.deps = d
+      const m = real.createRelayMain(d)
+      if ('watchContext' in m) (m as any).watchContext = (...args: unknown[]) => { RELAY.watchCalls.push(args); return () => {} }
+      // GOBACKRACE: what the hook's deliveries hand main's relay, every argument kept.
+      const note = m.noteTranscript.bind(m)
+      ;(m as any).noteTranscript = (...args: unknown[]) => { RELAY.notes.push(args); return (note as (...a: unknown[]) => void)(...args) }
+      return m
+    },
+  }
+})
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -659,24 +662,6 @@ describe('agents:integration-status', () => {
 })
 
 // ===========================================================================
-// agents:integration-memory-hook
-// ===========================================================================
-describe('agents:integration-memory-hook', () => {
-  it('returns the ledger\'s two answers for freshly resolved paths as ok(), without the full status', async () => {
-    H.getAgentIntegrationStatus.mockClear()
-    expect(await invoke(IPC.memoryHook)).toEqual({ success: true, data: { connected: true, primerHook: true } })
-    expect(H.resolveAgentIntegrationPaths).toHaveBeenCalledWith(homedir(), H.userData, process.env)
-    expect(H.agentMemoryHookAsync).toHaveBeenCalledWith(H.agentPaths)
-    expect(H.getAgentIntegrationStatus).not.toHaveBeenCalled()
-  })
-
-  it('turns a failure into err() instead of rejecting the IPC promise', async () => {
-    H.agentMemoryHookAsync.mockImplementationOnce(async () => { throw new Error('EACCES: ledger unreadable') })
-    expect(await invoke(IPC.memoryHook)).toEqual({ success: false, error: 'EACCES: ledger unreadable' })
-  })
-})
-
-// ===========================================================================
 // agents:integration-set
 // ===========================================================================
 describe('agents:integration-set', () => {
@@ -710,6 +695,21 @@ describe('agents:integration-set', () => {
   ])('sends primerHook as undefined when it is %s, so the stored choice stands', async (_label, req, connect) => {
     await invoke(IPC.set, req)
     expect(H.setAgentIntegration.mock.calls[0][1]).toStrictEqual({ connect, primerHook: undefined })
+  })
+
+  // LEANMODE (1.64.0): lean mode is switched through the same call (Settings, and BENCH headless).
+  it.each([true, false])('passes leanMode: %s on as given', async (leanMode) => {
+    await invoke(IPC.set, { connect: true, primerHook: true, leanMode })
+    expect(H.setAgentIntegration.mock.calls[0][1]).toStrictEqual({ connect: true, primerHook: true, leanMode })
+  })
+
+  it.each([
+    ['a string', 'true'],
+    ['a number', 1],
+    ['null', null],
+  ])('leaves leanMode out when it is %s, so the stored choice stands', async (_label, leanMode) => {
+    await invoke(IPC.set, { connect: true, primerHook: true, leanMode })
+    expect(H.setAgentIntegration.mock.calls[0][1]).toStrictEqual({ connect: true, primerHook: true })
   })
 
   it.each([true, false])('rewrites the conductor config AFTER the manager call (connect: %s)', async (connect) => {
@@ -991,30 +991,6 @@ describe('Settings ▸ Accounts wiring', () => {
     H.relaunchLockReason.mockImplementation(() => null)
   })
 
-  it('gives a prompt being sent the terminal\'s lease for its time, or the reason it is held (HOLD-C R5 H5-4)', () => {
-    const now = vi.spyOn(Date, 'now').mockReturnValue(9000)
-    try {
-      const lease = { held: vi.fn(() => true) }
-      H.takeLease.mockReturnValueOnce(lease)
-      const hold = H.mcpHandlers!.takeTerminal('t-send', 5000)
-      expect(H.takeLease).toHaveBeenLastCalledWith('t-send', 'submit', 9000, 14000)
-      expect(hold.held()).toBe(true)
-      expect(lease.held).toHaveBeenCalled()
-      hold.release()
-      expect(H.releaseLease).toHaveBeenLastCalledWith(lease)
-      // Held by a switch: its words; held with no reason left by the time it is asked, the switch's.
-      H.takeLease.mockReturnValueOnce(null)
-      H.relaunchLockReason.mockReturnValueOnce('held')
-      expect(H.mcpHandlers!.takeTerminal('t-send', 5000)).toBe('held')
-      expect(H.relaunchLockReason).toHaveBeenLastCalledWith('t-send', 9000)
-      H.takeLease.mockReturnValueOnce(null)
-      expect(H.mcpHandlers!.takeTerminal('t-send', 5000)).toBe('a switch is already running in this terminal')
-    } finally {
-      now.mockRestore()
-      H.relaunchLockReason.mockImplementation(() => null)
-    }
-  })
-
   it('lets xterm\'s answers to the starting agent\'s queries through a switch\'s hold, and nothing typed (SW5-2)', () => {
     const write = (data: string) => { for (const h of ipcOnHandlers.get('terminal:write') ?? []) h({}, { id: 't-held', data }) }
     H.relaunchLockReason.mockImplementation((id: string) => (id === 't-held' ? 'held' : null))
@@ -1091,43 +1067,9 @@ describe('Settings ▸ Accounts wiring', () => {
     // its exit and the model switch and submit ask at theirs; main hands it the terminal's own.
     H.terminalShellAlone.mockResolvedValueOnce(true)
     expect(await io.shellAlone!('t-sw')).toBe(true)
-    expect(H.terminalShellAlone).toHaveBeenLastCalledWith('t-sw', undefined)
-    // The switch's gate asks for a fresh answer, never the Windows helper's cached one (HOLD-C R4, H4-2).
-    H.terminalShellAlone.mockResolvedValueOnce(false)
-    expect(await io.shellAlone!('t-sw', true)).toBe(false)
-    expect(H.terminalShellAlone).toHaveBeenLastCalledWith('t-sw', true)
+    expect(H.terminalShellAlone).toHaveBeenLastCalledWith('t-sw')
     H.terminalShellAlone.mockResolvedValueOnce(null)
     expect(await io.shellAlone!('t-sw')).toBeNull()
-    // The last of those answers, kept with when it was asked, which the usage-limit look reads and never asks for (HOLD-C R1).
-    H.shellAloneSince.mockReturnValueOnce(true)
-    expect(io.aloneSince!('t-sw', 4000)).toBe(true)
-    expect(H.shellAloneSince).toHaveBeenLastCalledWith('t-sw', 4000)
-    // Who holds the input, asked fresh of the OS, and the verified prompt marks' state: what the gate authorizes a key on (HOLD-C R5 H5-1W/U).
-    H.terminalInputHolder.mockResolvedValueOnce({ shell: false })
-    expect(await io.inputHolder!('t-sw')).toEqual({ shell: false })
-    expect(H.terminalInputHolder).toHaveBeenLastCalledWith('t-sw')
-    H.terminalPromptState.mockReturnValueOnce({ marks: 2, entered: true, hooked: true, path: null })
-    expect(io.promptState!('t-sw')).toEqual({ marks: 2, entered: true, hooked: true, path: null })
-    expect(H.terminalPromptState).toHaveBeenLastCalledWith('t-sw')
-    expect(io.conpty).toBe(process.platform === 'win32')
-    // Why the gate refused a key goes to main's log, which app.log keeps (HOLD-C R6 H6-5).
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    io.log!('[switch gate] t-sw: shell key refused: no-hook')
-    expect(warn).toHaveBeenCalledWith('[switch gate] t-sw: shell key refused: no-hook')
-    warn.mockRestore()
-    // HOLD-C R8 backfill (index.ts :3962-3964, :4743): the terminal's shell kind (cmd gets no key, H7-3), its agent-proof state (a
-    // terminal with none: no claims, no baseline) and the launch the gate proved, each handed to the terminal's own; and the MCP
-    // server's agent note goes to the terminal's announce, its answer back as it came.
-    H.terminalShellKind.mockReturnValueOnce('cmd')
-    expect(io.shell!('t-sw')).toBe('cmd')
-    expect(H.terminalShellKind).toHaveBeenLastCalledWith('t-sw')
-    expect(io.agentProof!('t-sw')).toEqual({ claims: [], baseline: null })
-    const launched = { shell: false as const, leader: 7, child: true, group: [7], fg: 7 }
-    io.noteLaunch!('t-sw', launched)
-    expect(H.noteLaunch).toHaveBeenLastCalledWith('t-sw', launched)
-    H.announceAgent.mockResolvedValueOnce('unproven')
-    expect(await H.mcpHandlers!.noteAgent('t-sw', 'v1', 4242)).toBe('unproven')
-    expect(H.announceAgent).toHaveBeenLastCalledWith('t-sw', 'v1', 4242)
     vi.useFakeTimers()
     const slept = io.sleep(250)
     vi.advanceTimersByTime(250)
@@ -1258,6 +1200,46 @@ describe('Settings ▸ Accounts wiring', () => {
     H.resolveLaunchTarget.mockReturnValueOnce({ connected: false })
     await invoke('memory:prepare-codex-context', { cwd: '/repo', accountId: 'acc_off' })
     expect(H.prepareCodexLaunch).toHaveBeenLastCalledWith(H.agentPaths, '/repo', expect.objectContaining({ accountConnected: false }), undefined)
+  })
+
+  it("wires the relay: readiness from the launch account's profile, the note by its id, the hook's claim and transcript (AUTORELAY)", async () => {
+    const call = (channel: string, ...a: unknown[]): any => ipcHandlers.get(channel)!({}, ...a)
+    H.resolveLaunchTarget.mockReturnValueOnce({ connected: false })
+    expect(await call('relay:ready', 'acc_off')).toEqual({ ok: false, reason: 'not-connected' })
+    expect(H.resolveLaunchTarget).toHaveBeenLastCalledWith(H.agentPaths, 'acc_off', 'claude')
+    // Connected, but this suite's stubbed fs has no settings file to read: no hook, so no relay.
+    H.resolveLaunchTarget.mockReturnValueOnce({ connected: true, target: { agent: 'claude', dir: '/scratch/home/.claude-b', accountId: 'acc_b' } })
+    expect(await call('relay:ready', 'acc_b')).toEqual({ ok: false, reason: 'no-hook' })
+    H.memoryNoteById.mockClear()
+    expect(await call('relay:prepare', 't-relay', 'mem-1764790000000-3-abcdef', null, 0)).toEqual({ ok: false, reason: 'no-note' })
+    expect(H.memoryNoteById).toHaveBeenCalledWith('mem-1764790000000-3-abcdef')
+    await call('relay:cancel', 't-relay', 'not-now')
+    expect(await call('relay:receipt', 't-relay', 'f'.repeat(32))).toEqual({ state: 'unknown' })
+    expect(await call('relay:keep', 't-relay', 'f'.repeat(32))).toBe(false)
+    expect(await H.mcpHandlers!.relayHandoff('t-relay', 'f'.repeat(32), null, null)).toBeNull()
+    RELAY.notes.length = 0
+    expect((H.mcpHandlers!.noteTranscript as (...a: unknown[]) => unknown)('t-relay', 'sid-1', 'not-absolute.jsonl', true)).toBeUndefined()
+    // GOBACKRACE: whether the delivery was a session's start reaches main's relay as given.
+    expect(RELAY.notes).toEqual([['t-relay', 'sid-1', 'not-absolute.jsonl', true]])
+    expect(await call('relay:busy', 't-relay')).toMatchObject({ known: false, busy: true })
+  })
+
+  it('hands the memory hook the lean rule only while the ledger says lean mode is on, read at each call (LEANMODE)', async () => {
+    const leanRule = H.mcpHandlers!.leanRule as () => Promise<string | null>
+    H.isLeanModeOnAsync.mockClear()
+    H.isLeanModeOnAsync.mockResolvedValueOnce(true)
+    expect(await leanRule()).toBe(LEAN_RULE)
+    H.isLeanModeOnAsync.mockResolvedValueOnce(false)
+    expect(await leanRule()).toBeNull()
+    expect(H.isLeanModeOnAsync.mock.calls).toEqual([[H.agentPaths], [H.agentPaths]])
+  })
+
+  it("watches every pane's context from startup and tells the window when one reaches the trigger (AUTORELAY)", () => {
+    expect(RELAY.watchCalls).toEqual([[]])
+    mockWebContents.send.mockClear()
+    const p = { terminalId: 't-relay', sessionId: 'sid-1', context: 120_000 }
+    RELAY.deps.send('relay:context', p)
+    expect(mockWebContents.send.mock.calls).toEqual([['relay:context', p]])
   })
 
   it('seeds a Claude launch with the memory primer only on an account the user connected (R17)', async () => {

@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import { useTerminalStore } from '../store/terminalStore'
-import { codeGraphNotice } from '../lib/codeGraphNotice'
 
 // Auto-index everything: keep the shared memory brain current with no clicks.
 // Past AI conversations are already ingested by the main-process background
@@ -63,7 +62,7 @@ export async function autoIndexRepo(cwd: string): Promise<boolean> {
     try {
       if (cg && typeof cg.symbols === 'number' && cg.symbols > 0) {
         const unsaved = cg.saveError ? `. Couldn't save the code graph (${cg.saveError}). Searches use the current graph for now; it will be saved again on the next update.` : ''
-        useTerminalStore.getState().setMemoryNotice(`${codeGraphNotice(cg.symbols, name)}${unsaved}`)
+        useTerminalStore.getState().setMemoryNotice(`🧭 Code graph: ${cg.symbols} symbols indexed in "${name}"${unsaved}`)
       }
     } catch {
       /* store may be unavailable in some test contexts */

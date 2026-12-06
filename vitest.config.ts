@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import { createLogger } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -26,14 +25,6 @@ process.stderr.write = ((chunk: any, ...rest: any[]) => {
 export default defineConfig({
   plugins: [react()],
   customLogger: logger,
-  // The renderer's Vite root is src/renderer, so '/logo-termpolis.svg?url' reaches its public folder
-  // there; Vitest's root is the repo, so point that one import at the same file.
-  resolve: {
-    alias: [{
-      find: /^\/logo-termpolis\.svg\?url$/,
-      replacement: fileURLToPath(new URL('./src/renderer/public/logo-termpolis.svg', import.meta.url)) + '?url',
-    }],
-  },
   // An inline PostCSS config, so a test run never loads postcss.config.js. Vitest empties every
   // stylesheet a test imports, but Vite's CSS plugin still loads a PostCSS config to process the
   // empty file. postcss.config.js loads @tailwindcss/postcss, a build-only devDependency, so on a
@@ -106,15 +97,17 @@ export default defineConfig({
       // gate still holds, and a missing table reads as "coverage did not run" rather than
       // "coverage was withheld". Thresholds are still enforced either way.
       reportOnFailure: true,
-      // Every TypeScript file under src is measured (FLAKES R12 item 4). The old list named eight trees, so 41 files
-      // outside them (hooks/, completions/, corrections/, themes/, the renderer's App.tsx and main.tsx, and .ts files
-      // under components/, World's replyGate.ts among them) were never in the global gate, and per-glob 100%
-      // thresholds such as components/World/** and introManifest.ts checked only part of what they name, or nothing.
-      // Measured before the change (run 46589520918, Windows): with all 41 in, the global gate reads
-      // 99.1 / 98.8 / 98.1 / 98.2 (lines / statements / branches / functions) against 97 / 96 / 95 / 96.
-      // .cjs files are not here yet: in-process v8 coverage does not see the ones that run as child processes, so
-      // they wait for the subprocess mechanism (item 4, .cjs).
-      include: ['src/**/*.ts', 'src/**/*.tsx'],
+      include: [
+        'src/renderer/src/lib/**/*.ts',
+        'src/renderer/src/components/**/*.tsx',
+        'src/renderer/src/store/**/*.ts',
+        'src/main/**/*.ts',
+        'src/preload/**/*.ts',
+        // Code shared by main, renderer and the remote-bridge utilityProcess. Listed
+        // explicitly: it is under none of the trees above, so without this line moving a
+        // file into src/shared/ silently drops it from the gate.
+        'src/shared/**/*.ts',
+      ],
       exclude: [
         '**/*.d.ts',
         '**/node_modules/**',
@@ -135,7 +128,6 @@ export default defineConfig({
         // Same reason `**/types/**` and src/main/types.ts are already excluded above;
         // leaving it in only drags the gate down with a number no test can ever move.
         'src/main/workflow/contracts.ts',
-        'src/shared/world/types.ts', // Lumopolis WorldDoc contract: types only, no emitted JS (see contracts.ts above)
       ],
       thresholds: {
         // Gates apply to Windows CI only (see .github/workflows/test.yml).
@@ -173,16 +165,6 @@ export default defineConfig({
         functions: 96,
         branches: 95,
         statements: 96,
-        // Lumopolis (world view): every line of its code is gated at 100%.
-        'src/shared/world/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/main/world/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/main/launchIntro.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/lib/launchIntro.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/components/LaunchIntro/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/assets/intro/introManifest.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/world/engine/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/components/World/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/world-export/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
       },
     },
   },

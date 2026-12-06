@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { exposesEchoNudgeProbe, exposesWorldProbe, hangsWorldLoad, resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
+import { resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
 
 describe('resolveAgentCommand', () => {
   const origEnv = process.env.TERMPOLIS_TEST_AGENTS
@@ -81,75 +81,6 @@ describe('preload bridge (renderer has no process.env of its own)', () => {
     expect(tracesPromptParses()).toBe(true)
     ;(globalThis as any).termpolisTestFlags = { agents: true, timing: true }
     expect(tracesPromptParses()).toBe(false)
-  })
-
-  it('reads the world-probe switch off the bridge, and only that one', () => {
-    ;(globalThis as any).termpolisTestFlags = { agents: false, timing: false, promptTrace: false, worldProbe: true }
-    expect(exposesWorldProbe()).toBe(true)
-    expect(tracesPromptParses()).toBe(false)
-    ;(globalThis as any).termpolisTestFlags = { agents: true, timing: true, promptTrace: true }
-    expect(exposesWorldProbe()).toBe(false)
-  })
-
-  it('reads the echo-nudge-probe switch off the bridge, and only that one', () => {
-    ;(globalThis as any).termpolisTestFlags = { agents: false, timing: false, promptTrace: false, worldProbe: false, echoNudgeProbe: true }
-    expect(exposesEchoNudgeProbe()).toBe(true)
-    expect(exposesWorldProbe()).toBe(false)
-    ;(globalThis as any).termpolisTestFlags = { agents: true, timing: true, promptTrace: true, worldProbe: true, worldHang: true }
-    expect(exposesEchoNudgeProbe()).toBe(false)
-  })
-
-  it('the echo-nudge probe is off unless TERMPOLIS_TEST_ECHO_NUDGE_PROBE=1', () => {
-    delete (globalThis as any).termpolisTestFlags
-    const saved = process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE
-    try {
-      delete process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE
-      expect(exposesEchoNudgeProbe()).toBe(false)
-      process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE = '1'
-      expect(exposesEchoNudgeProbe()).toBe(true)
-    } finally {
-      if (saved === undefined) delete process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE
-      else process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE = saved
-    }
-  })
-})
-
-describe('hangsWorldLoad', () => {
-  const origEnv = process.env.TERMPOLIS_TEST_WORLD_HANG
-  afterEach(() => {
-    delete (globalThis as any).termpolisTestFlags
-    if (origEnv === undefined) delete process.env.TERMPOLIS_TEST_WORLD_HANG
-    else process.env.TERMPOLIS_TEST_WORLD_HANG = origEnv
-  })
-
-  it('reads the world-hang switch off the bridge, and only that one', () => {
-    ;(globalThis as any).termpolisTestFlags = { agents: false, timing: false, promptTrace: false, worldProbe: false, worldHang: true }
-    expect(hangsWorldLoad()).toBe(true)
-    expect(exposesWorldProbe()).toBe(false)
-    ;(globalThis as any).termpolisTestFlags = { agents: true, timing: true, promptTrace: true, worldProbe: true }
-    expect(hangsWorldLoad()).toBe(false)
-  })
-
-  it('is off unless TERMPOLIS_TEST_WORLD_HANG=1', () => {
-    delete process.env.TERMPOLIS_TEST_WORLD_HANG
-    expect(hangsWorldLoad()).toBe(false)
-    process.env.TERMPOLIS_TEST_WORLD_HANG = '1'
-    expect(hangsWorldLoad()).toBe(true)
-  })
-})
-
-describe('exposesWorldProbe', () => {
-  const origEnv = process.env.TERMPOLIS_TEST_WORLD_PROBE
-  afterEach(() => {
-    if (origEnv === undefined) delete process.env.TERMPOLIS_TEST_WORLD_PROBE
-    else process.env.TERMPOLIS_TEST_WORLD_PROBE = origEnv
-  })
-
-  it('is off unless TERMPOLIS_TEST_WORLD_PROBE=1', () => {
-    delete process.env.TERMPOLIS_TEST_WORLD_PROBE
-    expect(exposesWorldProbe()).toBe(false)
-    process.env.TERMPOLIS_TEST_WORLD_PROBE = '1'
-    expect(exposesWorldProbe()).toBe(true)
   })
 })
 

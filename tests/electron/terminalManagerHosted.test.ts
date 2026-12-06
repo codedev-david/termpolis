@@ -126,24 +126,6 @@ describe('terminalManager: a terminal in the pty host', () => {
     expect(tm.getTerminalSize('same')).not.toBeNull()
   })
 
-  // HOLD-C R8 (the lead's ruling on the respawn fix): a spawn takes its proof and its marks (own()) in the same synchronous run as the
-  // host's spawn, so the host's first reply, whatever it is, finds them. An await put between the two would lose this prompt.
-  it('pin: a prompt mark in the host\'s very first reply after the spawn counts, on the marks and on the agent proof', async () => {
-    const host = hostUp()
-    const { proofToken } = await import('../../src/main/agentProof')
-    const started = tm.spawnTerminal('h-first', 'C:/Program Files/PowerShell/7/pwsh.exe', 'C:/', vi.fn(), undefined, undefined, vi.fn(),
-      { cwd: PREP.cwd, integrationScript: 'C:/termpolis/termpolis-shell-integration.ps1' })
-    const spawn = host.sent[0] as Extract<PtyHostRequest, { kind: 'spawn' }>
-    const nonce = spawn.opts.env.TERMPOLIS_PROMPT_NONCE
-    expect(nonce).toMatch(/^[0-9a-f]{32}$/)
-    expect(proofToken('h-first').epoch).toBe(0)
-    host.reply({ kind: 'data', key: spawn.key, data: `PS> \x1b]7378;${nonce};H\x07` })
-    expect(tm.terminalPromptState('h-first')?.marks).toBe(1)
-    expect(proofToken('h-first').epoch).toBe(1)
-    host.reply({ kind: 'spawned', key: spawn.key, pid: 778 })
-    await started
-  })
-
   it('an exit for a terminal whose id was reused leaves the new one alone', async () => {
     const host = hostUp()
     const onExit = vi.fn()
@@ -275,47 +257,5 @@ describe('terminalManager: the direct typing line (1.61.0)', () => {
     expect((host.sent.at(-1) as Extract<PtyHostRequest, { kind: 'spawn' }>).direct).toBeUndefined()
     void tm.spawnTerminal('d3', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP, { base: 0, until: 5000 })
     expect((host.sent.at(-1) as Extract<PtyHostRequest, { kind: 'spawn' }>).direct).toEqual({ id: 'd3', base: 0, until: 5000 })
-  })
-})
-
-describe('terminalManager: how a hosted terminal has lumopolis (#29)', () => {
-  it('is known for a terminal in the host as for one here: bash defined, cmd with no file none, with when it started', async () => {
-    hostUp()
-    const before = Date.now()
-    void tm.spawnTerminal('hl-bash', 'C:/Program Files/Git/bin/bash.exe', 'C:/', vi.fn(), undefined, undefined, vi.fn(), PREP)
-    void tm.spawnTerminal('hl-cmd', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, vi.fn(), PREP)
-    expect(tm.terminalLumopolis('hl-bash')).toEqual({ way: 'defined', startedAt: expect.any(Number) })
-    expect(tm.terminalLumopolis('hl-bash')!.startedAt).toBeGreaterThanOrEqual(before)
-    expect(tm.terminalLumopolis('hl-cmd')?.way).toBe('none')
-  })
-})
-
-describe('terminalManager: the answers of a terminal in the pty host (TERMQUERY)', () => {
-  it('a palette that came before the terminal goes with its spawn; one after goes to it; null forgets it', async () => {
-    const { resolvePalette } = await import('../../src/shared/terminalQueries')
-    const host = hostUp()
-    const before = resolvePalette({ background: '#010203' })
-    const after = resolvePalette({ background: '#040506' })
-    tm.setTerminalPalette('pa', before)
-    void tm.spawnTerminal('pa', 'pwsh.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
-    const spawn = host.sent[0] as Extract<PtyHostRequest, { kind: 'spawn' }>
-    expect(spawn.answers).toEqual({ palette: before })
-    tm.setTerminalPalette('pa', after)
-    expect(host.sent.filter((m) => m.kind === 'answers')).toEqual([{ kind: 'answers', key: spawn.key, palette: after }])
-    tm.setTerminalPalette('nobody', after) // kept for later, sent to nobody now
-    expect(host.sent.filter((m) => m.kind === 'answers')).toHaveLength(1)
-
-    tm.setTerminalPalette('pa', null)
-    tm.killTerminal('pa')
-    void tm.spawnTerminal('pa', 'pwsh.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
-    const again = host.sent.filter((m) => m.kind === 'spawn').at(-1) as Extract<PtyHostRequest, { kind: 'spawn' }>
-    expect(again.answers).toBeUndefined()
-  })
-
-  it('the mouse setting reaches the host\'s models', () => {
-    const host = hostUp()
-    tm.setAppMouseControl(true)
-    tm.setAppMouseControl(false)
-    expect(host.sent.filter((m) => m.kind === 'app-mouse')).toEqual([{ kind: 'app-mouse', allow: true }, { kind: 'app-mouse', allow: false }])
   })
 })

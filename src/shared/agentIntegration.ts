@@ -51,6 +51,13 @@ export interface AgentIntegrationStatus {
   codexHomeTrusted: boolean
   /** Other memory primers in Claude's SessionStart hooks besides Termpolis's own (v1.55.0). Absent when there are none. */
   foreignPrimerHooks?: string[]
+  /** LEANMODE (1.64.0): lean mode is on (asked for, connected, and the memory hook on). Off by default. */
+  leanMode: boolean
+  /** The lean files Termpolis wrote, by full path; after off, the ones it could not take back yet. */
+  leanFiles: string[]
+  /** Lean mode is on but Codex's config.toml sets its own developer_instructions, which win, so the rule is not
+   *  added for Codex. Absent otherwise. */
+  leanCodexUserSet?: true
 }
 
 export interface AgentIntegrationSetRequest {
@@ -59,6 +66,8 @@ export interface AgentIntegrationSetRequest {
   promptHook?: boolean
   /** One-shot: also take the other memory primers (`foreignPrimerHooks`) out of Claude's settings. */
   removeForeignPrimerHooks?: boolean
+  /** LEANMODE (1.64.0): turn lean mode on or off. Left out, it stays as it is. Needs the memory hook on. */
+  leanMode?: boolean
 }
 
 export interface AgentIntegrationSetResult {
@@ -84,8 +93,6 @@ export interface CodexLaunchContext {
 
 export const AGENT_INTEGRATION_IPC = {
   status: 'agents:integration-status',
-  /** The status's `connected` and `primerHook` alone, from the ledger, read off the main thread (per Claude launch). */
-  memoryHook: 'agents:integration-memory-hook',
   set: 'agents:integration-set',
   folderTrustAllowed: 'agents:folder-trust-allowed',
   removeCodexHomeTrust: 'agents:remove-codex-home-trust',
