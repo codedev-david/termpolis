@@ -1,7 +1,7 @@
 import * as http from 'http'
 import { primerGuardKey, resetServed, servedIds, markServed, alreadyLoadedLine, claimFirstPrompt, claimOffer, emitFirstPrompt, armOf, PROMPT_PRIMER_LIMIT } from './primerSessionGuard'
 import { fitPrimer, joinWithin } from './hookContext'
-import { getLastPrimerIds } from './contextPrimer'
+import { getLastPrimerIds, getLastPrimerLines } from './contextPrimer'
 import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -1694,7 +1694,6 @@ export async function executeTool(
         if (handoff) return { project: null, primer: handoff }
         throw err
       }
-      markServed(guardKey, getLastPrimerIds(), now)
       if (seen.size > 0 && res) {
         const head = alreadyLoadedLine(seen.size)
         res.primer = res.primer ? `${head}
@@ -1707,6 +1706,10 @@ ${res.primer}` : head
       else if (args.source === 'session-start' && res) res = { ...res, primer: fitPrimer(res.primer) }
       // WP-E: audit what context was injected into an agent (the primer). Size only, no content.
       const primerText = res?.primer ?? ''
+      // TRIMSERVED: the session's record of what it was shown is written after the cut above, and holds only the notes whose
+      // line went in. A note cut away is not already loaded: a later primer in the session may still give it.
+      const injected = new Set(primerText.split('\n'))
+      markServed(guardKey, getLastPrimerLines().filter((l) => injected.has(l.line)).map((l) => l.id), now)
       auditMemory({ event: 'inject', target: 'primer', memoryIds: [], approxTokens: Math.ceil(primerText.length / 4) })
       return res
     }
