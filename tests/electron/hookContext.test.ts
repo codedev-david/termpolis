@@ -203,7 +203,7 @@ ${lean}`)
     expect(joinWithin3(handoff, lean, digest, justShort)).toBe(handoff)
     expect(joinWithin3(handoff, lean, null, justShort)).toBe(handoff)
     expect(joinWithin3(handoff, lean, digest, 10)).toBe(handoff)
-    expect(joinWithin3(handoff, lean, digest, 10).endsWith(`relay ${'c'.repeat(32)}`)).toBe(true)
+    expect(joinWithin3(handoff, lean, digest, 10)?.endsWith(`relay ${'c'.repeat(32)}`)).toBe(true)
   })
 
   it('without a handoff, a rule that does not fit is left out and the digest gets the whole budget', () => {
