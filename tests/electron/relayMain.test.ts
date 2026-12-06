@@ -671,6 +671,35 @@ describe('a compaction starts the relay, read from the transcript (T4 run 6)', (
     expect(await m.contextTick()).toEqual([])
     expect(sent).toEqual([])
   })
+
+  it('a log that cannot be written stops nothing in the check: the first five, the compaction and the trigger still go', async () => {
+    const appendLog = vi.fn(async (_f: string, _l: string): Promise<void> => { throw new Error('ENOSPC: no space left on device') })
+    const m = mk({ send, appendLog })
+    // term-1 relays; its new session makes five requests, compacts, and ends a turn, all read by one check.
+    const old = join(dir, 'sid-old.jsonl')
+    writeFileSync(old, jl(user('go'), turn('o1', 60_000)))
+    m.noteTranscript('term-1', 'sid-old', old, true)
+    const prep = await m.prepare('term-1', ID, 'sid-old', 1_000) as { ok: true; nonce: string }
+    expect(prep.ok).toBe(true)
+    const neu = join(dir, 'sid-new.jsonl')
+    expect(await m.claim('term-1', prep.nonce, 'sid-new', neu)).toContain(NOTE)
+    writeFileSync(neu, jl(user('Carry on'), turn('n1', 10_000), turn('n2', 11_000), turn('n3', 12_000), turn('n4', 13_000),
+      boundary(6_000), summary(), user('next'), turn('n5', 9_000)))
+    // term-2 reaches the trigger in the same check.
+    const big = join(dir, 'sid-big.jsonl')
+    writeFileSync(big, jl(user('go'), turn('b1', RELAY_CONTEXT_TOKENS)))
+    m.noteTranscript('term-2', 'sid-big', big, true)
+    appendLog.mockClear()
+    const out = await m.contextTick()
+    expect(out).toEqual([
+      { terminalId: 'term-1', sessionId: 'sid-new', context: 9_000, compacted: true },
+      { terminalId: 'term-2', sessionId: 'sid-big', context: RELAY_CONTEXT_TOKENS },
+    ])
+    expect(sent).toEqual(out.map((t) => ['relay:context', t]))
+    // Each of the three lines was tried, the first five among them, and each failed.
+    expect(appendLog.mock.calls.map((c) => JSON.parse(c[1]).event)).toEqual(['after', 'compacted', 'context'])
+    expect(existsSync(join(dir, 'relay-log.jsonl'))).toBe(false)
+  })
 })
 
 describe('readiness of one pane', () => {
