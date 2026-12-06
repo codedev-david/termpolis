@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, symlinkSync, unlinkSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, symlinkSync, unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -104,14 +104,22 @@ describe('leanFileKey', () => {
     expect(k).toBe(process.platform === 'win32' ? join(root, 'no', 'such', 'SKILL.md').toLowerCase() : join(root, 'no', 'such', 'SKILL.md'))
   })
 
-  // Only Windows has a root that can be missing (a drive letter nothing is mounted on); '/' always exists.
-  const freeDrive = process.platform === 'win32'
-    ? 'QRSTUVWXYZ'.split('').find((l) => !existsSync(`${l}:/`))
-    : undefined
-  it.runIf(freeDrive !== undefined)('keys a path on a drive that is not there as the path itself, case folded', () => {
-    expect(leanFileKey(`${freeDrive}:/Users/Me/.claude/SKILL.md`))
-      .toBe(win32.join(`${freeDrive!.toLowerCase()}:/`, 'users', 'me', '.claude', 'skill.md'))
+  // Only Windows has a root that can be missing (a drive letter nothing is mounted on); '/' always exists. The letter
+  // is the first free one from Z down to D, and with none free the test is skipped, never failed.
+  it('keys a path on a drive that is not there as the path itself, case folded', (ctx) => {
+    const why = process.platform !== 'win32'
+      ? 'skipped: only Windows has a root that can be missing'
+      : undefined
+    const free = why ? undefined : 'ZYXWVUTSRQPONMLKJIHGFED'.split('').find((l) => !existsSync(`${l}:/`))
+    const reason = why ?? (free === undefined ? 'skipped: no drive letter from Z to D is free' : undefined)
+    if (reason) {
+      console.info(`leanFileKey missing-drive test ${reason}`)
+      ctx.skip(reason)
+    }
+    expect(leanFileKey(`${free}:/Users/Me/.claude/SKILL.md`))
+      .toBe(win32.join(`${free!.toLowerCase()}:/`, 'users', 'me', '.claude', 'skill.md'))
   })
+})
 })
 
 describe('installLeanFiles', () => {
@@ -245,23 +253,6 @@ describe('removeLeanFiles', () => {
     const r = removeLeanFiles([dir], recorded)
     expect(r.rows).toEqual([row(review(dir), 'skipped', WHAT.review, WRITE_ERROR)])
     expect(r.kept).toEqual(recorded)
-  })
-
-  // A user running as root deletes regardless of modes, so there is nothing to refuse the unlink.
-  it.runIf(process.platform === 'win32' || process.getuid?.() !== 0)('a file it can read but not delete stays on record, reported, and its skill folder stays', () => {
-    const { records } = installLeanFiles([dir], [])
-    // Windows refuses to delete a read-only file; POSIX refuses to delete from a folder that is not writable.
-    const locked = process.platform === 'win32' ? skill(dir) : dirname(skill(dir))
-    chmodSync(locked, process.platform === 'win32' ? 0o444 : 0o555)
-    try {
-      const r = removeLeanFiles([dir], records)
-      expect(r.rows[0]).toEqual(row(skill(dir), 'skipped', WHAT.skill, WRITE_ERROR))
-      expect(r.rows.slice(1).map((x) => [x.file, x.action])).toEqual([[review(dir), 'remove'], [audit(dir), 'remove']])
-      expect(r.kept).toEqual([records[0]])
-      expect(read(skill(dir))).toBe(LEAN_SKILL_TEXT)
-    } finally {
-      chmodSync(locked, process.platform === 'win32' ? 0o666 : 0o755)
-    }
   })
 
   it('removes each physical file once across linked profiles, with no failure for the other path', () => {

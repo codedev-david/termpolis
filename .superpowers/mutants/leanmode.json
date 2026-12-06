@@ -279,9 +279,7 @@
   "find": "      if (rec) kept.push(rec)\n      continue\n    }\n    rows.push(row(path, 'remove'))",
   "replace": "      continue\n    }\n    rows.push(row(path, 'remove'))",
   "tests": [
-   "tests/electron/leanFiles.test.ts",
-   "-t",
-   "a file it can read but not delete"
+   "tests/electron/leanFiles.unlink.test.ts"
   ]
  },
  {
