@@ -115,13 +115,19 @@ export function createRelayMain(deps: RelayMainDeps) {
     return p.probe.probe(p.file, now())
   }
 
-  /** The new session's first requests, once it has made CALLS_KEPT of them. */
-  async function logAfter(terminalId: string): Promise<void> {
+  /** The new session's first requests, once it has made CALLS_KEPT of them, logged once. `seen`: what the context
+   *  check read of the pane just now, counted only at a turn end, when the requests read carry their final figures
+   *  (AFTERLOG, T4 run 9: on a profile with the SessionStart hook alone main is told of the new session once, before
+   *  its first request, and nothing names the pane again, so the context check is what sees the fifth request).
+   *  Without it the pane is probed here. */
+  async function logAfter(terminalId: string, seen?: SessionProbe): Promise<void> {
     const w = watches.get(terminalId)
     const p = panes.get(terminalId)
     if (!w || w.afterLogged || !w.newSessionId || !p || p.sessionId !== w.newSessionId) return
-    const got = await probe(terminalId)
-    if (got.firstCalls.length < CALLS_KEPT) return
+    if (seen && !seen.turnEnded) return
+    const got = seen ?? await probe(terminalId)
+    // Checked again after the probe: the context check and the prompt hook can both get here for the same request.
+    if (w.afterLogged || got.firstCalls.length < CALLS_KEPT) return
     w.afterLogged = true
     await log({ event: 'after', terminalId, sessionId: w.newSessionId, calls: calls(got.firstCalls) })
   }
@@ -222,6 +228,8 @@ export function createRelayMain(deps: RelayMainDeps) {
         cursor = terminalId
         // The pane moved to another session while it was read: what was read is not about it.
         if (panes.get(terminalId) !== pane) continue
+        // The relayed session's first five, from this read (no read of its own): AFTERLOG.
+        await logAfter(terminalId, got)
         // A compaction, once the transcript is read to its end: only the last one counts, and only one made after
         // main was told of the transcript (Go back to an older session does not replay its old ones).
         if (got.known && pane.probe.compactions > pane.reported) {
