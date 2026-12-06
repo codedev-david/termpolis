@@ -1,21 +1,26 @@
 /**
- * Automatic fresh session (AUTORELAY, 1.63.6), end to end in the real app.
+ * Automatic fresh session (AUTORELAY, 1.63.6; handoff written in the background, 1.64.1), end to end in the real app.
  *
  * A Claude Code typed by hand into a terminal (the mock in MOCK_CLAUDE_RELAY mode, which keeps a real
  * transcript and runs the memory hook Termpolis registered, unchanged) is compacted. From there nothing is
- * typed by the test: Termpolis counts down, asks Claude for a handoff note, quits it once its transcript
- * says it is idle, starts a new Claude with the nonce, and reads the receipt from the new transcript. The
- * spec then checks Claude Code's side of it: the second session got the note, whole, with its end marker
- * and the nonce, through the SessionStart hook; and Go back resumes the first session by its id.
+ * typed by the test, and nothing is typed by Termpolis: it counts down, writes the handoff note in the BACKGROUND
+ * with a hidden fork of the session (claude --resume <id> --fork-session -p, which the mock answers with one JSON line,
+ * no transcript and no hooks), saves it to memory, quits Claude once its transcript says it is idle, starts a new
+ * Claude with the nonce, and reads the receipt from the new transcript. The spec then checks the fork (one, read-only,
+ * hooks off, the session's own cwd and profile), the note in memory under the id the chip shows, and Claude Code's
+ * side of it: the second session got the note, whole, with its end marker and the nonce, through the SessionStart
+ * hook; and Go back resumes the first session by its id.
  *
- * A second compaction is then stopped with Not now: nothing more is typed and no note is written.
+ * A second compaction is then stopped with Not now: no fork starts and nothing is typed. A fork that fails twice
+ * leaves the old session running, with Retry on the chip; typing while the note is written stops the relay.
  *
  * Then the other trigger: a turn that ends with 119,999 tokens of context starts nothing; one that ends with
  * 120,000 starts the fresh session the same way, read by main from the pane's own transcript.
  *
- * Last, HOOKCAP: Claude Code 2.1.336 gives a session only a 2 KB preview of any hook context over 10,000 characters,
- * and the mock does the same. A note too long for that is refused and Claude is asked once for a shorter one; a note
- * of the longest length allowed reaches the new session whole, with its end marker and the nonce, inside the cap.
+ * HOOKCAP: Claude Code 2.1.336 gives a session only a 2 KB preview of any hook context over 10,000 characters,
+ * and the mock does the same. A note too long for that is refused and a second fork is asked for a shorter one; if
+ * that is too long too, the first note is cut; a note of the longest length allowed reaches the new session whole,
+ * with its end marker and the nonce, inside the cap.
  *
  * The hook reads the app's token from the data dir it works out itself (APPDATA on Windows,
  * XDG_CONFIG_HOME on Linux, HOME on macOS), so the app's --user-data-dir is put where the mock points
@@ -27,9 +32,9 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { relayPath, typedHandoffWrites, relayNotes, relayNote } from './helpers/relayShims'
 
 const RELAY_FIRST_PROMPT = 'Carry on from the handoff note Termpolis loaded at session start, beginning with its next step.'
-const HANDOFF_WORDS = 'Write a handoff for a fresh session with memory_write'
 
 let app: ElectronApplication
 let page: Page
@@ -59,7 +64,7 @@ function notScratch(dir: string): string | null {
   return null
 }
 
-type LogLine = { ev: string; sid?: string; resume?: string | null; firstPrompt?: string | null; nonce?: string | null; terminal?: string | null; script?: string | null; dataDirOk?: boolean; port?: string; id?: string | null; event?: string; status?: number; message?: string; context?: number; length?: number }
+type LogLine = { ev: string; sid?: string; resume?: string | null; firstPrompt?: string | null; nonce?: string | null; terminal?: string | null; script?: string | null; dataDirOk?: boolean; port?: string; id?: string | null; event?: string; status?: number; message?: string; context?: number; length?: number; args?: string[]; shorten?: boolean; toolsOff?: boolean; hooksOff?: boolean; persist?: boolean; claudecode?: string | null; configDir?: string | null; cwdOk?: boolean; how?: string }
 
 function logLines(): LogLine[] {
   try {
@@ -69,7 +74,13 @@ function logLines(): LogLine[] {
   }
 }
 const starts = (): LogLine[] => logLines().filter((l) => l.ev === 'start')
-const notes = (): LogLine[] => logLines().filter((l) => l.ev === 'note')
+const forks = (): LogLine[] => logLines().filter((l) => l.ev === 'fork')
+const forkEnds = (): LogLine[] => logLines().filter((l) => l.ev === 'fork-end')
+/** A path as the OS names it for comparison: real, and lower-cased where the file system ignores case. */
+function norm(p: string): string {
+  const r = (() => { try { return fs.realpathSync.native(p) } catch { return path.resolve(p) } })()
+  return process.platform === 'linux' ? r : r.toLowerCase()
+}
 
 function transcript(sid: string): Array<Record<string, any>> {
   return fs.readFileSync(path.join(relayDir, `${sid}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
@@ -93,7 +104,6 @@ test.beforeAll(async () => {
 
   const shimDir = path.resolve('e2e', 'test-shims')
   try { fs.chmodSync(path.join(shimDir, 'claude'), 0o755) } catch { /* windows / already set */ }
-  const sep = process.platform === 'win32' ? ';' : ':'
   app = await electron.launch({
     args: [path.resolve('out/main/index.js'), `--user-data-dir=${userData}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
     env: {
@@ -107,7 +117,7 @@ test.beforeAll(async () => {
       // Every word gap drawn as a move to a column, as Claude Code 2.1.336 draws on Linux and macOS:
       // the relay must read the handoff id out of that, not only out of literal spaces.
       MOCK_CLAUDE_DRAW: 'cha',
-      PATH: `${shimDir}${sep}${process.env.PATH ?? ''}`,
+      PATH: relayPath(shimDir),
     },
   })
   page = await app.firstWindow()
@@ -143,13 +153,9 @@ async function typeLine(text: string): Promise<void> {
   await page.keyboard.press('Enter')
 }
 
-/** The writes to the terminal so far that carried the handoff prompt. */
-async function handoffAsks(): Promise<number> {
-  return page.evaluate(async ({ id, words }) => {
-    const r = await (window as any).termpolis.__testTerminalWrites()
-    return ((r && r.data) || []).filter((w: any) => w.id === id && typeof w.data === 'string' && w.data.includes(words)).length
-  }, { id: term, words: HANDOFF_WORDS })
-}
+/** The writes to the terminal so far that typed a handoff prompt (or a shorter-one follow-up). Since 1.64.1 the note is written
+ *  in the background, so this stays 0 for the whole spec. */
+const handoffAsks = (): Promise<number> => typedHandoffWrites(page, term)
 
 const chip = () => page.getByTestId('model-relay-chip')
 
@@ -212,27 +218,56 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     await typeLine('Refactor the parser module so the tests in the suite pass again cleanly')
     await expect.poll(() => logLines().filter((l) => l.ev === 'hook' && l.event === 'UserPromptSubmit').length, { timeout: 20_000 }).toBe(1)
     expect(await handoffAsks()).toBe(0)
+    expect(forks()).toEqual([])
 
     await typeLine('/compact-e2e')
-    // The countdown, then everything else without a key from the test.
+    // The countdown, then everything else without a key from the test, and without a key from Termpolis.
     await expect(chip()).toHaveAttribute('data-phase', 'countdown', { timeout: 45_000 })
     await expect(page.getByTestId('model-relay-notnow')).toBeVisible()
+    expect(forks(), 'no fork during the countdown').toEqual([])
     await expect(chip()).toHaveAttribute('data-phase', 'done', { timeout: 180_000 })
     const text = (await page.getByTestId('model-relay-text').textContent()) || ''
     const shown = text.match(/^Fresh session started from handoff (mem-\d{10,}-\d+-[0-9a-f]{6})\.$/)
     expect(shown, text).not.toBeNull()
-    expect(await handoffAsks()).toBe(1)
+    // Never a handoff prompt typed into the pane, and the chip shows the note's id only as the finished fact above.
+    expect(await handoffAsks()).toBe(0)
 
-    // Claude Code's side: one note, written by the first session; a second session started with the nonce,
-    // the fixed first prompt and no resume; its SessionStart hook handed it that note, whole, with the end
-    // marker and the nonce; and its first assistant turn came after.
-    expect(notes().map((n) => [n.sid, n.id])).toEqual([[first.sid, shown![1]]])
+    // The note was written in the background: ONE hidden fork of the first session, read-only, no hooks, no saved
+    // transcript, not taken for the pane (no terminal id, no nonce), on the first session's own cwd and profile.
+    const written = forks()
+    expect(written).toHaveLength(1)
+    const fork = written[0]
+    expect(fork.sid).toBe(first.sid)
+    for (const a of ['--resume', first.sid!, '--fork-session', '--no-session-persistence', '--permission-mode', 'plan', '--tools', '--strict-mcp-config', '--settings', '--output-format', 'json', '-p']) expect(fork.args).toContain(a)
+    expect(fork).toMatchObject({ shorten: false, toolsOff: true, hooksOff: true, persist: false, terminal: null, nonce: null, claudecode: null, cwdOk: true })
+    expect(norm(fork.configDir!)).toBe(norm(path.dirname(path.dirname(path.dirname(path.join(relayDir, `${first.sid}.jsonl`))))))
+    expect(forkEnds()).toMatchObject([{ sid: first.sid, how: 'note' }])
+    // It ran before the first session was quit, and ran no hook and wrote no transcript of its own.
+    const log = logLines()
+    const forkAt = log.findIndex((l) => l.ev === 'fork')
+    const exitAt = log.findIndex((l) => l.ev === 'exit' && l.sid === first.sid)
+    expect(forkAt).toBeGreaterThanOrEqual(0)
+    expect(exitAt).toBeGreaterThan(forkAt)
+    const secondStart = log.findIndex((l, i) => i > forkAt && l.ev === 'start')
+    expect(log.slice(forkAt, secondStart).filter((l) => l.ev === 'hook' || l.ev === 'start')).toEqual([])
+
+    // The note is in memory under the id the chip shows, written by Termpolis, and it is the fork's answer.
+    const saved = (await relayNotes(page)).filter((n) => n.id === shown![1])
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({ agentId: 'termpolis-relay', kind: 'note' })
+    expect(saved[0].tags).toEqual(expect.arrayContaining(['handoff', 'relay']))
+    expect(saved[0].content).toContain(`Handoff from session ${first.sid}. Goal: the e2e relay.`)
+
+    // Claude Code's side: a second session started with the nonce, the fixed first prompt and no resume; its
+    // SessionStart hook handed it that note, whole, with the end marker and the nonce; and its first assistant turn
+    // came after. The fork left no transcript: the only ones are the two sessions'.
     const all = starts()
     expect(all).toHaveLength(2)
     const second = all[1]
     expect(second.sid).not.toBe(first.sid)
     expect(second).toMatchObject({ terminal: term, resume: null, firstPrompt: RELAY_FIRST_PROMPT })
     expect(second.nonce).toMatch(/^[A-Za-z0-9]{16,64}$/)
+    expect(fs.readdirSync(relayDir).filter((f) => f.endsWith('.jsonl') && f !== 'log.jsonl').map((f) => f.replace(/\.jsonl$/, '')).sort()).toEqual([first.sid!, second.sid!].sort())
     const lines = transcript(second.sid!)
     const att = lines.findIndex((l) => l.type === 'attachment' && l.attachment?.type === 'hook_additional_context' && l.attachment?.hookEvent === 'SessionStart')
     expect(att).toBeGreaterThanOrEqual(0)
@@ -255,12 +290,11 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     expect(logLines().some((l) => l.ev === 'exit' && l.sid === second.sid)).toBe(true)
   })
 
-  test('Not now during the countdown stops it: nothing is typed, no note is written, no session starts', async () => {
+  test('Not now during the countdown stops it: nothing is typed, no fork starts, no session starts', async () => {
     test.setTimeout(120_000)
     await page.getByTestId('model-relay-dismiss').click()
     await expect(chip()).toHaveCount(0)
-    const asks = await handoffAsks()
-    const before = { starts: starts().length, notes: notes().length }
+    const before = { starts: starts().length, forks: forks().length, notes: (await relayNotes(page)).length }
 
     await typeLine('/compact-e2e')
     await expect(chip()).toHaveAttribute('data-phase', 'countdown', { timeout: 45_000 })
@@ -269,26 +303,97 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     // Longer than the whole countdown: still nothing.
     await page.waitForTimeout(13_000)
     await expect(chip()).toHaveCount(0)
-    expect(await handoffAsks()).toBe(asks)
-    expect({ starts: starts().length, notes: notes().length }).toEqual(before)
+    expect(await handoffAsks()).toBe(0)
+    expect({ starts: starts().length, forks: forks().length, notes: (await relayNotes(page)).length }).toEqual(before)
+    expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
+  })
+
+  test('a fork that fails twice: the old session keeps running, the chip says so with Retry, nothing is typed; Retry then relays', async () => {
+    test.setTimeout(300_000)
+    const all0 = starts()
+    const current = all0[all0.length - 1]
+    const before = { starts: all0.length, forks: forks().length, ends: forkEnds().length, notes: (await relayNotes(page)).length }
+    const exits = (): number => logLines().filter((l) => l.ev === 'exit' && l.sid === current.sid).length
+    const prompts = (): number => logLines().filter((l) => l.ev === 'hook' && l.event === 'UserPromptSubmit').length
+    // The next two forks fail: one exits with an error, one answers with an empty note (a failed or empty fork is tried once more).
+    fs.writeFileSync(path.join(relayDir, 'fork-fail'), 'exit empty')
+
+    await typeLine('/compact-e2e')
+    await expect(chip()).toHaveAttribute('data-phase', 'countdown', { timeout: 45_000 })
+    await expect(chip()).toHaveAttribute('data-phase', 'failed', { timeout: 120_000 })
+    await expect(page.getByTestId('model-relay-text')).toContainText("Claude couldn't write the handoff note in the background")
+    await expect(page.getByTestId('model-relay-text')).toContainText('so nothing was quit; this session keeps running.')
+    await expect(page.getByTestId('model-relay-retry')).toBeVisible()
+    expect(await handoffAsks()).toBe(0)
+    expect(forks().slice(before.forks).map((f) => f.sid)).toEqual([current.sid, current.sid])
+    expect(forkEnds().slice(before.ends).map((f) => f.how)).toEqual(['exit', 'empty'])
+    expect({ starts: starts().length, exits: exits(), notes: (await relayNotes(page)).length }).toEqual({ starts: before.starts, exits: 0, notes: before.notes })
+
+    // The old session was never touched: it still answers a prompt, in the same pane, in the same Claude.
+    const submitted = prompts()
+    await typeLine('Still here after the failed handoff, so keep going with the parser tests')
+    await expect.poll(prompts, { timeout: 20_000 }).toBe(submitted + 1)
+    expect(exits()).toBe(0)
+    expect(starts()).toHaveLength(before.starts)
+    expect(await handoffAsks()).toBe(0)
+
+    // Retry writes the note again (the fork works now) and carries on to the fresh session.
+    await page.getByTestId('model-relay-retry').click()
+    await expect(chip()).toHaveAttribute('data-phase', /^(done|failed)$/, { timeout: 240_000 })
+    const text = (await page.getByTestId('model-relay-text').textContent()) || ''
+    const shown = text.match(/^Fresh session started from handoff (mem-\d{10,}-\d+-[0-9a-f]{6})\.$/)
+    expect(shown, text).not.toBeNull()
+    expect(await handoffAsks()).toBe(0)
+    expect(forks().slice(before.forks)).toHaveLength(3)
+    expect(forkEnds().slice(before.ends).map((f) => f.how)).toEqual(['exit', 'empty', 'note'])
+    expect(await relayNote(page, shown![1])).toContain(`Handoff from session ${current.sid}. Goal: the e2e relay.`)
+    expect(starts()).toHaveLength(before.starts + 1)
+    expect(exits()).toBe(1)
+    expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
+  })
+
+  test('typing while the note is written stops the relay: nothing is quit, no note is kept, the old session keeps running', async () => {
+    test.setTimeout(300_000)
+    await page.getByTestId('model-relay-dismiss').click()
+    await expect(chip()).toHaveCount(0)
+    const all0 = starts()
+    const current = all0[all0.length - 1]
+    const before = { starts: all0.length, notes: (await relayNotes(page)).length }
+    // The fork takes a while, so there is time to type while it writes.
+    fs.writeFileSync(path.join(relayDir, 'fork-lag'), '8000')
+
+    await typeLine('/compact-e2e')
+    await expect(chip()).toHaveAttribute('data-phase', 'countdown', { timeout: 45_000 })
+    await expect(chip()).toHaveAttribute('data-phase', 'writing', { timeout: 30_000 })
+    await page.evaluate((id) => (document.querySelector(`[data-terminal-id="${id}"] .xterm-helper-textarea`) as HTMLTextAreaElement | null)?.focus(), term)
+    await page.keyboard.type('x')
+    await expect(chip()).toHaveAttribute('data-phase', 'failed', { timeout: 30_000 })
+    await expect(page.getByTestId('model-relay-text')).toContainText('You started typing, so nothing was quit; this session keeps running.')
+    // Longer than the fork's lag: the cancelled fork saves nothing and nothing starts.
+    await page.waitForTimeout(10_000)
+    expect(await handoffAsks()).toBe(0)
+    expect({ starts: starts().length, notes: (await relayNotes(page)).length }).toEqual(before)
+    expect(logLines().some((l) => l.ev === 'exit' && l.sid === current.sid)).toBe(false)
+    // Clear the draft the key left in Claude's input box.
+    await page.keyboard.press('Backspace')
+    fs.rmSync(path.join(relayDir, 'fork-lag'), { force: true })
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
 
   test('a turn that ends at 120k tokens of context starts a fresh session; 119,999 does not', async () => {
     test.setTimeout(300_000)
-    const asks = await handoffAsks()
-    const before = { starts: starts().length, notes: notes().length }
+    const before = { starts: starts().length, forks: forks().length }
     const current = starts()[before.starts - 1]
     const contexts = () => logLines().filter((l) => l.ev === 'context')
 
     await typeLine('/context-e2e 119999')
     await expect.poll(() => contexts().length, { timeout: 20_000 }).toBe(1)
     expect(contexts()[0]).toMatchObject({ sid: current.sid, context: 119_999 })
-    // Several of main's checks and longer than a whole countdown: nothing.
+    // Several of main's checks and longer than a whole countdown: nothing, and no fork started.
     await page.waitForTimeout(13_000)
     await expect(chip()).toHaveCount(0)
-    expect(await handoffAsks()).toBe(asks)
-    expect({ starts: starts().length, notes: notes().length }).toEqual(before)
+    expect(await handoffAsks()).toBe(0)
+    expect({ starts: starts().length, forks: forks().length }).toEqual(before)
 
     await typeLine('/context-e2e 120000')
     await expect.poll(() => contexts().length, { timeout: 20_000 }).toBe(2)
@@ -298,8 +403,9 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     const text = (await page.getByTestId('model-relay-text').textContent()) || ''
     const shown = text.match(/^Fresh session started from handoff (mem-\d{10,}-\d+-[0-9a-f]{6})\.$/)
     expect(shown, text).not.toBeNull()
-    expect(await handoffAsks()).toBe(asks + 1)
-    expect(notes().slice(before.notes).map((n) => [n.sid, n.id])).toEqual([[current.sid, shown![1]]])
+    expect(await handoffAsks()).toBe(0)
+    expect(forks().slice(before.forks).map((f) => f.sid)).toEqual([current.sid])
+    expect(await relayNote(page, shown![1])).toContain(`Handoff from session ${current.sid}. Goal: the e2e relay.`)
     const all = starts()
     expect(all).toHaveLength(before.starts + 1)
     const fresh = all[all.length - 1]
@@ -316,7 +422,7 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
 
-  test('HOOKCAP: a note too long for the hook cap is refused and a shorter one asked for; the longest note allowed arrives whole within the cap', async () => {
+  test('HOOKCAP: a note too long for the hook cap is refused and a shorter one asked for in the background; the longest note allowed arrives whole within the cap', async () => {
     test.setTimeout(300_000)
     // The longest note the app takes (RELAY_NOTE_MAX_CHARS, 8,000 at the fix) and one well past it that the app took
     // before the fix (12,000 then), whose injection is over Claude Code's 10,000-character hook cap.
@@ -327,12 +433,8 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     await expect(chip()).toHaveCount(0)
     const all0 = starts()
     const current = all0[all0.length - 1]
-    const before = { starts: all0.length, notes: notes().length, asks: await handoffAsks() }
-    const shorten = async (): Promise<number> => page.evaluate(async (id) => {
-      const r = await (window as any).termpolis.__testTerminalWrites()
-      return ((r && r.data) || []).filter((w: any) => w.id === id && typeof w.data === 'string' && w.data.includes('Write a shorter one with memory_write')).length
-    }, term)
-    const shortenBefore = await shorten()
+    const before = { starts: all0.length, forks: forks().length, ends: forkEnds().length }
+    // The first fork answers with a note over the limit, the second (asked to be shorter) with one at the limit.
     fs.writeFileSync(path.join(relayDir, 'note-sizes'), `${OVER} ${MAX_NOTE}`)
 
     await typeLine('/compact-e2e')
@@ -343,13 +445,15 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     expect(logLines().filter((l) => l.ev === 'hook-persisted'), text).toEqual([])
     const shown = text.match(/^Fresh session started from handoff (mem-\d{10,}-\d+-[0-9a-f]{6})\.$/)
     expect(shown, text).not.toBeNull()
-    // The over-long note was refused and Claude asked once to shorten it; the shorter note, at the longest length
-    // allowed, is the one handed over.
-    expect(await handoffAsks()).toBe(before.asks + 1)
-    expect(await shorten()).toBe(shortenBefore + 1)
-    const written = notes().slice(before.notes)
-    expect(written.map((n) => [n.sid, n.length])).toEqual([[current.sid, OVER], [current.sid, MAX_NOTE]])
-    expect(written[1].id).toBe(shown![1])
+    // Nothing was typed. The over-long note was refused and a second fork asked for a shorter one (its prompt says so); the
+    // shorter note, at the longest length allowed, is the one handed over.
+    expect(await handoffAsks()).toBe(0)
+    const written = forks().slice(before.forks)
+    expect(written.map((f) => [f.sid, f.shorten])).toEqual([[current.sid, false], [current.sid, true]])
+    expect(forkEnds().slice(before.ends).map((f) => [f.how, f.length])).toEqual([['note', OVER], ['note', MAX_NOTE]])
+    const saved = await relayNote(page, shown![1])
+    expect(saved, 'the handed-over note is in memory').not.toBeNull()
+    expect(saved!.length).toBe(MAX_NOTE)
     const all = starts()
     expect(all).toHaveLength(before.starts + 1)
     const fresh = all[all.length - 1]
@@ -372,22 +476,61 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
 
+  test('HOOKCAP: when the shorter note is over the limit too, the first note is cut to the limit and the relay still runs', async () => {
+    test.setTimeout(300_000)
+    const MAX_NOTE = 8_000
+    await page.getByTestId('model-relay-dismiss').click()
+    await expect(chip()).toHaveCount(0)
+    const all0 = starts()
+    const current = all0[all0.length - 1]
+    const before = { starts: all0.length, forks: forks().length, ends: forkEnds().length }
+    fs.writeFileSync(path.join(relayDir, 'note-sizes'), '11000 11000')
+
+    await typeLine('/compact-e2e')
+    await expect(chip()).toHaveAttribute('data-phase', 'countdown', { timeout: 45_000 })
+    await expect(chip()).toHaveAttribute('data-phase', /^(done|failed)$/, { timeout: 240_000 })
+    const text = (await page.getByTestId('model-relay-text').textContent()) || ''
+    const shown = text.match(/^Fresh session started from handoff (mem-\d{10,}-\d+-[0-9a-f]{6})\.$/)
+    expect(shown, text).not.toBeNull()
+    expect(await handoffAsks()).toBe(0)
+    expect(forks().slice(before.forks).map((f) => f.shorten)).toEqual([false, true])
+    const saved = await relayNote(page, shown![1])
+    expect(saved).not.toBeNull()
+    expect(Buffer.byteLength(saved!, 'utf8')).toBeLessThanOrEqual(MAX_NOTE)
+    expect(saved!.endsWith('[Termpolis cut this note at the size limit.]')).toBe(true)
+    expect(saved!.startsWith(`Handoff from session ${current.sid}. Goal: the e2e relay.`)).toBe(true)
+    const all = starts()
+    expect(all).toHaveLength(before.starts + 1)
+    const fresh = all[all.length - 1]
+    const lines = transcript(fresh.sid!)
+    const att = lines.findIndex((l) => l.type === 'attachment' && l.attachment?.type === 'hook_additional_context' && l.attachment?.hookEvent === 'SessionStart')
+    expect(att).toBeGreaterThanOrEqual(0)
+    const ctx = (lines[att].attachment.content as string[]).join('\n')
+    expect(ctx).toContain('[Termpolis cut this note at the size limit.]')
+    expect(ctx).not.toContain('<persisted-output>')
+    expect(logLines().filter((l) => l.ev === 'hook-persisted')).toEqual([])
+    expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
+  })
+
   // LEANMODE (1.64.0, C1): with lean mode on, the rule rides the same SessionStart context as the handoff. The longest
   // note allowed and the rule still fit the 9,000-byte budget, nothing is persisted, the note arrives whole with its
   // end marker and the nonce, and the receipt is still found (the chip says the fresh session started).
-  test('LEAN: with lean mode on, the longest note and the lean rule arrive together within the budget, and the receipt is verified', async () => {
+  test('LEAN: lean mode is on by default, so the longest note and the lean rule arrive together within the budget, and the receipt is verified', async () => {
     test.setTimeout(300_000)
     const MAX_NOTE = 8_000
     const BUDGET = 9_000
     await page.getByTestId('model-relay-dismiss').click()
     await expect(chip()).toHaveCount(0)
+    // Lean mode is on by default from 1.64.1: nothing here turns it on.
+    const status0 = await page.evaluate(() => (window as any).termpolis.agentIntegrationStatus())
+    expect(status0?.data?.leanMode, JSON.stringify(status0?.data)).toBe(true)
     const set = await page.evaluate(() => (window as any).termpolis.agentIntegrationSet({ connect: true, primerHook: true, leanMode: true }))
     expect(set?.success, JSON.stringify(set)).toBe(true)
     expect(set?.data?.status?.leanMode, JSON.stringify(set?.data?.status)).toBe(true)
     expect(fs.existsSync(path.join(agentHome, '.claude', 'skills', 'termpolis-lean', 'SKILL.md'))).toBe(true)
     const all0 = starts()
     const current = all0[all0.length - 1]
-    const before = { starts: all0.length, notes: notes().length }
+    const before = { starts: all0.length, forks: forks().length, ends: forkEnds().length }
     fs.writeFileSync(path.join(relayDir, 'note-sizes'), `${MAX_NOTE}`)
 
     await typeLine('/compact-e2e')
@@ -397,7 +540,9 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     // The receipt was read from the new transcript: only then does the chip say this.
     expect(text, text).toMatch(/^Fresh session started from handoff mem-\d{10,}-\d+-[0-9a-f]{6}\.$/)
     expect(logLines().filter((l) => l.ev === 'hook-persisted'), text).toEqual([])
-    expect(notes().slice(before.notes).map((n) => n.length)).toEqual([MAX_NOTE])
+    expect(forks()).toHaveLength(before.forks + 1)
+    expect(forkEnds().slice(before.ends).map((n) => n.length)).toEqual([MAX_NOTE])
+    expect(await handoffAsks()).toBe(0)
     const all = starts()
     expect(all).toHaveLength(before.starts + 1)
     const fresh = all[all.length - 1]
@@ -431,7 +576,7 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     const all0 = starts()
     const fresh = all0[all0.length - 1]
     // The session that wrote the note handed over, which Go back resumes.
-    const from = notes()[notes().length - 1].sid
+    const from = forks()[forks().length - 1].sid
     const at = logLines().length
     fs.writeFileSync(path.join(relayDir, 'exit-lag'), String(EXIT_LAG))
     fs.writeFileSync(path.join(relayDir, 'start-lag'), String(START_LAG))

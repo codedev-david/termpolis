@@ -268,7 +268,7 @@ describe('TranscriptProbe', () => {
     writeFileSync(f, jl({ type: 'user', sessionId: 'sid-1', message: { content: 'go' } }, result('tu', { backgroundTaskId: 'b1' })))
     const read = vi.fn(readFrom)
     const p = new TranscriptProbe(read)
-    expect(await p.probe(f, T0)).toEqual({ known: true, sessionId: 'sid-1', context: 0, turnEnded: false, queued: 0, live: [{ id: 'b1', kind: 'bash' }], busy: true, firstCalls: [], lastCalls: [] })
+    expect(await p.probe(f, T0)).toEqual({ known: true, sessionId: 'sid-1', context: 0, turnEnded: false, queued: 0, live: [{ id: 'b1', kind: 'bash' }], busy: true, pendingAgents: 0, foreign: false, cwd: null, model: null, firstCalls: [], lastCalls: [] })
     const done = JSON.stringify({ type: 'user', message: { content: note('b1', 'completed') } })
     appendFileSync(f, done.slice(0, 20))
     expect((await p.probe(f, T0)).busy).toBe(true)
@@ -305,7 +305,7 @@ describe('TranscriptProbe', () => {
 
   it('a transcript it cannot read is unknown, and unknown is busy', async () => {
     const p = new TranscriptProbe(async () => null)
-    expect(await p.probe('/nowhere/x.jsonl', T0)).toEqual({ known: false, sessionId: null, context: 0, turnEnded: false, queued: 0, live: [], busy: true, firstCalls: [], lastCalls: [] })
+    expect(await p.probe('/nowhere/x.jsonl', T0)).toEqual({ known: false, sessionId: null, context: 0, turnEnded: false, queued: 0, live: [], busy: true, pendingAgents: 0, foreign: false, cwd: null, model: null, firstCalls: [], lastCalls: [] })
     expect(await new TranscriptProbe().probe(join(tmpdir(), 'no-such-dir-busy', 'x.jsonl'), T0)).toMatchObject({ known: false, busy: true })
   })
 

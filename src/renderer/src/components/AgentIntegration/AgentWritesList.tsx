@@ -41,8 +41,10 @@ export function tildify(file: string, home: string | null): string {
 
 export function AgentWritesList({ status }: { status?: AgentIntegrationStatus | null }) {
   const home = status ? homeFromStatus(status) : null
-  // LEANMODE (1.64.0): listed only while lean mode is on; Codex's row not when its own developer_instructions win.
-  const lean = status?.leanMode === true
+  // LEANMODE (on by default since 1.64.1): listed while lean mode is on, and before consent (onboarding, the one-time
+  // review, a disconnected Settings) because connecting turns it on, unless the user turned it off or the memory hook is
+  // off. Codex's row is not listed when its own developer_instructions win.
+  const lean = !status || status.leanMode === true || (status.consent !== 'granted' && status.primerHook && status.leanTurnedOff !== true)
   return (
     <div className="flex flex-col gap-2" data-testid="agent-writes-list">
       {AGENT_ORDER.map(id => {

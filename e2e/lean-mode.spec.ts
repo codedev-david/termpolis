@@ -1,8 +1,8 @@
 /**
- * LEANMODE (1.64.0), end to end in the real app: lean mode is off unless the user turns it on; on, it writes the
- * skill and the two review commands into Claude Code's folder and adds the rule to the session-start primer; off,
- * disconnect and a refused request leave nothing behind. A file of the same name the user already has is never
- * touched.
+ * LEANMODE end to end in the real app. From 1.64.1 lean mode is on by default once the agents are connected: it
+ * writes the skill and the two review commands into Claude Code's folder and adds the rule to the session-start
+ * primer. Turned off, it takes them back and the choice is kept, across a disconnect too; disconnect and a refused
+ * request leave nothing behind. A file of the same name the user already has is never touched.
  *
  * Every agent config lives in a scratch home passed as TERMPOLIS_TEST_AGENT_HOME, never the developer's real
  * ~/.claude*, ~/.codex or ~/.gemini.
@@ -75,19 +75,8 @@ test.afterAll(async () => {
 })
 
 test.describe.serial('Lean mode (real app)', () => {
-  test('off by default: connecting writes no lean file and the primer has no rule', async () => {
+  test('on by default: connecting writes the skill and audit command, keeps the user\'s own review command, and the primer carries the rule', async () => {
     const res = await setIntegration({ connect: true, primerHook: true })
-    expect(res.success, JSON.stringify(res)).toBe(true)
-    expect(res.data.status.leanMode).toBe(false)
-    expect(res.data.status.leanFiles).toEqual([])
-    expect(fs.existsSync(SKILL())).toBe(false)
-    expect(fs.existsSync(AUDIT())).toBe(false)
-    expect(read(REVIEW())).toBe(FOREIGN)
-    expect(await sessionStartPrimer()).not.toContain(MARK)
-  })
-
-  test('on: the skill and audit command are written, the user\'s own review command is kept, and the primer carries the rule', async () => {
-    const res = await setIntegration({ connect: true, leanMode: true })
     expect(res.success, JSON.stringify(res)).toBe(true)
     expect(res.data.status.leanMode).toBe(true)
     expect(read(SKILL())).toContain(FILE_MARKER)
@@ -97,24 +86,37 @@ test.describe.serial('Lean mode (real app)', () => {
     const rows = res.data.changes.filter((c: any) => String(c.what).startsWith('Lean mode'))
     expect(rows.find((c: any) => c.what === 'Lean mode review command')?.action).toBe('skipped')
     expect(rows.find((c: any) => c.what === 'Lean mode skill')?.action).toBe('add')
-    expect(ledger().leanMode).toBe(true)
+    // No choice is stored: the default is what is on.
+    expect('leanMode' in ledger()).toBe(false)
     expect((await status()).leanMode).toBe(true)
     const primer = await sessionStartPrimer()
     expect(primer.split(MARK)).toHaveLength(2)
   })
 
-  test('off: the lean files are removed, the user\'s file stays, and the rule is gone', async () => {
+  test('turned off: the lean files are removed, the user\'s file stays, the rule is gone and the choice is kept', async () => {
     const res = await setIntegration({ connect: true, leanMode: false })
     expect(res.data.status.leanMode).toBe(false)
+    expect(res.data.status.leanTurnedOff).toBe(true)
     expect(fs.existsSync(SKILL())).toBe(false)
     expect(fs.existsSync(claudePath('skills', 'termpolis-lean'))).toBe(false)
     expect(fs.existsSync(AUDIT())).toBe(false)
     expect(read(REVIEW())).toBe(FOREIGN)
     expect(await sessionStartPrimer()).not.toContain(MARK)
-    expect('leanMode' in ledger()).toBe(false)
+    expect(ledger().leanMode).toBe(false)
   })
 
-  test('disconnect clears lean mode, and a reconnect does not bring it back', async () => {
+  test('an explicit off survives a disconnect and a reconnect', async () => {
+    const off = await setIntegration({ connect: false })
+    expect(off.data.status.connected).toBe(false)
+    expect(ledger().leanMode).toBe(false)
+    const back = await setIntegration({ connect: true, primerHook: true })
+    expect(back.data.status.connected).toBe(true)
+    expect(back.data.status.leanMode).toBe(false)
+    expect(fs.existsSync(SKILL())).toBe(false)
+    expect(await sessionStartPrimer()).not.toContain(MARK)
+  })
+
+  test('turned back on, then disconnected: disconnect takes the files back, and a reconnect brings the default (on) back', async () => {
     expect((await setIntegration({ connect: true, leanMode: true })).data.status.leanMode).toBe(true)
     expect(fs.existsSync(SKILL())).toBe(true)
     const off = await setIntegration({ connect: false })
@@ -126,17 +128,24 @@ test.describe.serial('Lean mode (real app)', () => {
     expect('leanMode' in l).toBe(false)
     expect('leanFiles' in l).toBe(false)
     const back = await setIntegration({ connect: true, primerHook: true })
-    expect(back.data.status.connected).toBe(true)
-    expect(back.data.status.leanMode).toBe(false)
-    expect(fs.existsSync(SKILL())).toBe(false)
+    expect(back.data.status.leanMode).toBe(true)
+    expect(fs.existsSync(SKILL())).toBe(true)
+    expect(read(REVIEW())).toBe(FOREIGN)
   })
 
-  test('refused without the session-start memory hook: nothing is written', async () => {
-    expect((await setIntegration({ connect: true, primerHook: false })).data.status.primerHook).toBe(false)
+  test('without the session-start memory hook it is off and its files go; turning lean on is refused; the hook back brings it back', async () => {
+    const noHook = await setIntegration({ connect: true, primerHook: false })
+    expect(noHook.data.status.primerHook).toBe(false)
+    expect(noHook.data.status.leanMode).toBe(false)
+    expect(fs.existsSync(SKILL())).toBe(false)
     const res = await setIntegration({ connect: true, leanMode: true })
     expect(res.data.status.leanMode).toBe(false)
     expect(res.data.changes.some((c: any) => c.what === 'Lean mode' && c.action === 'skipped')).toBe(true)
     expect(fs.existsSync(SKILL())).toBe(false)
     expect('leanMode' in ledger()).toBe(false)
+    const hookBack = await setIntegration({ connect: true, primerHook: true })
+    expect(hookBack.data.status.leanMode).toBe(true)
+    expect(fs.existsSync(SKILL())).toBe(true)
+    expect(read(REVIEW())).toBe(FOREIGN)
   })
 })

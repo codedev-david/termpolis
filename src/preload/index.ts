@@ -353,6 +353,7 @@ const api: TermpolisAPI = {
   relayWatch: (accountId: string | undefined, terminalId: string) => ipcRenderer.invoke('relay:ready', accountId, terminalId),
   relayBusy: (terminalId: string) => ipcRenderer.invoke('relay:busy', terminalId),
   relayPrepare: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => ipcRenderer.invoke('relay:prepare', terminalId, memoryId, oldSessionId, askedAt),
+  relayWrite: (terminalId: string, oldSessionId: string, askedAt: number) => ipcRenderer.invoke('relay:write', terminalId, oldSessionId, askedAt),
   relayReceipt: (terminalId: string, nonce: string) => ipcRenderer.invoke('relay:receipt', terminalId, nonce),
   relayCancel: (terminalId: string, reason: string) => ipcRenderer.invoke('relay:cancel', terminalId, reason),
   relayKeep: (terminalId: string, nonce: string) => ipcRenderer.invoke('relay:keep', terminalId, nonce),

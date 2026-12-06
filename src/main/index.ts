@@ -110,7 +110,8 @@ initMainSentry()
 }
 import { join, dirname, isAbsolute } from 'path'
 import { writeFileSync, readFileSync, mkdirSync, readdirSync, statSync, unlinkSync, existsSync, appendFileSync, rmSync, renameSync } from 'fs'
-import { runSecondOpinion, type SecondOpinionAgent } from './secondOpinion'
+import { runSecondOpinion, deliverWithDeadline, type SecondOpinionAgent } from './secondOpinion'
+import { forkArgs, forkEnv, FORK_SETTINGS, FORK_TIMEOUT_MS } from './relayWrite'
 import { createSecondOpinionDeliver } from './secondOpinionDeliver'
 import { createNoPersistProbe } from './cliFlagProbe'
 import {
@@ -3513,6 +3514,7 @@ ipcMain.handle('memory:set-vector-quantize', async (_, opts: { value: boolean })
 // inline, so it never bloats the system prompt.
 // AUTORELAY (1.63.6): the automatic fresh session (relayMain.ts). Its files sit under userData, looked up when used;
 // the note is read by its id; a launch is ready only on a connected account whose profile has the memory hook.
+let forkSettingsWritten: Promise<void> | null = null
 const relayMain = createRelayMain({
   get dir() { return relayPaths(app.getPath('userData')).dir },
   get logFile() { return relayPaths(app.getPath('userData')).logFile },
@@ -3522,6 +3524,28 @@ const relayMain = createRelayMain({
     return profileReady(resolveLaunchTarget(paths, accountId, 'claude'), paths.claudeDir, (f) => fsPromises.readFile(f, 'utf8'), hasPrimerHook)
   },
   send: (channel, payload) => { mainWindow?.webContents.send(channel, payload) },
+  // 1.64.1: the handoff note is written by a hidden fork of the pane's session (relayWrite.ts), through the same
+  // deliver as Second Opinion: the prompt never goes on a command line, and the run ends at its deadline and at quit.
+  fork: async ({ sessionId, transcript, cwd, model, prompt, signal }) => {
+    const dir = relayPaths(app.getPath('userData')).dir
+    await fsPromises.mkdir(dir, { recursive: true })
+    const settings = join(dir, 'fork-settings.json')
+    // Written once per run, atomically: two panes forking together never read a half-written file.
+    forkSettingsWritten ??= (async () => {
+      const tmp = `${settings}.tmp-${process.pid}`
+      await fsPromises.writeFile(tmp, FORK_SETTINGS, 'utf8')
+      await fsPromises.rename(tmp, settings)
+    })().catch((e) => { forkSettingsWritten = null; throw e })
+    await forkSettingsWritten
+    const r = await deliverWithDeadline(deliverSecondOpinion, 'claude', forkArgs(sessionId, model, settings), prompt, FORK_TIMEOUT_MS, undefined,
+      { cwd, signal, env: forkEnv(transcript, homedir()) })
+    if (r.code !== 0 && !r.stdout.trim()) throw new Error(`claude exited ${r.code}: ${(r.stderr ?? '').trim().slice(-200)}`)
+    return r.stdout
+  },
+  writeNote: async (content, project) => {
+    const e = await memoryWrite({ agentId: 'termpolis-relay', kind: 'note', content, tags: ['handoff', 'relay'], project })
+    return e.id
+  },
 })
 relayMain.register(ipcMain)
 // The context trigger: every few seconds, each Claude pane's own transcript (async reads only).

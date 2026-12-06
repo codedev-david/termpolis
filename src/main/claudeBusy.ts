@@ -37,6 +37,27 @@ const TASK_ID = /<task-id>([^<]+)<\/task-id>/
 const STATUS = /<status>([^<]+)<\/status>/
 const STOP_TOOLS = new Set(['TaskStop', 'KillShell', 'KillBash'])
 const STOP_KEYS = ['task_id', 'shell_id', 'id', 'taskId'] as const
+/** An agent's first notification can be interim: the agent is waiting on its own background work and goes on running
+ *  (Claude Code 2.1.33x writes status completed for it all the same). Only a later, final notification closes it. */
+const INTERIM = /may be interim|is waiting on its own background work/i
+
+/** From this Claude Code on, every turn ends with system/turn_duration, written after the Stop hooks: the end_turn line
+ *  alone is not a clean point, because a Ctrl+C while the Stop hooks run interrupts the turn and kills its background
+ *  agents (1.64.1). Read from real transcripts of 2.1.322 to 2.1.337. */
+export const TURN_DURATION_SINCE = '2.1.322'
+/** After an end_turn line, this long with no further main-chain line counts as the turn's end even with no
+ *  turn_duration, so a Claude Code that stops writing it can never hold the fresh session back for good. */
+export const END_TURN_FALLBACK_MS = 5 * 60_000
+
+/** True when `v` is a version at or after TURN_DURATION_SINCE; false for none or one that can't be read. */
+export function writesTurnDuration(v: unknown): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(str(v))
+  if (!m) return false
+  const a = [Number(m[1]), Number(m[2]), Number(m[3])]
+  const b = TURN_DURATION_SINCE.split('.').map(Number)
+  for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] > b[i]
+  return true
+}
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -80,7 +101,19 @@ export class ClaudeBusyTracker {
   /** The context the conversation has reached, from the last main-chain assistant usage (tokens). */
   context = 0
   turnEnded = false
+  /** Background agents Claude Code said were still running at the last turn's end (turn_duration's pendingBackgroundAgentCount). */
+  pendingAgents = 0
+  /** The last main-chain line's entrypoint: 'cli' for the pane's interactive Claude; another one is a nested run's. */
+  entrypoint: string | null = null
+  /** The session's working folder and model, from its main chain: the background handoff runs there, on that model. */
+  cwd: string | null = null
+  model: string | null = null
   sessionId: string | null = null
+  /** An end_turn read, waiting for its turn_duration; with the time of the last main-chain line since (NaN: unknown). */
+  private endPending = false
+  private endPendingAt = Number.NaN
+  /** A turn_duration has been read in this transcript: from then on every turn waits for its own. */
+  private sawDuration = false
   /** How many compactions the session's transcript holds, and when the last one was written (ms; null when its line had no readable time). */
   compactions = 0
   lastCompactAt: number | null = null
@@ -97,7 +130,7 @@ export class ClaudeBusyTracker {
     for (const m of text.matchAll(BLOCK)) {
       const id = TASK_ID.exec(m[1])?.[1].trim()
       const status = STATUS.exec(m[1])?.[1].trim()
-      if (id && status && FINISHED.has(status)) this.close(id)
+      if (id && status && FINISHED.has(status) && !INTERIM.test(m[1])) this.close(id)
     }
   }
 
@@ -120,12 +153,28 @@ export class ClaudeBusyTracker {
     this.deadlines.delete(id)
   }
 
+  /** Whether the last turn has ended at `now`: its turn_duration was read, or its end_turn has had END_TURN_FALLBACK_MS of quiet. */
+  ended(now: number): boolean {
+    return this.turnEnded || (this.endPending && now - this.endPendingAt >= END_TURN_FALLBACK_MS)
+  }
+
+  /** A line written by another entrypoint than the pane's interactive Claude (a nested `claude -p`): never a clean point. */
+  get foreign(): boolean {
+    return this.entrypoint !== null && this.entrypoint !== '' && this.entrypoint !== 'cli'
+  }
+
   /** One parsed transcript line. `at` is when it was written (ms); the line's own timestamp when not given. */
   feed(o: unknown, at?: number): void {
     if (!isObj(o)) return
     const when = at ?? Date.parse(str(o.timestamp))
     if (typeof o.sessionId === 'string' && o.sessionId) this.sessionId = o.sessionId
     const type = o.type
+    const side = o.isSidechain === true
+    if (!side && type !== 'queue-operation') {
+      if (typeof o.entrypoint === 'string') this.entrypoint = o.entrypoint
+      if (typeof o.cwd === 'string' && o.cwd && this.cwd === null) this.cwd = o.cwd
+      if (this.endPending) this.endPendingAt = when
+    }
     if (type === 'queue-operation') {
       const op = o.operation
       if (op === 'enqueue') this.queued += 1
@@ -139,19 +188,31 @@ export class ClaudeBusyTracker {
     if (hookName.startsWith('SessionStart:startup') || hookName.startsWith('SessionStart:resume')) {
       for (const id of [...this.open.keys()]) this.close(id)
       this.queued = 0
+      this.pendingAgents = 0
     }
     if (att.type === 'queued_command') this.closeBlocks(str(att.prompt))
     if (att.type === 'task_status' && att.taskId != null && att.taskId !== '' && FINISHED.has(str(att.status))) this.close(String(att.taskId))
     const msg = isObj(o.message) ? o.message : {}
     const content = msg.content
-    const side = o.isSidechain === true
+    if (type === 'system' && !side && o.subtype === 'turn_duration') {
+      this.sawDuration = true
+      const n = o.pendingBackgroundAgentCount
+      this.pendingAgents = typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.ceil(n) : 0
+      if (this.endPending) { this.turnEnded = true; this.endPending = false }
+      return
+    }
+    if (type === 'system' && !side && o.subtype === 'agents_killed') {
+      for (const [id, kind] of [...this.open]) if (kind === 'agent') this.close(id)
+      this.pendingAgents = 0
+      return
+    }
     if (type === 'system' && o.subtype === 'compact_boundary' && !side) {
       this.compactions += 1
       this.lastCompactAt = Number.isFinite(when) ? when : null
       const meta = isObj(o.compactMetadata) ? o.compactMetadata : {}
       const post = meta.postTokens
       this.context = typeof post === 'number' && Number.isFinite(post) && post >= 0 ? post : 0
-      if (meta.trigger === 'manual') { this.turnEnded = true; this.afterManualCompact = true }
+      if (meta.trigger === 'manual') { this.turnEnded = true; this.endPending = false; this.afterManualCompact = true }
       return
     }
     if (type === 'assistant' && !side) this.afterManualCompact = false
@@ -179,12 +240,18 @@ export class ClaudeBusyTracker {
         const id = str(msg.id)
         if (id) this.noteCall({ id, at: when, context: ctx, input: n('input_tokens'), cacheRead: n('cache_read_input_tokens'), cacheWrite: n('cache_creation_input_tokens'), output: n('output_tokens') })
       }
-      this.turnEnded = msg.stop_reason === 'end_turn'
+      if (typeof msg.model === 'string' && msg.model) this.model = msg.model
+      const end = msg.stop_reason === 'end_turn'
+      // From a Claude Code that writes turn_duration, the turn ends there, after the Stop hooks; an older one ends here.
+      const wait = end && (this.sawDuration || writesTurnDuration(o.version))
+      this.turnEnded = end && !wait
+      this.endPending = wait
+      this.endPendingAt = when
     }
     if (type === 'user') {
       const text = textOf(content)
       if (!side) {
-        if (!(this.afterManualCompact && compactCommandLine(o, text))) { this.turnEnded = false; this.afterManualCompact = false }
+        if (!(this.afterManualCompact && compactCommandLine(o, text))) { this.turnEnded = false; this.endPending = false; this.afterManualCompact = false }
       }
       this.closeBlocks(text)
       const r = o.toolUseResult
@@ -223,7 +290,7 @@ export class ClaudeBusyTracker {
   }
 
   busy(now: number): boolean {
-    return this.live(now).length > 0 || this.queued > 0
+    return this.live(now).length > 0 || this.queued > 0 || this.pendingAgents > 0 || this.foreign
   }
 }
 
@@ -236,6 +303,12 @@ export interface SessionProbe {
   queued: number
   live: Array<{ id: string; kind: WorkKind }>
   busy: boolean
+  /** Background agents still running at the last turn's end, by Claude Code's own count. */
+  pendingAgents: number
+  /** The transcript's last line came from a nested run (not the pane's interactive Claude). */
+  foreign: boolean
+  cwd: string | null
+  model: string | null
   firstCalls: CallUsage[]
   lastCalls: CallUsage[]
 }
@@ -289,7 +362,7 @@ export class TranscriptProbe {
     const t = this.tracker
     const buf = await this.read(file, this.offset, max)
     this.lastRead = buf?.length ?? 0
-    if (buf === null) return { known: false, sessionId: t.sessionId, context: t.context, turnEnded: false, queued: t.queued, live: t.live(now), busy: true, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
+    if (buf === null) return { known: false, sessionId: t.sessionId, context: t.context, turnEnded: false, queued: t.queued, live: t.live(now), busy: true, pendingAgents: t.pendingAgents, foreign: t.foreign, cwd: t.cwd, model: t.model, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
     const more = buf.length >= max
     // Only whole lines are fed; a line still being written (or a character cut at the read's end) waits for the next probe.
     const end = buf.lastIndexOf(0x0a)
@@ -302,7 +375,7 @@ export class TranscriptProbe {
       this.offset += end + 1
     }
     const live = t.live(now)
-    return { known: !more, sessionId: t.sessionId, context: t.context, turnEnded: t.turnEnded && !more, queued: t.queued, live, busy: more || live.length > 0 || t.queued > 0, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
+    return { known: !more, sessionId: t.sessionId, context: t.context, turnEnded: t.ended(now) && !more, queued: t.queued, live, busy: more || t.busy(now), pendingAgents: t.pendingAgents, foreign: t.foreign, cwd: t.cwd, model: t.model, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
   }
 
   /** The whole lines in buf[from, to), at most PARSE_SLICE_BYTES per synchronous run; a longer line is parsed alone. */

@@ -10,6 +10,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './launch'
+import { relayPath, relayNote, typedHandoffWrites } from './relayShims'
 
 export const RELAY_FIRST_PROMPT = 'Carry on from the handoff note Termpolis loaded at session start, beginning with its next step.'
 export const QUESTION_TEXT = 'Claude Code is asking something in the new session. Answer it and the handoff continues.'
@@ -42,6 +43,12 @@ export interface RelayRig {
   term: () => string
   logLines: () => LogLine[]
   starts: () => LogLine[]
+  /** The background handoff forks so far (1.64.1: the note is written by a hidden fork of the session, nothing typed). */
+  forks: () => LogLine[]
+  /** The text of the handoff note in memory under `id`, or null. */
+  note: (id: string) => Promise<string | null>
+  /** The writes to the pane so far that typed a handoff prompt: always 0 since 1.64.1. */
+  typedAsks: () => Promise<number>
   transcript: (sid: string) => Array<Record<string, any>>
   /** The next session the relay starts shows a select dialog, drawn before or after its SessionStart hook. */
   dialog: (when: 'before' | 'after') => void
@@ -70,7 +77,6 @@ export async function openRelayRig(extraEnv: Record<string, string> = {}): Promi
 
   const shimDir = path.resolve('e2e', 'test-shims')
   try { fs.chmodSync(path.join(shimDir, 'claude'), 0o755) } catch { /* windows / already set */ }
-  const sep = process.platform === 'win32' ? ';' : ':'
   const app = await electron.launch({
     args: [path.resolve('out/main/index.js'), `--user-data-dir=${userData}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
     env: {
@@ -82,7 +88,7 @@ export async function openRelayRig(extraEnv: Record<string, string> = {}): Promi
       TERMPOLIS_TEST_USER_DATA_DIR: userData,
       MOCK_CLAUDE_RELAY: relayDir,
       MOCK_CLAUDE_DRAW: 'cha',
-      PATH: `${shimDir}${sep}${process.env.PATH ?? ''}`,
+      PATH: relayPath(shimDir),
       ...extraEnv,
     },
   })
@@ -128,6 +134,9 @@ export async function openRelayRig(extraEnv: Record<string, string> = {}): Promi
     term: () => term,
     logLines,
     starts,
+    forks: () => logLines().filter((l) => l.ev === 'fork'),
+    note: (id) => relayNote(page, id),
+    typedAsks: () => typedHandoffWrites(page, term),
     transcript: (sid) => fs.readFileSync(path.join(relayDir, `${sid}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)),
     dialog: (when) => fs.writeFileSync(path.join(relayDir, 'dialog-next'), when),
     typeLine,

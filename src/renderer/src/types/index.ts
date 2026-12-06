@@ -527,6 +527,10 @@ export interface RelayProbe {
 export type RelayPrepareResult =
   | { ok: true; nonce: string; marker: string }
   | { ok: false; reason: 'no-note' | 'old-note' | 'memory-unavailable' | 'empty' | 'too-long' | 'bad-terminal' | 'unwritable' }
+/** 1.64.1: the handoff note, written in the background by a hidden fork of the session (main's relayWrite.ts). */
+export type RelayWriteResult =
+  | { ok: true; nonce: string; marker: string; memoryId: string }
+  | { ok: false; reason: Exclude<RelayPrepareResult, { ok: true }>['reason'] | 'not-watching' | 'no-writer' | 'fork-failed' | 'cancelled' }
 export type RelayReceipt =
   | { state: 'unknown' }
   | { state: 'waiting' }
@@ -836,6 +840,8 @@ export interface TermpolisAPI {
   relayWatch?: (accountId: string | undefined, terminalId: string) => Promise<RelayReady>
   relayBusy?: (terminalId: string) => Promise<RelayProbe>
   relayPrepare?: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => Promise<RelayPrepareResult>
+  /** 1.64.1: writes the handoff note in the background and makes it pending; nothing is typed into the pane. */
+  relayWrite?: (terminalId: string, oldSessionId: string, askedAt: number) => Promise<RelayWriteResult>
   relayReceipt?: (terminalId: string, nonce: string) => Promise<RelayReceipt>
   relayCancel?: (terminalId: string, reason: string) => Promise<void>
   relayKeep?: (terminalId: string, nonce: string) => Promise<boolean>

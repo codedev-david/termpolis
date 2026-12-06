@@ -1507,7 +1507,10 @@ describe('TerminalPane', () => {
   // What the terminal's output buffer holds, as the switcher reads it: the first read (no offset) is
   // the MARK taken before the quit keys, the second (from that offset) is what the quit printed.
   // `tail` is what an unmarked read returns (the retained window, for an agent that had already exited).
+  // 1.64.1: main writes the handoff in the background; relayApi's relayWrite answers with the id the test names here.
+  let writeId = 'mem-1762600000000-0-000000'
   function exitPrints(output: string | null, opts: { missed?: number; tail?: string } = {}) {
+    writeId = /mem-[0-9a-z-]+/.exec(output ?? '')?.[0] ?? writeId
     mockReadTerminalBuffer.mockImplementation(((_id: string, from?: number) => {
       if (from === undefined) return Promise.resolve({ success: true, data: { output: opts.tail ?? '', nextOffset: 10, length: 0, missed: 0 } })
       if (output === null) return Promise.resolve({ success: false, error: 'terminal gone' })
@@ -1608,7 +1611,7 @@ describe('TerminalPane', () => {
     const OLD = 'a1b2c3d4-0000-4000-8000-000000000001'
     const NONCE = 'N0nce' + 'a'.repeat(27)
     const CLEAN = { known: true, sessionId: OLD, context: 150_000, turnEnded: true, queued: 0, live: [], busy: false, firstCalls: [], lastCalls: [] }
-    const RELAY_CALLS = ['relayReady', 'relayWatch', 'relayBusy', 'relayPrepare', 'relayReceipt', 'relayCancel', 'relayKeep'] as const
+    const RELAY_CALLS = ['relayReady', 'relayWatch', 'relayBusy', 'relayPrepare', 'relayWrite', 'relayReceipt', 'relayCancel', 'relayKeep'] as const
     function relayApi(over: Record<string, unknown> = {}) {
       const api = {
         relayReady: vi.fn(async (_accountId?: string) => ({ ok: true })),
@@ -1616,6 +1619,11 @@ describe('TerminalPane', () => {
         relayPrepare: vi.fn(async (..._a: unknown[]) => ({ ok: true, nonce: NONCE, marker: 'END' })),
         relayReceipt: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ state: 'begun', sessionId: 'new-session' })),
         relayCancel: vi.fn(async (..._a: unknown[]) => {}),
+        // Main's background write ends by preparing the note, so it answers as relayPrepare does, with the note's id.
+        relayWrite: vi.fn(async (t: string, old: string, at: number): Promise<unknown> => {
+          const p = await (api.relayPrepare as (...a: unknown[]) => Promise<{ ok: boolean }>)(t, writeId, old, at)
+          return p.ok ? { ...p, memoryId: writeId } : p
+        }),
         ...over,
       }
       Object.assign((window as any).termpolis, api)
@@ -1684,10 +1692,9 @@ describe('TerminalPane', () => {
       expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session in 10 s.')
       await runAll()
       const sent = sentData()
-      expect(sent[0].startsWith(PASTE)).toBe(true)
-      expect(sent[0]).toContain('memory_write')
-      expect(sent[1]).toBe('\r')
-      const presses = sent.slice(2, -1)
+      // Nothing is typed before the quit (1.64.1): no handoff prompt, no memory id line.
+      expect(sent.some((s) => s.startsWith(PASTE) || s.includes('memory_write'))).toBe(false)
+      const presses = sent.slice(0, -1)
       expect(presses.length).toBeGreaterThanOrEqual(1)
       expect(presses.length).toBeLessThanOrEqual(3)
       expect(presses.every((s) => s === '\x03')).toBe(true)
@@ -1827,7 +1834,7 @@ describe('TerminalPane', () => {
         expect(screen.getByTestId('model-relay-notnow')).toBeTruthy()
         await runAll()
         const sent = sentData()
-        expect(sent[0].startsWith(PASTE)).toBe(true)
+        expect(sent.some((s) => s.startsWith(PASTE))).toBe(false)
         expect(sent[sent.length - 1]).toBe(nonceLine(FLAGS))
         // A Claude started by hand runs on the default profile: no account is named; the pane is.
         expect(api.relayReady).toHaveBeenCalledWith(undefined, 'term-1')
@@ -1954,7 +1961,7 @@ describe('TerminalPane', () => {
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.(LONG))
       await runAll()
-      const asks = () => sentData().filter((s) => s.startsWith(PASTE)).length
+      const asks = () => api.relayWrite.mock.calls.length
       const failedPlainly = () => {
         expect(relayPhase()).toBe('failed')
         expect(relayText()).toBe('Claude printed the id of an older note, not a new handoff, so nothing was quit; this session keeps running.')
@@ -2037,6 +2044,7 @@ describe('TerminalPane', () => {
     it('RELAYDIALOG: a Claude Code question in the new session pauses the handoff; unanswered it fails naming it, and a late answer still starts on the note', async () => {
       vi.useFakeTimers()
       const ID = 'mem-1762600000000-9-d1a10c'
+      writeId = ID
       const DIALOG = ' Try the new fullscreen renderer?\n · Flicker-free output\n\n ❯ 1. Yes, try it\n   2. Not now\n\n Enter to confirm · Esc to cancel\n'
       const launched = () => sentData().some((s) => s.startsWith('TERMPOLIS_RELAY_NONCE='))
       // The OS: Claude runs, quits on the presses, and the new Claude runs once the line is typed.

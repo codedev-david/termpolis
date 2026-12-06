@@ -566,7 +566,7 @@ describe('disconnectAgentIntegration', () => {
     ])
     files.forEach((f, i) => expect(readText(f)).toBe(original[i]))
     expect(readJson(sb.ledgerFile)).toEqual({
-      version: 1, consent: null, primerHook: true, legacy: false, migrations: [...ALL_MIGRATIONS], trustedByTermpolis: [],
+      version: 1, consent: null, primerHook: true, legacy: false, migrations: [...ALL_MIGRATIONS], trustedByTermpolis: [], leanMode: false,
     })
   })
 
@@ -574,7 +574,7 @@ describe('disconnectAgentIntegration', () => {
     writeLedger(sb, { consent: 'granted', primerHook: false, legacy: true, migrations: ['claude-allow-safe-list-v1'] })
     expect(disconnectAgentIntegration(sb.paths, { recordDecline: true })).toEqual([])
     expect(readJson(sb.ledgerFile)).toEqual({
-      version: 1, consent: 'declined', primerHook: false, legacy: false, migrations: ['claude-allow-safe-list-v1'], trustedByTermpolis: [],
+      version: 1, consent: 'declined', primerHook: false, legacy: false, migrations: ['claude-allow-safe-list-v1'], trustedByTermpolis: [], leanMode: false,
     })
     disconnectAgentIntegration(sb.paths)
     expect(readJson(sb.ledgerFile).consent).toBeNull()

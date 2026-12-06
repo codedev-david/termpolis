@@ -1,6 +1,6 @@
 // v1.55.0 Task 10: the relay hands a session on through a memory handoff note.
 import { describe, it, expect } from 'vitest'
-import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, HINT_POLL_MS, HINT_WAIT_MS, type RelayIO } from '../../src/renderer/src/lib/relay'
+import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, HINT_POLL_MS, HINT_WAIT_MS, RECHECK_MS, type RelayIO } from '../../src/renderer/src/lib/relay'
 import { RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
 import { EXIT_CEILING_MS, EXIT_POLL_MS, PROMPT_SETTLE_MS } from '../../src/shared/agentExit'
 
@@ -433,5 +433,56 @@ describe('claudeLaunchIn (v1.59.0: a Claude typed by hand)', () => {
 
   it.each(['claude keeps timing out, why?', 'ls -la', 'git commit -m "claude"', 'X=1 make'])('%s says nothing', (line) => {
     expect(claudeLaunchIn(line)).toBeUndefined()
+  })
+})
+
+describe('quitClaude: background work is asked about again before every press (1.64.1, fix D)', () => {
+  it('work that starts after the first press (the hint is showing) gets no exiting press: busy, and Claude keeps running', async () => {
+    const sim = claudeSim()
+    const answers = [false, true]
+    let asked = 0
+    sim.io.backgroundWork = async () => answers[Math.min(asked++, answers.length - 1)]
+    expect(await quitClaude(sim.io)).toBe('busy')
+    expect(sim.writes.filter((w) => w === '\x03')).toHaveLength(1)
+    expect(sim.exitPressAt()).toBeNull()
+    expect(asked).toBe(2)
+  })
+
+  it('mid-turn: the press that interrupted is not followed by another once work is open', async () => {
+    const sim = claudeSim({ midTurn: true })
+    let asked = 0
+    sim.io.backgroundWork = async () => (asked++ === 0 ? false : true)
+    expect(await quitClaude(sim.io)).toBe('busy')
+    expect(sim.writes.filter((w) => w === '\x03')).toHaveLength(1)
+  })
+
+  it('an answer that cannot be read (null, a throw, no probe) before a later press counts as busy', async () => {
+    for (const later of [async () => null, async () => { throw new Error('gone') }] as Array<() => Promise<boolean | null>>) {
+      const sim = claudeSim()
+      let asked = 0
+      sim.io.backgroundWork = async () => (asked++ === 0 ? false : later())
+      expect(await quitClaude(sim.io)).toBe('busy')
+      expect(sim.writes.filter((w) => w === '\x03')).toHaveLength(1)
+    }
+  })
+
+  it('an answer slower than RECHECK_MS before the exiting press counts as busy (the hint window is ~800 ms)', async () => {
+    const sim = claudeSim()
+    let asked = 0
+    sim.io.backgroundWork = async () => {
+      if (asked++ === 0) return false
+      return new Promise<boolean>((r) => setTimeout(() => r(false), RECHECK_MS + 200))
+    }
+    expect(await quitClaude(sim.io)).toBe('busy')
+    expect(sim.writes.filter((w) => w === '\x03')).toHaveLength(1)
+  })
+
+  it('with no work at any look, the quit runs as before and asks once per press', async () => {
+    const sim = claudeSim()
+    let asked = 0
+    sim.io.backgroundWork = async () => { asked++; return false }
+    expect(await quitClaude(sim.io)).toBe('exited')
+    expect(sim.writes.filter((w) => w === '\x03')).toHaveLength(2)
+    expect(asked).toBe(2)
   })
 })

@@ -34,6 +34,17 @@
  *      number per note written. Each hook's additionalContext is capped the way 2.1.336 caps it
  *      (HOOKCAP): past 10000 characters the transcript gets the persisted-output preview instead.
  *
+ * 1.64.1: the relay writes its handoff note with a hidden fork of the session, `claude --resume <id> --fork-session
+ *      --no-session-persistence ... -p <prompt>`, and nothing is typed into the pane. With MOCK_CLAUDE_RELAY set, that
+ *      argv (`--fork-session` and `-p`) is answered by runRelayFork below: it reads the resumed session's transcript in
+ *      <dir>, writes NO transcript, runs NO hook, logs {ev:'fork', sid, ...} to <dir>/log.jsonl and prints one JSON
+ *      line {"type":"result","result":<note>,"session_id":<new id>,...}. The note starts "Handoff from session <id>.
+ *      Goal: the e2e relay." and is padded by the same <dir>/note-sizes file (one size per answer, so the first fork
+ *      can be over the limit and the shorten fork under it). A <dir>/fork-fail file ("exit empty") makes the next forks
+ *      fail, one mode each: exit (code 1, a message, no JSON), empty (JSON with an empty result), nojson (a warning and
+ *      no JSON, as the real CLI does from a folder it has not been trusted in). A <dir>/fork-lag file (ms) holds the
+ *      answer back that long, for a spec that types while the note is being written.
+ *
  * In mode 2, MOCK_CLAUDE_RECORD=<file> writes the argv and prompt received there
  * as JSON, so a spec can check what the conductor was actually handed.
  */
@@ -55,6 +66,8 @@ if (argv.includes('--version')) {
 const pIdx = argv.indexOf('-p');
 if (pIdx !== -1 && process.env.MOCK_CLAUDE_WORLD_ANSWER === '1') {
   runWorldAnswer(argv, pIdx);
+} else if (pIdx !== -1 && argv.includes('--fork-session') && process.env.MOCK_CLAUDE_RELAY) {
+  runRelayFork(pIdx);
 } else if (pIdx !== -1) {
   // Like the real CLI, an option it doesn't know ends the run before anything
   // happens. That is what a prompt cut up on the command line did to the
@@ -227,6 +240,98 @@ function readPrompt(args, at) {
     process.stdin.on('data', (c) => { data += c; });
     process.stdin.on('end', () => resolve(data));
     process.stdin.on('error', reject);
+  });
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// The relay's hidden fork (1.64.1): `claude --resume <id> --fork-session --no-session-persistence -p <prompt>`
+// ────────────────────────────────────────────────────────────────────────────
+// What the real CLI does for it (measured on 2.1.337): it loads the resumed session's transcript, answers the prompt once,
+// prints the result as JSON and exits. It forks, so it writes no transcript of its own (and --no-session-persistence says
+// so), and the settings file the relay hands it turns every hook off. It finds the session through CLAUDE_CONFIG_DIR and the
+// session's own folder: run from another folder it prints only a workspace-trust warning and no JSON.
+function runRelayFork(at) {
+  const crypto = require('crypto');
+  const dir = process.env.MOCK_CLAUDE_RELAY;
+  const log = (o) => fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify({ at: Date.now(), ...o }) + '\n');
+  const valueOf = (flag) => { const i = argv.indexOf(flag); return i === -1 ? null : (argv[i + 1] ?? null); };
+  const sid = valueOf('--resume');
+  const model = valueOf('--model');
+  // One mode per fork, taken from the front of the file (the way note-sizes is), so a spec says how the next forks go.
+  const takeFromFile = (name) => {
+    try {
+      const file = path.join(dir, name);
+      const items = fs.readFileSync(file, 'utf8').trim().split(/\s+/).filter(Boolean);
+      const first = items.shift();
+      if (items.length) fs.writeFileSync(file, items.join(' '));
+      else fs.rmSync(file, { force: true });
+      return first || null;
+    } catch { return null; }
+  };
+  readPrompt(argv, at).then(async (raw) => {
+    const prompt = String(raw || '').trim();
+    const forks = (() => { try { return fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"ev":"fork"')).length; } catch { return 0; } })();
+    // What the relay promises about this run, as the process sees it.
+    let hooksOff = false;
+    try { hooksOff = JSON.parse(fs.readFileSync(valueOf('--settings') || '', 'utf8')).disableAllHooks === true; } catch { /* no settings file */ }
+    const same = (a, b) => {
+      const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+      const n = (p) => (process.platform === 'linux' ? real(p) : real(p).toLowerCase());
+      return n(a) === n(b);
+    };
+    const transcript = sid ? path.join(dir, `${sid}.jsonl`) : '';
+    let lines = [];
+    try { lines = fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { /* none */ }
+    const firstCwd = (lines.find((l) => typeof l.cwd === 'string') || {}).cwd || null;
+    const entry = {
+      ev: 'fork', sid, args: argv.filter((a) => a.trim() !== prompt), model, forks: forks + 1,
+      shorten: /short handoff note/.test(prompt), prompt: prompt.slice(0, 80), toolsOff: argv.includes('--tools'), hooksOff,
+      persist: !argv.includes('--no-session-persistence'), terminal: process.env.TERMPOLIS_TERMINAL_ID || null,
+      nonce: process.env.TERMPOLIS_RELAY_NONCE || null, claudecode: process.env.CLAUDECODE || null,
+      configDir: process.env.CLAUDE_CONFIG_DIR || null, cwd: process.cwd(), cwdOk: !!firstCwd && same(firstCwd, process.cwd()),
+    };
+    log(entry);
+    const lag = Number(takeFromFile('fork-lag'));
+    if (Number.isInteger(lag) && lag > 0) await new Promise((r) => setTimeout(r, lag));
+    if (!sid || !lines.length) {
+      console.error(`No conversation found with session ID: ${sid}`);
+      log({ ev: 'fork-end', sid, how: 'no-session' });
+      process.exit(1);
+    }
+    if (!entry.cwdOk) {
+      console.error('Warning: this folder is not trusted by Claude Code yet (run claude here once to trust it).');
+      log({ ev: 'fork-end', sid, how: 'untrusted-cwd', cwd: process.cwd(), firstCwd });
+      process.exit(0);
+    }
+    const mode = takeFromFile('fork-fail');
+    if (mode === 'exit') {
+      console.error('Error: the mock fork was told to fail.');
+      log({ ev: 'fork-end', sid, how: 'exit' });
+      process.exit(1);
+    }
+    if (mode === 'nojson') {
+      console.log('Warning: the mock fork prints no JSON.');
+      log({ ev: 'fork-end', sid, how: 'nojson' });
+      process.exit(0);
+    }
+    const prompts = lines.filter((l) => l.type === 'user' && l.message && typeof l.message.content === 'string' && !l.isCompactSummary && !l.isMeta);
+    const lastPrompt = prompts.length ? prompts[prompts.length - 1].message.content : '';
+    let note = '';
+    if (mode !== 'empty') {
+      note = `Handoff from session ${sid}. Goal: the e2e relay. Done: the first part (${prompts.length} prompts so far, the last: ${lastPrompt.slice(0, 60)}). Next step: check the receipt. Files: e2e/auto-relay.spec.ts. Written by fork ${forks + 1} at ${new Date().toISOString()}.`;
+      const size = Number(takeFromFile('note-sizes'));
+      if (Number.isInteger(size) && size > note.length) {
+        const fill = ' Detail: the parser keeps each test in the suite green, one module at a time, with the files named above.';
+        while (note.length < size) note += fill;
+        note = note.slice(0, size - 1) + '.';
+      }
+    }
+    log({ ev: 'fork-end', sid, how: mode === 'empty' ? 'empty' : 'note', length: note.length });
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, duration_ms: 42, num_turns: 1, result: note, session_id: crypto.randomUUID(), total_cost_usd: 0 }) + '\n');
+    process.exit(0);
+  }).catch((err) => {
+    console.error('[mock fork] fatal:', err && err.stack ? err.stack : err);
+    process.exit(1);
   });
 }
 
