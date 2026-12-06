@@ -120,7 +120,6 @@ describe('leanFileKey', () => {
       .toBe(win32.join(`${free!.toLowerCase()}:/`, 'users', 'me', '.claude', 'skill.md'))
   })
 })
-})
 
 describe('installLeanFiles', () => {
   it('writes the three files, making skills/ and commands/ as needed, and records each hash', () => {
