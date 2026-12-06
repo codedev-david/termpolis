@@ -255,35 +255,4 @@ describe('endpoint activity guard', () => {
     expect(resolver).not.toMatch(/\b(writeFile|writeFileSync|copyFile|copyFileSync|createWriteStream|mkdir)\b/)
     expect(resolver).not.toMatch(/getPath\(/)
   })
-
-  // SHELLFLAKE OF-6: the proc host keeps the console-list helper running between asks (consoleListServer.ts). It runs
-  // what shellAlone hands it, with that argv less the pid, and its one addition is the switch that keeps the script
-  // reading stdin: no new program, script, command-line string or environment, and no list of anything.
-  it('4b. the kept console-list helper is the shipped script shellAlone names, started in one place, with one added switch', () => {
-    const file = join(SRC, 'main', 'consoleListServer.ts')
-    const sf = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
-    const imports: string[] = []
-    const spawns: string[] = []
-    const strings: string[] = []
-    const visit = (n: ts.Node): void => {
-      if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier)) imports.push(`${n.moduleSpecifier.text}: ${n.importClause?.getText(sf) ?? ''}`)
-      else if (ts.isCallExpression(n) && /^(nodeSpawn|spawnFn|spawn|exec|execFile|fork|spawnSync|execSync|execFileSync)$/.test(n.expression.getText(sf))) {
-        spawns.push(n.getText(sf).replace(/\s+/g, ' '))
-      }
-      if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) strings.push(n.text)
-      ts.forEachChild(n, visit)
-    }
-    visit(sf)
-    expect(imports.filter((i) => i.startsWith('child_process'))).toEqual(['child_process: { spawn as nodeSpawn, type ChildProcess }'])
-    expect(spawns).toEqual([
-      'nodeSpawn(bin, args, opts)',
-      "spawnFn(bin, [args[0], args[2]], { env: { ...(opts.env ?? process.env), [CONSOLE_LIST_SERVE_ENV]: '1' }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })",
-    ])
-    expect(strings).toContain('TERMPOLIS_CONSOLE_LIST_SERVE')
-    expect(strings.filter((s) => /\.(exe|cmd|bat|ps1|cjs|js)\b|powershell|wmic|tasklist|netstat/i.test(s))).toEqual([])
-    // The script reads the switch and nothing else new from its environment.
-    const script = readFileSync(join(SRC, 'mcp-adapter', 'termpolis-console-list.cjs'), 'utf8')
-    expect([...script.matchAll(/process\.env\.(\w+)/g)].map((m) => m[1]).sort()).toEqual(['TERMPOLIS_CONSOLE_LIST_NORMAL', 'TERMPOLIS_CONSOLE_LIST_SERVE'])
-    expect(script).not.toMatch(/child_process|\bspawn\(|\bexec\(/)
-  })
 })

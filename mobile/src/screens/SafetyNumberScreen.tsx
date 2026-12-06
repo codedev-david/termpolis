@@ -3,7 +3,6 @@ import React from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 
 import { useRemoteStore } from '../state/remoteStore'
-import { MONO_FONT } from '../components/monoFont'
 
 /**
  * The eight words, and the two answers.
@@ -85,7 +84,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
-  word: { color: '#e0e0e0', fontSize: 15, fontFamily: MONO_FONT },
+  word: { color: '#e0e0e0', fontSize: 15, fontFamily: 'monospace' },
   primary: {
     backgroundColor: '#0e639c',
     borderRadius: 8,

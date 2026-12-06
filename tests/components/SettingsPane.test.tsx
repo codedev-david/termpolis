@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 
 const mockSetDefaultShell = vi.fn()
+const mockSetAutocompleteEnabled = vi.fn()
 const mockSetAllowAppMouseControl = vi.fn()
 const mockSetKeybinding = vi.fn()
 const mockResetKeybindings = vi.fn()
@@ -92,6 +93,8 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => ({
       const state = {
         defaultShell: 'bash',
         setDefaultShell: mockSetDefaultShell,
+        autocompleteEnabled: true,
+        setAutocompleteEnabled: mockSetAutocompleteEnabled,
         allowAppMouseControl: false,
         setAllowAppMouseControl: mockSetAllowAppMouseControl,
         keybindings: {},
@@ -109,6 +112,7 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => ({
     {
       getState: vi.fn(() => ({
         defaultShell: 'bash',
+        autocompleteEnabled: true,
         allowAppMouseControl: false,
         keybindings: {},
         customKeybindings: [],
@@ -203,13 +207,6 @@ describe('SettingsPane', () => {
       await waitFor(() => expect(tp().memorySetDistillHaiku).toHaveBeenCalledWith(true))
       await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
     })
-  })
-
-  it('the General tab carries the Lumopolis "Describe parts with AI" switch', async () => {
-    render(<SettingsPane />)
-    const sw = await screen.findByTestId('settings-world-labelling-toggle')
-    expect(sw).toHaveAttribute('role', 'switch')
-    expect(screen.getByText(/Describe parts with AI/)).toBeInTheDocument()
   })
 
   // "Re-read search results": a local cross-encoder reorders each memory search's top hits. Nothing leaves the machine, so it is ON.
@@ -392,21 +389,6 @@ describe('SettingsPane', () => {
     expect(saved.fontSize).toBe(18)
     expect(saved.fontFamily).toBe('JetBrains Mono, monospace')
     localStorage.removeItem('termpolis.terminal.defaults')
-  })
-
-  it('launch-intro checkbox is on by default, writes 0 when unchecked, and stays off after a remount', () => {
-    localStorage.removeItem('termpolis.launchIntro')
-    const first = render(<SettingsPane />)
-    const box = screen.getByTestId('settings-launch-intro') as HTMLInputElement
-    expect(box.checked).toBe(true)
-    expect(screen.getByText('Show launch intro')).toBeTruthy()
-    expect(screen.getByText('Plays for two seconds when Termpolis starts.')).toBeTruthy()
-    fireEvent.click(box)
-    expect(localStorage.getItem('termpolis.launchIntro')).toBe('0')
-    first.unmount()
-    render(<SettingsPane />)
-    expect((screen.getByTestId('settings-launch-intro') as HTMLInputElement).checked).toBe(false)
-    localStorage.removeItem('termpolis.launchIntro')
   })
 
   it('agent-name-from-folder checkbox is off by default and persists when toggled', () => {

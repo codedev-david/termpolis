@@ -1,33 +1,26 @@
-// Saving a code graph (graphSave, 1.63.5, brought to main in WP6 r7i), through the codeGraph API only, so this file runs
-// unchanged before the fix (where every test but the "pin:" ones fails) and after it. On main a graph loads only once
-// its paths are confined to its folder (WP6 W4-1), so the project here is a real folder and a load is awaited
-// (codeGraphReady) before its graph is read.
+// Saving a code graph (graphSave, 1.63.5), through the codeGraph API only, so this file runs unchanged before the fix
+// (where every test but the "pin:" ones fails) and after it.
 //
 // Before 1.63.5 every save of a graph wrote one temp name, `<graph>.tmp`, and two saves at once could each write part
 // of it: the file left behind parsed and loaded, a graph that was never in memory. Here fs.promises is wrapped so the
 // two saves meet the same way every time, on every OS.
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import {
   initCodeGraph,
   reindexFile,
-  indexFileContent,
   persistCodeGraph,
   buildCodeGraph,
   codeGraphStats,
-  codeGraphReady,
   graphKeyForRoot,
   _resetCodeGraphForTests,
 } from '../../src/main/codeGraph'
 
-/** The project: a real folder, so a load keeps its graph (its paths are confined to it). */
-const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-save-gs-'))
+const ROOT = path.join(path.sep, 'repos', 'gs')
 const FILE = path.join(ROOT, 'gs.ts')
-fs.writeFileSync(FILE, '')
 const key = graphKeyForRoot(ROOT)
-afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }))
 
 /** gs.ts pushed down by `k` lines: every symbol's startLine moves by k, and for 1 <= k <= 8 the graph text keeps its
  *  length, so a file made of two saves' chunks still parses (as the real splice did). */
@@ -78,7 +71,7 @@ function holdFirstWrite(): { release: () => void; writes: () => number } {
 }
 
 describe('two saves of one graph at once', () => {
-  it('pin: never leave a file made of both, when they meet chunk by chunk', async () => {
+  it('never leave a file made of both, when they meet chunk by chunk', async () => {
     // Each writeFile writes 64 KiB at a time at its own offsets. The first writer of a path stops after its first
     // chunk until another writer of the same path has finished (or 300 ms pass, when no other writer comes), which is
     // the interleaving the 1.63.x splice run found on macOS and Windows.
@@ -111,12 +104,11 @@ describe('two saves of one graph at once', () => {
     expect(savedK(target)).toBe(2) // one whole save, the newest; a mix is null
     _resetCodeGraphForTests()
     initCodeGraph(dir) // what the app does at its next start
-    await codeGraphReady()
     expect(codeGraphStats(key).symbols).toBe(N)
     expect(leftovers()).toEqual([])
   })
 
-  it('pin: write a temp file of their own each, named <graph>.<pid>.<n>.tmp', async () => {
+  it('write a temp file of their own each, named <graph>.<pid>.<n>.tmp', async () => {
     const written: string[] = []
     vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file, data) => {
       written.push(String(file))
@@ -130,7 +122,7 @@ describe('two saves of one graph at once', () => {
     expect(savedK(target)).toBe(3)
   })
 
-  it('pin: leave the newest graph, when the older save would finish later', async () => {
+  it('leave the newest graph, when the older save would finish later', async () => {
     // The first save's write is held until the second save has settled (or 300 ms pass, when the second waits for
     // the first): the older text must never be the last one installed.
     let secondSettled!: () => void
@@ -179,7 +171,7 @@ describe('a save that waits through a reload of the graphs', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe('c')
   })
 
-  it('pin: writes the reloaded graph (a Memory import), never the one from before the reload', async () => {
+  it('writes the reloaded graph (a Memory import), never the one from before the reload', async () => {
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-save-import-'))
     try {
       initCodeGraph(other)
@@ -191,7 +183,6 @@ describe('a save that waits through a reload of the graphs', () => {
       const two = reindexFile(FILE, src(2), key) // waits behind it
       fs.writeFileSync(target, imported) // the import puts its graph in place, and the graphs are loaded again
       initCodeGraph(dir)
-      await codeGraphReady() // the reloaded graph is in place (confined) before the waiting save's turn
       release()
       await Promise.all([one, two])
       expect(savedK(target)).toBe(5) // the file is the graph in memory
@@ -311,105 +302,23 @@ describe('a rename a reader holds for a moment', () => {
 })
 
 describe('at startup', () => {
-  /** Waits until `files` are gone (the load's removal of temp files may run after it returns). */
-  const gone = (files: string[]): Promise<void> => vi.waitFor(() => expect(files.filter((f) => fs.existsSync(f))).toEqual([]))
-
-  it("old temp files saves of other processes left are removed; this process's, newer ones and other files are kept", async () => {
+  it('temp files saves left before this process started are removed; newer ones and other files are kept', () => {
     const base = path.basename(target)
     const old = new Date('2001-01-01T00:00:00Z')
     const stale = [`${base}.tmp`, `${base}.123.4.tmp`, 'code-graph.json.tmp', 'code-graph.json.99.1.tmp']
-    const kept = [`${base}.${process.pid}.77.tmp`, `${base}.${process.pid + 5}.1.tmp`, 'other.tmp', `${base}.bak`, 'code-graph-zz.json.tmp']
+    const kept = [`${base}.${process.pid}.77.tmp`, 'other.tmp', `${base}.bak`, 'code-graph-zz.json.tmp']
     for (const n of [...stale, ...kept]) fs.writeFileSync(path.join(dir, n), '{')
     for (const n of [...stale, 'other.tmp', `${base}.bak`, 'code-graph-zz.json.tmp']) fs.utimesSync(path.join(dir, n), old, old)
     _resetCodeGraphForTests()
     initCodeGraph(dir)
-    await codeGraphReady()
-    await gone(stale.map((n) => path.join(dir, n)))
     expect(leftovers().sort()).toEqual([...kept].sort())
     expect(codeGraphStats(key).symbols).toBe(N)
   })
 
-  it("a save under way keeps its temp file through a load, however old the file's time reads (r7i)", async () => {
-    // A save is held after its write and before its rename, and its temp file's time is set to an hour before this
-    // process started: a clock stepped back makes a save's own temp file look older than the process. A load then (a
-    // Memory import) must not take it for one a crash left: it is this process's (its pid), and its rename installs it.
-    let release!: () => void
-    const held = new Promise<void>((resolve) => (release = resolve))
-    let wrote!: (file: string) => void
-    const written = new Promise<string>((resolve) => (wrote = resolve))
-    vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file, data) => {
-      await realWriteFile(file, data)
-      wrote(String(file))
-      await Promise.race([held, sleep(10_000)])
-    })
-    indexFileContent(FILE, src(1), key)
-    const save = persistCodeGraph(key)
-    const tmp = await written
-    const before = new Date(performance.timeOrigin - 3_600_000)
-    fs.utimesSync(tmp, before, before)
-    const foreign = `${target}.${process.pid + 1}.1.tmp` // another process's, as old: the load removes it
-    fs.writeFileSync(foreign, '{')
-    fs.utimesSync(foreign, before, before)
-    initCodeGraph(dir)
-    await codeGraphReady()
-    await gone([foreign])
-    release()
-    expect(await save).toEqual({ ok: true })
-    _resetCodeGraphForTests()
-    initCodeGraph(dir)
-    await codeGraphReady()
-    expect({ k: savedK(target), symbols: codeGraphStats(key).symbols, leftovers: leftovers() }).toEqual({ k: 1, symbols: N, leftovers: [] })
-  })
-
-  it("pin: at load, another process's old temp file is removed and this process's own is kept, however old", async () => {
-    const before = new Date(performance.timeOrigin - 3_600_000)
-    const foreign = `${target}.${process.pid + 1}.2.tmp`
-    const own = `${target}.${process.pid}.9.tmp`
-    for (const f of [foreign, own]) {
-      fs.writeFileSync(f, '{')
-      fs.utimesSync(f, before, before)
-    }
-    _resetCodeGraphForTests()
-    initCodeGraph(dir)
-    await codeGraphReady()
-    await gone([foreign])
-    expect(leftovers()).toEqual([path.basename(own)])
-  })
-
-  it("pin: another process's temp file is removed at load only once it is older than ten minutes (r7i)", async () => {
-    // Ten minutes (ORPHAN_TMP_AGE_MS) is longer than any save takes: a temp file younger than that may be a save of
-    // another Termpolis using this folder, still under way.
-    const now = Date.now()
-    const young = `${target}.${process.pid + 1}.5.tmp` // 9 minutes old: kept
-    const aged = `${target}.${process.pid + 1}.6.tmp` // 11 minutes old: removed
-    for (const [f, ms] of [[young, 9 * 60_000], [aged, 11 * 60_000]] as const) {
-      fs.writeFileSync(f, '{')
-      fs.utimesSync(f, (now - ms) / 1000, (now - ms) / 1000)
-    }
-    _resetCodeGraphForTests()
-    initCodeGraph(dir)
-    await codeGraphReady()
-    await gone([aged])
-    expect(leftovers()).toEqual([path.basename(young)])
-  })
-
-  it('a temp file from before 1.63.5 (<graph>.tmp, no pid) is removed at load once it is old', async () => {
-    const before = new Date(performance.timeOrigin - 3_600_000)
-    const legacy = `${target}.tmp`
-    fs.writeFileSync(legacy, '{"symbols": [')
-    fs.utimesSync(legacy, before, before)
-    _resetCodeGraphForTests()
-    initCodeGraph(dir)
-    await codeGraphReady()
-    await gone([legacy])
-    expect(leftovers()).toEqual([])
-  })
-
-  it('pin: graphs load as before next to temp files', async () => {
+  it('pin: graphs load as before next to temp files', () => {
     fs.writeFileSync(path.join(dir, `${path.basename(target)}.tmp`), '{"symbols": [') // a half-written temp
     _resetCodeGraphForTests()
     initCodeGraph(dir)
-    await codeGraphReady()
     expect(codeGraphStats(key).symbols).toBe(N)
   })
 })

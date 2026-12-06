@@ -2151,6 +2151,184 @@ describe('the launch pointer when a terminal first opens', () => {
   })
 })
 
+// 1.63.1, David's report: the pointer sat unsent on a new Claude terminal's input line. Termpolis
+// seeds Claude through --append-system-prompt-file only when the launch recall is back within
+// PRIMER_WAIT_MS, and launchAgents (Welcome screen, command palette, restored workspace, account
+// switch) and a hand-typed `claude` never seed it. Each of those left launchPrimed false, so the
+// launch prime typed the pointer into Claude Code, which buffers keys typed while it starts and
+// hands them to its input box unsent. With Termpolis's SessionStart memory hook in the profile,
+// Claude loads its memory by itself: nothing may be typed into it.
+describe('a Claude Code with the SessionStart memory hook gets nothing typed', () => {
+  const hookOn = { success: true, data: { connected: true, primerHook: true } }
+  const hookOff = { success: true, data: { connected: true, primerHook: false } }
+  const codexAgent = { name: 'OpenAI Codex' } as any
+  afterEach(() => useTerminalStore.setState({ terminals: [] }))
+
+  it('types nothing into a Termpolis-launched Claude whose launch recall was too slow to seed it', async () => {
+    vi.useFakeTimers()
+    mockApi({ agentIntegrationStatus: vi.fn(async () => hookOn) })
+    // aiProfiles: the recall missed PRIMER_WAIT_MS, so the command went in without the seed.
+    useTerminalStore.setState({ terminals: [{ id: 't-slow', agentCommand: 'claude', launchPrimed: false, agentLaunchPending: false } as any] })
+    renderHook(() => useAutoPrimer('t-slow', agent, 'C:\\Users\\me\\SIMPLILEARN_CONTENT', openGate()))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect((window as any).termpolis.writeToTerminal).not.toHaveBeenCalled()
+    expect((window as any).termpolis.memoryBuildPrimer).not.toHaveBeenCalled()
+  })
+
+  it('types nothing into a Claude that launchAgents typed (no pane gate, never seeded)', async () => {
+    vi.useFakeTimers()
+    mockApi({ agentIntegrationStatus: vi.fn(async () => hookOn) })
+    useTerminalStore.setState({ terminals: [{ id: 't-la', agentCommand: 'claude --dangerously-skip-permissions' } as any] })
+    renderHook(() => useAutoPrimer('t-la', agent, '/repo'))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect((window as any).termpolis.writeToTerminal).not.toHaveBeenCalled()
+  })
+
+  it('types nothing into a Claude typed by hand', async () => {
+    vi.useFakeTimers()
+    mockApi({ agentIntegrationStatus: vi.fn(async () => hookOn) })
+    const { state, gate } = liveGate({ launched: null })
+    renderHook(() => useAutoPrimer('t-hand', agent, '/repo', gate))
+    await vi.advanceTimersByTimeAsync(2000)
+    state.launched = { name: 'Claude Code' } // the user submitted `claude`
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect((window as any).termpolis.writeToTerminal).not.toHaveBeenCalled()
+  })
+
+  it('still types the pointer into a Claude whose profile has no memory hook', async () => {
+    vi.useFakeTimers()
+    mockApi({ agentIntegrationStatus: vi.fn(async () => hookOff) })
+    useTerminalStore.setState({ terminals: [{ id: 't-nohook', agentCommand: 'claude' } as any] })
+    renderHook(() => useAutoPrimer('t-nohook', agent, '/repo', openGate()))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect((window as any).termpolis.writeToTerminal).toHaveBeenCalledTimes(2) // the pointer, then its Enter
+  })
+
+  it('still types the pointer into Codex, which has no such hook', async () => {
+    vi.useFakeTimers()
+    const status = vi.fn(async () => hookOn)
+    mockApi({ agentIntegrationStatus: status })
+    useTerminalStore.setState({ terminals: [{ id: 't-codex', agentCommand: 'codex' } as any] })
+    renderHook(() => useAutoPrimer('t-codex', codexAgent, '/repo', { launchedAgent: () => codexAgent, draft: () => '' }))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect((window as any).termpolis.writeToTerminal).toHaveBeenCalledTimes(2)
+    expect(status).not.toHaveBeenCalled()
+  })
+
+  it('primeOnLaunch asks about the hook only for Claude, before the boot delay', async () => {
+    const inject = vi.fn(async () => true)
+    const sleep = vi.fn(async () => {})
+    const claudeLoadsMemory = vi.fn(async () => true)
+    expect(await primeOnLaunch('t', '/p', openGate(), { inject, sleep, claudeLoadsMemory, awaiting: async () => false })).toBe(false)
+    expect(inject).not.toHaveBeenCalled()
+    expect(sleep).not.toHaveBeenCalled()
+    const codexGate: PrimerGate = { launchedAgent: () => codexAgent, draft: () => '' }
+    expect(await primeOnLaunch('t', '/p', codexGate, { inject, sleep, claudeLoadsMemory, awaiting: async () => false })).toBe(true)
+    expect(claudeLoadsMemory).toHaveBeenCalledTimes(1)
+  })
+
+  it('a compaction in an unseeded Claude with the hook types nothing', async () => {
+    vi.useFakeTimers()
+    mockApi({ agentIntegrationStatus: vi.fn(async () => hookOn) })
+    useTerminalStore.setState({ terminals: [{ id: 't-cmp', launchPrimed: false } as any] })
+    const { result } = renderHook(() => useCompactionReprimer('t-cmp', agent, '/repo'))
+    result.current('Compacting conversation...')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect((window as any).termpolis.memoryBuildPrimer).not.toHaveBeenCalled()
+    expect((window as any).termpolis.writeToTerminal).not.toHaveBeenCalled()
+  })
+
+  it('a compaction elsewhere is re-primed as before', async () => {
+    vi.useFakeTimers()
+    const status = vi.fn(async () => hookOn)
+    mockApi({ agentIntegrationStatus: status })
+    useTerminalStore.setState({ terminals: [{ id: 't-cmp2', launchPrimed: false } as any] })
+    const { result } = renderHook(() => useCompactionReprimer('t-cmp2', codexAgent, '/repo'))
+    result.current('Compacting conversation...')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect((window as any).termpolis.memoryBuildPrimer).toHaveBeenCalledTimes(1)
+    expect(status).not.toHaveBeenCalled()
+  })
+
+  it('reprimeAfterCompaction types nothing when the agent loads its memory itself', async () => {
+    const inject = vi.fn(async () => true)
+    expect(await reprimeAfterCompaction('t', '/p', { isLaunchPrimed: () => false, loadsMemoryItself: async () => true, inject })).toBe(false)
+    expect(inject).not.toHaveBeenCalled()
+    expect(await reprimeAfterCompaction('t', '/p', {
+      isLaunchPrimed: () => false, loadsMemoryItself: async () => false, inject, pending: async () => false, awaiting: async () => false,
+    })).toBe(true)
+  })
+
+  describe('claudeHookLoadsMemory', () => {
+    it('is false without the bridge: nothing is known about the hook', async () => {
+      mockApi()
+      expect(await claudeHookLoadsMemory()).toBe(false)
+    })
+    it('is true only when Agent Integration is connected with the memory hook on', async () => {
+      mockApi({ agentIntegrationStatus: vi.fn(async () => hookOn) })
+      expect(await claudeHookLoadsMemory()).toBe(true)
+      mockApi({ agentIntegrationStatus: vi.fn(async () => hookOff) })
+      expect(await claudeHookLoadsMemory()).toBe(false)
+      mockApi({ agentIntegrationStatus: vi.fn(async () => ({ success: true, data: { connected: false, primerHook: true } })) })
+      expect(await claudeHookLoadsMemory()).toBe(false)
+    })
+    // Fix round 2: a failed read used to count as "has the hook", which typed nothing into a Claude
+    // that has no other way to its memory. Only a read that says so counts now.
+    it('is false when the read fails or comes back empty: nothing is known, so the pointer is typed', async () => {
+      mockApi({ agentIntegrationStatus: vi.fn(async () => ({ success: false, error: 'x' })) })
+      expect(await claudeHookLoadsMemory()).toBe(false)
+      mockApi({ agentIntegrationStatus: vi.fn(async () => ({ success: true })) })
+      expect(await claudeHookLoadsMemory()).toBe(false)
+      mockApi({ agentIntegrationStatus: vi.fn(async () => null) })
+      expect(await claudeHookLoadsMemory()).toBe(false)
+      mockApi({ agentIntegrationStatus: vi.fn(async () => { throw new Error('ipc gone') }) })
+      expect(await claudeHookLoadsMemory()).toBe(false)
+    })
+  })
+
+  it('a launch whose status read fails still types the pointer into Claude', async () => {
+    vi.useFakeTimers()
+    const status = vi.fn(async () => { throw new Error('ipc gone') })
+    mockApi({ agentIntegrationStatus: status })
+    useTerminalStore.setState({ terminals: [{ id: 't-readfail', agentCommand: 'claude' } as any] })
+    renderHook(() => useAutoPrimer('t-readfail', agent, '/repo', openGate()))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(status).toHaveBeenCalled()
+    expect((window as any).termpolis.writeToTerminal).toHaveBeenCalledTimes(2) // the pointer, then its Enter
+  })
+
+  it('a compaction in a Claude whose status read fails is re-primed', async () => {
+    vi.useFakeTimers()
+    const status = vi.fn(async () => ({ success: false, error: 'no handler' }))
+    mockApi({ agentIntegrationStatus: status })
+    useTerminalStore.setState({ terminals: [{ id: 't-cmp-fail', launchPrimed: false } as any] })
+    const { result } = renderHook(() => useCompactionReprimer('t-cmp-fail', agent, '/repo'))
+    result.current('Compacting conversation...')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(status).toHaveBeenCalled()
+    expect((window as any).termpolis.memoryBuildPrimer).toHaveBeenCalledTimes(1)
+  })
+
+  it('a compaction in a Claude without the hook is re-primed', async () => {
+    vi.useFakeTimers()
+    const status = vi.fn(async () => hookOff)
+    mockApi({ agentIntegrationStatus: status })
+    useTerminalStore.setState({ terminals: [{ id: 't-cmp-off', launchPrimed: false } as any] })
+    const { result } = renderHook(() => useCompactionReprimer('t-cmp-off', agent, '/repo'))
+    result.current('Compacting conversation...')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(status).toHaveBeenCalled()
+    expect((window as any).termpolis.memoryBuildPrimer).toHaveBeenCalledTimes(1)
+  })
+
+  it('isClaudeAgent reads the agent name', () => {
+    expect(isClaudeAgent({ name: 'Claude Code' })).toBe(true)
+    expect(isClaudeAgent({ name: 'OpenAI Codex' })).toBe(false)
+    expect(isClaudeAgent(null)).toBe(false)
+    expect(isClaudeAgent({})).toBe(false)
+  })
+})
+
 // ---------------------------------------------------------------------------------------------
 // Where the OS cannot say what runs in a terminal (PowerShell or Nushell on macOS and Linux, WSL,
 // a shell it does not read), the shell's own prompt reports still can: Termpolis's integration
@@ -2285,301 +2463,5 @@ describe('a shell the OS cannot read, at its prompt', () => {
       expect(writes()).toEqual([])
       expect(terminalShellAlone).toHaveBeenCalledTimes(2)
     })
-  })
-})
-
-// 1.63.1, David's report: the pointer sat unsent on a new Claude terminal's input line. Termpolis
-// seeds Claude through --append-system-prompt-file only when the launch recall is back within
-// PRIMER_WAIT_MS, and launchAgents (Welcome screen, command palette, restored workspace, account
-// switch) and a hand-typed `claude` never seed it. Each of those left launchPrimed false, so the
-// launch prime typed the pointer into Claude Code, which buffers keys typed while it starts and
-// hands them to its input box unsent. With Termpolis's SessionStart memory hook in the profile,
-// Claude loads its memory by itself: nothing may be typed into it.
-describe('a Claude Code with the SessionStart memory hook gets nothing typed', () => {
-  const hookOn = { success: true, data: { connected: true, primerHook: true } }
-  const hookOff = { success: true, data: { connected: true, primerHook: false } }
-  const codexAgent = { name: 'OpenAI Codex' } as any
-  afterEach(() => useTerminalStore.setState({ terminals: [] }))
-
-  it('types nothing into a Termpolis-launched Claude whose launch recall was too slow to seed it', async () => {
-    vi.useFakeTimers()
-    mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-    // aiProfiles: the recall missed PRIMER_WAIT_MS, so the command went in without the seed.
-    useTerminalStore.setState({ terminals: [{ id: 't-slow', agentCommand: 'claude', launchPrimed: false, agentLaunchPending: false } as any] })
-    renderHook(() => useAutoPrimer('t-slow', agent, 'C:\\Users\\me\\SIMPLILEARN_CONTENT', openGate()))
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect((window as any).termpolis.writeToTerminal).not.toHaveBeenCalled()
-    expect((window as any).termpolis.memoryBuildPrimer).not.toHaveBeenCalled()
-  })
-
-  it('types nothing into a Claude that launchAgents typed (no pane gate, never seeded)', async () => {
-    vi.useFakeTimers()
-    mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-    useTerminalStore.setState({ terminals: [{ id: 't-la', agentCommand: 'claude --dangerously-skip-permissions' } as any] })
-    renderHook(() => useAutoPrimer('t-la', agent, '/repo'))
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect((window as any).termpolis.writeToTerminal).not.toHaveBeenCalled()
-  })
-
-  it('types nothing into a Claude typed by hand', async () => {
-    vi.useFakeTimers()
-    mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-    const { state, gate } = liveGate({ launched: null })
-    renderHook(() => useAutoPrimer('t-hand', agent, '/repo', gate))
-    await vi.advanceTimersByTimeAsync(2000)
-    state.launched = { name: 'Claude Code' } // the user submitted `claude`
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect((window as any).termpolis.writeToTerminal).not.toHaveBeenCalled()
-  })
-
-  it('still types the pointer into a Claude whose profile has no memory hook', async () => {
-    vi.useFakeTimers()
-    mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOff) })
-    useTerminalStore.setState({ terminals: [{ id: 't-nohook', agentCommand: 'claude' } as any] })
-    renderHook(() => useAutoPrimer('t-nohook', agent, '/repo', openGate()))
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect((window as any).termpolis.writeToTerminal).toHaveBeenCalledTimes(2) // the pointer, then its Enter
-  })
-
-  it('still types the pointer into Codex, which has no such hook', async () => {
-    vi.useFakeTimers()
-    const status = vi.fn(async () => hookOn)
-    mockApi({ agentIntegrationMemoryHook: status })
-    useTerminalStore.setState({ terminals: [{ id: 't-codex', agentCommand: 'codex' } as any] })
-    renderHook(() => useAutoPrimer('t-codex', codexAgent, '/repo', { launchedAgent: () => codexAgent, draft: () => '' }))
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect((window as any).termpolis.writeToTerminal).toHaveBeenCalledTimes(2)
-    expect(status).not.toHaveBeenCalled()
-  })
-
-  it('primeOnLaunch asks about the hook only for Claude, before the boot delay', async () => {
-    const inject = vi.fn(async () => true)
-    const sleep = vi.fn(async () => {})
-    const claudeLoadsMemory = vi.fn(async () => true)
-    expect(await primeOnLaunch('t', '/p', openGate(), { inject, sleep, claudeLoadsMemory, awaiting: async () => false })).toBe(false)
-    expect(inject).not.toHaveBeenCalled()
-    expect(sleep).not.toHaveBeenCalled()
-    const codexGate: PrimerGate = { launchedAgent: () => codexAgent, draft: () => '' }
-    expect(await primeOnLaunch('t', '/p', codexGate, { inject, sleep, claudeLoadsMemory, awaiting: async () => false })).toBe(true)
-    expect(claudeLoadsMemory).toHaveBeenCalledTimes(1)
-  })
-
-  it('a compaction in an unseeded Claude with the hook types nothing', async () => {
-    vi.useFakeTimers()
-    mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-    useTerminalStore.setState({ terminals: [{ id: 't-cmp', launchPrimed: false } as any] })
-    const { result } = renderHook(() => useCompactionReprimer('t-cmp', agent, '/repo'))
-    result.current('Compacting conversation...')
-    await vi.advanceTimersByTimeAsync(5000)
-    expect((window as any).termpolis.memoryBuildPrimer).not.toHaveBeenCalled()
-    expect((window as any).termpolis.writeToTerminal).not.toHaveBeenCalled()
-  })
-
-  it('a compaction elsewhere is re-primed as before', async () => {
-    vi.useFakeTimers()
-    const status = vi.fn(async () => hookOn)
-    mockApi({ agentIntegrationMemoryHook: status })
-    useTerminalStore.setState({ terminals: [{ id: 't-cmp2', launchPrimed: false } as any] })
-    const { result } = renderHook(() => useCompactionReprimer('t-cmp2', codexAgent, '/repo'))
-    result.current('Compacting conversation...')
-    await vi.advanceTimersByTimeAsync(5000)
-    expect((window as any).termpolis.memoryBuildPrimer).toHaveBeenCalledTimes(1)
-    expect(status).not.toHaveBeenCalled()
-  })
-
-  it('reprimeAfterCompaction types nothing when the agent loads its memory itself', async () => {
-    const inject = vi.fn(async () => true)
-    expect(await reprimeAfterCompaction('t', '/p', { isLaunchPrimed: () => false, loadsMemoryItself: async () => true, inject })).toBe(false)
-    expect(inject).not.toHaveBeenCalled()
-    expect(await reprimeAfterCompaction('t', '/p', {
-      isLaunchPrimed: () => false, loadsMemoryItself: async () => false, inject, pending: async () => false, awaiting: async () => false,
-    })).toBe(true)
-  })
-
-  describe('claudeHookLoadsMemory', () => {
-    it('is false without the bridge: nothing is known about the hook', async () => {
-      // Said outright, not left to mockApi's defaults: a default that gains the method would turn this into another test.
-      mockApi({ agentIntegrationMemoryHook: undefined })
-      expect((window as any).termpolis.agentIntegrationMemoryHook).toBeUndefined()
-      expect(await claudeHookLoadsMemory()).toBe(false)
-      expect(await claudeHookLoadsMemory('t-any')).toBe(false)
-    })
-    // 1.63.1 review, Minor 2: the full status reads every agent's config on main's thread. The primer never asks it.
-    it('never falls back to the full status, which main reads synchronously', async () => {
-      const full = vi.fn(async () => ({ success: true, data: { connected: true, primerHook: true } }))
-      mockApi({ agentIntegrationMemoryHook: undefined, agentIntegrationStatus: full })
-      expect(await claudeHookLoadsMemory()).toBe(false)
-      expect(full).not.toHaveBeenCalled()
-    })
-    it('is true only when Agent Integration is connected with the memory hook on', async () => {
-      mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-      expect(await claudeHookLoadsMemory()).toBe(true)
-      mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOff) })
-      expect(await claudeHookLoadsMemory()).toBe(false)
-      mockApi({ agentIntegrationMemoryHook: vi.fn(async () => ({ success: true, data: { connected: false, primerHook: true } })) })
-      expect(await claudeHookLoadsMemory()).toBe(false)
-    })
-    // Fix round 2: a failed read used to count as "has the hook", which typed nothing into a Claude
-    // that has no other way to its memory. Only a read that says so counts now.
-    it('is false when the read fails or comes back empty: nothing is known, so the pointer is typed', async () => {
-      mockApi({ agentIntegrationMemoryHook: vi.fn(async () => ({ success: false, error: 'x' })) })
-      expect(await claudeHookLoadsMemory()).toBe(false)
-      mockApi({ agentIntegrationMemoryHook: vi.fn(async () => ({ success: true })) })
-      expect(await claudeHookLoadsMemory()).toBe(false)
-      mockApi({ agentIntegrationMemoryHook: vi.fn(async () => null) })
-      expect(await claudeHookLoadsMemory()).toBe(false)
-      mockApi({ agentIntegrationMemoryHook: vi.fn(async () => { throw new Error('ipc gone') }) })
-      expect(await claudeHookLoadsMemory()).toBe(false)
-    })
-
-    // Review Minor 1: the ledger says what Termpolis meant to install. A Claude on another account runs on that
-    // profile's settings.json, so its own row decides there; the default profile is what the ledger describes.
-    describe('on the launching account\'s profile', () => {
-      const conn = (hook: boolean) => ({ server: true, hook, allow: true })
-      const row = (over: Record<string, unknown> = {}) => ({
-        id: 'acc_w', agent: 'claude', label: 'work', profile: '/h/.claude-work', folder: '/h/.claude-work', isDefault: false, autoOffer: false, order: 2,
-        connect: true, origin: 'adopted', folderExists: true, shares: [], lastEmail: null, connection: conn(true), bypassReady: false, terminals: 0, recopyAvailable: false, ...over,
-      })
-      const put = (r: Record<string, unknown>, byHand: Record<string, boolean> = {}) => useTerminalStore.setState({
-        accountsView: { accounts: [r], preferred: {}, chooser: true, hidden: {}, integrationConnected: true, importAvailable: false, drift: [], advice: { stopFailureHooks: [], authOverrides: [] }, home: '/h' } as never,
-        accountsByHand: byHand,
-        terminals: [{ id: 't-acc', agentCommand: 'claude', agentAccountId: 'acc_w' } as any],
-      })
-      afterEach(() => useTerminalStore.setState({ accountsView: null, accountsByHand: {}, terminals: [] }))
-
-      it('is false for a Claude on an account whose profile lacks the hook, though the ledger has it on', async () => {
-        mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-        put(row({ connection: conn(false) }))
-        expect(await claudeHookLoadsMemory('t-acc')).toBe(false)
-        put(row({ connection: null, folderExists: false }))
-        expect(await claudeHookLoadsMemory('t-acc')).toBe(false)
-      })
-      it('is true for an account profile that holds the hook, and never without the ledger saying so', async () => {
-        mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-        put(row())
-        expect(await claudeHookLoadsMemory('t-acc')).toBe(true)
-        mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOff) })
-        expect(await claudeHookLoadsMemory('t-acc')).toBe(false)
-      })
-      it('goes by the ledger alone on the default profile', async () => {
-        mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-        put(row({ isDefault: true, connection: conn(false) }))
-        expect(await claudeHookLoadsMemory('t-acc')).toBe(true)
-      })
-      // Port review, Minor 1: a profile it can't tell is not taken for the default one, so the pointer is typed.
-      it('is false on a profile it cannot tell: an account changed by hand, no accounts read yet, an account that is gone', async () => {
-        mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-        put(row(), { 't-acc': true })
-        expect(await claudeHookLoadsMemory('t-acc')).toBe(false)
-        put(row())
-        useTerminalStore.setState({ accountsView: null })
-        expect(await claudeHookLoadsMemory('t-acc')).toBe(false)
-        put(row({ id: 'acc_other' }))
-        expect(await claudeHookLoadsMemory('t-acc')).toBe(false)
-      })
-      it('a launch on an account profile without the hook types the pointer', async () => {
-        vi.useFakeTimers()
-        mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-        put(row({ connection: conn(false) }))
-        renderHook(() => useAutoPrimer('t-acc', agent, '/repo', openGate()))
-        await vi.advanceTimersByTimeAsync(30_000)
-        expect((window as any).termpolis.writeToTerminal).toHaveBeenCalledTimes(2) // the pointer, then its Enter
-      })
-      it('a launch on an account profile with the hook types nothing', async () => {
-        vi.useFakeTimers()
-        mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-        put(row())
-        renderHook(() => useAutoPrimer('t-acc', agent, '/repo', openGate()))
-        await vi.advanceTimersByTimeAsync(30_000)
-        expect((window as any).termpolis.writeToTerminal).not.toHaveBeenCalled()
-      })
-      it('a compaction on an account profile without the hook is re-primed', async () => {
-        vi.useFakeTimers()
-        mockApi({ agentIntegrationMemoryHook: vi.fn(async () => hookOn) })
-        put(row({ connection: conn(false) }))
-        useTerminalStore.setState({ terminals: [{ id: 't-acc', agentAccountId: 'acc_w', launchPrimed: false } as any] })
-        const { result } = renderHook(() => useCompactionReprimer('t-acc', agent, '/repo'))
-        result.current('Compacting conversation...')
-        await vi.advanceTimersByTimeAsync(5000)
-        expect((window as any).termpolis.memoryBuildPrimer).toHaveBeenCalledTimes(1)
-      })
-      it('primeOnLaunch asks about the hook for its own terminal', async () => {
-        const claudeLoadsMemory = vi.fn(async (_id?: string) => true)
-        await primeOnLaunch('t-own', '/p', openGate(), { inject: async () => true, sleep: async () => {}, claudeLoadsMemory, awaiting: async () => false })
-        expect(claudeLoadsMemory).toHaveBeenCalledWith('t-own')
-      })
-    })
-  })
-
-  it('a launch whose status read fails still types the pointer into Claude', async () => {
-    vi.useFakeTimers()
-    const status = vi.fn(async () => { throw new Error('ipc gone') })
-    mockApi({ agentIntegrationMemoryHook: status })
-    useTerminalStore.setState({ terminals: [{ id: 't-readfail', agentCommand: 'claude' } as any] })
-    renderHook(() => useAutoPrimer('t-readfail', agent, '/repo', openGate()))
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect(status).toHaveBeenCalled()
-    expect((window as any).termpolis.writeToTerminal).toHaveBeenCalledTimes(2) // the pointer, then its Enter
-  })
-
-  it('a compaction in a Claude whose status read fails is re-primed', async () => {
-    vi.useFakeTimers()
-    const status = vi.fn(async () => ({ success: false, error: 'no handler' }))
-    mockApi({ agentIntegrationMemoryHook: status })
-    useTerminalStore.setState({ terminals: [{ id: 't-cmp-fail', launchPrimed: false } as any] })
-    const { result } = renderHook(() => useCompactionReprimer('t-cmp-fail', agent, '/repo'))
-    result.current('Compacting conversation...')
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(status).toHaveBeenCalled()
-    expect((window as any).termpolis.memoryBuildPrimer).toHaveBeenCalledTimes(1)
-  })
-
-  it('a compaction in a Claude without the hook is re-primed', async () => {
-    vi.useFakeTimers()
-    const status = vi.fn(async () => hookOff)
-    mockApi({ agentIntegrationMemoryHook: status })
-    useTerminalStore.setState({ terminals: [{ id: 't-cmp-off', launchPrimed: false } as any] })
-    const { result } = renderHook(() => useCompactionReprimer('t-cmp-off', agent, '/repo'))
-    result.current('Compacting conversation...')
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(status).toHaveBeenCalled()
-    expect((window as any).termpolis.memoryBuildPrimer).toHaveBeenCalledTimes(1)
-  })
-
-  // Port review, Minor 5: the hook is Claude Code's. A Codex with the same hook state is re-primed, and the hook is
-  // never asked about for it.
-  it('a compaction in a Codex is re-primed with the hook on, without asking about the hook', async () => {
-    vi.useFakeTimers()
-    const status = vi.fn(async () => hookOn)
-    mockApi({ agentIntegrationMemoryHook: status })
-    useTerminalStore.setState({ terminals: [{ id: 't-cmp-codex', launchPrimed: false } as any] })
-    const { result } = renderHook(() => useCompactionReprimer('t-cmp-codex', { name: 'OpenAI Codex' } as any, '/repo'))
-    result.current('Compacting conversation...')
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(status).not.toHaveBeenCalled()
-    expect((window as any).termpolis.memoryBuildPrimer).toHaveBeenCalledTimes(1)
-    expect((window as any).termpolis.writeToTerminal.mock.calls.some(([, d]: [string, string]) => d.includes('memory_primer'))).toBe(true)
-  })
-  // The agent can be gone by the time the quiet wait ends: no name is no Claude, so the hook is not asked about.
-  it('an agent that is gone when the quiet wait ends is not taken for a Claude', async () => {
-    vi.useFakeTimers()
-    const status = vi.fn(async () => hookOn)
-    mockApi({ agentIntegrationMemoryHook: status })
-    useTerminalStore.setState({ terminals: [{ id: 't-cmp-gone', launchPrimed: false } as any] })
-    const { result, rerender } = renderHook(({ a }) => useCompactionReprimer('t-cmp-gone', a, '/repo'), {
-      initialProps: { a: { name: 'Claude Code' } as any },
-    })
-    result.current('Compacting conversation...')
-    rerender({ a: null })
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(status).not.toHaveBeenCalled()
-    expect((window as any).termpolis.memoryBuildPrimer).toHaveBeenCalledTimes(1)
-  })
-
-  it('isClaudeAgent reads the agent name', () => {
-    expect(isClaudeAgent({ name: 'Claude Code' })).toBe(true)
-    expect(isClaudeAgent({ name: 'OpenAI Codex' })).toBe(false)
-    expect(isClaudeAgent(null)).toBe(false)
-    expect(isClaudeAgent({})).toBe(false)
   })
 })

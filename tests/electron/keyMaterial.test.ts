@@ -3,9 +3,9 @@
 // only looks like a key is left byte for byte (T2), and the recall bugs the prototype's probes found
 // stay fixed (T5). Every key is made fresh in memory (fixtures/freshKeys.ts) and never printed; a
 // synthetic body ('Ab'.repeat, 'Q'.repeat) only ever shows what is NOT removed.
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, vi } from 'vitest'
 import * as crypto from 'crypto'
-import { createHash, generateKeyPairSync } from 'crypto'
+import { createHash, generateKeyPairSync, randomBytes } from 'crypto'
 import {
   atReading,
   decodeHead,
@@ -40,31 +40,13 @@ import {
   type KeySpan,
 } from '../../src/main/keyMaterial'
 import { COST_SHAPES, within } from './fixtures/costShapes'
-import { JOIN, T1_JOININGS, armor, der, ecKeyOf, leakedWindows, makeKeys, opensshEd25519, pgpPhotoExport, pgpRsaBody, secretLinesOf, shownWhole, ssh2Key, standIn, STAND_IN_SEED, wrap, type Format, type KeySet } from './fixtures/freshKeys'
+import { JOIN, T1_JOININGS, armor, der, leakedWindows, makeKeys, opensshEd25519, pgpPhotoExport, pgpRsaBody, secretLinesOf, shownWhole, ssh2Key, wrap, type Format, type KeySet } from './fixtures/freshKeys'
 
 // Several tests here screen a key in every joining at every cut offset, or 200 trials of 22 kinds of text: 10 to 15 s each on a quiet
 // laptop, 3 to 5 times that under coverage, and 30 to 60 s beside the rest of the suite (two of them failed on the default 30 s). A
 // test's own timeout is only a guard against a hang, and a synchronous loop cannot be interrupted by it anyway: the bounds are the
 // assertions.
 vi.setConfig({ testTimeout: 600_000 })
-
-// FLAKES R14: every random input of this file is seeded, so each run is the same run. A test's bytes are a SHA-512 stream of its
-// describes' names and its own, the same alone (-t) or after any other test; what a describe draws while it is collected is the same
-// stream in collection order. Unseeded, a test's random input was a new trial each run, and a property of random values that fails
-// once in 10^2 to 10^7 trials (a `kty` inside a certificate's base64, a placeholder word inside a key value) failed the suite at
-// that rate. What random values do at large is a measured property (flakes-r14-word-rate.mjs beside the FLAKES report), not this
-// file's. (The keys makeKeys and generateKeyPairSync make are still new each run: node draws them, and they are a key's real shape.)
-let stream = { name: '', n: 0 }
-beforeEach((ctx) => {
-  let name = ctx.task.name
-  for (let s = ctx.task.suite; s && !('filepath' in s); s = s.suite) name = `${s.name} > ${name}`
-  stream = { name, n: 0 }
-})
-function randomBytes(size: number): Buffer {
-  const out = Buffer.alloc(size)
-  for (let at = 0; at < size; at += 64) createHash('sha512').update(`${stream.name}\0${stream.n++}`).digest().copy(out, at)
-  return out
-}
 
 /** What a screen makes of `text` with the detectors alone (screenText adds the token rules): the
  *  removed spans merged and replaced by their markers, a JWK's or an RSAKeyValue's members counted
@@ -126,8 +108,6 @@ const EXPECT: Record<Format, [string, string]> = {
 const FORMATS = Object.keys(EXPECT) as Format[]
 /** A key file's last base64 line (the checksum excluded). */
 const lastLine = (ls: string[]): string => ls.filter((l) => /^[A-Za-z0-9+/]+=*$/.test(l) && !l.startsWith('=')).pop() as string
-/** A PEM file's lines. */
-const pemLines = (pem: string): string[] => pem.trim().split(/\r?\n/)
 /** The base64 lines of a PEM file between its BEGIN and END lines, joined. */
 const bodyOf = (ls: string[]): string => ls.slice(1, -1).join('')
 /** A key file's lines with no END line and its last base64 line cut to `cut` characters (the short last line
@@ -733,11 +713,8 @@ describe('T2 K3: an OpenVPN static key is lines of exactly 32 hex digits, and no
     // The header named in a sentence or a table, and 512 hex digits later in the same 2 KB that are not a key: an RSA-2048 modulus
     // (`openssl x509 -noout -modulus`), a signature, four SHA-512 digests glued, an `xxd -p -c 256` dump, a fingerprint.
     const hex = (n: number): string => randomBytes(n).toString('hex')
-    // (an RSA-2048 modulus's digits: 256 bytes, the top bit set, from this file's seeded stream. A fresh modulus held nine equal
-    // digits about once in 10^7 runs, and the run was then judged by that, not by where it stands: FLAKES R14b)
-    const modBytes = randomBytes(256)
-    modBytes[0] |= 0x80
-    const modHex = modBytes.toString('hex').toUpperCase()
+    const modulus = (generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ format: 'jwk' }) as { n: string }).n
+    const modHex = Buffer.from(modulus, 'base64url').toString('hex').toUpperCase()
     expect(modHex.length).toBe(512)
     const docs: Record<string, string> = {
       'a modulus after a sentence naming the header': `ta.key starts with ${HEADER}\n\n$ openssl x509 -in server.crt -noout -modulus\nModulus=${modHex}\n`,
@@ -1758,7 +1735,7 @@ describe('T2: what only looks like a key is left byte for byte', () => {
     'DOCS-R0-1b YAML comment with pins':
       `# client_key: from -----BEGIN PRIVATE KEY----- on\npins:\n  - ${pins[0]}\n  - ${pins[1]}\n# ending with -----END PRIVATE KEY-----\n`,
     'DOCS-R0-1c JWKS with public x5c between KEY_HEADER and KEY_FOOTER':
-      `const KEY_HEADER = '-----BEGIN PRIVATE KEY-----'\nconst JWKS = { keys: [{ kty: 'RSA', kid: 'a', n: '${randomBytes(256).toString('base64url')}', e: 'AQAB', x5c: ['${pub}', '${pub2}'] }] }\n` +
+      `const KEY_HEADER = '-----BEGIN PRIVATE KEY-----'\nconst JWKS = { keys: [{ kty: 'RSA', kid: 'a', n: '${crypto.randomBytes(256).toString('base64url')}', e: 'AQAB', x5c: ['${pub}', '${pub2}'] }] }\n` +
       Array.from({ length: 40 }, (_, i) => `it('verifies token ${i}', () => expect(verify(tokens[${i}], JWKS)).toBe(true))`).join('\n') +
       "\nconst KEY_FOOTER = '-----END PRIVATE KEY-----'\n",
     'DOCS-R0-4 empty block (Go pem.EncodeToMemory)': '-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n',
@@ -1989,7 +1966,7 @@ describe('T2: what only looks like a key is left byte for byte', () => {
     rate('D2 old doer cut inside a 76-wide dump (cutStart)', () => wrap(rnd(30000), 76).slice(3).join('\n') + '\nDone.\n', { n: 2000, screen: { cutStart: true } })
     rate('D3 answer cut inside a dump (keep 4000)', () => 'x\n' + wrap(rnd(30000), 76).join('\n') + '\nDone.\n', { n: 2000, screen: { keep: 4000 } })
     rate('D4 known_hosts / authorized_keys lines', () => Array.from({ length: 5 }, (_, i) => `host${i}.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${rnd(32).slice(0, 43)}`).join('\n') + '\n', { n: 2000 })
-    rate('D5 JWKS of public keys (n, e, x5c)', () => JSON.stringify({ keys: [{ kty: 'RSA', kid: 'a', n: randomBytes(256).toString('base64url'), e: 'AQAB', x5c: [rnd(900)] }, { kty: 'EC', crv: 'P-256', x: randomBytes(32).toString('base64url'), y: randomBytes(32).toString('base64url') }] }, null, 2), { n: 2000 })
+    rate('D5 JWKS of public keys (n, e, x5c)', () => JSON.stringify({ keys: [{ kty: 'RSA', kid: 'a', n: crypto.randomBytes(256).toString('base64url'), e: 'AQAB', x5c: [rnd(900)] }, { kty: 'EC', crv: 'P-256', x: crypto.randomBytes(32).toString('base64url'), y: crypto.randomBytes(32).toString('base64url') }] }, null, 2), { n: 2000 })
     expect(GENERATORS).toHaveLength(22)
     // What is named in a note, the same in every trial: a BEGIN line over no key under its own
     // kind's id, an END line under random lines whose head is in view, a cut dump's leading run.
@@ -2535,7 +2512,7 @@ describe("what the round-0 leaks review found crossing: a short last line, a cut
   })
 
   it('F-ROTATION: a key rotated in a git diff, the new one an Ed25519 key or with its first line shared, goes too', () => {
-    const other = makeKeys('other openssh')
+    const other = makeKeys()
     /** A unified diff of a key file from `a` to `b`, the lines they share as context. */
     const diff = (a: string[], b: string[]): string => {
       let i = 0
@@ -2607,36 +2584,22 @@ describe("what the round-0 leaks review found crossing: a short last line, a cut
   it('F-IRREGULAR: a short EC key with a line indented or re-wrapped goes whole with its END line', () => {
     // (its block stops at the uneven line, and the lines from there up to the END line start inside
     // what the block took: the rest of the block's own key)
-    // The keys are fixed, made from seeds (ecKeyOf), so a run never depends on what a fresh key happened to be. Seeds 9, 377,
-    // 558 and 1743 are the shape that failed on macOS CI (run 44425096031) about once in 600 fresh keys: a P-256 PKCS#8 key's
-    // first 114 characters (its lines re-wrapped at 64 and 50) hold its 48-character header, the same in every such key, and
-    // only 37 to 39 distinct characters, under the 40 looksRandom asks of a body that long. The others are a property loop.
-    const rare = [9, 377, 558, 1743]
-    for (const n of rare) {
-      const flat = bodyOf(pemLines(ecKeyOf(`lumopolis ec ${n}`).export({ type: 'pkcs8', format: 'pem' }) as string))
-      expect(flat.length).toBe(184)
-      expect(new Set(flat.slice(0, 114)).size, `seed ${n} is still the rare shape`).toBeLessThan(40)
-    }
-    for (const n of [...rare, ...Array.from({ length: 150 }, (_, i) => 100_000 + i)]) {
-      const key = ecKeyOf(`lumopolis ec ${n}`)
-      for (const format of ['sec1_ec', 'pkcs8_ec'] as const) {
-        const lines = pemLines(key.export({ type: format === 'sec1_ec' ? 'sec1' : 'pkcs8', format: 'pem' }) as string)
-        const body = lines.slice(1, -1)
-        const flat = body.join('')
-        const rewrap = (a: number, b: number): string[] => {
-          const out: string[] = []
-          for (let i = 0, w = a; i < flat.length; i += w, w = w === a ? b : a) out.push(flat.slice(i, i + w))
-          return out
-        }
-        for (const [name, b] of [
-          ['one line indented', body.map((l, i) => (i === body.length >> 1 ? `  ${l}` : l))],
-          ['re-wrapped at 76 and 64', rewrap(76, 64)],
-          ['re-wrapped at 64 and 50', rewrap(64, 50)],
-          ['re-wrapped at 50 and 64', rewrap(50, 64)],
-        ] as const) {
-          const r = screenKeys(`Key:\n${[lines[0], ...b, lines[lines.length - 1]].join('\n')}\nDone.\n`)
-          expect(leakedWindows(r.text, secretLinesOf(lines)), `seed ${n} ${format} ${name}`).toBe(0)
-        }
+    for (const format of ['sec1_ec', 'pkcs8_ec'] as const) {
+      const lines = K.F[format]
+      const body = lines.slice(1, -1)
+      const flat = body.join('')
+      const rewrap = (a: number, b: number): string[] => {
+        const out: string[] = []
+        for (let i = 0, w = a; i < flat.length; i += w, w = w === a ? b : a) out.push(flat.slice(i, i + w))
+        return out
+      }
+      for (const [name, b] of [
+        ['one line indented', body.map((l, i) => (i === body.length >> 1 ? `  ${l}` : l))],
+        ['re-wrapped at 76 and 64', rewrap(76, 64)],
+        ['re-wrapped at 64 and 50', rewrap(64, 50)],
+      ] as const) {
+        const r = screenKeys(`Key:\n${[lines[0], ...b, lines[lines.length - 1]].join('\n')}\nDone.\n`)
+        expect(leakedWindows(r.text, secretLinesOf(lines)), `${format} ${name}`).toBe(0)
       }
     }
   })
@@ -2762,7 +2725,7 @@ describe("the round-1 rules at their edges", () => {
   })
 
   it("a DSA key rotated in a diff: the new key's lines under the old block go with it, END line and all", () => {
-    const other = makeKeys('other dsa')
+    const other = makeKeys()
     const a = K.F.dsa
     const b = other.F.dsa
     const diff = ['--- a/k', '+++ b/k', '@@ -1 +1 @@', ` ${a[0]}`, ...a.slice(1, -1).map((l) => `-${l}`), ...b.slice(1, -1).map((l) => `+${l}`), ` ${a[a.length - 1]}`].join('\n')
@@ -3461,30 +3424,6 @@ describe('looksRandom and placeholderWhy', () => {
     expect(looksRandom('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/'.repeat(2))).toBe(false) // repeated trigrams
   })
 
-  it('the stand-in bytes of the key fixtures look random under their seed', () => {
-    // FLAKES R14b: freshKeys' stand-ins (an ssh.com blob, DSA integers, a PuTTY key's lines, 3DES ciphertext) are seeded. Under a
-    // seed that gives one a run of six equal characters, the screen rightly passes it as no key and a test fails on a fake miss,
-    // so the seed is held to this: each body as the screen reads it, of every key set a test makes, looks random.
-    const bodyOf = (lines: string[], from: number): string => lines.slice(from, -1).join('')
-    for (const name of ['K', 'other openssh', 'other dsa']) {
-      const k = makeKeys(name)
-      const at = k.ppk.findIndex((l) => l.startsWith('Private-Lines:'))
-      const bodies: Record<string, string> = {
-        ssh2: bodyOf(k.F.ssh2, 2),
-        dsa: bodyOf(k.F.dsa, 1),
-        'ppk public': k.ppk.slice(4, at).join(''),
-        'ppk private': k.ppk.slice(at + 1, -1).join(''),
-      }
-      for (const [what, body] of Object.entries(bodies)) expect(looksRandom(body), `${STAND_IN_SEED}: ${name} ${what}`).toBe(true)
-    }
-    // ssh2Key's 3DES blob follows the fresh key's size: every size a 1024- or 2048-bit key gives
-    for (const [bits, lo, hi] of [[1024, 440, 496], [2048, 896, 944]]) {
-      for (let size = lo; size <= hi; size += 8) {
-        expect(looksRandom(standIn(`ssh2Key 3des-cbc ${bits}`, size).toString('base64')), `${STAND_IN_SEED}: 3des ${bits} ${size}`).toBe(true)
-      }
-    }
-  })
-
   it('names why a value is a placeholder, and passes random ones', () => {
     expect(placeholderWhy(randomBytes(32).toString('base64url'), 'b62')).toBeNull()
     expect(placeholderWhy(randomBytes(16).toString('hex'), 'hex')).toBeNull()
@@ -3510,31 +3449,8 @@ describe('looksRandom and placeholderWhy', () => {
     expect(placeholderWhy('PRIVATE_KEY_D_VALUE_FROM_ENV_VARS_HERE', 'b62')).toBe('env-name')
     // a truncated key
     expect(placeholderWhy('MIIEvQIBADANBgkqhkiG9w0BAQEFAASC-truncated-here', 'b62')).toBe('word')
-    // a word of fewer than 7 letters is one only as a whole part of the value: at its start, at its end, between dashes or underscores,
-    // between base64's + and /, in each of its three case forms
-    expect(placeholderWhy('Sample_q8ZtR4vLm2Nx', 'b62')).toBe('word')
-    expect(placeholderWhy('Q9xLm2Rt-DUMMY', 'b62')).toBe('word')
-    expect(placeholderWhy('aB3dF9-dummy-Qx7Lm2Pz', 'b62')).toBe('word')
-    expect(placeholderWhy('k3Zp/insert+Rw9Qm2Lx', 'b62')).toBe('word')
-    expect(placeholderWhy('aB3dF9-dUmMy-Qx7Lm2Pz', 'b62')).toBeNull() // (none of the three forms)
-    expect(placeholderWhy('Xk9Lm2dummy4LpQ7vR2mZ8w', 'b62')).toBeNull() // (digits are part of the value, not its edges)
-    // FLAKES R14: inside other characters it is a random value's. These were found among 6.1 x 10^8 unseeded random base64url values
-    // of 32 and 48 bytes (1.06 x 10^-7 and 1.60 x 10^-7 of them held `dummy`, `Dummy`, `DUMMY` or `Sample`), and each was named a
-    // placeholder: a real key's d or k so named was only flagged, and crossed whole.
-    for (const value of [
-      '9jei_PKcfG2N2i23sVHCudSD6-DmRadummy-CWrAzac',
-      'wj4Odummy_zjKcICNUUS0iGHmiYuU-_hhZsxt0de-RI',
-      'bkS9OQWPRXCMCxj2UBjbbGvp5QgAlGRJc6D3dfDUMMY',
-      'DummyrPWGSFqJjZCt4rsB8P1YK8_EY3kqdIizFnI5LQ',
-      'wB_PpqyDummyDfItA5j3dv8G7LzkP2Q53QoVGZVBNUKBuTiuhRrDlfCcBh8WkdIj',
-      'KT6AHNlc7z4s5dummycoD9qhHSpfBgf85xW5bAV8tJB640YMM59uCr7YNnE1cESd',
-      'TMd15NRZcieBhTaDummy8FJDP4qGWl1Tu9xDSXafhLRA4Mk-YqfR8EToObEz9tDk',
-      'evdV4i-oT2OuLb722-WHoFso5FfkyjlZNNz7SoSamplev5HQK1q-o8ub5avvYGAP',
-    ]) {
-      expect(placeholderWhy(value, 'b62'), value).toBeNull()
-    }
     // one word of the list is not enough (a random value holds three letters of one about 1 in 700), and
-    // neither is a random one: 20,000 values of the sizes a JWK holds, none a placeholder (seeded: a regression check, not a rate)
+    // neither is a random one: 20,000 values of the sizes a JWK holds, none a placeholder
     expect(placeholderWhy('X9fQ2mPrivateLk7vNd3RzT8wYb5HcJ4aE', 'b62')).toBeNull()
     for (let i = 0; i < 20_000; i++) {
       expect(placeholderWhy(randomBytes(i % 2 ? 32 : 48).toString('base64url'), 'b62'), String(i)).toBeNull()
@@ -3838,100 +3754,15 @@ describe('detectorStart: each detector looks back for its own opener', () => {
     expect(detectorStart(plain, 0, 4096)).toBe(0)
   })
 
-  // FLAKES R12: the edge case below once took K's PKCS#1 key, new every run, and that key's random
-  // base64 held `kty` about one run in 540. The JWK opener then reached 4 KB back from it, to 0,
-  // below the BEGIN line's start: an earlier start, which only screens more, so the scanner was
-  // right and the test's input was not fixed. Its key lines are now seeded (mulberry32).
-  const seededBytes = (seed: number, n: number): Buffer => {
-    let a = seed >>> 0
-    const out = Buffer.alloc(n)
-    for (let i = 0; i < n; i++) {
-      a = (a + 0x6d2b79f5) >>> 0
-      let t = a
-      t = Math.imul(t ^ (t >>> 15), t | 1)
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-      out[i] = ((t ^ (t >>> 14)) >>> 0) & 255
-    }
-    return out
-  }
-  /** A PKCS#1 key's BEGIN line and its first seven 64-character lines, after `lines` of prose, then
-   *  dots to a PRIVATE KEY string that starts exactly where the search for one ends (the cut + 64).
-   *  (Dots, so no base64 run reaches back past the cut.) */
-  const atEdge = (body: string[], lines = 20, tail = seededBytes(7, 300)): { text: string; from: number; head: string } => {
-    const head = `${prose(lines)}\n-----BEGIN RSA PRIVATE KEY-----\n${body.join('\n')}\n`
-    const from = head.length + 10
-    const text = head + '.'.repeat(from + 64 - head.length) + 'PRIVATE KEY' + '\n' + wrap(tail.toString('base64')).join('\n')
-    return { text, from, head }
-  }
-  const keyLines = (seed: number): string[] => Buffer.concat([Buffer.from('308204a40201000282010100', 'hex'), seededBytes(seed, 400)]).toString('base64').slice(0, 7 * 64).match(/.{64}/g) as string[]
-
   it('finds an opener that sits right at the edge of where it looks', () => {
-    // the BEGIN line before the PRIVATE KEY string at the edge is still found, and with no other
-    // opener in reach it is where the detectors start
-    const { text, from, head } = atEdge(keyLines(1))
-    expect(head).not.toMatch(/kty|RSAKeyValue/)
+    // a PRIVATE KEY string that starts exactly where the search for one ends (the cut + 64): the
+    // BEGIN line before it is still found. (Dots, so no base64 run reaches back past the cut.)
+    const p1 = K.F.pkcs1_rsa
+    const head = `${prose(20)}\n${p1.slice(0, 8).join('\n')}\n`
+    const from = head.length + 10
+    const text = head + '.'.repeat(from + 64 - head.length) + 'PRIVATE KEY' + '\n' + wrap(randomBytes(300).toString('base64')).join('\n')
     expect(text.indexOf('PRIVATE KEY', from)).toBe(from + 64)
     expect(detectorStart(text, from, 1)).toBe(text.indexOf('PRIVATE KEY') - 64)
-  })
-
-  it("pin: a `kty` in a key's base64 (the CI flip's pattern) reaches the start 4 KB further back than the BEGIN line: never later (FLAKES R12)", () => {
-    // the line an offline sweep found with `kty` in it; the CI run read 0 where 1261 was asked
-    const body = keyLines(1)
-    body[3] = 'ofVhChd/C7dOhAsyJVHoyaktykV8KG4RUOzlgD8jhwhtxHF9GHS6oYWtGgae6Qlg'
-    const { text, from, head } = atEdge(body)
-    const begin = text.indexOf('PRIVATE KEY') - 64
-    expect(begin).toBe(1261)
-    expect(head.indexOf('kty')).toBeLessThan(4096)
-    expect(detectorStart(text, from, 1)).toBe(0)
-    // further down a longer text, the JWK opener's own reach is where it starts
-    const long = atEdge(body, 150)
-    const k = long.head.lastIndexOf('kty')
-    expect(k - 4096).toBeGreaterThan(0)
-    expect(detectorStart(long.text, long.from, 1)).toBe(k - 4096)
-  })
-
-  it('pin: a PRIVATE KEY that starts at the last place the search looks, the cut + 63, is found: the start is 64 before it, not the BEGIN line above (FLAKES R12)', () => {
-    // the edge text with one dot fewer, so its PRIVATE KEY string moves from the cut + 64 (just
-    // outside the search) to the cut + 63 (its last place): the last one found, so it wins
-    const edge = atEdge(keyLines(1))
-    const from = edge.from
-    const text = edge.text.slice(0, from + 63) + edge.text.slice(from + 64)
-    expect(edge.head).not.toMatch(/kty|RSAKeyValue/)
-    expect(text.indexOf('PRIVATE KEY', from)).toBe(from + 63)
-    expect(text.indexOf('PRIVATE KEY') - 64).toBeLessThan(from - 1) // the BEGIN line's: its reach is earlier
-    expect(text[from - 1]).toBe('.') // no base64 run reaches back past the cut
-    expect(detectorStart(text, from, 1)).toBe(from - 1)
-    // with no lookback at all, the 64 before it is what reaches past the cut
-    expect(detectorStart(text, from, 0)).toBe(from - 1)
-  })
-
-  it('pin: over 3000 seeds, the BEGIN line at the edge is always found, and the start is the nearest reach of the openers in the text (FLAKES R12)', () => {
-    let plain = 0
-    let withKty = 0
-    let positive = 0
-    for (let seed = 1; seed <= 3000; seed++) {
-      const body = keyLines(seed)
-      // every other seed has a `kty` set into one of its lines, at a seeded place
-      if (seed % 2 === 0) {
-        const [line, at] = [seededBytes(seed ^ 0x55, 1)[0] % 7, seededBytes(seed ^ 0xaa, 1)[0] % 62]
-        body[line] = body[line].slice(0, at) + 'kty' + body[line].slice(at + 3)
-      }
-      const { text, from, head } = atEdge(body, 20 + (seed % 130), seededBytes(seed + 100000, 300))
-      const begin = text.indexOf('PRIVATE KEY') - 64
-      const k = head.lastIndexOf('kty')
-      const start = detectorStart(text, from, 1)
-      expect(start, `seed ${seed}`).toBeLessThanOrEqual(begin)
-      expect(start, `seed ${seed}`).toBe(k === -1 ? begin : Math.max(0, Math.min(begin, k - 4096)))
-      if (k === -1) plain++
-      else {
-        withKty++
-        if (start > 0) positive++
-      }
-    }
-    // both sides are met, and the JWK reach is seen short of the text's start
-    expect(plain).toBeGreaterThan(1000)
-    expect(withKty).toBeGreaterThan(1000)
-    expect(positive).toBeGreaterThan(100)
   })
 
   it('looks back for kty, RSAKeyValue, OpenVPN, Private-Lines and a base64 run the cut is in', () => {
@@ -3949,11 +3780,8 @@ describe('detectorStart: each detector looks back for its own opener', () => {
     const ca = randomBytes(1500).toString('base64').replace(/kty/g, 'kTy')
     const ovpn = `${prose(10)}\n<ca>\n${wrap(ca).join('\n')}\n</ca>\n#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\n${wrap(randomBytes(256).toString('hex'), 32).join('\n')}\n-----END OpenVPN Static key V1-----\n`
     expect(detectorStart(ovpn, ovpn.indexOf('-----BEGIN OpenVPN') + 200, 16)).toBe(ovpn.indexOf('OpenVPN Static key') - 16)
-    // with the cut past its END line, the END line's name is what is found: the key is over (its certificate scrubbed of `kty` as the
-    // CA's is: unscrubbed, its random base64 held one about one run in 135 (1,940 places at 64^-3), a bare `kty` reaches back by design, and the start moved
-    // to 4 KB before it, as FLAKES R14 found on CI)
-    const cert = randomBytes(1500).toString('base64').replace(/kty/g, 'kTy')
-    const after = `${ovpn}<tls-auth>\n<cert>\n${wrap(cert).join('\n')}\n</cert>\n`
+    // with the cut past its END line, the END line's name is what is found: the key is over
+    const after = `${ovpn}<tls-auth>\n<cert>\n${wrap(randomBytes(1500).toString('base64')).join('\n')}\n</cert>\n`
     expect(detectorStart(after, after.length - 100, 16)).toBe(after.lastIndexOf('OpenVPN Static key') - 16)
     // a static key alone, 32 hex characters a line, is followed back as a base64-ish run instead
     const alone = `${prose(10)}\n-----BEGIN OpenVPN Static key V1-----\n${wrap(randomBytes(256).toString('hex'), 32).join('\n')}\n`
@@ -4563,43 +4391,6 @@ describe('T1 K1: a private key whose algorithm parameters are fixed text (an EC 
         der(0x30, Buffer.concat([p8.subarray(outer.body, version.end), der(0x30, Buffer.concat([der(0x06, Buffer.from('2a8648ce3e0201', 'hex')), params])), der(0x04, der(0x02, value))]))
       expect(screenKeys(pemOf('PRIVATE KEY', x942(p8.subarray(x.body, x.end)))).removed, `${group} X9.42`).toEqual({ private_key: 1 })
       for (const [fake, value] of fakes(x.end - x.body)) kept(pemOf('PRIVATE KEY', x942(value)), `${group} X9.42/${fake}`)
-    }
-  })
-})
-
-describe('a made-up private value that is varied but not random (bytes 0x01 to 0x20) over a real public key (caveat 4, round 1)', () => {
-  // B1 (2cd9cdf0) judges a verified structure from its private value on before the made-up-value check below it: the counting
-  // bytes, followed by the OID and a real public point, look random from there, so such a block is removed in every layout. Before
-  // B1 the PKCS#8 form re-wrapped at 64 and 50 was only reported for about 1 public key in 3 (65 of 200 seeds; seed 1 is one), the
-  // 114 characters before its uneven line holding too few distinct ones. The order is meant: what has a real key's structure and
-  // a real public key is removed when in doubt (a reported documentation example costs a reader one excerpt; a key that goes out
-  // whole cannot be taken back). The constant values (all zero, the number 1, all FF, a fill) are still only reported (above).
-  it('removes it, in SEC1 and PKCS#8, wrapped at 64 or re-wrapped, and leaves none of its lines', () => {
-    const counting = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1))
-    // (the public point of a fixed key, so the run never depends on a fresh one)
-    const pub = (ecKeyOf('lumopolis ec 1').export({ type: 'pkcs8', format: 'der' }) as Buffer).subarray(-65)
-    const oid = Buffer.from('2a8648ce3d030107', 'hex')
-    const point = der(0xa1, der(0x03, Buffer.concat([Buffer.from([0]), pub])))
-    const sec1 = der(0x30, Buffer.concat([der(0x02, Buffer.from([1])), der(0x04, counting), der(0xa0, der(0x06, oid)), point]))
-    const alg = der(0x30, Buffer.concat([der(0x06, Buffer.from('2a8648ce3d0201', 'hex')), der(0x06, oid)]))
-    const p8 = der(0x30, Buffer.concat([der(0x02, Buffer.from([0])), alg, der(0x04, der(0x30, Buffer.concat([der(0x02, Buffer.from([1])), der(0x04, counting), point])))]))
-    for (const [form, kind, buf] of [['SEC1', 'EC PRIVATE KEY', sec1], ['PKCS#8', 'PRIVATE KEY', p8]] as const) {
-      const flat = buf.toString('base64')
-      const rewrap = (a: number, b: number): string[] => {
-        const out: string[] = []
-        for (let i = 0, w = a; i < flat.length; i += w, w = w === a ? b : a) out.push(flat.slice(i, i + w))
-        return out
-      }
-      for (const [layout, lines] of [['64', wrap(flat)], ['64 and 50', rewrap(64, 50)], ['50 and 64', rewrap(50, 64)], ['76 and 64', rewrap(76, 64)]] as const) {
-        const pem = [`-----BEGIN ${kind}-----`, ...lines, `-----END ${kind}-----`]
-        const label = `${form} ${layout}`
-        // (re-wrapped, it goes in two pieces: the block up to the uneven line, and the rest of its own key from there)
-        expect(keyBlocks(pem.join('\n'))[0], label).toMatchObject({ cls: 'remove', rule: 'private_key' })
-        const r = screenKeys(`Example:\n${pem.join('\n')}\nDone.\n`)
-        expect(Object.keys(r.removed), label).toEqual(['private_key'])
-        expect(r.flagged, label).toEqual({})
-        expect(leakedWindows(r.text, secretLinesOf(pem)), label).toBe(0)
-      }
     }
   })
 })

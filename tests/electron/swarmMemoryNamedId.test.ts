@@ -5,7 +5,7 @@
 // search answered with transcript lines that QUOTE the id, and never with the note itself. A search that sets `namedIds`
 // (only the MCP memory_search door and the Memory panel's search) puts an id named in its query first, in the order named,
 // ahead of the ranked rows; at most 10 ids are taken. A named note obeys the scope the caller set, as a ranked row does, and
-// never crosses the project; a note filed under no project is found under any project scope but a strict one. Every other
+// never crosses the project; a note filed under no project is found under any project scope. Every other
 // caller ranks an id like any other text. Every row a normal read leaves out (deleted, entity stub, downvoted, superseded,
 // held-back lesson, another project's imported note) stays out; a retracted note is dropped by the read path's correction
 // overlay, which re-sorts by score.
@@ -26,6 +26,7 @@ import {
   memoryRelated,
   _resetForTests,
   _setEmbeddingsAvailable,
+  memoryNoteById,
 } from '../../src/main/swarmMemory'
 import { emptyOverlay, applyCorrection, applyOverlayToRecall } from '../../src/main/memoryCorrection'
 import { withoutCandidates } from '../../src/main/lessonSubstance'
@@ -238,31 +239,18 @@ describe('only a search that asks for it looks a named id up (1.63.3 round 2)', 
     expect(res.map((r) => r.id)).toContain(echo)
   })
 
-  it("the label search (strictProject, kind decision) never takes in another project's note through its id", async () => {
+  it("a project + kind decision search (main's label scope, less strictProject) never takes in another project's note through its id", async () => {
     const alpha = path.join(tmpDir, 'alpha')
     const beta = path.join(tmpDir, 'beta')
     const foreign = await memoryWrite({ agentId: 'term-1', kind: 'decision', content: 'use the blue palette for maps', project: beta })
     const other = await memoryWrite({ agentId: 'term-1', kind: 'note', content: 'use the red palette for maps', project: alpha })
     const own = await memoryWrite({ agentId: 'term-1', kind: 'decision', content: 'keep labels short in alpha', project: alpha })
-    const label = { project: alpha, strictProject: true, rerank: false, kind: 'decision', limit: 5 }
+    const label = { project: alpha, kind: 'decision' as const, limit: 5 }
     for (const q of [foreign.id, other.id, `${foreign.id} ${other.id}`]) {
       expect((await memorySearch({ ...label, query: q })).map((r) => r.id)).toEqual([])
       expect((await byId({ ...label, query: q })).map((r) => r.id)).toEqual([]) // the same scope holds when it is asked for
     }
     expect((await byId({ ...label, query: own.id })).map((r) => r.id)).toEqual([own.id])
-  })
-
-  it('the strict label scope leaves out a note with no key and a note with no project, even when it is named', async () => {
-    const alpha = path.join(tmpDir, 'alpha')
-    const legacy = await memoryWrite({ agentId: 'term-1', kind: 'decision', content: 'use the red palette for maps', project: 'alpha' })
-    const loose = await memoryWrite({ agentId: 'term-1', kind: 'decision', content: 'use the green palette for maps' })
-    expect(legacy.projectKey).toBeUndefined()
-    const label = { project: alpha, strictProject: true, rerank: false, kind: 'decision', limit: 5 }
-    for (const q of [legacy.id, loose.id]) {
-      expect((await memorySearch({ ...label, query: q })).map((r) => r.id)).toEqual([])
-      expect((await byId({ ...label, query: q })).map((r) => r.id)).toEqual([])
-    }
-    expect((await byId({ query: loose.id, project: alpha, kind: 'decision', limit: 5 }))[0]?.id).toBe(loose.id) // not strict: found
   })
 
   it('related memories over content that quotes ids rank as the same content without them', async () => {
@@ -340,12 +328,33 @@ describe("the relay's real case: the old session's handoff is found by the new s
     await relay(cwd.toLowerCase(), cwd)
   })
 
-  it.runIf(process.platform === 'win32')('Windows: one session spells the folder by its 8.3 short name', async () => {
+  // On 1.63.x a short and a long spelling of one folder are two keys for every scoped search (no 8.3 expansion before 2.0;
+  // hotfix-1633-known-limits.md). In one terminal both sessions are given the same spelling, which is what is pinned here.
+  it.runIf(process.platform === 'win32')('Windows: both sessions spell the folder by its 8.3 short name, or one passes none', async () => {
     const short = cwd.replace('Project Folder With Long Name', 'PROJEC~1')
     const spelled = fs.existsSync(short) ? short : cwd // 8.3 names may be off for this volume
-    expect(projectKeyOf(cwd)).toBeTruthy()
-    await relay(cwd, spelled)
-    await relay(spelled, cwd)
+    expect(projectKeyOf(spelled)).toBeTruthy()
     await relay(spelled, spelled)
+    await relay(spelled, undefined)
+    await relay(undefined, spelled)
+  })
+})
+
+// 1.63.6 (AUTORELAY): the automatic fresh session reads the handoff note by its id, with no search at all.
+describe('memoryNoteById', () => {
+  it('gives the note of exactly that id, with its time and writer', async () => {
+    const { note, echo } = await handoffAndEcho()
+    const got = memoryNoteById(note)
+    expect(got).toEqual({ content: HANDOFF, ts: expect.any(Number), agentId: 'term-1' })
+    expect(memoryNoteById(echo)?.content).toBe(`assistant: ${note}`)
+  })
+
+  it('gives null for an unknown, empty or deleted id', async () => {
+    const { note } = await handoffAndEcho()
+    expect(memoryNoteById('mem-1-1-abcdef')).toBeNull()
+    expect(memoryNoteById('')).toBeNull()
+    expect(memoryNoteById(7 as unknown as string)).toBeNull()
+    await memoryDelete(note)
+    expect(memoryNoteById(note)).toBeNull()
   })
 })

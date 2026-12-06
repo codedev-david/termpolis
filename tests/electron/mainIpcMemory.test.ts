@@ -50,8 +50,7 @@ const {
     watch: vi.fn(() => ({ close: vi.fn() })),
     // The code-graph sweep MUST read through this, not readFileSync — see the reader tests below.
     // The saved-notes record is read and written through these too (claudeNotesIngest.ts fileManifest), off the main thread.
-    // The indexer's recheck markers are asked for with access (a missing one is ENOENT) and recorded with writeFile, off the main thread.
-    promises: { readFile: vi.fn(async () => '{}'), writeFile: vi.fn(async () => {}), rename: vi.fn(async () => {}), unlink: vi.fn(async () => {}), readdir: vi.fn(async () => []), stat: vi.fn(async () => ({ isDirectory: () => false })), access: vi.fn(async (_p: string): Promise<void> => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) }) },
+    promises: { readFile: vi.fn(async () => '{}'), writeFile: vi.fn(async () => {}), rename: vi.fn(async () => {}), unlink: vi.fn(async () => {}), readdir: vi.fn(async () => []) },
   }
   return {
     mockShowOpenDialog: vi.fn(),
@@ -64,10 +63,6 @@ const {
 })
 
 vi.mock('fs', () => ({ ...fsMock, default: fsMock }))
-vi.mock('node:fs/promises', async (importOriginal) => ({
-  ...await importOriginal<typeof import('node:fs/promises')>(),
-  realpath: vi.fn(async (p: string) => p.endsWith('/outside.ts') ? '/outside.ts' : p),
-}))
 
 vi.mock('electron', () => ({
   app: {
@@ -115,9 +110,6 @@ vi.mock('../../src/main/terminalManager', () => ({
   spawnTerminal: vi.fn(), killTerminal: vi.fn(), writeToTerminal: vi.fn(),
   resizeTerminal: vi.fn(), killAll: vi.fn(), whenTerminalsExit: vi.fn(() => Promise.resolve()), runningShellCount: vi.fn(() => 0), getTerminalCwd: vi.fn(), getTerminalCwdAsync: vi.fn(async () => ''), getTerminalPid: vi.fn(),
   computeWindowsPty: vi.fn(() => ({})),
-  hasTerminal: vi.fn((id: string) => id === 'pty-1'),
-  // #29: pty-1 a zsh long started, pty-2 a bash.
-  terminalLumopolis: vi.fn((id: string) => (id === 'pty-1' ? { way: 'reports', startedAt: 0 } : id === 'pty-2' ? { way: 'defined', startedAt: 0 } : null)),
 }))
 vi.mock('../../src/main/sessionStore', () => ({ loadSession: vi.fn(() => ({ terminals: [] })), loadRestoreSession: vi.fn(() => ({ terminals: [] })), saveSession: vi.fn() }))
 vi.mock('../../src/main/historyStore', () => ({ appendCommand: vi.fn(), searchHistory: vi.fn(() => []), primeHistory: vi.fn(async () => {}) }))
@@ -170,7 +162,6 @@ const mem = vi.hoisted(() => ({
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn(() => 'host'),
-  onMemoryChanged: vi.fn(() => () => {}),
   memoryHostPid: vi.fn(() => 4242),
   // The graph lives in the memory process with the store — so these are ASYNC, like every other
   // proxied read. They were the last thing still being read from the in-main module (a singleton
@@ -266,91 +257,18 @@ const cg = vi.hoisted(() => ({
   initCodeGraph: vi.fn(),
   buildCodeGraph: vi.fn(async () => ({ symbols: 12, edges: 5 })),
   reindexWatchedChange: vi.fn(),
-  exploreOrWaiting: vi.fn(() => ({ symbols: [] })),
+  codeExplore: vi.fn(() => ({ symbols: [] })),
   codeCallers: vi.fn(() => [{ name: 'caller' }]),
   codeCallees: vi.fn(() => [{ name: 'callee' }]),
   codeImpact: vi.fn(() => [{ name: 'a' }, { name: 'b' }]),
   codeSymbols: vi.fn(() => [{ name: 'sym' }]),
   codeGraphStats: vi.fn(() => ({ symbols: 3, edges: 1 })),
   graphKeyForRoot: vi.fn((r: string) => `key:${r}`),
-  graphSnapshot: vi.fn((_key: string, _root: string) => ({ files: ['a.ts'] as string[], symbols: [], edges: [] }) as any),
-  graphSweeping: vi.fn((_key: string) => false),
-  graphStale: vi.fn((_key: string) => false),
-  graphLoaded: vi.fn(async (_key: string, _ms: number) => true),
-  openedInPane: vi.fn(async (_root: string) => {}),
-  activateAfter: vi.fn((_root: string) => vi.fn(async () => {})),
-  oneFolder: vi.fn(async (_a: string, _b: string) => false),
-  GRAPH_LOAD_WAIT_MS: 3000,
   resolveCodeRefs: vi.fn(() => [{ symbol: 'foo', file: 'a.ts' }]),
   resolveToken: vi.fn(() => ({ symbols: [{ id: 's1', name: 'foo', file: 'a.ts', extra: 'dropped' }], files: ['a.ts'] })),
   ALL_REPOS: '__ALL_REPOS__',
 }))
 vi.mock('../../src/main/codeGraph', () => cg)
-
-// Lumopolis: the world client is a stub that keeps the options index.ts built it with, so the
-// wiring (head, snapshot, labelling call, token-proxy env) can be driven here without a utility process.
-const world = vi.hoisted(() => ({
-  opts: null as any,
-  client: {
-    get: vi.fn(async (_root: string) => null as unknown),
-    compile: vi.fn(async (_root: string) => ({ projectKey: 'k' }) as unknown),
-    relayout: vi.fn(async (_root: string) => ({ projectKey: 'k' }) as unknown),
-    notifyChanged: vi.fn(),
-    hasWorld: vi.fn(async (_root: string) => true),
-    snapshotFromFiles: vi.fn(async (root: string) => ({ root, files: ['h.ts'], symbols: [], callEdges: [], fileImports: { 'h.ts': [] } }) as any),
-    whenCompiled: vi.fn(async (_root: string) => {}),
-    read: vi.fn(async (_root: string, _q: unknown) => ({ items: [], evidence: [] }) as unknown),
-    onProgress: vi.fn(() => () => {}),
-    onUpdated: vi.fn(() => () => {}),
-    applySettings: vi.fn(),
-    dispose: vi.fn(),
-  },
-  llm: vi.fn(async (_prompt: string) => 'labels' as string | null),
-  makeWorldLlm: vi.fn(),
-  cheapModelFor: vi.fn(() => 'haiku'),
-  execCapture: vi.fn(async (_bin: string, _args: string[], _opts?: any) => ({ stdout: 'out', stderr: '' }) as any),
-  runHeadless: vi.fn(async (_req: any, _deps?: any) => ({ ok: true }) as any),
-  /** When set, stands in for the token proxy's launch env (otherwise the real getProxyEnv answers). */
-  proxyEnv: null as null | ((...a: unknown[]) => Record<string, string> | null),
-}))
-vi.mock('../../src/main/headroomProxy/proxySupervisor', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('../../src/main/headroomProxy/proxySupervisor')>()
-  return {
-    ...orig,
-    getProxyEnv: (...a: Parameters<typeof orig.getProxyEnv>) => (world.proxyEnv ? world.proxyEnv(...a) : orig.getProxyEnv(...a)),
-  }
-})
-vi.mock('../../src/main/world/worldClient', () => ({
-  createWorldClient: (_spawn: unknown, opts: unknown) => {
-    world.opts = opts
-    return world.client
-  },
-}))
-/** The one source registry main makes, so a test can say what it holds without writing the user-data folder. */
-const sourcesReg = vi.hoisted(() => ({ reg: null as null | import('../../src/main/world/sources').SourceRegistry }))
-vi.mock('../../src/main/world/sources', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('../../src/main/world/sources')>()
-  return {
-    ...orig,
-    createSourceRegistry: (...a: Parameters<typeof orig.createSourceRegistry>) => (sourcesReg.reg = orig.createSourceRegistry(...a)),
-  }
-})
-vi.mock('../../src/main/world/label', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/main/world/label')>()),
-  makeWorldLlm: (...a: unknown[]) => {
-    world.makeWorldLlm(...a)
-    return world.llm
-  },
-  cheapModelFor: world.cheapModelFor,
-}))
-vi.mock('../../src/main/procClient', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/main/procClient')>()),
-  execCaptureOffThread: (bin: string, args: string[], opts?: unknown) => world.execCapture(bin, args, opts),
-}))
-vi.mock('../../src/main/headlessExec', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/main/headlessExec')>()),
-  runHeadless: (req: unknown, deps?: unknown) => world.runHeadless(req, deps),
-}))
 
 const ledger = vi.hoisted(() => ({
   initMetrics: vi.fn(),
@@ -369,7 +287,6 @@ const mneme = vi.hoisted(() => ({
   runConversationIngest: vi.fn(async () => ({ chunksWritten: 4, truncated: false })),
   runCodeIngest: vi.fn(async () => ({ filesIndexed: 2 })),
   discoverRepoFiles: vi.fn(() => ['a.ts']),
-  repoListingNotes: vi.fn((): { nested: string[] } | null => null),
   // codeWatch
   ensureRepoWatch: vi.fn(), stopRepoWatches: vi.fn(), fsBackedWatchDeps: vi.fn(() => ({ watch: vi.fn() })),
   // brainIpc
@@ -413,11 +330,7 @@ vi.mock('../../src/main/memoryIndexer', () => ({ startIndexer: mockStartIndexer,
 vi.mock('../../src/main/conversationIngest', () => ({
   runConversationIngest: mneme.runConversationIngest, setExtraTranscriptRoots: vi.fn(), isInTranscriptRoot: vi.fn(() => false),
 }))
-// The rest of codeIngest is the real one: the real code graph (WP6 W4-4's end-to-end test) reads files through it.
-vi.mock('../../src/main/codeIngest', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/main/codeIngest')>()),
-  runCodeIngest: mneme.runCodeIngest, discoverRepoFiles: mneme.discoverRepoFiles, repoListingNotes: mneme.repoListingNotes,
-}))
+vi.mock('../../src/main/codeIngest', () => ({ runCodeIngest: mneme.runCodeIngest, discoverRepoFiles: mneme.discoverRepoFiles }))
 vi.mock('../../src/main/codeWatch', () => ({
   ensureRepoWatch: mneme.ensureRepoWatch, stopRepoWatches: mneme.stopRepoWatches, fsBackedWatchDeps: mneme.fsBackedWatchDeps,
 }))
@@ -531,14 +444,9 @@ let recheckModule: typeof import('../../src/main/mnemeLessonRecheck')
 let auditInit: unknown[] | undefined
 /** The quit handler index.ts registers at startup: it tears the module down, so only the LAST describe of this file fires it. */
 let onBeforeQuit: (() => void) | undefined
-/** How often index.ts told the world host the settings during startup (they load off the main thread). */
-let settingsAppliedAtStart = 0
 
 beforeAll(async () => {
   vi.resetModules()
-  // userData here is the shared temp folder: a world-settings.json left by an earlier run (its last
-  // queued write can land after a test changed the agent) must not seed this one.
-  await require('fs/promises').rm(require('path').join(USER_DATA, 'world-settings.json'), { force: true })
   await import('../../src/main/index')
   auditInit = mneme.initMemoryAudit.mock.calls[0]
   onBeforeQuit = ((await import('electron')) as any).app.on.mock.calls.find((c: unknown[]) => c[0] === 'before-quit')?.[1]
@@ -548,11 +456,6 @@ beforeAll(async () => {
   // The recheck markers remember what the disk said at the first look of a launch; each test here is a new launch.
   recheckModule = await import('../../src/main/mnemeLessonRecheck')
   await new Promise((resolve) => setTimeout(resolve, 50))
-  // The settings file is read off the main thread; on a busy machine that takes longer than the 50 ms above. Wait
-  // for the read itself (up to 5 s), so a slow disk is never mistaken for a host that was not told; a host never
-  // told still fails the test below with 0.
-  await vi.waitFor(() => { if (world.client.applySettings.mock.calls.length === 0) throw new Error('settings not applied yet') }, { timeout: 5000, interval: 10 }).catch(() => undefined)
-  settingsAppliedAtStart = world.client.applySettings.mock.calls.length
   mcp = mockStartMcpServer.mock.calls[0]?.[0]
   indexer = mockStartIndexer.mock.calls[0]?.[0]
 
@@ -614,15 +517,13 @@ beforeEach(() => {
   graph.graphStats.mockReturnValue({ nodes: 0, edges: 0 })
   primer.buildContextPrimer.mockResolvedValue(null)
   cg.buildCodeGraph.mockResolvedValue({ symbols: 12, edges: 5 })
-  cg.exploreOrWaiting.mockReturnValue({ symbols: [] })
+  cg.codeExplore.mockReturnValue({ symbols: [] })
   cg.codeCallers.mockReturnValue([{ name: 'caller' }])
   cg.codeCallees.mockReturnValue([{ name: 'callee' }])
   cg.codeImpact.mockReturnValue([{ name: 'a' }, { name: 'b' }])
   cg.codeSymbols.mockReturnValue([{ name: 'sym' }])
   cg.codeGraphStats.mockReturnValue({ symbols: 3, edges: 1 })
   cg.graphKeyForRoot.mockImplementation((r: string) => `key:${r}`)
-  cg.activateAfter.mockImplementation((_root: string) => vi.fn(async () => {}))
-  cg.oneFolder.mockReset().mockImplementation(async () => false)
   cg.resolveCodeRefs.mockReturnValue([{ symbol: 'foo', file: 'a.ts' }])
   cg.resolveToken.mockReturnValue({ symbols: [{ id: 's1', name: 'foo', file: 'a.ts', extra: 'dropped' }], files: ['a.ts'] })
   ledger.metricsSummary.mockReturnValue({ recalls: 1 })
@@ -658,7 +559,6 @@ beforeEach(() => {
   fsMock.readFileSync.mockReturnValue('{}')
   fsMock.readdirSync.mockReturnValue([])
   fsMock.existsSync.mockReturnValue(false)
-  fsMock.promises.access.mockImplementation(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) })
   fsMock.statSync.mockReturnValue({ mtimeMs: Date.now(), size: 0, isDirectory: () => false, isFile: () => true })
   fsMock.writeFileSync.mockImplementation(() => {})
   fsMock.unlinkSync.mockImplementation(() => {})
@@ -670,14 +570,6 @@ const metricsOfType = (t: string) => ledger.recordMetric.mock.calls.map((c) => c
 // ===========================================================================
 // memory:write
 // ===========================================================================
-
-/** The text of a recheck marker as it landed: written whole to a temp file beside it, then renamed onto it (markerFs). */
-function markerLanded(file: string): string | undefined {
-  const tmp = fsMock.promises.rename.mock.calls.map((c) => c as unknown[]).find((c) => c[1] === file)?.[0]
-  const wrote = fsMock.promises.writeFile.mock.calls.map((c) => c as unknown[]).find((c) => c[0] === tmp)
-  return wrote === undefined ? undefined : String(wrote[1])
-}
-
 describe('memory:write', () => {
   it('writes the entry and returns it', async () => {
     mem.memoryWrite.mockResolvedValueOnce({ id: 'e9', memoryType: 'procedural' })
@@ -732,7 +624,7 @@ describe('memory:search', () => {
     const r = await invoke('memory:search', { query: 'flaky test', limit: 3, agentId: 'codex', kind: 'lesson', taskId: 't1' })
     expect(r).toEqual({ success: true, data: [{ id: 'h1', score: 0.9 }] })
     expect(mem.memorySearch).toHaveBeenCalledWith({
-      query: 'flaky test', limit: 3, agentId: 'codex', kind: 'lesson', taskId: 't1', namedIds: true, lane: 'interactive',
+      query: 'flaky test', limit: 3, agentId: 'codex', kind: 'lesson', taskId: 't1', namedIds: true,
     })
   })
 
@@ -744,13 +636,6 @@ describe('memory:search', () => {
     const r = await invoke('memory:search', { query: NAMED_NOTE })
     expect(r.success).toBe(true)
     expect(r.data[0]).toMatchObject({ id: NAMED_NOTE, score: 1 })
-  })
-
-  it('rides the interactive lane: a person is waiting on a search from the UI (WPA fix I5)', async () => {
-    mem.memorySearch.mockResolvedValueOnce([])
-    await invoke('memory:search', { query: 'q' })
-    expect(mem.memorySearch).toHaveBeenCalledTimes(1)
-    expect(mem.memorySearch.mock.calls[0][0]).toMatchObject({ lane: 'interactive' })
   })
 
   it('records a recall metric carrying the hit count and top score', async () => {
@@ -1138,9 +1023,7 @@ describe('memory:ingest-conversations', () => {
   it('wires the ingest deps to the real store, stamping ingest-authored edges', async () => {
     await invoke('memory:ingest-conversations')
     const deps = mneme.runConversationIngest.mock.calls[0][0]
-    // WPA fix round 3 (R2-M1): ingest writes on the background lane, its input unchanged.
-    await deps.write({ agentId: 'a', content: 'c' })
-    expect(mem.memoryWrite).toHaveBeenLastCalledWith({ agentId: 'a', content: 'c' }, { lane: 'background' })
+    expect(deps.write).toBe(mem.memoryWrite)
 
     // v1.26 — THE trap. The ingest loop consumes membership as a SYNC predicate (`if
     // (deps.hasHash(h))`), and every store call is a Promise now. A Promise is TRUTHY, so wiring the
@@ -1176,19 +1059,12 @@ describe('memory:ingest-code', () => {
     expect(cg.buildCodeGraph).toHaveBeenCalledWith(expect.anything(), 'key:/repos/termpolis')
     // …and keeps the graph fresh by watching the repo
     expect(mneme.ensureRepoWatch).toHaveBeenCalledWith('/repos/termpolis', expect.anything())
-    // …including inside the nested repositories the last listing mapped, read fresh each time it is asked.
-    const watchDeps = mneme.ensureRepoWatch.mock.calls[0][1] as { nestedKept: () => Iterable<string> }
-    expect([...watchDeps.nestedKept()]).toEqual([])
-    mneme.repoListingNotes.mockReturnValueOnce({ nested: ['tools/sdk'] })
-    expect([...watchDeps.nestedKept()]).toEqual(['tools/sdk'])
-    expect(mneme.repoListingNotes).toHaveBeenLastCalledWith('/repos/termpolis')
   })
 
   it('wires the ingest deps and the graph builder to the real repo readers', async () => {
     await invoke('memory:ingest-code', { repoRoot: '/repos/x' })
     const ingestDeps = mneme.runCodeIngest.mock.calls[0][0]
-    await ingestDeps.write({ agentId: 'code', content: 'c' }) // the background lane (WPA fix round 3, R2-M1)
-    expect(mem.memoryWrite).toHaveBeenLastCalledWith({ agentId: 'code', content: 'c' }, { lane: 'background' })
+    expect(ingestDeps.write).toBe(mem.memoryWrite)
     // Same trap as the transcript ingester: the sync per-chunk predicate must NOT be an async proxy.
     expect(ingestDeps.hasHashes).toBe(mem.memoryKnownHashes)
     expect(ingestDeps.hasHash).toBeUndefined()
@@ -1198,18 +1074,16 @@ describe('memory:ingest-code', () => {
     expect(mem.memoryPruneCodePath).toHaveBeenCalledWith('/repos/x/a.ts')
 
     const graphDeps = cg.buildCodeGraph.mock.calls[0][0]
-    // sweepPause (the governor, then the typing gate), not whenNotShed alone: it resolves with nothing, at once here.
-    await expect(graphDeps.pause()).resolves.toBeUndefined()
     expect(graphDeps.listFiles()).toEqual(['a.ts'])
     expect(mneme.discoverRepoFiles).toHaveBeenCalledWith('/repos/x')
-    await expect(graphDeps.readFile('/repos/x/a.ts')).resolves.toBe('{}')
+    await expect(graphDeps.readFile('a.ts')).resolves.toBe('{}')
     // It must be a REAL async read. The sweep awaits this once per file, and an `await` on the
     // already-resolved promise that an async-wrapped readFileSync returns yields only a microtask —
     // which Node drains WITHOUT running the event loop. That made the whole sweep one unbroken 2.8s
     // block: no PTY, no IPC, "(Not Responding)". This test previously asserted readFileSync, which is
     // how the freeze shipped, so pin the property that actually matters in BOTH directions.
-    expect(fsMock.promises.readFile).toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
-    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
+    expect(fsMock.promises.readFile).toHaveBeenCalledWith('a.ts', 'utf8')
+    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('a.ts', 'utf8')
   })
 
   it('keeps the graph FRESH: a watched source change re-indexes just those files', async () => {
@@ -1226,13 +1100,10 @@ describe('memory:ingest-code', () => {
     onChange('/repos/x', ['a.ts', 'b.ts'])
     expect(cg.reindexWatchedChange).toHaveBeenCalledWith('/repos/x', ['a.ts', 'b.ts'], expect.any(Function))
     const readFile = cg.reindexWatchedChange.mock.calls[0][2] as (f: string) => Promise<string>
-    await expect(readFile('/repos/x/a.ts')).resolves.toBe('{}')
+    await expect(readFile('a.ts')).resolves.toBe('{}')
     // Async read, not readFileSync — the watch path starves the loop exactly like the full sweep.
-    expect(fsMock.promises.readFile).toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
-    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
-    // Confined as the sweep is (WP6 F09): a watched file linked out of the project is never read.
-    await expect(readFile('/repos/x/outside.ts')).rejects.toThrow('outside the folder')
-    expect(fsMock.promises.readFile).not.toHaveBeenCalledWith('/outside.ts', 'utf8')
+    expect(fsMock.promises.readFile).toHaveBeenCalledWith('a.ts', 'utf8')
+    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('a.ts', 'utf8')
   })
 
   it('hands the re-index promise back to the watch gate, so two re-indexes never overlap', async () => {
@@ -1279,16 +1150,9 @@ describe('code-graph:build', () => {
     const deps = cg.buildCodeGraph.mock.calls[0][0]
     expect(deps.listFiles()).toEqual(['a.ts'])
     expect(mneme.discoverRepoFiles).toHaveBeenCalledWith('/repos/y')
-    await expect(deps.readFile('/repos/y/a.ts')).resolves.toBe('{}')
-    expect(fsMock.promises.readFile).toHaveBeenCalledWith('/repos/y/a.ts', 'utf8')
-    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('/repos/y/a.ts', 'utf8')
-  })
-
-  it('rejects a discovered path whose resolved file is outside the project', async () => {
-    await invoke('code-graph:build', { repoRoot: '/repos/y' })
-    const deps = cg.buildCodeGraph.mock.calls[0][0]
-    await expect(deps.readFile('/repos/y/outside.ts')).rejects.toThrow('outside the folder')
-    expect(fsMock.promises.readFile).not.toHaveBeenCalledWith('/outside.ts', 'utf8')
+    await expect(deps.readFile('a.ts')).resolves.toBe('{}')
+    expect(fsMock.promises.readFile).toHaveBeenCalledWith('a.ts', 'utf8')
+    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('a.ts', 'utf8')
   })
 
   it('degrades to {success:false,error} when the build throws', async () => {
@@ -1306,13 +1170,13 @@ describe('code-graph read handlers', () => {
 
   it('explore forwards the query, and coerces a missing one to ""', async () => {
     await invoke('code-graph:explore', { query: 'parse' })
-    expect(cg.exploreOrWaiting).toHaveBeenCalledWith('parse')
+    expect(cg.codeExplore).toHaveBeenCalledWith('parse')
     await invoke('code-graph:explore')
-    expect(cg.exploreOrWaiting).toHaveBeenLastCalledWith('')
+    expect(cg.codeExplore).toHaveBeenLastCalledWith('')
   })
 
   it('explore degrades to {success:false,error}', async () => {
-    cg.exploreOrWaiting.mockImplementationOnce(() => { throw new Error('boom') })
+    cg.codeExplore.mockImplementationOnce(() => { throw new Error('boom') })
     expect(await invoke('code-graph:explore', { query: 'x' })).toEqual({ success: false, error: 'boom' })
   })
 
@@ -1452,13 +1316,7 @@ describe('brain:import', () => {
     expect(mneme.initCompetence).toHaveBeenCalledWith(USER_DATA)
     expect(mneme.initIdentity).toHaveBeenCalledWith(USER_DATA)
     expect(ledger.initMetrics).toHaveBeenCalledWith(USER_DATA)
-    expect(cg.initCodeGraph).toHaveBeenCalledWith(USER_DATA, { rebuild: expect.any(Function) })
-    // The reload is handed the background indexer (WP6 W5-2): a graph it cannot serve as it is is built again from its
-    // folder, so Explore says it is being indexed rather than coming back empty after an import.
-    const { rebuild } = (cg.initCodeGraph.mock.calls.at(-1) as unknown[] | undefined)?.[1] as { rebuild: (root: string) => Promise<void> }
-    cg.buildCodeGraph.mockClear()
-    await rebuild('/imported/proj')
-    expect(cg.buildCodeGraph).toHaveBeenCalledWith(expect.objectContaining({ root: '/imported/proj' }), 'key:/imported/proj')
+    expect(cg.initCodeGraph).toHaveBeenCalledWith(USER_DATA)
   })
 
   it('reads nothing when the user cancels', async () => {
@@ -1516,41 +1374,13 @@ describe('memory:build-primer', () => {
       // digest can answer "where did we leave off" and not only "what is most similar".
       query: 'what were we doing', limit: 10, project: 'termpolis',
       projectPath: 'C:/repos/Termpolis', recent: expect.any(Function),
-      hasWorld: expect.any(Function), // adds the Lumopolis line when the project has a map
     })
-  })
-
-  it('asks the Lumopolis map check about the project root, never for a blank path', async () => {
-    await invoke('memory:build-primer', { query: 'q', cwd: '/repos/lumo-a/src' })
-    const probe = primer.buildContextPrimer.mock.calls.at(-1)![1].hasWorld as (p: string) => Promise<boolean>
-    world.client.hasWorld.mockClear()
-    // Inside a repository the map belongs to its top level, the way the Lumopolis pane resolves it.
-    gitMock.safeGitAsync.mockResolvedValueOnce('/repos/lumo-a\n')
-    expect(await probe('/repos/lumo-a/src')).toBe(true)
-    expect(gitMock.safeGitAsync).toHaveBeenLastCalledWith(['rev-parse', '--show-toplevel'], expect.objectContaining({ cwd: '/repos/lumo-a/src' }))
-    expect(world.client.hasWorld).toHaveBeenLastCalledWith('/repos/lumo-a')
-    // Outside one the folder itself is the project: git failing, or answering nothing.
-    gitMock.safeGitAsync.mockRejectedValueOnce(new Error('not a git repository'))
-    world.client.hasWorld.mockResolvedValueOnce(false)
-    expect(await probe('/scratch/lumo-b')).toBe(false)
-    expect(world.client.hasWorld).toHaveBeenLastCalledWith('/scratch/lumo-b')
-    // ...and that failure is kept: asking again about the same folder spawns no second git.
-    const gitCalls = gitMock.safeGitAsync.mock.calls.length
-    expect(await probe('/scratch/lumo-b')).toBe(true)
-    expect(gitMock.safeGitAsync.mock.calls.length).toBe(gitCalls)
-    expect(world.client.hasWorld).toHaveBeenLastCalledWith('/scratch/lumo-b')
-    gitMock.safeGitAsync.mockResolvedValueOnce('  ')
-    expect(await probe('/scratch/lumo-c')).toBe(true)
-    expect(world.client.hasWorld).toHaveBeenLastCalledWith('/scratch/lumo-c')
-    world.client.hasWorld.mockClear()
-    expect(await probe('   ')).toBe(false)
-    expect(world.client.hasWorld).not.toHaveBeenCalled()
   })
 
   it('passes project: undefined (not "") when there is no cwd', async () => {
     await invoke('memory:build-primer', { query: 'q' })
     expect(primer.buildContextPrimer).toHaveBeenCalledWith(expect.any(Function), {
-      query: 'q', limit: 10, project: undefined, projectPath: undefined, recent: expect.any(Function), hasWorld: expect.any(Function),
+      query: 'q', limit: 10, project: undefined, projectPath: undefined, recent: expect.any(Function),
     })
   })
 
@@ -1748,7 +1578,7 @@ describe('memory:prepare-primer-file', () => {
   it('coerces a missing query to "" rather than passing undefined to the builder', async () => {
     const r = await invoke('memory:prepare-primer-file', {})
     expect(primer.buildContextPrimer).toHaveBeenCalledWith(expect.any(Function), {
-      query: '', limit: 10, project: undefined, projectPath: undefined, recent: expect.any(Function), hasWorld: expect.any(Function),
+      query: '', limit: 10, project: undefined, projectPath: undefined, recent: expect.any(Function),
     })
     expect(r.data).toEqual({ file: null, count: 0 })
   })
@@ -2046,8 +1876,7 @@ describe('memory:reflect-session', () => {
     expect(mneme.distillEpisode).toHaveBeenCalledWith({ id: 'ep1' }, {}) // distiller OFF by default → no llm
 
     await reflexDeps.write({ agentId: 'a', kind: 'note', content: 'c' })
-    // Reflection runs after a session segment with nobody waiting: the background lane (WPA final minors, R3-M1).
-    expect(mem.memoryWrite).toHaveBeenCalledWith({ agentId: 'a', kind: 'note', content: 'c' }, { lane: 'background' })
+    expect(mem.memoryWrite).toHaveBeenCalledWith({ agentId: 'a', kind: 'note', content: 'c' })
 
     expect(reflexDeps.resolveCode(['foo'], '/repos/x')).toEqual([{ symbol: 'foo', file: 'a.ts' }])
     expect(cg.resolveCodeRefs).toHaveBeenCalledWith(['foo'], 'key:/repos/x')
@@ -2067,7 +1896,7 @@ describe('memory:reflect-session', () => {
       agentId: 'mneme', kind: 'fact', memoryType: 'entity', content: 'parseArgs',
       source: 'mneme', importance: 0.3, project: 'repo-a',
       hash: 'edh:parseArgs:pk:repo-a', // dedup hash scoped BY PROJECT KEY
-    }), { lane: 'background' }) // an entity stub is reflection's write too: the background lane (WPA final minors, R3-M1)
+    }))
   })
 
   it('mints an unscoped entity when no project is given, and skips blank names entirely', async () => {
@@ -2228,7 +2057,6 @@ describe('MCP memory tools', () => {
     expect(mem.memorySearch).toHaveBeenCalledWith({
       query: 'q', limit: 5, agentId: 'a', kind: 'lesson', taskId: 't', project: 'p', diversify: true, fuseGraph: true,
       namedIds: true, // 1.63.3: an agent typed the query, so a memory id in it finds that memory
-      lane: 'interactive', // WPA: an agent waits on it, so it goes ahead of the host's background work
     })
   })
 
@@ -2305,7 +2133,6 @@ describe('MCP memory_primer', () => {
     expect(primer.buildContextPrimer).toHaveBeenCalledWith(expect.any(Function), {
       query: 'what now', limit: 6, maxSnippetChars: 600, project: 'termpolis', projectPath: 'C:/repos/Termpolis',
       recent: expect.any(Function), // the newest-first freshness lane
-      hasWorld: expect.any(Function), // the Lumopolis line, only when the project has a map
     })
   })
 
@@ -2558,7 +2385,7 @@ describe('MCP memory_anticipate', () => {
 describe('MCP code_* tools', () => {
   it('explore / callers / callees / impact forward the symbol straight to the graph', () => {
     expect(mcp.codeExplore({ query: 'parse' })).toEqual({ symbols: [] })
-    expect(cg.exploreOrWaiting).toHaveBeenCalledWith('parse')
+    expect(cg.codeExplore).toHaveBeenCalledWith('parse')
     expect(mcp.codeCallers({ name: 'foo' })).toEqual([{ name: 'caller' }])
     expect(cg.codeCallers).toHaveBeenCalledWith('foo')
     expect(mcp.codeCallees({ name: 'foo' })).toEqual([{ name: 'callee' }])
@@ -2634,8 +2461,7 @@ describe('memory indexer passes', () => {
     expect(mem.edgeKeysIncident).toHaveBeenCalledWith(['job-0', 'job-1', 'job-2', 'own-0'])
     for (const id of ['job-0', 'job-1', 'job-2']) expect(correctionForMemory(id)).toMatchObject({ kind: 'demote', by: 'termpolis' })
     expect(correctionForMemory('own-0')).toBeNull()
-    expect(markerLanded(require('path').join(USER_DATA, LINKED_RECHECK_MARKER))).toBe(JSON.stringify({ version: 1 }))
-    expect(fsMock.writeFileSync).not.toHaveBeenCalledWith(require('path').join(USER_DATA, LINKED_RECHECK_MARKER), expect.anything())
+    expect(fsMock.writeFileSync).toHaveBeenCalledWith(require('path').join(USER_DATA, LINKED_RECHECK_MARKER), JSON.stringify({ version: 1 }))
     resetMemoryCorrections()
     mem.memoryList.mockReset()
     mem.memoryList.mockReturnValue([{ id: 'l1' }])
@@ -2663,8 +2489,7 @@ describe('memory indexer passes', () => {
     }
     expect(correctionForMemory('good-1')).toBeNull()
     expect(correctionForMemory('stub-1')).toBeNull()
-    expect(markerLanded(require('path').join(USER_DATA, RECHECK_V2_MARKER))).toBe(JSON.stringify({ version: 2 }))
-    expect(fsMock.writeFileSync).not.toHaveBeenCalledWith(require('path').join(USER_DATA, RECHECK_V2_MARKER), expect.anything())
+    expect(fsMock.writeFileSync).toHaveBeenCalledWith(require('path').join(USER_DATA, RECHECK_V2_MARKER), JSON.stringify({ version: 2 }))
     resetMemoryCorrections()
     mem.memoryList.mockReset()
     mem.memoryList.mockReturnValue([{ id: 'l1' }])
@@ -2709,25 +2534,21 @@ describe('memory indexer passes', () => {
     const marker = require('path').join(USER_DATA, RECHECK_V2_MARKER)
     const first = require('path').join(USER_DATA, 'mneme-lesson-recheck.json')
 
-    const onDisk = (...there: string[]) => async (p: string): Promise<void> => {
-      if (!there.includes(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
-    }
     mem.memoryList.mockClear()
-    fsMock.promises.access.mockImplementation(onDisk(first)) // the 1.50.1 pass has run; the new one has not
+    fsMock.existsSync.mockImplementation((p: string) => p === first) // the 1.50.1 pass has run; the new one has not
     await indexerOpts().run()
     expect(lessonPages()).toHaveLength(1) // only the new pass listed the lessons
-    expect(fsMock.existsSync).not.toHaveBeenCalledWith(first) // asked off the main thread
 
     mem.memoryList.mockClear()
-    recheckModule._resetRecheckMarkersForTests() // the next launch: the disk is asked again
-    fsMock.promises.access.mockImplementation(onDisk(first, marker)) // both marked
+    fsMock.existsSync.mockImplementation((p: string) => p === first || p === marker) // both marked
     await indexerOpts().run()
     expect(lessonPages()).toHaveLength(0)
+    fsMock.existsSync.mockReturnValue(false)
   })
 
   it('leaves the second lesson recheck for a later pass when the store cannot be listed, and the pass carries on', async () => {
     const { RECHECK_V2_MARKER } = await import('../../src/main/mnemeLessonRecheck')
-    const marked = () => fsMock.promises.rename.mock.calls.filter((c) => String((c as unknown[])[1]).endsWith(RECHECK_V2_MARKER))
+    const marked = () => fsMock.writeFileSync.mock.calls.filter(([f]) => String(f).endsWith(RECHECK_V2_MARKER))
     mem.memoryList.mockRejectedValue(new Error('host down'))
     await expect(indexerOpts().run()).resolves.toEqual({ written: 4, more: false })
     expect(marked()).toHaveLength(0)
@@ -2737,7 +2558,7 @@ describe('memory indexer passes', () => {
 
   it('leaves the linked-history recheck for a later pass when this one was cut short, or the store is unreadable', async () => {
     const { LINKED_RECHECK_MARKER } = await import('../../src/main/linkedHistoryRecheck')
-    const marked = () => fsMock.promises.rename.mock.calls.filter((c) => String((c as unknown[])[1]).endsWith(LINKED_RECHECK_MARKER))
+    const marked = () => fsMock.writeFileSync.mock.calls.filter(([f]) => String(f).endsWith(LINKED_RECHECK_MARKER))
     mneme.runConversationIngest.mockResolvedValueOnce({ chunksWritten: 250, truncated: true })
     await indexerOpts().run()
     expect(mem.edgeKeysIncident).not.toHaveBeenCalled()
@@ -2786,7 +2607,7 @@ describe('memory indexer passes', () => {
     // it is asked about (and would silently score them 0).
     expect(mem.consolidationCandidates).toHaveBeenCalledWith(200)
     expect(mem.consolidationSimOf).toHaveBeenCalledWith(200)
-    expect(mem.memoryWrite).toHaveBeenCalledWith({ agentId: 'a', kind: 'note', content: 'c' }, { lane: 'background' })
+    expect(mem.memoryWrite).toHaveBeenCalledWith({ agentId: 'a', kind: 'note', content: 'c' })
     expect(mem.memoryLink).toHaveBeenCalledWith({ from: 'a', to: 'b', relation: 'summarizes', createdBy: 'consolidate' })
   })
 
@@ -3183,7 +3004,7 @@ describe('agent-event auto-ingest into memory', () => {
     feed({ kind: 'message', summary: 'found the bug', terminalId: 't1', agentType: 'claude', taskId: 'task-9' })
     expect(mem.memoryWrite).toHaveBeenCalledWith({
       agentId: 't1', kind: 'message', content: 'found the bug', tags: ['claude'], taskId: 'task-9',
-    }, { lane: 'background' }) // the background lane (WPA fix round 3, R2-M1)
+    })
     expect(mockWebContents.send).toHaveBeenCalledWith('agentActivity:event', expect.objectContaining({ kind: 'message' }))
   })
 
@@ -3196,7 +3017,7 @@ describe('agent-event auto-ingest into memory', () => {
 
   it('falls back to "unknown" when the event names no terminal or agent', () => {
     feed({ kind: 'message', summary: 's' })
-    expect(mem.memoryWrite).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'unknown', tags: [] }), { lane: 'background' })
+    expect(mem.memoryWrite).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'unknown', tags: [] }))
   })
 
   it('ingests NOTHING for other event kinds, or a summary-less event', () => {
@@ -3740,10 +3561,9 @@ describe('Claude Code\'s saved notes: the wiring in index.ts', () => {
     // The store: the memory client's own write / delete / list.
     mem.memoryWrite.mockClear()
     await d.store.write({ agentId: 'claude-notes', content: 'x' })
-    // The notes pass writes and removes on the background lane (WPA fix round 3, R2-M1).
-    expect(mem.memoryWrite).toHaveBeenCalledWith({ agentId: 'claude-notes', content: 'x' }, { lane: 'background' })
+    expect(mem.memoryWrite).toHaveBeenCalledWith({ agentId: 'claude-notes', content: 'x' })
     await d.store.remove('mem-1')
-    expect(mem.memoryDelete).toHaveBeenCalledWith('mem-1', undefined, { lane: 'background' })
+    expect(mem.memoryDelete).toHaveBeenCalledWith('mem-1')
     await d.store.list({ agentId: 'claude-notes', limit: 5 })
     expect(mem.memoryList).toHaveBeenCalledWith({ agentId: 'claude-notes', limit: 5 })
     expect(d.stopped()).toBe(false)
@@ -3909,7 +3729,7 @@ describe('Claude Code\'s saved notes: the wiring in index.ts', () => {
       backend()
       await invoke('memory:set-notes-settings', { shareNotesAcrossProjects: true })
       expect((await ask()).map((r: any) => r.id)).toEqual(['own1', 'note1'])
-      expect(mem.memorySearch).toHaveBeenLastCalledWith({ query: 'cache', limit: 6, agentId: 'claude-notes', lane: 'interactive' })
+      expect(mem.memorySearch).toHaveBeenLastCalledWith({ query: 'cache', limit: 6, agentId: 'claude-notes' })
     })
 
     it('lends nothing to a search that names no project', async () => {
@@ -4159,23 +3979,18 @@ describe('Claude Code\'s saved notes: the wiring in index.ts', () => {
 // v1.56.0 per-message routing: the router's IPC and the MCP hook into it.
 describe('router IPC', () => {
   it('configure validates the mode and the tuning; status reports it', async () => {
-    expect(await invoke('router:configure', { mode: 'off', tuning: { haikuMaxWords: 10, misroutes: {} } })).toEqual({ success: true, data: 'off' })
-    expect(await invoke('router:status')).toEqual({ success: true, data: 'off' })
-    expect(await invoke('router:configure', { mode: 'bogus', tuning: 'nope' })).toEqual({ success: true, data: 'off' })
-    expect(await invoke('router:configure', { tuning: { haikuMaxWords: 'x' } })).toEqual({ success: true, data: 'off' })
-    expect(await invoke('router:configure')).toEqual({ success: true, data: 'off' })
-    // MODELHOME: the modes before 2.0 both mean the one default now.
-    expect(await invoke('router:configure', { mode: 'all' })).toEqual({ success: true, data: 'every' })
-    expect(await invoke('router:configure', { mode: 'auto-panes' })).toEqual({ success: true, data: 'every' })
+    expect(await invoke('router:configure', { mode: 'all', tuning: { haikuMaxWords: 10, misroutes: {} } })).toEqual({ success: true, data: 'all' })
+    expect(await invoke('router:status')).toEqual({ success: true, data: 'all' })
+    expect(await invoke('router:configure', { mode: 'bogus', tuning: 'nope' })).toEqual({ success: true, data: 'all' })
+    expect(await invoke('router:configure', { tuning: { haikuMaxWords: 'x' } })).toEqual({ success: true, data: 'all' })
+    expect(await invoke('router:configure')).toEqual({ success: true, data: 'all' })
+    expect(await invoke('router:configure', { mode: 'auto-panes' })).toEqual({ success: true, data: 'auto-panes' })
   })
 
-  it('MODELHOME: home sets the model a pane starts on, and ignores what is not one', async () => {
-    const mr = await import('../../src/main/messageRouter')
-    mr.registerTerminal('home-ipc', true)
-    expect(await invoke('router:home', { terminalId: 'home-ipc', model: 'sonnet' })).toEqual({ success: true })
-    expect(await invoke('router:home', { terminalId: 'home-ipc', model: 7 })).toEqual({ success: true })
-    expect(await invoke('router:home')).toEqual({ success: true })
-    mr.forgetTerminal('home-ipc')
+  it('pin and unpin a pane', async () => {
+    expect(await invoke('router:pin', { terminalId: 't1' })).toEqual({ success: true })
+    expect(await invoke('router:pin', { terminalId: 't1', pinned: false })).toEqual({ success: true })
+    expect(await invoke('router:pin')).toEqual({ success: true })
   })
 
   it('learn validates the example and forwards it capped', async () => {
@@ -4208,594 +4023,6 @@ describe('router IPC', () => {
   })
 })
 
-describe('Lumopolis world wiring in index.ts', () => {
-  it('once the world settings have loaded at startup, a running world host is told them', () => {
-    // Settings load off the main thread; a host that started on the defaults must not keep labelling on.
-    // At least once: the model catalog's first load at startup tells it again (its labeller's cheap model, review I1).
-    expect(settingsAppliedAtStart).toBeGreaterThanOrEqual(1)
-  })
-
-  it('registers world:get / world:compile / world:relayout over the world client', async () => {
-    expect(await invoke('world:get', { root: '/repos/x' })).toEqual({ success: true, data: null })
-    // The pane's get may be answered with a first map (WP4a fix round 1, I1).
-    expect(world.client.get).toHaveBeenCalledWith('/repos/x', { provisional: true })
-    expect(await invoke('world:compile', { root: '/repos/x' })).toEqual({ success: true, data: { projectKey: 'k' } })
-    expect(await invoke('world:relayout', { root: '/repos/x' })).toEqual({ success: true, data: { projectKey: 'k' } })
-    expect(world.client.relayout).toHaveBeenCalledWith('/repos/x')
-  })
-
-  it('world:ask runs the agent read-only with no memory write, through runHeadless', async () => {
-    world.client.get.mockResolvedValueOnce({ version: 1, projectKey: 'k', districts: [], buildings: [], edges: [], externals: [], glossary: {}, cargo: {}, processes: {}, tours: [], layout: { seed: 1, positions: {} }, runtimeNames: {}, layers: { plan: [] } })
-    world.runHeadless.mockResolvedValueOnce({ ok: true, output: 'It is a tool.' })
-    const r = await invoke('world:ask', { askId: 'a1', root: '/repos/x', question: 'What is this?', selection: [], cameraRegion: [] })
-    expect(r).toMatchObject({ success: true, data: { askId: 'a1', ok: true, answer: { text: 'It is a tool.' } } })
-    const [req, deps] = world.runHeadless.mock.calls.at(-1) as [any, any]
-    expect(req).toMatchObject({ cwd: '/repos/x', write: false, noRemember: true })
-    expect(req.agent).toBe('claude')
-    expect(deps.primer).toEqual(expect.any(Function))
-    expect(deps.deliver).toEqual(expect.any(Function))
-    expect(await invoke('world:ask-cancel', { askId: 'a1' })).toEqual({ success: true, data: true })
-  })
-
-  it('world:design-draft / world:design-refine run the agent read-only in a folder per design under userData', async () => {
-    const designs = require('path').join(USER_DATA, 'world', 'designs')
-    world.runHeadless.mockResolvedValueOnce({ ok: true, output: 'No sketch.' })
-    expect(await invoke('world:design-draft', { description: 'A shop' })).toEqual({ success: false, error: "Your agent didn't sketch a design. Try describing it another way." })
-    const [req, deps] = world.runHeadless.mock.calls.at(-1) as [any, any]
-    try {
-      expect(req).toMatchObject({ write: false, noRemember: true, noPrimer: true, timeoutMs: 90_000 })
-      expect(require('path').dirname(req.cwd)).toBe(designs)
-      expect(require('path').basename(req.cwd)).toMatch(/^[0-9a-f-]{36}$/)
-      expect(req.agent).toBe('claude')
-      expect(deps.deliver).toEqual(expect.any(Function))
-    } finally {
-      await require('fs/promises').rm(req.cwd, { recursive: true, force: true })
-    }
-    const calls = world.runHeadless.mock.calls.length
-    expect(await invoke('world:design-refine', { key: 'design:none-here', message: 'Add a cache' })).toEqual({ success: false, error: "Lumopolis couldn't find that design." })
-    expect(world.runHeadless.mock.calls.length).toBe(calls)
-  })
-
-  it('registers the Lumopolis settings pair over the world settings store', async () => {
-    expect(await invoke('world:settings-get')).toEqual({ success: true, data: { worldLabelling: true, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto' } })
-    expect(await invoke('world:settings-set', 'nope')).toEqual({ success: false, error: 'settings patch required' })
-  })
-
-  it('registers the lumopolis command check: one of its own terminals, the nonce of this run, a folder that exists', async () => {
-    const nonce = (await import('../../src/main/world/lumopolisOpen')).lumopolisNonce()
-    const folder = require('path').resolve(USER_DATA, 'lumo-wiring')
-    const payload = (p: string): string => `lumopolis;${nonce};${p}`
-    fsMock.promises.stat.mockResolvedValueOnce({ isDirectory: () => true })
-    expect(await invoke('world:terminal-open', { terminalId: 'pty-1', payload: payload(folder), cwd: null })).toEqual({ success: true, data: folder })
-    expect(fsMock.promises.stat).toHaveBeenLastCalledWith(folder)
-    // A file, and a path that is gone (stat rejects): refused.
-    expect(await invoke('world:terminal-open', { terminalId: 'pty-1', payload: payload(folder), cwd: null })).toMatchObject({ success: false })
-    fsMock.promises.stat.mockRejectedValueOnce(new Error('ENOENT'))
-    expect(await invoke('world:terminal-open', { terminalId: 'pty-1', payload: payload(folder), cwd: null })).toMatchObject({ success: false })
-    // Not one of its own terminals: refused before anything is looked at.
-    const looks = fsMock.promises.stat.mock.calls.length
-    expect(await invoke('world:terminal-open', { terminalId: 'pty-9', payload: payload(folder), cwd: null })).toMatchObject({ success: false })
-    expect(fsMock.promises.stat.mock.calls.length).toBe(looks)
-  })
-
-  it('registers the lumopolis typing check over the terminals and their output (#29)', async () => {
-    // A bash: yes. A zsh started long ago whose output never held the ready mark: no. Not a terminal: refused.
-    expect(await invoke('world:terminal-typable', { terminalId: 'pty-2' })).toEqual({ success: true, data: true })
-    expect(await invoke('world:terminal-typable', { terminalId: 'pty-1' })).toEqual({ success: true, data: false })
-    expect(await invoke('world:terminal-typable', { terminalId: 'pty-9' })).toMatchObject({ success: false })
-  })
-
-  it('a watched change refreshes the world after the re-index, and the gate still waits on the re-index alone', async () => {
-    await invoke('memory:ingest-code', { repoRoot: '/repos/x' })
-    const onChange = mneme.fsBackedWatchDeps.mock.calls[0][1]
-    let release!: () => void
-    const pending = new Promise<void>((r) => { release = r })
-    cg.reindexWatchedChange.mockReturnValueOnce(pending)
-    expect(onChange('/repos/x', ['a.ts'])).toBe(pending)
-    await Promise.resolve()
-    expect(world.client.notifyChanged).not.toHaveBeenCalled() // not before the graph has the change
-    release()
-    await vi.waitFor(() => expect(world.client.notifyChanged).toHaveBeenCalledWith('/repos/x', ['a.ts']))
-  })
-
-  it('names userData, reads the labelling setting, and stamps the git head with a dirty flag', async () => {
-    expect(world.opts.userDataPath()).toBe(USER_DATA)
-    expect(world.opts.labelling()).toBe(true) // no settings file: labelling stays on
-    // Who labels: the agent and its cheap model (review I1); a catalog with no cheap model names the agent alone.
-    expect(world.opts.labeller()).toBe('claude/haiku')
-    world.cheapModelFor.mockReturnValueOnce(undefined)
-    expect(world.opts.labeller()).toBe('claude/')
-    gitMock.safeGitAsync.mockResolvedValueOnce('abc123\n').mockResolvedValueOnce(' M src/a.ts\n')
-    expect(await world.opts.head('/repos/x')).toEqual({ head: 'abc123', dirty: true })
-    expect(gitMock.safeGitAsync).toHaveBeenNthCalledWith(1, ['rev-parse', 'HEAD'], expect.objectContaining({ cwd: '/repos/x' }))
-    // A plain status: safeGitAsync gives it the read-only prefix and switches off the repository's filters (gitSafety.ts).
-    expect(gitMock.safeGitAsync.mock.calls[1][0]).toEqual(['status', '--porcelain', '--untracked-files=no'])
-    gitMock.safeGitAsync.mockResolvedValueOnce('abc123').mockResolvedValueOnce('')
-    expect(await world.opts.head('/repos/x')).toEqual({ head: 'abc123', dirty: false })
-    gitMock.safeGitAsync.mockRejectedValueOnce(new Error('not a repo'))
-    expect(await world.opts.head('/repos/x')).toEqual({ head: '', dirty: false })
-  })
-
-  it('stamps staged files as dirty before the initial commit', async () => {
-    gitMock.safeGitAsync.mockRejectedValueOnce(new Error('fatal: ambiguous argument HEAD')).mockResolvedValueOnce('A  index.ts\n')
-    expect(await world.opts.head('/repos/x')).toEqual({ head: '', dirty: true })
-  })
-
-  // Review 1 (M1): with the status unknown, a revision would read as a clean commit, so the revision is unknown too.
-  it('stamps no revision when git status fails, rather than a clean one', async () => {
-    gitMock.safeGitAsync.mockResolvedValueOnce('abc123\n').mockRejectedValueOnce(new Error('status failed'))
-    expect(await world.opts.head('/repos/x')).toEqual({ head: '', dirty: false })
-  })
-
-  it('asks git for the head and the status at once, so a live change waits for one git call, not two (round 3 D)', async () => {
-    let release: (v: string) => void = () => undefined
-    gitMock.safeGitAsync.mockReturnValueOnce(new Promise<string>((r) => { release = r })).mockResolvedValueOnce('')
-    const out = world.opts.head('/repos/x')
-    await vi.waitFor(() => expect(gitMock.safeGitAsync).toHaveBeenCalledTimes(2)) // the status was asked while rev-parse runs
-    release('abc123\n')
-    expect(await out).toEqual({ head: 'abc123', dirty: false })
-  })
-
-  it('snapshots the code graph when it has the project, with no host snapshot and no build', async () => {
-    expect(await world.opts.snapshot('/repos/x')).toEqual({ files: ['a.ts'], symbols: [], edges: [] })
-    expect(cg.graphSnapshot).toHaveBeenCalledWith('key:/repos/x', '/repos/x', { structureOnly: true }) // the world needs no symbols or call edges
-    expect(cg.buildCodeGraph).not.toHaveBeenCalled()
-    expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
-  })
-
-  it('an unindexed root compiles from the host snapshot; main buildCodeGraph is not awaited', async () => {
-    let finish!: (v: unknown) => void
-    cg.buildCodeGraph.mockImplementationOnce(() => new Promise((r) => { finish = r }) as any)
-    cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-    // WP4a Ruling R3: main's index waits until the world's compile is done, so it never competes with the first map.
-    let compiled!: () => void
-    world.client.whenCompiled.mockImplementationOnce(() => new Promise<void>((r) => { compiled = r }))
-    // The build never settles here, yet the snapshot answers: the hook does not wait on it.
-    expect(await world.opts.snapshot('/repos/y')).toEqual({ root: '/repos/y', files: ['h.ts'], symbols: [], callEdges: [], fileImports: { 'h.ts': [] } })
-    expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repos/y')
-    expect(world.client.whenCompiled).toHaveBeenCalledWith('/repos/y')
-    await new Promise((r) => setTimeout(r, 5))
-    expect(cg.buildCodeGraph).not.toHaveBeenCalled()
-    compiled()
-    // Main's own index started in the background once the compile ended, through the code-graph:build path (governed, async reads).
-    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
-    const [deps, key] = cg.buildCodeGraph.mock.calls[0] as unknown as [any, string]
-    expect(key).toBe('key:/repos/y')
-    await expect(deps.pause()).resolves.toBeUndefined() // sweepPause: the governor, then the typing gate
-    await deps.listFiles()
-    expect(mneme.discoverRepoFiles).toHaveBeenCalledWith('/repos/y')
-    await expect(deps.readFile('/repos/y/a.ts')).resolves.toBe('{}')
-    // A second first-world compile while that index runs starts no second one.
-    cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-    await world.opts.snapshot('/repos/y')
-    await new Promise((r) => setTimeout(r, 5))
-    expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1)
-    finish({ symbols: 1, edges: 0 })
-    await vi.waitFor(async () => {
-      cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-      await world.opts.snapshot('/repos/y')
-      expect(cg.buildCodeGraph).toHaveBeenCalledTimes(2)
-    })
-    // A failed background index is logged, never thrown at the compile.
-    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      cg.buildCodeGraph.mockRejectedValueOnce(new Error('parser exploded'))
-      cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-      await expect(world.opts.snapshot('/repos/z')).resolves.toMatchObject({ files: ['h.ts'] })
-      await vi.waitFor(() => expect(errSpy).toHaveBeenCalledWith('[world] background index failed:', 'parser exploded'))
-      cg.buildCodeGraph.mockRejectedValueOnce('no message')
-      cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-      await world.opts.snapshot('/repos/w')
-      await vi.waitFor(() => expect(errSpy).toHaveBeenCalledWith('[world] background index failed:', 'no message'))
-    } finally {
-      errSpy.mockRestore()
-    }
-  })
-
-  it('graphSnapshot stays a pure in-memory read (no fs or sqlite import in its call path)', async () => {
-    const { readFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
-    const ts = await vi.importActual<typeof import('typescript')>('typescript')
-    const path = await vi.importActual<typeof import('node:path')>('node:path')
-    const file = path.join(__dirname, '..', '..', 'src', 'main', 'codeGraph.ts')
-    const sf = ts.createSourceFile(file, await readFile(file, 'utf8'), ts.ScriptTarget.Latest, true)
-    const fns = new Map<string, import('typescript').Node>()
-    const visit = (n: import('typescript').Node): void => {
-      if (ts.isFunctionDeclaration(n) && n.name) fns.set(n.name.text, n)
-      else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))) fns.set(n.name.text, n.initializer)
-      ts.forEachChild(n, visit)
-    }
-    visit(sf)
-    // Every identifier a function reaches, through the module's own functions.
-    const reachedFrom = (start: string): Set<string> => {
-      const reached = new Set<string>()
-      const seen = new Set<string>()
-      const walk = (name: string): void => {
-        if (seen.has(name)) return
-        seen.add(name)
-        const ids = (n: import('typescript').Node): void => {
-          if (ts.isIdentifier(n)) {
-            reached.add(n.text)
-            if (fns.has(n.text)) walk(n.text)
-          }
-          ts.forEachChild(n, ids)
-        }
-        ids(fns.get(name) as import('typescript').Node)
-      }
-      walk(start)
-      return reached
-    }
-    expect(fns.has('graphSnapshot')).toBe(true)
-    // What the module imports from fs, sqlite or a database layer: none of it is reachable.
-    const ioNames = new Set<string>()
-    for (const st of sf.statements) {
-      if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier)) continue
-      if (!/^(node:)?fs(\/promises)?$|sqlite|database|^\.\/db\b|codeGraphStore/i.test(st.moduleSpecifier.text)) continue
-      const clause = st.importClause
-      if (clause?.name) ioNames.add(clause.name.text)
-      const nb = clause?.namedBindings
-      if (nb && ts.isNamespaceImport(nb)) ioNames.add(nb.name.text)
-      if (nb && ts.isNamedImports(nb)) for (const e of nb.elements) ioNames.add(e.name.text)
-    }
-    const io = (start: string): string[] => [...reachedFrom(start)].filter((n) => ioNames.has(n) || /Sync$|^(readFile|stat|open|prepare|exec)$/.test(n))
-    expect(io('graphSnapshot')).toEqual([])
-    // Control: the loader, which does read disk, is caught by the same check.
-    expect(io('initCodeGraph')).toEqual(expect.arrayContaining(['fs', 'readFileSync']))
-  })
-
-  it('a world is never compiled from a code graph still being swept: the graph holds only the files read so far, so the world lists the folder itself', async () => {
-    world.client.snapshotFromFiles.mockClear()
-    cg.graphSweeping.mockReturnValueOnce(true)
-    const snap = await world.opts.snapshot('/repo/mid-sweep')
-    expect(cg.graphSweeping).toHaveBeenCalledWith('key:/repo/mid-sweep')
-    expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repo/mid-sweep')
-    expect(snap.files).toEqual(['h.ts'])
-    // Once the sweep is over the graph is the project again, and no listing is made.
-    world.client.snapshotFromFiles.mockClear()
-    expect((await world.opts.snapshot('/repo/mid-sweep')).files).toEqual(['a.ts'])
-    expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
-  })
-
-  // WP6 fix round 2, W2-3 (P19/F09 upgrade): a code graph saved before WP6 (an oversized file left out, a file linked
-  // out of the folder kept) is never the world's snapshot: the world lists the folder itself, and the graph is built
-  // again once, in the background after that compile, so the snapshot never waits on it. A current graph is used as is.
-  it('W2-3: a code graph saved before this format is rebuilt once in the background, and a current one is used as is', async () => {
-    const stale = new Set(['key:/repo/old'])
-    cg.graphStale.mockImplementation((key: string) => stale.has(key))
-    let finish!: (v: unknown) => void
-    cg.buildCodeGraph.mockImplementationOnce(() => new Promise((r) => { finish = r }) as any)
-    try {
-      const snap = await world.opts.snapshot('/repo/old')
-      expect(cg.graphStale).toHaveBeenCalledWith('key:/repo/old')
-      expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repo/old')
-      expect(snap.files).toEqual(['h.ts'])
-      await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
-      expect((cg.buildCodeGraph.mock.calls[0] as unknown as [unknown, string])[1]).toBe('key:/repo/old')
-      // Another compile while that build runs starts no second one.
-      await world.opts.snapshot('/repo/old')
-      await new Promise((r) => setTimeout(r, 5))
-      expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1)
-      // Built: the graph is current, so it is the snapshot, with no listing and no build.
-      stale.delete('key:/repo/old')
-      finish({ symbols: 1, edges: 0 })
-      await new Promise((r) => setTimeout(r, 5))
-      world.client.snapshotFromFiles.mockClear()
-      expect((await world.opts.snapshot('/repo/old')).files).toEqual(['a.ts'])
-      await new Promise((r) => setTimeout(r, 5))
-      expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
-      expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1)
-    } finally {
-      cg.graphStale.mockImplementation(() => false)
-    }
-  })
-
-  // WP6 fix round 3, R3-1: whether the graph can be the world's is asked before any snapshot is built from it, so a graph
-  // saved in an unknown format (one the snapshot would trip on) or still being swept is never copied: the world lists the folder.
-  it('R3-1: a stale or sweeping graph is never snapshotted, so a graph the snapshot would trip on still gives a world', async () => {
-    cg.graphStale.mockImplementation((key: string) => key === 'key:/repo/future')
-    cg.graphSnapshot.mockClear()
-    cg.graphSnapshot.mockImplementation(() => { throw new TypeError('imps is not iterable') })
-    try {
-      world.client.snapshotFromFiles.mockClear()
-      const snap = await world.opts.snapshot('/repo/future')
-      expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repo/future')
-      expect(snap.files).toEqual(['h.ts'])
-      cg.graphSweeping.mockReturnValueOnce(true)
-      expect((await world.opts.snapshot('/repo/swept')).files).toEqual(['h.ts'])
-      expect(cg.graphSnapshot).not.toHaveBeenCalled()
-    } finally {
-      cg.graphStale.mockImplementation(() => false)
-      cg.graphSnapshot.mockImplementation((_key: string, _root: string) => ({ files: ['a.ts'] as string[], symbols: [], edges: [] }) as any)
-    }
-  })
-
-  // WP6 fix round 4, W4-4: end to end, with the real code graph behind the world's snapshot (graphStale not mocked). A
-  // graph saved in a newer format, of a shape the snapshot would trip on, builds nothing at load: the project has no
-  // graph, so the world lists the folder, and the background build that follows saves this format.
-  it('W4-4: a newer graph of the wrong shape on disk still gives a world, and the build after it saves this format', async () => {
-    const actual = await vi.importActual<typeof import('../../src/main/codeGraph')>('../../src/main/codeGraph')
-    const root = '/repo/v3'
-    const key = actual.graphKeyForRoot(root)
-    const graphDir = '/ud/code-graph'
-    const saved = `code-graph-${key}.json`
-    const v3 = JSON.stringify({ version: actual.CODE_GRAPH_VERSION + 1, symbols: { a: 1 }, imports: [['/repo/v3/a.ts', { from: './b' }]] })
-    const real = { graphKeyForRoot: cg.graphKeyForRoot.getMockImplementation(), graphStale: cg.graphStale.getMockImplementation(), graphSweeping: cg.graphSweeping.getMockImplementation(), graphSnapshot: cg.graphSnapshot.getMockImplementation(), graphLoaded: cg.graphLoaded.getMockImplementation(), openedInPane: cg.openedInPane.getMockImplementation() }
-    cg.graphKeyForRoot.mockImplementation(actual.graphKeyForRoot)
-    cg.graphStale.mockImplementation(actual.graphStale)
-    cg.graphSweeping.mockImplementation(actual.graphSweeping)
-    cg.graphSnapshot.mockImplementation(actual.graphSnapshot as any)
-    cg.graphLoaded.mockImplementation(actual.graphLoaded)
-    cg.openedInPane.mockImplementation(actual.openedInPane)
-    fsMock.readdirSync.mockImplementation(((d: string) => (d === graphDir ? [saved] : [])) as any)
-    fsMock.readFileSync.mockImplementation(((f: string) => (String(f).endsWith(saved) ? v3 : '{}')) as any)
-    const src = 'export function alpha() { return 1 }\n'
-    cg.buildCodeGraph.mockImplementationOnce(((deps: any, k: string) => actual.buildCodeGraph({ ...deps, listFiles: async () => ['/repo/v3/a.ts'], readFile: async () => src, pause: async () => {} }, k)) as any)
-    try {
-      actual._resetCodeGraphForTests()
-      actual.initCodeGraph(graphDir)
-      await actual.codeGraphReady()
-      expect({ stale: actual.graphStale(key), files: actual.graphSnapshot(key, root).files }).toEqual({ stale: false, files: [] })
-      world.client.snapshotFromFiles.mockClear()
-      fsMock.promises.writeFile.mockClear()
-      const snap = await world.opts.snapshot(root)
-      expect(world.client.snapshotFromFiles).toHaveBeenCalledWith(root)
-      expect(snap.files).toEqual(['h.ts'])
-      // The background build after the compile saves the graph in this format, with the folder it was built from.
-      const savedGraph = (): any => {
-        const call = fsMock.promises.writeFile.mock.calls.find((c: unknown[]) => typeof c[1] === 'string' && (c[1] as string).includes('"symbols"'))
-        return call ? JSON.parse(call[1] as string) : null
-      }
-      await vi.waitFor(() => expect(savedGraph()).toMatchObject({ version: actual.CODE_GRAPH_VERSION, root }), { timeout: 10000 })
-      expect(savedGraph().symbols.map((r: { name: string }) => r.name)).toEqual(['alpha'])
-      // And the next compile takes the graph, with no listing.
-      world.client.snapshotFromFiles.mockClear()
-      expect((await world.opts.snapshot(root)).files).toEqual(['a.ts'])
-      expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
-      // The file saved, loaded again at the next launch, is that graph: current, of the folder, holding what was built.
-      const text = fsMock.promises.writeFile.mock.calls.filter((c: unknown[]) => typeof c[1] === 'string' && (c[1] as string).includes('"symbols"')).at(-1)![1] as string
-      fsMock.readFileSync.mockImplementation(((f: string) => (String(f).endsWith(saved) ? text : '{}')) as any)
-      actual._resetCodeGraphForTests()
-      actual.initCodeGraph(graphDir)
-      await actual.codeGraphReady()
-      expect({ stale: actual.graphStale(key), files: actual.graphSnapshot(key, root).files, names: actual.codeSymbols('', 50, key).map((r) => r.name) })
-        .toEqual({ stale: false, files: ['a.ts'], names: ['alpha'] })
-      world.client.snapshotFromFiles.mockClear()
-      expect((await world.opts.snapshot(root)).files).toEqual(['a.ts'])
-      expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
-    } finally {
-      actual._resetCodeGraphForTests()
-      cg.graphKeyForRoot.mockImplementation(real.graphKeyForRoot!)
-      cg.graphStale.mockImplementation(real.graphStale!)
-      cg.graphSweeping.mockImplementation(real.graphSweeping!)
-      cg.graphSnapshot.mockImplementation(real.graphSnapshot!)
-      cg.graphLoaded.mockImplementation(real.graphLoaded!)
-      cg.openedInPane.mockImplementation(real.openedInPane!)
-      fsMock.readdirSync.mockImplementation(() => [] as string[])
-      fsMock.readFileSync.mockImplementation(() => '{}')
-    }
-  })
-
-  // WP6 fix round 5: the world waits for a saved graph's confinement for GRAPH_LOAD_WAIT_MS at most. A real path that
-  // never comes back (a hung mount) leaves the graph loading, which reads as stale: the world lists the folder itself.
-  it('W5: a saved graph whose confinement never settles holds the world GRAPH_LOAD_WAIT_MS at most, then the world lists the folder', async () => {
-    const actual = await vi.importActual<typeof import('../../src/main/codeGraph')>('../../src/main/codeGraph')
-    const fspm = await import('node:fs/promises')
-    const root = '/repo/hung'
-    const file = `${root}/a.ts`
-    const key = actual.graphKeyForRoot(root)
-    const graphDir = '/ud/code-graph'
-    const saved = `code-graph-${key}.json`
-    const rec = { id: `${file}#alpha@1`, name: 'alpha', kind: 'function', file, startLine: 1, endLine: 1, lang: 'typescript', refs: [] }
-    const v2 = JSON.stringify({ version: actual.CODE_GRAPH_VERSION, root, symbols: [rec], imports: [[file, []]] })
-    const realpath = vi.mocked(fspm.realpath)
-    const was = realpath.getMockImplementation()!
-    realpath.mockImplementation(((p: string) => (String(p).startsWith(root) ? new Promise(() => {}) : was(p))) as any)
-    const real = { graphKeyForRoot: cg.graphKeyForRoot.getMockImplementation(), graphStale: cg.graphStale.getMockImplementation(), graphSweeping: cg.graphSweeping.getMockImplementation(), graphSnapshot: cg.graphSnapshot.getMockImplementation(), graphLoaded: cg.graphLoaded.getMockImplementation(), openedInPane: cg.openedInPane.getMockImplementation() }
-    cg.graphKeyForRoot.mockImplementation(actual.graphKeyForRoot)
-    cg.graphStale.mockImplementation(actual.graphStale)
-    cg.graphSweeping.mockImplementation(actual.graphSweeping)
-    cg.graphSnapshot.mockImplementation(actual.graphSnapshot as any)
-    cg.graphLoaded.mockImplementation(actual.graphLoaded)
-    cg.openedInPane.mockImplementation(actual.openedInPane)
-    fsMock.readdirSync.mockImplementation(((d: string) => (d === graphDir ? [saved] : [])) as any)
-    fsMock.readFileSync.mockImplementation(((f: string) => (String(f).endsWith(saved) ? v2 : '{}')) as any)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    try {
-      actual._resetCodeGraphForTests()
-      actual.initCodeGraph(graphDir)
-      expect(actual.graphStale(key)).toBe(true) // being confined
-      world.client.snapshotFromFiles.mockClear()
-      let settled = false
-      const snap = world.opts.snapshot(root).finally(() => { settled = true })
-      await vi.advanceTimersByTimeAsync(actual.GRAPH_LOAD_WAIT_MS - 1)
-      expect(settled).toBe(false) // it waits for the graph
-      await vi.advanceTimersByTimeAsync(1)
-      expect((await snap).files).toEqual(['h.ts']) // then opens from the listing
-      expect(world.client.snapshotFromFiles).toHaveBeenCalledWith(root)
-      expect(actual.graphStale(key)).toBe(true)
-    } finally {
-      vi.useRealTimers()
-      realpath.mockImplementation(was as any)
-      actual._resetCodeGraphForTests()
-      cg.graphKeyForRoot.mockImplementation(real.graphKeyForRoot!)
-      cg.graphStale.mockImplementation(real.graphStale!)
-      cg.graphSweeping.mockImplementation(real.graphSweeping!)
-      cg.graphSnapshot.mockImplementation(real.graphSnapshot!)
-      cg.graphLoaded.mockImplementation(real.graphLoaded!)
-      cg.openedInPane.mockImplementation(real.openedInPane!)
-      fsMock.readdirSync.mockImplementation(() => [] as string[])
-      fsMock.readFileSync.mockImplementation(() => '{}')
-    }
-  })
-
-  it('a folder with no source files is an error, so world:compile never saves an empty world; a Build it folder linked to a design may start empty', async () => {
-    const empty = { root: '/mnt/gone', files: [], symbols: [], callEdges: [], fileImports: {} }
-    cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-    world.client.snapshotFromFiles.mockResolvedValueOnce(empty)
-    // In its own plain words (WP4b F-R9): a snapshot with no reason reads as an empty folder.
-    await expect(world.opts.snapshot('/mnt/gone')).rejects.toThrow('This folder has no files Lumopolis can map yet.')
-    expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/mnt/gone') // it did look first
-    // Through the real ipc handler: a rejected compile is answered err(message), never a saved world.
-    world.client.compile.mockImplementationOnce(async (root: string) => world.opts.snapshot(root))
-    cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-    world.client.snapshotFromFiles.mockResolvedValueOnce(empty)
-    expect(await invoke('world:compile', { root: '/mnt/gone' })).toEqual({ success: false, error: 'This folder has no files Lumopolis can map yet.' })
-    for (const [noFiles, words] of [
-      ['unsupported', 'Lumopolis found files here, but none in a language it maps yet.'],
-      ['unreadable', "Lumopolis can't read this folder. Check that it still exists and that you can open it."]
-    ] as const) {
-      cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-      world.client.snapshotFromFiles.mockResolvedValueOnce({ ...empty, noFiles })
-      await expect(world.opts.snapshot('/mnt/gone')).rejects.toThrow(words)
-    }
-    // A Build it folder or clone linked to a design starts empty with no failure, and its world never hears why the
-    // folder is empty (WP4b fix round 1, M2); an unlinked one, or a design, is still the failure.
-    const reg = sourcesReg.reg as NonNullable<typeof sourcesReg.reg>
-    const get = vi.spyOn(reg, 'get')
-    try {
-      const linked = [
-        { kind: 'folder', root: '/mnt/gone', linkedDesign: 'design:d1' },
-        { kind: 'git', url: 'https://github.com/o/r', root: '/mnt/gone', linkedDesign: 'design:d1' }
-      ] as const
-      for (const source of linked) {
-        get.mockResolvedValueOnce({ key: 'key:/mnt/gone', source, title: 'r', lastOpened: 1 })
-        cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-        world.client.snapshotFromFiles.mockResolvedValueOnce({ ...empty, noFiles: 'empty' })
-        const snap = await world.opts.snapshot('/mnt/gone')
-        expect(snap.files).toEqual([])
-        expect('noFiles' in snap).toBe(false)
-      }
-      expect(get).toHaveBeenCalledWith('key:/mnt/gone')
-      const unlinked = [
-        { kind: 'folder', root: '/mnt/gone' },
-        { kind: 'design', id: 'd1', title: 'Design' }
-      ] as const
-      for (const source of unlinked) {
-        get.mockResolvedValueOnce({ key: 'key:/mnt/gone', source, title: 'r', lastOpened: 1 })
-        cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
-        world.client.snapshotFromFiles.mockResolvedValueOnce({ ...empty, noFiles: 'empty' })
-        await expect(world.opts.snapshot('/mnt/gone')).rejects.toThrow('This folder has no files Lumopolis can map yet.')
-      }
-    } finally {
-      get.mockRestore()
-    }
-  })
-
-  it('labels with the cheapest Claude model, through claude -p on the proc host with the launch env, or runHeadless in the root', async () => {
-    expect(await world.opts.llm('/repos/x', 'name these')).toBe('labels')
-    expect(world.llm).toHaveBeenCalledWith('name these')
-    const [agent, model, deps] = world.makeWorldLlm.mock.calls[0] as [string, string, any]
-    expect([agent, model]).toEqual(['claude', 'haiku'])
-
-    // The launch env an agent in this root gets, token proxy included, reaches the labelling call.
-    world.proxyEnv = () => ({ TERMPOLIS_WORLD_PROXY_PROBE: 'http://127.0.0.1:1' })
-    try {
-      expect(await deps.claudeExec('claude', ['-p'], { timeoutMs: 5000 })).toEqual({ stdout: 'out', code: 0 })
-    } finally {
-      world.proxyEnv = null
-    }
-    const [bin, args, opts] = world.execCapture.mock.calls[0]
-    expect([bin, args]).toEqual(['claude', ['-p']])
-    expect(opts).toMatchObject({ cwd: '/repos/x', timeout: 5000 })
-    expect(typeof opts.env.PATH).toBe('string')
-    expect(opts.env.TERMPOLIS_WORLD_PROXY_PROBE).toBe('http://127.0.0.1:1')
-    expect('input' in opts).toBe(false) // no stdin unless the caller sends some
-    // The labelling prompt rides on stdin, never in argv.
-    await deps.claudeExec('claude', ['-p', '--model', 'haiku'], { timeoutMs: 5000, input: 'PROMPT BODY' })
-    const [, args2, opts2] = world.execCapture.mock.calls[1]
-    expect(args2).toEqual(['-p', '--model', 'haiku'])
-    expect(opts2.input).toBe('PROMPT BODY')
-    world.execCapture.mockResolvedValueOnce({ stdout: 'partial', stderr: '', error: { message: 'exit 3', code: 3 } })
-    expect(await deps.claudeExec('claude', [], { timeoutMs: 1 })).toEqual({ stdout: 'partial', code: 3 })
-    world.execCapture.mockResolvedValueOnce({ stdout: undefined, stderr: '', error: { message: 'missing', code: 'ENOENT' } })
-    expect(await deps.claudeExec('claude', [], { timeoutMs: 1 })).toEqual({ stdout: '', code: 1 })
-    world.execCapture.mockRejectedValueOnce(new Error('proc host down'))
-    expect(await deps.claudeExec('claude', [], { timeoutMs: 1 })).toEqual({ stdout: '', code: 1 })
-
-    await deps.run({ task: 'json please', agent: 'codex', write: false })
-    expect(world.runHeadless).toHaveBeenCalledWith({ task: 'json please', agent: 'codex', write: false, cwd: '/repos/x', env: {} }, { deliver: expect.any(Function) })
-  })
-
-  it('a labelling call cancelled before its CLI starts runs nothing, and runHeadless gets its signal (caveat 4)', async () => {
-    // Cancelled while it waited (its world removed, labelling turned off): no model call is even built.
-    const gone = new AbortController()
-    gone.abort()
-    world.makeWorldLlm.mockClear()
-    expect(await world.opts.llm('/repos/x', 'name these', gone.signal)).toBeNull()
-    expect(world.makeWorldLlm).not.toHaveBeenCalled()
-
-    // Cancelled while claude's launch env was being built: claude -p never starts.
-    const late = new AbortController()
-    await world.opts.llm('/repos/x', 'name these', late.signal)
-    const deps = (world.makeWorldLlm.mock.calls.at(-1) as [string, string, any])[2]
-    world.execCapture.mockClear()
-    late.abort()
-    expect(await deps.claudeExec('claude', ['-p'], { timeoutMs: 5000 })).toEqual({ stdout: '', code: 1 })
-    expect(world.execCapture).not.toHaveBeenCalled()
-
-    // Codex and Gemini run through runHeadless, which stops the CLI when the signal aborts.
-    const live = new AbortController()
-    await world.opts.llm('/repos/x', 'name these', live.signal)
-    const runDeps = (world.makeWorldLlm.mock.calls.at(-1) as [string, string, any])[2]
-    await runDeps.run({ task: 't', agent: 'codex', write: false })
-    expect(world.runHeadless).toHaveBeenLastCalledWith(expect.objectContaining({ cwd: '/repos/x', signal: live.signal }), { deliver: expect.any(Function) })
-  })
-
-  it('runs the Lumopolis agent from the settings: Codex and Gemini ask and label direct or by proxy URL, and a broken proxy still runs', async () => {
-    const doc = { version: 1, projectKey: 'k', districts: [], buildings: [], edges: [], externals: [], glossary: {}, cargo: {}, processes: {}, tours: [], layout: { seed: 1, positions: {} }, runtimeNames: {}, layers: { plan: [] } }
-    try {
-      for (const agent of ['codex', 'gemini'] as const) {
-        await invoke('world:settings-set', { worldAgent: agent })
-        expect(await invoke('world:settings-get')).toMatchObject({ data: { worldAgent: agent } })
-        world.client.get.mockResolvedValueOnce(doc)
-        world.runHeadless.mockResolvedValueOnce({ ok: true, output: 'It is a tool.' })
-        await invoke('world:ask', { askId: 'a-' + agent, root: '/repos/x', question: 'What is this?', selection: [], cameraRegion: [], model: 'some-model' })
-        const [req] = world.runHeadless.mock.calls.at(-1) as [any]
-        expect(req).toMatchObject({ agent, model: 'some-model', cwd: '/repos/x', env: {} })
-        await world.opts.llm('/repos/x', 'name these')
-        const [lAgent, , deps] = world.makeWorldLlm.mock.calls.at(-1) as [string, string, any]
-        expect(lAgent).toBe(agent)
-        expect(world.opts.labeller()).toBe(`${agent}/haiku`)
-        await deps.run({ task: 't', agent, write: false })
-        expect(world.runHeadless).toHaveBeenLastCalledWith(expect.objectContaining({ agent, cwd: '/repos/x', env: {} }), { deliver: expect.any(Function) })
-      }
-      // The proxy route failing for Claude: labelling still runs, without it.
-      await invoke('world:settings-set', { worldAgent: 'claude' })
-      world.proxyEnv = () => { throw new Error('proxy down') }
-      await world.opts.llm('/repos/x', 'name these')
-      const deps = (world.makeWorldLlm.mock.calls.at(-1) as [string, string, any])[2]
-      await deps.run({ task: 't', agent: 'claude', write: false })
-      expect(world.runHeadless).toHaveBeenLastCalledWith(expect.objectContaining({ cwd: '/repos/x', env: {} }), { deliver: expect.any(Function) })
-    } finally {
-      world.proxyEnv = null
-      await invoke('world:settings-set', { worldAgent: 'claude' })
-    }
-  })
-
-  it('a refreshed model catalog tells the world host its labeller again (the cheap model may have changed)', async () => {
-    const before = world.client.applySettings.mock.calls.length
-    await invoke('models:refresh-catalog')
-    await vi.waitFor(() => expect(world.client.applySettings.mock.calls.length).toBeGreaterThan(before))
-  })
-
-  it('labelling turned off while the launch env is being built sends nothing (consent at the last moment)', async () => {
-    await world.opts.llm('/repos/x', 'name these')
-    const deps = (world.makeWorldLlm.mock.calls.at(-1) as [string, string, any])[2]
-    world.execCapture.mockClear()
-    world.proxyEnv = () => {
-      // the user turns labelling off while claudeLaunchEnv is still resolving
-      void invoke('world:settings-set', { worldLabelling: false })
-      return {}
-    }
-    try {
-      expect(await deps.claudeExec('claude', ['-p'], { timeoutMs: 5000, input: 'SOURCE EXCERPT' })).toEqual({ stdout: '', code: 1 })
-      expect(world.execCapture).not.toHaveBeenCalled()
-    } finally {
-      world.proxyEnv = null
-      await invoke('world:settings-set', { worldLabelling: true })
-    }
-  })
-})
-
 // LAST in the file, on purpose: before-quit tears the module down (the memory host stops, the terminals are killed).
 describe('the saved-notes pass and the app quitting', () => {
   it('ends its pass when the app quits: the pass is handed a quit signal that turns true at before-quit', async () => {
@@ -4806,193 +4033,5 @@ describe('the saved-notes pass and the app quitting', () => {
     expect(d.stopped()).toBe(false)
     onBeforeQuit!()
     expect(d.stopped()).toBe(true)
-    expect(world.client.dispose).toHaveBeenCalled() // the Lumopolis world process stops with the app
-  })
-})
-
-// WP6 fix round 6: the world's background index (indexInBackground) and the load's rebuild.
-describe('W6: the background index of a first world, and the rebuild a load schedules', () => {
-  /** The rebuild a reload hands the code graph (brain:import, as at startup). */
-  async function loadRebuild(): Promise<(root: string) => Promise<void>> {
-    mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/in/brain.zip'] })
-    fsMock.readFileSync.mockReturnValueOnce(Buffer.from('ZIPDATA') as any)
-    await invoke('brain:import')
-    return ((cg.initCodeGraph.mock.calls.at(-1) as unknown[])[1] as { rebuild: (root: string) => Promise<void> }).rebuild
-  }
-  /** The next graph snapshot has no files: the world lists the folder, then main indexes it in the background. */
-  const unindexed = (): void => { cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] }) }
-  /** The next build is held until the function returned is called. */
-  function heldBuild(): () => void {
-    let finish!: (v: unknown) => void
-    cg.buildCodeGraph.mockImplementationOnce(() => new Promise((r) => { finish = r }) as any)
-    return () => finish({ symbols: 1, edges: 0 })
-  }
-  const rootsBuilt = (): Array<[string, string]> =>
-    cg.buildCodeGraph.mock.calls.map((c) => [(c as unknown as [{ root: string }, string])[0].root, (c as unknown as [unknown, string])[1]])
-
-  it("W6-1: the load's rebuild is a background build, which never makes its folder the active project", async () => {
-    const rebuild = await loadRebuild()
-    cg.buildCodeGraph.mockClear()
-    await rebuild('/imported/bg')
-    expect(cg.buildCodeGraph).toHaveBeenCalledWith(expect.objectContaining({ root: '/imported/bg', background: true }), 'key:/imported/bg')
-    expect(cg.activateAfter).not.toHaveBeenCalled()
-  })
-
-  it("pin: W6-1: a first world's index and Rebuild are the user's builds", async () => {
-    unindexed()
-    await world.opts.snapshot('/repos/mine')
-    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
-    await invoke('code-graph:build', { repoRoot: '/repos/mine2' })
-    expect(cg.buildCodeGraph.mock.calls.map((c) => (c as unknown as [{ background?: boolean }])[0].background === true)).toEqual([false, false])
-  })
-
-  it('W6-1: a first world that joins the background build of its folder makes it the active project once that build ends', async () => {
-    const rebuild = await loadRebuild()
-    cg.buildCodeGraph.mockClear()
-    const finish = heldBuild()
-    const bg = rebuild('/repos/joined')
-    unindexed()
-    await world.opts.snapshot('/repos/joined')
-    await vi.waitFor(() => expect(cg.activateAfter).toHaveBeenCalledWith('/repos/joined'))
-    const activate = cg.activateAfter.mock.results[0].value as ReturnType<typeof vi.fn>
-    await new Promise((r) => setTimeout(r, 5))
-    expect({ builds: rootsBuilt(), activated: activate.mock.calls.length }).toEqual({ builds: [['/repos/joined', 'key:/repos/joined']], activated: 0 })
-    finish()
-    await bg
-    await vi.waitFor(() => expect(activate).toHaveBeenCalledTimes(1))
-    expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1)
-  })
-
-  it("W6-2: a pane folder set aside while a sibling of its key builds gets its own build, after the sibling's", async () => {
-    cg.graphKeyForRoot.mockImplementation((r: string) => (r.toLowerCase() === '/repos/sib' ? 'key:sib' : `key:${r}`))
-    const finish = heldBuild()
-    unindexed()
-    await world.opts.snapshot('/repos/SIB')
-    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
-    unindexed()
-    await world.opts.snapshot('/repos/sib') // the pane opens `sib`: SIB's graph is set aside
-    await new Promise((r) => setTimeout(r, 5))
-    expect(rootsBuilt()).toEqual([['/repos/SIB', 'key:sib']]) // queued behind SIB's build, never beside it
-    finish()
-    await vi.waitFor(() => expect(rootsBuilt()).toEqual([['/repos/SIB', 'key:sib'], ['/repos/sib', 'key:sib']]))
-    expect(cg.activateAfter).not.toHaveBeenCalled()
-  })
-
-  it("W6-2: a background rebuild of a sibling's folder queued behind a first world's build is a background build", async () => {
-    cg.graphKeyForRoot.mockImplementation((r: string) => (r.toLowerCase() === '/repos/sib2' ? 'key:sib2' : `key:${r}`))
-    const rebuild = await loadRebuild()
-    cg.buildCodeGraph.mockClear()
-    const finish = heldBuild()
-    unindexed()
-    await world.opts.snapshot('/repos/sib2')
-    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
-    const bg = rebuild('/repos/SIB2')
-    finish()
-    await bg
-    const flags = cg.buildCodeGraph.mock.calls.map((c) => [(c as unknown as [{ root: string; background?: boolean }])[0].root, (c as unknown as [{ background?: boolean }])[0].background === true])
-    expect(flags).toEqual([['/repos/sib2', false], ['/repos/SIB2', true]])
-  })
-})
-
-// WP6 fix round 7: two spellings of one folder (W7-3).
-describe('W7-3: a folder spelled two ways gets one background index', () => {
-  /** Every build a test held, so one that fails before it lets go cannot leave index.ts's build queue (loaded once for the file) stuck for the next test. */
-  const held: Array<(v: unknown) => void> = []
-  /** The next build is held until the function returned is called. */
-  function heldBuild(): () => void {
-    let finish!: (v: unknown) => void
-    cg.buildCodeGraph.mockImplementationOnce(() => new Promise((r) => { finish = r; held.push(r) }) as any)
-    return () => finish({ symbols: 1, edges: 0 })
-  }
-  /** Waits until no build has started for 10 ms; a queue that keeps building fails at vitest's 1 s waitFor timeout. */
-  const drained = (): Promise<void> => vi.waitFor(async () => {
-    const before = cg.buildCodeGraph.mock.calls.length
-    await new Promise((r) => setTimeout(r, 10))
-    expect(cg.buildCodeGraph.mock.calls.length).toBe(before)
-  })
-  afterEach(async () => {
-    cg.buildCodeGraph.mockReset() // a held build no call took, and its snapshot, go with the test
-    cg.graphSnapshot.mockReset()
-    held.splice(0).forEach((release) => release({ symbols: 1, edges: 0 })) // only the parser stand-ins a test held
-    await drained()
-    // The queue is free, not merely quiet: a new folder's first build starts. A queue the product left
-    // stuck fails here (waitFor's 1 s, or the 30 s hook timeout if the snapshot itself never returns).
-    unindexed()
-    await world.opts.snapshot('/w7-3/probe')
-    await vi.waitFor(() => expect(rootsBuilt()).toContain('/w7-3/probe'))
-    await drained()
-  })
-  const unindexed = (): void => { cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] }) }
-  const rootsBuilt = (): string[] => cg.buildCodeGraph.mock.calls.map((c) => (c as unknown as [{ root: string }])[0].root)
-  /** `C:\App` and `c:\app` share a key, as they do where names fold case (projectKey.ts). */
-  const oneKey = (): void => { cg.graphKeyForRoot.mockImplementation((r: string) => (r.toLowerCase() === 'c:\\app' ? 'key:app' : `key:${r}`)) }
-
-  it('W7-3: the second spelling of the folder building joins its build: one build, not two', async () => {
-    oneKey()
-    cg.oneFolder.mockResolvedValueOnce(true)
-    const finish = heldBuild()
-    unindexed()
-    await world.opts.snapshot('C:\\App')
-    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
-    unindexed()
-    await world.opts.snapshot('c:\\app')
-    await vi.waitFor(() => expect(cg.oneFolder).toHaveBeenCalledWith('C:\\App', 'c:\\app'))
-    finish()
-    await new Promise((r) => setTimeout(r, 20))
-    expect({ builds: rootsBuilt(), activated: cg.activateAfter.mock.calls.length }).toEqual({ builds: ['C:\\App'], activated: 0 })
-  })
-
-  it("W7-3: the user's spelling joining a load's build of the folder takes the user's turn at once, and is the active project once that build ends", async () => {
-    oneKey()
-    mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/in/brain.zip'] })
-    fsMock.readFileSync.mockReturnValueOnce(Buffer.from('ZIPDATA') as any)
-    await invoke('brain:import')
-    const rebuild = ((cg.initCodeGraph.mock.calls.at(-1) as unknown[])[1] as { rebuild: (root: string) => Promise<void> }).rebuild
-    cg.buildCodeGraph.mockClear()
-    let same!: (v: boolean) => void
-    cg.oneFolder.mockImplementationOnce(() => new Promise<boolean>((r) => { same = r }))
-    const finish = heldBuild()
-    const bg = rebuild('C:\\App')
-    unindexed()
-    await world.opts.snapshot('c:\\app')
-    await vi.waitFor(() => expect(cg.oneFolder).toHaveBeenCalledTimes(1))
-    expect(cg.activateAfter.mock.calls).toEqual([['c:\\app']]) // taken at the user's act, before the disk answers
-    const activate = cg.activateAfter.mock.results[0].value as ReturnType<typeof vi.fn>
-    same(true)
-    await new Promise((r) => setTimeout(r, 5))
-    expect(activate).not.toHaveBeenCalled()
-    finish()
-    await bg
-    await vi.waitFor(() => expect(activate).toHaveBeenCalledTimes(1))
-    expect(rootsBuilt()).toEqual(['C:\\App'])
-  })
-
-  it('pin: W7-3: two spellings the disk says are two folders get two builds, one after the other', async () => {
-    oneKey()
-    const finish = heldBuild()
-    unindexed()
-    await world.opts.snapshot('C:\\App')
-    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
-    unindexed()
-    await world.opts.snapshot('c:\\app')
-    await new Promise((r) => setTimeout(r, 5))
-    expect(rootsBuilt()).toEqual(['C:\\App'])
-    finish()
-    await vi.waitFor(() => expect(rootsBuilt()).toEqual(['C:\\App', 'c:\\app']))
-  })
-
-  it.runIf(process.platform === 'linux')('pin: W7-3: on Linux /a/App and /a/app are two roots with two keys: two builds, and the disk is not asked', async () => {
-    const actual = await vi.importActual<typeof import('../../src/main/codeGraph')>('../../src/main/codeGraph')
-    cg.graphKeyForRoot.mockImplementation(actual.graphKeyForRoot)
-    cg.oneFolder.mockResolvedValue(true)
-    const finish = heldBuild()
-    unindexed()
-    await world.opts.snapshot('/a/App')
-    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
-    unindexed()
-    await world.opts.snapshot('/a/app')
-    await vi.waitFor(() => expect(rootsBuilt()).toEqual(['/a/App', '/a/app'])) // beside each other: two folders
-    finish()
-    expect(cg.oneFolder).not.toHaveBeenCalled()
   })
 })

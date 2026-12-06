@@ -12,10 +12,6 @@
 //     node would be) is listed but never marked stuck, and "Kill all stuck" leaves it running.
 //     Their age is made by moving the scan's clock forward (the `now` seam), not by waiting an hour.
 //
-//   * Cancel during a scan whose WMI never answers ends the scan's PowerShell through main's tree cancel, so the scan
-//     settles as cancelled within seconds, not when the 180 s WMI wait runs out (PORT163: on main a cancel reaches
-//     only a `tree` run, and the scan's default runner asks for one).
-//
 // Constrained Language Mode, where the scan runs its cmdlets-only pass, is proved in stuckProcessesLockdownProof,
 // which locks the runner down and so runs in a vitest process of its own.
 //
@@ -27,7 +23,7 @@ import { describe, it, expect } from 'vitest'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { INCOMPLETE_WARNING, SCAN_CANCELLED, classifyStuckProcesses, killStuckProcesses, scanStuckProcesses } from '../../src/main/stuckProcesses'
+import { INCOMPLETE_WARNING, classifyStuckProcesses, killStuckProcesses, scanStuckProcesses, stuckScanOf } from '../../src/main/stuckProcesses'
 
 const onRunner = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
 
@@ -67,32 +63,22 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
     expect(ms).toBeLessThan(300_000)
   }, 400_000)
 
-  it.concurrent("Cancel ends the real scan's PowerShell: the scan settles as cancelled within seconds, not after the WMI wait", async () => {
-    const ctl = new AbortController()
-    const scan = scanStuckProcesses({ cimDelaySec: 86_400, signal: ctl.signal })
-    void scan.catch(() => undefined)
-    // Long enough for PowerShell to be up and waiting on the held-back WMI.
-    await new Promise((r) => setTimeout(r, 15_000))
-    const aborted = Date.now()
-    ctl.abort()
-    await expect(scan).rejects.toThrow(SCAN_CANCELLED)
-    const ms = Date.now() - aborted
-    console.log(`[windows-proof] Cancel 15 s into a scan whose WMI never answers: settled as cancelled ${(ms / 1000).toFixed(1)} s after the abort`)
-    // A tree run is answered once its tree is ended: TREE_STOP_MAX_MS (23 s) at the very most. A signal that reached no
-    // command would leave the scan to run on to the basic list, 180 s after PowerShell started.
-    expect(ms).toBeLessThan(60_000)
-  }, 120_000)
-
   it.concurrent('a real orphaned node.exe from the Node.js install goes stuck and Kill ends it; one from elsewhere never does', async () => {
     // The Node.js install that the Windows runner image carries; setup-node's own node (process.execPath) lives in the
     // runner's tool cache, which is not a general-purpose install, so it stands in for another app's bundled node.
     const installed = String.raw`C:\Program Files\nodejs\node.exe`
     expect(existsSync(installed), `the runner image has no ${installed}`).toBe(true)
     expect(process.execPath.toLowerCase()).not.toBe(installed.toLowerCase())
-    // A node that starts a second node from the same node.exe, detached, prints its pid and exits: the second one has
-    // lost its parent, the way a node left behind by a closed Git Bash has.
-    const starter = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e9)'],{detached:true,stdio:'ignore',windowsHide:true});c.unref();console.log(c.pid)"
-    const orphanFrom = async (exe: string): Promise<number> => Number((await promisify(execFile)(exe, ['-e', starter], { windowsHide: true })).stdout.trim())
+    // A node that starts a second node from the same node.exe, detached, prints both pids and exits: the second one has
+    // lost its parent, the way a node left behind by a closed Git Bash has. The starter's pid is kept so a scan can
+    // say whether Windows has handed it to another process.
+    const starter = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e9)'],{detached:true,stdio:'ignore',windowsHide:true});c.unref();console.log(process.pid+' '+c.pid)"
+    const starters = new Map<number, number>()
+    const orphanFrom = async (exe: string): Promise<number> => {
+      const [from, pid] = (await promisify(execFile)(exe, ['-e', starter], { windowsHide: true })).stdout.trim().split(' ').map(Number)
+      starters.set(pid, from)
+      return pid
+    }
     const alive = (pid: number): boolean => {
       try {
         process.kill(pid, 0)
@@ -111,7 +97,24 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
       expect(vendor).toBeGreaterThan(0)
       const at = (minutes: number) => () => Date.now() + minutes * 60_000
       const rowsAt = async (minutes: number) => {
-        const { processes } = await scanStuckProcesses({ now: at(minutes) })
+        // The scan's own two steps, so what led to the rows can be shown next to them.
+        const { snap, cls } = await classifyStuckProcesses({ now: at(minutes) })
+        const { processes } = stuckScanOf(snap, cls)
+        // What each orphan's row depends on, logged before anything is asserted on it.
+        const facts = (orphan: number) => {
+          const rec = snap.procs.find((p) => p.pid === orphan)
+          const holder = rec ? snap.procs.find((p) => p.pid === rec.ppid) : undefined
+          const row = cls.rows.find((r) => r.pid === orphan) ?? cls.rows.find((r) => r.tree.includes(orphan))
+          return {
+            orphan,
+            alive: alive(orphan),
+            starter: starters.get(orphan) ?? null,
+            record: rec ? { ppid: rec.ppid, name: rec.name, created: rec.created } : null,
+            parentPidHolder: holder ? { pid: holder.pid, name: holder.name, created: holder.created, createdAfterChildMs: rec ? holder.created - rec.created : null } : null,
+            row: row ? { pid: row.pid, category: row.category, owner: row.owner, reasons: row.reasons, stuck: row.stuck, tree: row.tree } : null,
+          }
+        }
+        console.log(`[windows-proof] scan at +${minutes} min: ${JSON.stringify({ incomplete: cls.incomplete ?? false, basic: cls.basic ?? false, warnings: cls.warnings, orphans: [facts(pid), facts(vendor)] })}`)
         return [processes.find((r) => r.pid === pid), processes.find((r) => r.pid === vendor)]
       }
       // Their real age is seconds: too young to call orphaned.

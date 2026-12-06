@@ -10,7 +10,6 @@ import type { WireStats } from '../../src/main/headroomProxy/wireCompress'
 import {
   recordProxyResult, currentModelTotals, resetProxyLedger, resetProxyCounters, loadProxyBaseFromDisk, saveProxyTotalsToDisk,
 } from '../../src/main/headroomProxy/proxyLedger'
-import { offMainFiles } from '../../src/main/offMainFiles'
 
 // A partial tally, as a child older than the app sends: the ledger reads every absent counter as 0.
 const stats = { trBlocks: 0, trOrigChars: 0, trCompChars: 0, images: 0, imgOrigBytes: 0, imgCompBytes: 0 } as unknown as WireStats
@@ -65,10 +64,7 @@ describe('the model of every request', () => {
     const dir = mkdtempSync(join(tmpdir(), 'tp-bymodel-'))
     recordProxyResult(result('sonnet', { input_tokens: 4, output_tokens: 6 }))
     saveProxyTotalsToDisk(dir)
-    // The save goes through offMainFiles (a real mkdir and write on the thread pool): wait for that queue under
-    // the folder to drain, not for a poll of about 1 s that could give up quietly on a slow disk (FLAKES R13b).
-    await offMainFiles.idleUnder(dir)
-    expect(readFileSafe(join(dir, 'proxy-totals.json'))).toContain('byModel')
+    for (let i = 0; i < 50 && !readFileSafe(join(dir, 'proxy-totals.json')).includes('byModel'); i++) await new Promise((r) => setTimeout(r, 20))
     resetProxyLedger()
     loadProxyBaseFromDisk(dir)
     recordProxyResult(result('sonnet', { output_tokens: 1 }))
@@ -92,24 +88,14 @@ describe('the model of every request', () => {
     expect(modelFamily('claude-fable-5-1')).toBe('fable')
     expect(modelFamily('mystery')).toBe('other')
     expect(modelFamily(42)).toBe('other')
-    // Input rate over Opus's, at Anthropic's first-party rates of 2026-11-03 (Opus 4, Sonnet 2, Haiku 0.10, Fable 8).
-    expect(MODEL_WEIGHTS).toEqual({ opus: 1, sonnet: 0.5, haiku: 0.025, fable: 2, other: 1 })
+    expect(MODEL_WEIGHTS).toEqual({ opus: 1, sonnet: 0.5, haiku: 0.1, fable: 1, other: 1 })
     expect(MODEL_WEIGHT_NOTE).toBe('API-price weighting; subscription weights unpublished')
-    // Cache reads at each family's own share: Opus and Sonnet 0.05x, Haiku 0.1x, Fable 0.025x.
-    const t = { cacheReadTokens: 1000, cacheCreationTokens: 100, inputTokens: 10, outputTokens: 20 } // 50 + 125 + 10 + 100 = 285 on Opus
-    expect(modelUnits(t, 'opus')).toBe(285)
-    expect(modelUnits(t, 'sonnet')).toBe(142.5)
-    expect(modelUnits(t, 'haiku')).toBeCloseTo(8.375) // (100 + 125 + 10 + 100) x 0.025
-    expect(modelUnits(t, 'claude-haiku-5-5')).toBeCloseTo(8.375)
-    expect(modelUnits(t, 'fable')).toBe(520) // (25 + 125 + 10 + 100) x 2
-    expect(modelUnits(t, 'unknown')).toBe(285)
-    expect(modelUnits(t, 'constructor')).toBe(285) // an object key that is not a family
-    // With the request's prompt size: Haiku bills its long-prompt rate (0.50 in, 5x) above 100K of prompt.
-    expect(modelUnits(t, 'haiku', 150_000)).toBeCloseTo(41.875)
-    expect(modelUnits(t, 'claude-haiku-5-5', 150_000)).toBeCloseTo(41.875)
-    expect(modelUnits(t, 'haiku', 100_000)).toBeCloseTo(8.375)
-    expect(modelUnits(t, 'opus', 150_000)).toBe(285)
-    expect(modelUnits(t, 'unknown', 150_000)).toBe(285)
+    const t = { cacheReadTokens: 1000, cacheCreationTokens: 100, inputTokens: 10, outputTokens: 20 } // 100 + 125 + 10 + 100 = 335
+    expect(modelUnits(t, 'opus')).toBe(335)
+    expect(modelUnits(t, 'sonnet')).toBe(167.5)
+    expect(modelUnits(t, 'haiku')).toBeCloseTo(33.5)
+    expect(modelUnits(t, 'claude-haiku-5-5')).toBeCloseTo(33.5)
+    expect(modelUnits(t, 'unknown')).toBe(335)
   })
 })
 

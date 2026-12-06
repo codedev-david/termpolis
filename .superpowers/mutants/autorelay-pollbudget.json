@@ -1,0 +1,164 @@
+[
+ {
+  "id": "pb-budget-ge",
+  "file": "src/main/relayMain.ts",
+  "find": "if (budget <= 0) break",
+  "replace": "if (budget < 0) break",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-budget-drop",
+  "file": "src/main/relayMain.ts",
+  "find": "        budget -= pane.probe.lastRead\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-cursor",
+  "file": "src/main/relayMain.ts",
+  "find": "        cursor = terminalId\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-rotate",
+  "file": "src/main/relayMain.ts",
+  "find": "[...list.slice(i + 1), ...list.slice(0, i + 1)]",
+  "replace": "list",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-rotate-off",
+  "file": "src/main/relayMain.ts",
+  "find": "[...list.slice(i + 1), ...list.slice(0, i + 1)]",
+  "replace": "[...list.slice(i), ...list.slice(0, i)]",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-max",
+  "file": "src/main/relayMain.ts",
+  "find": "pane.probe.probe(pane.file, now(), budget)",
+  "replace": "pane.probe.probe(pane.file, now())",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-tick-const",
+  "file": "src/main/relayMain.ts",
+  "find": "CONTEXT_TICK_BYTES = PROBE_READ_BYTES",
+  "replace": "CONTEXT_TICK_BYTES = PROBE_READ_BYTES + 1",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "sl-const",
+  "file": "src/main/claudeBusy.ts",
+  "find": "PARSE_SLICE_BYTES = 1024 * 1024",
+  "replace": "PARSE_SLICE_BYTES = 1024 * 1024 + 1",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-cap",
+  "file": "src/main/claudeBusy.ts",
+  "find": "at + PARSE_SLICE_BYTES - 1",
+  "replace": "at + PARSE_SLICE_BYTES",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-long",
+  "file": "src/main/claudeBusy.ts",
+  "find": "cut = nl >= at ? nl + 1 : buf.indexOf(0x0a, at) + 1",
+  "replace": "cut = nl >= at ? nl + 1 : to",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-yield",
+  "file": "src/main/claudeBusy.ts",
+  "find": "      if (at < to) await this.yieldTurn()\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-yield-always",
+  "file": "src/main/claudeBusy.ts",
+  "find": "if (at < to) await this.yieldTurn()",
+  "replace": "await this.yieldTurn()",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-off",
+  "file": "src/main/claudeBusy.ts",
+  "find": "await this.feedSliced(t, buf, from, end + 1)",
+  "replace": "for (const l of buf.subarray(from, end + 1).toString('utf8').split('\\n')) t.feedLine(l)",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-nextturn",
+  "file": "src/main/claudeBusy.ts",
+  "find": "new Promise((r) => setImmediate(r))",
+  "replace": "Promise.resolve()",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "pr-max-read",
+  "file": "src/main/claudeBusy.ts",
+  "find": "this.read(file, this.offset, max)",
+  "replace": "this.read(file, this.offset, PROBE_READ_BYTES)",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "pr-more",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const more = buf.length >= max",
+  "replace": "const more = buf.length >= PROBE_READ_BYTES",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "pr-skip-guard",
+  "file": "src/main/claudeBusy.ts",
+  "find": "more && max >= PROBE_READ_BYTES",
+  "replace": "more",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "pr-lastread",
+  "file": "src/main/claudeBusy.ts",
+  "find": "this.lastRead = buf?.length ?? 0",
+  "replace": "if (buf) this.lastRead = buf.length",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ }
+]
