@@ -227,8 +227,8 @@ export interface DeliverOpts {
   timeoutMs: number
   /** The agent's working folder. Absent: the app's own. */
   cwd?: string
-  /** Variables set on top of the deliver's own environment. */
-  env?: Record<string, string>
+  /** Variables set on top of the deliver's own environment; one set to undefined is removed from it. */
+  env?: Record<string, string | undefined>
   /** Aborting stops the run as its deadline does. */
   signal?: AbortSignal
 }

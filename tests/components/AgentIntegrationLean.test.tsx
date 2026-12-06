@@ -1,4 +1,4 @@
-// LEANMODE (1.64.0): the lean-mode checkbox in Settings ▸ Agent Integration, and its rows in "what is written".
+// LEANMODE (1.64.0; on by default since 1.64.1): the lean-mode checkbox in Settings ▸ Agent Integration, and its rows in "what is written".
 import React from 'react'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
@@ -61,9 +61,11 @@ afterEach(() => {
 
 describe('the copy', () => {
   it('is the reviewed text, and says when a change takes effect (C3)', () => {
-    expect(LEAN_MODE_LABEL).toBe('Lean mode (off unless you turn it on)')
+    expect(LEAN_MODE_LABEL).toBe('Lean mode (on by default; turn it off here)')
+    expect(LEAN_MODE_HELP.startsWith('On by default once your agents are connected.')).toBe(true)
+    expect(LEAN_MODE_LABEL + LEAN_MODE_HELP).not.toMatch(/opt-in|off unless|off by default/i)
     expect(LEAN_MODE_HELP.endsWith(' It applies to sessions started after you change it.')).toBe(true)
-    for (const part of ['/termpolis-lean-review', '/termpolis-lean-audit', 'Turning it off removes all of it.', 'leaves yours alone']) {
+    for (const part of ['/termpolis-lean-review', '/termpolis-lean-audit', 'Turning it off here removes all of it and keeps it off.', 'leaves yours alone']) {
       expect(LEAN_MODE_HELP, part).toContain(part)
     }
     expect(LEAN_NEEDS_CONNECT).toBe('Connect your agents first (above).')
@@ -73,8 +75,8 @@ describe('the copy', () => {
 })
 
 describe('AgentIntegrationSettings: the lean-mode checkbox', () => {
-  it('is off by default, with its label and help', async () => {
-    bridge(status())
+  it('shows off when the status says off (the user turned it off), with its label and help', async () => {
+    bridge(status({ leanMode: false, leanTurnedOff: true }))
     await renderLoaded()
     expect(leanBox().checked).toBe(false)
     expect(leanBox().disabled).toBe(false)
@@ -94,10 +96,12 @@ describe('AgentIntegrationSettings: the lean-mode checkbox', () => {
     await waitFor(() => expect(leanBox().checked).toBe(false))
   })
 
-  it('reads its state from the status', async () => {
+  it('reads its state from the status: on by default for a connected user who never touched it', async () => {
     bridge(status({ leanMode: true }))
     await renderLoaded()
     expect(leanBox().checked).toBe(true)
+    expect(leanBox().disabled).toBe(false)
+    expect(screen.getByText(LEAN_MODE_LABEL)).toBeInTheDocument()
   })
 
   it('not connected: disabled, and says to connect first', async () => {
@@ -128,11 +132,14 @@ describe('AgentIntegrationSettings: the lean-mode checkbox', () => {
 })
 
 describe('AgentWritesList: the lean rows', () => {
-  it('lists the lean rows only while lean mode is on', () => {
-    const { unmount } = render(<AgentWritesList status={status()} />)
+  it('lists the lean rows while lean mode is on, and hides them when it was turned off or the hook is off', () => {
+    const { unmount } = render(<AgentWritesList status={status({ leanTurnedOff: true })} />)
     expect(screen.queryByText(LEAN_RULE_DESCRIPTION)).toBeNull()
     expect(screen.queryByText(LEAN_FILES_DESCRIPTION)).toBeNull()
     unmount()
+    const hookOff = render(<AgentWritesList status={status({ primerHook: false, consent: null, connected: false })} />)
+    expect(screen.queryByText(LEAN_RULE_DESCRIPTION)).toBeNull()
+    hookOff.unmount()
     render(<AgentWritesList status={status({ leanMode: true })} />)
     expect(screen.getByText(LEAN_RULE_DESCRIPTION)).toBeInTheDocument()
     expect(screen.getByText(LEAN_FILES_DESCRIPTION)).toBeInTheDocument()
@@ -143,5 +150,26 @@ describe('AgentWritesList: the lean rows', () => {
     render(<AgentWritesList status={status({ leanMode: true, leanCodexUserSet: true })} />)
     expect(screen.getByText(LEAN_FILES_DESCRIPTION)).toBeInTheDocument()
     expect(screen.queryByText(LEAN_CODEX_DESCRIPTION)).toBeNull()
+  })
+})
+
+describe('AgentWritesList: the disclosure before the user agrees says lean mode will be on', () => {
+  it('onboarding (no status yet) lists the lean rows, worded as on by default', () => {
+    render(<AgentWritesList />)
+    expect(screen.getByText(LEAN_RULE_DESCRIPTION)).toBeInTheDocument()
+    expect(screen.getByText(LEAN_FILES_DESCRIPTION)).toBeInTheDocument()
+    expect(screen.getByText(LEAN_CODEX_DESCRIPTION)).toBeInTheDocument()
+    expect(LEAN_RULE_DESCRIPTION).toContain('on by default')
+  })
+
+  it('the one-time review (consent not yet given) and a disconnected Settings list them, unless the user turned it off', () => {
+    const review = render(<AgentWritesList status={status({ consent: null, legacyDetected: true, leanMode: false })} />)
+    expect(screen.getByText(LEAN_FILES_DESCRIPTION)).toBeInTheDocument()
+    review.unmount()
+    const declined = render(<AgentWritesList status={status({ consent: 'declined', connected: false, leanMode: false })} />)
+    expect(screen.getByText(LEAN_RULE_DESCRIPTION)).toBeInTheDocument()
+    declined.unmount()
+    render(<AgentWritesList status={status({ consent: 'declined', connected: false, leanMode: false, leanTurnedOff: true })} />)
+    expect(screen.queryByText(LEAN_RULE_DESCRIPTION)).toBeNull()
   })
 })

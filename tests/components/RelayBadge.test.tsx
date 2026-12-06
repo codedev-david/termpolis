@@ -28,7 +28,7 @@ describe('relayBadgeText', () => {
     [{ phase: 'waiting', why: 'waiting for background work to finish' }, undefined, 'Compacted. Fresh session waiting for background work to finish.'],
     [{ phase: 'countdown', secondsLeft: 7 }, 154_999, 'Long session: 154k tokens of context. Fresh session in 7 s.'],
     [{ phase: 'countdown', secondsLeft: 10 }, undefined, 'Compacted. Fresh session in 10 s.'],
-    [{ phase: 'writing' }, 120_000, 'Claude is writing the handoff note…'],
+    [{ phase: 'writing' }, 120_000, 'Writing the handoff note in the background…'],
     [{ phase: 'switching', id: 'mem-9' }, 120_000, 'Starting the fresh session from mem-9…'],
     [{ phase: 'verifying', id: 'mem-9' }, 120_000, 'Checking the fresh session picked up mem-9…'],
     [{ phase: 'verifying', id: 'mem-9', question: true }, 120_000, 'Claude Code is asking something in the new session. Answer it and the handoff continues.'],
@@ -75,7 +75,7 @@ describe('RelayBadge', () => {
   it('a live state wins over an offer made while off', () => {
     show({ phase: 'writing' }, 120_000, true)
     expect(screen.getByTestId('model-relay-chip').getAttribute('data-phase')).toBe('writing')
-    expect(screen.getByTestId('model-relay-text').textContent).toBe('Claude is writing the handoff note…')
+    expect(screen.getByTestId('model-relay-text').textContent).toBe('Writing the handoff note in the background…')
   })
 
   it.each<[RelayView, string[]]>([

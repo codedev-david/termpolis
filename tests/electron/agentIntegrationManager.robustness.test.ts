@@ -206,7 +206,8 @@ describe('no full home folder: nothing lands in the working directory', () => {
 
   it('connect: keeps the answer, and writes no agent config', () => {
     expect(setAgentIntegration(rt, { connect: true })).toEqual({
-      status: { ...DISCONNECTED, consent: 'granted', connected: true },
+      // Lean mode is on by default (1.64.1); with no home folder it writes nothing either.
+      status: { ...DISCONNECTED, consent: 'granted', connected: true, leanMode: true },
       changes: [NO_HOME_ROW],
     })
     expect(readJson(sb.ledgerFile).consent).toBe('granted')

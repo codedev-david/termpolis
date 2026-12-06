@@ -7,8 +7,9 @@
 //              open, nothing is queued, and the user is not typing. Unknown counts as busy.
 //   countdown  10 s on the badge. "Not now" or any key in the pane cancels it; main sends a session's context
 //              trigger once, so only a compaction or a new session offers it again.
-//   writing    Claude writes the handoff note and prints its id (lib/relay.ts requestHandoff). A note over the limit
-//              is asked for once more, shorter; main never cuts one.
+//   writing    1.64.1: main writes the handoff note in the background (relayWrite.ts: a hidden fork of the session
+//              with no tools and no hooks, which saves nothing) and makes it pending. Nothing is typed into the pane:
+//              the user never sees a handoff prompt or a memory id. Any key, or Not now, stops the write.
 //   switching  main makes the note pending under a nonce; once the turn that wrote it has ended, Claude is quit and
 //              the new session starts with the nonce in its environment (lib/relay.ts launchFromHandoff).
 //   verifying  the receipt from the new session's own transcript: the note and its end marker delivered at
@@ -26,9 +27,9 @@
 import type { ModelCatalog } from './modelCatalog'
 import type { ClaudeModelWord } from '../../../shared/taskRouter'
 import type { ShellFamily } from '../../../shared/agentAccounts'
-import type { RelayProbe, RelayReady, RelayPrepareResult, RelayReceipt } from '../types'
+import type { RelayProbe, RelayReady, RelayPrepareResult, RelayReceipt, RelayWriteResult } from '../types'
 import { aloneNow } from '../../../shared/agentExit'
-import { requestHandoff, launchFromHandoff, resumeOld, resumeLine, quitClaude, SHORTEN_PROMPT, type RelayIO, type RelayResult } from './relay'
+import { launchFromHandoff, resumeOld, resumeLine, quitClaude, type RelayIO, type RelayResult } from './relay'
 import { relayDialogShown } from './relayDialog'
 import { testDelay } from './testAgents'
 
@@ -40,6 +41,8 @@ export const TYPING_QUIET_MS = 3_000
 export const SETTLE_WAIT_MS = 120_000
 /** How long the offer waits for a clean point before it gives up quietly (it comes back a depth band later). */
 export const OFFER_WAIT_MS = 30 * 60_000
+/** How often the background write checks for a key or Not now. */
+export const WRITE_POLL_MS = 250
 export const RECEIPT_WAIT_MS = 90_000
 export const RECEIPT_POLL_MS = 1_000
 /** How long one question from Claude Code in the new session may stay unanswered before the relay says so. */
@@ -81,6 +84,8 @@ export interface RelayApi {
   relayWatch?: (accountId: string | undefined, terminalId: string) => Promise<RelayReady>
   relayBusy?: (terminalId: string) => Promise<RelayProbe>
   relayPrepare?: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => Promise<RelayPrepareResult>
+  /** 1.64.1: the handoff note, written in the background (main's relayWrite.ts). */
+  relayWrite?: (terminalId: string, oldSessionId: string, askedAt: number) => Promise<RelayWriteResult>
   relayReceipt?: (terminalId: string, nonce: string) => Promise<RelayReceipt>
   relayCancel?: (terminalId: string, reason: string) => Promise<void>
   /** Keeps a pending note past its usual life while the new session waits on a question. Optional: without it the
@@ -139,7 +144,11 @@ const PREPARE_TEXT: Record<string, string> = {
   'old-note': 'Claude printed the id of an older note, not a new handoff',
   'memory-unavailable': "Termpolis memory wasn't available to read the handoff note",
   'empty': 'The handoff note was empty',
-  'too-long': 'The handoff note was too long even after Claude was asked to shorten it',
+  'too-long': 'The handoff note was too long',
+  'fork-failed': "Claude couldn't write the handoff note in the background",
+  'no-writer': "This version of Termpolis can't write the handoff note in the background",
+  'not-watching': "Termpolis lost track of this Claude session's transcript",
+  'cancelled': 'The handoff was stopped',
   'bad-terminal': "Termpolis couldn't keep the handoff for this terminal",
   'unwritable': "Termpolis couldn't save the handoff for the new session",
 }
@@ -193,6 +202,18 @@ async function dropPending(d: AutoRelayDeps, reason: string): Promise<void> {
   await safe(() => d.api.relayCancel!(d.terminalId, reason))
 }
 
+/** The background write, stopped (and its fork ended by main) as soon as a key is pressed or Not now is chosen. */
+async function writeInBackground(d: AutoRelayDeps, oldSessionId: string, askedAt: number, typed: () => boolean): Promise<RelayWriteResult | null | 'typed' | 'stopped'> {
+  let got: { r: RelayWriteResult | null } | null = null
+  const run = safe(() => d.api.relayWrite!(d.terminalId, oldSessionId, askedAt)).then((r) => { got = { r } })
+  for (;;) {
+    if (got) return (got as { r: RelayWriteResult | null }).r
+    if (typed()) { await dropPending(d, 'typing'); return 'typed' }
+    if (d.cancelled()) { await dropPending(d, 'not-now'); return 'stopped' }
+    await Promise.race([run, d.io.sleep(WRITE_POLL_MS)])
+  }
+}
+
 function fail(d: AutoRelayDeps, reason: string, resume: RelayResume | null): AutoRelayOutcome {
   d.view({ phase: 'failed', reason, resume, from: 'relay' })
   return 'failed'
@@ -201,7 +222,7 @@ function fail(d: AutoRelayDeps, reason: string, resume: RelayResume | null): Aut
 /** One automatic relay, start to end. Never throws. */
 export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> {
   const { api } = d
-  if (!api.relayReady || !api.relayBusy || !api.relayPrepare || !api.relayReceipt || !api.relayCancel) {
+  if (!api.relayReady || !api.relayBusy || !api.relayPrepare || !api.relayWrite || !api.relayReceipt || !api.relayCancel) {
     d.view({ phase: 'not-ready', reason: 'This version of Termpolis has no automatic fresh session.' })
     return 'not-ready'
   }
@@ -224,8 +245,10 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
   let committedKey = d.keyAt()
   const typed = (): boolean => d.keyAt() !== committedKey || d.draft().replace(CONTROL, '').trim() !== ''
 
+  let prep: RelayPrepareResult | RelayWriteResult | null
   if (d.resume) {
     ({ id, oldSessionId, askedAt } = d.resume)
+    prep = await safe(() => api.relayPrepare!(d.terminalId, id, oldSessionId, askedAt))
   } else {
     // 1. A clean point, then the countdown. Any key or Not now cancels it.
     let probe: RelayProbe | null = null
@@ -245,25 +268,16 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
     oldSessionId = probe!.sessionId!
     committedKey = d.keyAt()
 
-    // 2. The note, by id.
+    // 2. The note, written in the background (1.64.1): nothing is typed into the pane.
     d.view({ phase: 'writing' })
     askedAt = d.io.now()
-    const io: RelayIO = { ...d.io, aborted: typed }
-    const asked = await requestHandoff(io)
-    if (!asked.started) return fail(d, typed() ? 'You started typing, so Claude was not asked for anything more; this session keeps running.' : asked.reason, null)
-    id = asked.id
+    const w = await writeInBackground(d, oldSessionId, askedAt, typed)
+    if (w === 'typed') return fail(d, 'You started typing, so nothing was quit; this session keeps running.', null)
+    if (w === 'stopped') return 'cancelled'
+    prep = w
+    id = w && w.ok ? w.memoryId : ''
   }
 
-  let prep = await safe(() => api.relayPrepare!(d.terminalId, id, oldSessionId, askedAt))
-  if (prep && !prep.ok && prep.reason === 'too-long' && !d.resume) {
-    // Asked once for a shorter note, after the turn that wrote this one has ended.
-    const idle = await waitClean(d, SETTLE_WAIT_MS, typed, false)
-    if (!idle) return fail(d, `Claude was still busy after writing the handoff, so it wasn't asked to shorten it; this session keeps running. The handoff is saved as ${id}.`, null)
-    const shorter = await requestHandoff({ ...d.io, aborted: typed }, SHORTEN_PROMPT)
-    if (!shorter.started) return fail(d, shorter.reason, null)
-    id = shorter.id
-    prep = await safe(() => api.relayPrepare!(d.terminalId, id, oldSessionId, askedAt))
-  }
   if (!prep || !prep.ok) {
     const why = (prep && PREPARE_TEXT[prep.reason]) ?? "Termpolis couldn't prepare the handoff"
     return fail(d, d.resume ? `${why}, so the fresh session wasn't started again.` : `${why}, so nothing was quit; this session keeps running.`, d.resume ?? null)

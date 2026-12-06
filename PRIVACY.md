@@ -549,6 +549,14 @@ Connected, Termpolis:
   tools Claude Code gets run without asking, in
   `~/.gemini/antigravity-cli/settings.json`. It also adds the server to Gemini
   CLI's `settings.json`, for the older CLI.
+- **Lean mode** — on by default from 1.64.1 while the SessionStart hook is
+  on. It adds a short lean-mode note to what that hook loads, writes the
+  `termpolis-lean` skill and two commands (`termpolis-lean-review`,
+  `termpolis-lean-audit`) into Claude Code's folder and each connected
+  account's profile, never over a file of the same name you already have, and
+  adds the same note to Codex's launch instruction for that session. Nothing
+  is sent anywhere. Turn it off in Settings → Agent Integration, which removes
+  those files and keeps it off.
 
 All of this stays on your machine. **Disconnect** in Settings → Agent
 Integration removes everything Termpolis wrote, and so does uninstalling on

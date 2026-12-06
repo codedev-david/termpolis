@@ -33,7 +33,7 @@ export function relayBadgeText(view: RelayView, context: number | undefined): st
     case 'not-ready': return `No automatic fresh session. ${view.reason}`
     case 'waiting': return `${lead(context)} Fresh session ${view.why}.`
     case 'countdown': return `${lead(context)} Fresh session in ${view.secondsLeft} s.`
-    case 'writing': return 'Claude is writing the handoff note…'
+    case 'writing': return 'Writing the handoff note in the background…'
     case 'switching': return `Starting the fresh session from ${view.id}…`
     case 'verifying': return view.question
       ? 'Claude Code is asking something in the new session. Answer it and the handoff continues.'

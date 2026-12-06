@@ -1,6 +1,7 @@
 // LEANMODE (1.64.0): the texts lean mode ships, and its Settings copy.
 //
-// Lean mode is opt-in and off unless the user turns it on (Settings > Agent Integration). On, Claude Code gets the
+// Lean mode shipped opt-in in 1.64.0 and is ON BY DEFAULT from 1.64.1 for anyone who has connected their agents: it stays
+// on until the user turns it off (Settings > Agent Integration), and an explicit off is kept. On, Claude Code gets the
 // always-on rule through the SessionStart memory hook (hookContext.joinWithin3) plus the skill and two commands
 // below in skills/ and commands/ of each connected profile (leanFiles.ts); Codex gets the rule in its launch
 // instructions (codexParity.buildCodexInstruction). Gemini and agy get nothing.
@@ -151,25 +152,25 @@ export const LEAN_SHIPPED_HASHES: readonly string[] = [
 
 // ── Settings copy (design 3.3; C3) ──
 
-export const LEAN_MODE_LABEL = 'Lean mode (off unless you turn it on)'
+export const LEAN_MODE_LABEL = 'Lean mode (on by default; turn it off here)'
 export const LEAN_MODE_HELP =
-  'Asks Claude Code and Codex to keep their changes small: read the code first, reuse what is already there, and ' +
+  'On by default once your agents are connected. Asks Claude Code and Codex to keep their changes small: read the code first, reuse what is already there, and ' +
   'write as little new code as the job needs. It still keeps input checks, error handling, security and tests. ' +
   'Each session gets a short note at the start (about 600 characters). Claude Code also gets a lean skill and two ' +
   'commands: /termpolis-lean-review checks your current changes, and /termpolis-lean-audit reviews the whole ' +
-  'project. Turning it off removes all of it. If you already have a skill or command with one of these names, ' +
+  'project. Turning it off here removes all of it and keeps it off. If you already have a skill or command with one of these names, ' +
   'Termpolis leaves yours alone and skips its own. It applies to sessions started after you change it.'
 export const LEAN_NEEDS_CONNECT = 'Connect your agents first (above).'
 /** Names the real checkbox (AgentWritesList PRIMER_HOOK_LABEL). */
 export const LEAN_NEEDS_HOOK = "Needs 'Also load project memory when any Claude Code session starts' turned on."
 export const LEAN_CODEX_USER_SET = 'Codex: your own developer_instructions are in use, so lean mode is not added there.'
 
-// ── "What is written" rows, shown only while lean mode is on ──
+// ── "What is written" rows, shown while lean mode is on or would be on once the agents are connected ──
 
 export const LEAN_RULE_DESCRIPTION =
-  "Adds a short lean-mode note to each Claude Code session's start (through the SessionStart hook already listed)"
+  "Lean mode, on by default (turn it off in Settings): adds a short lean-mode note to each Claude Code session's start (through the SessionStart hook already listed)"
 export const LEAN_FILES_DESCRIPTION =
-  'Adds the termpolis-lean skill and the /termpolis-lean-review and /termpolis-lean-audit commands to Claude Code ' +
+  'Lean mode: adds the termpolis-lean skill and the /termpolis-lean-review and /termpolis-lean-audit commands to Claude Code ' +
   '(skills/ and commands/ in each connected profile)'
 export const LEAN_CODEX_DESCRIPTION =
   "Adds the lean-mode note to Codex's launch instructions. With lean mode on, this replaces Codex's default answer-style note."

@@ -138,6 +138,16 @@ export const HINT_POLL_MS = 50
 /** How long a press is watched for the hint (or the exit dialog). Under Claude's ~800 ms window, so a hint seen
  *  inside it is still answered inside it. */
 export const HINT_WAIT_MS = 700
+/** How long the look for background work before a later press may take: the exiting press must still land inside
+ *  Claude's ~800 ms hint window. Slower (or no answer) counts as busy, and nothing more is pressed. */
+export const RECHECK_MS = 250
+
+/** Background work at this moment: true, false, or null when the answer can't be read within `ms`. */
+async function workNow(io: RelayIO, ms: number): Promise<boolean | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((r) => { timer = setTimeout(() => r(null), ms) })
+  try { return await Promise.race([read(io.backgroundWork), late]) } finally { clearTimeout(timer) }
+}
 
 /**
  * Quit Claude in this pane (AUTORELAY; GOBACKRACE, measured on Claude Code 2.1.336 through a real PTY). Nothing is
@@ -149,7 +159,10 @@ export const HINT_WAIT_MS = 700
  * and every key in that time lands in the shell. At most three presses. Exited means the OS said only the shell is
  * left, and said so again PROMPT_SETTLE_MS later, the time the shell takes to draw its prompt. If the dialog shows
  * (work that started after the check), or Claude has not exited within EXIT_CEILING_MS, Esc answers it with Stay
- * and the session keeps running. Enter is never pressed there: it would stop the user's tasks.
+ * and the session keeps running. Enter is never pressed there: it would stop the user's tasks. Background work is
+ * asked about again before every press after the first (1.64.1): an agent the turn started late, or a notification
+ * that reopened one, stops the quit with 'busy' before the press that would kill it; an answer that can't be read in
+ * RECHECK_MS counts as work.
  */
 export async function quitClaude(io: RelayIO): Promise<'exited' | 'busy' | 'stuck'> {
   if ((await read(io.backgroundWork)) !== false) return 'busy'
@@ -172,14 +185,19 @@ export async function quitClaude(io: RelayIO): Promise<'exited' | 'busy' | 'stuc
   }
   let presses = 0
   let seen: 'dialog' | 'hint' | 'none' = 'none'
+  const workAgain = async (): Promise<boolean> => (await workNow(io, RECHECK_MS)) !== false
   while (presses < QUIT_PRESSES) {
+    if (presses > 0 && (await workAgain())) return 'busy'
     seen = await press()
     presses++
     if (seen !== 'none') break
     // No hint: the press interrupted a turn, or this Claude draws none. Ask the OS before pressing again.
     if ((await aloneNow(io)) === true) break
   }
-  if (seen === 'hint' && presses < QUIT_PRESSES) io.write('\x03')
+  if (seen === 'hint' && presses < QUIT_PRESSES) {
+    if (await workAgain()) return 'busy'
+    io.write('\x03')
+  }
   if (seen !== 'dialog') {
     const deadline = now() + EXIT_CEILING_MS
     for (;;) {

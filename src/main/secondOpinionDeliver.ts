@@ -91,6 +91,7 @@ export function createSecondOpinionDeliver(deps: SecondOpinionDeliverDeps): Seco
     const isWin = platform === 'win32'
     // The caller's variables go over the base environment. Neither object is written to.
     const env: NodeJS.ProcessEnv = { ...deps.env(), ...opts.env }
+    for (const [k, v] of Object.entries(opts.env ?? {})) if (v === undefined) delete env[k]
     let tmp: string | null = null
     if (isWin) {
       // PowerShell reads the prompt from this file into $p, so it never touches a command line (see

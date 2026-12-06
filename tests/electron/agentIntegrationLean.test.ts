@@ -1,7 +1,8 @@
 // @vitest-environment node
-// LEANMODE (1.64.0): lean mode in Agent Integration. It is on only while the agents are connected, the memory hook
-// is on and the ledger holds a literal true. The ledger is saved before any file is written; off, the hook turned
-// off, disconnect and --disconnect-agents take the files back; a reconnect does not bring lean mode back.
+// LEANMODE (1.64.0, on by default from 1.64.1): lean mode in Agent Integration. It is on while the agents are connected
+// (consent granted), the memory hook is on and the user has not turned it off: no stored choice means on. The ledger is
+// saved before any file is written; off, disconnect and --disconnect-agents take the files back; the hook turned off
+// stops it and the hook back on brings it back; an explicit off survives a disconnect and a reconnect.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync, truncateSync, writeFileSync } from 'fs'
@@ -14,7 +15,7 @@ import type { ProfileTarget } from '../../src/main/agentIntegrationManager'
 import { CODEX_BASE_INSTRUCTION } from '../../src/main/codexParity'
 import { LEAN_AUDIT_TEXT, LEAN_NEEDS_HOOK, LEAN_REVIEW_TEXT, LEAN_RULE, LEAN_SKILL_TEXT } from '../../src/shared/leanText'
 import {
-  blockWrites, codexServerToml, createSandbox, readJson, readText, unblockWrites, writeLedger, writeText,
+  blockWrites, codexServerToml, createSandbox, readJson, readText, unblockWrites, writeLedger as writeFixtureLedger, writeText,
 } from './_agentIntegrationManagerFixture'
 import type { Sandbox } from './_agentIntegrationManagerFixture'
 
@@ -49,6 +50,9 @@ const installed = (dir: string): boolean[] => Object.values(files(dir)).map((f) 
 const ALL = [true, true, true]
 const NONE = [false, false, false]
 const ledger = (): any => readJson(sb.ledgerFile)
+/** The fixture starts other tests with lean mode off; here a ledger has no stored choice unless the test gives one. */
+const writeLedger = (box: Sandbox, fields: Record<string, unknown> = {}): void =>
+  writeFixtureLedger(box, { leanMode: undefined, ...fields })
 const leanOn = (): ReturnType<typeof setAgentIntegration> => setAgentIntegration(sb.rt, { connect: true, leanMode: true } as never)
 
 function claudeTarget(name: string): ProfileTarget {
@@ -134,9 +138,34 @@ describe('turning lean mode on', () => {
   })
 })
 
-describe('only a literal true turns it on', () => {
-  it.each<[string, unknown]>([['the string "true"', 'true'], ['1', 1], ['an object', { on: true }], ['false', false]])(
-    'a hand-set leanMode of %s is off at boot: no files, status off',
+describe('on by default: no stored choice means on', () => {
+  it('a consented ledger with no leanMode is on at boot: files installed in the default folder, recorded, status on', () => {
+    writeLedger(sb, { consent: 'granted' })
+    const r = bootAgentIntegration(sb.rt)
+    expect(installed(sb.paths.claudeDir)).toEqual(ALL)
+    expect(r.status.leanMode).toBe(true)
+    expect(ledger().leanFiles).toEqual(records(sb.paths.claudeDir))
+    // The default is not written down as a choice.
+    expect(ledger()).not.toHaveProperty('leanMode')
+    expect(getAgentIntegrationStatus(sb.paths).leanMode).toBe(true)
+  })
+
+  it('a stored null counts as no choice: on', () => {
+    writeLedger(sb, { consent: 'granted', leanMode: null })
+    expect(bootAgentIntegration(sb.rt).status.leanMode).toBe(true)
+  })
+
+  it('an explicit true is on, and is kept as a choice', () => {
+    writeLedger(sb, { consent: 'granted', leanMode: true })
+    const r = bootAgentIntegration(sb.rt)
+    expect(installed(sb.paths.claudeDir)).toEqual(ALL)
+    expect(r.status.leanMode).toBe(true)
+    expect(ledger().leanMode).toBe(true)
+    expect(ledger().leanFiles).toEqual(records(sb.paths.claudeDir))
+  })
+
+  it.each<[string, unknown]>([['false', false], ['the string "off"', 'off'], ['the string "true"', 'true'], ['1', 1], ['an object', { on: true }]])(
+    'a stored leanMode of %s is a choice that is not true: off at boot, no files, status off',
     (_label, value) => {
       writeLedger(sb, { consent: 'granted', leanMode: value })
       const r = bootAgentIntegration(sb.rt)
@@ -146,32 +175,84 @@ describe('only a literal true turns it on', () => {
     },
   )
 
-  it('a hand-set leanMode: true (BENCH, before launch) is applied at the next start', () => {
-    writeLedger(sb, { consent: 'granted', leanMode: true })
-    const r = bootAgentIntegration(sb.rt)
-    expect(installed(sb.paths.claudeDir)).toEqual(ALL)
-    expect(r.status.leanMode).toBe(true)
-    expect(ledger().leanFiles).toEqual(records(sb.paths.claudeDir))
+  it('with no consent on record, or declined, or the hook off, the default is off and nothing is written', () => {
+    writeLedger(sb, { consent: null })
+    expect(bootAgentIntegration(sb.rt).status.leanMode).toBe(false)
+    writeLedger(sb, { consent: 'declined' })
+    expect(bootAgentIntegration(sb.rt).status.leanMode).toBe(false)
+    writeLedger(sb, { consent: 'granted', primerHook: false })
+    expect(bootAgentIntegration(sb.rt).status.leanMode).toBe(false)
+    // An install an older Termpolis connected, not yet reviewed: the review comes first, so no new files.
+    writeLedger(sb, { consent: null, legacy: true })
+    expect(bootAgentIntegration(sb.rt).status.leanMode).toBe(false)
+    expect(installed(sb.paths.claudeDir)).toEqual(NONE)
   })
 
-  it('a hand-set leanMode: true with no consent, or with the hook off, is off', () => {
+  it('an explicit true with no consent, or with the hook off, is off', () => {
     writeLedger(sb, { consent: null, leanMode: true })
     expect(bootAgentIntegration(sb.rt).status.leanMode).toBe(false)
     writeLedger(sb, { consent: 'granted', primerHook: false, leanMode: true })
     expect(bootAgentIntegration(sb.rt).status.leanMode).toBe(false)
     expect(installed(sb.paths.claudeDir)).toEqual(NONE)
   })
+
+  it('the first start after an update puts the files in every connected account profile too', () => {
+    writeLedger(sb, { consent: 'granted' })
+    const c = claudeTarget('.claude-codedev')
+    sb.rt.profiles = [c]
+    const r = bootAgentIntegration(sb.rt)
+    expect(installed(sb.paths.claudeDir)).toEqual(ALL)
+    expect(installed(c.dir)).toEqual(ALL)
+    expect(r.changes.filter((x) => x.what.startsWith('Lean mode') && x.action === 'add')).toHaveLength(6)
+  })
+
+  it("at that start the user's own command of the same name is kept, and a second start writes nothing more", () => {
+    writeLedger(sb, { consent: 'granted' })
+    const f = files(sb.paths.claudeDir)
+    writeText(f.review, 'My own review.\n')
+    const first = bootAgentIntegration(sb.rt)
+    expect(readText(f.review)).toBe('My own review.\n')
+    expect(first.changes).toContainEqual(expect.objectContaining({ file: f.review, action: 'skipped', what: 'Lean mode review command' }))
+    expect(readText(f.skill)).toBe(LEAN_SKILL_TEXT)
+    expect(ledger().leanFiles.map((x: { path: string }) => x.path)).toEqual([f.skill, f.audit])
+    const second = bootAgentIntegration(sb.rt)
+    expect(second.changes.filter((x) => x.what.startsWith('Lean mode') && x.action === 'add')).toEqual([])
+  })
+
+  it('a start with lean turned off writes no lean file and leaves the own file of the user alone', () => {
+    writeLedger(sb, { consent: 'granted', leanMode: false })
+    const f = files(sb.paths.claudeDir)
+    writeText(f.review, 'My own review.\n')
+    const r = bootAgentIntegration(sb.rt)
+    expect(r.changes.filter((x) => x.what.startsWith('Lean mode'))).toEqual([])
+    expect(readText(f.review)).toBe('My own review.\n')
+  })
+
+  it('a first connect (consent null to granted) with no leanMode in the request turns the default on and writes the files', () => {
+    writeLedger(sb)
+    const r = setAgentIntegration(sb.rt, { connect: true })
+    expect(r.status.leanMode).toBe(true)
+    expect(installed(sb.paths.claudeDir)).toEqual(ALL)
+  })
 })
 
 describe('isLeanModeOnAsync, which the memory hook asks at each session start', () => {
-  it('is true only for a ledger that has lean mode on: asked for, connected and with the memory hook', async () => {
+  it('is true for a ledger that has lean mode on: not turned off, connected and with the memory hook', async () => {
+    writeLedger(sb, { consent: 'granted' })
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(true)
     writeLedger(sb, { consent: 'granted', leanMode: true })
     expect(await isLeanModeOnAsync(sb.paths)).toBe(true)
+    writeLedger(sb, { consent: 'granted', leanMode: false })
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
+    writeLedger(sb, { consent: 'declined' })
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
     writeLedger(sb, { consent: 'granted', primerHook: false, leanMode: true })
     expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
     writeLedger(sb, { consent: null, leanMode: true })
     expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
     writeLedger(sb, { consent: 'granted', leanMode: 'true' })
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
+    writeLedger(sb, { consent: null })
     expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
   })
 
@@ -209,9 +290,22 @@ describe('turning it off', () => {
     expect(installed(sb.paths.claudeDir)).toEqual(NONE)
     expect(existsSync(join(sb.paths.claudeDir, 'skills', 'termpolis-lean'))).toBe(false)
     expect(r.changes.filter((c) => c.what.startsWith('Lean mode')).map((c) => c.action)).toEqual(['remove', 'remove', 'remove'])
-    expect(ledger().leanMode).toBeUndefined()
+    // The choice is kept, so the default does not turn it back on.
+    expect(ledger().leanMode).toBe(false)
     expect(ledger().leanFiles).toBeUndefined()
     expect(r.status).toMatchObject({ leanMode: false, leanFiles: [] })
+    expect(bootAgentIntegration(sb.rt).status.leanMode).toBe(false)
+    expect(installed(sb.paths.claudeDir)).toEqual(NONE)
+  })
+
+  it('leanMode: false on a ledger that never had lean mode written (the default was on) takes the default files back', () => {
+    writeLedger(sb, { consent: 'granted' })
+    bootAgentIntegration(sb.rt)
+    expect(installed(sb.paths.claudeDir)).toEqual(ALL)
+    const r = setAgentIntegration(sb.rt, { connect: true, leanMode: false } as never)
+    expect(installed(sb.paths.claudeDir)).toEqual(NONE)
+    expect(r.status.leanMode).toBe(false)
+    expect(ledger().leanMode).toBe(false)
   })
 
   it('a connect that leaves leanMode out keeps it as it was', () => {
@@ -222,14 +316,23 @@ describe('turning it off', () => {
     expect(r.status.leanMode).toBe(true)
   })
 
-  it('turning the memory hook off turns lean mode off with it', () => {
+  it('turning the memory hook off stops lean mode, and turning it back on brings it back', () => {
     writeLedger(sb, { consent: 'granted' })
     leanOn()
     const r = setAgentIntegration(sb.rt, { connect: true, primerHook: false })
     expect(installed(sb.paths.claudeDir)).toEqual(NONE)
-    expect(ledger().leanMode).toBeUndefined()
     expect(r.status.leanMode).toBe(false)
-    // Turning the hook back on does not bring lean mode back.
+    expect(r.changes.filter((c) => c.what.startsWith('Lean mode')).map((c) => c.action)).toEqual(['remove', 'remove', 'remove'])
+    const back = setAgentIntegration(sb.rt, { connect: true, primerHook: true })
+    expect(back.status.leanMode).toBe(true)
+    expect(installed(sb.paths.claudeDir)).toEqual(ALL)
+  })
+
+  it('an explicit off stays off when the memory hook goes off and on again', () => {
+    writeLedger(sb, { consent: 'granted' })
+    leanOn()
+    setAgentIntegration(sb.rt, { connect: true, leanMode: false } as never)
+    setAgentIntegration(sb.rt, { connect: true, primerHook: false })
     expect(setAgentIntegration(sb.rt, { connect: true, primerHook: true }).status.leanMode).toBe(false)
     expect(installed(sb.paths.claudeDir)).toEqual(NONE)
   })
@@ -260,10 +363,20 @@ describe('disconnect', () => {
     expect(getAgentIntegrationStatus(sb.paths)).toMatchObject({ leanMode: false, leanFiles: [] })
   })
 
-  it('a reconnect does not bring lean mode back', () => {
+  it('a reconnect brings the default (on) back when the user never turned it off', () => {
     writeLedger(sb, { consent: 'granted' })
     leanOn()
     setAgentIntegration(sb.rt, { connect: false })
+    const r = setAgentIntegration(sb.rt, { connect: true })
+    expect(r.status.leanMode).toBe(true)
+    expect(installed(sb.paths.claudeDir)).toEqual(ALL)
+  })
+
+  it('an explicit off survives a disconnect and a reconnect', () => {
+    writeLedger(sb, { consent: 'granted' })
+    setAgentIntegration(sb.rt, { connect: true, leanMode: false } as never)
+    setAgentIntegration(sb.rt, { connect: false })
+    expect(ledger().leanMode).toBe(false)
     const r = setAgentIntegration(sb.rt, { connect: true })
     expect(r.status.leanMode).toBe(false)
     expect(installed(sb.paths.claudeDir)).toEqual(NONE)
@@ -296,7 +409,7 @@ describe('disconnect', () => {
     const recorded = { path: f.review, sha256: sha(LEAN_REVIEW_TEXT) }
     setAgentIntegration(sb.rt, { connect: true, leanMode: false } as never)
     expect(ledger().leanFiles).toEqual([recorded])
-    expect(ledger()).not.toHaveProperty('leanMode')
+    expect(ledger().leanMode).toBe(false)
     // Still blocked: tried again, still on record, nothing else touched.
     retry()
     expect(ledger().leanFiles).toEqual([recorded])
@@ -306,7 +419,7 @@ describe('disconnect', () => {
     retry()
     expect(existsSync(f.review)).toBe(false)
     expect(ledger()).not.toHaveProperty('leanFiles')
-    expect(ledger()).not.toHaveProperty('leanMode')
+    expect(ledger().leanMode).toBe(false)
   })
 })
 
@@ -353,16 +466,30 @@ describe('account profiles', () => {
     expect(installed(sb.paths.claudeDir)).toEqual(ALL)
   })
 
-  it('a hand-set leanMode: true not yet applied: connecting an account writes its files and starts the record', () => {
-    writeLedger(sb, { consent: 'granted', leanMode: true })
+  it('lean on by default and not yet applied: connecting an account writes its files and starts the record', () => {
+    writeLedger(sb, { consent: 'granted' })
     const c = claudeTarget('.claude-first')
     connectAccountProfile(sb.rt, c)
     expect(installed(c.dir)).toEqual(ALL)
     expect(ledger().leanFiles).toEqual(records(c.dir))
   })
 
-  it('with lean off, connecting an account writes no lean file', () => {
+  it('a profile the ledger could not record first gets no lean file (R9 write-ahead), at a start or a connect', () => {
     writeLedger(sb, { consent: 'granted' })
+    const c = claudeTarget('.claude-c')
+    sb.rt.profiles = [c]
+    blockWrites(sb.ledgerFile)
+    try {
+      bootAgentIntegration(sb.rt)
+      expect(connectAccountProfile(sb.rt, c).filter((x) => x.what.startsWith('Lean mode'))).toEqual([])
+    } finally {
+      unblockWrites(sb.ledgerFile)
+    }
+    expect(installed(c.dir)).toEqual(NONE)
+  })
+
+  it('with lean turned off, connecting an account writes no lean file', () => {
+    writeLedger(sb, { consent: 'granted', leanMode: false })
     const c = claudeTarget('.claude-plain')
     connectAccountProfile(sb.rt, c)
     expect(installed(c.dir)).toEqual(NONE)
@@ -383,8 +510,13 @@ describe('Codex with lean mode', () => {
     expect(prepareCodexLaunch(sb.paths, proj, { steering: 'Keep it short.' }).developerInstructions).toBe(`${CODEX_BASE_INSTRUCTION} ${LEAN_RULE}`)
   })
 
-  it('off, or on with the hook off: as before', () => {
+  it('on by default: a ledger with no leanMode carries the rule too', () => {
     writeLedger(sb, { consent: 'granted' })
+    expect(prepareCodexLaunch(sb.paths, proj).developerInstructions).toBe(`${CODEX_BASE_INSTRUCTION} ${LEAN_RULE}`)
+  })
+
+  it('off, or on with the hook off: as before', () => {
+    writeLedger(sb, { consent: 'granted', leanMode: false })
     expect(prepareCodexLaunch(sb.paths, proj, { steering: 'Keep it short.' }).developerInstructions).toBe(`${CODEX_BASE_INSTRUCTION} Keep it short.`)
     writeLedger(sb, { consent: 'granted', primerHook: false, leanMode: true })
     expect(prepareCodexLaunch(sb.paths, proj).developerInstructions).toBe(CODEX_BASE_INSTRUCTION)
@@ -397,12 +529,12 @@ describe('Codex with lean mode', () => {
     writeLedger(sb, { consent: 'granted', leanMode: true })
     expect(prepareCodexLaunch(sb.paths, proj)).toMatchObject({ developerInstructions: null, skipped: 'user-set' })
     expect(getAgentIntegrationStatus(sb.paths).leanCodexUserSet).toBe(true)
-    writeLedger(sb, { consent: 'granted' })
+    writeLedger(sb, { consent: 'granted', leanMode: false })
     expect(getAgentIntegrationStatus(sb.paths)).not.toHaveProperty('leanCodexUserSet')
   })
 
   it('nothing is written to Codex for lean mode: config.toml is as the launch left it with lean off', () => {
-    writeLedger(sb, { consent: 'granted' })
+    writeLedger(sb, { consent: 'granted', leanMode: false })
     prepareCodexLaunch(sb.paths, proj)
     const off = readText(sb.files.codex)
     writeLedger(sb, { consent: 'granted', leanMode: true })

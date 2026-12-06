@@ -706,11 +706,12 @@ describe('readiness of one pane', () => {
 })
 
 describe('IPC', () => {
-  it('registers the six channels and passes their arguments through', async () => {
+  it('registers the seven channels and passes their arguments through', async () => {
     const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>()
     const m = mk()
     m.register({ handle: (ch, fn) => { handlers.set(ch, fn) } })
-    expect([...handlers.keys()].sort()).toEqual(['relay:busy', 'relay:cancel', 'relay:keep', 'relay:prepare', 'relay:ready', 'relay:receipt'])
+    expect([...handlers.keys()].sort()).toEqual(['relay:busy', 'relay:cancel', 'relay:keep', 'relay:prepare', 'relay:ready', 'relay:receipt', 'relay:write'])
+    expect(await handlers.get('relay:write')!(null, 'term-1', 'sid-old', '1000')).toEqual({ ok: false, reason: 'not-watching' })
     expect(await handlers.get('relay:ready')!(null, 'acc')).toEqual({ ok: true })
     // A pane named: readiness of that pane (T4 run 6).
     expect(await handlers.get('relay:ready')!(null, 'acc', 'term-1')).toEqual({ ok: false, reason: 'not-watching' })
@@ -837,5 +838,143 @@ describe('GOBACKRACE: when a session started, on main\'s own monotonic clock', (
       m.noteTranscript('term-1', 'sid-1', join(dir, 'sid-1.jsonl'), true)
       expect((await m.busy('term-1')).notedAt).toBe(123_456.5)
     } finally { spy.mockRestore() }
+  })
+})
+
+describe('the background handoff (1.64.1, fix C)', () => {
+  const SID = 'sid-w'
+  const OUT = (note: string): string => JSON.stringify({ type: 'result', result: note })
+  const line = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`
+  function pane(m: ReturnType<typeof mk>, cwd: string | null = 'C:\\proj', model = 'claude-opus-5-5'): string {
+    const f = join(dir, `${SID}.jsonl`)
+    writeFileSync(f, line({ type: 'user', sessionId: SID, entrypoint: 'cli', ...(cwd ? { cwd } : {}), message: { content: 'go' } })
+      + line({ type: 'assistant', sessionId: SID, entrypoint: 'cli', ...(cwd ? { cwd } : {}), message: { id: 'm1', model, stop_reason: 'end_turn', usage: { input_tokens: 130_000, output_tokens: 1 } } }))
+    m.noteTranscript('term-1', SID, f)
+    return f
+  }
+  const saved = new Map<string, string>()
+  const writeNote = vi.fn(async (content: string, _project: string) => { saved.set(ID, content); return ID })
+  const noteFromSaved = vi.fn(async (id: string) => (saved.has(id) ? { content: saved.get(id)!, ts: 2_000 } : null))
+
+  beforeEach(() => { saved.clear(); writeNote.mockClear(); noteFromSaved.mockClear() })
+
+  it('forks the session in its own folder on its model, saves the note and prepares the relay; nothing else is asked', async () => {
+    const fork = vi.fn(async (_r: unknown) => OUT('Goal: ship. Next: tag.'))
+    const m = mk({ fork, writeNote, noteById: noteFromSaved })
+    const f = pane(m)
+    const r = await m.write('term-1', SID, 1_000)
+    expect(r).toMatchObject({ ok: true, memoryId: ID })
+    expect(fork).toHaveBeenCalledTimes(1)
+    expect(fork.mock.calls[0][0]).toMatchObject({ sessionId: SID, transcript: f, cwd: 'C:\\proj', model: 'claude-opus-5-5' })
+    expect(writeNote).toHaveBeenCalledWith('Goal: ship. Next: tag.', 'C:\\proj')
+    const ev = logLines().map((l) => l.event)
+    expect(ev).toEqual(['writing', 'written', 'prepared'])
+    // The log holds ids, sizes and counts, never the note.
+    expect(readFileSync(join(dir, 'relay-log.jsonl'), 'utf8')).not.toContain('Goal: ship')
+  })
+
+  it('refuses a pane main does not follow, another session, a session with no folder read, or no writer', async () => {
+    const fork = vi.fn(async () => OUT('n'))
+    const m = mk({ fork, writeNote })
+    expect(await m.write('term-1', SID, 1)).toEqual({ ok: false, reason: 'not-watching' })
+    pane(m)
+    expect(await m.write('term-1', 'sid-other', 1)).toEqual({ ok: false, reason: 'not-watching' })
+    expect(await m.write('term-1', 7, 1)).toEqual({ ok: false, reason: 'not-watching' })
+    const none = mk({ fork, writeNote })
+    pane(none, null)
+    expect(await none.write('term-1', SID, 1)).toEqual({ ok: false, reason: 'not-watching' })
+    const bare = mk()
+    pane(bare)
+    expect(await bare.write('term-1', SID, 1)).toEqual({ ok: false, reason: 'no-writer' })
+    expect(fork).not.toHaveBeenCalled()
+  })
+
+  it('a fork that fails every time fails the write, logged without the output', async () => {
+    const fork = vi.fn(async () => { throw new Error('claude did not finish within 180s') })
+    const m = mk({ fork, writeNote })
+    pane(m)
+    expect(await m.write('term-1', SID, 1)).toEqual({ ok: false, reason: 'fork-failed' })
+    expect(writeNote).not.toHaveBeenCalled()
+    expect(logLines().at(-1)).toMatchObject({ event: 'write-failed', detail: 'claude did not finish within 180s' })
+  })
+
+  it('memory that will not take the note is memory-unavailable', async () => {
+    const m = mk({ fork: async () => OUT('n'), writeNote: async () => { throw new Error('locked') } })
+    pane(m)
+    expect(await m.write('term-1', SID, 1)).toEqual({ ok: false, reason: 'memory-unavailable' })
+  })
+
+  it('a cancel while the fork runs aborts it, and nothing is saved or prepared', async () => {
+    let signal: AbortSignal | null = null
+    let finish: (s: string) => void = () => {}
+    const fork = vi.fn((r: { signal: AbortSignal }) => { signal = r.signal; return new Promise<string>((res) => { finish = res }) })
+    const m = mk({ fork, writeNote, noteById: noteFromSaved })
+    pane(m)
+    const w = m.write('term-1', SID, 1)
+    await flush()
+    await m.cancel('term-1', 'key')
+    expect(signal!.aborted).toBe(true)
+    finish(OUT('late note'))
+    expect(await w).toEqual({ ok: false, reason: 'cancelled' })
+    expect(writeNote).not.toHaveBeenCalled()
+  })
+
+  it('the pane moving to another session while the fork runs cancels the write', async () => {
+    let finish: (s: string) => void = () => {}
+    const m = mk({ fork: () => new Promise<string>((res) => { finish = res }), writeNote })
+    pane(m)
+    const w = m.write('term-1', SID, 1)
+    await flush()
+    const g = join(dir, 'sid-new.jsonl')
+    writeFileSync(g, '')
+    m.noteTranscript('term-1', 'sid-new', g)
+    finish(OUT('n'))
+    expect(await w).toEqual({ ok: false, reason: 'cancelled' })
+  })
+
+  it('a second write for the pane stops the first', async () => {
+    const signals: AbortSignal[] = []
+    const fins: Array<(s: string) => void> = []
+    const m = mk({ fork: (r) => { signals.push(r.signal); return new Promise<string>((res) => { fins.push(res) }) }, writeNote, noteById: noteFromSaved })
+    pane(m)
+    const a = m.write('term-1', SID, 1)
+    await flush()
+    const b = m.write('term-1', SID, 1)
+    await flush()
+    expect(signals[0].aborted).toBe(true)
+    fins[0](OUT('first'))
+    fins[1](OUT('second'))
+    expect(await a).toEqual({ ok: false, reason: 'cancelled' })
+    expect(await b).toMatchObject({ ok: true })
+    expect(writeNote).toHaveBeenCalledTimes(1)
+    expect(writeNote).toHaveBeenCalledWith('second', 'C:\\proj')
+  })
+
+  it('memory scrubbing made the saved note too long: the note is cut well inside the limit and saved again', async () => {
+    const big = 'x'.repeat(7_900)
+    // The stored text is longer than what was written, as when a scrubbed secret is replaced by a longer marker, until the shorter note.
+    const stored = new Map<string, string>()
+    const wn = vi.fn(async (content: string) => { stored.set(ID, content.length > 7_000 ? content + 'y'.repeat(500) : content); return ID })
+    const m = mk({ fork: async () => OUT(big), writeNote: wn, noteById: async (id: string) => (stored.has(id) ? { content: stored.get(id)!, ts: 2_000 } : null) })
+    pane(m)
+    expect(await m.write('term-1', SID, 1_000)).toMatchObject({ ok: true, memoryId: ID })
+    expect(wn).toHaveBeenCalledTimes(2)
+    expect(Buffer.byteLength(wn.mock.calls[1][0], 'utf8')).toBeLessThanOrEqual(6_000)
+  })
+
+  it('a cancel that lands while the note is being prepared drops the pending note and reports cancelled', async () => {
+    const m = mk({
+      fork: async () => OUT('n'),
+      writeNote,
+      noteById: async (id: string) => { await m.cancel('term-1', 'key'); return saved.has(id) ? { content: saved.get(id)!, ts: 2_000 } : null },
+    })
+    pane(m)
+    expect(await m.write('term-1', SID, 1_000)).toEqual({ ok: false, reason: 'cancelled' })
+  })
+
+  it('a refused prepare comes back as it is', async () => {
+    const m = mk({ fork: async () => OUT('n'), writeNote, noteById: async () => null })
+    pane(m)
+    expect(await m.write('term-1', SID, 1)).toEqual({ ok: false, reason: 'no-note' })
   })
 })

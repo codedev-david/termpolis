@@ -8,6 +8,7 @@ import {
   type AgentId,
   type AgentIntegrationStatus,
 } from '../../src/shared/agentIntegration'
+import { LEAN_CODEX_DESCRIPTION, LEAN_FILES_DESCRIPTION, LEAN_RULE_DESCRIPTION } from '../../src/shared/leanText'
 import {
   AGENT_LABELS,
   AGENT_ORDER,
@@ -77,6 +78,9 @@ describe('AgentWritesList', () => {
       const items = within(g).getAllByRole('listitem').map(li => li.textContent)
       const expected = [...AGENT_INTEGRATION_WRITES[id]]
       if (id === 'claude') expected.push(`Optional: ${PRIMER_HOOK_DESCRIPTION}`, `Optional: ${PROMPT_HOOK_DESCRIPTION}`)
+      // Lean mode is on by default (1.64.1), so before the user agrees the list says what it adds.
+      if (id === 'claude') expected.push(LEAN_RULE_DESCRIPTION, LEAN_FILES_DESCRIPTION)
+      if (id === 'codex') expected.push(LEAN_CODEX_DESCRIPTION)
       expect(items).toEqual(expected)
     }
     expect(AGENT_LABELS).toEqual({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini / Antigravity CLI' })

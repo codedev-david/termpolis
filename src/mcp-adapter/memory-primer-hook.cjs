@@ -129,6 +129,16 @@ function quietRun(env) {
   return !!env && (env.TERMPOLIS_LINKED_JOB !== undefined || env.TERMPOLIS_READ_ONLY_RUN !== undefined)
 }
 
+// The pane's own interactive Claude, not a `claude -p` that something inside the pane started (an agent's Bash call,
+// a script): that nested run inherits TERMPOLIS_TERMINAL_ID, and naming the pane from it would point the automatic
+// fresh session at the nested run's transcript, which looks idle, so the relay fired mid-turn (1.64.1). Claude Code sets
+// CLAUDE_CODE_ENTRYPOINT to 'cli' for an interactive session and to 'sdk-cli' (or another sdk/ide name) otherwise; an
+// older Claude Code that sets none counts as the pane's own.
+function paneSession(env) {
+  const entry = env && env.CLAUDE_CODE_ENTRYPOINT
+  return entry === undefined || entry === '' || entry === 'cli'
+}
+
 // Parse the SessionStart hook JSON from stdin into an object; any non-object / bad
 // JSON yields {} so callers can safely read .source/.cwd.
 function parseHookInput(str) {
@@ -225,7 +235,7 @@ function extractOutline(respString) {
 function promptArgs(cwd, query, sessionId, env, transcriptPath) {
   const args = { cwd, query, limit: PROMPT_LIMIT, source: 'prompt', sessionId }
   const terminalId = env && env.TERMPOLIS_TERMINAL_ID
-  if (typeof terminalId === 'string' && /^[\w-]{1,128}$/.test(terminalId)) {
+  if (typeof terminalId === 'string' && /^[\w-]{1,128}$/.test(terminalId) && paneSession(env)) {
     args.terminalId = terminalId
     if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath
   }
@@ -242,7 +252,7 @@ function promptArgs(cwd, query, sessionId, env, transcriptPath) {
 function sessionStartArgs(cwd, source, env, sessionId, transcriptPath) {
   const args = { cwd, limit: LIMIT, source: 'session-start' }
   const terminalId = env && env.TERMPOLIS_TERMINAL_ID
-  if (typeof terminalId !== 'string' || !/^[\w-]{1,128}$/.test(terminalId) || quietRun(env)) return args
+  if (typeof terminalId !== 'string' || !/^[\w-]{1,128}$/.test(terminalId) || quietRun(env) || !paneSession(env)) return args
   args.terminalId = terminalId
   const nonce = env.TERMPOLIS_RELAY_NONCE
   if ((source || 'startup') === 'startup' && typeof nonce === 'string' && /^[A-Za-z0-9]{16,64}$/.test(nonce)) args.relayNonce = nonce
@@ -305,4 +315,4 @@ async function main() {
 
 if (require.main === module) main()
 
-module.exports = { tokenPath, shouldPrime, sessionStartArgs, parseHookInput, extractPrimer, buildOutput, isSubstantive, redactPrompt, quietRun, promptArgs, isTypedPrompt, typedText, lastUserPrompt, COMPACT_INSTRUCTIONS, isWholeRead, extractOutline }
+module.exports = { tokenPath, shouldPrime, sessionStartArgs, parseHookInput, extractPrimer, buildOutput, isSubstantive, redactPrompt, quietRun, paneSession, promptArgs, isTypedPrompt, typedText, lastUserPrompt, COMPACT_INSTRUCTIONS, isWholeRead, extractOutline }

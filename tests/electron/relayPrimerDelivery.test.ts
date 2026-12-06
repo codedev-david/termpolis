@@ -38,6 +38,23 @@ describe('the memory hook at session start', () => {
     }
   })
 
+  it('a nested claude -p run inside the pane (entrypoint sdk-cli) never names the pane, its transcript or a nonce (1.64.1)', () => {
+    const env = { TERMPOLIS_TERMINAL_ID: 'term-1', TERMPOLIS_RELAY_NONCE: N, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }
+    expect(hook.sessionStartArgs('/r', 'startup', env, 'sid-9', '/h/p/sid-9.jsonl')).toEqual({ cwd: '/r', limit: 12, source: 'session-start' })
+    expect(hook.promptArgs('/r', 'q', 'sid-9', env, '/h/p/sid-9.jsonl')).toEqual({ cwd: '/r', query: 'q', limit: expect.any(Number), source: 'prompt', sessionId: 'sid-9' })
+    for (const e of ['sdk-ts', 'sdk-py', 'mcp', 'claude-vscode']) {
+      expect(hook.sessionStartArgs('/r', 'startup', { TERMPOLIS_TERMINAL_ID: 'term-1', CLAUDE_CODE_ENTRYPOINT: e }, 'sid-9')).not.toHaveProperty('terminalId')
+    }
+  })
+
+  it('the interactive session (entrypoint cli, or none from an older Claude Code) still names the pane', () => {
+    for (const e of ['cli', undefined]) {
+      const env = { TERMPOLIS_TERMINAL_ID: 'term-1', CLAUDE_CODE_ENTRYPOINT: e }
+      expect(hook.sessionStartArgs('/r', 'startup', env, 'sid-1', '/h/p/sid-1.jsonl')).toMatchObject({ terminalId: 'term-1', sessionId: 'sid-1', transcriptPath: '/h/p/sid-1.jsonl' })
+      expect(hook.promptArgs('/r', 'q', 'sid-1', env, '/h/p/sid-1.jsonl')).toMatchObject({ terminalId: 'term-1', transcriptPath: '/h/p/sid-1.jsonl' })
+    }
+  })
+
   it('forwards the relay nonce with the pane id for a new session', () => {
     const env = { TERMPOLIS_TERMINAL_ID: 'term-1', TERMPOLIS_RELAY_NONCE: N }
     expect(hook.sessionStartArgs('/r', 'startup', env)).toEqual({ cwd: '/r', limit: 12, source: 'session-start', terminalId: 'term-1', relayNonce: N })

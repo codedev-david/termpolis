@@ -50,7 +50,10 @@ async function relayAnsweredLate(rig: RelayRig, current: LogLine, when: 'before'
   const shown = ((await text().textContent()) || '').match(DONE_TEXT)
   expect(shown).not.toBeNull()
   expect(dialogOrder(rig, fresh.sid!)).toEqual(when === 'before' ? ['dialog', 'answer', 'SessionStart'] : ['dialog', 'SessionStart', 'answer'])
-  expect(rig.logLines().filter((l) => l.ev === 'note').map((n) => [n.sid, n.id]).slice(-1)).toEqual([[current.sid, shown![1]]])
+  // The note was written by a hidden fork of the old session, in the background, and is in memory under the id the chip shows.
+  expect(rig.forks().map((f) => f.sid).slice(-1)).toEqual([current.sid])
+  expect(await rig.typedAsks()).toBe(0)
+  expect(await rig.note(shown![1])).toContain(`Handoff from session ${current.sid}. Goal: the e2e relay.`)
   expectNoteBeforeFirstPrompt(rig, fresh, current.sid!)
   expect(rig.logLines().some((l) => l.ev === 'exit' && l.sid === current.sid)).toBe(true)
   expect(rig.logLines().filter((l) => l.ev === 'error')).toEqual([])

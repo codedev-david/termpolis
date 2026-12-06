@@ -51,8 +51,11 @@ export interface AgentIntegrationStatus {
   codexHomeTrusted: boolean
   /** Other memory primers in Claude's SessionStart hooks besides Termpolis's own (v1.55.0). Absent when there are none. */
   foreignPrimerHooks?: string[]
-  /** LEANMODE (1.64.0): lean mode is on (asked for, connected, and the memory hook on). Off by default. */
+  /** LEANMODE (1.64.0; on by default since 1.64.1): lean mode is on (consent granted, the memory hook on, and not turned
+   *  off by the user). */
   leanMode: boolean
+  /** The user turned lean mode off in Settings, and it stays off until they turn it on. Absent otherwise. */
+  leanTurnedOff?: true
   /** The lean files Termpolis wrote, by full path; after off, the ones it could not take back yet. */
   leanFiles: string[]
   /** Lean mode is on but Codex's config.toml sets its own developer_instructions, which win, so the rule is not
@@ -66,7 +69,7 @@ export interface AgentIntegrationSetRequest {
   promptHook?: boolean
   /** One-shot: also take the other memory primers (`foreignPrimerHooks`) out of Claude's settings. */
   removeForeignPrimerHooks?: boolean
-  /** LEANMODE (1.64.0): turn lean mode on or off. Left out, it stays as it is. Needs the memory hook on. */
+  /** LEANMODE (1.64.0): turn lean mode on or off. Left out, it stays as it is (no choice yet means on). Needs the memory hook on. */
   leanMode?: boolean
 }
 

@@ -7,7 +7,7 @@
 //   { version: 1, consent: 'granted' | 'declined' | null, primerHook: boolean, legacy: boolean,
 //     migrations: string[], trustedByTermpolis: string[],
 //     profiles?: [{ agent, dir, claudeJson?, migrated? }], trustedByFile?: { [claudeJson]: string[] },
-//     leanMode?: true, leanFiles?: [{ path, sha256 }] }
+//     leanMode?: boolean, leanFiles?: [{ path, sha256 }] }
 //
 // Accounts (Settings ▸ Accounts) add more profiles: each connected account's Claude Code config
 // dir or CODEX_HOME gets the same entries as the default one (`profiles` on the runtime). The
@@ -178,9 +178,10 @@ interface Ledger {
   profiles?: LedgerProfile[]
   /** Folder-trust keys Termpolis switched on in an account profile's `.claude.json`, by file. */
   trustedByFile?: Record<string, string[]>
-  /** LEANMODE (1.64.0): lean mode is on. Only a literal true counts, and it is absent when off. It works only while
-   *  connected with the memory hook on (isLeanOn). */
-  leanMode?: true
+  /** LEANMODE: the user's choice. Absent means no choice yet, which is ON since 1.64.1; a literal true is an explicit on;
+   *  false (or any other stored value) is an explicit off and stays off across a disconnect and a reconnect. Lean mode
+   *  runs only while consent is granted and the memory hook is on (isLeanOn). */
+  leanMode?: boolean
   /** The lean files Termpolis wrote and each text's hash. After off or a disconnect, the ones it could not take
    *  back stay here so a later apply, start or disconnect tries again. */
   leanFiles?: LeanRecord[]
@@ -193,9 +194,11 @@ function isLeanRecord(v: unknown): v is LeanRecord {
     && typeof r.sha256 === 'string' && /^[0-9a-f]{64}$/.test(r.sha256)
 }
 
-/** Lean mode is on: asked for (a literal true), the agents connected and the memory hook on, which carries the rule. */
+/** Lean mode is on: not turned off by the user (no stored choice counts as on, since 1.64.1), consent granted (an install
+ *  an older Termpolis connected and nobody has reviewed yet gets nothing new until its owner answers) and the memory
+ *  hook on, which carries the rule. */
 function isLeanOn(ledger: Ledger): boolean {
-  return ledger.leanMode === true && ledger.primerHook && isConnected(ledger)
+  return ledger.leanMode !== false && ledger.primerHook && ledger.consent === 'granted'
 }
 
 function setLeanFiles(ledger: Ledger, list: LeanRecord[]): void {
@@ -271,7 +274,8 @@ function ledgerFrom(r: JsonObjectRead): Ledger | null {
     }
   }
   if (Object.keys(byFile).length) ledger.trustedByFile = byFile
-  if (v.leanMode === true) ledger.leanMode = true
+  // No stored choice (absent or null) is the default, on; anything stored that is not a literal true is an explicit off.
+  if (v.leanMode !== undefined && v.leanMode !== null) ledger.leanMode = v.leanMode === true
   const leanFiles = Array.isArray(v.leanFiles) ? v.leanFiles.filter(isLeanRecord) : []
   if (leanFiles.length) ledger.leanFiles = leanFiles.map((r) => ({ path: r.path, sha256: r.sha256 }))
   return ledger
@@ -844,7 +848,9 @@ function applyLean(rt: AgentIntegrationRuntime, ledger: Ledger, turnedOff: boole
   const recorded = ledger.leanFiles ?? []
   const profileDirs = extraProfiles(rt).filter((t) => t.agent === 'claude').map((t) => t.dir)
   if (isLeanOn(ledger)) {
-    const dirs = [rt.paths.claudeDir, ...profileDirs]
+    // Write-ahead (R9): lean files go only into a profile the ledger already records, so none lands where a disconnect
+    // would not look. A profile whose record could not be saved gets none this time.
+    const dirs = [rt.paths.claudeDir, ...extraProfiles(rt).filter((t) => t.agent === 'claude' && profileRecorded(ledger, t)).map((t) => t.dir)]
     const planned = new Set(leanTargets(dirs).map((t) => leanFileKey(t.path)))
     const r = installLeanFiles(dirs, recorded)
     // A record for a file outside these folders (a profile no longer listed) stays, for off or disconnect.
@@ -885,6 +891,11 @@ function extraProfiles(rt: AgentIntegrationRuntime): ProfileTarget[] {
     out.push(t)
   }
   return out
+}
+
+/** Does the ledger already record `t`? */
+function profileRecorded(ledger: Ledger, t: ProfileTarget): boolean {
+  return (ledger.profiles ?? []).some((p) => p.agent === t.agent && sameFile(p.dir, t.dir))
 }
 
 /** Record `t` in the ledger before anything is written into it. False when the record couldn't
@@ -941,7 +952,7 @@ export function connectAccountProfile(rt: AgentIntegrationRuntime, t: ProfileTar
     if (t.agent === 'claude' && !(t.claudeJson && isAbsolute(t.claudeJson))) return []
     const entry = termpolisServerEntry(rt.node, rt.adapterPath)
     const rows = applyTarget(rt, t, hookChoice(ledger), entry, ledger).filter(isChange)
-    if (t.agent === 'claude' && isLeanOn(ledger)) {
+    if (t.agent === 'claude' && isLeanOn(ledger) && profileRecorded(ledger, t)) {
       const r = installLeanFiles([t.dir], ledger.leanFiles ?? [])
       const added = new Set(r.records.map((x) => leanFileKey(x.path)))
       setLeanFiles(ledger, [...(ledger.leanFiles ?? []).filter((x) => !added.has(leanFileKey(x.path))), ...r.records])
@@ -1095,6 +1106,7 @@ function statusOf(paths: AgentIntegrationPaths, ledger: Ledger): AgentIntegratio
     codexHomeTrusted,
     ...(foreign.length > 0 ? { foreignPrimerHooks: foreign } : {}),
     leanMode: isLeanOn(ledger),
+    ...(ledger.leanMode === false ? { leanTurnedOff: true as const } : {}),
     leanFiles: (ledger.leanFiles ?? []).map((r) => r.path),
     ...(leanCodexUserSet ? { leanCodexUserSet: true as const } : {}),
   })
@@ -1164,7 +1176,8 @@ export function bootAgentIntegration(rt: AgentIntegrationRuntime): AgentIntegrat
       if (!rows.some((r) => r.action === 'skipped')) ledger.migrations.push(m.id)
     }
     if (isConnected(ledger)) changes.push(...applyAll(rt, hookChoice(ledger), ledger.consent, ledger))
-    // A hand-set leanMode: true (BENCH, before launch) is applied here; with lean off, a file left on record is tried again.
+    // Lean mode is on by default (1.64.1), so the first start after an update installs its files here for every connected
+    // profile, with no click; with lean off, a file left on record is tried again.
     changes.push(...applyLean(rt, ledger, false))
     if (JSON.stringify(ledger) !== before) writeLedger(rt.paths, ledger)
     return { status: statusOf(rt.paths, ledger), changes: changes.filter(isChange) }
@@ -1212,7 +1225,7 @@ export function getAgentIntegrationStatus(paths: AgentIntegrationPaths): AgentIn
 }
 
 /** LEANMODE: is lean mode on? For the memory hook at every session start, so the ledger is read on the thread pool
- *  (the typing-lag rule). With no ledger it can read, lean mode is off; this never creates one. */
+ *  (the typing-lag rule). With no ledger it can read there is no consent on record, so lean mode is off; this never creates one. */
 export async function isLeanModeOnAsync(paths: AgentIntegrationPaths): Promise<boolean> {
   try {
     const file = ledgerPath(paths)
@@ -1271,16 +1284,17 @@ export function setAgentIntegration(
       return { status: getAgentIntegrationStatus(rt.paths), changes: rows, ...(saveError === null ? {} : { saveError }) }
     }
     const ledger = loadLedger(rt.paths)
-    const hadLean = ledger.leanMode === true
+    const wasLeanOn = isLeanOn(ledger)
     ledger.consent = 'granted'
     if (typeof req.primerHook === 'boolean') ledger.primerHook = req.primerHook
     if (typeof req.promptHook === 'boolean') ledger.promptHook = req.promptHook
-    // LEANMODE: the memory hook carries the rule, so lean mode needs it, and turning the hook off turns lean mode off.
+    // LEANMODE: the memory hook carries the rule, so lean mode needs it. With the hook off lean mode is not running, but
+    // the user's choice is kept, so the hook back on brings back what they had (on, unless they turned it off).
     const leanRows: AgentIntegrationChange[] = []
     if (req.leanMode === true && !ledger.primerHook) leanRows.push(change('claude', rt.paths.claudeDir, 'skipped', 'Lean mode', LEAN_NEEDS_HOOK))
     else if (req.leanMode === true) ledger.leanMode = true
-    if (req.leanMode === false || !ledger.primerHook) delete ledger.leanMode
-    const turnedOff = req.leanMode === false || (hadLean && ledger.leanMode !== true)
+    if (req.leanMode === false) ledger.leanMode = false
+    const turnedOff = req.leanMode === false || (wasLeanOn && !isLeanOn(ledger))
     // Connected without the answer on record, the agents would stay connected at the next start
     // with no consent saved for it. Nothing is written until the answer can be kept.
     const saveError = writeLedger(rt.paths, ledger)
@@ -1408,6 +1422,8 @@ function disconnect(paths: AgentIntegrationPaths, recordDecline: boolean): { row
   }
   // Kept: the profiles, so a later disconnect still finds them, and any trust whose revert failed.
   if (saved?.profiles) ledger.profiles = saved.profiles
+  // An explicit off outlives a disconnect, so a reconnect does not turn lean mode back on behind the user's back.
+  if (saved?.leanMode === false) ledger.leanMode = false
   if (Object.keys(trustedByFile).length) ledger.trustedByFile = trustedByFile
   if (leanKept.length) ledger.leanFiles = leanKept
   const saveError = writeLedger(paths, ledger)

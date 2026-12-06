@@ -26,6 +26,10 @@ import { basename, isAbsolute, join } from 'path'
 import { TranscriptProbe, CALLS_KEPT, PROBE_READ_BYTES, type CallUsage, type SessionProbe } from './claudeBusy'
 import { createRelayService, type PrepareResult, type RelayReceiptState, type RelayServiceDeps } from './relayService'
 import { RELAY_CONTEXT_TOKENS } from '../shared/relayLaunch'
+import { writeHandoff, trimToBytes } from './relayWrite'
+
+/** A re-written note's size when memory's scrubbing made the first one too long: well inside RELAY_NOTE_MAX_CHARS. */
+const SCRUB_ROOM_BYTES = 6_000
 
 export type RelayReady = { ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' | 'not-watching' }
 
@@ -43,7 +47,19 @@ export interface RelayMainDeps extends RelayServiceDeps {
   canRead?: (file: string) => Promise<boolean>
   /** Main's monotonic clock for session starts (GOBACKRACE); performance.now by default, never the wall clock. */
   mono?: () => number
+  /** 1.64.1: runs one hidden fork of the pane's session (relayWrite.ts) and resolves with what it printed. */
+  fork?: (run: ForkRun) => Promise<string>
+  /** Saves the handoff note to memory and resolves with its id. */
+  writeNote?: (content: string, project: string) => Promise<string>
 }
+
+/** One hidden fork: the session, the transcript it is read from, the folder it runs in and the model it ran on. */
+export interface ForkRun { sessionId: string; transcript: string; cwd: string; model: string | null; prompt: string; signal: AbortSignal }
+
+/** What the background handoff gives the renderer: the pending relay and the id of the note, or why there is none. */
+export type WriteResult =
+  | { ok: true; nonce: string; marker: string; memoryId: string }
+  | { ok: false; reason: Exclude<PrepareResult, { ok: true }>['reason'] | 'not-watching' | 'no-writer' | 'fork-failed' | 'cancelled' }
 
 /** A pane whose session reached the context trigger, or (compacted) was compacted. */
 export interface RelayContextTrigger { terminalId: string; sessionId: string; context: number; compacted?: true }
@@ -59,7 +75,7 @@ export const CONTEXT_FIRED_KEPT = 500
 const PANE_ID = /^[\w-]{1,128}$/
 const SESSION_ID = /^[\w-]{1,128}$/
 
-export const UNKNOWN_PANE: SessionProbe = { known: false, sessionId: null, context: 0, turnEnded: false, queued: 0, live: [], busy: true, firstCalls: [], lastCalls: [] }
+export const UNKNOWN_PANE: SessionProbe = { known: false, sessionId: null, context: 0, turnEnded: false, queued: 0, live: [], busy: true, pendingAgents: 0, foreign: false, cwd: null, model: null, firstCalls: [], lastCalls: [] }
 
 async function appendWithCap(file: string, line: string): Promise<void> {
   try {
@@ -101,6 +117,8 @@ export function createRelayMain(deps: RelayMainDeps) {
   const watches = new Map<string, Watch>()
   const append = deps.appendLog ?? appendWithCap
   const fired = new Set<string>()
+  /** The background handoff running for each pane; cancel aborts its fork. */
+  const writes = new Map<string, AbortController>()
   /** The pane the last context check read last; the next check starts after it. */
   let cursor: string | null = null
 
@@ -206,7 +224,68 @@ export function createRelayMain(deps: RelayMainDeps) {
       return service.keep(terminalId, nonce)
     },
 
+    /**
+     * 1.64.1: the handoff note, written in the background. A hidden fork of the pane's session writes it (relayWrite.ts:
+     * no tools, no hooks, nothing saved), main saves it to memory and makes it the pane's pending handoff. Nothing is
+     * typed into the pane. Only for the session main follows in that pane; a cancel (or a newer write) while the fork
+     * runs stops it and nothing is prepared.
+     */
+    async write(terminalId: string, oldSessionId: unknown, askedAt: number): Promise<WriteResult> {
+      const p = panes.get(terminalId)
+      if (!p || typeof oldSessionId !== 'string' || p.sessionId !== oldSessionId) return { ok: false, reason: 'not-watching' }
+      const fork = deps.fork
+      const writeNote = deps.writeNote
+      if (!fork || !writeNote) return { ok: false, reason: 'no-writer' }
+      const seen = await p.probe.probe(p.file, now())
+      if (!seen.cwd) return { ok: false, reason: 'not-watching' }
+      const cwd = seen.cwd
+      writes.get(terminalId)?.abort()
+      const ac = new AbortController()
+      writes.set(terminalId, ac)
+      const started = mono()
+      await log({ event: 'writing', terminalId, sessionId: p.sessionId, context: seen.context })
+      const current = (): boolean => writes.get(terminalId) === ac && !ac.signal.aborted && panes.get(terminalId)?.sessionId === oldSessionId
+      try {
+        const w = await writeHandoff((prompt) => fork({ sessionId: oldSessionId, transcript: p.file, cwd, model: seen.model, prompt, signal: ac.signal }))
+        if (!current()) { await log({ event: 'write-cancelled', terminalId }); return { ok: false, reason: 'cancelled' } }
+        if (!w.ok) {
+          await log({ event: 'write-failed', terminalId, detail: w.detail.slice(0, 200) })
+          return { ok: false, reason: 'fork-failed' }
+        }
+        let memoryId: string
+        try { memoryId = await writeNote(w.note, cwd) } catch {
+          await log({ event: 'write-failed', terminalId, detail: 'memory' })
+          return { ok: false, reason: 'memory-unavailable' }
+        }
+        if (!current()) { await log({ event: 'write-cancelled', terminalId }); return { ok: false, reason: 'cancelled' } }
+        await log({ event: 'written', terminalId, memoryId, bytes: Buffer.byteLength(w.note, 'utf8'), forks: w.forks, shortened: w.shortened, trimmed: w.trimmed, ms: Math.round(mono() - started) })
+        let id = memoryId
+        let r = await main.prepare(terminalId, id, oldSessionId, askedAt)
+        // Memory scrubs a note before it keeps it, and a scrubbed secret can be longer than the text it replaced, so a note
+        // that fit when it was written can be over the limit as stored: once more, cut well inside it.
+        if (!r.ok && r.reason === 'too-long') {
+          const shorter = trimToBytes(w.note, SCRUB_ROOM_BYTES)
+          try { id = await writeNote(shorter, cwd) } catch {
+            await log({ event: 'write-failed', terminalId, detail: 'memory' })
+            return { ok: false, reason: 'memory-unavailable' }
+          }
+          if (!current()) { await log({ event: 'write-cancelled', terminalId }); return { ok: false, reason: 'cancelled' } }
+          r = await main.prepare(terminalId, id, oldSessionId, askedAt)
+        }
+        // A cancel (or the user typing) that landed while the note was being prepared: the pending note it just made is dropped.
+        if (r.ok && !current()) {
+          await main.cancel(terminalId, 'cancelled-while-preparing')
+          return { ok: false, reason: 'cancelled' }
+        }
+        return r.ok ? { ...r, memoryId: id } : r
+      } finally {
+        if (writes.get(terminalId) === ac) writes.delete(terminalId)
+      }
+    },
+
     async cancel(terminalId: string, reason: unknown): Promise<void> {
+      writes.get(terminalId)?.abort()
+      writes.delete(terminalId)
       watches.delete(terminalId)
       await service.cancel(terminalId)
       await log({ event: 'cancelled', terminalId, reason: typeof reason === 'string' ? reason.slice(0, 80) : null })
@@ -270,6 +349,7 @@ export function createRelayMain(deps: RelayMainDeps) {
     register(ipc: { handle: (channel: string, fn: (e: unknown, ...a: unknown[]) => unknown) => void }): void {
       ipc.handle('relay:ready', (_e, accountId, terminalId) => main.ready(accountId, terminalId))
       ipc.handle('relay:busy', (_e, terminalId) => main.busy(String(terminalId)))
+      ipc.handle('relay:write', (_e, terminalId, oldSessionId, askedAt) => main.write(String(terminalId), oldSessionId, Number(askedAt)))
       ipc.handle('relay:prepare', (_e, terminalId, memoryId, oldSessionId, askedAt) => main.prepare(String(terminalId), memoryId, oldSessionId, Number(askedAt)))
       ipc.handle('relay:receipt', (_e, terminalId, nonce) => main.receipt(String(terminalId), String(nonce)))
       ipc.handle('relay:cancel', (_e, terminalId, reason) => main.cancel(String(terminalId), reason))

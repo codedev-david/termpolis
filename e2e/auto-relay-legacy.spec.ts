@@ -23,9 +23,9 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { relayPath, typedHandoffWrites, relayNote } from './helpers/relayShims'
 
 const RELAY_FIRST_PROMPT = 'Carry on from the handoff note Termpolis loaded at session start, beginning with its next step.'
-const HANDOFF_WORDS = 'Write a handoff for a fresh session with memory_write'
 // The ledger T4 run 6 found on David's machine: connected before v1.55, the prompt hook never chosen.
 const LEGACY_LEDGER = { version: 1, consent: 'granted', primerHook: true, legacy: true, migrations: [], trustedByTermpolis: [] }
 
@@ -75,7 +75,8 @@ function relayLog(): Array<{ event?: string; sessionId?: string; calls?: unknown
     return []
   }
 }
-const notes = (): LogLine[] => logLines().filter((l) => l.ev === 'note')
+// 1.64.1: the handoff note is written by a hidden fork of the session (claude -p --resume --fork-session), nothing typed.
+const forks = (): LogLine[] => logLines().filter((l) => l.ev === 'fork')
 const ran = (event: string): number => logLines().filter((l) => l.ev === 'hook' && l.event === event).length
 const skipped = (event: string): number => logLines().filter((l) => l.ev === 'hook-skipped' && l.event === event).length
 
@@ -111,7 +112,6 @@ test.beforeAll(async () => {
 
   const shimDir = path.resolve('e2e', 'test-shims')
   try { fs.chmodSync(path.join(shimDir, 'claude'), 0o755) } catch { /* windows / already set */ }
-  const sep = process.platform === 'win32' ? ';' : ':'
   app = await electron.launch({
     args: [path.resolve('out/main/index.js'), `--user-data-dir=${userData}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
     env: {
@@ -123,7 +123,7 @@ test.beforeAll(async () => {
       TERMPOLIS_TEST_USER_DATA_DIR: userData,
       MOCK_CLAUDE_RELAY: relayDir,
       MOCK_CLAUDE_DRAW: 'cha',
-      PATH: `${shimDir}${sep}${process.env.PATH ?? ''}`,
+      PATH: relayPath(shimDir),
     },
   })
   page = await app.firstWindow()
@@ -159,25 +159,21 @@ async function typeLine(text: string): Promise<void> {
   await page.keyboard.press('Enter')
 }
 
-/** The writes to the terminal so far that carried the handoff prompt. */
-async function handoffAsks(): Promise<number> {
-  return page.evaluate(async ({ id, words }) => {
-    const r = await (window as any).termpolis.__testTerminalWrites()
-    return ((r && r.data) || []).filter((w: any) => w.id === id && typeof w.data === 'string' && w.data.includes(words)).length
-  }, { id: term, words: HANDOFF_WORDS })
-}
+/** The writes to the terminal so far that typed a handoff prompt: always 0 since 1.64.1. */
+const handoffAsks = (): Promise<number> => typedHandoffWrites(page, term)
 
 const chip = () => page.getByTestId('model-relay-chip')
 
-/** The relay ran to its end from the trigger just given: one more ask, one more note by `from`, one more session,
+/** The relay ran to its end from the trigger just given: nothing typed, one more fork of `from` that wrote the note, one more session,
  *  started with the nonce, whose SessionStart hook handed it that note; and `from` quit by itself. */
-async function relayedFrom(from: LogLine, before: { starts: number; notes: number; asks: number }): Promise<LogLine> {
+async function relayedFrom(from: LogLine, before: { starts: number; forks: number; asks: number }): Promise<LogLine> {
   await expect(chip()).toHaveAttribute('data-phase', 'done', { timeout: 180_000 })
   const text = (await page.getByTestId('model-relay-text').textContent()) || ''
   const shown = text.match(/^Fresh session started from handoff (mem-\d{10,}-\d+-[0-9a-f]{6})\.$/)
   expect(shown, text).not.toBeNull()
-  expect(await handoffAsks()).toBe(before.asks + 1)
-  expect(notes().slice(before.notes).map((n) => [n.sid, n.id])).toEqual([[from.sid, shown![1]]])
+  expect(await handoffAsks()).toBe(before.asks)
+  expect(forks().slice(before.forks).map((f) => f.sid)).toEqual([from.sid])
+  expect(await relayNote(page, shown![1])).toContain(`Handoff from session ${from.sid}. Goal: the e2e relay.`)
   const all = starts()
   expect(all).toHaveLength(before.starts + 1)
   const fresh = all[all.length - 1]
@@ -259,7 +255,7 @@ test.describe.serial('Automatic fresh session on a legacy profile: the SessionSt
     expect(ran('UserPromptSubmit')).toBe(0)
 
     const contexts = () => logLines().filter((l) => l.ev === 'context')
-    const before = { starts: starts().length, notes: notes().length, asks: await handoffAsks() }
+    const before = { starts: starts().length, forks: forks().length, asks: await handoffAsks() }
     await typeLine('/context-e2e 120000')
     await expect.poll(() => contexts().length, { timeout: 20_000 }).toBe(1)
     expect(contexts()[0]).toMatchObject({ sid: first.sid, context: 120_000 })
@@ -286,7 +282,7 @@ test.describe.serial('Automatic fresh session on a legacy profile: the SessionSt
     await expect(chip()).toHaveCount(0)
     const all = starts()
     const current = all[all.length - 1]
-    const before = { starts: all.length, notes: notes().length, asks: await handoffAsks() }
+    const before = { starts: all.length, forks: forks().length, asks: await handoffAsks() }
     const compactStarts = ran('SessionStart')
 
     await typeLine('/compact-manual-e2e')
@@ -303,7 +299,7 @@ test.describe.serial('Automatic fresh session on a legacy profile: the SessionSt
     test.setTimeout(120_000)
     await page.getByTestId('model-relay-dismiss').click()
     await expect(chip()).toHaveCount(0)
-    const before = { starts: starts().length, notes: notes().length, asks: await handoffAsks() }
+    const before = { starts: starts().length, forks: forks().length, asks: await handoffAsks() }
 
     await typeLine('/compact-e2e')
     await expect.poll(() => skipped('PostCompact'), { timeout: 20_000 }).toBe(1)
@@ -315,7 +311,7 @@ test.describe.serial('Automatic fresh session on a legacy profile: the SessionSt
     // Longer than the whole countdown: still nothing.
     await page.waitForTimeout(13_000)
     await expect(chip()).toHaveCount(0)
-    expect({ starts: starts().length, notes: notes().length, asks: await handoffAsks() }).toEqual(before)
+    expect({ starts: starts().length, forks: forks().length, asks: await handoffAsks() }).toEqual(before)
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
 })
