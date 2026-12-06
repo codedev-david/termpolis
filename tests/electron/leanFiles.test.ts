@@ -254,6 +254,27 @@ describe('removeLeanFiles', () => {
     expect(r.kept).toEqual(recorded)
   })
 
+  it('a folder where a file of ours should be, with no record of it, is left with no row', () => {
+    mkdirSync(review(dir), { recursive: true })
+    const r = removeLeanFiles([dir], [])
+    expect(r.rows).toEqual([])
+    expect(r.kept).toEqual([])
+    expect(existsSync(review(dir))).toBe(true)
+  })
+
+  it('a record with a relative path, or a name lean mode never writes, is not acted on', () => {
+    installLeanFiles([dir], [])
+    const stray = join(root, 'home', 'notes.md')
+    write(stray, LEAN_SKILL_TEXT)
+    const r = removeLeanFiles([], [
+      { path: join('home', '.claude', 'commands', 'termpolis-lean-review.md'), sha256: sha(LEAN_REVIEW_TEXT) },
+      { path: stray, sha256: sha(LEAN_SKILL_TEXT) },
+    ])
+    expect(r).toEqual({ rows: [], kept: [] })
+    expect(read(stray)).toBe(LEAN_SKILL_TEXT)
+    expect(existsSync(review(dir))).toBe(true)
+  })
+
   it('removes each physical file once across linked profiles, with no failure for the other path', () => {
     const other = join(root, 'home', '.claude-work')
     link(join(dir, 'skills'), join(other, 'skills'))

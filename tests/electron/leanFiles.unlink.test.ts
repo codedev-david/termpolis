@@ -58,4 +58,16 @@ describe('removeLeanFiles when a delete is refused', () => {
     expect(readFileSync(skillFile, 'utf8')).toBe(LEAN_SKILL_TEXT)
     expect(existsSync(dirname(skillFile))).toBe(true)
   })
+
+  it('a file of ours it cannot delete and has no record of is reported, and nothing new goes on record', () => {
+    const { records } = installLeanFiles([dir], [])
+    const skillFile = records[0].path
+    refuse.add(skillFile)
+    unlinked.length = 0
+    const r = removeLeanFiles([dir], [])
+    expect(unlinked).toEqual(records.map((x) => x.path))
+    expect(r.rows[0]).toEqual({ agent: 'claude', file: skillFile, action: 'skipped', what: 'Lean mode skill', error: expect.stringMatching(/EPERM/) })
+    expect(r.kept).toEqual([])
+    expect(readFileSync(skillFile, 'utf8')).toBe(LEAN_SKILL_TEXT)
+  })
 })

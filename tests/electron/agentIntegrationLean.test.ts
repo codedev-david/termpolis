@@ -4,11 +4,11 @@
 // off, disconnect and --disconnect-agents take the files back; a reconnect does not bring lean mode back.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, rmSync } from 'fs'
+import { existsSync, mkdirSync, rmSync, truncateSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import {
   bootAgentIntegration, connectAccountProfile, disconnectAccountProfile, disconnectAgentIntegration,
-  getAgentIntegrationStatus, prepareCodexLaunch, setAgentIntegration,
+  getAgentIntegrationStatus, isLeanModeOnAsync, prepareCodexLaunch, setAgentIntegration,
 } from '../../src/main/agentIntegrationManager'
 import type { ProfileTarget } from '../../src/main/agentIntegrationManager'
 import { CODEX_BASE_INSTRUCTION } from '../../src/main/codexParity'
@@ -163,6 +163,44 @@ describe('only a literal true turns it on', () => {
   })
 })
 
+describe('isLeanModeOnAsync, which the memory hook asks at each session start', () => {
+  it('is true only for a ledger that has lean mode on: asked for, connected and with the memory hook', async () => {
+    writeLedger(sb, { consent: 'granted', leanMode: true })
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(true)
+    writeLedger(sb, { consent: 'granted', primerHook: false, leanMode: true })
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
+    writeLedger(sb, { consent: null, leanMode: true })
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
+    writeLedger(sb, { consent: 'granted', leanMode: 'true' })
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
+  })
+
+  it('is false, and creates nothing, with no ledger, an unreadable one, one too big, or no absolute userData', async () => {
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
+    expect(existsSync(sb.ledgerFile)).toBe(false)
+    mkdirSync(sb.paths.userData, { recursive: true })
+    writeFileSync(sb.ledgerFile, '{ not json')
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
+    writeLedger(sb, { consent: 'granted', leanMode: true })
+    // Past the 32 MiB config limit; the extension is a hole, so nothing that size is written.
+    truncateSync(sb.ledgerFile, 32 * 1024 * 1024 + 1)
+    expect(await isLeanModeOnAsync(sb.paths)).toBe(false)
+    writeLedger(sb, { consent: 'granted', leanMode: true })
+    expect(await isLeanModeOnAsync({ ...sb.paths, userData: 'relative/userData' })).toBe(false)
+  })
+})
+
+describe('the ledger keeps only lean records it can trust', () => {
+  it('drops a null, a string, a relative path and a file lean mode never writes', () => {
+    const good = records(sb.paths.claudeDir)
+    writeLedger(sb, {
+      consent: 'granted',
+      leanFiles: [null, 'x', { path: 'relative/SKILL.md', sha256: good[0].sha256 }, { path: join(sb.home, 'other.md'), sha256: good[0].sha256 }, ...good],
+    })
+    expect(getAgentIntegrationStatus(sb.paths).leanFiles).toEqual(good.map((r) => r.path))
+  })
+})
+
 describe('turning it off', () => {
   it('leanMode: false takes the files back and clears the ledger', () => {
     writeLedger(sb, { consent: 'granted' })
@@ -313,6 +351,14 @@ describe('account profiles', () => {
     expect(installed(c.dir)).toEqual(NONE)
     // The default profile's files are Agent Integration's, untouched by an account's disconnect.
     expect(installed(sb.paths.claudeDir)).toEqual(ALL)
+  })
+
+  it('a hand-set leanMode: true not yet applied: connecting an account writes its files and starts the record', () => {
+    writeLedger(sb, { consent: 'granted', leanMode: true })
+    const c = claudeTarget('.claude-first')
+    connectAccountProfile(sb.rt, c)
+    expect(installed(c.dir)).toEqual(ALL)
+    expect(ledger().leanFiles).toEqual(records(c.dir))
   })
 
   it('with lean off, connecting an account writes no lean file', () => {

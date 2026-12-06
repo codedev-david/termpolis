@@ -48,6 +48,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type MockIns
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { AGENT_INTEGRATION_IPC as IPC } from '../../src/shared/agentIntegration'
+import { LEAN_RULE } from '../../src/shared/leanText'
 import { sanitizeAgentCommand } from '../../src/main/agentCommandSanitizer'
 
 // ---------------------------------------------------------------------------
@@ -97,6 +98,7 @@ const H = vi.hoisted(() => {
     removeCodexHomeTrust: vi.fn((_paths: unknown): { changed: boolean; error?: string } => ({ changed: true })),
     conductorMcpConfig: vi.fn((_rt: unknown) => conductorCfg),
     isAgentIntegrationConnected: vi.fn((_paths: unknown) => true),
+    isLeanModeOnAsync: vi.fn(async (_paths: unknown): Promise<boolean> => false),
     // Settings ▸ Accounts, whole: the sentinel profiles prove the runtime hands them on untouched.
     profiles,
     registerAccountsIpc: vi.fn((_ipc: unknown, _deps: unknown) => undefined),
@@ -456,6 +458,7 @@ vi.mock('../../src/main/agentIntegrationManager', () => ({
   removeCodexHomeTrust: H.removeCodexHomeTrust,
   conductorMcpConfig: H.conductorMcpConfig,
   isAgentIntegrationConnected: H.isAgentIntegrationConnected,
+  isLeanModeOnAsync: H.isLeanModeOnAsync,
 }))
 // Settings ▸ Accounts, whole, for the same reason as the manager.
 vi.mock('../../src/main/accountsIpc', () => ({
@@ -1316,6 +1319,16 @@ describe('Settings ▸ Accounts wiring', () => {
     // GOBACKRACE: whether the delivery was a session's start reaches main's relay as given.
     expect(RELAY.notes).toEqual([['t-relay', 'sid-1', 'not-absolute.jsonl', true]])
     expect(await call('relay:busy', 't-relay')).toMatchObject({ known: false, busy: true })
+  })
+
+  it('hands the memory hook the lean rule only while the ledger says lean mode is on, read at each call (LEANMODE)', async () => {
+    const leanRule = H.mcpHandlers!.leanRule as () => Promise<string | null>
+    H.isLeanModeOnAsync.mockClear()
+    H.isLeanModeOnAsync.mockResolvedValueOnce(true)
+    expect(await leanRule()).toBe(LEAN_RULE)
+    H.isLeanModeOnAsync.mockResolvedValueOnce(false)
+    expect(await leanRule()).toBeNull()
+    expect(H.isLeanModeOnAsync.mock.calls).toEqual([[H.agentPaths], [H.agentPaths]])
   })
 
   it("watches every pane's context from startup and tells the window when one reaches the trigger (AUTORELAY)", () => {
