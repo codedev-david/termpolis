@@ -330,7 +330,7 @@ describe('runAutoRelay: after the note, before the quit (the pending note is dro
     expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
     expect(r.t - before).toBeGreaterThanOrEqual(SETTLE_WAIT_MS)
     expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'not-clean')
-    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/still busy after writing.*this session keeps running.*mem-/), resume: null, from: 'relay' })
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/still busy after writing.*this session keeps running.*handoff is saved/), resume: null, from: 'relay' })
     expect(quitKeys(r.writes)).toEqual([])
   })
 
@@ -370,7 +370,7 @@ describe('runAutoRelay: the quit and launch', () => {
     hold.mockImplementation(async (fn) => { r.probe = { ...CLEAN, live: [{ id: 'x', kind: 'shell' }], busy: true }; return fn((d) => r.writes.push(d)) })
     expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
     expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'not-quit')
-    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/background work running.*mem-/), resume: null, from: 'relay' })
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/background work running.*handoff is saved/), resume: null, from: 'relay' })
     expect(quitKeys(r.writes)).toEqual([])
   })
 

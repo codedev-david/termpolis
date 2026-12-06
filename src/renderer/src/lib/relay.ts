@@ -100,8 +100,8 @@ export interface RelayIO extends RelaunchIO {
   backgroundWork?: () => Promise<boolean | null>
 }
 
-const BUSY_REASON = (id: string) =>
-  `Claude has background work running, so it was not quit; the handoff is saved as ${id}.`
+const BUSY_REASON = () =>
+  `Claude has background work running, so it was not quit; the handoff is saved.`
 
 /** Phase 1: ask for the handoff and wait for its id. Nothing is quit here. */
 export async function requestHandoff(io: RelayIO, prompt: string = HANDOFF_PROMPT): Promise<RelayResult> {
@@ -141,6 +141,17 @@ export const HINT_WAIT_MS = 700
 /** How long the look for background work before a later press may take: the exiting press must still land inside
  *  Claude's ~800 ms hint window. Slower (or no answer) counts as busy, and nothing more is pressed. */
 export const RECHECK_MS = 250
+
+/** What Claude Code prints as it exits: the line that names the session to resume. */
+const EXIT_BANNER = /resume\s*this\s*session\s*with/i
+/** 1.64.2: the screen can prove the exit where the OS cannot say. Claude has printed its exit banner and nothing has
+ *  been drawn since for this long when the OS answers "can't tell"... */
+export const BANNER_QUIET_MS = 2500
+/** ...or for this long when the OS says something besides the shell still runs on the terminal (a leftover MCP or
+ *  hook process of the session keeps the console busy long after Claude itself is gone; seen live 12-06: the shell
+ *  was back at its prompt, "Resume this session with" on screen, and the relay gave up after 30 s). A Claude still
+ *  tearing down swallows what is typed, and the relay's own check of the new session's start then says so. */
+export const BANNER_QUIET_BUSY_MS = 8000
 
 /** Background work at this moment: true, false, or null when the answer can't be read within `ms`. */
 async function workNow(io: RelayIO, ms: number): Promise<boolean | null> {
@@ -191,6 +202,8 @@ export async function quitClaude(io: RelayIO): Promise<'exited' | 'busy' | 'stuc
     seen = await press()
     presses++
     if (seen !== 'none') break
+    // Claude's exit banner is up: it is gone, whatever the OS says. Nothing more is pressed (it would reach the shell).
+    if (EXIT_BANNER.test(await since(first))) break
     // No hint: the press interrupted a turn, or this Claude draws none. Ask the OS before pressing again.
     if ((await aloneNow(io)) === true) break
   }
@@ -200,12 +213,22 @@ export async function quitClaude(io: RelayIO): Promise<'exited' | 'busy' | 'stuc
   }
   if (seen !== 'dialog') {
     const deadline = now() + EXIT_CEILING_MS
+    let bannerMark: number | null | undefined
+    let quietFrom = 0
     for (;;) {
       await io.sleep(EXIT_POLL_MS)
       if (await dialogShown()) break
-      if ((await aloneNow(io)) === true) {
+      const alone = await aloneNow(io)
+      if (alone === true) {
         await io.sleep(PROMPT_SETTLE_MS)
         if ((await aloneNow(io)) === true) return 'exited'
+      } else if (EXIT_BANNER.test(await since(first))) {
+        // Claude printed its exit banner. The OS cannot confirm the exit (it can't tell, or a process other than the
+        // shell lingers on the console), so the screen is the proof, once it has stopped changing.
+        const at = await read(io.outputMark)
+        if (at === null) bannerMark = undefined
+        else if (at !== bannerMark) { bannerMark = at; quietFrom = now() }
+        else if (now() - quietFrom >= (alone === false ? BANNER_QUIET_BUSY_MS : BANNER_QUIET_MS) && !(await dialogShown())) return 'exited'
       }
       if (now() >= deadline) break
     }
@@ -218,11 +241,11 @@ export async function quitClaude(io: RelayIO): Promise<'exited' | 'busy' | 'stuc
 /** Phase 2: quit the agent and start the new session on the handoff, with the relay's nonce in its environment. */
 export async function launchFromHandoff(io: RelayIO, id: string, model: ClaudeModelWord | null, catalog: ModelCatalog | null | undefined, launchCommand: string | null | undefined, ticket: RelayTicket): Promise<RelayResult> {
   const line = relayLaunchLine(model, catalog, launchCommand, ticket)
-  if (!line) return { started: false, reason: `That model can't be started here; the handoff is saved as ${id}.` }
+  if (!line) return { started: false, reason: `That model can't be started here; the handoff is saved.` }
   if (ticket.quit !== false) {
     const quit = await quitClaude(io)
-    if (quit === 'busy') return { started: false, reason: BUSY_REASON(id) }
-    if (quit === 'stuck') return { started: false, reason: `Claude did not quit, so nothing was typed; the handoff is saved as ${id}.` }
+    if (quit === 'busy') return { started: false, reason: BUSY_REASON() }
+    if (quit === 'stuck') return { started: false, reason: `Claude did not quit, so nothing was typed; the handoff is saved.` }
   }
   await io.sleep(PROMPT_SETTLE_MS)
   if (ticket.marked) ticket.marked(await read(io.outputMark))

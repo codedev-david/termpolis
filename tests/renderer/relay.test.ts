@@ -1,6 +1,6 @@
 // v1.55.0 Task 10: the relay hands a session on through a memory handoff note.
 import { describe, it, expect } from 'vitest'
-import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, HINT_POLL_MS, HINT_WAIT_MS, RECHECK_MS, type RelayIO } from '../../src/renderer/src/lib/relay'
+import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, HINT_POLL_MS, HINT_WAIT_MS, RECHECK_MS, BANNER_QUIET_MS, BANNER_QUIET_BUSY_MS, type RelayIO } from '../../src/renderer/src/lib/relay'
 import { RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
 import { EXIT_CEILING_MS, EXIT_POLL_MS, PROMPT_SETTLE_MS } from '../../src/shared/agentExit'
 
@@ -151,7 +151,7 @@ describe('launchFromHandoff', () => {
   it('types nothing when the agent never quits, or the model cannot start', async () => {
     const stuck = fakeIo({ alone: [false] })
     const res = await launchFromHandoff(stuck, ID, 'sonnet', null, 'claude', TICKET)
-    expect(res).toEqual({ started: false, reason: expect.stringContaining(ID) })
+    expect(res).toEqual({ started: false, reason: expect.stringContaining("handoff is saved") })
     // Esc after the presses: Stay, if Claude's exit dialog is what held it.
     expect(stuck.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
     const bad = fakeIo({ alone: [true] })
@@ -169,7 +169,7 @@ describe('launchFromHandoff', () => {
   it('AUTORELAY: unknown background work counts as busy, as does a probe that fails or is missing', async () => {
     for (const busy of [null, true]) {
       const io = fakeIo({ alone: [true], busy })
-      expect(await launchFromHandoff(io, ID, null, null, 'claude', TICKET)).toEqual({ started: false, reason: expect.stringMatching(/background work.*mem-/) })
+      expect(await launchFromHandoff(io, ID, null, null, 'claude', TICKET)).toEqual({ started: false, reason: expect.stringMatching(/background work.*handoff is saved/) })
       expect(io.writes).toEqual([])
     }
     const failing = { ...fakeIo({ alone: [true] }), backgroundWork: async (): Promise<boolean | null> => { throw new Error('gone') } }
@@ -183,7 +183,7 @@ describe('launchFromHandoff', () => {
   it('AUTORELAY: the exit dialog on screen stops the presses at once and is answered with Stay, and the reason names it', async () => {
     const io = fakeIo({ alone: [false], output: () => 'Background work is running · The following will stop when you exit: shell' })
     const res = await launchFromHandoff(io, ID, null, null, 'claude', TICKET)
-    expect(res).toEqual({ started: false, reason: expect.stringMatching(/background work running.*mem-/i) })
+    expect(res).toEqual({ started: false, reason: expect.stringMatching(/background work running.*handoff is saved/i) })
     expect(io.writes).toEqual(['\x03', '\x1b'])
   })
 
@@ -484,5 +484,53 @@ describe('quitClaude: background work is asked about again before every press (1
     expect(await quitClaude(sim.io)).toBe('exited')
     expect(sim.writes.filter((w) => w === '\x03')).toHaveLength(2)
     expect(asked).toBe(2)
+  })
+})
+
+describe('quitClaude: the exit banner proves the exit where the OS cannot (1.64.2)', () => {
+  const BANNER = '\nResume this session with:\nclaude --resume 6b64a9f9-1438-4d9d-b2df-1eb0298ae15f\n'
+  // The screen stops changing once the banner is up: a mark that holds still.
+  const withBanner = (alone: Array<boolean | null>, banner = BANNER): RelayIO & { writes: string[] } => {
+    const io = fakeIo({ alone, output: () => banner })
+    io.outputMark = async () => 500
+    return io
+  }
+
+  it('the OS cannot tell: exited once the banner has been on a quiet screen for BANNER_QUIET_MS', async () => {
+    const io = withBanner([null])
+    expect(await quitClaude(io)).toBe('exited')
+    expect(io.writes).toEqual(['\x03'])
+  })
+
+  it('the OS says something else still runs (a leftover MCP or hook process): exited after the longer quiet, never sooner', async () => {
+    const io = withBanner([false])
+    const at = io.now!
+    expect(await quitClaude(io)).toBe('exited')
+    expect(at()).toBeGreaterThanOrEqual(BANNER_QUIET_BUSY_MS)
+    expect(BANNER_QUIET_BUSY_MS).toBeGreaterThan(BANNER_QUIET_MS)
+    expect(io.writes).toEqual(['\x03'])
+  })
+
+  it('a screen that keeps changing after the banner is not quiet: stuck, as before', async () => {
+    const io = withBanner([null])
+    let m = 0
+    io.outputMark = async () => 500 + (m += 1)
+    expect(await quitClaude(io)).toBe('stuck')
+  })
+
+  it('no banner on the screen: stuck whatever the quiet', async () => {
+    for (const alone of [null, false]) expect(await quitClaude(withBanner([alone], 'still working...'))).toBe('stuck')
+  })
+
+  it('an unreadable mark is never quiet', async () => {
+    const io = withBanner([null])
+    io.outputMark = async () => { throw new Error('gone') }
+    // the first read (before any press) is the mark the screen is read from; with none, nothing counts as the banner
+    expect(await quitClaude(io)).toBe('stuck')
+  })
+
+  it('the exit dialog still wins over a banner', async () => {
+    const io = withBanner([null], `${BANNER}Background work is running`)
+    expect(await quitClaude(io)).toBe('busy')
   })
 })
