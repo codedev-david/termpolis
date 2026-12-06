@@ -1,0 +1,13 @@
+[
+ {
+  "id": "lf-key-noroot",
+  "file": "src/main/leanFiles.ts",
+  "find": "head = join(head, ...rest)\n        break",
+  "replace": "head = join(head)\n        break",
+  "tests": [
+   "tests/electron/leanFiles.test.ts",
+   "-t",
+   "a drive that is not there"
+  ]
+ }
+]
