@@ -81,6 +81,7 @@ const H = vi.hoisted(() => {
     userData: nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'tp-agent-ipc-')),
     agentPaths, status, setResult, runner, conductorCfg, bootChanges,
     appExit: vi.fn((_code?: number) => undefined),
+    memoryNoteById: vi.fn(async (_id: string): Promise<{ content: string; ts: number; agentId: string } | null> => null),
     existsSync: vi.fn((_p: string) => false),
     safeGitAsync: vi.fn(async (_args: string[], _opts?: unknown) => ''),
     resolveNodeRunner: vi.fn(() => runner),
@@ -352,6 +353,7 @@ vi.mock('../../src/main/swarmMemory', () => ({
 // Vitest's factory mock THROWS on access to a name it does not define, so this must cover every
 // export index.ts touches — including the lifecycle it calls in app.whenReady().
 vi.mock('../../src/main/memoryClient', () => ({
+  memoryNoteById: H.memoryNoteById,
   startMemoryHost: vi.fn(async () => 'host'),
   setMemoryHostSpawner: vi.fn(),
   createMemoryHostTransport: vi.fn(),
@@ -511,6 +513,25 @@ vi.mock('../../src/main/headroomProxy/proxySupervisor', async (importOriginal) =
   }
 })
 vi.mock('../../src/main/codexLaunch', () => ({ codexHomeRoutes: H.codexHomeRoutes }))
+// AUTORELAY (1.63.6): the real relay, with what main hands it kept, and its watch not started (no real clock here).
+// The watch starts once at startup, long before any beforeEach, and vi.clearAllMocks() there would wipe a spy's
+// calls: so its calls are kept in a plain list, as winOnHandlers keeps the window's listeners.
+const RELAY = vi.hoisted(() => ({ deps: null as any, watchCalls: [] as unknown[][], notes: [] as unknown[][] }))
+vi.mock('../../src/main/relayMain', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/relayMain')>()
+  return {
+    ...real,
+    createRelayMain: (d: Parameters<typeof real.createRelayMain>[0]) => {
+      RELAY.deps = d
+      const m = real.createRelayMain(d)
+      if ('watchContext' in m) (m as any).watchContext = (...args: unknown[]) => { RELAY.watchCalls.push(args); return () => {} }
+      // GOBACKRACE: what the hook's deliveries hand main's relay, every argument kept.
+      const note = m.noteTranscript.bind(m)
+      ;(m as any).noteTranscript = (...args: unknown[]) => { RELAY.notes.push(args); return (note as (...a: unknown[]) => void)(...args) }
+      return m
+    },
+  }
+})
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1258,6 +1279,36 @@ describe('Settings ▸ Accounts wiring', () => {
     H.resolveLaunchTarget.mockReturnValueOnce({ connected: false })
     await invoke('memory:prepare-codex-context', { cwd: '/repo', accountId: 'acc_off' })
     expect(H.prepareCodexLaunch).toHaveBeenLastCalledWith(H.agentPaths, '/repo', expect.objectContaining({ accountConnected: false }), undefined)
+  })
+
+  it("wires the relay: readiness from the launch account's profile, the note by its id, the hook's claim and transcript (AUTORELAY)", async () => {
+    const call = (channel: string, ...a: unknown[]): any => ipcHandlers.get(channel)!({}, ...a)
+    H.resolveLaunchTarget.mockReturnValueOnce({ connected: false })
+    expect(await call('relay:ready', 'acc_off')).toEqual({ ok: false, reason: 'not-connected' })
+    expect(H.resolveLaunchTarget).toHaveBeenLastCalledWith(H.agentPaths, 'acc_off', 'claude')
+    // Connected, but this suite's stubbed fs has no settings file to read: no hook, so no relay.
+    H.resolveLaunchTarget.mockReturnValueOnce({ connected: true, target: { agent: 'claude', dir: '/scratch/home/.claude-b', accountId: 'acc_b' } })
+    expect(await call('relay:ready', 'acc_b')).toEqual({ ok: false, reason: 'no-hook' })
+    H.memoryNoteById.mockClear()
+    expect(await call('relay:prepare', 't-relay', 'mem-1764790000000-3-abcdef', null, 0)).toEqual({ ok: false, reason: 'no-note' })
+    expect(H.memoryNoteById).toHaveBeenCalledWith('mem-1764790000000-3-abcdef')
+    await call('relay:cancel', 't-relay', 'not-now')
+    expect(await call('relay:receipt', 't-relay', 'f'.repeat(32))).toEqual({ state: 'unknown' })
+    expect(await call('relay:keep', 't-relay', 'f'.repeat(32))).toBe(false)
+    expect(await H.mcpHandlers!.relayHandoff('t-relay', 'f'.repeat(32), null, null)).toBeNull()
+    RELAY.notes.length = 0
+    expect((H.mcpHandlers!.noteTranscript as (...a: unknown[]) => unknown)('t-relay', 'sid-1', 'not-absolute.jsonl', true)).toBeUndefined()
+    // GOBACKRACE: whether the delivery was a session's start reaches main's relay as given.
+    expect(RELAY.notes).toEqual([['t-relay', 'sid-1', 'not-absolute.jsonl', true]])
+    expect(await call('relay:busy', 't-relay')).toMatchObject({ known: false, busy: true })
+  })
+
+  it("watches every pane's context from startup and tells the window when one reaches the trigger (AUTORELAY)", () => {
+    expect(RELAY.watchCalls).toEqual([[]])
+    mockWebContents.send.mockClear()
+    const p = { terminalId: 't-relay', sessionId: 'sid-1', context: 120_000 }
+    RELAY.deps.send('relay:context', p)
+    expect(mockWebContents.send.mock.calls).toEqual([['relay:context', p]])
   })
 
   it('seeds a Claude launch with the memory primer only on an account the user connected (R17)', async () => {

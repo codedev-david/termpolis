@@ -329,6 +329,7 @@ import {
   setMemoryRetryGovernor,
   routerClassify, routerLearn, routerWarm,
   type CallRoute,
+  memoryNoteById,
 } from './memoryClient'
 import { memoryUnavailableInfo, skipPassWhileUnavailable, isWriteRefusedMessage } from './memoryFallbackGuard'
 import { registerMemoryTraceSources } from './memoryTraceSources'
@@ -770,6 +771,7 @@ import {
   ensureWorkspaceTrust,
 } from './workspaceTrust'
 import { resolveNodeCommand, resolveNodeRunner, termpolisServerEntry, hasPrimerHook, type ServerEntry } from './agentMcpRegistry'
+import { createRelayMain, relayPaths, profileReady } from './relayMain'
 import { createLinkedJobMcp } from './linkedJobMcp'
 import {
   resolveAgentIntegrationPaths,
@@ -3507,6 +3509,22 @@ ipcMain.handle('memory:set-vector-quantize', async (_, opts: { value: boolean })
 // or null when there is no relevant memory to seed. The instruction routes the
 // agent to memory_primer/memory_search; the digest itself loads via the tool, not
 // inline, so it never bloats the system prompt.
+// AUTORELAY (1.63.6): the automatic fresh session (relayMain.ts). Its files sit under userData, looked up when used;
+// the note is read by its id; a launch is ready only on a connected account whose profile has the memory hook.
+const relayMain = createRelayMain({
+  get dir() { return relayPaths(app.getPath('userData')).dir },
+  get logFile() { return relayPaths(app.getPath('userData')).logFile },
+  noteById: (id) => memoryNoteById(id),
+  ready: (accountId) => {
+    const paths = agentIntegrationPaths()
+    return profileReady(resolveLaunchTarget(paths, accountId, 'claude'), paths.claudeDir, (f) => fsPromises.readFile(f, 'utf8'), hasPrimerHook)
+  },
+  send: (channel, payload) => { mainWindow?.webContents.send(channel, payload) },
+})
+relayMain.register(ipcMain)
+// The context trigger: every few seconds, each Claude pane's own transcript (async reads only).
+relayMain.watchContext()
+
 ipcMain.handle('memory:prepare-primer-file', async (_, opts: { query: string; cwd?: string; accountId?: string }) => {
   try {
     // The primer points the session at the project's saved memory, so an account the user didn't
@@ -5048,6 +5066,9 @@ async function semanticPoolOptions(
       // launch pointer) instead of having the digest pasted into the terminal.
       // Current-directory context leads; cross-project hits follow, labeled.
       routePrompt: (opts) => routePrompt(opts),
+      // AUTORELAY (1.63.6): the memory hook claims a pane's handoff note at SessionStart, and names its transcript.
+      relayHandoff: (terminalId, nonce, sessionId, transcriptPath) => relayMain.claim(terminalId, nonce, sessionId, transcriptPath),
+      noteTranscript: (terminalId, sessionId, transcriptPath, started) => relayMain.noteTranscript(terminalId, sessionId, transcriptPath, started),
       memoryPrimer: async (opts) => {
         const project = opts.cwd ? normalizeProjectSlug(opts.cwd) : ''
         const query = (opts.query || '').trim() ||

@@ -36,7 +36,7 @@ function HelpModal({ onClose, onReportProblem, appVersion }: { onClose: () => vo
             <ul className="flex flex-col gap-1 text-[#bbb] leading-relaxed">
               <li><strong>Model and effort per message</strong> (v1.56–1.57). With Auto routing on, each Claude message gets the model and the effort it needs, picked locally in milliseconds. Haiku is used only for quick questions the local model is sure about, and effort goes up while tool calls keep failing</li>
               <li><strong>Codex effort per message</strong> (v1.58). Codex messages get a reasoning effort through the local proxy, and a routed Codex terminal can still switch account and model</li>
-              <li><strong>Fresh session before compaction</strong> (v1.59). When Claude&apos;s context is nearly full, Termpolis offers a fresh session before Claude compacts, not only after</li>
+              <li><strong>Fresh session before compaction</strong> (v1.59). When Claude&apos;s context is nearly full, Termpolis starts a fresh session from a handoff note before Claude compacts, not only after; since v1.63.6 it does so by itself once a session holds 120k tokens of context, with a 10-second countdown any key stops</li>
               <li data-testid="whats-new-current"><strong>Safer phone and linked links</strong> (v1.60). A phone gets no access until you confirm its words on this computer, agents it starts ask before acting, and while another computer&apos;s job runs here the MCP server only answers read-only tools. Closing a terminal now ends everything it started, and Split, Export and Recording work from the command palette</li>
             </ul>
           </section>

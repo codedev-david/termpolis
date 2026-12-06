@@ -213,6 +213,10 @@ export function getLastPrimerCost(): PrimerCost { return lastPrimerCost }
 let lastPrimerIds: string[] = []
 /** The ids of the memories the last digest showed, in the order it showed them (the per-session primer guard records them). */
 export function getLastPrimerIds(): string[] { return lastPrimerIds }
+let lastPrimerLines: ReadonlyArray<{ id: string; line: string }> = []
+/** The same memories with the digest line each was shown on (TRIMSERVED): a caller that cuts the digest to fit (hookContext.ts)
+ *  records as shown only those whose line it kept. */
+export function getLastPrimerLines(): ReadonlyArray<{ id: string; line: string }> { return lastPrimerLines }
 
 // A code memory's content begins with "<path>:<start>[-<end>]". The path may
 // contain a Windows drive colon, so strip only the trailing ":<digits>[-<digits>]"
@@ -329,6 +333,7 @@ function renderLine(h: PrimerHit, maxSnip: number, fileExists: (p: string) => bo
 export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptions): Promise<string | null> {
   lastPrimerCost = { chars: 0, tokens: 0, lines: 0 }
   lastPrimerIds = []
+  lastPrimerLines = []
   if (!opts.query || !opts.query.trim()) return null
   const signal = opts.signal
   const cancelled = (): boolean => signal?.aborted === true
@@ -622,7 +627,9 @@ export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptio
   // Settled before the module-level "last primer" records are written, so no await sits between them and the return.
   const hasWorld = worldProbe ? await worldProbe : false
   if (cancelled()) return null
-  lastPrimerIds = [...recentHits.filter((h) => lineOf(h) !== null), ...block.shown].map((h) => h.id).filter((id): id is string => typeof id === 'string' && id !== '')
+  const shownHits = [...recentHits.filter((h) => lineOf(h) !== null), ...block.shown].filter((h) => typeof h.id === 'string' && h.id !== '')
+  lastPrimerIds = shownHits.map((h) => h.id as string)
+  lastPrimerLines = shownHits.map((h) => ({ id: h.id as string, line: lineOf(h) as string }))
 
   // F24: only the flat (score-sorted) path is truly "most relevant first"; the project
   // path leads with its notes, lessons and conversations under its own sub-headers, so

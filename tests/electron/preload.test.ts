@@ -1341,6 +1341,42 @@ describe('preload: accounts (Settings ▸ Accounts)', () => {
     }
   })
 
+  it("hands main the relay's calls with their arguments as they are, in order (AUTORELAY)", async () => {
+    const t = exposed.termpolis
+    const cases: Array<[() => unknown, unknown[]]> = [
+      [() => t.relayReady!('acc_1'), ['relay:ready', 'acc_1']],
+      [() => t.relayReady!(), ['relay:ready', undefined]],
+      [() => t.relayReady!('acc_1', 'term-1'), ['relay:ready', 'acc_1', 'term-1']],
+      [() => t.relayReady!(undefined, 'term-1'), ['relay:ready', undefined, 'term-1']],
+      [() => t.relayWatch!('acc_1', 'term-1'), ['relay:ready', 'acc_1', 'term-1']],
+      [() => t.relayWatch!(undefined, 'term-1'), ['relay:ready', undefined, 'term-1']],
+      [() => t.relayBusy!('t1'), ['relay:busy', 't1']],
+      [() => t.relayPrepare!('t1', 'mem-1', 'sid-old', 5), ['relay:prepare', 't1', 'mem-1', 'sid-old', 5]],
+      [() => t.relayReceipt!('t1', 'n1'), ['relay:receipt', 't1', 'n1']],
+      [() => t.relayCancel!('t1', 'not-now'), ['relay:cancel', 't1', 'not-now']],
+      [() => t.relayKeep!('t1', 'n1'), ['relay:keep', 't1', 'n1']],
+    ]
+    for (const [call, expected] of cases) {
+      mockIpcRenderer.invoke.mockClear()
+      await call()
+      expect(mockIpcRenderer.invoke.mock.calls).toEqual([expected])
+    }
+  })
+
+  it("passes main's context trigger to the subscriber as it is, and unsubscribes (AUTORELAY)", () => {
+    const cb = vi.fn()
+    mockIpcRenderer.on.mockClear()
+    mockIpcRenderer.removeListener.mockClear()
+    const off = exposed.termpolis.onRelayContext!(cb)
+    const [channel, handler] = mockIpcRenderer.on.mock.calls[0]
+    expect(channel).toBe('relay:context')
+    const p = { terminalId: 't1', sessionId: 'sid-1', context: 120_000 }
+    handler({}, p)
+    expect(cb.mock.calls).toEqual([[p]])
+    off()
+    expect(mockIpcRenderer.removeListener.mock.calls).toEqual([['relay:context', handler]])
+  })
+
   it("passes a switch's progress to the subscriber, and unsubscribes", async () => {
     const { ACCOUNTS_IPC } = await import('../../src/shared/agentAccounts')
     const cb = vi.fn()

@@ -86,6 +86,19 @@ if (exportSendReachesRenderer) {
   }
 }
 
+// The relay (relayMain.ts, AUTORELAY 1.63.6) sends its events the same way: deps.send('relay:context', …), through
+// the `send` index.ts gives createRelayMain. Once that `send` is webContents.send, each counts as sent from relayMain.ts.
+const relayReach = (text: string): boolean => {
+  const registration = /createRelayMain\(\{([\s\S]*?)\n\}\)/.exec(lf(text))
+  return !!registration && /\n\s*send: \(channel, payload\) => \{ mainWindow\?\.webContents\.send\(channel, payload\) \},/.test(registration[1])
+}
+const relaySendReachesRenderer = relayReach(indexSource)
+if (relaySendReachesRenderer) {
+  for (const [channel, file] of channels([join(SRC, 'main', 'relayMain.ts')], /\bdeps\.send(?:\?\.)?\(\s*'([^']+)'/g)) {
+    if (!sent.has(channel)) sent.set(channel, file)
+  }
+}
+
 describe('IPC channel sync (main <-> preload)', () => {
   it('found channels on both sides (the extraction itself still works)', () => {
     // If a refactor changes how events are sent, both sets go empty and every assertion below
@@ -111,6 +124,13 @@ describe('IPC channel sync (main <-> preload)', () => {
     expect(exportReach(asCrlf)).toBe(true)
     expect(accountsReach(indexSource)).toBe(true)
     expect(accountsReach(asCrlf)).toBe(true)
+    expect(relayReach(indexSource)).toBe(true)
+    expect(relayReach(asCrlf)).toBe(true)
+  })
+
+  it('sends the relay events to the renderer: index.ts gives createRelayMain webContents.send (AUTORELAY)', () => {
+    expect(relaySendReachesRenderer).toBe(true)
+    expect(sent.get('relay:context')).toBe('main/relayMain.ts')
   })
 
   it('every channel main sends has a listener in preload (no dead bridges)', () => {

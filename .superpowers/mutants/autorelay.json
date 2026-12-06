@@ -1,0 +1,2644 @@
+[
+ {
+  "id": "ar-typing-key",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.io.now() - d.keyAt() < TYPING_QUIET_MS",
+  "replace": "d.io.now() - d.keyAt() < 0",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-typing-draft",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.draft().replace(CONTROL, '').trim() !== ''\n}",
+  "replace": "false\n}",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-control-strip",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "replace(CONTROL, '')",
+  "replace": "replace(/$^/, '')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ],
+  "occurrence": 1
+ },
+ {
+  "id": "ar-unknown-clean",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!probe || !probe.known || !probe.sessionId",
+  "replace": "!probe || !probe.sessionId",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-no-session-clean",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!probe || !probe.known || !probe.sessionId",
+  "replace": "!probe || !probe.known",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-live",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "probe.live.length > 0",
+  "replace": "probe.live.length > 9",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-queued",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "probe.queued > 0",
+  "replace": "probe.queued > 9",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-turn",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!probe.turnEnded || probe.busy",
+  "replace": "probe.busy",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-busy",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!probe.turnEnded || probe.busy",
+  "replace": "!probe.turnEnded",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-stop",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    if (stop()) return null\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-limit",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (d.io.now() >= until) return null",
+  "replace": "if (false) return null",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-show-waiting",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (show) d.view({ phase: 'waiting', why })",
+  "replace": "void show",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-countdown-key",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.cancelled() || d.keyAt() !== keyAtStart",
+  "replace": "d.cancelled()",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-countdown-notnow",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.cancelled() || d.keyAt() !== keyAtStart",
+  "replace": "d.keyAt() !== keyAtStart",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-recheck",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (!again.why) { probe = again.probe; break }",
+  "replace": "{ probe = again.probe; break }",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-no-countdown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "      if (!d.countdown) break\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-countdown-s",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "export const COUNTDOWN_S = 10",
+  "replace": "export const COUNTDOWN_S = 9",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-shorten-on-retry",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "prep.reason === 'too-long' && !d.resume",
+  "replace": "prep.reason === 'too-long'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-no-shorten",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "prep.reason === 'too-long' && !d.resume",
+  "replace": "false",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-settle-typed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "await waitClean(d, SETTLE_WAIT_MS, typed, !!d.resume)",
+  "replace": "await waitClean(d, SETTLE_WAIT_MS, () => false, !!d.resume)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-bg-typed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    if (typed()) return true\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-bg-unknown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "return p.known ? p.busy : null\n  }\n  // Where",
+  "replace": "return p.busy\n  }\n  // Where",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-drop-failed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "await dropPending(d, 'failed')",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-drop-refused",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "await dropPending(d, 'refused')",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-drop-notquit",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "await dropPending(d, 'not-quit')",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-receipt-unknown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    if (last.state === 'unknown') break\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-receipt-keep",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "))) ?? last",
+  "replace": "))) ?? { state: 'unknown' as const }",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-receipt-reason",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "await dropPending(d, `receipt-${last.state}`)",
+  "replace": "await dropPending(d, 'receipt')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-receipt-resume",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "return fail(d, `${RECEIPT_TEXT[last.state]}${retry}`, resume)",
+  "replace": "return fail(d, `${RECEIPT_TEXT[last.state]}${retry}`, null)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-owned",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  if (running.has(terminalId)) return busy\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-cancel-clears",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    if (out === 'cancelled') show(id, null)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-clear-running",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!running.has(terminalId) || (v && FINAL_PHASES",
+  "replace": "true || (v && FINAL_PHASES",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-cancel-norun",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  if (running.has(terminalId)) cancels.add(terminalId)",
+  "replace": "  cancels.add(terminalId)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-cpr",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "[?>]?[\\d;]*[cRn]",
+  "replace": "[?>]?[\\d;]*[cn]",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-setting-default",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "localStorage.getItem(AUTO_RELAY_KEY) !== 'off'",
+  "replace": "localStorage.getItem(AUTO_RELAY_KEY) === 'on'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-setting-write",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "on ? 'on' : 'off'",
+  "replace": "on ? 'on' : 'no'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-goback-typed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (d.keyAt() !== fromKey || d.draft().replace(CONTROL, '').trim() !== '') return true",
+  "replace": "if (d.draft().replace(CONTROL, '').trim() !== '') return true",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-goback-unknown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "return p && p.known ? p.busy : null",
+  "replace": "return p ? p.busy : null",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ],
+  "occurrence": 1
+ },
+ {
+  "id": "ar-not-ready-api",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!api.relayReady || !api.relayBusy || ",
+  "replace": "!api.relayBusy || ",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-not-ready-family",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  if (!d.family) {\n",
+  "replace": "  if (false) {\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-ready",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (!ready || !ready.ok) {",
+  "replace": "if (!ready) {",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-guard",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!running.has(terminalId) || (v && FINAL_PHASES.has(v.phase))",
+  "replace": "!running.has(terminalId)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-notready",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['done', 'failed', 'back'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-done",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['not-ready', 'failed', 'back'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-failed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['not-ready', 'done', 'back'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-back",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['not-ready', 'done', 'failed'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-x-red-prefix",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  if (!running.has(terminalId) || (v && FINAL_PHASES.has(v.phase))) {\n",
+  "replace": "  if (!running.has(terminalId)) {\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts",
+   "-t",
+   "clears a view the run ended on"
+  ]
+ },
+ {
+  "id": "rb-notnow-waiting",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "phase === 'waiting' || phase === 'countdown'",
+  "replace": "phase === 'countdown'",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-close-back",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": " || phase === 'back'",
+  "replace": "",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-close-notready",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "!view || phase === 'not-ready' || ",
+  "replace": "!view || ",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-retry-from",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "failed && failed.from === 'relay' && (",
+  "replace": "failed && (",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-tone",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "failed || phase === 'not-ready' ? ",
+  "replace": "failed ? ",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-stop",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "e.stopPropagation(); onNotNow()",
+  "replace": "onNotNow()",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-stop-retry",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "e.stopPropagation(); onRetry(",
+  "replace": "onRetry(",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-stop-back",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "e.stopPropagation(); onGoBack(",
+  "replace": "onGoBack(",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-stop-dismiss",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "e.stopPropagation(); onDismiss()",
+  "replace": "onDismiss()",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-phase-off",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "phase ?? 'off'",
+  "replace": "phase ?? 'none'",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-offered",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "if (!view && !offeredOff) return null",
+  "replace": "if (!view) return null",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-resume-failed",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": ": failed?.resume ?? null",
+  "replace": ": null",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rl-busy-unknown",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "(await read(io.backgroundWork)) !== false",
+  "replace": "(await read(io.backgroundWork)) === true",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-dialog-break",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "      if (await dialogShown()) break\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-shell-alone",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "      if ((await aloneNow(io)) === true) {\n        await io.sleep(PROMPT_SETTLE_MS)\n        if ((await aloneNow(io)) === true) return 'exited'\n",
+  "replace": "      if ((await aloneNow(io)) !== false) {\n        await io.sleep(PROMPT_SETTLE_MS)\n        if ((await aloneNow(io)) !== false) return 'exited'\n",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-esc",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  io.write(ESC)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-dialog-wait",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "      if (await dialogShown()) return 'dialog'\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-mark",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  if (mark === null) return { started: false",
+  "replace": "  if (false) return { started: false",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-aborted",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "    if (io.aborted?.()) return { started: false, reason: 'The fresh session was cancelled",
+  "replace": "    if (false) return { started: false, reason: 'The fresh session was cancelled",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-id-end",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "[0-9a-f]{6}(?![0-9a-f])",
+  "replace": "[0-9a-f]{6}\\b",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-session-id",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  if (!SESSION_ID.test(oldSessionId)) return ''\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "tp-conductor",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": " || info?.isConductor || info?.isSwarm",
+  "replace": " || info?.isSwarm",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ],
+  "occurrence": 1
+ },
+ {
+  "id": "tp-swarm",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": " || info?.isConductor || info?.isSwarm",
+  "replace": " || info?.isConductor",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ],
+  "occurrence": 1
+ },
+ {
+  "id": "tp-auto-off",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "if (autoRelayOn()) runRelay(true, null)",
+  "replace": "runRelay(true, null)",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "tp-key-cancels",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      if (isUserKey(data)) noteRelayKey(terminalId)\n",
+  "replace": "",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "tp-not-claude",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "if (relayLaunch() === undefined || ",
+  "replace": "if (",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "hk-pa-tp-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "  }\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ],
+  "occurrence": 1
+ },
+ {
+  "id": "hk-pa-tp-any",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "    args.transcriptPath = transcriptPath\n  }\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ],
+  "occurrence": 1
+ },
+ {
+  "id": "hk-pa-tp-len",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "    if (typeof transcriptPath === 'string' && transcriptPath.length < 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ],
+  "occurrence": 1
+ },
+ {
+  "id": "hk-pa-tp-unpaned",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    args.terminalId = terminalId\n    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "    args.terminalId = terminalId\n  }\n  if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-source",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "(source || 'startup') === 'startup' && typeof nonce",
+  "replace": "typeof nonce",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-source-default",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "(source || 'startup') === 'startup'",
+  "replace": "source === 'startup'",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tid-regex",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "typeof terminalId !== 'string' || !/^[\\w-]{1,128}$/.test(terminalId) || quietRun(env)",
+  "replace": "typeof terminalId !== 'string' || quietRun(env)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-nonce-regex",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "/^[A-Za-z0-9]{16,64}$/.test(nonce)",
+  "replace": "/^[A-Za-z0-9]{16,65}$/.test(nonce)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-nonce-chars",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "/^[A-Za-z0-9]{16,64}$/.test(nonce)",
+  "replace": "/^[^ ]{16,64}$/.test(nonce)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-nonce-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": " args.relayNonce = nonce",
+  "replace": " void nonce",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tid-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "  args.terminalId = terminalId\n  const nonce",
+  "replace": "  const nonce",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-sid-regex",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "typeof sessionId === 'string' && /^[\\w-]{1,128}$/.test(sessionId)",
+  "replace": "typeof sessionId === 'string'",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-sid-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    args.sessionId = sessionId\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tp-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "hk-ss-tp-len",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "replace": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4097) args.transcriptPath = transcriptPath\n",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "hk-ss-tp-nosid",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    args.sessionId = sessionId\n    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n",
+  "replace": "    args.sessionId = sessionId\n  }\n  if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-source",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, undefined, process.env, hook.session_id, hook.transcript_path)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-env",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, hook.source, {}, hook.session_id, hook.transcript_path)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-sid",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, hook.source, process.env)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-tp",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-old",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "{ cwd, limit: LIMIT, source: 'session-start' }",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-pa-tp",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "promptArgs(cwd, query, hook.session_id, process.env, hook.transcript_path)",
+  "replace": "promptArgs(cwd, query, hook.session_id, process.env)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-pa-env",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "promptArgs(cwd, query, hook.session_id, process.env, hook.transcript_path)",
+  "replace": "promptArgs(cwd, query, hook.session_id, {}, hook.transcript_path)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-deliver",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    process.stdout.write(buildOutput(primer, onPrompt ? 'UserPromptSubmit' : 'SessionStart'))\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-deliver-event",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "buildOutput(primer, onPrompt ? 'UserPromptSubmit' : 'SessionStart')",
+  "replace": "buildOutput(primer, 'UserPromptSubmit')",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-export",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "shouldPrime, sessionStartArgs, parseHookInput",
+  "replace": "shouldPrime, parseHookInput",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "cx-ge",
+  "file": "src/main/relayMain.ts",
+  "find": "p.context >= RELAY_CONTEXT_TOKENS",
+  "replace": "p.context > RELAY_CONTEXT_TOKENS",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-turnended",
+  "file": "src/main/relayMain.ts",
+  "find": "p.known && p.turnEnded && !p.busy",
+  "replace": "p.known && !p.busy",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-busy",
+  "file": "src/main/relayMain.ts",
+  "find": "p.turnEnded && !p.busy && ",
+  "replace": "p.turnEnded && ",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-const",
+  "file": "src/shared/relayLaunch.ts",
+  "find": "RELAY_CONTEXT_TOKENS = 120_000",
+  "replace": "RELAY_CONTEXT_TOKENS = 119_999",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-fired-skip",
+  "file": "src/main/relayMain.ts",
+  "find": "fired.has(pane.sessionId) || ",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-fired-add",
+  "file": "src/main/relayMain.ts",
+  "find": "        fired.add(pane.sessionId)\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-moved",
+  "file": "src/main/relayMain.ts",
+  "find": "        if (panes.get(terminalId) !== pane) continue\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-cap",
+  "file": "src/main/relayMain.ts",
+  "find": "fired.size > CONTEXT_FIRED_KEPT",
+  "replace": "fired.size >= CONTEXT_FIRED_KEPT",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-evict",
+  "file": "src/main/relayMain.ts",
+  "find": "fired.delete(fired.values().next().value as string)",
+  "replace": "void 0",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-channel",
+  "file": "src/main/relayMain.ts",
+  "find": "deps.send?.('relay:context', t)",
+  "replace": "deps.send?.('relay:ctx', t)",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "cx-send-catch",
+  "file": "src/main/relayMain.ts",
+  "find": "try { deps.send?.('relay:context', t) } catch { /* the window is gone */ }",
+  "replace": "deps.send?.('relay:context', t)",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "cx-log",
+  "file": "src/main/relayMain.ts",
+  "find": "        await log({ event: 'context', ...t })\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-payload",
+  "file": "src/main/relayMain.ts",
+  "find": "context: got.context }",
+  "replace": "context: RELAY_CONTEXT_TOKENS }",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "cx-poll",
+  "file": "src/main/relayMain.ts",
+  "find": "CONTEXT_POLL_MS = 3_000",
+  "replace": "CONTEXT_POLL_MS = 30_000",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-reentry",
+  "file": "src/main/relayMain.ts",
+  "find": "        if (running) return\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-running-reset",
+  "file": "src/main/relayMain.ts",
+  "find": ".finally(() => { running = false })",
+  "replace": ".finally(() => {})",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-catch",
+  "file": "src/main/relayMain.ts",
+  "find": ".catch(() => { /* the next check tries again */ })",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cx-stop",
+  "file": "src/main/relayMain.ts",
+  "find": "return () => clearInterval(h)",
+  "replace": "return () => {}",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cb-input",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const ctx = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens')",
+  "replace": "const ctx = n('cache_read_input_tokens') + n('cache_creation_input_tokens')",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "cb-read",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const ctx = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens')",
+  "replace": "const ctx = n('input_tokens') + n('cache_creation_input_tokens')",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "cb-write",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const ctx = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens')",
+  "replace": "const ctx = n('input_tokens') + n('cache_read_input_tokens')",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "ix-watch",
+  "file": "src/main/index.ts",
+  "find": "relayMain.watchContext()\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/mainAgentIntegrationIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ix-send",
+  "file": "src/main/index.ts",
+  "find": "hasPrimerHook)\n  },\n  send: (channel, payload) => { mainWindow?.webContents.send(channel, payload) },",
+  "replace": "hasPrimerHook)\n  },\n  send: () => {},",
+  "tests": [
+   "tests/electron/mainAgentIntegrationIpc.test.ts"
+  ]
+ },
+ {
+  "id": "pl-channel",
+  "file": "src/preload/index.ts",
+  "find": "ipcRenderer.on('relay:context', handler)",
+  "replace": "ipcRenderer.on('relay:ctx', handler)",
+  "tests": [
+   "tests/electron/preload.test.ts"
+  ]
+ },
+ {
+  "id": "pl-off",
+  "file": "src/preload/index.ts",
+  "find": "return () => ipcRenderer.removeListener('relay:context', handler)",
+  "replace": "return () => {}",
+  "tests": [
+   "tests/electron/preload.test.ts"
+  ]
+ },
+ {
+  "id": "tpc-id",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      if (p.terminalId !== terminalId) return\n      offerRelayRef.current(p.compacted",
+  "replace": "      offerRelayRef.current(p.compacted",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "tpc-claude",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "    if (badgeProvider !== 'claude') return\n    return window.termpolis.onRelayContext",
+  "replace": "    return window.termpolis.onRelayContext",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "tpc-value",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "p.compacted ? undefined : p.context",
+  "replace": "p.compacted ? undefined : undefined",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "tpc-offer",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "setRelayOffer({ context })",
+  "replace": "setRelayOffer({ context: undefined })",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger"
+  ]
+ },
+ {
+  "id": "rbc-floor",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "Math.floor(n / 1000)",
+  "replace": "Math.round(n / 1000)",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rbc-compacted",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "context === undefined ? 'Compacted.'",
+  "replace": "context !== undefined ? 'Compacted.'",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "pb-budget-ge",
+  "file": "src/main/relayMain.ts",
+  "find": "if (budget <= 0) break",
+  "replace": "if (budget < 0) break",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-budget-drop",
+  "file": "src/main/relayMain.ts",
+  "find": "        budget -= pane.probe.lastRead\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-cursor",
+  "file": "src/main/relayMain.ts",
+  "find": "        cursor = terminalId\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-rotate",
+  "file": "src/main/relayMain.ts",
+  "find": "[...list.slice(i + 1), ...list.slice(0, i + 1)]",
+  "replace": "list",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-rotate-off",
+  "file": "src/main/relayMain.ts",
+  "find": "[...list.slice(i + 1), ...list.slice(0, i + 1)]",
+  "replace": "[...list.slice(i), ...list.slice(0, i)]",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-max",
+  "file": "src/main/relayMain.ts",
+  "find": "pane.probe.probe(pane.file, now(), budget)",
+  "replace": "pane.probe.probe(pane.file, now())",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "pb-tick-const",
+  "file": "src/main/relayMain.ts",
+  "find": "CONTEXT_TICK_BYTES = PROBE_READ_BYTES",
+  "replace": "CONTEXT_TICK_BYTES = PROBE_READ_BYTES + 1",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "sl-const",
+  "file": "src/main/claudeBusy.ts",
+  "find": "PARSE_SLICE_BYTES = 1024 * 1024",
+  "replace": "PARSE_SLICE_BYTES = 1024 * 1024 + 1",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-cap",
+  "file": "src/main/claudeBusy.ts",
+  "find": "at + PARSE_SLICE_BYTES - 1",
+  "replace": "at + PARSE_SLICE_BYTES",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-long",
+  "file": "src/main/claudeBusy.ts",
+  "find": "cut = nl >= at ? nl + 1 : buf.indexOf(0x0a, at) + 1",
+  "replace": "cut = nl >= at ? nl + 1 : to",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-yield",
+  "file": "src/main/claudeBusy.ts",
+  "find": "      if (at < to) await this.yieldTurn()\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-yield-always",
+  "file": "src/main/claudeBusy.ts",
+  "find": "if (at < to) await this.yieldTurn()",
+  "replace": "await this.yieldTurn()",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-off",
+  "file": "src/main/claudeBusy.ts",
+  "find": "await this.feedSliced(t, buf, from, end + 1)",
+  "replace": "for (const l of buf.subarray(from, end + 1).toString('utf8').split('\\n')) t.feedLine(l)",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "sl-nextturn",
+  "file": "src/main/claudeBusy.ts",
+  "find": "new Promise((r) => setImmediate(r))",
+  "replace": "Promise.resolve()",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "pr-max-read",
+  "file": "src/main/claudeBusy.ts",
+  "find": "this.read(file, this.offset, max)",
+  "replace": "this.read(file, this.offset, PROBE_READ_BYTES)",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "pr-more",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const more = buf.length >= max",
+  "replace": "const more = buf.length >= PROBE_READ_BYTES",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "pr-skip-guard",
+  "file": "src/main/claudeBusy.ts",
+  "find": "more && max >= PROBE_READ_BYTES",
+  "replace": "more",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "pr-lastread",
+  "file": "src/main/claudeBusy.ts",
+  "find": "this.lastRead = buf?.length ?? 0",
+  "replace": "if (buf) this.lastRead = buf.length",
+  "tests": [
+   "tests/electron/claudeBusy.test.ts"
+  ]
+ },
+ {
+  "id": "cxc-since",
+  "file": "src/main/relayMain.ts",
+  "find": "at !== null && at >= pane.since",
+  "replace": "at !== null",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "cxc-since-gt",
+  "file": "src/main/relayMain.ts",
+  "find": "at >= pane.since",
+  "replace": "at > pane.since",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "cxc-count",
+  "file": "src/main/relayMain.ts",
+  "find": "pane.probe.compactions > pane.reported",
+  "replace": "pane.probe.compactions >= pane.reported",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "cxc-report",
+  "file": "src/main/relayMain.ts",
+  "find": "          pane.reported = pane.probe.compactions\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "cxc-known",
+  "file": "src/main/relayMain.ts",
+  "find": "got.known && pane.probe.compactions",
+  "replace": "pane.probe.compactions",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "cxc-flag",
+  "file": "src/main/relayMain.ts",
+  "find": "context: got.context, compacted: true }",
+  "replace": "context: got.context }",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "cxc-continue",
+  "file": "src/main/relayMain.ts",
+  "find": "            await log({ event: 'compacted', terminalId, sessionId: pane.sessionId, context: got.context })\n            continue\n",
+  "replace": "            await log({ event: 'compacted', terminalId, sessionId: pane.sessionId, context: got.context })\n",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "cxc-log",
+  "file": "src/main/relayMain.ts",
+  "find": "            await log({ event: 'compacted', terminalId, sessionId: pane.sessionId, context: got.context })\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "cxc-renote",
+  "file": "src/main/relayMain.ts",
+  "find": "if (!had || had.file !== transcriptPath) {",
+  "replace": "{",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "rdy-watch",
+  "file": "src/main/relayMain.ts",
+  "find": "return p && await (deps.canRead ?? canAccess)(p.file) ? r : { ok: false, reason: 'not-watching' }",
+  "replace": "return r",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "rdy-read",
+  "file": "src/main/relayMain.ts",
+  "find": "p && await (deps.canRead ?? canAccess)(p.file) ? r",
+  "replace": "p ? r",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "rdy-acct",
+  "file": "src/main/relayMain.ts",
+  "find": "if (!r.ok || typeof terminalId !== 'string') return r",
+  "replace": "if (typeof terminalId !== 'string') return r",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "rdy-ipc",
+  "file": "src/main/relayMain.ts",
+  "find": "main.ready(accountId, terminalId)",
+  "replace": "main.ready(accountId)",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-side",
+  "file": "src/main/claudeBusy.ts",
+  "find": "o.subtype === 'compact_boundary' && !side",
+  "replace": "o.subtype === 'compact_boundary'",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-count",
+  "file": "src/main/claudeBusy.ts",
+  "find": "      this.compactions += 1\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-at",
+  "file": "src/main/claudeBusy.ts",
+  "find": "this.lastCompactAt = Number.isFinite(when) ? when : null",
+  "replace": "this.lastCompactAt = when",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-post",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const post = meta.postTokens",
+  "replace": "const post = meta.preTokens",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-manual",
+  "file": "src/main/claudeBusy.ts",
+  "find": "if (meta.trigger === 'manual') {",
+  "replace": "if (true) {",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-asst",
+  "file": "src/main/claudeBusy.ts",
+  "find": "    if (type === 'assistant' && !side) this.afterManualCompact = false\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-user",
+  "file": "src/main/claudeBusy.ts",
+  "find": "if (!(this.afterManualCompact && compactCommandLine(o, text)))",
+  "replace": "if (!compactCommandLine(o, text))",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-summary",
+  "file": "src/main/claudeBusy.ts",
+  "find": "  if (o.isCompactSummary === true) return true\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-caveat",
+  "file": "src/main/claudeBusy.ts",
+  "find": "  if (o.isMeta === true && t.startsWith('<local-command-caveat>')) return true\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-cmd",
+  "file": "src/main/claudeBusy.ts",
+  "find": "t.includes('<command-name>/compact</command-name>') || ",
+  "replace": "",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-stdout",
+  "file": "src/main/claudeBusy.ts",
+  "find": " || t.startsWith('<local-command-stdout>')",
+  "replace": "",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-stderr",
+  "file": "src/main/claudeBusy.ts",
+  "find": " || t.startsWith('<local-command-stderr>')",
+  "replace": "",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-probe-count",
+  "file": "src/main/claudeBusy.ts",
+  "find": "get compactions(): number { return this.tracker.compactions }",
+  "replace": "get compactions(): number { return 0 }",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "cbc-probe-at",
+  "file": "src/main/claudeBusy.ts",
+  "find": "get lastCompactAt(): number | null { return this.tracker.lastCompactAt }",
+  "replace": "get lastCompactAt(): number | null { return null }",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts",
+   "tests/electron/claudeBusy.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts",
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "arw-ready-pane",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": ": api.relayReady!(d.accountId, d.terminalId)",
+  "replace": ": api.relayReady!(d.accountId)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-running",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (!api.relayWatch || running.has(terminalId)) return",
+  "replace": "if (!api.relayWatch) return",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-running2",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (!r || running.has(terminalId)) return",
+  "replace": "if (!r) return",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-ok-clear",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  if (r.ok) {\n    if (mine && views.get(terminalId) === mine) show(terminalId, null)\n",
+  "replace": "  if (r.ok) {\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-ok-mine",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  if (r.ok) {\n    if (mine && views.get(terminalId) === mine)",
+  "replace": "  if (r.ok) {\n    if (mine)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-ok-undismiss",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    watchDismissed.delete(terminalId)\n    return\n",
+  "replace": "    return\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-reason",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "r.reason !== 'not-watching' || ",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-cover",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": " || views.has(terminalId) || watchDismissed",
+  "replace": " || watchDismissed",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-dismissed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": " || watchDismissed.has(terminalId)) return",
+  "replace": ") return",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-text",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "reason: READY_TEXT['not-watching'] }",
+  "replace": "reason: READY_TEXT['no-hook'] }",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-x",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    if (v && v === watchNotices.get(terminalId)) watchDismissed.add(terminalId)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-end-clear",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "export function endRelayWatch(terminalId: string): void {\n  const mine = watchNotices.get(terminalId)\n  if (mine && views.get(terminalId) === mine) show(terminalId, null)\n",
+  "replace": "export function endRelayWatch(terminalId: string): void {\n  const mine = watchNotices.get(terminalId)\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-end-mine",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "\n  if (mine && views.get(terminalId) === mine)",
+  "replace": "\n  if (mine)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "arw-end-undismiss",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  watchDismissed.delete(terminalId)\n}\n\nexport function relayRunning",
+  "replace": "}\n\nexport function relayRunning",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "tpc-compacted",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "p.compacted ? undefined : p.context",
+  "replace": "p.context",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger|does not follow"
+  ]
+ },
+ {
+  "id": "tpw-auto",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "if (!autoRelayOn() || relayLaunch() === undefined ||",
+  "replace": "if (relayLaunch() === undefined ||",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger|does not follow"
+  ]
+ },
+ {
+  "id": "tpw-conductor",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": " || info?.isConductor || info?.isSwarm",
+  "replace": " || info?.isSwarm",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger|does not follow"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "tpw-swarm",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": " || info?.isConductor || info?.isSwarm",
+  "replace": " || info?.isConductor",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger|does not follow"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "tpw-first",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "    }, WATCH_FIRST_MS)",
+  "replace": "    }, WATCH_FIRST_MS - 1)",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger|does not follow"
+  ]
+ },
+ {
+  "id": "tpw-every",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "if (relayWatchRef.current()) timer = setTimeout(check, WATCH_EVERY_MS)",
+  "replace": "relayWatchRef.current()",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger|does not follow"
+  ]
+ },
+ {
+  "id": "tpw-clear",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      clearTimeout(timer)\n      endRelayWatch(terminalId)",
+  "replace": "      endRelayWatch(terminalId)",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger|does not follow"
+  ]
+ },
+ {
+  "id": "tpw-pane",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "authoritativeProvider === 'claude' ? info?.agentAccountId : undefined, window.termpolis)",
+  "replace": "authoritativeProvider === 'claude' ? info?.agentAccountId : undefined, { ...window.termpolis, relayWatch: (a: string | undefined) => window.termpolis.relayWatch!(a, 'term-x') })",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer|context trigger|does not follow"
+  ]
+ },
+ {
+  "id": "plw-ready-pane",
+  "file": "src/preload/index.ts",
+  "find": "terminalId === undefined ? ipcRenderer.invoke('relay:ready', accountId) : ipcRenderer.invoke('relay:ready', accountId, terminalId)",
+  "replace": "ipcRenderer.invoke('relay:ready', accountId)",
+  "tests": [
+   "tests/electron/preload.test.ts"
+  ]
+ },
+ {
+  "id": "plw-watch",
+  "file": "src/preload/index.ts",
+  "find": "relayWatch: (accountId: string | undefined, terminalId: string) => ipcRenderer.invoke('relay:ready', accountId, terminalId)",
+  "replace": "relayWatch: (accountId: string | undefined, terminalId: string) => ipcRenderer.invoke('relay:ready', accountId)",
+  "tests": [
+   "tests/electron/preload.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-quiet",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": " || quietRun(env)) return args",
+  "replace": ") return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "cv-key",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (keyAt() !== fromKey || d.draft()",
+  "replace": "if (false && keyAt() !== fromKey || d.draft()",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-draft",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "keyAt() !== fromKey || d.draft().replace(CONTROL, '').trim() !== '') return true",
+  "replace": "keyAt() !== fromKey) return true",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "cv-turnless",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (await turnless()) return false",
+  "replace": "if ((await turnless()) || true) return false",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-busycall",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "const p = d.api.relayBusy ? await safe(() => d.api.relayBusy!(id)) : null",
+  "replace": "const p = d.api.relayBusy ? null : null",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-busyval",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "return p && p.known ? p.busy : null",
+  "replace": "return p && p.known ? p.busy : false",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "cv-busyflag",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "return p && p.known ? p.busy : null",
+  "replace": "return p && p.known ? false : null",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "cv-why-partway",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!quit ? 'quitting it failed partway'",
+  "replace": "!quit ? 'x'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-why-refused",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "`Termpolis didn't quit it: ${quit.refused}`",
+  "replace": "'x'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-why-busy",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "quit.reason === 'busy' ? 'it has background work running'",
+  "replace": "quit.reason === 'nope' ? 'it has background work running'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-receipt-stopped",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "      if (stopped) return\n      if (r?.state === 'begun')",
+  "replace": "      if (r?.state === 'begun')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-alone-absent",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "w.io.shellAlone ? w.io.shellAlone() : Promise.resolve(null)",
+  "replace": "w.io.shellAlone ? w.io.shellAlone() : Promise.resolve(true)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-alone-stopped",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "        if (stopped) return\n        entry.stop()",
+  "replace": "        entry.stop()",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-screen-absent",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.io.outputSince ? d.io.outputSince(at.mark) : Promise.resolve(null)",
+  "replace": "d.io.outputSince ? d.io.outputSince(at.mark) : Promise.resolve('\\n Try the new fullscreen renderer?\\n\\n ❯ 1. Yes, try it\\n   2. Not now\\n\\n Enter to confirm · Esc to cancel\\n')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "cv-compact-meta",
+  "file": "src/main/claudeBusy.ts",
+  "find": "const meta = isObj(o.compactMetadata) ? o.compactMetadata : {}",
+  "replace": "const meta = isObj(o.compactMetadata) ? o.compactMetadata : { trigger: 'manual' }",
+  "tests": [
+   "tests/electron/claudeBusyCompact.test.ts"
+  ]
+ },
+ {
+  "id": "cv-claim-close",
+  "file": "src/main/relayHandoff.ts",
+  "find": "await held.close().catch(() => {})",
+  "replace": "await held.close()",
+  "tests": [
+   "tests/electron/relayHandoff.test.ts"
+  ]
+ },
+ {
+  "id": "hc-size-chars",
+  "file": "src/main/hookContext.ts",
+  "find": "return Buffer.byteLength(text, 'utf8')",
+  "replace": "return text.length",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-snippet-any",
+  "file": "src/main/hookContext.ts",
+  "find": "line.startsWith('- ')",
+  "replace": "line.length > 0",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-fits-early-lt",
+  "file": "src/main/hookContext.ts",
+  "find": "if (contextSize(primer) <= budget) return primer",
+  "replace": "if (contextSize(primer) < budget) return primer",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-fits-early-off",
+  "file": "src/main/hookContext.ts",
+  "find": "if (contextSize(primer) <= budget) return primer",
+  "replace": "if (true) return primer",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-drop-first",
+  "file": "src/main/hookContext.ts",
+  "find": "lines.splice(lines.map(isSnippet).lastIndexOf(true), 1)",
+  "replace": "lines.splice(lines.findIndex(isSnippet), 1)",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-keep-title",
+  "file": "src/main/hookContext.ts",
+  "find": "if (!lines.some(isSnippet)) lines.length = 0",
+  "replace": "if (false) lines.length = 0",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-none-left-keep",
+  "file": "src/main/hookContext.ts",
+  "find": "if (!sections.some((s) => s.some(isSnippet))) return null",
+  "replace": "if (false) return null",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-loop-fits-lt",
+  "file": "src/main/hookContext.ts",
+  "find": "if (contextSize(text) <= budget) return text",
+  "replace": "if (contextSize(text) < budget) return text",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-tail-return-primer",
+  "file": "src/main/hookContext.ts",
+  "find": "  }\n  return null\n}",
+  "replace": "  }\n  return primer\n}",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-room-no-sep",
+  "file": "src/main/hookContext.ts",
+  "find": "budget - contextSize(handoff) - contextSize('\\n\\n')",
+  "replace": "budget - contextSize(handoff)",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-join-order",
+  "file": "src/main/hookContext.ts",
+  "find": "return rest ? `${handoff}\\n\\n${rest}` : handoff",
+  "replace": "return rest ? `${rest}\\n\\n${handoff}` : handoff",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-budget-cap",
+  "file": "src/shared/relayLaunch.ts",
+  "find": "export const HOOK_CONTEXT_BUDGET = 9_000",
+  "replace": "export const HOOK_CONTEXT_BUDGET = 10_000",
+  "tests": [
+   "tests/electron/hookContext.test.ts",
+   "tests/electron/relayHandoff.test.ts"
+  ]
+ },
+ {
+  "id": "hc-note-max-old",
+  "file": "src/shared/relayLaunch.ts",
+  "find": "export const RELAY_NOTE_MAX_CHARS = 8_000",
+  "replace": "export const RELAY_NOTE_MAX_CHARS = 12_000",
+  "tests": [
+   "tests/electron/relayHandoff.test.ts",
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-note-chars",
+  "file": "src/main/relayHandoff.ts",
+  "find": "Buffer.byteLength(note, 'utf8') > RELAY_NOTE_MAX_CHARS",
+  "replace": "note.length > RELAY_NOTE_MAX_CHARS",
+  "tests": [
+   "tests/electron/relayHandoff.test.ts"
+  ]
+ },
+ {
+  "id": "hc-mcp-join-raw",
+  "file": "src/main/mcpServer.ts",
+  "find": "primer: joinWithin(handoff, res.primer) }",
+  "replace": "primer: res.primer ? `${handoff}\\n\\n${res.primer}` : handoff }",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "hc-mcp-start-unbounded",
+  "file": "src/main/mcpServer.ts",
+  "find": "else if (args.source === 'session-start' && res) res = { ...res, primer: fitPrimer(res.primer) }",
+  "replace": "else if (false && res) res = { ...res, primer: fitPrimer(res.primer) }",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-exit-press",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  if (seen === 'hint' && presses < QUIT_PRESSES) io.write('\\x03')\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-hint-more",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "    if (seen !== 'none') break\n",
+  "replace": "    if (seen === 'dialog') break\n",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-ask-os",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "    if ((await aloneNow(io)) === true) break\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-press-in-poll",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "      await io.sleep(EXIT_POLL_MS)\n",
+  "replace": "      await io.sleep(EXIT_POLL_MS)\n      io.write('\\x03')\n",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-settle-recheck",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "        if ((await aloneNow(io)) === true) return 'exited'\n",
+  "replace": "        return 'exited'\n",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-settle-sleep",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "        await io.sleep(PROMPT_SETTLE_MS)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-ceiling",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "      if (now() >= deadline) break\n",
+  "replace": "      if (now() >= deadline + EXIT_CEILING_MS) break\n",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rl-beforeline",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  if (beforeLine) await beforeLine()\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-session",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "p.sessionId !== oldSessionId || ",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-after-typed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": " || !(p.notedAt > typedAt)) return false",
+  "replace": ") return false",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-after-eq",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!(p.notedAt > typedAt)",
+  "replace": "!(p.notedAt >= typedAt)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-no-stamp",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "typeof p.notedAt !== 'number' || !(p.notedAt > typedAt)",
+  "replace": "!((p.notedAt ?? Infinity) > typedAt)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-alone",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  return (await aloneNow(d.io)) === false\n",
+  "replace": "  return true\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-alone-unknown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  return (await aloneNow(d.io)) === false\n",
+  "replace": "  return (await aloneNow(d.io)) !== true\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-clock",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  return p?.at ?? null\n",
+  "replace": "  return p ? 0 : null\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-waiting",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  d.view({ phase: 'going-back', waiting: true })\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-no-poll",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "      if (d.io.now() >= until) break\n      await d.io.sleep(RECEIPT_POLL_MS)\n",
+  "replace": "      break\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-short-bound",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    const until = d.io.now() + RECEIPT_WAIT_MS\n",
+  "replace": "    const until = d.io.now() + RECEIPT_WAIT_MS / 2\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-unconfirmed-back",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  return 'unconfirmed'\n",
+  "replace": "  d.view({ phase: 'back' })\n  return 'back'\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ar-q1-watch",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (out === 'back' || out === 'unconfirmed')",
+  "replace": "if (out === 'back')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "gb-badge-waiting",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "return view.waiting ? 'Waiting for the old session to start…' :",
+  "replace": "return false ? 'Waiting for the old session to start…' :",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "gb-rm-any-note",
+  "file": "src/main/relayMain.ts",
+  "find": "const notedAt = started === true ? mono() : null",
+  "replace": "const notedAt = mono()",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-truthy",
+  "file": "src/main/relayMain.ts",
+  "find": "const notedAt = started === true ? mono() : null",
+  "replace": "const notedAt = started ? mono() : null",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-restamp",
+  "file": "src/main/relayMain.ts",
+  "find": "} else if (notedAt !== null) had.notedAt = notedAt",
+  "replace": "}",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-new-stamp",
+  "file": "src/main/relayMain.ts",
+  "find": "reported: 0, notedAt })",
+  "replace": "reported: 0, notedAt: null })",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-wall",
+  "file": "src/main/relayMain.ts",
+  "find": "deps.mono ?? (() => performance.now())",
+  "replace": "deps.mono ?? (() => Date.now())",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-at",
+  "file": "src/main/relayMain.ts",
+  "find": "notedAt: panes.get(terminalId)?.notedAt ?? null, at: mono() }",
+  "replace": "notedAt: panes.get(terminalId)?.notedAt ?? null, at: 0 }",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-busy-noted",
+  "file": "src/main/relayMain.ts",
+  "find": "notedAt: panes.get(terminalId)?.notedAt ?? null, at",
+  "replace": "notedAt: null, at",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-rm-claim",
+  "file": "src/main/relayMain.ts",
+  "find": "main.noteTranscript(terminalId, sessionId, transcriptPath, true)",
+  "replace": "main.noteTranscript(terminalId, sessionId, transcriptPath)",
+  "tests": [
+   "tests/electron/relayMain.test.ts"
+  ]
+ },
+ {
+  "id": "gb-mcp-source",
+  "file": "src/main/mcpServer.ts",
+  "find": "args.transcriptPath, args.source === 'session-start')",
+  "replace": "args.transcriptPath, true)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts"
+  ]
+ },
+ {
+  "id": "gb-mcp-source-none",
+  "file": "src/main/mcpServer.ts",
+  "find": "args.transcriptPath, args.source === 'session-start')",
+  "replace": "args.transcriptPath, false)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "gb-ix-started",
+  "file": "src/main/index.ts",
+  "find": "relayMain.noteTranscript(terminalId, sessionId, transcriptPath, started)",
+  "replace": "relayMain.noteTranscript(terminalId, sessionId, transcriptPath)",
+  "tests": [
+   "tests/electron/mainAgentIntegrationIpc.test.ts"
+  ]
+ },
+ {
+  "id": "af-tick-call",
+  "file": "src/main/relayMain.ts",
+  "find": "        await logAfter(terminalId, got)\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-tick-seen",
+  "file": "src/main/relayMain.ts",
+  "find": "        await logAfter(terminalId, got)\n",
+  "replace": "        await logAfter(terminalId)\n",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-seen",
+  "file": "src/main/relayMain.ts",
+  "find": "const got = seen ?? await probe(terminalId)",
+  "replace": "const got = await probe(terminalId)",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-guard",
+  "file": "src/main/relayMain.ts",
+  "find": "    if (w.afterLogged || got.firstCalls.length < CALLS_KEPT) return\n",
+  "replace": "    if (got.firstCalls.length < CALLS_KEPT) return\n",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-guard-entry",
+  "file": "src/main/relayMain.ts",
+  "find": "if (!w || w.afterLogged || !w.newSessionId",
+  "replace": "if (!w || !w.newSessionId",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-guard-set",
+  "file": "src/main/relayMain.ts",
+  "find": "    w.afterLogged = true\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-clean",
+  "file": "src/main/relayMain.ts",
+  "find": "    if (seen && !seen.turnEnded) return\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ },
+ {
+  "id": "af-clean-flip",
+  "file": "src/main/relayMain.ts",
+  "find": "if (seen && !seen.turnEnded) return",
+  "replace": "if (seen && seen.turnEnded) return",
+  "tests": [
+   "tests/electron/relayMain.test.ts",
+   "tests/electron/relayLegacyConfig.test.ts"
+  ]
+ }
+]

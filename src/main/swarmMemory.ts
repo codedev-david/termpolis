@@ -1297,6 +1297,14 @@ export function memorySourceById(id: string): string | undefined {
   return e ? (e.source || e.agentId) : undefined
 }
 
+/** AUTORELAY (1.63.6): one stored note by its exact id, for an automatic fresh session's handoff, which is
+ *  found by the id the old session printed, never by a search. Null when there is no entry of that id. */
+export function memoryNoteById(id: string): { content: string; ts: number; agentId: string } | null {
+  if (typeof id !== 'string' || !id) return null
+  const e = entries.find((x) => x.id === id)
+  return e ? { content: e.content, ts: e.ts, agentId: e.agentId } : null
+}
+
 // ---- Write ----
 
 export interface WriteInput {
