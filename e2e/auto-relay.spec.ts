@@ -385,6 +385,9 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
 
   test('a turn that ends at 120k tokens of context starts a fresh session; 119,999 does not', async () => {
     test.setTimeout(300_000)
+    // The previous test left its "you started typing" chip up: close it, so the count below is this test's own.
+    await page.getByTestId('model-relay-dismiss').click()
+    await expect(chip()).toHaveCount(0)
     const before = { starts: starts().length, forks: forks().length }
     const current = starts()[before.starts - 1]
     const contexts = () => logLines().filter((l) => l.ev === 'context')
