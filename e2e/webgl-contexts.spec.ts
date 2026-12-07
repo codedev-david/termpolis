@@ -345,8 +345,17 @@ test.describe('WebGL contexts', () => {
       const rec = (window as unknown as { __webglRecord: { lose: (id: number, ms: number | null) => boolean; read: () => Array<{ id: number; lostAt: number[] }> } }).__webglRecord
       const pane = document.querySelector(`[data-terminal-id="${tid}"]`) as HTMLElement
       const canvases = Array.from(pane.querySelectorAll('canvas'))
-      const marks: { detached: number; written: number } = { detached: -1, written: -1 }
+      const marks: { detached: number; written: number; returned: number } = { detached: -1, written: -1, returned: -1 }
+      // Long tasks between the loss and the first frame with rows (driver time: Chromium tears the context down
+      // synchronously in loseContext, then sends the lost event on a 0 ms task).
+      const longs: Array<[number, number]> = []
+      let po: PerformanceObserver | null = null
       const t0 = performance.now()
+      const noteLongs = (list: PerformanceEntryList) => { for (const e of list) longs.push([Math.round(e.startTime - t0), Math.round(e.duration)]) }
+      try {
+        po = new PerformanceObserver((l) => noteLongs(l.getEntries()))
+        po.observe({ type: 'longtask' })
+      } catch { po = null }
       const watch = new MutationObserver(() => {
         const t = performance.now() - t0
         if (marks.detached < 0 && canvases.some((c) => !c.isConnected)) marks.detached = t
@@ -356,6 +365,7 @@ test.describe('WebGL contexts', () => {
       watch.observe(pane, { childList: true, subtree: true, characterData: true })
       const frames: number[] = []
       rec.lose(id as number, null)
+      marks.returned = performance.now() - t0
       let elapsed = -1
       for (;;) {
         await new Promise((r) => requestAnimationFrame(r))
@@ -365,11 +375,15 @@ test.describe('WebGL contexts', () => {
         if (performance.now() - t0 > 8000) break
       }
       watch.disconnect()
+      if (po) { noteLongs(po.takeRecords()); po.disconnect() }
       const lostAt = rec.read().find((e) => e.id === id)?.lostAt ?? []
-      return { elapsed, event: lostAt.length ? Math.round(lostAt[0] - t0) : -1, detached: Math.round(marks.detached), written: Math.round(marks.written), frames }
+      return { elapsed, event: lostAt.length ? lostAt[0] - t0 : -1, returned: Math.round(marks.returned), detached: Math.round(marks.detached), written: Math.round(marks.written), frames, longs }
     }, [before!.id, target] as const)
     const elapsed = timing.elapsed
-    console.log(`R2: the DOM renderer drew ${elapsed.toFixed(0)} ms after the loss (lost event ${timing.event} ms, canvas off ${timing.detached} ms, rows written ${timing.written} ms, frames at ${timing.frames.join(',')})`)
+    // Driver time (the loseContext call returning, then Chromium's lost event) and product time (the lost event to the
+    // first frame with DOM rows), apart.
+    const product = timing.event >= 0 && elapsed >= 0 ? elapsed - timing.event : -1
+    console.log(`R2: the DOM renderer drew ${elapsed.toFixed(0)} ms after the loss (call returned ${timing.returned} ms, lost event ${Math.round(timing.event)} ms, canvas off ${timing.detached} ms, rows written ${timing.written} ms, frames at ${timing.frames.join(',')}); product (lost event to frame) ${product.toFixed(0)} ms, driver share ${elapsed > 0 && timing.event >= 0 ? ((100 * timing.event) / elapsed).toFixed(0) : '-'}%; long tasks ${timing.longs.map(([s, d]) => `${s}+${d}`).join(',') || 'none'}`)
     expect(elapsed, 'the pane drew on the DOM at all').toBeGreaterThanOrEqual(0)
     expect(elapsed, 'the DOM renderer drew within 250 ms of the loss').toBeLessThanOrEqual(250)
     await expect.poll(async () => (await glPanes(page)).includes(target), { message: 'the pane is granted a new context after the backoff', timeout: 8000 }).toBe(true)
