@@ -26,6 +26,7 @@
     "gen:icon": "node scripts/gen-icon.cjs",
     "package": "npm run build && electron-builder",
     "test": "vitest run",
+    "test:real-relay": "vitest run tests/manual/relay-real.test.ts",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:relay": "npm --prefix relay test",

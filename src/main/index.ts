@@ -111,7 +111,7 @@ initMainSentry()
 import { join, dirname, isAbsolute } from 'path'
 import { writeFileSync, readFileSync, mkdirSync, readdirSync, statSync, unlinkSync, existsSync, appendFileSync, rmSync, renameSync } from 'fs'
 import { runSecondOpinion, deliverWithDeadline, type SecondOpinionAgent } from './secondOpinion'
-import { forkArgs, forkEnv, FORK_SETTINGS, FORK_TIMEOUT_MS } from './relayWrite'
+import { forkArgs, forkDriftWarning, forkEnv, FORK_SETTINGS, FORK_TIMEOUT_MS } from './relayWrite'
 import { createSecondOpinionDeliver } from './secondOpinionDeliver'
 import { createNoPersistProbe } from './cliFlagProbe'
 import {
@@ -240,7 +240,7 @@ import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setPro
 import { codexHomeRoutes } from './codexLaunch'
 import { readJsonObject } from './agentConfigIO'
 import { claudeLaunchEnv as buildClaudeLaunchEnv, withAutoSubagent, withRouteHeader } from './headroom/shapingEnv'
-import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode } from './messageRouter'
+import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode, routeLogLine } from './messageRouter'
 import { isSeedLabel } from '../shared/routerSeeds'
 import type { RouterTuning } from '../shared/taskRouter'
 import { readClaudeWindowSettings } from './headroom/shapingEnvReader'
@@ -1065,7 +1065,7 @@ configureRouter({
   // v1.58.0: a Codex turn's effort (codexRoute.ts in the proxy waits briefly for it).
   setCodexRoute: (terminal, key, effort) => setProxyCodexRoute(terminal, key, effort),
   forgetCodex: (terminal) => forgetProxyCodexTerminal(terminal),
-  notify: (e) => mainWindow?.webContents.send('router:message', e),
+  notify: (e) => { console.log(routeLogLine(e)); mainWindow?.webContents.send('router:message', e) },
   tuning: () => routerTuning,
 })
 onProxyAgentTask((q) => { void routeAgentTask(q).catch(() => null) })
@@ -3540,6 +3540,10 @@ const relayMain = createRelayMain({
     const r = await deliverWithDeadline(deliverSecondOpinion, 'claude', forkArgs(sessionId, model, settings), prompt, FORK_TIMEOUT_MS, undefined,
       { cwd, signal, env: forkEnv(transcript, homedir()) })
     if (r.code !== 0 && !r.stdout.trim()) throw new Error(`claude exited ${r.code}: ${(r.stderr ?? '').trim().slice(-200)}`)
+    // 1.64.2 drift check: the fork must save nothing. A Claude Code release that ignores --no-session-persistence would
+    // leave the fork's transcript beside the session's, so it would show in /resume: logged, so the drift is seen.
+    const drift = await forkDriftWarning(r.stdout, sessionId, transcript, (f) => fsPromises.access(f).then(() => true, () => false))
+    if (drift) console.warn(drift)
     return r.stdout
   },
   writeNote: async (content, project) => {

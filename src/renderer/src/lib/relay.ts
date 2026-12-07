@@ -19,6 +19,7 @@ import { QUIT_PRESSES, type RelaunchIO } from './modelRelaunch'
 import { stripAnsi } from './exportTerminal'
 import { relayNonceLine, RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../../shared/relayLaunch'
 import type { ShellFamily } from '../../../shared/agentAccounts'
+import { BACKGROUND_DIALOG, EXIT_BANNER, QUIT_HINT } from '../../../shared/claudeScreenMarkers'
 
 export const HANDOFF_PROMPT =
   'Write a handoff for a fresh session with memory_write: goal, done, next step, files, open questions. Reply only with its id.'
@@ -37,7 +38,6 @@ const BP_END = '\x1b[201~'
 // draws its spinner word straight after the id ("…abcdefBloviating"), and \b missed 2 of 6 real captures.
 const MEMORY_ID = /\bmem-\d{10,}-\d+-[0-9a-f]{6}(?![0-9a-f])/g
 /** Claude Code's exit dialog when background work (a shell, an agent) is still running (2.1.33x). */
-const BACKGROUND_DIALOG = /Background work is running/i
 const ESC = '\x1b'
 
 /** The last memory id in `text`, or null. The last one: the agent's reply comes after anything it echoed. */
@@ -130,9 +130,6 @@ async function read<T>(f: (() => Promise<T>) | undefined): Promise<T | null> {
   try { return f ? await f() : null } catch { return null }
 }
 
-/** Claude Code's answer to a first Ctrl+C at its prompt (2.1.33x): a second press within ~800 ms exits. Word gaps
- *  may be drawn as cursor moves, which leave no space once the escapes are stripped. */
-const QUIT_HINT = /press\s*ctrl[-+]?\s*c\s*again\s*to\s*exit/i
 /** How often the screen is read for that hint after a press: the next press follows the hint within this. */
 export const HINT_POLL_MS = 50
 /** How long a press is watched for the hint (or the exit dialog). Under Claude's ~800 ms window, so a hint seen
@@ -142,8 +139,6 @@ export const HINT_WAIT_MS = 700
  *  Claude's ~800 ms hint window. Slower (or no answer) counts as busy, and nothing more is pressed. */
 export const RECHECK_MS = 250
 
-/** What Claude Code prints as it exits: the line that names the session to resume. */
-const EXIT_BANNER = /resume\s*this\s*session\s*with/i
 /** 1.64.2: the screen can prove the exit where the OS cannot say. Claude has printed its exit banner and nothing has
  *  been drawn since for this long when the OS answers "can't tell"... */
 export const BANNER_QUIET_MS = 2500

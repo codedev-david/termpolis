@@ -60,6 +60,36 @@ export function noteFromForkOutput(stdout: string): string | null {
   return null
 }
 
+/**
+ * 1.64.2: the session id the fork ran as (its JSON output's `session_id`), when it is a plain id. With
+ * --no-session-persistence the fork saves no transcript; a Claude Code release that stopped honouring the flag would
+ * leave <project>/<id>.jsonl beside the pane's own, and the caller checks for exactly that file.
+ */
+export function forkSessionId(stdout: string): string | null {
+  const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{'))
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const o = JSON.parse(lines[i]) as Record<string, unknown>
+      if (o && typeof o === 'object' && !Array.isArray(o)) return typeof o.session_id === 'string' && /^[\w-]{1,128}$/.test(o.session_id) ? o.session_id : null
+    } catch { /* not this line */ }
+  }
+  return null
+}
+
+/** The transcript a fork that ran as `forkId` would have saved, next to the pane's own transcript. */
+export function forkTranscriptPath(paneTranscript: string, forkId: string, win = process.platform === 'win32'): string {
+  const path = win ? win32 : posix
+  return path.join(path.dirname(paneTranscript), `${forkId}.jsonl`)
+}
+
+/** The drift warning to log when the fork left a transcript of its own (`exists` answers for a path), else null. */
+export async function forkDriftWarning(stdout: string, sessionId: string, paneTranscript: string, exists: (path: string) => Promise<boolean>): Promise<string | null> {
+  const forkId = forkSessionId(stdout)
+  if (!forkId || forkId === sessionId) return null
+  if (!(await exists(forkTranscriptPath(paneTranscript, forkId)).catch(() => false))) return null
+  return `[termpolis][relay] drift: the handoff fork saved a transcript (${forkId}); Claude Code no longer honours --no-session-persistence`
+}
+
 /** `text` cut to at most `max` UTF-8 bytes, at a whole character, with a line saying it was cut. */
 export function trimToBytes(text: string, max: number): string {
   if (Buffer.byteLength(text, 'utf8') <= max) return text

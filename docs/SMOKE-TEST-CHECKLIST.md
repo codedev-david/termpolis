@@ -9,6 +9,7 @@
 - [ ] Clean install: delete `session.json`, start fresh
 - [ ] Verify app launches without errors
 - [ ] Welcome screen appears
+- [ ] Real-Claude relay suite passes against the installed Claude Code: `npm run test:real-relay` (uses the signed-in `~/.claude-codedev` profile; never answer a sign-in screen it stops on). It covers the background handoff note, the real quit and the new session. If it warns that Claude Code is newer than `CLAUDE_CODE_VERIFIED`, a pass means the newer version is proven: bump the constant in `src/shared/claudeScreenMarkers.ts`. A failure means Claude Code changed something the relay depends on, so fix that before releasing.
 
 ## Agent Launch (test with each installed agent)
 

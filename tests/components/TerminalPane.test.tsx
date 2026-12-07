@@ -2224,7 +2224,7 @@ describe('TerminalPane', () => {
     })
 
     // v1.56.0 per-message routing: main reports each pick; the chip shows it and learns a correction.
-    it('shows the per-message route, learns a correction, and a hand pick is the new home (MODELHOME)', async () => {
+    it('shows no per-message route chip (1.64.2), and a hand pick still pins the pane', async () => {
       vi.useFakeTimers()
       osSaysShellAlone(false, true)
       exitPrints(CLAUDE_EXIT_AFTER_A_TURN)
@@ -2242,16 +2242,9 @@ describe('TerminalPane', () => {
       act(() => feed.send?.(null))
       expect(screen.queryByTestId('model-route-chip')).toBeNull()
       act(() => feed.send?.(ev))
-      const chip = screen.getByTestId('model-route-chip')
-      expect(chip.textContent).toContain('Opus → Haiku · 4 ms')
-      expect(chip.getAttribute('title')).toContain('by the local model')
-      const teach = screen.getByTestId('model-route-teach')
-      fireEvent.click(teach)
-      fireEvent.change(teach, { target: { value: '' } })
-      expect(routerLearn).not.toHaveBeenCalled()
-      fireEvent.change(teach, { target: { value: 'sonnet' } })
-      expect(routerLearn).toHaveBeenCalledWith({ prompt: 'what branch am I on', label: 'sonnet' })
-      expect(mockSetMemoryNotice).toHaveBeenLastCalledWith(expect.stringContaining('The router will send messages like that one'))
+      // 1.64.2: the route chip is gone (it read as "everything runs on Haiku"); the route is in app.log.
+      expect(screen.queryByTestId('model-route-chip')).toBeNull()
+      expect(screen.queryByTestId('model-route-teach')).toBeNull()
       fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'sonnet' } })
       expect(screen.queryByTestId('model-route-chip')).toBeNull()
       // MODELHOME: the home moves once the terminal runs the pick, not before (review M-2).
@@ -2265,14 +2258,13 @@ describe('TerminalPane', () => {
       vi.useRealTimers()
     })
 
-    it('MODELHOME: a home the router cannot place shows as not routed, with nothing to teach', () => {
+    it('MODELHOME: a home the router cannot place shows nothing in the pane either (1.64.2: no route chip)', () => {
       const feed: { send?: (e: unknown) => void } = {}
       Object.assign((window as any).termpolis, { onRouterMessage: vi.fn((cb: (e: unknown) => void) => { feed.send = cb; return () => {} }) })
       withClaudeTerminal(FLAGS)
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.({ terminalId: 'term-1', prompt: 'x', model: 'opus', from: null, switched: false, reason: 'unplaced', unplaced: 'claude-nova-1', label: 'keep', source: 'rules', confidence: 0, ms: 0, saving: 0 }))
-      expect(screen.getByTestId('model-route-chip').textContent).toBe('claude-nova-1 · not routed')
-      expect(screen.getByTestId('model-route-chip').getAttribute('title')).toContain('can rank by price')
+      expect(screen.queryByTestId('model-route-chip')).toBeNull()
       expect(screen.queryByTestId('model-route-teach')).toBeNull()
       delete (window as any).termpolis.onRouterMessage
     })
@@ -2814,7 +2806,7 @@ describe('TerminalPane', () => {
       expect(picker.textContent).not.toContain('Sonnet')
     })
 
-    it("shows a Codex turn's effort chip, offers efforts to teach, and ignores a Claude route (v1.58.0)", async () => {
+    it("shows no Codex route chip either (1.64.2)", async () => {
       const feed: { send?: (e: unknown) => void } = {}
       const routerLearn = vi.fn(async () => ({ success: true, data: true }))
       Object.assign((window as any).termpolis, {
@@ -2828,13 +2820,8 @@ describe('TerminalPane', () => {
       act(() => feed.send?.(ev)) // a Claude-shaped route is not this pane's
       expect(screen.queryByTestId('model-route-chip')).toBeNull()
       act(() => feed.send?.({ ...ev, codex: { from: 'medium', effort: 'low' } }))
-      const chip = screen.getByTestId('model-route-chip')
-      expect(chip.textContent).toContain('Codex · medium → low · 3 ms')
-      expect(chip.getAttribute('title')).toContain('at low effort in Codex')
-      const teach = screen.getByTestId('model-route-teach')
-      expect(Array.from(teach.querySelectorAll('option')).map((o) => o.textContent)).toEqual(['Should have been…', 'Low effort', 'Medium effort', 'High effort', 'The effort it was on'])
-      fireEvent.change(teach, { target: { value: 'opus' } })
-      expect(routerLearn).toHaveBeenCalledWith({ prompt: 'rename foo', label: 'opus' })
+      expect(screen.queryByTestId('model-route-chip')).toBeNull() // 1.64.2: no route chip at all
+      expect(routerLearn).not.toHaveBeenCalled()
       for (const k of ['onRouterMessage', 'routerLearn']) delete (window as any).termpolis[k]
     })
 

@@ -80,7 +80,7 @@ import '@xterm/xterm/css/xterm.css'
 import { hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
-import { routeChipText, routeChipTitle, setRouteHome, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
+import { setRouteHome } from '../../lib/messageRoute'
 
 interface Props {
   terminalId: string
@@ -645,8 +645,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   const [liveModel, setLiveModel] = useState('')
   // v1.55.0 early re-route: a better-fitting model offered after the session's first prompt.
   const [reroute, setReroute] = useState<RerouteOffer | null>(null)
-  // v1.56.0: the model main routed this pane's last message to (lib/messageRoute.ts).
-  const [routeEvent, setRouteEvent] = useState<RouteEvent | null>(null)
   // v1.55.0 relay: after a compaction, offer a fresh session started from a handoff note. AUTORELAY (1.63.6): also
   // once main reads RELAY_CONTEXT_TOKENS of context at a clean turn end in this pane's session (main/relayMain.ts,
   // once per session). The offer starts the automatic fresh session (lib/autoRelay.ts) unless Settings turned it off;
@@ -2297,13 +2295,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     return claudeLaunchRef.current ?? undefined
   }
 
-  // v1.56.0 per-message routing: main says which model each message in this pane runs on.
-  useEffect(() => {
-    return window.termpolis.onRouterMessage?.((e) => {
-      if (e?.terminalId === terminalId) setRouteEvent(e)
-    })
-  }, [terminalId])
-
   // The relay's view of this pane (lib/autoRelay.ts): its IO, the relaunch lock a model pick uses, and the model, flags
   // and account Claude runs on here. A Claude started by hand runs on the default profile, so no account is named.
   const relayDeps = () => {
@@ -2624,7 +2615,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
               // held until a pick's outcome is in, so no other pick can run meanwhile: each outcome belongs
               // to the one switch that ran, and no older one can land on top of a newer pick.
               const homeHere = (): void => { if (provider === 'claude') setRouteHome(terminalId, alias) }
-              if (provider === 'claude') setRouteEvent(null)
               if (authoritativeProvider === provider) {
                 // Claim the terminal first: one call both checks and takes it, so two picks
                 // cannot both pass, and a pane remounted mid-switch is refused too.
@@ -2736,38 +2726,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                   >
                     <i className="fa-solid fa-xmark text-[9px]"></i>
                   </button>
-                </span>
-              )}
-              {routeEvent && !reroute && !relaunchInFlight && (provider === 'claude' ? !routeEvent.codex : provider === 'codex' && !!routeEvent.codex) && (
-                <span
-                  data-testid="model-route-chip"
-                  className="flex items-center gap-1 text-[10px] font-medium text-[#e0e0e0] bg-[#2d2d2d]/90 border border-[#3c3c3c] rounded pl-1.5 whitespace-nowrap"
-                  title={routeChipTitle(routeEvent)}
-                >
-                  <i className="fa-solid fa-bolt text-[9px] text-[#d7ba7d]" aria-hidden="true"></i>
-                  {routeChipText(routeEvent)}
-                  {routeEvent.reason !== 'unplaced' && (
-                  <select
-                    data-testid="model-route-teach"
-                    aria-label="What this message should have run on"
-                    value=""
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => {
-                      e.stopPropagation()
-                      const label = e.target.value as RouteLabel
-                      if (!label) return
-                      teachRoute(routeEvent, label)
-                      setMemoryNotice?.('Thanks. The router will send messages like that one there from now on.')
-                    }}
-                    className="bg-transparent text-[#9ca3af] hover:text-white border-l border-[#3c3c3c] px-0.5 py-0.5 outline-hidden w-4"
-                  >
-                    <option value="">Should have been…</option>
-                    <option value="haiku">{routeEvent.codex ? 'Low effort' : 'Haiku'}</option>
-                    <option value="sonnet">{routeEvent.codex ? 'Medium effort' : 'Sonnet'}</option>
-                    <option value="opus">{routeEvent.codex ? 'High effort' : 'Opus'}</option>
-                    <option value="keep">{routeEvent.codex ? 'The effort it was on' : 'The model it was on'}</option>
-                  </select>
-                  )}
                 </span>
               )}
               </>
