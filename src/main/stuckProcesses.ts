@@ -60,6 +60,8 @@ export interface ProcRecord {
   exe?: string
   /** `cmd` was cut at MAX_CMDLINE_CHARS (or one fewer, to keep a surrogate pair whole), so its last word may be partial. */
   cmdCut?: true
+  /** CPU over the scan's short sample (CPU_SAMPLE_MS), in percent of one core. Absent when it was not sampled. */
+  cpuPercent?: number
 }
 
 export interface ProcSnapshot {
@@ -90,6 +92,8 @@ export interface ProcSnapshot {
    * is classified as orphaned or stuck, and a kill refuses every target.
    */
   incomplete?: true
+  /** A command was cut short by the scan's SCAN_CEILING_MS: what was found by then is kept (CEILING_WARNING). */
+  cutShort?: true
 }
 
 export interface StuckProcess {
@@ -110,6 +114,10 @@ export interface StuckProcess {
   ageMs: number
   cpuSec: number
   memBytes: number
+  /** CPU across the tree over the scan's short sample, in percent of one core; absent when none was sampled. */
+  cpuPercent?: number
+  /** Ending the tree frees at least IMPACT_MEM_BYTES of memory or IMPACT_CPU_PERCENT of a core. */
+  significant: boolean
   command: string
   /** The member that made the row interesting, when it is not the root. */
   detail?: string
@@ -118,7 +126,11 @@ export interface StuckProcess {
 }
 
 /** A row plus its members in kill order (root first). Main-side only. */
-export type StuckRow = StuckProcess & { tree: number[] }
+export type StuckRow = StuckProcess & {
+  tree: number[]
+  /** Claude Code, Codex or Gemini CLI, an MCP server, or something one of them started: what the list shows. */
+  agentRelated?: true
+}
 
 export interface StuckClassification {
   rows: StuckRow[]
@@ -157,6 +169,8 @@ export interface StuckScan {
   basic?: BasicProcess[]
   /** Windows did not return the whole list: the rows are shown, nothing is orphaned or stuck, nothing can be ended. */
   incomplete?: true
+  /** The scan stopped at SCAN_CEILING_MS: what it found by then is listed, and a warning says so. */
+  cutShort?: true
 }
 
 export interface StuckKillTarget {
@@ -186,10 +200,18 @@ export interface StuckScanDeps {
   /** TEST ONLY (the real-Windows proof): seconds of sleep put in front of the WMI query, to stand in for a slow
    *  WMI. Never set by the app. */
   cimDelaySec?: number
+  /** Ask the OS about these pids (and their families) instead of agent names and command lines: a kill's re-check. */
+  seedPids?: number[]
+  /** How long the CPU sample waits between its two readings; 0 skips it. Default CPU_SAMPLE_MS. */
+  cpuSampleMs?: number
+  /** Waits between the two CPU readings (POSIX). Default setTimeout. */
+  sleep?: (ms: number) => Promise<void>
 }
 
 export interface StuckKillDeps {
   classify?: () => Promise<StuckClassification>
+  /** What the default re-check scans with (it adds the targets as seedPids, and takes no CPU sample). */
+  scan?: StuckScanDeps
   kill?: (pid: number, signal?: NodeJS.Signals) => void
   alive?: (pid: number) => boolean
   wait?: (ms: number) => Promise<void>
@@ -225,33 +247,49 @@ const MAX_KILL_TARGETS = 1_000
 const MAX_COMMAND_CHARS = 1_000
 /** Longest command line read from the OS, so masking and matching stay cheap however long one gets. */
 const MAX_CMDLINE_CHARS = 4_000
-/** Someone pressed Scan and is waiting, but on some Windows machines the FIRST WMI call a new process makes stalls
- *  for ~33 s before any data comes back (measured 2026-11-13 on a managed laptop: Get-CimInstance on
- *  Win32_OperatingSystem alone, 33-42 s, then 0.1 s for the next query; Get-WmiObject stalls the same), and
- *  PowerShell itself takes 3-10 s to start there. 30 s timed out in real use (1.61.1); so did 60 s under load, and
- *  120 s (1.63.2). So no fixed limit is trusted to be enough: the script gives WMI CIM_WAIT_MS, counted from when
- *  PowerShell is already running, and then answers with the basic list instead. SCAN_TIMEOUT_MS is only the
- *  backstop for a PowerShell that never gets that far. */
-const CIM_WAIT_MS = 180_000
-const SCAN_TIMEOUT_MS = 300_000
+/**
+ * The hard limit on a whole scan, wall clock, from the moment it starts (1.64.5). Before it, a scan waited up to 180 s on
+ * WMI and gave each side command (netstat, Git Bash's ps.exe) the 300 s backstop, one after the other, so a slow
+ * machine sat on a spinner for minutes. Now every command gets what is left of this minute, never more; a command still
+ * running at the ceiling is ended, and the scan lists what it found by then (StuckScan.cutShort) or, with nothing,
+ * says so and offers Scan again.
+ */
+export const SCAN_CEILING_MS = 60_000
+/** Each side command (netstat, Git Bash's ps.exe, launchctl, pgrep -P, ss, lsof, a second ps): it answers in well
+ *  under a second when the machine is healthy. */
+export const SIDE_TIMEOUT_MS = 15_000
+/** The process list itself (PowerShell, or the first pgrep): what is left of the ceiling after the side commands. */
+const LIST_TIMEOUT_MS = 55_000
+/** On some Windows machines the FIRST WMI call a new process makes stalls for ~33 s before any data comes back
+ *  (measured 2026-11-13 on a managed laptop: Get-CimInstance on Win32_OperatingSystem alone, 33-42 s, then 0.1 s for
+ *  the next query), and PowerShell itself takes 3-10 s to start there. The script gives WMI CIM_WAIT_MS, counted from
+ *  when PowerShell is already running, and then answers with the basic list instead, inside LIST_TIMEOUT_MS. */
+const CIM_WAIT_MS = 42_000
+/** A command whose deadline the ceiling set is ended this long before it, so the scan can still answer in time. */
+const RACE_GRACE_MS = 1_000
+/** Kept back from the ceiling for parsing and classifying what came back. */
+const FINISH_MS = 500
+/** CPU is two readings this far apart: what a process is burning now, not what it burned over its whole life. */
+export const CPU_SAMPLE_MS = 1_500
+/** A row is "significant" when ending its tree frees at least this much memory... */
+export const IMPACT_MEM_BYTES = 200 * 1024 * 1024
+/** ...or at least this much of one core. */
+export const IMPACT_CPU_PERCENT = 5
 /** The test seam's sleep is capped at a day: "never answers" for any scan. */
 const MAX_CIM_DELAY_SEC = 86_400
-const SCAN_OPTS: ProcOptions = { timeout: SCAN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 }
+const SCAN_OPTS: ProcOptions = { maxBuffer: 64 * 1024 * 1024 }
+/**
+ * POSIX: what `pgrep -f -i` seeds a scan with, matched against every command line by the OS itself, so the scan only
+ * ever reads the details of agent process families: Claude Code, Codex, Gemini CLI (agy is its launcher), and MCP
+ * servers. Valid as both an extended regex and a JavaScript one.
+ */
+export const AGENT_PGREP_PATTERN = 'claude|codex|gemini|agy|mcp|modelcontextprotocol'
 
 /** Git and the helpers it starts: the processes Settings ▸ Processes lists as Git, on every path. */
 export const GIT_NAMES: ReadonlySet<string> = new Set([
   'git', 'git-remote-https', 'git-remote-http', 'git-lfs', 'git-credential-manager',
   'git-credential-manager-core', 'git-upload-pack', 'git-receive-pack',
 ])
-/**
- * GIT_NAMES as the PowerShell regex the basic list matches a name with: exactly those names, anchored. The letter after
- * `git-` sits in a one-letter class, so the script on PowerShell's command line never spells a helper's own name
- * (git-credential-manager among them), which an endpoint's command-line rules would read as credential tooling.
- */
-export function gitNamesPattern(names: Iterable<string> = GIT_NAMES): string {
-  const one = (n: string): string => (n.startsWith('git-') && n.length > 4 ? `git-[${n[4]}]${n.slice(5)}` : n)
-  return `^(${[...names].map(one).join('|')})$`
-}
 /** Long-lived by design: listing them as "long-running" would be noise. */
 const GIT_DAEMON_SUBCOMMANDS = new Set(['fsmonitor--daemon', 'credential-cache--daemon', 'daemon'])
 /** git's own upkeep, which detaches on purpose (gc.autoDetach, maintenance.autoDetach). */
@@ -308,6 +346,8 @@ const INTERACTIVE_CHILDREN = new Set([
 const POSIX_ADOPTERS = new Set(['systemd', 'launchd', 'init'])
 const WRAPPER_NAMES = new Set(['cmd', 'powershell', 'pwsh'])
 const MCP_RE = /(?:^|[\\/\s@._-])mcp(?:[\\/\s@._-]|$)|modelcontextprotocol/i
+/** A command line that names an agent: its package, its script, its config folder. */
+const AGENT_CMD_RE = /claude|codex|gemini|modelcontextprotocol/i
 const CODEX_NATIVE_RE = /^codex-(x86_64|aarch64|arm64|i686)-/
 const AGENT_PACKAGES: readonly [string, StuckAgent][] = [
   ['@anthropic-ai/claude-code', 'claude'],
@@ -812,6 +852,8 @@ function windowsRecord(e: unknown): ProcRecord | null {
     ...(typeof e.a === 'string' && e.a ? { exe: e.a } : {}),
     // FullLanguage cuts in PowerShell and says so (z); Constrained Language Mode sends it whole and it is cut here.
     ...(e.z === 1 || cmd.length < raw.length ? { cmdCut: true as const } : {}),
+    // q: CPU time over the sample in 100 ns ticks; w: the sample's length in ms. 1 ms of CPU per ms is 100%.
+    ...(typeof e.q === 'number' && typeof e.w === 'number' && e.w > 0 && e.q >= 0 ? { cpuPercent: e.q / (100 * e.w) } : {}),
   }
 }
 
@@ -1004,119 +1046,155 @@ export const BASIC_KILL_REFUSED = "Windows' process details service did not answ
 export const INCOMPLETE_WARNING =
   'Windows did not return the whole process list, so nothing is marked orphaned or stuck, and nothing can be ended from this scan. Press Refresh to try again.'
 export const TIMED_OUT_PARTIAL_WARNING =
-  `Windows took longer than ${SCAN_TIMEOUT_MS / 1000} seconds to finish the process list, so it is incomplete: nothing is marked orphaned or stuck, ` +
-  'and nothing can be ended from this scan. Press Refresh to try again.'
+  `Windows did not finish the process list within the scan's ${SCAN_CEILING_MS / 1000}-second limit, so it is incomplete: nothing is marked ` +
+  'orphaned or stuck, and nothing can be ended from this scan. Press Refresh to try again.'
+/** The scan reached SCAN_CEILING_MS with a command still out: what it found by then is listed. */
+export const CEILING_WARNING =
+  `The scan stopped at its ${SCAN_CEILING_MS / 1000}-second limit; what it found by then is shown. Press Refresh to try again.`
 export const INCOMPLETE_KILL_REFUSED = 'Windows did not return the whole process list, so it could not be checked'
+export const NOT_AGENT_KILL_REFUSED = 'not an agent process'
 export const START_UNKNOWN_KILL_REFUSED = 'start time unknown, so a reused pid could not be ruled out'
-const TIMEOUT_MESSAGE = `Could not list processes: Windows took longer than ${SCAN_TIMEOUT_MS / 1000} seconds to answer. Press Scan to try again.`
+const timeoutMessage = (who: string): string =>
+  `Could not list processes: the scan stopped at its ${SCAN_CEILING_MS / 1000}-second limit before ${who} answered. Press Scan to try again.`
 
-/**
- * The scan where PowerShell is not in FullLanguage (see windowsScanScript): Get-Process for the suspended flags, then
- * WMI for everything else, in one pass with no limit but the 300 s backstop. Constrained Language Mode refuses most
- * of .NET, so this uses cmdlets, hashtables and operators only: no type names, no casts, no method calls. v1.63.2's
- * pass built each row with `[pscustomobject]`, which Constrained Language Mode refuses, so on such a PC 1.63.2 listed
- * nothing. The row is the raw WMI fields (the start time `d`, user `u` and kernel `k` CPU, the whole command line), and
- * parseWindowsList does the arithmetic and the cut.
- *
- * The console stays on its code page there, and the proc host reads stdout as UTF-8. On a double-byte code page
- * (Japanese CP932 among them) a character's second byte can be 0x5C, a backslash, which broke the JSON, so one name
- * listed nothing at all. So each whole row, once ConvertTo-Json has written it, keeps printable ASCII only, anything
- * else a `?`, which every code page writes as the same bytes. ConvertTo-Json writes its escapes in ASCII, so a `?`
- * never lands inside one and the row stays JSON. It is -creplace: -replace ignores case, and K (U+212A) and İ
- * (U+0130) fold to ASCII letters, so they passed. The start time is `Get-Date -Format o`, one invariant ASCII string,
- * never a DateTime object. And each row is a JSON line of its own after ROW_LIST_MARKER, so a row that still cannot
- * be read costs that row alone, and the scan says how many.
- *
- * Last comes END_MARKER with how many rows it wrote and how many errors WMI reported: a list without it, or with
- * another count, is incomplete (parseWindowsList), since a missing parent row would make its child look orphaned.
- */
-/** The WMI fields both passes read. */
+/** The WMI fields a row is built from. */
 const WMI_PROPS = 'ProcessId,ParentProcessId,Name,CommandLine,ExecutablePath,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId'
 
-const CLM_SCAN =
-  `'${ROW_LIST_MARKER}'; ` +
-  '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
-  "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $all = $false; break } }; " +
-  "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
-  `$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ${WMI_PROPS} -ErrorVariable ce) { $j++; ` +
-  "$d = ''; if ($w.CreationDate) { $d = Get-Date -Date $w.CreationDate -Format o }; " +
-  "(ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = '' + $w.Name; c = '' + $w.CommandLine; a = '' + $w.ExecutablePath; d = $d; " +
-  "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 }) -creplace '[^\\x20-\\x7E]','?' }; " +
-  `'${END_MARKER} ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })`
-
 /** The agents' own program names, as agentByName knows them. */
-const AGENT_NAMES = ['claude', 'gemini', 'agy', 'codex']
+const AGENT_NAMES = ['claude', 'codex', 'gemini', 'agy']
+/** What an agent's command line holds: its package or script name, or an MCP server's. */
+const AGENT_CMDLINE_WORDS = ['claude', 'codex', 'gemini', 'mcp', 'modelcontextprotocol']
 
 /**
- * One pass over every process. Single line, no double quotes: it is handed to powershell.exe as one argv element,
- * and never as -EncodedCommand.
- *
- * Its first act is to put ITSELF back to normal priority. The proc host runs below normal (hostPriority.ts) and a
- * Windows child inherits that class, so on a busy machine the scan crawled past its timeout ("proc host call timed
- * out after 35000ms", 1.61.1) while someone sat waiting on Scan. Same reasoning and same rule as the console-list
- * helper: the process raises only itself, back to normal, never above it, and never anyone else.
- *
- * Constrained Language Mode first (a WDAC or AppLocker PC). It refuses the runspace, the stopwatch, the priority and
- * encoding calls and the direct console write, so anything but FullLanguage runs CLM_SCAN, a single pass in cmdlets
- * only: no fallback there, only the 300 s backstop. It cannot raise its own priority or set the console to UTF-8;
- * the console stays on its code page.
- *
- * In FullLanguage it starts the WMI query (pids, parents, command lines, start times) in a runspace of its own, which
- * hands back its count (END_MARKER, as in CLM_SCAN) after the rows; a command line cut there says so (`z`). And it
- * meanwhile reads `Get-Process` for the suspended flag. That reads only what v1.63.2 read, the ids and the thread
- * states in Get-Process's snapshot, so no process is opened. WMI gets CIM_WAIT_MS, timed by a stopwatch started once
- * PowerShell is running, so a slow PowerShell start does not eat into it. An answer gives the full list. No answer,
- * or an empty one, gives the basic list: BASIC_LIST_MARKER, how many processes Get-Process saw, and the few it can
- * name. Only then, and only for processes in PowerShell's own Windows session whose name is Termpolis's (`selfPid`),
- * Git's, an agent's, or a frozen shell's or tool's, does it read start time and CPU, which open the process. Reading
- * those for every process opens every process on the machine, lsass included, which is what endpoint security
- * reports as credential dumping. Then the process exits at once rather than wait on the WMI call still out.
- *
- * `cimDelaySec` is the test seam: a sleep in front of the WMI query. It is always a whole number from 0 to a day.
- * `selfPid` is Termpolis's own pid, which the basic list is told apart by; anything but a positive whole number is -1.
+ * The WQL filter a scan starts from: Termpolis itself, and every process whose image or command line names Claude Code,
+ * Codex, Gemini CLI or an MCP server. WMI evaluates it, so only those rows ever come back (1.64.5; before, the scan read
+ * every process on the machine). A kill's re-check passes `seedPids`, its targets, and asks for those pids alone.
  */
-export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
+export function agentSeedFilter(selfPid: number, seedPids?: number[]): string {
+  const ids = [selfPid, ...(seedPids ?? [])].filter((p, i, a) => Number.isSafeInteger(p) && p > 0 && a.indexOf(p) === i)
+  const byPid = ids.map((p) => `ProcessId=${p}`)
+  if (seedPids) return byPid.join(' OR ')
+  return [
+    ...byPid,
+    ...AGENT_NAMES.map((n) => `Name LIKE '${n}%'`),
+    ...AGENT_CMDLINE_WORDS.map((w) => `CommandLine LIKE '%${w}%'`),
+  ].join(' OR ')
+}
+
+/** The deepest family a scan follows down from an agent, and up from it to its ancestors. */
+const MAX_DESCENT = 12
+const MAX_ASCENT = 16
+/** Pids per WMI query when a family is asked for by pid. */
+const PIDS_PER_QUERY = 40
+/** The Windows CPU sample is skipped once the scan has run this long, so it never pushes the list past CIM_WAIT_MS. */
+const CPU_SAMPLE_CUTOFF_SEC = 35
+
+/**
+ * The scoped pass, in cmdlets, hashtables and operators only, so the same text runs in Constrained Language Mode (a
+ * WDAC or AppLocker PC, which refuses type names, casts and method calls) and in FullLanguage. It:
+ *  1. asks WMI for the agentSeedFilter rows (`$f`);
+ *  2. follows their children down, by ParentProcessId, MAX_DESCENT levels (never from Termpolis itself, whose
+ *     children are its own windows and terminals);
+ *  3. follows every row's parent up, by ProcessId, until each one is found or known gone, so a live parent is never
+ *     mistaken for a dead one;
+ *  4. reads the suspended flag from Get-Process -Id for those pids alone (the thread states in Get-Process's snapshot:
+ *     no process is opened);
+ *  5. samples CPU twice, `sampleMs` apart, by asking WMI for the same pids' CPU times (the `q`/`w` fields);
+ *  6. prints ROW_LIST_MARKER, one JSON row per line, and END_MARKER with how many rows it wrote and how many errors WMI
+ *     reported (any error marks the list incomplete; see parseWindowsList).
+ * `$asc` keeps each row printable ASCII (Constrained Language Mode leaves the console on its code page: see the
+ * history in parseWindowsList's callers). `$d` is the test seam's delay.
+ */
+function windowsScanBody(filter: string, self: number, sampleMs: number): string {
+  const sample =
+    sampleMs > 0
+      ? `if ($ids.Count -gt 0 -and (New-TimeSpan -Start $t0).TotalSeconds -lt ${CPU_SAMPLE_CUTOFF_SEC}) { $e0 = $st.e; ` +
+        "$c1 = @(tpc $ids 0 'ProcessId','UserModeTime','KernelModeTime'); $g1 = Get-Date; " +
+        `Start-Sleep -Milliseconds ${sampleMs}; ` +
+        "$c2 = @(tpc $ids 0 'ProcessId','UserModeTime','KernelModeTime'); $g2 = Get-Date; $st.e = $e0; " +
+        '$wms = (New-TimeSpan -Start $g1 -End $g2).TotalMilliseconds; $u1 = @{}; ' +
+        "foreach ($o in $c1) { $u1['' + $o.ProcessId] = $o.UserModeTime + $o.KernelModeTime }; " +
+        "foreach ($o in $c2) { $k = '' + $o.ProcessId; if ($null -ne $u1[$k]) { $cq[$k] = $o.UserModeTime + $o.KernelModeTime - $u1[$k] } } }; "
+      : ''
+  return (
+    "$ErrorActionPreference='SilentlyContinue'; $t0 = Get-Date; if ($d -gt 0) { Start-Sleep -Seconds $d }; " +
+    `$f='${filter.replace(/'/g, "''")}'; $me=${self}; $P = '${WMI_PROPS.split(',').join("','")}'; ` +
+    '$st = @{ e = 0 }; $all = @{}; $cq = @{}; $wms = 0; ' +
+    'function tpq($w, $pp) { $r = @(Get-CimInstance Win32_Process -Filter $w -Property $pp -ErrorVariable ce); $st.e += @($ce).Count; $r }; ' +
+    `function tpc($ids, $par, $pp) { $ids = @($ids); $out = @(); for ($i = 0; $i -lt $ids.Count; $i += ${PIDS_PER_QUERY}) { ` +
+    `$w = @($ids | Select-Object -Skip $i -First ${PIDS_PER_QUERY} | ForEach-Object { if ($par) { 'ParentProcessId=' + $_ } else { 'ProcessId=' + $_ } }) -join ' OR '; ` +
+    '$out += @(tpq $w $pp) }; $out }; ' +
+    "function tpa($r) { foreach ($o in $r) { $all['' + $o.ProcessId] = $o } }; " +
+    '$seed = @(tpq $f $P); tpa $seed; ' +
+    "$ex = @{}; $fr = @(); foreach ($o in $seed) { $k = '' + $o.ProcessId; if ($o.ProcessId -ne $me -and $null -eq $ex[$k]) { $ex[$k] = 1; $fr += $o.ProcessId } }; " +
+    `$lv = 0; while ($fr.Count -gt 0) { if ($lv -ge ${MAX_DESCENT}) { $st.e += 1; break }; $lv++; $kids = @(tpc $fr 1 $P); tpa $kids; $fr = @(); ` +
+    "foreach ($o in $kids) { $k = '' + $o.ProcessId; if ($o.ProcessId -ne $me -and $null -eq $ex[$k]) { $ex[$k] = 1; $fr += $o.ProcessId } } }; " +
+    `$tr = @{}; $rd = 0; while ($rd -lt ${MAX_ASCENT}) { $rd++; $miss = @(); foreach ($o in @($all.Values)) { $pp = $o.ParentProcessId; $k = '' + $pp; ` +
+    'if ($pp -gt 0 -and $null -eq $all[$k] -and $null -eq $tr[$k]) { $tr[$k] = 1; $miss += $pp } }; if ($miss.Count -eq 0) { break }; tpa @(tpc $miss 0 $P) }; ' +
+    '$ids = @(@($all.Values) | ForEach-Object { $_.ProcessId }); $s = @{}; ' +
+    'if ($ids.Count -gt 0) { foreach ($p in @(Get-Process -Id $ids)) { $n = 0; $al = 1; foreach ($t in $p.Threads) { $n++; ' +
+    "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $al = 0; break } }; if ($n -gt 0 -and $al) { $s['' + $p.Id] = 1 } } }; " +
+    sample +
+    `'${ROW_LIST_MARKER}'; $j = 0; foreach ($w in @($all.Values)) { $j++; $k = '' + $w.ProcessId; ` +
+    "$dd = ''; if ($w.CreationDate) { $dd = Get-Date -Date $w.CreationDate -Format o }; $q = $null; $ww = $null; if ($null -ne $cq[$k]) { $q = $cq[$k]; $ww = $wms }; " +
+    "$o = ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = '' + $w.Name; c = '' + $w.CommandLine; a = '' + $w.ExecutablePath; " +
+    'd = $dd; u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s[$k] -eq 1; q = $q; w = $ww }; ' +
+    "if ($asc) { $o -creplace '[^\\x20-\\x7E]','?' } else { $o } }; " +
+    `'${END_MARKER} ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = $st.e })`
+  )
+}
+
+/**
+ * The scan, handed to powershell.exe as one argv element (never -EncodedCommand), so it is a single line with no double
+ * quotes. It asks only about agent process families (windowsScanBody), never every process on the machine.
+ *
+ * The body is defined first, as the script block `$sb`; defining it runs and writes nothing. Constrained Language Mode
+ * (anything but FullLanguage) runs it directly, with nothing to fall back on: the scan's own ceiling (SCAN_CEILING_MS)
+ * is the limit there.
+ *
+ * In FullLanguage its first act is to put ITSELF back to normal priority. The proc host runs below normal
+ * (hostPriority.ts) and a Windows child inherits that class, so on a busy machine the scan crawled ("proc host call
+ * timed out after 35000ms", 1.61.1). The process raises only itself, back to normal, never above it, and never anyone
+ * else. Then it runs the body in a runspace of its own and gives it CIM_WAIT_MS, timed by a stopwatch started once
+ * PowerShell is running: on some Windows machines the first WMI call a process makes stalls for ~33 s. No answer gives
+ * the basic list instead: BASIC_LIST_MARKER, then how many it saw, then Termpolis and the processes named like an
+ * agent, from Get-Process -Id and -Name only, in PowerShell's own Windows session. Only for those few does it read
+ * start time and CPU, which open the process; reading those for every process opens every process on the machine,
+ * lsass included, which is what endpoint security reports as credential dumping. Then it exits at once rather than
+ * wait on the WMI call still out.
+ *
+ * `cimDelaySec` is the test seam: a sleep in front of the WMI query, a whole number from 0 to a day. `selfPid` is
+ * Termpolis's own pid; anything but a positive whole number is -1. `seedPids` asks for those pids' families instead of
+ * agent names (a kill's re-check). `sampleMs` is the CPU sample's interval; 0 skips it.
+ */
+export function windowsScanScript(cimDelaySec = 0, selfPid = -1, seedPids?: number[], sampleMs = CPU_SAMPLE_MS): string {
   const delay = typeof cimDelaySec === 'number' && !Number.isNaN(cimDelaySec)
     ? Math.min(MAX_CIM_DELAY_SEC, Math.max(0, Math.floor(cimDelaySec)))
     : 0
   const self = Number.isSafeInteger(selfPid) && selfPid > 0 ? selfPid : -1
-  const list = (names: Iterable<string>): string => `@(${[...names].map((n) => `'${n}'`).join(',')})`
+  const ms = Number.isSafeInteger(sampleMs) && sampleMs > 0 ? Math.min(sampleMs, 10_000) : 0
+  const body = windowsScanBody(agentSeedFilter(self, seedPids), self, ms)
   return (
-    "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { $ErrorActionPreference='SilentlyContinue'; " +
-    CLM_SCAN +
-    ' } else { ' +
+    // The pass is written once, as a script block both branches run: written out in each, the line passed 8191
+    // characters, cmd.exe's limit.
+    `$sb = { param($d, $asc) ${body} }; ` +
+    "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { " +
+    `& $sb ${delay} 1 } else { ` +
     "$ErrorActionPreference='SilentlyContinue'; try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal' } catch {}; " +
     'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ' +
     '$w0 = [Diagnostics.Stopwatch]::StartNew(); ' +
-    "$q = [powershell]::Create().AddScript({ param($d) $ErrorActionPreference='SilentlyContinue'; if ($d -gt 0) { Start-Sleep -Seconds $d }; " +
-    "$e = [datetime]'1970-01-01'; " +
-    `$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ${WMI_PROPS} -ErrorVariable ce) { $j++; ` +
-    `$c = [string]$w.CommandLine; $y = 0; if ($c.Length -gt ${MAX_CMDLINE_CHARS}) { $y = 1; $c = $c.Substring(0, ${MAX_CMDLINE_CHARS}); ` +
-    `if ([char]::IsHighSurrogate($c, ${MAX_CMDLINE_CHARS - 1})) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS - 1}) } }; ` +
-    '$t = 0; if ($w.CreationDate) { $t = [long](($w.CreationDate.ToUniversalTime() - $e).TotalMilliseconds) }; ' +
-    '[pscustomobject]@{ i = [int]$w.ProcessId; p = [int]$w.ParentProcessId; n = [string]$w.Name; c = $c; a = [string]$w.ExecutablePath; t = $t; ' +
-    'u = [long]$w.UserModeTime + [long]$w.KernelModeTime; m = [long]$w.WorkingSetSize; x = [int]$w.SessionId; z = $y } }; ' +
-    `[pscustomobject]@{ end = $j; e = @($ce).Count } }).AddArgument(${delay}); $h = $q.BeginInvoke(); ` +
-    '$a = @(Get-Process); $s = @{}; foreach ($p in $a) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
-    "if ([string]$t.ThreadState -ne 'Wait' -or [string]$t.WaitReason -ne 'Suspended') { $all = $false; break } }; " +
-    'if ($n -gt 0 -and $all) { $s[[string]$p.Id] = 1 } }; ' +
+    `$q = [powershell]::Create().AddScript($sb).AddArgument(${delay}).AddArgument(0); $h = $q.BeginInvoke(); ` +
     `$r = @(); if ($h.AsyncWaitHandle.WaitOne([int][Math]::Max(0, ${CIM_WAIT_MS} - $w0.ElapsedMilliseconds))) { try { $r = @($q.EndInvoke($h)) } catch {} }; ` +
-    // The runspace's last object is its count, not a row.
-    '$fin = $null; if ($r.Count -gt 0 -and $null -ne $r[-1].end) { $fin = $r[-1]; $r = @($r | Select-Object -First ($r.Count - 1)) }; ' +
-    'if ($r.Count -gt 0) { $o = foreach ($w in $r) { [pscustomobject]@{ i = $w.i; p = $w.p; n = $w.n; c = $w.c; a = $w.a; t = $w.t; ' +
-    'u = $w.u; m = $w.m; x = $w.x; z = $w.z; s = [bool]$s.ContainsKey([string]$w.i) } }; ConvertTo-Json -InputObject @($o) -Compress; ' +
-    `if ($fin) { '${END_MARKER} ' + (ConvertTo-Json -Compress -InputObject @{ end = $fin.end; e = $fin.e }) } } ` +
-    "else { $e = [datetime]'1970-01-01'; " +
-    '$me = -1; foreach ($p in $a) { if ($p.Id -eq $PID) { $me = $p.SessionId } }; ' +
-    `$g = ${list(AGENT_NAMES)}; $z = ${list([...SHELLS, ...TOOLS, ...RUNTIMES, ...WRAPPER_NAMES])}; ` +
+    'if ($r.Count -gt 0) { $r } else { ' +
+    "$e = [datetime]'1970-01-01'; $me = -1; try { $me = (Get-Process -Id $PID).SessionId } catch {}; " +
+    `$a = @(Get-Process -Id ${self}) + @(Get-Process -Name ${AGENT_NAMES.map((n) => `${n}*`).join(',')}); ` +
     '$b = [Collections.ArrayList]::new(); ' +
-    'foreach ($p in $a) { if ($p.SessionId -ne $me) { continue }; ' +
-    '$n = [string]$p.ProcessName; $f = $s.ContainsKey([string]$p.Id); ' +
-    `if (-not ($p.Id -eq ${self} -or $n -match '${gitNamesPattern()}' -or $g -contains $n -or $n -match '${CODEX_NATIVE_RE.source}' ` +
-    `-or ($f -and ($z -contains $n -or $n -match '${PYTHON_RE.source}')))) { continue }; ` +
+    'foreach ($p in $a) { if ($p.SessionId -ne $me) { continue }; $f = $false; $n = 0; $all = $true; ' +
+    "foreach ($t in $p.Threads) { $n++; if ([string]$t.ThreadState -ne 'Wait' -or [string]$t.WaitReason -ne 'Suspended') { $all = $false; break } }; " +
+    'if ($n -gt 0 -and $all) { $f = $true }; ' +
     '$t = 0; try { $t = [long](($p.StartTime.ToUniversalTime() - $e).TotalMilliseconds) } catch {}; ' +
     '$u = 0; try { $u = [long]$p.TotalProcessorTime.Ticks } catch {}; ' +
-    '$null = $b.Add([pscustomobject]@{ i = [int]$p.Id; n = $n; t = $t; u = $u; m = [long]$p.WorkingSet64; x = [int]$p.SessionId; s = [bool]$f }) }; ' +
+    '$null = $b.Add([pscustomobject]@{ i = [int]$p.Id; n = [string]$p.ProcessName; t = $t; u = $u; m = [long]$p.WorkingSet64; x = [int]$p.SessionId; s = [bool]$f }) }; ' +
     `[Console]::Out.Write('${BASIC_LIST_MARKER}' + $a.Count + ' ' + (ConvertTo-Json -InputObject $b -Compress)); [Console]::Out.Flush(); [Environment]::Exit(0) }` +
     ' }'
   )
@@ -1124,13 +1202,66 @@ export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
 
 const PORTS_UNKNOWN = 'Could not read which processes are listening on ports, so nothing was marked stuck.'
 
-/** A runner that rejects (the proc host timed out) reads as a failed command, not a crash. The cancel signal is
- *  passed only when there is one. */
-async function run(runner: StuckRunner, bin: string, args: string[], signal?: AbortSignal): Promise<ProcOutcome> {
+/** One scan's clock and cancel: every command it runs gets what is left of SCAN_CEILING_MS, never more. */
+interface ScanCtx {
+  runner: StuckRunner
+  signal?: AbortSignal
+  /** Date.now() when the scan must have answered. */
+  endsAt: number
+  /** A command was cut short by the ceiling. */
+  cutShort: boolean
+}
+
+function scanCtx(deps: StuckScanDeps): ScanCtx {
+  return { runner: deps.runner ?? execCaptureOffThread, signal: deps.signal, endsAt: Date.now() + SCAN_CEILING_MS, cutShort: false }
+}
+
+const timedOut = (): ProcOutcome => ({ stdout: '', stderr: '', error: { message: 'timed out', killed: true } })
+
+/** The command was ended at its deadline (by the proc host or by run's own timer). */
+function isTimeout(r: ProcOutcome): boolean {
+  const e = r.error
+  return !!e && (!!e.killed || !!e.signal || /timed out/i.test(e.message))
+}
+
+/**
+ * Run one command inside the scan's ceiling. It gets `budget` ms, or what is left of the ceiling if that is less, as
+ * the proc host's timeout; and in case the host never answers at all (it hung, or a test fake never settles), its own
+ * timer ends the wait a second later, aborts the command, and reads it as timed out. A runner that rejects (the proc
+ * host exited or timed out) reads as a failed command, not a crash. Cancelling the scan aborts the command too.
+ */
+async function run(ctx: ScanCtx, bin: string, args: string[], budget: number): Promise<ProcOutcome> {
+  const left = ctx.endsAt - Date.now() - FINISH_MS
+  const timeout = Math.min(budget, left - RACE_GRACE_MS)
+  if (timeout <= 0) {
+    ctx.cutShort = true
+    return timedOut()
+  }
+  const ac = new AbortController()
+  const onAbort = (): void => ac.abort()
+  if (ctx.signal?.aborted) ac.abort()
+  else ctx.signal?.addEventListener('abort', onAbort, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await (signal ? runner(bin, args, SCAN_OPTS, signal) : runner(bin, args, SCAN_OPTS))
-  } catch (e) {
-    return { stdout: '', stderr: '', error: { message: e instanceof Error ? e.message : String(e) } }
+    const call = (async (): Promise<ProcOutcome> => {
+      try {
+        return await ctx.runner(bin, args, { ...SCAN_OPTS, timeout }, ac.signal)
+      } catch (e) {
+        return { stdout: '', stderr: '', error: { message: e instanceof Error ? e.message : String(e) } }
+      }
+    })()
+    const expire = new Promise<ProcOutcome>((resolve) => {
+      timer = setTimeout(() => {
+        ac.abort()
+        resolve(timedOut())
+      }, Math.min(budget + RACE_GRACE_MS, left))
+    })
+    const r = await Promise.race([call, expire])
+    if (timeout < budget && isTimeout(r)) ctx.cutShort = true
+    return r
+  } finally {
+    clearTimeout(timer)
+    ctx.signal?.removeEventListener('abort', onAbort)
   }
 }
 
@@ -1229,11 +1360,10 @@ export function parseMsysPs(stdout: string): Map<number, number> {
  */
 async function findMsysParents(
   procs: ProcRecord[],
-  runner: StuckRunner,
+  ctx: ScanCtx,
   env: NodeJS.ProcessEnv,
   selfPid: number,
   warnings: string[],
-  signal?: AbortSignal,
 ): Promise<Map<number, number>> {
   const out = new Map<number, number>()
   const self = procs.find((p) => p.pid === selfPid)
@@ -1249,7 +1379,7 @@ async function findMsysParents(
     if (dirs.size >= MAX_MSYS_ROOTS || !trustedMsysDir(dir, env)) unresolved = true
     else dirs.set(dir.toLowerCase(), dir)
   }
-  const results = await Promise.all([...dirs.values()].map((dir) => run(runner, path.win32.join(dir, 'ps.exe'), ['-a'], signal)))
+  const results = await Promise.all([...dirs.values()].map((dir) => run(ctx, path.win32.join(dir, 'ps.exe'), ['-a'], SIDE_TIMEOUT_MS)))
   for (const r of results) {
     if (r.error && !r.stdout.trim()) unresolved = true
     else for (const [pid, parent] of parseMsysPs(r.stdout)) out.set(pid, parent)
@@ -1283,11 +1413,10 @@ function isServiceCgroup(text: string): boolean {
 async function findManagedPids(
   procs: ProcRecord[],
   platform: NodeJS.Platform,
-  runner: StuckRunner,
+  ctx: ScanCtx,
   readFile: (file: string) => Promise<string>,
   selfPid: number,
   warnings: string[],
-  signal?: AbortSignal,
 ): Promise<Set<number>> {
   const out = new Set<number>()
   const self = procs.find((p) => p.pid === selfPid)
@@ -1301,7 +1430,7 @@ async function findManagedPids(
   })
   if (candidates.length === 0) return out
   if (platform === 'darwin') {
-    const r = await run(runner, '/bin/launchctl', ['list'], signal)
+    const r = await run(ctx, '/bin/launchctl', ['list'], SIDE_TIMEOUT_MS)
     if (r.error && !r.stdout.trim()) {
       for (const p of candidates) out.add(p.pid)
       warnings.push(MANAGED_UNKNOWN)
@@ -1332,43 +1461,75 @@ async function findManagedPids(
   return out
 }
 
+/** Pids, one per line (pgrep). */
+function parsePids(stdout: string): number[] {
+  const out: number[] = []
+  for (const line of stdout.split(/\r?\n/)) {
+    const n = Number(line.trim())
+    if (line.trim() && Number.isSafeInteger(n) && n > 0) out.push(n)
+  }
+  return out
+}
+
+/** Linux: user + system CPU ticks from /proc/<pid>/stat (fields 14 and 15, counted after the command's last `)`). */
+function procStatTicks(text: string): number | null {
+  const f = text.slice(text.lastIndexOf(')') + 1).trim().split(/\s+/)
+  const t = Number(f[11]) + Number(f[12])
+  return Number.isFinite(t) ? t : null
+}
+
+/** Linux reports CPU in clock ticks, which are 100 a second on every kernel it ships (USER_HZ). */
+const LINUX_TICKS_PER_SEC = 100
+
+const log = (stage: string, startedAt: number, extra = ''): void => {
+  console.info(`[termpolis][processes] ${stage} ${Date.now() - startedAt} ms${extra}`)
+}
+
 export async function takeProcessSnapshot(deps: StuckScanDeps = {}): Promise<ProcSnapshot> {
-  const runner = deps.runner ?? execCaptureOffThread
+  const ctx = scanCtx(deps)
   const platform = deps.platform ?? process.platform
   const now = deps.now ?? Date.now
   const signal = deps.signal
+  const selfPid = deps.selfPid ?? process.pid
+  const sampleMs = deps.cpuSampleMs ?? CPU_SAMPLE_MS
   const warnings: string[] = []
+  const started = Date.now()
   // A cancelled command fails like any other; it must read as the cancel it was.
   const stopIfCancelled = (): void => {
     if (signal?.aborted) throw new Error(SCAN_CANCELLED)
+  }
+  const done = (snap: Omit<ProcSnapshot, 'warnings'>): ProcSnapshot => {
+    if (ctx.cutShort) warnings.push(CEILING_WARNING)
+    log('scan', started, ` (${snap.procs.length} processes${ctx.cutShort ? ', stopped at the ceiling' : ''})`)
+    return { ...snap, warnings, ...(ctx.cutShort ? { cutShort: true as const } : {}) }
   }
 
   if (platform === 'win32') {
     const env = deps.env ?? process.env
     const root = env.SystemRoot || env.windir || 'C:\\Windows'
     const ps = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    const script = windowsScanScript(deps.cimDelaySec ?? 0, deps.selfPid ?? process.pid)
+    const script = windowsScanScript(deps.cimDelaySec ?? 0, selfPid, deps.seedPids, sampleMs)
     const [list, net] = await Promise.all([
-      run(runner, ps, ['-NoProfile', '-NonInteractive', '-Command', script], signal).then((r) => ({ r, at: now() })),
-      run(runner, path.win32.join(root, 'System32', 'NETSTAT.EXE'), ['-ano'], signal),
+      run(ctx, ps, ['-NoProfile', '-NonInteractive', '-Command', script], LIST_TIMEOUT_MS).then((r) => ({ r, at: now() })),
+      run(ctx, path.win32.join(root, 'System32', 'NETSTAT.EXE'), ['-ano'], SIDE_TIMEOUT_MS),
     ])
+    log('list', started)
     stopIfCancelled()
-    const le = list.r.error as { message: string; killed?: boolean; signal?: string } | undefined
-    // Killed at the backstop: whatever it printed is only part of the list, the marker included.
-    const timedOut = !!le && (!!le.killed || !!le.signal || /timed out/i.test(le.message))
+    // Killed at its deadline: whatever it printed is only part of the list, the marker included.
+    const cut = isTimeout(list.r)
     if (list.r.error && !list.r.stdout.includes('[') && !list.r.stdout.includes(ROW_LIST_MARKER)) {
-      throw new Error(timedOut ? TIMEOUT_MESSAGE : `Could not list processes: ${failure(list.r)}`)
+      throw new Error(cut ? timeoutMessage('Windows') : `Could not list processes: ${failure(list.r)}`)
     }
     let listening: Map<number, number[]> | null = null
     // A netstat that timed out or was killed printed only part of the table.
-    if (net.error && (!net.stdout.trim() || net.error.killed || net.error.signal)) warnings.push(PORTS_UNKNOWN)
+    if (net.error && (!net.stdout.trim() || isTimeout(net))) warnings.push(PORTS_UNKNOWN)
     else listening = parseNetstat(net.stdout)
     let parsed: ReturnType<typeof parseWindowsList>
     try {
       parsed = parseWindowsList(list.r.stdout)
     } catch (e) {
       // Nothing readable before the kill.
-      if (timedOut) throw new Error(TIMEOUT_MESSAGE)
+      if (cut) throw new Error(timeoutMessage('Windows'))
       throw e
     }
     const { procs, dropped, complete } = parsed
@@ -1377,39 +1538,144 @@ export async function takeProcessSnapshot(deps: StuckScanDeps = {}): Promise<Pro
     const head = list.r.stdout.trimStart()
     if (head.startsWith(BASIC_LIST_MARKER)) {
       const seen = BASIC_COUNT_RE.exec(head)
-      return { procs, listening, takenAt: list.at, platform, warnings, basic: true, ...(seen ? { seen: Number(seen[1]) } : {}) }
+      return done({ procs, listening, takenAt: list.at, platform, basic: true, ...(seen ? { seen: Number(seen[1]) } : {}) })
     }
     // Shown, but nothing is orphaned or stuck in it, so no Git Bash install is asked about its processes either.
-    if (!complete || timedOut) {
-      warnings.push(timedOut ? TIMED_OUT_PARTIAL_WARNING : INCOMPLETE_WARNING)
-      return { procs, listening, takenAt: list.at, platform, warnings, incomplete: true }
+    if (!complete || cut) {
+      warnings.push(cut ? TIMED_OUT_PARTIAL_WARNING : INCOMPLETE_WARNING)
+      return done({ procs, listening, takenAt: list.at, platform, incomplete: true })
     }
-    const msysParents = await findMsysParents(procs, runner, env, deps.selfPid ?? process.pid, warnings, signal)
+    const msysParents = await findMsysParents(procs, ctx, env, selfPid, warnings)
     stopIfCancelled()
-    return { procs, listening, takenAt: list.at, platform, warnings, msysParents }
+    return done({ procs, listening, takenAt: list.at, platform, msysParents })
   }
 
-  const psBin = platform === 'darwin' ? '/bin/ps' : 'ps'
-  const [stat, args, ports] = await Promise.all([
-    run(runner, psBin, ['-A', '-ww', '-o', 'pid=,ppid=,uid=,stat=,etime=,time=,rss=,comm='], signal).then((r) => ({ r, at: now() })),
-    run(runner, psBin, ['-A', '-ww', '-o', 'pid=,args='], signal),
-    platform === 'darwin'
-      ? run(runner, '/usr/sbin/lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpn'], signal)
-      : run(runner, 'ss', ['-ltnp'], signal),
-  ])
+  const darwin = platform === 'darwin'
+  const pgrep = darwin ? '/usr/bin/pgrep' : 'pgrep'
+  const psBin = darwin ? '/bin/ps' : 'ps'
+  // 1. The seeds: agent command lines, matched by the OS itself (pgrep exits 1 when nothing matches). The port table
+  //    is read meanwhile.
+  const seedP = deps.seedPids ? null : run(ctx, pgrep, ['-f', '-i', AGENT_PGREP_PATTERN], LIST_TIMEOUT_MS)
+  const portsP = darwin
+    ? run(ctx, '/usr/sbin/lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpn'], SIDE_TIMEOUT_MS)
+    : run(ctx, 'ss', ['-ltnp'], SIDE_TIMEOUT_MS)
+  let seeds: number[]
+  if (!seedP) seeds = (deps.seedPids as number[]).filter((p) => Number.isSafeInteger(p) && p > 0)
+  else {
+    const r = await seedP
+    stopIfCancelled()
+    if (r.error && !r.stdout.trim() && !(r.error.code === 1 && !isTimeout(r))) {
+      throw new Error(isTimeout(r) ? timeoutMessage('the system') : `Could not list processes: ${failure(r)}`)
+    }
+    seeds = parsePids(r.stdout)
+  }
+  const pids = new Set<number>([selfPid, ...seeds])
+  // 2. Their families, down by parent pid, never from Termpolis itself (its children are its own windows and shells).
+  const expanded = new Set<number>()
+  let frontier = seeds.filter((p) => p !== selfPid)
+  for (const p of frontier) expanded.add(p)
+  for (let level = 0; frontier.length > 0 && level < MAX_DESCENT; level++) {
+    const r = await run(ctx, pgrep, ['-P', frontier.join(',')], SIDE_TIMEOUT_MS)
+    stopIfCancelled()
+    const kids = parsePids(r.stdout).filter((p) => p !== selfPid && !expanded.has(p))
+    for (const p of kids) {
+      expanded.add(p)
+      pids.add(p)
+    }
+    frontier = kids
+  }
+  // 3. Their details, by pid only; then their parents, until each is found or known gone.
+  const statOf = new Map<number, string>()
+  const argsOf = new Map<number, string>()
+  let takenAt = 0
+  let ask = [...pids]
+  const tried = new Set<number>()
+  for (let round = 0; ask.length > 0 && round <= MAX_ASCENT; round++) {
+    for (const p of ask) tried.add(p)
+    const csv = ask.join(',')
+    const at = now()
+    const [stat, args] = await Promise.all([
+      run(ctx, psBin, ['-ww', '-o', 'pid=,ppid=,uid=,stat=,etime=,time=,rss=,comm=', '-p', csv], SIDE_TIMEOUT_MS),
+      run(ctx, psBin, ['-ww', '-o', 'pid=,args=', '-p', csv], SIDE_TIMEOUT_MS),
+    ])
+    stopIfCancelled()
+    if (round === 0) {
+      takenAt = at
+      // `ps -p` exits 1 when none of the pids is running, but Termpolis always is.
+      if (stat.error && !stat.stdout.trim()) {
+        throw new Error(isTimeout(stat) ? timeoutMessage('the system') : `Could not list processes: ${failure(stat)}`)
+      }
+      // Without command lines nothing can be told apart (a git daemon from a stuck git), so refuse.
+      if (args.error && !args.stdout.trim()) throw new Error(`Could not read command lines: ${failure(args)}`)
+    }
+    const next = new Set<number>()
+    for (const line of stat.stdout.split(/\r?\n/)) {
+      const m = /^\s*(\d+)\s+(\d+)\s/.exec(line)
+      if (!m) continue
+      statOf.set(Number(m[1]), line)
+      const ppid = Number(m[2])
+      if (ppid > 0 && !tried.has(ppid)) next.add(ppid)
+    }
+    for (const line of args.stdout.split(/\r?\n/)) {
+      const m = /^\s*(\d+)\s/.exec(line)
+      if (m) argsOf.set(Number(m[1]), line)
+    }
+    ask = [...next].filter((p) => !statOf.has(p))
+  }
+  log('list', started, ` (${pids.size} in agent families)`)
+  const ports = await portsP
   stopIfCancelled()
-  if (stat.r.error && !stat.r.stdout.trim()) throw new Error(`Could not list processes: ${failure(stat.r)}`)
-  // Without command lines nothing can be told apart (a git daemon from a stuck git), so refuse.
-  if (args.error && !args.stdout.trim()) throw new Error(`Could not read command lines: ${failure(args)}`)
   let listening: Map<number, number[]> | null = null
   // lsof exits 1 when nothing is listening at all.
-  if (ports.error && !(platform === 'darwin' && ports.error.code === 1)) warnings.push(PORTS_UNKNOWN)
-  else listening = platform === 'darwin' ? parseLsof(ports.stdout) : parseSs(ports.stdout)
-  const procs = parsePosixProcesses(stat.r.stdout, args.stdout, stat.at, platform)
+  if (ports.error && !(darwin && ports.error.code === 1 && !isTimeout(ports))) warnings.push(PORTS_UNKNOWN)
+  else listening = darwin ? parseLsof(ports.stdout) : parseSs(ports.stdout)
+  const procs = parsePosixProcesses([...statOf.values()].join('\n'), [...argsOf.values()].join('\n'), takenAt, platform)
   const readFile = deps.readFile ?? ((file: string) => fsp.readFile(file, 'utf8'))
-  const managedPids = await findManagedPids(procs, platform, runner, readFile, deps.selfPid ?? process.pid, warnings, signal)
+  // 4. CPU now, not over a whole life: two readings sampleMs apart, if the ceiling leaves room for them.
+  if (sampleMs > 0 && procs.length > 0 && ctx.endsAt - Date.now() > sampleMs + 2 * SIDE_TIMEOUT_MS) {
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+    const csv = procs.map((p) => p.pid).join(',')
+    const read = async (): Promise<Map<number, number>> => {
+      const out = new Map<number, number>()
+      if (darwin) {
+        const r = await run(ctx, psBin, ['-o', 'pid=,time=', '-p', csv], SIDE_TIMEOUT_MS)
+        for (const line of r.stdout.split(/\r?\n/)) {
+          const m = /^\s*(\d+)\s+(\S+)/.exec(line)
+          if (m) out.set(Number(m[1]), parseClock(m[2]))
+        }
+        return out
+      }
+      await Promise.all(
+        procs.map(async (p) => {
+          try {
+            const t = procStatTicks(await readFile(`/proc/${p.pid}/stat`))
+            if (t !== null) out.set(p.pid, t / LINUX_TICKS_PER_SEC)
+          } catch {
+            // Exited since the listing.
+          }
+        }),
+      )
+      return out
+    }
+    const t1 = now()
+    const c1 = await read()
+    await sleep(sampleMs)
+    const t2 = now()
+    const c2 = await read()
+    stopIfCancelled()
+    const sec = (t2 - t1) / 1000
+    if (sec > 0) {
+      for (const p of procs) {
+        const a = c1.get(p.pid)
+        const b = c2.get(p.pid)
+        if (a !== undefined && b !== undefined && b >= a) p.cpuPercent = ((b - a) / sec) * 100
+      }
+    }
+    log('cpu', started)
+  }
+  const managedPids = await findManagedPids(procs, platform, ctx, readFile, selfPid, warnings)
   stopIfCancelled()
-  return { procs, listening, takenAt: stat.at, platform, warnings, managedPids }
+  return done({ procs, listening, takenAt, platform, managedPids })
 }
 
 export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; homeDir?: string }): StuckClassification {
@@ -1557,6 +1823,14 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
       ((win && rootFrozen) || (owner === 'orphaned' && orphanDone))
     const parent = validParent(root)
     const defining = members[definingAt]
+    const memBytes = members.reduce((n, m) => n + m.memBytes, 0)
+    const sampled = members.filter((m) => typeof m.cpuPercent === 'number')
+    const cpuPercent = sampled.length ? sampled.reduce((n, m) => n + (m.cpuPercent as number), 0) : undefined
+    // Claude Code, Codex, Gemini CLI or an MCP server is in the tree, or one of them started it.
+    const agentRelated =
+      mi.some((x) => x.headless !== null || x.interactiveAgent || x.mcp) ||
+      members.some((m) => agentByName(m.name) !== null || AGENT_CMD_RE.test(m.cmd) || MCP_RE.test(m.cmd)) ||
+      hasAncestor(root, (a) => agentByName(a.name) !== null || AGENT_CMD_RE.test(a.cmd))
     rows.push({
       pid: root.pid,
       created: root.created,
@@ -1571,11 +1845,14 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
       serving,
       ageMs: age(root),
       cpuSec: members.reduce((n, m) => n + m.cpuSec, 0),
-      memBytes: members.reduce((n, m) => n + m.memBytes, 0),
+      memBytes,
+      ...(cpuPercent !== undefined ? { cpuPercent } : {}),
+      significant: memBytes >= IMPACT_MEM_BYTES || (cpuPercent ?? 0) >= IMPACT_CPU_PERCENT,
       command: shown(root),
       ...(definingAt > 0 ? { detail: shown(defining) } : {}),
       treeSize: tree.length,
       tree,
+      ...(agentRelated ? { agentRelated: true as const } : {}),
     })
   }
 
@@ -1672,16 +1949,27 @@ export async function scanStuckProcesses(deps: StuckScanDeps = {}): Promise<Stuc
   return stuckScanOf(snap, cls)
 }
 
-/** What a scan reports for a classified snapshot: the rows without their trees, plus the scan's facts. */
+/** How much ending a row frees, memory and CPU each measured against its threshold. */
+const impact = (p: StuckProcess): number => p.memBytes / IMPACT_MEM_BYTES + (p.cpuPercent ?? 0) / IMPACT_CPU_PERCENT
+
+/**
+ * What a scan reports for a classified snapshot: the STRAY agent processes (1.64.5), orphaned or stuck trees of Claude
+ * Code, Codex, Gemini CLI or an MCP server, without their trees, the significant ones first and then by what ending
+ * each frees; plus the scan's facts. A row Termpolis still runs, or one with no agent in or above it, is not listed.
+ */
 export function stuckScanOf(snap: ProcSnapshot, cls: StuckClassification): StuckScan {
+  const stray = cls.rows.filter((r) => r.agentRelated && (r.owner === 'orphaned' || r.stuck))
   return {
-    processes: cls.rows.map(({ tree: _tree, ...view }) => view),
+    processes: stray
+      .map(({ tree: _tree, agentRelated: _agent, ...view }) => view)
+      .sort((a, b) => Number(b.significant) - Number(a.significant) || impact(b) - impact(a)),
     scannedAt: snap.takenAt,
     platform: snap.platform,
     totalProcesses: snap.seen ?? snap.procs.length,
     warnings: cls.warnings,
     ...(snap.basic ? { basic: basicList(snap, cls.selfPid) } : {}),
     ...(cls.incomplete ? { incomplete: true as const } : {}),
+    ...(snap.cutShort ? { cutShort: true as const } : {}),
   }
 }
 
@@ -1730,7 +2018,10 @@ export async function killStuckProcesses(
   const targets = normalizeKillTargets(input)
   const result: StuckKillResult = { killed: [], failed: [], skipped: [] }
   if (targets.length === 0) return result
-  const cls = await (deps.classify ?? (async () => (await classifyStuckProcesses()).cls))()
+  // The re-check asks the OS about the targets' families alone, and skips the CPU sample: it only confirms them.
+  const recheck = async (): Promise<StuckClassification> =>
+    (await classifyStuckProcesses({ ...deps.scan, seedPids: targets.map((t) => t.pid), cpuSampleMs: 0 })).cls
+  const cls = await (deps.classify ?? recheck)()
   const platform = deps.platform ?? process.platform
   const kill = deps.kill ?? ((pid: number, signal?: NodeJS.Signals) => void process.kill(pid, signal))
   const alive = deps.alive ?? defaultAlive
@@ -1760,6 +2051,11 @@ export async function killStuckProcesses(
             ? 'pid reused by a different process'
             : 'still running but no longer listed'
       result.skipped.push({ pid: t.pid, reason })
+      continue
+    }
+    // 1.64.5: the page lists agent processes only, so Kill ends nothing else, whatever pid it is handed.
+    if (!row.agentRelated) {
+      result.skipped.push({ pid: t.pid, reason: NOT_AGENT_KILL_REFUSED })
       continue
     }
     const fresh = cls.created.get(t.pid) as number
