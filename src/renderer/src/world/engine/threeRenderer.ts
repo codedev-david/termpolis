@@ -878,11 +878,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // inside a frame asks for the next one, so the loop never slept; the loop draws the glide while cameraMoved finds it.
   // A camera moved between frames (by the hand, the wheel, or the rig's put: an instant flight, a flight landed, the
   // overview after a resize) is tiered at once: a pick before the next frame picks what the camera there shows
-  // (world-hang :127). In a frame, the frame's own retier does it.
+  // (world-hang :127); the scene is laid out for that tier by the next frame (retier's walk). In a frame, the frame's
+  // own retier does both.
   const onControlStart = (): void => { handHeld = true; endTurn(); rig.press(); wake() }
   const onControlChange = (): void => {
     rig.move()
-    if (!drawing) retier()
+    if (!drawing) retier(false)
     if (!loopUpdate) wake()
   }
   const onControlEnd = (): void => { handHeld = false; rig.release(); wake() }
@@ -2008,12 +2009,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * The tier for the camera's distance (zoomTierAt), held at the buildings while parts are asked for
    * (heldTier), and drawn. Run every frame, and at once when a focus or selection changes: a click
-   * right after a focus (before the next frame) must pick what that focus draws.
+   * right after a focus (before the next frame) must pick what that focus draws. `walk` false (a camera or
+   * the overview moved between frames: onControlChange, reframe) sets the tier a pick reads and leaves the scene's
+   * layout (applyTier, a walk over every part) to the next frame: once however often the hand took the camera back
+   * and forth over a tier's edge since, as heldTier holds no margin there (the spec's fixed ZOOM_FAR and ZOOM_NEAR).
    */
-  function retier(): void {
+  function retier(walk = true): void {
     const asked = focusHeld || (selectedId !== null && (nodes.has(selectedId) || edges.has(selectedId)))
     tier = heldTier(zoomTierAt(camera.position.distanceTo(controls.target) / overviewDist), asked)
-    applyTier()
+    if (walk) applyTier()
   }
   function applyTier(): void {
     if (tier === appliedTier) return
@@ -2156,7 +2160,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     } finally {
       recheck = false
     }
-    retier() // the overview fitted again: a camera left where it is is tiered at once for it (world-hang :127)
+    retier(false) // the overview fitted again: a camera left where it is is tiered at once for it (world-hang :127)
   }
 
   /**
