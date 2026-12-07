@@ -547,7 +547,7 @@ export function StatusBar({ onSwarmClick }: StatusBarProps) {
 
   return (
     <>
-      <div className="flex items-center justify-between px-3 py-1 bg-[#1a1a1a] border-t border-[#3c3c3c] text-[#9ca3af] text-[13px] select-none shrink-0">
+      <div className="flex items-center justify-between px-3 py-1 bg-[#1a1a1a] border-t border-[#3c3c3c] text-[#9ca3af] text-[14px] select-none shrink-0">
         <span>
           &copy; {new Date().getFullYear()} Termpolis &middot; Apache 2.0 License
           {appVersion && (
@@ -564,13 +564,13 @@ export function StatusBar({ onSwarmClick }: StatusBarProps) {
               title="Open Swarm Dashboard"
             >
               <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#22D3EE] animate-pulse"></span>
-              <i className="fa-solid fa-network-wired text-[11px]"></i>
+              <i className="fa-solid fa-network-wired text-[12px]"></i>
               Swarm Active
               {swarmAgents.length > 0 && (
-                <span className="text-[11px] text-[#9ca3af]">({runningCount}/{swarmAgents.length})</span>
+                <span className="text-[12px] text-[#9ca3af]">({runningCount}/{swarmAgents.length})</span>
               )}
               {errorCount > 0 && (
-                <span className="text-[11px] text-red-400">{errorCount} err</span>
+                <span className="text-[12px] text-red-400">{errorCount} err</span>
               )}
             </button>
           )}
@@ -589,7 +589,7 @@ export function StatusBar({ onSwarmClick }: StatusBarProps) {
             className="text-[#ea4aaa] hover:text-[#f472b6] transition-colors flex items-center gap-1"
             title="Sponsor this project"
           >
-            <i className="fa-solid fa-heart text-[11px]"></i>
+            <i className="fa-solid fa-heart text-[12px]"></i>
             Sponsor
           </a>
           <button
