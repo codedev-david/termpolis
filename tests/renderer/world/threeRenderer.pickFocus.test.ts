@@ -123,6 +123,29 @@ describe('threeRenderer pick', () => {
     r.dispose()
   })
 
+  // world-hang :127 (A2.1): a new world is drawn, the selection cleared (which tiers the camera where it still stands)
+  // and the camera put at the overview at once, all before the next frame; a click in between picked by the tier of
+  // the camera before the overview, a building where the overview shows its district.
+  it('a camera the rig puts between frames is tiered at once: a pick before the next frame picks what that camera shows', () => {
+    const r = drawn()
+    look(r, [-6, 22, 30], [-6, 5, 0])
+    expect(r.drawnCounts().tier).toBe('buildings')
+    r.setSelected(null)
+    void r.overview(true) // no frame after it
+    expect(r.drawnCounts().tier).toBe('districts')
+    expect(pickAt(r, topFloor('a'))).toEqual({ kind: 'district', id: 'd1' })
+    expect(pickAt(r, [0, 0.5, 0])).toEqual({ kind: 'district', id: 'd1' })
+    // And in again at once: the buildings, before any frame.
+    void r.flyTo({ pos: [-6, 22, 30], target: [-6, 5, 0] }, true)
+    expect(r.drawnCounts().tier).toBe('buildings')
+    expect(pickAt(r, topFloor('a'))).toEqual({ kind: 'node', id: 'a' })
+    // The frame after changes neither.
+    h.frames.step()
+    expect(r.drawnCounts().tier).toBe('buildings')
+    expect(pickAt(r, topFloor('a'))).toEqual({ kind: 'node', id: 'a' })
+    r.dispose()
+  })
+
   it('a planned part on no district stays drawn and pickable from far away: a linked build world (round 3 A)', () => {
     // Drawn: its group is shown and a mesh in it (its block, or its floors nearer in) is too.
     const shown = (world: THREE.Object3D, id: string): boolean => {
