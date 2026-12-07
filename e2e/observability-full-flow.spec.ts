@@ -494,8 +494,8 @@ test.describe.serial('7. Pressure computation library', () => {
     expect(sizes.gemini).toBeGreaterThanOrEqual(128_000)
   })
 
-  test('7.6 extractTokensFromEvents uses max across token_update events', async () => {
-    const max = await page.evaluate(() => {
+  test('7.6 extractTokensFromEvents takes the latest token_update, not the peak (1.64.3)', async () => {
+    const latest = await page.evaluate(() => {
       const lib = (window as any).__termpolis_test_libs.contextPressure
       const now = Date.now()
       const ev = (i: number, input: number, output: number) => ({
@@ -505,10 +505,10 @@ test.describe.serial('7. Pressure computation library', () => {
       return lib.extractTokensFromEvents([
         ev(1, 1000, 500),  // total 1500
         ev(2, 2000, 800),  // total 2800
-        ev(3, 500, 100),   // total 600
+        ev(3, 500, 100),   // total 600: the newest, e.g. after a compaction
       ])
     })
-    expect(max).toBe(2800)
+    expect(latest).toBe(600)
   })
 
   test('7.7 computePressure uses transcript source when token_update events present', async () => {
