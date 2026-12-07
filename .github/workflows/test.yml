@@ -10,6 +10,8 @@ on:
   # threshold, no e2e — so the only thing standing between a red commit and
   # published installers was remembering to watch Tests before tagging.
   workflow_call:
+  # Run by hand on a branch (gh workflow run Tests --ref <branch>), so a fix is proved before it lands on main.
+  workflow_dispatch:
 
 jobs:
   # Fast static checks — run on every push/PR.
