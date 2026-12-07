@@ -498,6 +498,11 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
     expect(viewer.cameraRegion()).toEqual(['b1', 'b2', 'x1', 'e1'])
   })
 
+  it('has no wake notes in 2D (no renderer to wake)', () => {
+    const { viewer } = setup()
+    expect(viewer.wakeNotes?.()).toEqual([])
+  })
+
   it('has no screen points and draws no shells or conduits in 2D, but reports the layers', () => {
     const { viewer } = setup({ doc: minimal() })
     viewer.setLayers({ processes: true })
@@ -614,6 +619,7 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     setTier: vi.fn((t: TierName) => { tier = t }),
     perfBegin: vi.fn(), perfEnd: vi.fn(() => ({ frames: 2, p50: 16, p95: 17, p99: 17, worst: 17 })),
     motionState: vi.fn(() => ({ ...MOTION })),
+    wakeNotes: vi.fn(() => []),
     keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
     dispose: vi.fn(() => { canvas.remove() }),
   } satisfies ThreeRenderer
@@ -644,6 +650,13 @@ describe('WebGL path (stand-in renderer)', () => {
     const at = (type: string, x = 10, y = 10): void => { f.r.canvas.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: y, bubbles: true })) }
     return { ...s, ...f, at }
   }
+
+  it("passes the renderer's wake notes on as they are (test-only: the e2e rest check reads them)", () => {
+    const { r, viewer } = setup3d()
+    const note = { what: 'setFocus', frame: 3, changed: true, ended: false }
+    r.wakeNotes.mockReturnValue([note] as never)
+    expect(viewer.wakeNotes?.()).toEqual([note])
+  })
 
   it('draws through the renderer and selects what a click picks; an empty click deselects', () => {
     const { r, aim, at, sels, lastCard, host } = setup3d()

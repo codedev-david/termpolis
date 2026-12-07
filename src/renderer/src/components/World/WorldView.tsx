@@ -36,6 +36,7 @@ import { worldTitle } from '../../../../shared/world/worldTitle'
 import { isRuntimeText, runtimeText } from '../../../../shared/world/runtimeNames'
 import { buildingCard, createWorldViewer, DEFAULT_LAYERS, edgeCard, escapeHtml, hasWebGL, loadBookmarks, removeBookmark, renderFallback, saveBookmark, techCard, THEMES, usesTech } from '../../world/engine'
 import type { Bookmark, CameraState, LayerState, ThemeName, WorldDrawn, WorldQuality, WorldViewer, WorldViewerOptions } from '../../world/engine'
+import type { WakeNote } from '../../world/engine/threeRenderer'
 import { exposesWorldProbe } from '../../lib/testAgents'
 import { anyWebglNow, askAnyWebglAgain, asksInWorker, HARDWARE_WEBGL_DEADLINE_MS, watchAnyWebgl } from '../../lib/webglSupport'
 import { TOOLBAR_FOLD_PX, WorldToolbar } from './WorldToolbar'
@@ -129,6 +130,8 @@ export interface WorldProbe {
   linePoints(id: string): Array<{ x: number; y: number }>
   pickAt(x: number, y: number): { kind: 'node' | 'edge' | 'district'; id: string } | null
   drawn(): WorldDrawn
+  /** The renderer's wake notes (ThreeRenderer.wakeNotes): what woke the loop, named, for the e2e rest check. */
+  wakes?(): WakeNote[]
   cameraState(): CameraState | null
   /** Where the loaded world lays out building `id` (x, y, z), or null. */
   position(id: string): number[] | null
@@ -990,7 +993,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const w = window as unknown as { __termpolis_world?: WorldProbe }
     const positions = doc.layout.positions
     const probe: WorldProbe = {
-      screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(),
+      screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), wakes: () => viewer.wakeNotes?.() ?? [],
       cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, apply: (a) => viewer.apply(a),
       selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current,
     }

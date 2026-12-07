@@ -87,7 +87,11 @@ let shimDir: string
 let shims: Record<string, string>
 let current: Viewport | null = null
 
-interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number; visual: { framedAt: number | null; restHeld: string | null } } }
+/** One renderer wake note (ThreeRenderer.wakeNotes): the API call, or 'unnamed', with whether it changed anything and ended a rest. */
+interface WakeNote { what: string; frame: number; changed: boolean; ended: boolean }
+interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number; visual: { framedAt: number | null; restHeld: string | null } }; wakes?(): WakeNote[] }
+/** How many times settled waits for the rest again after a named change ended it (the A2.1 ruling's re-arm). */
+const REARMS = 10
 
 test.beforeAll(async () => {
   ensureE2eBuild()
@@ -430,53 +434,81 @@ async function settled(compileMs = 120_000): Promise<void> {
     const taken = !host || !c || (c.style.width === `${w}px` && c.style.height === `${h}px`) ? 'ok' : `canvas ${c.style.width} by ${c.style.height}, host ${w}x${h}`
     return { at: d.visual.framedAt, held: d.visual.restHeld, frames: d.frames, taken }
   })
-  const f0 = Date.now()
-  let at = null as Rest | null
-  const rested = await expect
-    .poll(async () => (at = await rest())?.at ?? null, { timeout: compileMs })
-    .not.toBeNull()
-    .then(() => true, () => false)
-  // At the limit, what held the rest off as the renderer reads it (motionState's restHeld): a flight, a search or check
-  // (looking), a resize's settle, a change, the names, or a frame still to come; never a bare timeout.
-  if (!rested) at = await rest()
-  expect(rested, `the framing never came to rest in ${compileMs} ms: held off by ${at ? at.held ?? 'nothing (at rest on the last look)' : 'no world drawn'} at frame ${at?.frames}`).toBe(true)
-  console.log(`[world framed] ${test.info().title}: at rest after ${Date.now() - f0} ms more, frame ${at?.at} of ${at?.frames}`)
-  // After a size change (setViewport's mark, taken off here) the rest is one a frame drawn at the new size found, never
-  // the rest from before it: a resize wakes the loop, which ends that rest (CI-1 46483029173 read one, at 5120x2880).
-  const mark = await page.evaluate(() => {
-    const p = (window as unknown as { __termpolis_world?: { e2eResized?: ResizeMark } }).__termpolis_world
-    const m = p?.e2eResized ?? null
-    if (p) delete p.e2eResized
-    return m
-  })
-  const restFrame = at?.at ?? null
-  if (mark && restFrame !== null) {
-    expect(restFrame, `the rest read at ${mark.name} is from frame ${restFrame}, drawn before the size change (frame ${mark.frames} had been drawn by then): a stale rest, the renderer had not yet taken the new size`).toBeGreaterThan(mark.frames)
-    // A frame drawn after the change is not enough: anything else that wakes the loop (the page's own layout of the
-    // pane) can end the old rest and find a new one before the renderer hears of the size (sabotage run 46506326842 let
-    // one through in 2 of 5 tries). The rest counts only if the renderer had taken the size when it was read.
-    console.log(`[world size] ${test.info().title}: the rest read at ${mark.name}, frame ${restFrame}, size ${at?.taken === 'ok' ? 'taken' : `mismatch (${at?.taken})`}`)
-    expect(at?.taken, `the rest read at ${mark.name} is from frame ${restFrame}, read while the renderer still drew the old size (${at?.taken}): a stale rest, the renderer had not yet taken the new size`).toBe('ok')
+  // The page's wake log (watchWakes) since frame `from`, read without stopping it: it runs until settled ends.
+  const pageSeen = (from: number): Promise<string[]> => page.evaluate((f) => {
+    const w = window as unknown as { __e2eWakes?: { log: Array<{ what: string; frame: number }> } }
+    return (w.__e2eWakes?.log ?? []).filter((x) => x.frame >= f).map((x) => `${x.what} after frame ${x.frame}`)
+  }, from)
+  // The renderer's own wake notes (ThreeRenderer.wakeNotes) with frame `from` or later.
+  const notesSince = (from: number): Promise<WakeNote[]> => page.evaluate((f) => ((window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.wakes?.() ?? []).filter((n) => n.frame >= f), from)
+  const shown = (ns: WakeNote[]): string => ns.map((n) => `${n.what}@${n.frame}${n.changed ? ' changed' : ' unchanged'}${n.ended ? ' ended-rest' : ''}`).join(', ')
+  let firstRest: number | null = null
+  try {
+    for (let round = 0; ; round++) {
+      const f0 = Date.now()
+      let at = null as Rest | null
+      const rested = await expect
+        .poll(async () => (at = await rest())?.at ?? null, { timeout: compileMs })
+        .not.toBeNull()
+        .then(() => true, () => false)
+      // At the limit, what held the rest off as the renderer reads it (motionState's restHeld): a flight, a search or check
+      // (looking), a resize's settle, a change, the names, or a frame still to come; never a bare timeout.
+      if (!rested) at = await rest()
+      expect(rested, `the framing never came to rest in ${compileMs} ms: held off by ${at ? at.held ?? 'nothing (at rest on the last look)' : 'no world drawn'} at frame ${at?.frames}`).toBe(true)
+      console.log(`[world framed] ${test.info().title}: at rest after ${Date.now() - f0} ms more, frame ${at?.at} of ${at?.frames}${round > 0 ? ` (re-armed ${round})` : ''}`)
+      firstRest ??= at?.at ?? null
+      // After a size change (setViewport's mark, taken off here) the rest is one a frame drawn at the new size found, never
+      // the rest from before it: a resize wakes the loop, which ends that rest (CI-1 46483029173 read one, at 5120x2880).
+      const mark = await page.evaluate(() => {
+        const p = (window as unknown as { __termpolis_world?: { e2eResized?: ResizeMark } }).__termpolis_world
+        const m = p?.e2eResized ?? null
+        if (p) delete p.e2eResized
+        return m
+      })
+      const restFrame = at?.at ?? null
+      if (mark && restFrame !== null) {
+        expect(restFrame, `the rest read at ${mark.name} is from frame ${restFrame}, drawn before the size change (frame ${mark.frames} had been drawn by then): a stale rest, the renderer had not yet taken the new size`).toBeGreaterThan(mark.frames)
+        // A frame drawn after the change is not enough: anything else that wakes the loop (the page's own layout of the
+        // pane) can end the old rest and find a new one before the renderer hears of the size (sabotage run 46506326842 let
+        // one through in 2 of 5 tries). The rest counts only if the renderer had taken the size when it was read.
+        console.log(`[world size] ${test.info().title}: the rest read at ${mark.name}, frame ${restFrame}, size ${at?.taken === 'ok' ? 'taken' : `mismatch (${at?.taken})`}`)
+        expect(at?.taken, `the rest read at ${mark.name} is from frame ${restFrame}, read while the renderer still drew the old size (${at?.taken}): a stale rest, the renderer had not yet taken the new size`).toBe('ok')
+      }
+      // Each of the pane's samples reads the rest again: the first that finds it ended keeps what held it off then.
+      let broke = null as Rest | null
+      const holds = async (): Promise<void> => {
+        if (broke) return
+        const now = await rest()
+        if (now?.at !== at?.at) broke = now
+      }
+      await still('the world', holds)
+      await holds()
+      if (!broke) return
+      const from = at?.at ?? 0
+      const ended = await pageSeen(from)
+      const notes = (await notesSince(from)).filter((n) => n.ended)
+      // The A2.1 ruling, exactly: a rest ended only by named calls that each changed something (a newer world, a look
+      // that changed) is waited for again; anything the page saw, an unnamed wake, or a named call that changed
+      // nothing still fails.
+      if (ended.length === 0 && notes.length > 0 && notes.every((n) => n.what !== 'unnamed' && n.changed) && round < REARMS) {
+        console.log(`[world rearm] ${test.info().title}: the rest from frame ${from} ended by ${shown(notes)}; waiting for the rest again`)
+        continue
+      }
+      const cause = ended.length > 0 ? `ended by ${ended.join(', ')}` : 'ended by nothing the page saw (no pixel-ratio change, resize, or pointer or wheel on the map): the renderer woke itself'
+      const why = broke.held ? `then held off by ${broke.held}` : `then a rest of its own began at frame ${broke.at}`
+      const named = notes.length > 0 ? `; the renderer's notes: ${shown(notes)}` : "; the renderer's notes: none"
+      expect(broke, `the framing's rest from frame ${at?.at} ended at frame ${broke.frames}, ${cause}; ${why}${named}${round >= REARMS ? `; re-armed ${REARMS} times already` : ''}`).toBeNull()
+    }
+  } finally {
+    // Every renderer wake note seen while settling, raw (the A2.1 ruling's report), then the page's log stopped.
+    const all = firstRest === null ? [] : await notesSince(firstRest).catch(() => [] as WakeNote[])
+    console.log(`[world wakes] ${test.info().title}: ${all.length === 0 ? 'none' : shown(all)}`)
+    await page.evaluate(() => {
+      const w = window as unknown as { __e2eWakes?: { stop: () => void } }
+      w.__e2eWakes?.stop()
+      delete w.__e2eWakes
+    }).catch(() => undefined)
   }
-  // Each of the pane's samples reads the rest again: the first that finds it ended keeps what held it off then.
-  let broke = null as Rest | null
-  const holds = async (): Promise<void> => {
-    if (broke) return
-    const now = await rest()
-    if (now?.at !== at?.at) broke = now
-  }
-  await still('the world', holds)
-  await holds()
-  const ended = await page.evaluate((from) => {
-    const w = window as unknown as { __e2eWakes?: { log: Array<{ what: string; frame: number }>; stop: () => void } }
-    const seen = (w.__e2eWakes?.log ?? []).filter((x) => x.frame >= from).map((x) => `${x.what} after frame ${x.frame}`)
-    w.__e2eWakes?.stop()
-    delete w.__e2eWakes
-    return seen
-  }, at?.at ?? 0)
-  const cause = ended.length > 0 ? `ended by ${ended.join(', ')}` : 'ended by nothing the page saw (no pixel-ratio change, resize, or pointer or wheel on the map): the renderer woke itself'
-  const why = broke ? (broke.held ? `then held off by ${broke.held}` : `then a rest of its own began at frame ${broke.at}`) : ''
-  expect(broke, `the framing's rest from frame ${at?.at} ended at frame ${broke?.frames}, ${cause}; ${why}`).toBeNull()
 }
 
 /**

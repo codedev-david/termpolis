@@ -56,6 +56,17 @@ export type RenderPick = { kind: 'node'; id: string } | { kind: 'edge'; id: stri
  */
 /** `held`: on a hover, whether the focus under it holds the buildings tier (focusHolds). */
 export interface RenderFocus { ids: Set<string>; edgeIds: Set<string>; hover?: boolean; passive?: Set<string>; held?: boolean }
+const sameSet = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined): boolean =>
+  a === undefined || b === undefined ? a === b : a.size === b.size && [...a].every((x) => b.has(x))
+/** Whether two focuses show the same: the same ids, lines and passive ids, the same hover and hold (setFocus). */
+export function sameFocus(a: RenderFocus | null, b: RenderFocus | null): boolean {
+  if (a === null || b === null) return a === b
+  return sameSet(a.ids, b.ids) && sameSet(a.edgeIds, b.edgeIds) && sameSet(a.passive, b.passive) && a.hover === b.hover && a.held === b.held
+}
+/** A focus whose sets are its own (setFocus keeps one: the caller's sets may change in place). */
+function copyFocus(f: RenderFocus): RenderFocus {
+  return { ...f, ids: new Set(f.ids), edgeIds: new Set(f.edgeIds), ...(f.passive ? { passive: new Set(f.passive) } : {}) }
+}
 
 export interface RendererOptions {
   /**
@@ -212,6 +223,11 @@ export interface ThreeRenderer {
    *  building's floor captions bottom to top, the orbs, the opened building and its gap, the camera flight, and how
    *  many line labels show. */
   motionState(): MotionState
+  /**
+   * For tests only, as motionState's restAt: the latest calls that could wake the loop, oldest first, and each rest
+   * ended outside them ('unnamed'). The e2e rest check reads it to tell a wake it can name from one it cannot.
+   */
+  wakeNotes(): WakeNote[]
   /** Takes these buildings out of the current scene to fade out (call before draw() clears it). */
   keepGhosts(ids: string[]): void
   /** After a draw: these buildings rise from the ground, these flash their glow. */
@@ -432,6 +448,14 @@ export interface MotionState {
   restAt: number | null
 }
 export type RestHeld = 'flight' | 'looking' | 'settle' | 'changes' | 'names' | 'frame'
+/**
+ * One call that could wake the loop (ThreeRenderer.wakeNotes): its name (an API call; 'unnamed' for a rest ended by
+ * anything else: a hand on the controls, a timer, a frame that moved), the frame number when it returned, whether it
+ * changed anything the picture shows, and whether it ended a rest (restAt set before it, null after).
+ */
+export interface WakeNote { what: string; frame: number; changed: boolean; ended: boolean }
+/** How many wake notes are kept (the latest). */
+const WAKE_NOTES_KEPT = 500
 /**
  * dim: the focus dimming (1 or 0.2); lit: its part is hovered or selected, so the label shows at any
  * distance. key: its name in the label placement (placeLabels).
@@ -1098,6 +1122,26 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const boxRect = [NaN, NaN, NaN, NaN]
   const corner = new THREE.Vector3()
   let frameNo = 0
+  /** The wake notes (wakeNotes), and the API call being noted now (null: none; a call inside it is not noted again). */
+  const wakeLog: WakeNote[] = []
+  let noting: string | null = null
+  function note(n: WakeNote): void {
+    wakeLog.push(n)
+    if (wakeLog.length > WAKE_NOTES_KEPT) wakeLog.shift()
+  }
+  /** `act` run as the API call `what`, noted with what it says it changed and whether the rest ended in it. */
+  function named(what: string, act: () => boolean): void {
+    if (noting !== null) { act(); return }
+    const before = restAt
+    noting = what
+    let did: boolean
+    try {
+      did = act()
+    } finally {
+      noting = null
+    }
+    note({ what, frame: frameNo, changed: did, ended: before !== null && restAt === null })
+  }
   /**
    * Frames whose render returned: a first-frame watchdog waits for one (look spec §5.3). This is the frame handed to
    * WebGL, not the frame on screen. WebGL has no signal for a presented frame: the browser composites the canvas after
@@ -1800,17 +1844,27 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * changed is recoloured as buildBuilding would draw it, its ring and fog veil added or taken where buildBuilding puts
    * them, and the slabs are built again in their place when what they show changed; nothing else is touched.
    */
+  /** Whether the last restyle changed any look (its wake note's `changed`). */
+  let lastRestyled = false
   function restyle(model: SceneModel, text: SceneText, allEdgeLabels: boolean): boolean {
+    lastRestyled = false
     const was = lastModel
     if (!was || !lastText || allEdgeLabels !== allLabels || !restylable(was, model, lastText, text)) return false
     lastModel = model
     lastText = text
+    let restyled = false
     model.buildings.forEach((b, i) => {
       const before = was.buildings[i]
       // restylable: the same ids in the same order, each drawn by the last draw.
-      if (before.look !== b.look || before.ring !== b.ring || before.heat !== b.heat) restyleBuilding(nodes.get(b.id) as NodeRec, before, b, hueColor(hueAt(model, b.pos)))
+      if (before.look === b.look && before.ring === b.ring && before.heat === b.heat) return
+      restyleBuilding(nodes.get(b.id) as NodeRec, before, b, hueColor(hueAt(model, b.pos)))
+      restyled = true
     })
-    if (!deepEqual(slabSignals(slabLooks.map((sg) => sg.id), model.buildings, districtOf), slabLooks)) rebuildSlabs(model)
+    if (!deepEqual(slabSignals(slabLooks.map((sg) => sg.id), model.buildings, districtOf), slabLooks)) { rebuildSlabs(model); restyled = true }
+    // The same looks again (a status-only world: the CI dot changed, nothing drawn did): nothing to regroup or draw,
+    // so the loop asleep at rest stays asleep (A2.1, world-responsive :1147).
+    lastRestyled = restyled
+    if (!restyled) return true
     applyFocus() // the new opacities, under the focus there is; regroups the batches, which read the new glow and seams
     wake()
     return true
@@ -4211,6 +4265,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     settleLeft = SETTLE_FRAMES
     if (!drawing) {
       changed = true
+      if (restAt !== null && noting === null) note({ what: 'unnamed', frame: frameNo, changed: false, ended: true })
       restAt = null // something asked for a frame: at rest again only once a frame drawn after it finds so
     }
     if (raf !== 0 || !started || disposed || paused || lost) return
@@ -4520,7 +4575,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
     labelRenderer.render(scene, camera)
+    const restWas = restAt
     restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
+    if (restWas !== null && restAt === null) note({ what: 'unnamed', frame: frameNo, changed: false, ended: true }) // a frame at rest that moved, with no wake
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
   }
   /**
@@ -4563,126 +4620,254 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   if (software) startRaf = requestAnimationFrame(start)
   else start()
 
-  return {
-    canvas: renderer.domElement,
-    draw,
-    restyle,
-    setRightReserve(px, from) {
-      if (px === reserve && from === reserveFrom) return
-      reserve = px
-      reserveFrom = from
-      reframe() // the city is fitted again to the part the legend leaves free
-    },
-    setBottomReserve(px) {
-      if (px === lowReserve) return
-      lowReserve = px
-      reframe() // the city is fitted again to the part above the ask bar (the answer included)
-    },
-    setCardReserve(w, h) {
-      const box: [number, number] | null = w > 0 && h > 0 ? [w, h] : null
-      if (box?.[0] === cardBox?.[0] && box?.[1] === cardBox?.[1]) return
-      const closed = cardBox !== null && box === null
-      cardBox = box
-      // A closed card drops the framing where it is: the camera never flies back into its close-up.
-      if (closed) rig.cardClosed()
-      reframe() // a focus or a close-up is fitted again around the card
-    },
-    setPanels(els) {
-      // The same panels again (the stage rendered, or the pane's DOM changed): their boxes are measured again, since
-      // a panel can move without changing size (the card's content, the ask bar's answer above it), which no
-      // ResizeObserver reports. Only a box that moved draws a frame: the pane renders and changes many times a second
-      // while a world compiles or a card's text updates, and drawn in software each of those frames was a whole draw
-      // of the city at the screen's full rate (about 6 a second on a VM, for as long as the pane kept changing).
-      if (els.length === panels.length && els.every((el, i) => el === panels[i])) {
-        const was = panelBoxes
-        panelBoxes = null
-        if (was === null || !sameRects(was, blocked())) {
-          namesStale = true
-          wake()
-        }
-        return
-      }
+  // ---------------- the API's setters ----------------
+  // Each returns whether it changed anything the picture shows (its wake note's `changed`); handed what it has, it
+  // changes nothing and asks for no frame, so the loop asleep at rest stays asleep (A2.1, world-responsive :1147).
+  function setPanels(els: readonly HTMLElement[]): boolean {
+    // The same panels again (the stage rendered, or the pane's DOM changed): their boxes are measured again, since
+    // a panel can move without changing size (the card's content, the ask bar's answer above it), which no
+    // ResizeObserver reports. Only a box that moved draws a frame: the pane renders and changes many times a second
+    // while a world compiles or a card's text updates, and drawn in software each of those frames was a whole draw
+    // of the city at the screen's full rate (about 6 a second on a VM, for as long as the pane kept changing).
+    if (els.length === panels.length && els.every((el, i) => el === panels[i])) {
+      const was = panelBoxes
       panelBoxes = null
+      if (was !== null && sameRects(was, blocked())) return false
       namesStale = true
       wake()
-      for (const el of panels) ro?.unobserve(el)
-      panels = [...els]
-      for (const el of panels) ro?.observe(el)
+      return true
+    }
+    panelBoxes = null
+    namesStale = true
+    wake()
+    for (const el of panels) ro?.unobserve(el)
+    panels = [...els]
+    for (const el of panels) ro?.observe(el)
+    return true
+  }
+  function setLabelScale(v: number): boolean {
+    if (!(v > 0) || v === labelScale) return false
+    labelScale = v
+    labelRenderer.domElement.style.setProperty('--lw-s', String(v))
+    // Every label is measured again at its new size.
+    sizes = new WeakMap()
+    compactSizes = new WeakMap()
+    wake()
+    return true
+  }
+  function setTheme(name: ThemeName, th: Theme): boolean {
+    if (name === themeName && deepEqual(th, theme)) return false
+    themeName = name
+    theme = { ...th } // kept as handed over: the same theme handed again (an equal copy) is known as the same
+    host.style.setProperty('--world-bg', th.background) // behind the canvas, painted before any frame is
+    extras = EXTRAS[themeName]
+    fogTarget = fogFor()
+    fog.density = fogTarget
+    if (lastModel && lastText) draw(lastModel, lastText, allLabels)
+    else { scene.background = new THREE.Color(th.background); fog.color.set(th.background); wake() }
+    return true
+  }
+  function setFocus(f: RenderFocus | null): boolean {
+    if (sameFocus(focus, f)) return false
+    focus = f && copyFocus(f) // a copy: the caller's sets changed in place later are a new focus, not this one
+    focusHeld = focusHolds(focus)
+    applyFocus()
+    retier()
+    wake()
+    return true
+  }
+  function setExploded(id: string | null): boolean {
+    // Only a building opens: an orb (external) has no floors, so it never thickens the fog.
+    const n = id === null ? undefined : nodes.get(id)
+    const was = explodedId
+    explodedId = n && !n.orb ? n.id : null
+    let moved = false
+    for (const m of nodes.values()) if (m.exploded !== (m.id === explodedId && !m.orb)) moved = true
+    const fog = fogFor()
+    if (!moved && explodedId === was && fog === fogTarget) return false
+    const open = framingOpen()
+    // An open building's floors stand in other places: a line close-up is searched again, an open framing asked again.
+    if (moved) {
+      movePose(() => {
+        for (const m of nodes.values()) m.exploded = m.id === explodedId && !m.orb
+        newLayout()
+      })
+      if (open) rig.reissue()
+    }
+    fogTarget = fog
+    regroup = true
+    wake()
+    return true
+  }
+  function setHovered(id: string | null): boolean {
+    const labels = id === null ? [] : nodes.get(id)?.labels ?? []
+    // The same building's same labels: nothing to show again. (A draw drops the labels: the same id after it is new.)
+    if (id === hoveredId && labels.length === hoverLabels.length && labels.every((l, i) => l === hoverLabels[i])) return false
+    hoveredId = id
+    hoverLabels = labels
+    wake()
+    return true
+  }
+  function setReducedMotion(r: boolean): boolean {
+    if (disposed || r === reduced) return false
+    reduced = r
+    controls.autoRotate = !reduced && !turnEnded && !pace.held
+    if (reduced) {
+      // Followed at once: what is under way ends where it was going, as the next ones will.
+      rig.land()
+      stopPulses()
+      movePose(() => changes.stop()) // a part rising stands at its full height
+      refill = true
+      area = areaGoal
+      project(area)
+    }
+    wake()
+    return true
+  }
+  function setTier(t: TierName): boolean {
+    if (disposed || t === look) return false
+    look = t
+    // A buffer waiting to be fitted is fitted here, once; a resize's settle still pending owes the look its check, so
+    // it is put off again, never dropped (as onRatio), and fits nothing more unless the size changes before it.
+    const owed = timers.settle !== null
+    disarm('settle')
+    if (TIER_LOOK[t].composer && !composer) buildComposer()
+    else if (!TIER_LOOK[t].composer && composer) freeComposer()
+    fitDust()
+    fitBuffer() // the tier's pixel ratio and budget, and the bloom's size; the next frames are not counted
+    if (owed) armSettle()
+    newWindow()
+    wake()
+    return true
+  }
+  function setPaused(p: boolean): boolean {
+    if (disposed || p === paused) return false
+    paused = p
+    if (p) {
+      cancelAnimationFrame(raf)
+      raf = 0
+      // No frame comes until the restart: a flight lands and a pulse ends, so a tour waiting on them goes on.
+      rig.land()
+      stopPulses()
+      return true
+    }
+    wake() // the pause is not a frame: nothing jumps on the first frame back (wake resets the clock)
+    return true
+  }
+  /** A flight asked by the API (`what`), noted as a change when one is under way after it or the camera moved. */
+  function noteFlight(what: string, go: () => Promise<void>): Promise<void> {
+    let f: Promise<void> = Promise.resolve()
+    named(what, () => {
+      const pos = camera.position.clone()
+      const target = controls.target.clone()
+      f = go()
+      return rig.flying() || !pos.equals(camera.position) || !target.equals(controls.target)
+    })
+    return f
+  }
+
+  return {
+    canvas: renderer.domElement,
+    draw(model, text, allEdgeLabels) {
+      named('draw', () => {
+        const same = lastModel !== null && lastText !== null && allEdgeLabels === allLabels && deepEqual(lastModel, model) && deepEqual(lastText, text)
+        draw(model, text, allEdgeLabels)
+        return !same
+      })
     },
-    setLabelScale(v) {
-      if (!(v > 0) || v === labelScale) return
-      labelScale = v
-      labelRenderer.domElement.style.setProperty('--lw-s', String(v))
-      // Every label is measured again at its new size.
-      sizes = new WeakMap()
-      compactSizes = new WeakMap()
-      wake()
+    restyle(model, text, allEdgeLabels) {
+      let done = false
+      named('restyle', () => {
+        done = restyle(model, text, allEdgeLabels)
+        return lastRestyled
+      })
+      return done
     },
-    setTheme(name, th) {
-      themeName = name
-      theme = th
-      host.style.setProperty('--world-bg', th.background) // behind the canvas, painted before any frame is
-      extras = EXTRAS[themeName]
-      fogTarget = fogFor()
-      fog.density = fogTarget
-      if (lastModel && lastText) draw(lastModel, lastText, allLabels)
-      else { scene.background = new THREE.Color(th.background); fog.color.set(th.background); wake() }
+    setRightReserve(px, from) {
+      named('setRightReserve', () => {
+        if (px === reserve && from === reserveFrom) return false
+        reserve = px
+        reserveFrom = from
+        reframe() // the city is fitted again to the part the legend leaves free
+        return true
+      })
     },
-    setFocus(f) {
-      focus = f
-      focusHeld = focusHolds(f)
-      applyFocus()
-      retier()
-      wake()
+    setBottomReserve(px) {
+      named('setBottomReserve', () => {
+        if (px === lowReserve) return false
+        lowReserve = px
+        reframe() // the city is fitted again to the part above the ask bar (the answer included)
+        return true
+      })
     },
-    setSelected(id) { selectedId = id; placeRing(); retier(); wake() },
-    setExploded(id) {
-      // Only a building opens: an orb (external) has no floors, so it never thickens the fog.
-      const n = id === null ? undefined : nodes.get(id)
-      explodedId = n && !n.orb ? n.id : null
-      const open = framingOpen()
-      let moved = false
-      for (const n of nodes.values()) if (n.exploded !== (n.id === explodedId && !n.orb)) moved = true
-      // An open building's floors stand in other places: a line close-up is searched again, an open framing asked again.
-      if (moved) {
-        movePose(() => {
-          for (const n of nodes.values()) n.exploded = n.id === explodedId && !n.orb
-          newLayout()
-        })
-        if (open) rig.reissue()
-      }
-      fogTarget = fogFor()
-      regroup = true
-      wake()
+    setCardReserve(w, h) {
+      named('setCardReserve', () => {
+        const box: [number, number] | null = w > 0 && h > 0 ? [w, h] : null
+        if (box?.[0] === cardBox?.[0] && box?.[1] === cardBox?.[1]) return false
+        const closed = cardBox !== null && box === null
+        cardBox = box
+        // A closed card drops the framing where it is: the camera never flies back into its close-up.
+        if (closed) rig.cardClosed()
+        reframe() // a focus or a close-up is fitted again around the card
+        return true
+      })
     },
-    frame,
+    setPanels(els) { named('setPanels', () => setPanels(els)) },
+    setLabelScale(v) { named('setLabelScale', () => setLabelScale(v)) },
+    setTheme(name, th) { named('setTheme', () => setTheme(name, th)) },
+    setFocus(f) { named('setFocus', () => setFocus(f)) },
+    setSelected(id) {
+      named('setSelected', () => {
+        // The same selection: its ring stands where it is (a draw places the new world's: tierWorld).
+        if (id === selectedId) return false
+        selectedId = id
+        placeRing()
+        retier()
+        wake()
+        return true
+      })
+    },
+    setExploded(id) { named('setExploded', () => setExploded(id)) },
+    frame: (ids, instant, around) => noteFlight('frame', () => frame(ids, instant, around)),
     // The home view (its free area has no card), from wherever the camera is: any framing is dropped.
-    overview(instant) {
+    overview: (instant) => noteFlight('overview', () => {
       endTurn() // a flight ends the idle turn
       const flight = rig.overview(instant)
       wake()
       return flight
-    },
+    }),
     getCamera: () => ({ pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z] }),
-    flyTo(pose, instant) {
+    flyTo: (pose, instant) => noteFlight('flyTo', () => {
       endTurn() // a flight ends the idle turn
       const flight = rig.to(pose, instant)
       wake()
       return flight
+    }),
+    pulse(edgeIds, instant) {
+      let p: Promise<void> = Promise.resolve()
+      named('pulse', () => {
+        const had = pulseAnim !== null
+        p = pulse(edgeIds, instant)
+        return had || pulseAnim !== null
+      })
+      return p
     },
-    pulse,
-    stopPulses,
+    stopPulses() { named('stopPulses', () => { const had = pulseAnim !== null; stopPulses(); return had }) },
     stopFlight: () => {
       if (disposed) return
-      dropLook() // a search under way never lands, glides or keeps a look after the flight stopped
-      rig.stop()
-      // What it ended held the rest off: a frame drawn after it finds the rest (motionState's framedAt). The loop may be
-      // asleep under a search (nothing looping, reduced motion), and nothing else would ask for that frame.
-      wake()
+      named('stopFlight', () => {
+        const had = rig.flying() || looking !== null
+        dropLook() // a search under way never lands, glides or keeps a look after the flight stopped
+        rig.stop()
+        // What it ended held the rest off: a frame drawn after it finds the rest (motionState's framedAt). The loop may be
+        // asleep under a search (nothing looping, reduced motion), and nothing else would ask for that frame.
+        wake()
+        return had
+      })
     },
     pick,
     setCursor(pointer) { renderer.domElement.style.cursor = pointer ? 'pointer' : 'default' },
-    setHovered(id) { hoveredId = id; hoverLabels = id === null ? [] : nodes.get(id)?.labels ?? []; wake() },
+    setHovered(id) { named('setHovered', () => setHovered(id)) },
     visibleIds,
     isShown: (id) => { const n = nodes.get(id); return n !== undefined && (n.group.visible || districtOf.has(id)) },
     screenPoint,
@@ -4701,6 +4886,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         slabLooks: tier === 'districts' ? slabLooks.map((sg) => ({ ...sg })) : [],
       }
     },
+    wakeNotes: () => wakeLog.map((n) => ({ ...n })),
     motionState: () => {
       const floorOrder: Record<string, string[]> = {}
       const orbs: string[] = []
@@ -4742,63 +4928,49 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
     },
     keepGhosts(ids) {
-      const groups: THREE.Object3D[] = []
-      for (const id of ids) {
-        const n = nodes.get(id)
-        if (n) groups.push(n.group)
-      }
-      // A kept building fades out on its own meshes: it leaves the batches.
-      const kept = new Set(groups)
-      unbatch(parts.filter((p) => kept.has(p.node.group)))
-      parts = parts.filter((p) => !kept.has(p.node.group))
-      regroup = true
-      movePose(() => changes.keep(groups, performance.now()))
-      wake()
+      named('keepGhosts', () => {
+        const groups: THREE.Object3D[] = []
+        for (const id of ids) {
+          const n = nodes.get(id)
+          if (n) groups.push(n.group)
+        }
+        // A kept building fades out on its own meshes: it leaves the batches.
+        const kept = new Set(groups)
+        unbatch(parts.filter((p) => kept.has(p.node.group)))
+        parts = parts.filter((p) => !kept.has(p.node.group))
+        regroup = true
+        movePose(() => changes.keep(groups, performance.now()))
+        wake()
+        return groups.length > 0
+      })
     },
     animateChanges({ rise, pulse }) {
-      const groups: THREE.Object3D[] = []
-      const mats: THREE.Material[] = []
-      for (const id of rise) {
-        const n = nodes.get(id)
-        if (n) groups.push(n.group)
-      }
-      for (const id of pulse) mats.push(...(nodes.get(id)?.mats ?? []))
-      movePose(() => changes.start(groups, mats, performance.now())) // each part to rise is flat now
-      refill = true
-      wake()
-    },
-    stopChanges: () => { movePose(() => changes.stop()); refill = true; wake() },
-    setReducedMotion(r) {
-      if (disposed || r === reduced) return
-      reduced = r
-      controls.autoRotate = !reduced && !turnEnded && !pace.held
-      if (reduced) {
-        // Followed at once: what is under way ends where it was going, as the next ones will.
-        rig.land()
-        stopPulses()
-        movePose(() => changes.stop()) // a part rising stands at its full height
+      named('animateChanges', () => {
+        const groups: THREE.Object3D[] = []
+        const mats: THREE.Material[] = []
+        for (const id of rise) {
+          const n = nodes.get(id)
+          if (n) groups.push(n.group)
+        }
+        for (const id of pulse) mats.push(...(nodes.get(id)?.mats ?? []))
+        movePose(() => changes.start(groups, mats, performance.now())) // each part to rise is flat now
         refill = true
-        area = areaGoal
-        project(area)
-      }
-      wake()
+        wake()
+        return groups.length + mats.length > 0
+      })
     },
-    requestFrame: () => { wake() },
-    setTier(t) {
-      if (disposed || t === look) return
-      look = t
-      // A buffer waiting to be fitted is fitted here, once; a resize's settle still pending owes the look its check, so
-      // it is put off again, never dropped (as onRatio), and fits nothing more unless the size changes before it.
-      const owed = timers.settle !== null
-      disarm('settle')
-      if (TIER_LOOK[t].composer && !composer) buildComposer()
-      else if (!TIER_LOOK[t].composer && composer) freeComposer()
-      fitDust()
-      fitBuffer() // the tier's pixel ratio and budget, and the bloom's size; the next frames are not counted
-      if (owed) armSettle()
-      newWindow()
-      wake()
+    stopChanges: () => {
+      named('stopChanges', () => {
+        const had = changes.active() > 0
+        movePose(() => changes.stop())
+        refill = true
+        wake()
+        return had
+      })
     },
+    setReducedMotion(r) { named('setReducedMotion', () => setReducedMotion(r)) },
+    requestFrame: () => { named('requestFrame', () => { wake(); return false }) }, // draws again what is drawn: no change
+    setTier(t) { named('setTier', () => setTier(t)) },
     perf: () => perfNow(),
     perfBegin: () => {
       bench = []
@@ -4810,19 +4982,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       bench = null
       return st
     },
-    setPaused(p) {
-      if (disposed || p === paused) return
-      paused = p
-      if (p) {
-        cancelAnimationFrame(raf)
-        raf = 0
-        // No frame comes until the restart: a flight lands and a pulse ends, so a tour waiting on them goes on.
-        rig.land()
-        stopPulses()
-        return
-      }
-      wake() // the pause is not a frame: nothing jumps on the first frame back (wake resets the clock)
-    },
+    setPaused(p) { named('setPaused', () => setPaused(p)) },
     dispose() {
       if (disposed) return
       disposed = true

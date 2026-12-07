@@ -410,9 +410,9 @@ describe('threeRenderer labels', () => {
     h.frames.run(3)
     expect(built).not.toHaveBeenCalled()
     // The camera moves: built again, once for the new view, then idle again. (A hand on the controls wakes the
-    // loop as it moves the camera; here a hover does.)
+    // loop as it moves the camera; here a frame asked for does: a hover handed the one there is, none, wakes nothing.)
     cameraOf().position.x += 3
-    r.setHovered(null)
+    r.requestFrame()
     h.frames.step()
     expect(built).toHaveBeenCalled()
     built.mockClear()

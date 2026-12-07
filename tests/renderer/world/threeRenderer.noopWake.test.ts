@@ -249,6 +249,61 @@ describe('A2.1: from a rest with the loop asleep, a setter handed the value it h
     }
   })
 
+  it('the notes keep the latest 500 calls, oldest dropped first', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const r = made()
+    try {
+      for (let i = 0; i < 600; i++) r.setLabelScale(1 + (i + 1) / 1000)
+      const kept = notes(r)
+      expect(kept).toHaveLength(500)
+      expect(kept.every((n) => n.what === 'setLabelScale' && n.changed)).toBe(true)
+      expect(notes(r)).not.toBe(notes(r)) // a copy each time
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("a call made while another is being run (a panel's box read calling back) is noted once, as the outer call", () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const r = made()
+    const el = document.createElement('div')
+    try {
+      r.setPanels([el])
+      asleep() // a frame measured the panel's box
+      const from = notes(r).length
+      let inner = 0
+      el.getBoundingClientRect = (): DOMRect => {
+        inner++
+        r.requestFrame()
+        return new DOMRect(10 + inner, 10, 50, 50)
+      }
+      r.setPanels([el]) // the same panel again: its box is read (and has moved) inside the call
+      expect(inner).toBeGreaterThan(0)
+      expect(notes(r).slice(from).map((n) => `${n.what} ${n.changed}`)).toEqual(['setPanels true'])
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('before any draw, the first setExploded(null) sets the fog for the overview (a change), the second finds it set (none)', () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    resizeHost(h.host, 800, 600)
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, quality: 'flat', reducedMotion: true })
+    try {
+      r.setExploded(null)
+      r.setExploded(null)
+      expect(notes(r).map((n) => `${n.what} ${n.changed}`)).toEqual(['setExploded true', 'setExploded false'])
+    } finally {
+      r.dispose()
+    }
+  })
+
   it('static: no product code reads the wake notes; only the renderer writes them, the viewer and the e2e probe pass them on', () => {
     const root = join(__dirname, '../../../src')
     const files: string[] = []
