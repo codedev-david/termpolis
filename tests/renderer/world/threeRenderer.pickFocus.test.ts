@@ -765,26 +765,35 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     r.dispose()
   })
 
-  it('a new layout, an explode or a new framing searches again', async () => {
+  it('a new layout, an explode or a new framing searches again: a layout or an explode at the settle (a resize never searches), a framing at once', async () => {
     const n = searches()
     const { r, resized } = await open()
-    n.count()
-    r.draw(smallCity(), smallText(), false) // the city laid out again
-    resized(700, 600)
-    expect(n.count()).toBeGreaterThan(0)
-    resized(720, 600)
-    expect(n.count()).toBe(0)
-    r.setExploded('a')
-    resized(740, 600)
-    expect(n.count()).toBeGreaterThan(0)
-    r.setExploded(null)
-    resized(760, 600)
-    expect(n.count()).toBeGreaterThan(0)
-    await r.frame(['e1'], true)
-    expect(n.count()).toBeGreaterThan(0)
-    resized(780, 600)
-    expect(n.count()).toBe(0)
-    r.dispose()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      n.count()
+      // Round 13 (LR13-5): a resize only re-aims, and the settle's check searches once the size holds, with no look kept.
+      const held = (w: number): number => {
+        resized(w, 600)
+        expect(n.count(), `${w}: the resize`).toBe(0)
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
+        return n.count()
+      }
+      r.draw(smallCity(), smallText(), false) // the city laid out again (the framing landed: nothing asked again)
+      expect(n.count()).toBe(0)
+      expect(held(700)).toBeGreaterThan(0)
+      expect(held(720)).toBe(0)
+      r.setExploded('a')
+      expect(held(740)).toBeGreaterThan(0)
+      r.setExploded(null)
+      expect(held(760)).toBeGreaterThan(0)
+      await r.frame(['e1'], true)
+      expect(n.count()).toBeGreaterThan(0)
+      expect(held(780)).toBe(0)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
   })
 
   /** The tower that stands behind the close-up's first look, where a line card grown to 380x420 re-aims the camera: in front of p. */
