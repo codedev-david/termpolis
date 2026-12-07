@@ -194,6 +194,8 @@ const api: TermpolisAPI = {
     ipcRenderer.invoke('app-log:path'),
   writeAppLog: (level, message) =>
     ipcRenderer.send('app-log:append', { level, message }),
+  reportStartupPainted: (report) =>
+    ipcRenderer.send('startup:painted', report),
 
   // Git operations
   gitFindRoot: (cwd) =>

@@ -654,6 +654,8 @@ export interface TermpolisAPI {
   appLogPath: () => Promise<IpcResponse<string | null>>
   /** Fire-and-forget: pushes one renderer-side line into the same log as main's. */
   writeAppLog: (level: AppLogLevel, message: string) => void
+  /** Fire-and-forget, once per page load: the first frame is on screen (ms from navigation start), for app.log's `[startup]` line. */
+  reportStartupPainted: (report: { script: number; paint: number }) => void
 
   // Git operations
   gitFindRoot: (cwd: string) => Promise<IpcResponse<string | null>>

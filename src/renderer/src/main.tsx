@@ -13,6 +13,9 @@ import App from './App'
 import { seedAutoDefault } from './lib/autoModel'
 import { applyRouterSettings } from './lib/messageRoute'
 
+// When this entry script started running, in ms from the page's navigation start (for app.log's `[startup]` line).
+const scriptStartedAt = performance.now()
+
 // Mirror this side's console into the app log BEFORE anything else runs, so a failure
 // during the very first render still ends up somewhere a user can read it (Ctrl+Shift+O).
 // Sentry only sees crashes, and only with crash reports on and a DSN configured; this sees
@@ -39,3 +42,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </ErrorBoundary>
   </React.StrictMode>
 )
+
+// Two frames on, React's first render is on screen: tell main, which completes this launch's `[startup]` line
+// in app.log (src/main/startupTiming.ts) with how long the page took to get here.
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  window.termpolis?.reportStartupPainted?.({ script: scriptStartedAt, paint: performance.now() })
+}))
