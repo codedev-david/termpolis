@@ -1,6 +1,6 @@
 import { useCallback, useRef } from 'react'
 import { useTerminalStore } from '../../store/terminalStore'
-import { TerminalPane } from '../TerminalPane/TerminalPane'
+import { TerminalSlot } from '../TerminalHosts/TerminalHosts'
 import { SplitDivider } from './SplitDivider'
 import { paneMinPx } from '../../lib/splitRatio'
 import { extractBuffer, generateFilename } from '../../lib/exportTerminal'
@@ -42,12 +42,6 @@ function TerminalPaneWrapper({ terminalId }: { terminalId: string }) {
     (direction: SplitDirection) => { void splitPane(terminalId, direction) },
     [terminalId]
   )
-
-  // Stable split callbacks. Passing `() => handleSplit(...)` inline recreated these every render, so
-  // the memoized TerminalPane saw new props each time and re-rendered on every store write — undoing
-  // the memo in split view. handleSplit is already useCallback'd, so these are cheap to stabilise.
-  const handleSplitRight = useCallback(() => handleSplit('vertical'), [handleSplit])
-  const handleSplitDown = useCallback(() => handleSplit('horizontal'), [handleSplit])
 
   if (!terminal) return null
 
@@ -95,19 +89,8 @@ function TerminalPaneWrapper({ terminalId }: { terminalId: string }) {
       </div>
       {/* Terminal */}
       <div className="flex-1 min-h-0 overflow-hidden relative">
-        <TerminalPane
-          terminalId={terminal.id}
-          terminalName={terminal.name}
-          shellType={terminal.shellType}
-          cwd={terminal.cwd}
-          isVisible={true}
-          fontSize={terminal.fontSize}
-          theme={terminal.theme}
-          fontFamily={terminal.fontFamily}
-          onTerminalReady={handleTerminalReady}
-          onSplitRight={handleSplitRight}
-          onSplitDown={handleSplitDown}
-        />
+        {/* The pane lives in TerminalHosts (kept alive across view switches); this is where split view shows it. */}
+        <TerminalSlot terminalId={terminal.id} visible split onTerminalReady={handleTerminalReady} />
       </div>
     </div>
   )

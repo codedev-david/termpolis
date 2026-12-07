@@ -54,6 +54,8 @@ vi.mock('../../../src/renderer/src/store/terminalStore', () => ({
 }))
 
 import { PaneRenderer } from '../../../src/renderer/src/components/SplitView/PaneRenderer'
+// The pane itself lives in TerminalHosts (TYPEP95-2 keep-alive); PaneRenderer renders the slot it is shown in.
+import { TerminalHosts } from '../../../src/renderer/src/components/TerminalHosts/TerminalHosts'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -115,7 +117,7 @@ describe('PaneRenderer', () => {
 
   it('renders the TerminalPane component with correct terminalId', () => {
     const node: PaneNode = { type: 'terminal', terminalId: 't1' }
-    render(<PaneRenderer node={node} />)
+    render(<><PaneRenderer node={node} /><TerminalHosts /></>)
     expect(screen.getByTestId('terminal-pane-t1')).toBeInTheDocument()
   })
 
@@ -321,7 +323,7 @@ describe('PaneRenderer', () => {
   })
 
   it('splits from the pane right-click menu the same way as the header buttons', async () => {
-    render(<PaneRenderer node={{ type: 'terminal', terminalId: 't1' }} />)
+    render(<><PaneRenderer node={{ type: 'terminal', terminalId: 't1' }} /><TerminalHosts /></>)
     capturedSplitRight!()
     await vi.waitFor(() => expect(mockSplitTerminal).toHaveBeenCalledWith('t1', 'vertical', expect.any(String)))
     capturedSplitDown!()
@@ -473,7 +475,7 @@ describe('PaneRenderer', () => {
 
   it('export works after terminal is ready via onTerminalReady', () => {
     const node: PaneNode = { type: 'terminal', terminalId: 't1' }
-    render(<PaneRenderer node={node} />)
+    render(<><PaneRenderer node={node} /><TerminalHosts /></>)
 
     // Simulate terminal becoming ready via the captured callback
     if (capturedTerminalReady) {

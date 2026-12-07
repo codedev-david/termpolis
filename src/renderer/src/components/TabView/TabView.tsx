@@ -1,6 +1,6 @@
 import { useShallow } from 'zustand/react/shallow'
 import { useTerminalStore } from '../../store/terminalStore'
-import { TerminalPane } from '../TerminalPane/TerminalPane'
+import { TerminalSlot } from '../TerminalHosts/TerminalHosts'
 
 export function TabView() {
   // Select only what we render. A bare useTerminalStore() re-runs this on EVERY store write —
@@ -19,18 +19,9 @@ export function TabView() {
 
   return (
     <div className="relative w-full h-full">
+      {/* The panes live in TerminalHosts (kept alive across view switches); a tab only says where, and whether shown. */}
       {terminals.filter(t => !t.hidden).map(t => (
-        <TerminalPane
-          key={t.id}
-          terminalId={t.id}
-          terminalName={t.name}
-          shellType={t.shellType}
-          cwd={t.cwd}
-          isVisible={t.id === activeTerminalId}
-          fontSize={t.fontSize}
-          theme={t.theme}
-          fontFamily={t.fontFamily}
-        />
+        <TerminalSlot key={t.id} terminalId={t.id} visible={t.id === activeTerminalId} />
       ))}
     </div>
   )
