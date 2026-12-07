@@ -17,7 +17,7 @@ import { dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, quitA
 import { makeRepo, PROJECT_FILES, removeDirs } from './helpers/world'
 import { toolbarControl } from './helpers/worldToolbar'
 import {
-  CONTEXT_RECORD_SCRIPT, GPU_SPOOF_SCRIPT, glPanes, liveContexts, loseContext, readContexts, spoofAnswers,
+  CONTEXT_RECORD_SCRIPT, GPU_SPOOF_SCRIPT, glPanes, liveContexts, loseContext, probeWorkers, readContexts, spoofAnswers,
   startBlankWatch, stopBlankWatch, type RecordedContext,
 } from './helpers/webglHarness'
 
@@ -538,8 +538,10 @@ test.describe('WebGL contexts', () => {
   test('twenty terminals mounting make one hardware probe context between them', async () => {
     const { page } = await launch('probes', { terminals: 20 })
     await activateWorkspace(page, 20)
+    // The probe asks in a worker (webglProbe.worker.ts), one context there: the page itself makes none.
     const probes = (await readContexts(page)).filter((c) => c.kind === 'probe')
-    expect(probes.length, 'one probe context').toBe(1)
+    expect(probes.length, 'no probe context on the page').toBe(0)
+    expect(await probeWorkers(page), 'one probe worker, so one probe context').toBe(1)
   })
 
   test('demotion: a focused pane past the 12 takes WebGL, and the pane it pushes out goes to the DOM with no blank frame and its scrollback, cursor and selection kept', async () => {

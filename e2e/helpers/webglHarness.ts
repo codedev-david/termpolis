@@ -22,7 +22,7 @@ export const SPOOF_RENDERER = 'ANGLE (Termpolis e2e GPU, Direct3D11)'
 
 export const GPU_SPOOF_SCRIPT = `(() => {
   if (window.__webglSpoof) return
-  const state = { answers: 0 }
+  const state = { answers: 0, probeWorkers: 0 }
   window.__webglSpoof = state
   const UNMASKED_RENDERER = 0x9246
   for (const proto of [window.WebGLRenderingContext && WebGLRenderingContext.prototype, window.WebGL2RenderingContext && WebGL2RenderingContext.prototype]) {
@@ -31,6 +31,26 @@ export const GPU_SPOOF_SCRIPT = `(() => {
     proto.getParameter = function (name) {
       if (name === UNMASKED_RENDERER) { state.answers++; return ${JSON.stringify(SPOOF_RENDERER)} }
       return original.call(this, name)
+    }
+  }
+  // The app asks the hardware question in a worker (src/renderer/src/lib/webglProbe.worker.ts, BUILDFLAKE/OPENHANG),
+  // where this page's prototypes do not reach: its reply's renderer name is answered here instead, as gpuStuck.ts
+  // holds the same reply. A reply with no WebGL2 context (renderer null) is passed on as it came.
+  const Base = window.Worker
+  if (!Base) return
+  window.Worker = class extends Base {
+    constructor(url, options) {
+      super(url, options)
+      if (!/webglProbe/i.test(String(url))) return
+      state.probeWorkers++
+      let onmessage = null
+      Object.defineProperty(this, 'onmessage', { configurable: true, get: () => onmessage, set: (fn) => { onmessage = fn } })
+      Base.prototype.addEventListener.call(this, 'message', (e) => {
+        let data = e.data
+        if (data && typeof data === 'object' && typeof data.renderer === 'string') { state.answers++; data = { ...data, renderer: ${JSON.stringify(SPOOF_RENDERER)} } }
+        else if (typeof data === 'string') { state.answers++; data = ${JSON.stringify(SPOOF_RENDERER)} }
+        if (typeof onmessage === 'function') onmessage.call(this, new MessageEvent('message', { data }))
+      })
     }
   }
 })()`
@@ -209,6 +229,11 @@ export function liveContexts(all: RecordedContext[]): RecordedContext[] {
 /** How many times the spoof answered the renderer query: above zero proves it was in the page. */
 export async function spoofAnswers(page: Page): Promise<number> {
   return page.evaluate(() => (window as unknown as { __webglSpoof?: { answers: number } }).__webglSpoof?.answers ?? -1)
+}
+
+/** How many hardware probe workers the page started (each makes one context, on an OffscreenCanvas). */
+export async function probeWorkers(page: Page): Promise<number> {
+  return page.evaluate(() => (window as unknown as { __webglSpoof?: { probeWorkers: number } }).__webglSpoof?.probeWorkers ?? -1)
 }
 
 /** Lose a recorded context with WEBGL_lose_context; restore it after restoreAfterMs, or never (null). */
