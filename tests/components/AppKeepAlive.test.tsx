@@ -301,6 +301,28 @@ describe('App keep-alive: a pane is moved between views, never rebuilt (TYPEP95-
     expect.soft(h.resizes.some((r) => r.id === 't1' && r.cols > 2)).toBe(true)
   })
 
+  it('a pane parked again before its show-fit runs does not fit or resize its pty', async () => {
+    render(<App />)
+    await settle(50)
+    await act(async () => {
+      useTerminalStore.setState({
+        terminals: [terminal('t1')] as never,
+        activeTerminalId: 't1', viewMode: 'tabs', paneTree: null, showSettings: false,
+      })
+    })
+    await settle()
+    await act(async () => { useTerminalStore.getState().setShowSettings(true) })
+    await settle()
+    // Shown (the visibility effect queues its fit) and parked again in the same task, before that fit runs.
+    act(() => { useTerminalStore.getState().setShowSettings(false) })
+    act(() => { useTerminalStore.getState().setShowSettings(true) })
+    h.parkedPhase = true
+    await settle(300)
+    h.parkedPhase = false
+    expect(document.querySelector('[data-terminal-parking]')?.contains(paneOf('t1'))).toBe(true)
+    expect(h.resizes.filter((r) => r.parked)).toEqual([])
+  })
+
   it('closing a terminal unmounts its pane, gives up its lease and removes its host', async () => {
     render(<App />)
     await settle(50)

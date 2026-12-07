@@ -77,8 +77,7 @@ export function TerminalSlot({ terminalId, visible, split = false, onTerminalRea
   onReady.current = onTerminalReady
 
   useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
+    const el = ref.current as HTMLDivElement // set by the commit this layout effect runs in
     const host = hostFor(terminalId)
     el.appendChild(host)
     slots.set(terminalId, { el, visible, split, placement: ++placements, onReady })
@@ -146,7 +145,7 @@ export function TerminalHosts() {
       el.setAttribute('inert', '')
       parking = el
       for (const host of hosts.values()) if (!host.parentElement) el.appendChild(host)
-    } else if (parking) {
+    } else {
       parking = null
     }
   }, [])
