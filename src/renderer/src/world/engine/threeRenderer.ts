@@ -726,6 +726,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       controls.target.set(pose.target[0], pose.target[1], pose.target[2])
       controls.update()
       poseSet()
+      // Put between frames (an instant flight, a flight landed, the overview after a resize), the camera is tiered at
+      // once: a pick before the next frame picks what the camera there shows (world-hang :127, a new world's overview
+      // after the selection was cleared at the camera before it). In a frame, the frame's own retier does it.
+      if (!drawing) retier()
     },
     // A drag's glide (OrbitControls damping) is spent at once, where the camera is now (spendGlide), and the camera
     // stands where the rig put it.
