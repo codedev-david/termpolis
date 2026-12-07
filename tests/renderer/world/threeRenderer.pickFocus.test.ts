@@ -146,6 +146,78 @@ describe('threeRenderer pick', () => {
     r.dispose()
   })
 
+  // Every other writer, outside a frame, of what the tier is worked out from (the camera's distance over the overview's,
+  // and the parts asked for): the hand (the wheel, through OrbitControls and through the fix below a ratio of 1), a panel's
+  // change and a resize (the overview fitted again, a camera moved by hand left where it is), and a new world drawn.
+  const wheel = (r: ThreeRenderer, deltaY: number): void => {
+    r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true, clientX: 400, clientY: 300 }))
+  }
+  it.each([1, 0.9])('a camera the hand moves between frames (the wheel, at a ratio of %s) is tiered at once: no building is picked on the bare canvas (world-hang :127)', (dpr) => {
+    vi.stubGlobal('devicePixelRatio', dpr)
+    const r = drawn()
+    look(r, [-6, 22, 30], [-6, 5, 0])
+    r.setSelected(null)
+    expect(r.drawnCounts().tier).toBe('buildings')
+    for (let i = 0; i < 100; i++) wheel(r, 100) // out to the furthest the controls allow, past the overview
+    expect(r.drawnCounts().tier).toBe('districts')
+    expect(pickAt(r, topFloor('a'))).toEqual({ kind: 'district', id: 'd1' })
+    h.frames.step()
+    expect(r.drawnCounts().tier).toBe('districts')
+    expect(pickAt(r, topFloor('a'))).toEqual({ kind: 'district', id: 'd1' })
+    r.dispose()
+  })
+
+  it('a panel that changes the overview between frames retiers a camera moved by hand at once', () => {
+    const r = drawn()
+    r.setSelected(null)
+    atRatio(r, h.frames, 0.8)
+    expect(r.drawnCounts().tier).toBe('districts')
+    r.setRightReserve(400, 400) // the city fitted to half the width: its overview stands further back
+    const now = r.drawnCounts().tier
+    expect(now).not.toBe('districts')
+    h.frames.step()
+    expect(r.drawnCounts().tier).toBe(now)
+    r.dispose()
+  })
+
+  it('a resize that changes the overview between frames retiers a camera moved by hand at once', () => {
+    let observed: ((entries?: Array<{ target: Element }>) => void) | null = null
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: (entries?: Array<{ target: Element }>) => void) { observed = cb }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    const r = drawn()
+    r.setSelected(null)
+    atRatio(r, h.frames, 0.8)
+    expect(r.drawnCounts().tier).toBe('districts')
+    resizeHost(h.host, 300, 600) // the city fitted to a narrow view: its overview stands further back
+    boxCanvas(r.canvas, 300, 600)
+    ;(observed as unknown as (entries?: Array<{ target: Element }>) => void)([{ target: h.host }])
+    const now = r.drawnCounts().tier
+    expect(now).not.toBe('districts')
+    h.frames.step()
+    expect(r.drawnCounts().tier).toBe(now)
+    r.dispose()
+  })
+
+  it('a wider world drawn between frames retiers a camera moved by hand at once', () => {
+    const r = drawn()
+    r.setSelected(null)
+    atRatio(r, h.frames, 0.8)
+    expect(r.drawnCounts().tier).toBe('districts')
+    const wide = smallCity()
+    wide.districts.push(district('d3', [240, 0, 0], 16))
+    wide.buildings.push(bldg('f', [240, 0, 0], { floors: 1, height: 4 }))
+    r.draw(wide, smallText(), false) // its overview stands further back
+    const now = r.drawnCounts().tier
+    expect(now).not.toBe('districts')
+    h.frames.step()
+    expect(r.drawnCounts().tier).toBe(now)
+    r.dispose()
+  })
+
   it('a planned part on no district stays drawn and pickable from far away: a linked build world (round 3 A)', () => {
     // Drawn: its group is shown and a mesh in it (its block, or its floors nearer in) is too.
     const shown = (world: THREE.Object3D, id: string): boolean => {
