@@ -176,9 +176,10 @@ export function registerWebglMember(id: string, member: WebglMember): WebglHandl
       const wait = LOST_BACKOFF_MS[entry.losses]
       entry.losses++
       if (wait !== undefined) {
+        // No live() check: every path that drops or replaces this entry clears this timer first, so it fires only live.
         entry.waiting = setTimeout(() => {
           entry.waiting = null
-          if (live()) rebalance()
+          rebalance()
         }, wait)
       }
       rebalance()

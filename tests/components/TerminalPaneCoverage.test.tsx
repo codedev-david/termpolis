@@ -88,6 +88,8 @@ const H = vi.hoisted(() => {
     // its context and hear a loss at once. Off: the mock has none, as an addon built without them would.
     webglInternals: { on: false },
     loseCalls: [] as string[],
+    // The members TerminalPane hands the GPU budget, in order: the release/acquire contract is tested on them directly.
+    webglPanes: [] as { acquire: () => void; release: () => void }[],
     findNext: vi.fn(),
     findPrevious: vi.fn(),
     clearDecorations: vi.fn(),
@@ -148,6 +150,17 @@ vi.mock('@xterm/addon-webgl', () => ({
     H.webglAddons.push(this)
   },
 }))
+// The real budget, with each pane's member kept so a test can call it as the budget would.
+vi.mock('../../src/renderer/src/lib/webglBudget', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/renderer/src/lib/webglBudget')>()
+  return {
+    ...actual,
+    registerWebglPane: (id: string, pane: { acquire: () => void; release: () => void }) => {
+      H.webglPanes.push(pane)
+      return actual.registerWebglPane(id, pane)
+    },
+  }
+})
 vi.mock('@xterm/addon-unicode11', () => ({
   Unicode11Addon: function (this: any) {
     this.dispose = vi.fn()
@@ -402,6 +415,7 @@ beforeEach(() => {
   H.webglThrows.on = false
   H.webglInternals.on = false
   H.loseCalls.length = 0
+  H.webglPanes.length = 0
   // The GL probe keeps its answer across panes; each test stubs its own GPU, so each starts from none.
   forgetHardwareWebgl()
   H.lastTerminalOptions = null
@@ -819,6 +833,47 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         H.webglAddons[0].loseExt.loseContext.mockImplementation(() => { throw new Error('already lost') })
         unmount()
         expect(H.webglAddons[0].dispose).toHaveBeenCalledTimes(1)
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    // release() is idempotent: a second call (the budget's, after the pane already let the context go) does nothing.
+    it('a second release does nothing: no throw, no second loseContext, no second dispose', () => {
+      const spy = stubWebgl({ renderer: 'NVIDIA GeForce RTX 4090' })
+      H.webglInternals.on = true
+      try {
+        render(<TerminalPane {...defaultProps} />)
+        expect(H.webglPanes).toHaveLength(1)
+        const pane = H.webglPanes[0]
+        pane.release()
+        expect(H.loseCalls).toEqual(['loseContext', 'dispose'])
+        expect(() => pane.release()).not.toThrow()
+        expect(H.loseCalls).toEqual(['loseContext', 'dispose'])
+        expect(H.webglAddons[0].loseExt.loseContext).toHaveBeenCalledTimes(1)
+        expect(H.webglAddons[0].dispose).toHaveBeenCalledTimes(1)
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    it('acquire after release loads a fresh addon', () => {
+      const spy = stubWebgl({ renderer: 'NVIDIA GeForce RTX 4090' })
+      H.webglInternals.on = true
+      try {
+        render(<TerminalPane {...defaultProps} />)
+        const pane = H.webglPanes[0]
+        const first = H.webglAddons[0]
+        pane.release()
+        pane.acquire()
+        expect(H.webglAddons).toHaveLength(2)
+        expect(H.webglAddons[1]).not.toBe(first)
+        expect(H.term.loadAddon).toHaveBeenLastCalledWith(H.webglAddons[1])
+        expect(H.webglAddons[1].dispose).not.toHaveBeenCalled()
+        // The fresh addon is the one a later release frees.
+        pane.release()
+        expect(H.webglAddons[1].loseExt.loseContext).toHaveBeenCalledTimes(1)
+        expect(H.webglAddons[1].dispose).toHaveBeenCalledTimes(1)
       } finally {
         spy.mockRestore()
       }
