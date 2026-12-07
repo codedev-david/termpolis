@@ -35,6 +35,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { execFileSync as szExec } from 'child_process'
+import { fileURLToPath as szUrlPath } from 'url'
 import { createHash as szHash } from 'crypto'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { waitWebglAnswer } from './helpers/world'
@@ -1619,7 +1620,9 @@ test.describe.serial('Lumopolis at every screen size', () => {
     trace.on('Tracing.dataCollected', (e) => { traced.push(...(e.value as unknown as TraceEvent[])) })
     // Whether the trace lost events (its buffer full): it may have dropped any task or wait, which the drag fails.
     const traceDone = new Promise<boolean>((resolve) => trace.once('Tracing.tracingComplete', (e) => resolve(!!(e as { dataLossOccurred?: boolean }).dataLossOccurred)))
-    await trace.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: DRAG_TRACE } } as never)
+    // SZCOLD DIAG (DRAG-RESID, LEAD ruling 2026-12-07, never lands): the renderer's stacks and V8 samples too, the page's
+    // CDP session only (never the main process).
+    await trace.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: [...DRAG_TRACE, 'disabled-by-default-devtools.timeline.stack', 'disabled-by-default-v8.cpu_profiler'] } } as never)
     // The page's marker for this drag (look plan A2.1 note (10), Round 6, approved 2026-11-28): a name of its own, its
     // \`:from\` measure named in a task of its own once the trace runs, from an instant to the same instant, before the
     // first move, and its \`:to\` measure from that instant to the drag's end, named last. The thread that names both is
@@ -1686,6 +1689,30 @@ test.describe.serial('Lumopolis at every screen size', () => {
     await trace.detach().catch(() => {})
     const verdict = dragVerdict({ events: traced, resizes: after.resizes, resizeCount: after.resizeCount, tasks: after.tasks, fits: named, widestGap: gap, platform: process.platform, marker, dataLoss })
     const { own, others, fits } = verdict
+    {
+      // SZCOLD DIAG: the drag's trace saved as an artifact (Chrome trace format), with the bundles its samples name, and
+      // each long task's start from the first move.
+      const szDir = test.info().outputPath('drag-trace')
+      fs.mkdirSync(szDir, { recursive: true })
+      const szUrls = new Set<string>()
+      for (const e of traced) {
+        const nodes = (e as unknown as { args?: { data?: { cpuProfile?: { nodes?: Array<{ callFrame?: { url?: string } }> } } } }).args?.data?.cpuProfile?.nodes ?? []
+        for (const n of nodes) { const u = n.callFrame?.url ?? ''; if (/\.js(\?|$)/.test(u) && !u.startsWith('node:')) szUrls.add(u) }
+      }
+      const szScripts: Record<string, string> = {}
+      let szK = 0
+      for (const u of [...szUrls].slice(0, 30)) {
+        try {
+          const p = u.startsWith('file:') ? szUrlPath(u.split('?')[0]) : path.join(process.cwd(), 'out', 'renderer', decodeURIComponent(new URL(u).pathname))
+          const name = `script-${szK++}-${path.basename(p)}`
+          fs.copyFileSync(p, path.join(szDir, name))
+          szScripts[u] = name
+        } catch (err) { szScripts[u] = `unread: ${String(err).slice(0, 200)}` }
+      }
+      fs.writeFileSync(path.join(szDir, 'trace.json'), JSON.stringify({ traceEvents: traced, metadata: { marker, firstMove: after.moves[0], upAt: after.upAt, tasks: after.tasks, scripts: szScripts, dataLoss } }))
+      console.log(`[world-responsive] SZDIAG trace saved: ${traced.length} events, ${Object.values(szScripts).filter((v) => !v.startsWith('unread')).length} of ${szUrls.size} scripts, marker ${marker}, events lost ${dataLoss}`)
+      console.log(`[world-responsive] SZDIAG long tasks from the first move (start ms +wall, own): ${after.tasks.map((t, k) => `#${k + 1} ${(t.start - after.moves[0]).toFixed(1)}+${t.ms.toFixed(0)} own ${own.tasks[k] ? own.tasks[k].own.toFixed(1) : '?'}${t.fit ? ' fit' : ''}`).join(', ') || 'none'}; mouse-up at ${(after.upAt - after.moves[0]).toFixed(1)}`)
+    }
     const show = (xs: Array<{ wall: number }>): string => xs.map((x) => x.wall.toFixed(0)).join(', ') || 'none'
     const pairs = (xs: OwnTime[], over: number): string => xs.filter((x) => x.wall > over).map((x) => `${x.wall.toFixed(1)}/${x.own.toFixed(1)}${x.waited >= 0.05 ? ` (${x.waited.toFixed(1)} waited)` : ''}${x.matched ? '' : ' (not traced)'}${x.by && x.own >= 4 ? ` [in ${x.by}]` : ''}`).join(', ') || 'none'
     const threads = (xs: OwnTime[]): string => xs.map((x) => `${x.wall.toFixed(0)}/${x.cpu.toFixed(0)}${x.waited >= 0.5 ? ` (${x.waited.toFixed(0)} waited, ${x.gpu.toFixed(0)} on the GPU)` : ''}${x.matched ? '' : ' (not traced)'}`).join(', ') || 'none'
