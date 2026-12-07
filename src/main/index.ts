@@ -333,7 +333,7 @@ import { configureConversationIngest, getIngestRuntime, makeDrainRun, passResult
 import { noteTyping, whenTypingQuiet } from './typingQuiet'
 import { runCodeIngest, discoverRepoFiles } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, codeExplore, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef } from './codeGraph'
+import { initCodeGraph, loadCodeGraphInBackground, buildCodeGraph, reindexWatchedChange, fileSymbols, codeExplore, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef } from './codeGraph'
 import { ensureRepoWatch, stopRepoWatches, fsBackedWatchDeps } from './codeWatch'
 import { watch as fsWatch, promises as fsPromises } from 'fs'
 import { initAnomalyLog, getAnomalies, anomalyCount } from './memoryAnomalyLog'
@@ -3769,7 +3769,11 @@ ipcMain.handle('app-log:path', async () => ok(appLogFilePath()))
 // Renderer-side console lines. `on`, not `handle`: a log line that makes the caller
 // await a round trip would put IPC latency inside every console.log in the app.
 // The renderer's first frame reached the screen: completes this launch's `[startup]` line (startupTiming.ts).
-ipcMain.on('startup:painted', (_e, report) => startupTimer.painted(report))
+ipcMain.on('startup:painted', (_e, report) => {
+  startupTimer.painted(report)
+  // The persisted code graphs load now that the window is on screen, one file per turn (see initCodeGraph).
+  void loadCodeGraphInBackground()
+})
 
 ipcMain.on('app-log:append', (_e, payload) => {
   const message = typeof payload?.message === 'string' ? payload.message : String(payload?.message ?? '')
@@ -4892,7 +4896,7 @@ async function semanticPoolOptions(
       }
       return scan
     })
-    initCodeGraph(app.getPath('userData')) // native code graph: load any persisted structural graph
+    initCodeGraph(app.getPath('userData'), { defer: true }) // native code graph: lists the persisted graphs; they load after the first paint
     // Warm the embedder shortly after startup so the FIRST recall isn't a cold model-load spike (was
     // ~2.8 s in the field). Since v1.26.0 the embedder lives in the memory utilityProcess, so the load
     // is OFF the main thread — it can no longer stall first keystrokes and needn't wait the old ~20 s;

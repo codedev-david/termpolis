@@ -25,7 +25,11 @@
     <title>Termpolis</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!--
+      Until the app's script has loaded and React has drawn its first frame, the window shows the title bar's
+      outline (and can be dragged by it) instead of a plain dark rectangle. React's first render replaces it.
+    -->
+    <div id="root"><div style="height:40px;background:#1a1a1a;border-bottom:1px solid #3c3c3c;-webkit-app-region:drag"></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

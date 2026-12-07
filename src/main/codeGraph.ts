@@ -100,13 +100,28 @@ function newState(): GraphState {
 let dir: string | null = null
 const graphs = new Map<string, GraphState>()
 let activeKey = ''
+/** Persisted graph files listed by initCodeGraph and not read yet (1.64.5: they load after the first paint). */
+let pendingFiles: Array<{ key: string; file: string }> = []
+/** Bumped by every initCodeGraph, so a background load from before a reload stops. */
+let loadGeneration = 0
 
 /** The repo key for a root path (stable, full-path derived). Empty string = the default graph. */
 export function graphKeyForRoot(root: string): string {
   return projectKeyOf(root) ?? ''
 }
 
+/** Every use of the graph goes through here first: whatever initCodeGraph listed and the background load has not
+ *  read yet is read now, so no query, build or save sees a half-loaded graph, and a build never has an old file
+ *  loaded over the graph it just made. */
+function finishLoad(): void {
+  while (pendingFiles.length) loadGraphFile(pendingFiles.shift()!)
+}
+
 function stateFor(key?: string): GraphState {
+  finishLoad()
+  return slotFor(key)
+}
+function slotFor(key?: string): GraphState {
   const k = key ?? activeKey
   let s = graphs.get(k)
   if (!s) {
@@ -117,7 +132,10 @@ function stateFor(key?: string): GraphState {
 }
 /** States to READ for a query: ALL_REPOS → every graph; else the one (active/explicit). */
 function readStates(key?: string): GraphState[] {
-  if (key === ALL_REPOS) return [...graphs.values()]
+  if (key === ALL_REPOS) {
+    finishLoad()
+    return [...graphs.values()]
+  }
   return [stateFor(key)]
 }
 
@@ -178,11 +196,20 @@ function removeFile(st: GraphState, file: string): void {
   st.fileImports.delete(file)
 }
 
-/** Load persisted graphs from `d`: the default `code-graph.json` plus every `code-graph-<key>.json`. */
-export function initCodeGraph(d: string): void {
+/** Load the persisted graphs in `d`: the default `code-graph.json` plus every `code-graph-<key>.json`.
+ *
+ *  `defer` (the launch only) lists them without reading them. Reading them was the biggest single block between
+ *  creating the window and its page loading (David's 20 graphs, 26 MB: ~960 ms), so at launch they load after the
+ *  first paint (loadCodeGraphInBackground), or at once on the first use of the graph if that comes sooner. A
+ *  reload (a Memory import) reads them at once, as before: a save from before the reload may still be under way,
+ *  and a graph read later could be the file that save wrote rather than the one the import put there. At launch
+ *  no save can be under way: every save loads the graphs first. */
+export function initCodeGraph(d: string, opts: { defer?: boolean } = {}): void {
   dir = d
   graphs.clear()
   activeKey = ''
+  pendingFiles = []
+  loadGeneration++
   let names: string[] = []
   try {
     names = fs.readdirSync(d)
@@ -192,25 +219,46 @@ export function initCodeGraph(d: string): void {
   removeStaleGraphTemps(d, names) // temp files saves left before this process started (1.63.5)
   for (const name of names) {
     const m = GRAPH_FILE_RE.exec(name)
-    if (!m) continue
-    const key = m[1] ?? ''
-    const file = path.join(d, name)
-    try {
-      // A code-graph JSON past the V8 string limit would fatal the process on read (uncatchably —
-      // this try/catch could NOT save it); skip it as if corrupt, and a later re-index rebuilds it.
-      if (fs.statSync(file).size > MAX_SINGLE_STRING_BYTES) continue
-      const data = JSON.parse(fs.readFileSync(file, 'utf8')) as {
-        symbols?: SymbolRec[]
-        imports?: Array<[string, string[]]>
-      }
-      const st = stateFor(key)
-      for (const s of data.symbols ?? []) addSymbolRec(st, s)
-      for (const [f, specs] of data.imports ?? []) st.fileImports.set(f, specs)
-      rebuildEdges(key)
-    } catch {
-      /* skip a corrupt graph file */
-    }
+    if (m) pendingFiles.push({ key: m[1] ?? '', file: path.join(d, name) })
   }
+  if (!opts.defer) finishLoad()
+}
+
+/** Read one persisted graph into its slot; a corrupt, missing or oversized file is skipped. */
+function loadGraphFile({ key, file }: { key: string; file: string }): void {
+  try {
+    // A code-graph JSON past the V8 string limit would fatal the process on read (uncatchably —
+    // this try/catch could NOT save it); skip it as if corrupt, and a later re-index rebuilds it.
+    if (fs.statSync(file).size > MAX_SINGLE_STRING_BYTES) return
+    const data = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      symbols?: SymbolRec[]
+      imports?: Array<[string, string[]]>
+    }
+    const st = slotFor(key)
+    for (const s of data.symbols ?? []) addSymbolRec(st, s)
+    for (const [f, specs] of data.imports ?? []) st.fileImports.set(f, specs)
+    rebuildEdgesIn(st)
+  } catch {
+    /* skip a corrupt graph file */
+  }
+}
+
+/** Read the graphs initCodeGraph listed, one file per event-loop turn, so the main thread (which pumps every
+ *  terminal) is given back between files. Called once the window has painted; returns at once, before reading
+ *  anything. A reload (initCodeGraph) stops it, and any use of the graph meanwhile reads the rest itself. */
+export async function loadCodeGraphInBackground(): Promise<void> {
+  const generation = loadGeneration
+  while (pendingFiles.length) {
+    await yieldToEventLoop()
+    if (generation !== loadGeneration) return
+    const next = pendingFiles.shift()
+    if (next) loadGraphFile(next)
+  }
+}
+
+/** How many persisted graph files are listed and not read yet. */
+export function codeGraphFilesPending(): number {
+  return pendingFiles.length
 }
 
 // Kinds you don't CALL — an interface/type/IaC name followed by `(` is a type annotation, a
@@ -236,7 +284,9 @@ const NON_CALLABLE: ReadonlySet<string> = new Set(['interface', 'type', 'variabl
  *  MEASURED on the real 42 MB graph, old vs new: 1,951 ms -> 176 ms (11.1x), 634,881 edges both
  *  ways, IDENTICAL AS A LIST — same edges, same order. Order matters: the graph is persisted. */
 export function rebuildEdges(projectKey?: string): void {
-  const st = stateFor(projectKey)
+  rebuildEdgesIn(stateFor(projectKey))
+}
+function rebuildEdgesIn(st: GraphState): void {
   st.callEdges = []
   const sameFile: string[] = []   // scratch, reused across every (symbol, ref) pair
   const other: string[] = []
@@ -552,6 +602,7 @@ function impactIn(st: GraphState, name: string, maxDepth: number): SymbolHit[] {
  *  path, ignoring case and slash direction. Empty when no graph holds the file. */
 export function fileSymbols(file: string): SymbolHit[] {
   const want = normFileKey(file)
+  finishLoad()
   for (const st of graphs.values()) {
     const key = st.idsByFile.has(file) ? file : st.fileKeys.get(want)
     const ids = key === undefined ? undefined : st.idsByFile.get(key)
@@ -648,6 +699,7 @@ export function resolveCodeRefs(names: string[], projectKey?: string): CodeRef[]
 export function codeGraphStats(projectKey?: string): CodeGraphStats {
   if (projectKey === ALL_REPOS) {
     let files = 0, symbols = 0, edges = 0
+    finishLoad()
     for (const st of graphs.values()) {
       files += st.idsByFile.size
       symbols += st.symbolsById.size
@@ -667,5 +719,7 @@ export function _resetCodeGraphForTests(): void {
   dir = null
   graphs.clear()
   activeKey = ''
+  pendingFiles = []
+  loadGeneration++
   sweepCounters.parsed = sweepCounters.skippedLarge = sweepCounters.pauses = 0
 }
