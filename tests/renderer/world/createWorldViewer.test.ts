@@ -2661,6 +2661,8 @@ describe('the 3D map and the WebGL context budget', () => {
 
   it("a loss of the map's canvas forgets the terminals' GPU probe as well (the page watches every loss): the next pane asks the GPU again", () => {
     const { viewer, made, r } = mount3d({ reducedMotion: true })
+    // The probe reads isContextLost first (a context lost as it is made is no answer).
+    getContext.mockReturnValue({ getExtension: () => null, isContextLost: () => false } as never)
     expect(hasHardwareWebgl()).toBe(true) // a context, no debug renderer: hardware, kept
     getContext.mockReturnValue(null)
     expect(hasHardwareWebgl()).toBe(true) // the kept answer

@@ -833,6 +833,8 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         render(<TerminalPane {...defaultProps} />)
         const addon = H.webglAddons[0]
         const canvas: HTMLCanvasElement = addon._renderer._canvas
+        // xterm's canvas sits in the pane, in the page, where the page's own watcher (webglSupport) hears its loss.
+        document.body.appendChild(canvas)
         expect(webglHeld()).toEqual(['term-1'])
         const probes = spy.mock.calls.length
         act(() => { canvas.dispatchEvent(new Event('webglcontextlost')) })
@@ -854,6 +856,7 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         act(() => { canvas.dispatchEvent(new Event('webglcontextrestored')) })
         expect(lose).toHaveBeenCalledTimes(1)
       } finally {
+        H.webglAddons[0]?._renderer._canvas.remove()
         spy.mockRestore()
       }
     })
