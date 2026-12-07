@@ -34,8 +34,11 @@ export const GPU_SPOOF_SCRIPT = `(() => {
     }
   }
   // The app asks the hardware question in a worker (src/renderer/src/lib/webglProbe.worker.ts, BUILDFLAKE/OPENHANG),
-  // where this page's prototypes do not reach: its reply's renderer name is answered here instead, as gpuStuck.ts
-  // holds the same reply. A reply with no WebGL2 context (renderer null) is passed on as it came.
+  // where this page's prototypes do not reach. The spoof answers for that worker at once, with the reply a GPU that
+  // is not busy would give (a WebGL2 context named SPOOF_RENDERER), and the real worker's own reply is not passed on.
+  // On a loaded runner the real worker took over the app's HARDWARE_WEBGL_DEADLINE_MS (3 s) in 104 of 120 spoofed launches
+  // (diag 47865773973), and the app then keeps 'none' for the generation (FR-3), so every pane stayed on the DOM.
+  // The constructor is still counted (one probe worker per page); a launch with no spoof keeps the real worker.
   const Base = window.Worker
   if (!Base) return
   window.Worker = class extends Base {
@@ -45,12 +48,12 @@ export const GPU_SPOOF_SCRIPT = `(() => {
       state.probeWorkers++
       let onmessage = null
       Object.defineProperty(this, 'onmessage', { configurable: true, get: () => onmessage, set: (fn) => { onmessage = fn } })
-      Base.prototype.addEventListener.call(this, 'message', (e) => {
-        let data = e.data
-        if (data && typeof data === 'object' && typeof data.renderer === 'string') { state.answers++; data = { ...data, renderer: ${JSON.stringify(SPOOF_RENDERER)} } }
-        else if (typeof data === 'string') { state.answers++; data = ${JSON.stringify(SPOOF_RENDERER)} }
+      // On a task of its own, after the app has set onmessage on the worker it just made.
+      setTimeout(() => {
+        state.answers++
+        const data = { renderer: ${JSON.stringify(SPOOF_RENDERER)}, any: true }
         if (typeof onmessage === 'function') onmessage.call(this, new MessageEvent('message', { data }))
-      })
+      }, 0)
     }
   }
 })()`
