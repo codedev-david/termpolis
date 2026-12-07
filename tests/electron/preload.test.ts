@@ -277,6 +277,12 @@ describe('preload: termpolis API', () => {
     expect(mockIpcRenderer.invoke).not.toHaveBeenCalled()
   })
 
+  it('reportStartupPainted SENDS startup:painted once with the renderer timings, never invoke', () => {
+    exposed.termpolis.reportStartupPainted({ script: 310, paint: 520 })
+    expect(mockIpcRenderer.send).toHaveBeenCalledWith('startup:painted', { script: 310, paint: 520 })
+    expect(mockIpcRenderer.invoke).not.toHaveBeenCalled()
+  })
+
   // --- Git methods ---
 
   it('gitStatusParsed invokes git:status-parsed', async () => {

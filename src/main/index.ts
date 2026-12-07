@@ -24,9 +24,15 @@ import { registerShedTargets } from './shedRegistrations'
 // initialization" and disconnected nothing (tests/electron/mainDisconnectAgentsExit.test.ts).
 import { homedir, release } from 'os'
 import { startShutdownTrace, describeInflight } from './shutdownTrace'
+import { createStartupTimer } from './startupTiming'
 
 // e2e: remember where every in-flight request came from, so a quit that stalls on one can say so.
 if (process.env.NODE_ENV === 'test') startShutdownTrace()
+
+// One `[startup]` line per launch in app.log: where the time to the first painted frame went (startupTiming.ts).
+// `modules` is here, the first statement after every import has been evaluated.
+const startupTimer = createStartupTimer(() => process.uptime(), (line) => logToApp('info', 'main', [line]))
+startupTimer.mark('modules')
 
 // Force a stable app name. When launched via `electron out/main/index.js`
 // (dev, E2E tests) Electron defaults to "Electron" for app.getName() and
@@ -863,6 +869,7 @@ function createWindow() {
     if (isWebUrl(url)) shell.openExternal(url).catch(() => { /* no browser to hand it to */ })
   })
 
+  mainWindow.webContents?.once?.('did-start-loading', () => startupTimer.mark('navigation'))
   if (process.env['ELECTRON_RENDERER_URL']) {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
@@ -3761,6 +3768,9 @@ ipcMain.handle('app-log:path', async () => ok(appLogFilePath()))
 
 // Renderer-side console lines. `on`, not `handle`: a log line that makes the caller
 // await a round trip would put IPC latency inside every console.log in the app.
+// The renderer's first frame reached the screen: completes this launch's `[startup]` line (startupTiming.ts).
+ipcMain.on('startup:painted', (_e, report) => startupTimer.painted(report))
+
 ipcMain.on('app-log:append', (_e, payload) => {
   const message = typeof payload?.message === 'string' ? payload.message : String(payload?.message ?? '')
   logToApp(normalizeLevel(payload?.level), 'renderer', [message])
@@ -3966,6 +3976,7 @@ if (!gotTheLock) {
   let mcpExecSeq = 0
 
   app.whenReady().then(() => {
+    startupTimer.mark('ready')
     // FIRST, before anything can want a child process. Every spawn main used to do — git for the
     // status bar and the Changes rail, `where`/`which` for agent detection, the login-shell PATH
     // dump, swarm test runs — now goes to the procHost utilityProcess instead. CreateProcess blocks
@@ -4007,6 +4018,7 @@ if (!gotTheLock) {
     // Before the window, so the first terminal it opens already has SUDO_ASKPASS (sudoAskpass.ts).
     installSudoAskpass(app.getPath('userData'))
     createWindow()
+    startupTimer.mark('window')
     // A Termpolis started with no_new_privs can't run sudo in any of its terminals (noNewPrivs.ts).
     // Never under test: its Restart button relaunches whatever process is running.
     if (process.env.NODE_ENV !== 'test') {
@@ -5559,6 +5571,8 @@ async function semanticPoolOptions(
         mainWindow.webContents.send('global:toggle-swarm')
       }
     })) console.log(`Global hotkey ${hotkeys.toggleSwarm} unavailable (already registered by the OS)`)
+    // The end of launch work that runs before this thread can let the window's page load (see startupTiming.ts).
+    startupTimer.mark('init')
   })
 
   // How far teardown got, so the `will-quit` watchdog below can name the step it stalled on. Under
