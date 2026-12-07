@@ -50,6 +50,9 @@ function labelFor(base: string): string {
   return `webgl-${base}-${test.info().retry}`
 }
 
+/** The app's [webgl] console lines for the running test, with ms since its launch began (printed after each test). */
+let webglNotes: string[] = []
+
 async function launch(base: string, { terminals = 0, viewMode = 'tabs', spoof = true }: LaunchOptions = {}): Promise<Launched> {
   const label = labelFor(base)
   const userData = e2eUserDataDir(label)
@@ -65,6 +68,7 @@ async function launch(base: string, { terminals = 0, viewMode = 'tabs', spoof = 
   // The map is named from the code alone: no model is asked to describe the parts.
   fs.writeFileSync(path.join(userData, 'world-settings.json'), JSON.stringify({ worldLabelling: false }))
   const pickFile = path.join(userData, 'pick.txt')
+  const launchedAt = performance.now()
   app = await electron.launch({
     // Software GL (SwiftShader), as e2e/helpers/world.ts launches the map: a runner with no GPU has no WebGL
     // without it (Chromium no longer falls back to SwiftShader on its own).
@@ -82,6 +86,10 @@ async function launch(base: string, { terminals = 0, viewMode = 'tabs', spoof = 
   // Before the window exists, so the scripts are in the document from its first byte.
   for (const content of spoof ? [GPU_SPOOF_SCRIPT, CONTEXT_RECORD_SCRIPT] : [CONTEXT_RECORD_SCRIPT]) await app.context().addInitScript({ content })
   const page = await app.firstWindow()
+  // The app's own line per probe answer (webglSupport's settleHardware, FR-5): which renderer the terminals were given
+  // and why, so a run whose panes never take WebGL can tell a late worker from a software answer. Logged, not asserted.
+  webglNotes = []
+  page.on('console', (m) => { const t = m.text(); if (t.startsWith('[webgl]')) webglNotes.push(`${Math.round(performance.now() - launchedAt)} ms: ${t}`) })
   const pageErrors: string[] = []
   page.on('pageerror', (e) => pageErrors.push(`${e.name}: ${e.message}\n${e.stack ?? ''}`))
   await page.waitForLoadState('domcontentloaded')
@@ -200,7 +208,11 @@ test.describe('WebGL contexts', () => {
   test.setTimeout(240_000)
 
   test.beforeAll(() => { ensureE2eBuild() })
-  test.afterEach(async () => { await quitApp(app); app = null })
+  test.afterEach(async () => {
+    console.log(`webgl answers (${test.info().title.slice(0, 40)}): ${webglNotes.join(' | ') || 'none seen'}`)
+    webglNotes = []
+    await quitApp(app); app = null
+  })
   test.afterAll(() => { removeDirs(dirs) })
 
   test('pin: under the test GPU spoof, xterm WebGL panes draw, type and tear down with no page error', async () => {
