@@ -1729,7 +1729,7 @@ describe('TerminalPane', () => {
       expect(api.relayReady).not.toHaveBeenCalled()
     })
 
-    it('a key in the pane during the countdown cancels it, and Claude is never asked for a note', async () => {
+    it('a key in the pane during the countdown sends it back to waiting: nothing is cancelled and nothing is typed (1.64.3)', async () => {
       vi.useFakeTimers()
       const api = relayApi()
       const feed = contextFeed()
@@ -1743,15 +1743,15 @@ describe('TerminalPane', () => {
       await tick(1_000)
       expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session in 7 s.')
       // xterm's own replies (focus, a cursor report) are not keys
-      act(() => { mockOnDataCb?.('\x1b[I'); mockOnDataCb?.('\x1b[12;40R') })
+      act(() => { mockOnDataCb?.('[I'); mockOnDataCb?.('[12;40R') })
       await tick(1_000)
       expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session in 6 s.')
       act(() => { mockOnDataCb?.('x') })
       await tick(1_000)
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      await tick(60_000)
+      // The chip stays, back at waiting: typing never stops the relay, it only makes it wait until the user is away.
+      expect(relayPhase()).toBe('waiting')
+      expect(relayText()).toBe('Long session: 120k tokens of context. Fresh session waiting while you type.')
       expect(sentData().some((s) => s.startsWith(PASTE))).toBe(false)
-      expect(api.relayPrepare).not.toHaveBeenCalled()
       expect(api.relayCancel).not.toHaveBeenCalled()
     })
 
