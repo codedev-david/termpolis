@@ -1638,7 +1638,7 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
   handle(ACCOUNTS_IPC.modelHold, (input): ModelHold => {
     const terminalId = typeof input.terminalId === 'string' ? input.terminalId : ''
     if (!terminalId) throw new Error('which terminal?')
-    const key = holdForModel(terminalId, now())
+    const key = holdForModel(terminalId, now(), input.kind === 'relay' ? 'relay' : 'model')
     if (!key) throw new Error(MODEL_HELD)
     return { key }
   })

@@ -57,6 +57,7 @@ import { startBridgeForAgent, stopBridgeForAgent } from './lib/swarmBridgeManage
 import { noteSwarmStop, osNotify, pruneBanners, pruneChooser, pruneStops, showLimit, watchTerminal } from './lib/limitWatch'
 import { isStopCarried } from './lib/swarmStopReports'
 import { liveRestartDeps, noteConductorClosed, pruneSwarmRestarts } from './lib/swarmRestart'
+import { listenRemoteInput } from './lib/autoRelay'
 import { detectAgentStatus, limitWords, stopKind } from '../../shared/agentStatusDetector'
 import { viewOfReplay } from '../../shared/terminalScreen'
 import { replyToScreen, screenKey } from './lib/promptAutoDismiss'
@@ -687,9 +688,12 @@ export default function App() {
       store.setSwarmAgents(store.swarmAgents.filter(a => a.terminalId !== terminalId))
       removeTerminal(terminalId)
     })
+    // PHONE1645: what a paired phone types counts as the user being there (the automatic fresh session waits).
+    const unsubRemote = listenRemoteInput(window.mcpEvents)
     return () => {
       unsubCreated?.()
       unsubClosed?.()
+      unsubRemote()
     }
   }, [addTerminal, removeTerminal])
 

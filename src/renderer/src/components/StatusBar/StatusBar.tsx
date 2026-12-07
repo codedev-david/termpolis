@@ -552,7 +552,7 @@ export function StatusBar({ onSwarmClick }: StatusBarProps) {
           &copy; {new Date().getFullYear()} Termpolis &middot; Apache 2.0 License
           {appVersion && (
             <span data-testid="footer-app-version" className="ml-2 text-[#6b7280]">
-              &middot; v{appVersion}
+              &middot; <span className="font-bold">v{appVersion}</span>
             </span>
           )}
         </span>

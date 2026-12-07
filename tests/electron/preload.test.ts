@@ -467,6 +467,16 @@ describe('preload: mcpEvents', () => {
     expect(mockIpcRenderer.on).toHaveBeenCalledWith('mcp:terminal-closed', expect.any(Function))
     expect(typeof cleanup).toBe('function')
   })
+
+  it('onRemoteInput passes the terminal id on and returns cleanup (PHONE1645)', () => {
+    const cb = vi.fn()
+    const cleanup = exposed.mcpEvents.onRemoteInput(cb)
+    const call = mockIpcRenderer.on.mock.calls.find((c: unknown[]) => c[0] === 'mcp:remote-input')!
+    call[1]({}, 't9')
+    expect(cb).toHaveBeenCalledWith('t9')
+    cleanup()
+    expect(mockIpcRenderer.removeListener).toHaveBeenCalledWith('mcp:remote-input', call[1])
+  })
 })
 
 describe('preload: termpolis API — additional methods', () => {

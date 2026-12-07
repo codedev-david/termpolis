@@ -2207,6 +2207,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       io: { ...terminalRelaunchIo(terminalId), now: Date.now, write: (d: string) => window.termpolis.writeToTerminal(terminalId, d) },
       hold: <T,>(fn: (write: (data: string) => void) => Promise<T>) => holdTerminal({
         terminalId,
+        // PHONE1645: the phone and MCP clients are told a fresh session is starting, not a model change.
+        kind: 'relay',
         begin: () => useTerminalStore.getState().beginRelaunch(terminalId, 'model'),
         end: () => useTerminalStore.getState().endRelaunch(terminalId),
         main: modelHoldBridge(),

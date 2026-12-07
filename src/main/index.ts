@@ -4254,6 +4254,8 @@ async function semanticPoolOptions(
         phoneLaunches.delete(terminalId)
         mainWindow?.webContents.send('mcp:terminal-closed', terminalId)
       },
+      // PHONE1645: the phone typed here, so the window's automatic fresh session waits for the user to be away.
+      remoteInput: (terminalId) => { mainWindow?.webContents.send('mcp:remote-input', terminalId) },
       writeToTerminal: (terminalId, text) => {
         writeToTerminal(terminalId, text)
         // A prompt the conductor sends a worker is the worker's turn (R4).

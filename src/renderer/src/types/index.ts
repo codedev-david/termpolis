@@ -1775,6 +1775,8 @@ declare global {
        *  worker. `agentCommand`: the agent the phone launched in it. */
       onTerminalCreated: (cb: (data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string }) => void) => () => void
       onTerminalClosed: (cb: (terminalId: string) => void) => () => void
+      /** PHONE1645: a paired phone wrote to that terminal; absent on an older preload. */
+      onRemoteInput?: (cb: (terminalId: string) => void) => () => void
     }
     remote: RemoteAPI
     /** Optional: only a preload that ships Linked machines defines it, so every

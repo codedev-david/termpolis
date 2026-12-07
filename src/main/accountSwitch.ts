@@ -220,10 +220,11 @@ export function relaunchLockReason(terminalId: string, now: number = Date.now(),
 
 /** The model picker's hold on a terminal while it relaunches the agent there (§7.5): the key its
  *  writes carry, or null while anything holds the terminal. */
-export function holdForModel(terminalId: string, now: number = Date.now()): string | null {
+export function holdForModel(terminalId: string, now: number = Date.now(), kind: 'model' | 'relay' = 'model'): string | null {
   if (relaunchLockReason(terminalId, now)) return null
   const key = randomUUID()
-  locks.set(terminalId, { until: now + MODEL_HOLD_MS, kind: 'model', key })
+  // PHONE1645: the automatic fresh session holds the terminal the same way, with its own refusal words.
+  locks.set(terminalId, { until: now + MODEL_HOLD_MS, kind, key })
   return key
 }
 
@@ -236,7 +237,7 @@ export function releaseModelHold(terminalId: string, key: string): void {
  *  picker's own relaunch (the writes of anything else are dropped meanwhile). */
 export function holdsModelKey(terminalId: string, key: string | undefined, now: number = Date.now()): boolean {
   const hold = locks.get(terminalId)
-  return !!key && hold !== undefined && hold.kind === 'model' && hold.until > now && hold.key === key
+  return !!key && hold !== undefined && (hold.kind === 'model' || hold.kind === 'relay') && hold.until > now && hold.key === key
 }
 
 export function _resetSwitchLocksForTest(): void {

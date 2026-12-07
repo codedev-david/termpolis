@@ -498,6 +498,7 @@ describe('RELAUNCH_HELD: what the conductor and the phone are told while a relau
     expect(RELAUNCH_HELD).toEqual({
       account: 'Termpolis is switching this agent\'s account; try again in a few seconds',
       model: 'Termpolis is changing this agent\'s model; try again in a few seconds',
+      relay: 'Termpolis is starting a fresh session in this terminal; try again in a minute',
       worker: 'Termpolis is restarting this worker; wait for system\'s next message',
     })
   })
