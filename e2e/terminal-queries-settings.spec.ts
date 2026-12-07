@@ -1,16 +1,20 @@
 /**
- * TERMQUERY E2E -- a pwsh-like program keeps getting its answers while Settings is open, and closing Settings answers
- * nothing again.
+ * TERMQUERY E2E -- a pwsh-like program keeps getting its answers while Settings is open, each exactly once, and closing
+ * Settings brings the same pane back, which answers nothing again.
  *
  * .NET's pwsh on Linux and macOS asks the terminal where its cursor is (ESC[6n) before it handles each key, and waits up
  * to about a second for the answer. Up to 1.63 the only thing that answered was xterm.js in a MOUNTED pane, and with
  * Settings open no pane is mounted: every key stalled for that second. Closing Settings remounted the pane, which
  * replayed the history, and xterm answered every ESC[6n in it again: stale positions, typed into the shell.
  *
- * The program here does what pwsh does, in node so it runs on any runner: raw mode, and for each key an ESC[6n and a
- * wait of up to 1 s for the reply. It records per key how long the answer took, and counts every reply that came when
- * it was not waiting for one (a double answer, or one generated from replayed history). Its results go to a file, not
- * the terminal, so nothing the terminal re-renders can fake them.
+ * Since keep-alive (TYPEP95-2) Settings no longer unmounts the pane: it parks it (attached, display:none, inert), with
+ * its xterm still fed every byte. The risk that adds is a DOUBLE answer: the parked xterm answering beside the model.
+ *
+ * The program here does what pwsh does, in node so it runs on any runner: raw mode, and for each key three queries, a
+ * DA1 (ESC[c), a DSR/CPR (ESC[6n) and an OSC 11 colour query, and a wait of up to 1 s for their replies. It records
+ * per key how long the answers took and whether each came exactly once, and counts every reply that came when it was
+ * not waiting for one of its kind (a second answer, or one generated from replayed history). Its results go to a file,
+ * not the terminal, so nothing the terminal re-renders can fake them.
  *
  * Linux and macOS (the platforms pwsh does this on); Windows' exactly-once is proven per query type on a real ConPTY by
  * tests/electron/terminalAnswersReal.test.ts.
@@ -27,22 +31,36 @@ const fs = require('fs')
 const out = process.argv[2]
 const keys = []
 let stray = 0
+const strays = []
+let marks = 0
 let waiting = null
 let buf = ''
-const save = () => { fs.writeFileSync(out + '.tmp', JSON.stringify({ keys, stray })); fs.renameSync(out + '.tmp', out) }
+const save = () => { fs.writeFileSync(out + '.tmp', JSON.stringify({ keys, stray, strays, marks })); fs.renameSync(out + '.tmp', out) }
+const QUERIES = '\\x1b[c\\x1b[6n\\x1b]11;?\\x07'
+const REPLIES = [['da1', /^\\x1b\\[\\?[\\d;]*c/], ['cpr', /^\\x1b\\[\\d+;\\d+R/], ['osc', /^\\x1b\\]11;rgb:[0-9a-fA-F\\/]+(?:\\x07|\\x1b\\\\)/]]
+// A reply of a kind the current key is still waiting for counts for it; any other is a stray (a second answer).
+function reply(kind) {
+  const w = waiting
+  if (w && w.got[kind] === 0) {
+    w.got[kind] = 1
+    if (w.got.da1 && w.got.cpr && w.got.osc) { waiting = null; w.resolve(w.got) }
+  } else { stray++; strays.push(kind) }
+}
 process.stdin.setRawMode(true)
 process.stdin.resume()
 const queue = []
 let busy = false
 async function handle(key) {
   if (key === 'q') { save(); process.stdout.write('\\r\\nBYE\\r\\n'); setTimeout(() => process.exit(0), 100); return }
+  if (key === '!') { marks++; process.stdout.write('\\r\\nWRITTEN-WHILE-PARKED'); save(); return }
   const t0 = Date.now()
-  const answered = await new Promise((resolve) => {
-    waiting = resolve
-    process.stdout.write('\\x1b[6n')
-    setTimeout(() => { if (waiting === resolve) { waiting = null; resolve(false) } }, 1000)
+  const got = await new Promise((resolve) => {
+    const w = { got: { da1: 0, cpr: 0, osc: 0 }, resolve }
+    waiting = w
+    process.stdout.write(QUERIES)
+    setTimeout(() => { if (waiting === w) { waiting = null; resolve(w.got) } }, 1000)
   })
-  keys.push({ key, ms: Date.now() - t0, answered })
+  keys.push({ key, ms: Date.now() - t0, answered: got.da1 === 1 && got.cpr === 1 && got.osc === 1, got })
   process.stdout.write(key)
   save()
 }
@@ -55,17 +73,15 @@ async function pump() {
 process.stdin.on('data', (d) => {
   buf += d.toString('latin1')
   for (;;) {
-    const m = buf.match(/\\x1b\\[\\d+;\\d+R/)
     const esc = buf.indexOf('\\x1b')
-    if (m && m.index === esc) {
-      for (const k of buf.slice(0, m.index)) queue.push(k)
-      buf = buf.slice(m.index + m[0].length)
-      if (waiting) { const w = waiting; waiting = null; w(true) } else stray++
-      continue
-    }
-    if (esc < 0) { for (const k of buf) queue.push(k); buf = '' }
-    else { for (const k of buf.slice(0, esc)) queue.push(k); buf = buf.slice(esc) }
-    break
+    if (esc < 0) { for (const k of buf) queue.push(k); buf = ''; break }
+    for (const k of buf.slice(0, esc)) queue.push(k)
+    buf = buf.slice(esc)
+    const hit = REPLIES.map(([kind, re]) => [kind, buf.match(re)]).find(([, m]) => m)
+    if (!hit && buf.length > 256) { stray++; strays.push("unknown"); buf = buf.slice(1); continue } // not a reply of ours
+    if (!hit) break // a reply still arriving: wait for the rest
+    buf = buf.slice(hit[1][0].length)
+    reply(hit[0])
   }
   save()
   void pump()
@@ -74,7 +90,13 @@ save()
 process.stdout.write('QUERY' + 'LOOP-READY\\r\\n')
 `
 
-interface Result { keys: Array<{ key: string; ms: number; answered: boolean }>; stray: number }
+type Got = { da1: number; cpr: number; osc: number }
+interface Result { keys: Array<{ key: string; ms: number; answered: boolean; got: Got }>; stray: number; strays: string[]; marks: number }
+
+/** Printed by the program on '!' while the pane is parked; the cursor stays at its end until the next key. */
+const MARK = 'WRITTEN-WHILE-PARKED'
+/** Every query of a key answered, each exactly once (a second answer is counted as a stray instead). */
+const once = (k: { got: Got }): boolean => k.got.da1 === 1 && k.got.cpr === 1 && k.got.osc === 1
 
 /** Thirty keys, none of them 'q' (which ends the program). Each phase types the same ones. */
 const KEYS = 'abcdefghijklmnoprstuvwxyz01234'
@@ -184,37 +206,67 @@ test.describe.serial('terminal queries with Settings open', () => {
     const keys = result().keys.slice(from)
     mountedBefore = keys.map((k) => k.ms)
     console.log(`[termquery e2e] ${process.platform} mounted before Settings: ${JSON.stringify(summary(mountedBefore))} ms ${JSON.stringify(mountedBefore)}`)
-    expect(keys.every((k) => k.answered), JSON.stringify(keys)).toBe(true)
-    expect(result().stray).toBe(0)
+    expect(keys.every(once), JSON.stringify(keys)).toBe(true)
+    expect(result().stray, JSON.stringify(result().strays)).toBe(0)
   })
 
-  test('2. with Settings open (no pane anywhere), every key is still answered', async () => {
+  test('2. with Settings open (no visible pane), every DA1, CPR and OSC 11 query is answered exactly once, and nothing stray reaches the program', async () => {
+    // The pane's xterm before Settings, kept to check in test 3 that the same one comes back.
+    expect(await page.evaluate(() => {
+      const all = document.querySelectorAll('.xterm')
+      ;(window as unknown as { __tqXterm?: Element }).__tqXterm = all[0]
+      return all.length
+    })).toBe(1)
     await page.locator('button[title="Settings"]').first().click()
     await expect(page.locator('h1:has-text("Settings")')).toBeVisible({ timeout: 10_000 })
-    await expect(page.locator('.xterm')).toHaveCount(0) // the premise: no pane is mounted
+    await expect(page.locator('.xterm:visible')).toHaveCount(0) // the premise: no pane is visible (keep-alive parks it)
     const from = result().keys.length
     await typeKeys(KEYS)
+    await page.waitForTimeout(1500) // a second answer to the last key, if any, has arrived
     const keys = result().keys.slice(from)
     settingsOpen = keys.map((k) => k.ms)
     // Logged before any assertion, so a red run (the base: about 1000 ms a key) still prints its numbers.
-    console.log(`[termquery e2e] ${process.platform} Settings open: ${JSON.stringify(summary(settingsOpen))} ms ${JSON.stringify(settingsOpen)}`)
-    expect(keys.every((k) => k.answered), JSON.stringify(keys)).toBe(true)
-    expect(result().stray).toBe(0)
+    console.log(`[termquery e2e] ${process.platform} Settings open: ${JSON.stringify(summary(settingsOpen))} ms ${JSON.stringify(settingsOpen)} strays ${JSON.stringify(result().strays)}`)
+    expect(keys.every(once), JSON.stringify(keys)).toBe(true)
+    expect(result().stray, JSON.stringify(result().strays)).toBe(0)
+
+    // Output written while the pane is parked: the parked xterm takes it now, not from a replay later.
+    await write('!')
+    await expect.poll(() => result().marks, { timeout: 10_000 }).toBe(1)
+    await expect.poll(() => page.evaluate((id) => (window as any).__termpolis_terminal_text?.(id) ?? '', termId), { timeout: 10_000 }).toContain(MARK)
+    await expect(page.locator('.xterm:visible')).toHaveCount(0)
   })
 
-  test('3. closing Settings remounts the pane, which replays the queries and answers none of them; Settings open is no slower than mounted', async () => {
+  test('3. closing Settings shows the same xterm (no new Terminal, no replay) with what was written while parked on screen, and it answers nothing; Settings open is no slower than mounted', async () => {
     expect((await output()).split('\x1b[6n').length - 1).toBeGreaterThanOrEqual(2 * KEYS.length) // the history holds them
     await page.locator('button[title="Settings"]').first().click()
-    await expect(page.locator('.xterm').first()).toBeVisible({ timeout: 10_000 })
-    await page.waitForTimeout(3000) // a replay's answers, if any, have arrived
-    expect(result().stray).toBe(0)
+    await expect(page.locator('.xterm:visible')).toHaveCount(1, { timeout: 10_000 })
+    await page.waitForTimeout(3000) // a replay's answers, if any, would have arrived
+    expect(result().stray, JSON.stringify(result().strays)).toBe(0)
+    // The same element: xterm's open() makes a new .xterm per Terminal, and the pane replays history only in the effect
+    // that makes its Terminal (TerminalPane's readTerminalBuffer at mount), so the same node means no new Terminal and no
+    // replay. A replay into a kept Terminal would show the history twice: the marker is there once.
+    expect(await page.evaluate(() => {
+      const all = document.querySelectorAll('.xterm')
+      return all.length === 1 && all[0] === (window as unknown as { __tqXterm?: Element }).__tqXterm
+    }), 'the .xterm after Settings is the one from before it').toBe(true)
+    const text = await page.evaluate((id) => (window as any).__termpolis_terminal_text?.(id) ?? '', termId) as string
+    expect(text.split(MARK).length - 1, text.slice(-2000)).toBe(1)
+    // On screen: the marker is the cursor's line (the viewport follows the cursor), and where the DOM renderer draws rows,
+    // in the rows it drew.
+    expect(await page.evaluate((id) => (window as any).__termpolis_cursor_line?.(id) ?? '', termId)).toContain(MARK)
+    const drawn = page.locator('.xterm:visible .xterm-rows')
+    const renderer = (await drawn.count()) > 0 ? 'dom' : 'webgl'
+    console.log(`[termquery e2e] ${process.platform} after Settings: renderer ${renderer}`)
+    if (renderer === 'dom') await expect(drawn).toContainText(MARK, { timeout: 5000 })
+
     const from = result().keys.length
-    await typeKeys(KEYS) // and the remounted pane leaves the answers to the model: once each
+    await typeKeys(KEYS) // and the shown pane leaves the answers to the model: once each
     await page.waitForTimeout(1500)
     const keys = result().keys.slice(from)
     const mountedAfter = keys.map((k) => k.ms)
-    expect(keys.every((k) => k.answered), JSON.stringify(keys)).toBe(true)
-    expect(result().stray).toBe(0)
+    expect(keys.every(once), JSON.stringify(keys)).toBe(true)
+    expect(result().stray, JSON.stringify(result().strays)).toBe(0)
 
     // No absolute bar: Settings open must answer as fast as the same loop does with the pane mounted, in this run, on
     // this runner. Its p95 may exceed the mounted p95 by no more than this run's own noise.
@@ -226,6 +278,6 @@ test.describe.serial('terminal queries with Settings open', () => {
 
     await write('q')
     await expect.poll(output, { timeout: 10_000 }).toContain('BYE')
-    expect(result().stray).toBe(0)
+    expect(result().stray, JSON.stringify(result().strays)).toBe(0)
   })
 })
