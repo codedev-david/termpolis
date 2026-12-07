@@ -3203,6 +3203,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function pick(clientX: number, clientY: number): RenderPick | null {
     const r = renderer.domElement.getBoundingClientRect()
     if (r.width === 0 || r.height === 0) return null
+    // A pick never sees a layout older than the camera: one a hand moved over a tier's edge since the last frame
+    // (retier(false)) is laid out now, once; the next frame then finds nothing to walk.
+    applyTier()
     // At the districts tier the ray sees the slabs, and a building (a tolerated pick, a line's end)
     // stands for its district: a hover or click there is the district's.
     const far = tier === 'districts'
