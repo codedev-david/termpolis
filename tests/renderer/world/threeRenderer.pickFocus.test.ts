@@ -77,6 +77,19 @@ const topFloor = (id: string): THREE.Vector3 => {
   return fl[fl.length - 1].getWorldPosition(new THREE.Vector3())
 }
 
+/**
+ * Counts the scene's layouts for a tier from now on (tierWorld, the walk over every part): each sets the slabs shown or
+ * not, and nothing else sets a drawn slab's `visible`. `walks()` is the count so far, `shown()` the slab's last setting.
+ */
+function countWalks(): { walks: () => number; shown: () => boolean } {
+  let slab: THREE.Object3D | undefined
+  sceneOf().traverse((o) => { if (!slab && Array.isArray(o.userData.slabIds)) slab = o })
+  let shown = slab!.visible
+  let walks = 0
+  Object.defineProperty(slab!, 'visible', { configurable: true, get: () => shown, set: (v: boolean) => { shown = v; walks++ } })
+  return { walks: () => walks, shown: () => shown }
+}
+
 describe('threeRenderer pick', () => {
   it('nothing is picked, found or seen on a canvas with no box yet', () => {
     const r = createThreeRenderer(h.host, DEFAULT_OPTS)
@@ -219,36 +232,69 @@ describe('threeRenderer pick', () => {
   })
 
   // A2.1 TIERCOST: heldTier holds no margin at a tier's edge (the spec's fixed ZOOM_FAR and ZOOM_NEAR), so a hand
-  // wheeling back and forth over it between frames crosses it on every turn. Each crossing is tiered at once for a pick;
-  // the scene is laid out for the tier (the walk over every part, which sets the slabs shown or not) once, by the next frame.
+  // wheeling back and forth over it between frames crosses it on every turn. Each crossing is tiered at once; the scene is
+  // laid out for the tier (the walk over every part, which sets the slabs shown or not) once, by the next frame, or by a
+  // pick before it (LEAD: a pick never sees a layout older than the camera), so once per crossing a pick follows.
   it("a hand crossing a tier's edge back and forth between frames is tiered at once each time, and laid out once, by the next frame", () => {
     const r = drawn()
     r.setSelected(null)
     atRatio(r, h.frames, 0.73) // just inside the buildings: one turn of the wheel out is past ZOOM_FAR
     expect(r.drawnCounts().tier).toBe('buildings')
-    let slab: THREE.Object3D | undefined
-    sceneOf().traverse((o) => { if (!slab && Array.isArray(o.userData.slabIds)) slab = o })
-    let shown = slab!.visible
-    let walks = 0
-    Object.defineProperty(slab!, 'visible', { configurable: true, get: () => shown, set: (v: boolean) => { shown = v; walks++ } })
+    const { walks, shown } = countWalks()
     const district1 = { kind: 'district', id: 'd1' }
-    const crossings = (n: number, out: boolean): void => {
+    const crossings = (n: number, out: boolean, picking: boolean): void => {
       for (let i = 0; i < n; i++, out = !out) {
         wheel(r, out ? 100 : -100)
         expect(r.drawnCounts().tier).toBe(out ? 'districts' : 'buildings')
-        expect(pickAt(r, topFloor('a'))).toEqual(out ? district1 : { kind: 'node', id: 'a' })
+        if (picking) expect(pickAt(r, topFloor('a'))).toEqual(out ? district1 : { kind: 'node', id: 'a' })
       }
     }
-    crossings(11, true) // ends past the edge, at the districts
-    expect(walks).toBe(0)
+    crossings(11, true, false) // ends past the edge, at the districts; no pick between: nothing laid out yet
+    expect(walks()).toBe(0)
     h.frames.step()
-    expect(walks).toBe(1)
-    expect(shown).toBe(true) // laid out for the districts
+    expect(walks()).toBe(1)
+    expect(shown()).toBe(true) // laid out for the districts
     expect(pickAt(r, topFloor('a'))).toEqual(district1)
-    crossings(10, false) // in and out again, ending at the districts the scene is laid out for: nothing to walk
+    expect(walks()).toBe(1)
+    crossings(10, false, true) // in and out again with a pick after each crossing: each pick lays the new tier out, once
+    expect(walks()).toBe(11)
+    h.frames.step() // ends at the districts, laid out by the last pick: nothing to walk
+    expect(walks()).toBe(11)
+    expect(shown()).toBe(true)
+    expect(pickAt(r, topFloor('a'))).toEqual(district1)
+    expect(walks()).toBe(11)
+    r.dispose()
+  })
+
+  // A2.1 TIERCOST (LEAD): a pick never sees a layout older than the camera. A line's course is the tier's (roof to roof,
+  // or slab top to slab top), so a pick between a hand's crossing and the next frame lays the scene out first, once.
+  it("a line picked between a hand crossing a tier's edge and the next frame is picked on its new course, laid out once", () => {
+    const r = drawn(wall())
+    r.setSelected(null)
+    atRatio(r, h.frames, 0.73)
+    expect(r.drawnCounts().tier).toBe('buildings')
+    wheel(r, 100)
     h.frames.step()
-    expect(walks).toBe(1)
-    expect(pickAt(r, topFloor('a'))).toEqual(district1)
+    expect(r.drawnCounts().tier).toBe('districts')
+    // Where g, from q's slab down to open ground, shows from here at the districts: the point of it nearest its middle.
+    const pts = r.linePoints('g')
+    expect(pts.length).toBeGreaterThan(0)
+    const pt = pts[Math.floor(pts.length / 2)]
+    expect(r.pick(pt.x, pt.y)).toEqual({ kind: 'edge', id: 'g' })
+    wheel(r, -100)
+    h.frames.step()
+    expect(r.drawnCounts().tier).toBe('buildings') // laid out again for the buildings: g runs from q's roof
+    const { walks, shown } = countWalks()
+    wheel(r, 100) // back over the edge, to the same camera
+    expect(r.drawnCounts().tier).toBe('districts')
+    expect(walks()).toBe(0)
+    expect(r.pick(pt.x, pt.y)).toEqual({ kind: 'edge', id: 'g' })
+    expect(walks()).toBe(1)
+    expect(shown()).toBe(true)
+    expect(r.pick(pt.x, pt.y)).toEqual({ kind: 'edge', id: 'g' }) // the same gap: laid out already, no walk
+    expect(walks()).toBe(1)
+    h.frames.step()
+    expect(walks()).toBe(1)
     r.dispose()
   })
 
