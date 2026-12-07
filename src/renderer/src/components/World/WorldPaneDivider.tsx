@@ -3,17 +3,21 @@
 import { useEffect, useRef } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 import { WORLD_DIVIDER_PX } from './worldPane'
+import { beginLayoutDrag } from '../../world/engine/layoutDrag'
 
 export const DIVIDER_KEY_STEP_PX = 24
 
 export function WorldPaneDivider({ onDrag, width, min, max }: { onDrag(dx: number): void; width: number; min: number; max: number }): JSX.Element {
-  // Ends a drag in progress: the mouse-up, or the divider unmounting under it (the pane closed by a
-  // shortcut mid-drag), which must not leave its listeners on the window.
+  // Ends a drag in progress: the mouse-up, a pointercancel, the window losing focus (the button may be let go
+  // where the window never hears it), or the divider unmounting under it (the pane closed by a shortcut
+  // mid-drag), which must not leave its listeners on the window. While it lasts the map holds a regrouped
+  // world back (layoutDrag), so every way out must end it.
   const stopRef = useRef<(() => void) | null>(null)
   useEffect(() => () => stopRef.current?.(), [])
   const onMouseDown = (down: MouseEvent): void => {
     down.preventDefault()
     let last = down.clientX
+    const endDrag = beginLayoutDrag()
     const move = (e: globalThis.MouseEvent): void => {
       onDrag(e.clientX - last)
       last = e.clientX
@@ -21,11 +25,16 @@ export function WorldPaneDivider({ onDrag, width, min, max }: { onDrag(dx: numbe
     const up = (): void => {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
+      window.removeEventListener('pointercancel', up)
+      window.removeEventListener('blur', up)
       stopRef.current = null
+      endDrag()
     }
     stopRef.current = up
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
+    window.addEventListener('pointercancel', up)
+    window.addEventListener('blur', up)
   }
   const onKeyDown = (e: KeyboardEvent): void => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
