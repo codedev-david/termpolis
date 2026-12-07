@@ -104,7 +104,27 @@ test.describe.serial('a Lumopolis load that never finishes', () => {
     await page.evaluate(() => { if ((window.devicePixelRatio | 0) === 0) Object.defineProperty(window, 'devicePixelRatio', { get: () => 1, configurable: true }) })
     const box = (await canvas.boundingBox())!
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-    for (let i = 0; i < 40 && (await tier()) === 'districts'; i++) {
+    // WHDIAG (diagnosis only, A2.1 ruling 1): what the world was at the first read, and how many wheel steps it took.
+    const whdiag = (): Promise<unknown> => page.evaluate((ids) => {
+      const p = (window as unknown as { __termpolis_world?: { screenPoint(id: string): { x: number; y: number } | null; pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): Record<string, unknown> } }).__termpolis_world!
+      const host = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement
+      const r = host.getBoundingClientRect()
+      const d = p.drawn() as { tier?: unknown; buildings?: unknown; districts?: unknown; slabs?: unknown; presented?: unknown; frames?: unknown; drawnCamera?: unknown; visual?: { flight?: unknown; framedAt?: unknown; restHeld?: unknown; restAt?: unknown } }
+      return {
+        t: Math.round(performance.now()), tier: d.tier, buildings: d.buildings, districts: d.districts, slabs: d.slabs, presented: d.presented, frames: d.frames,
+        camera: d.drawnCamera, flight: d.visual?.flight, framedAt: d.visual?.framedAt, restHeld: d.visual?.restHeld, restAt: d.visual?.restAt,
+        rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+        ids: ids.map((id) => {
+          const at = p.screenPoint(id)
+          if (!at) return [id, null]
+          const el = document.elementFromPoint(at.x, at.y) as HTMLElement | null
+          return [id, Math.round(at.x), Math.round(at.y), p.pickAt(at.x, at.y), el === host ? 'canvas' : el ? `${el.tagName}.${el.getAttribute('data-testid') ?? ''}` : null]
+        }),
+      }
+    }, doc!.buildings.map((b) => b.id))
+    console.log(`[WHDIAG] first read ${JSON.stringify(await whdiag())}`)
+    let whSteps = 0
+    for (let i = 0; i < 40 && (await tier()) === 'districts'; i++, whSteps++) {
       await page.mouse.wheel(0, -100)
       await page.waitForTimeout(120)
     }
@@ -124,6 +144,13 @@ test.describe.serial('a Lumopolis load that never finishes', () => {
       }
       return null
     }, doc!.buildings.map((b) => b.id))
+    console.log(`[WHDIAG] wheel steps ${whSteps}; at the pick (target ${JSON.stringify(target)}) ${JSON.stringify(await whdiag())}`)
+    if (target === null) {
+      for (const ms of [500, 1500, 3000]) {
+        await page.waitForTimeout(ms)
+        console.log(`[WHDIAG] +${ms} ms more ${JSON.stringify(await whdiag())}`)
+      }
+    }
     expect(target, 'no building can be picked on the bare canvas').not.toBeNull()
     await page.mouse.click(target!.x, target!.y)
     const card = page.locator('[data-testid="world-card"]')
