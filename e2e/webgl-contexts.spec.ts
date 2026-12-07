@@ -20,10 +20,11 @@ import {
   CONTEXT_RECORD_SCRIPT, GPU_SPOOF_SCRIPT, glPanes, liveContexts, loseContext, probeWorkers, readContexts, spoofAnswers,
   startBlankWatch, stopBlankWatch, type RecordedContext,
 } from './helpers/webglHarness'
+import { HARD_WEBGL_CONTEXTS } from '../src/renderer/src/lib/webglBudget'
 
 const SHELL = process.platform === 'win32' ? 'powershell' : 'bash'
-/** The most contexts the app may hold at once: Chromium's 16, less a margin of 4 for anything else on the page. */
-const HARD_CAP = 12
+/** The most contexts the app may hold at once: Chromium's 16, less a margin of 4 for anything else on the page (the budget's own constant). */
+const HARD_CAP = HARD_WEBGL_CONTEXTS
 /** Tab panes that keep a context, the visible one counted: it and the 7 hidden panes shown most recently (src/renderer/src/lib/webglBudget.ts MAX_WEBGL_CONTEXTS). */
 const WARM = 8
 const GRAPHICS_LOST = 'The 3D map paused: the graphics stopped. It comes back when they do.'
@@ -319,6 +320,9 @@ test.describe('WebGL contexts', () => {
     expect(watch.blank, 'no pane showed a blank frame').toEqual({})
     const gl = await glPanes(page)
     expect(gl.length, 'at most 12 panes hold a WebGL context').toBeLessThanOrEqual(HARD_CAP)
+    // Under the spoof every pane may draw on WebGL, and the budget gives visible members a context up to its cap
+    // (webglBudget.ts rule 1), so exactly the cap hold one: a page whose panes all fell to the DOM fails here.
+    expect(gl.length, 'under the spoof, exactly the 12 the budget allows hold a WebGL context').toBe(HARD_CAP)
     expect(liveContexts(record).length, 'the page holds at most 12 live contexts').toBeLessThanOrEqual(HARD_CAP)
     for (const id of ids) if (!gl.includes(id)) expect(await onDom(page, id), `pane ${id} past the 12 draws on the DOM renderer`).toBe(true)
     await expectLedgerMatches(page)
@@ -336,6 +340,8 @@ test.describe('WebGL contexts', () => {
     await expectMap3d(page)
     expect(liveContexts(record).length, 'the page holds at most 12 live contexts').toBeLessThanOrEqual(HARD_CAP)
     expect((await glPanes(page)).length, 'the map takes one of the 12').toBeLessThanOrEqual(HARD_CAP - 1)
+    // The map is pinned (ranked first), so it and exactly 11 panes fill the cap (webglBudget.ts rule 1).
+    expect((await glPanes(page)).length, 'under the spoof, the map and exactly 11 panes hold the 12').toBe(HARD_CAP - 1)
     for (const id of ids) {
       const gl = await glPanes(page)
       if (!gl.includes(id)) expect(await onDom(page, id), `pane ${id} draws on the DOM renderer`).toBe(true)
