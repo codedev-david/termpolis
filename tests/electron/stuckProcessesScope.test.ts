@@ -24,6 +24,7 @@ import {
   type ProcSnapshot,
   type StuckRunner,
 } from '../../src/main/stuckProcesses'
+import { SCAN_CEILING_MS as PANEL_CEILING_MS, SCAN_WATCHDOG_MS } from '../../src/renderer/src/lib/processFormat'
 import type { ProcOutcome } from '../../src/main/procClient'
 import type { ProcOptions } from '../../src/main/procHost'
 
@@ -65,8 +66,10 @@ describe('a scan always ends within SCAN_CEILING_MS (1.64.5)', () => {
     vi.useRealTimers()
   })
 
-  it('is one minute', () => {
+  it('is one minute, the same minute the panel waits on before its own watchdog', () => {
     expect(SCAN_CEILING_MS).toBe(60_000)
+    expect(PANEL_CEILING_MS).toBe(SCAN_CEILING_MS)
+    expect(SCAN_WATCHDOG_MS).toBeGreaterThan(SCAN_CEILING_MS)
   })
 
   it('Windows: a PowerShell and a netstat that never answer end at the ceiling with an error that says to try again', async () => {

@@ -42,6 +42,24 @@ export function formatCpu(sec: number): string {
   return formatAge(sec * 1000)
 }
 
+/** A share of one CPU core: 34%, <1% for a trickle, 0% for nothing. */
+export function formatPercent(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0%'
+  if (pct < 1) return '<1%'
+  return `${Math.round(pct)}%`
+}
+
+/** What ending a row frees: its tree's memory, and its CPU when the scan sampled it. */
+export function freesText(p: Pick<StuckProcessView, 'memBytes' | 'cpuPercent'>): string {
+  const cpu = p.cpuPercent === undefined ? '' : ` · ${formatPercent(p.cpuPercent)} CPU`
+  return `Frees ${formatBytes(p.memBytes)}${cpu}`
+}
+
+/** Main's SCAN_CEILING_MS (src/main/stuckProcesses.ts; a test keeps them equal): a scan answers by then. */
+export const SCAN_CEILING_MS = 60_000
+/** When the panel lets go of a scan main has not answered: the ceiling plus room for the answer to arrive. */
+export const SCAN_WATCHDOG_MS = SCAN_CEILING_MS + 10_000
+
 /** Each distinct reason once, in the order first seen, without a full stop of its own. */
 function distinctReasons(reasons: string[]): string {
   const seen = new Set<string>()

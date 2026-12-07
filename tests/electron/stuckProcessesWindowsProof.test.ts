@@ -1,29 +1,32 @@
-// Settings ▸ Processes on real Windows, end to end (1.63.3).
+// Settings ▸ Processes on real Windows, end to end (1.63.3, 1.64.5).
 //
-// On David's managed laptop the first WMI answer took 33-42 s, and under load more than 120 s, so the scan gave up.
-// GitHub's Windows runners answer in well under a second, so the slow answer is made here with the test-only seam
-// `cimDelaySec`, which puts a sleep in front of the WMI query inside the same PowerShell the real scan runs:
+// On David's managed laptop the first WMI answer took 33-42 s, and under load more than 120 s, and the tab hung. Since
+// 1.64.5 the scan asks WMI only for Termpolis itself and agent processes (claude, codex, gemini, MCP) and their
+// families, and every scan ends within SCAN_CEILING_MS (60 s). GitHub's Windows runners answer WMI in well under a
+// second, so a slow answer is made here with the test-only seam `cimDelaySec`, which puts a sleep in front of the WMI
+// query inside the same PowerShell the real scan runs:
 //
-//   * a WMI answer that takes 130 s, longer than the old 120 s limit, must still give the full list;
-//   * a WMI query that never answers must give the basic list, well before the 300 s backstop;
+//   * with no delay, the scoped list comes back in seconds (the time is logged);
+//   * a WMI query that never answers gives the basic list (agents by name) after the 42 s wait, inside the 60 s
+//     ceiling;
 //
-//   * a real node.exe from the Node.js install whose parent exited is listed once it is 5 minutes old, marked stuck at
-//     an hour, and Kill ends it; a real node.exe from anywhere else (the runner's tool cache, as another app's own
+//   * a real agent-tagged node.exe from the Node.js install whose parent exited is listed once it is 5 minutes old,
+//     marked stuck at an hour, and Kill ends it; one from anywhere else (the runner's tool cache, as another app's own
 //     node would be) is listed but never marked stuck, and "Kill all stuck" leaves it running.
 //     Their age is made by moving the scan's clock forward (the `now` seam), not by waiting an hour.
 //
 // Constrained Language Mode, where the scan runs its cmdlets-only pass, is proved in stuckProcessesLockdownProof,
-// which locks the runner down and so runs in a vitest process of its own.
+// which locks the runner down and so runs in a vitest process of its own; stray agents with heavy children on all
+// three systems in stuckProcessesAgentProof.
 //
-// Both run the real scan (PowerShell and the port table), so they run only on a GitHub Actions Windows runner,
+// They run the real scan (PowerShell and the port table), so they run only on a GitHub Actions Windows runner,
 // never on a developer's machine: on a monitored work laptop the scan is the discovery endpoint security logs.
-// The two run side by side, so the file takes about three minutes rather than five.
 
 import { describe, it, expect } from 'vitest'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { INCOMPLETE_WARNING, classifyStuckProcesses, killStuckProcesses, scanStuckProcesses, stuckScanOf } from '../../src/main/stuckProcesses'
+import { INCOMPLETE_WARNING, SCAN_CEILING_MS, classifyStuckProcesses, killStuckProcesses, scanStuckProcesses, stuckScanOf } from '../../src/main/stuckProcesses'
 
 const onRunner = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
 
@@ -37,33 +40,36 @@ async function timedScan(delaySec: number) {
   return { scan, ms }
 }
 
-describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.3)', () => {
-  it.concurrent('a WMI answer that takes 130 s, past the old 120 s limit, still gives the full list', async () => {
-    const { scan, ms } = await timedScan(130)
+describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.3, 1.64.5)', () => {
+  it.concurrent('WMI answering at once gives the scoped full list in seconds', async () => {
+    const { scan, ms } = await timedScan(0)
     expect(scan.basic).toBeUndefined()
+    expect(scan.cutShort).toBeUndefined()
     // R4: the list ended with its own count, so it is whole and can drive a kill.
     expect(scan.incomplete).toBeUndefined()
     expect(scan.warnings).not.toContain(INCOMPLETE_WARNING)
     expect(scan.warnings).not.toContain('Termpolis could not find itself in the process list, so nothing was flagged.')
-    expect(scan.totalProcesses).toBeGreaterThan(10)
-    expect(ms).toBeGreaterThanOrEqual(130_000)
-    expect(ms).toBeLessThan(300_000)
-  }, 400_000)
+    // Termpolis itself (here, this worker) and its parents at least.
+    expect(scan.totalProcesses).toBeGreaterThanOrEqual(2)
+    expect(ms).toBeLessThan(30_000)
+  }, 120_000)
 
-  it.concurrent('a WMI query that never answers gives the basic list, nothing marked stuck, before the backstop', async () => {
+  it.concurrent('a WMI query that never answers gives the basic list, nothing marked stuck, inside the 60 s ceiling', async () => {
     const { scan, ms } = await timedScan(86_400)
     expect(scan.processes).toEqual([])
     expect(Array.isArray(scan.basic)).toBe(true)
-    expect(scan.totalProcesses).toBeGreaterThan(10)
-    // The runner's own node.exe (vitest) is in the session; it is not frozen, so it is not listed, and nothing
-    // listed carries a command line or a parent to judge it by.
-    for (const p of scan.basic ?? []) expect(Object.keys(p).sort()).toEqual(expect.arrayContaining(['ageMs', 'created', 'frozen', 'kind', 'name', 'pid']))
-    // WMI is given 180 s from when PowerShell is running; PowerShell's own start comes on top.
-    expect(ms).toBeGreaterThanOrEqual(180_000)
-    expect(ms).toBeLessThan(300_000)
-  }, 400_000)
+    expect(scan.totalProcesses).toBeGreaterThanOrEqual(1)
+    // Nothing listed carries a command line or a parent to judge it by, and only agents are named (none run here).
+    for (const p of scan.basic ?? []) {
+      expect(Object.keys(p).sort()).toEqual(expect.arrayContaining(['ageMs', 'created', 'frozen', 'kind', 'name', 'pid']))
+      expect(p.kind).toBe('agent')
+    }
+    // WMI is given 42 s (CIM_WAIT_MS) from when PowerShell is running; PowerShell's own start comes on top.
+    expect(ms).toBeGreaterThanOrEqual(40_000)
+    expect(ms).toBeLessThan(SCAN_CEILING_MS)
+  }, 120_000)
 
-  it.concurrent('a real orphaned node.exe from the Node.js install goes stuck and Kill ends it; one from elsewhere never does', async () => {
+  it.concurrent('a real orphaned agent node.exe from the Node.js install goes stuck and Kill ends it; one from elsewhere never does', async () => {
     // The Node.js install that the Windows runner image carries; setup-node's own node (process.execPath) lives in the
     // runner's tool cache, which is not a general-purpose install, so it stands in for another app's bundled node.
     const installed = String.raw`C:\Program Files\nodejs\node.exe`
@@ -72,7 +78,8 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
     // A node that starts a second node from the same node.exe, detached, prints both pids and exits: the second one has
     // lost its parent, the way a node left behind by a closed Git Bash has. The starter's pid is kept so a scan can
     // say whether Windows has handed it to another process.
-    const starter = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e9)'],{detached:true,stdio:'ignore',windowsHide:true});c.unref();console.log(process.pid+' '+c.pid)"
+    // "claude" in its command line makes it an agent's process (1.64.5: only those are scanned for and listed).
+    const starter = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e9)','termpolis-proof-claude'],{detached:true,stdio:'ignore',windowsHide:true});c.unref();console.log(process.pid+' '+c.pid)"
     const starters = new Map<number, number>()
     const orphanFrom = async (exe: string): Promise<number> => {
       const [from, pid] = (await promisify(execFile)(exe, ['-e', starter], { windowsHide: true })).stdout.trim().split(' ').map(Number)
@@ -162,7 +169,7 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
   }, 120_000)
 })
 
-describe.skipIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.3), elsewhere', () => {
+describe.skipIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.3, 1.64.5), elsewhere', () => {
   it('does not scan this machine', () => {
     expect(onRunner).toBe(false)
   })

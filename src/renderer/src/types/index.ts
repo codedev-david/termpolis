@@ -961,6 +961,10 @@ export interface StuckProcessView {
   ageMs: number
   cpuSec: number
   memBytes: number
+  /** CPU across the tree over the scan's short sample, in percent of one core; absent when none was sampled. */
+  cpuPercent?: number
+  /** Ending the tree frees at least 200 MB of memory or 5% of a core: listed without "Show all stray processes". */
+  significant: boolean
   command: string
   detail?: string
   treeSize: number
@@ -978,6 +982,8 @@ export interface StuckScanView {
   /** Windows did not return the whole list: the rows are shown, but none is marked orphaned or stuck, and nothing can
    *  be ended from this scan. */
   incomplete?: true
+  /** The scan stopped at its 60-second ceiling: what it found by then is listed, and a warning says so. */
+  cutShort?: true
 }
 
 export interface BasicProcessView {

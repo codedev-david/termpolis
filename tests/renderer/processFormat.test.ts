@@ -6,6 +6,8 @@ import {
   formatAge,
   formatBytes,
   formatCpu,
+  formatPercent,
+  freesText,
   killResultTone,
   ownerLabel,
   processKey,
@@ -13,6 +15,20 @@ import {
 } from '../../src/renderer/src/lib/processFormat'
 
 describe('processFormat', () => {
+  it('formatPercent: share of one core, whole numbers, <1% for a trickle, 0% for nothing', () => {
+    expect(formatPercent(34.4)).toBe('34%')
+    expect(formatPercent(150)).toBe('150%')
+    expect(formatPercent(0.3)).toBe('<1%')
+    expect(formatPercent(0)).toBe('0%')
+    expect(formatPercent(-1)).toBe('0%')
+    expect(formatPercent(Number.NaN)).toBe('0%')
+  })
+
+  it('freesText: memory, and CPU only when it was sampled', () => {
+    expect(freesText({ memBytes: 312 * 1024 * 1024, cpuPercent: 34.4 })).toBe('Frees 312 MB · 34% CPU')
+    expect(freesText({ memBytes: 8 * 1024 * 1024 })).toBe('Frees 8.0 MB')
+  })
+
   it('keys a process by pid AND start time, since a pid alone can be reused', () => {
     expect(processKey({ pid: 42, created: 1700 })).toBe('42:1700')
     expect(processKey({ pid: 42, created: 1800 })).not.toBe(processKey({ pid: 42, created: 1700 }))

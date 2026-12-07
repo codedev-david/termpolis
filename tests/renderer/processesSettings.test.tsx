@@ -34,6 +34,8 @@ const proc = (over: Partial<StuckProcessView> = {}): StuckProcessView => ({
   ageMs: 0,
   cpuSec: 0,
   memBytes: 0,
+  // Listed by default: only rows whose ending frees a lot are shown until "Show all stray processes" is ticked.
+  significant: true,
   command: 'jq -r .version',
   treeSize: 1,
   ...over,
@@ -321,7 +323,7 @@ describe('ProcessesSettings', () => {
       openTab()
 
       expect((await screen.findByTestId('processes-empty')).textContent).toBe(
-        'Nothing stuck. No headless agents, frozen git or orphaned leftovers were found.',
+        'No stray agent processes using significant memory or CPU.',
       )
       expect(screen.queryAllByTestId(/^processes-group-/)).toHaveLength(0)
       expect(screen.queryByTestId('processes-warning')).toBeNull()
@@ -497,8 +499,9 @@ describe('ProcessesSettings', () => {
       expect(r.getByText('pid 31337')).toBeInTheDocument()
       expect(r.queryByText('STUCK')).toBeNull()
       expect(r.queryByText('MCP')).toBeNull()
-      // No chips at all: the only spans left are the name and the pid.
-      expect(row.querySelectorAll('span')).toHaveLength(2)
+      // No chips at all: the only spans left are the name, the pid and what ending it frees.
+      expect(row.querySelectorAll('span')).toHaveLength(3)
+      expect(text('processes-frees-31337')).toBe('Frees 0 B')
       expect(infoLine(row)).toBe('under another program · up — · CPU 0s · 0 B')
       expect(r.getByText('jq -r .version')).toBeInTheDocument()
       expect(r.queryByText(/^↳/)).toBeNull()
@@ -548,16 +551,14 @@ describe('ProcessesSettings', () => {
       // The basic list (1.63.3) is the exception, and the tip says so rather than claim "never listed".
       expect(explained).toContain(
         "On Windows, when Windows' process details service (WMI) does not answer in time, the tab shows a basic " +
-          'list instead, and none of the above can be checked. It lists Git and AI agent programs in your Windows ' +
-          'session by name, in use or not, and shells and tools in it that are frozen (node, Python, cmd and ' +
-          "PowerShell count as tools here), which can include one of Termpolis's own terminal shells. Nothing in " +
-          'it is marked stuck, and nothing can be ended from it.',
+          'list instead, and none of the above can be checked. It lists Claude Code, Codex and Gemini CLI programs ' +
+          'in your Windows session by name, in use or not. Nothing in it is marked stuck, and nothing can be ended from it.',
       )
       // R4: a locked-down PowerShell has no basic list to fall back to.
       expect(explained).toContain(
         'Nothing in it is marked stuck, and nothing can be ended from it. Where PowerShell is locked down ' +
           "(Constrained Language Mode, set by some companies' security policies), there is no basic list: a scan " +
-          'whose WMI does not answer fails after 5 minutes instead.',
+          'whose WMI does not answer fails at the 60-second limit instead.',
       )
       expect(explained).toContain(
         "Processes in other Windows sessions (other users' processes on macOS and Linux) are not listed; " +
@@ -571,11 +572,11 @@ describe('ProcessesSettings', () => {
       await screen.findByTestId('processes-group-leftover')
 
       expect(screen.getByTestId('processes-group-git').textContent).toContain(
-        'Git that is frozen (Windows), lost the program that started it, or has run for more than 30 minutes.',
+        'Git an agent started that is frozen (Windows), lost the program that started it, or has run for more than 30 minutes.',
       )
       expect(screen.getByTestId('processes-group-leftover').textContent).toContain(
-        'Shells, wrappers, MCP servers and tools whose parent is gone (on Windows also node, Python and other ' +
-          'runtimes), or that are frozen (Windows).',
+        'MCP servers, shells, wrappers and tools an agent left behind: their parent is gone (on Windows also node, ' +
+          'Python and other runtimes), or they are frozen (Windows).',
       )
     })
   })
@@ -1296,16 +1297,17 @@ describe('ProcessesSettings', () => {
   describe('waiting, Cancel and the basic list (1.63.3)', () => {
     const WIN = { platformInfo: { platform: 'win32' } }
 
-    it('counts the wait on Windows and says a managed PC can take a few minutes', async () => {
+    it('counts the wait on Windows and says a scan stops after 60 s at the most', async () => {
       vi.useFakeTimers()
       const first = deferred<unknown>()
       mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise) })
       openTab()
-      expect(text('processes-loading')).toBe('Waiting on Windows… 0 s. Managed PCs can take a few minutes for the first scan.')
+      expect(text('processes-loading')).toBe('Waiting on Windows… 0 s. A scan stops after 60 s at the most.')
       act(() => {
         vi.advanceTimersByTime(65_000)
       })
-      expect(text('processes-loading')).toBe('Waiting on Windows… 65 s. Managed PCs can take a few minutes for the first scan.')
+      // Main answers at its 60 s ceiling; the count goes on until the answer lands (or the 70 s watchdog fires).
+      expect(text('processes-loading')).toBe('Waiting on Windows… 65 s. A scan stops after 60 s at the most.')
       await act(async () => {
         first.resolve(ok(scan()))
       })
@@ -1357,7 +1359,7 @@ describe('ProcessesSettings', () => {
       openTab()
       await screen.findByTestId('processes-summary')
       fireEvent.click(screen.getByTestId('processes-refresh'))
-      expect(text('processes-waiting')).toBe('Waiting on Windows… 0 s. Managed PCs can take a few minutes for the first scan.')
+      expect(text('processes-waiting')).toBe('Waiting on Windows… 0 s. A scan stops after 60 s at the most.')
       fireEvent.click(screen.getByTestId('processes-cancel'))
       expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
       expect(screen.queryByTestId('processes-waiting')).toBeNull()
@@ -1442,8 +1444,8 @@ describe('ProcessesSettings', () => {
     })
 
     const BASIC_NOTE =
-      "Windows' process details service (WMI) didn't answer in time, so this is a basic list: Git and AI agent " +
-      'programs in your Windows session, found by name, and shells and tools in it that are frozen. Without command ' +
+      "Windows' process details service (WMI) didn't answer in time, so this is a basic list: Claude Code, Codex and " +
+      'Gemini CLI programs in your Windows session, found by name. Without command ' +
       'lines and parent processes nothing can be checked, so nothing is marked stuck and nothing can be ended here. ' +
       'Press Refresh to try again.'
 
@@ -1486,7 +1488,7 @@ describe('ProcessesSettings', () => {
       mockApi({ ...WIN, processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [], basic: [] }))) })
       openTab()
       expect(await screen.findByTestId('processes-basic-empty')).toHaveTextContent(
-        'None found: no Git or AI agent program is running in your Windows session, and no shell or tool in it is frozen.',
+        'None found: no Claude Code, Codex or Gemini CLI program is running in your Windows session.',
       )
       expect(screen.getByTestId('processes-basic-note')).toBeInTheDocument()
       expect(screen.queryByTestId('processes-empty')).toBeNull()
@@ -1588,6 +1590,171 @@ describe('ProcessesSettings', () => {
       openTab()
       await screen.findByTestId('processes-basic-row-213')
       expect(text('processes-basic-row-213')).toBe('jq · pid 213 · frozen · start time unknown · CPU 0s · 2.0 MB')
+    })
+  })
+
+  // 1.64.5: only stray Claude Code, Codex and Gemini CLI processes are listed, the ones that free the most first; the
+  // rest wait behind a toggle. A scan always ends: main stops at 60 s, and the panel lets go at 70 s whatever happens.
+  describe('stray agent processes, the significant first (1.64.5)', () => {
+    // A stray Codex that holds little: listed by main, hidden here until "Show all stray processes" is ticked.
+    const IDLE = proc({ ...CODEX, pid: 6161, created: 1_700_000_400_000, owner: 'orphaned', significant: false, cpuPercent: 0.4, memBytes: 40 * MB })
+
+    it('lists only the significant rows, and the toggle shows every stray process and hides them again', async () => {
+      mockApi({ processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [CLAUDE, GIT, IDLE] }))) })
+      openTab()
+      await screen.findByTestId('processes-row-4242')
+      expect(screen.queryByTestId('processes-row-6161')).toBeNull()
+      const toggle = screen.getByRole('checkbox', { name: 'Show all stray processes (1 more)' })
+      expect(toggle).toBe(screen.getByTestId('processes-show-all'))
+      expect(toggle).not.toBeChecked()
+
+      fireEvent.click(toggle)
+      expect(screen.getByTestId('processes-row-6161')).toBeInTheDocument()
+      expect(screen.getByRole('checkbox', { name: 'Show all stray processes (1 more)' })).toBeChecked()
+      fireEvent.click(toggle)
+      expect(screen.queryByTestId('processes-row-6161')).toBeNull()
+    })
+
+    it('offers no toggle when every stray process is significant', async () => {
+      mockApi()
+      openTab()
+      await screen.findByTestId('processes-row-4242')
+      expect(screen.queryByTestId('processes-show-all')).toBeNull()
+    })
+
+    it('says no stray agent process uses much when only small ones were found, and the toggle still shows them', async () => {
+      mockApi({ processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [IDLE] }))) })
+      openTab()
+      expect((await screen.findByTestId('processes-empty')).textContent).toBe('No stray agent processes using significant memory or CPU.')
+      expect(screen.getByTestId('processes-kill-listed')).toBeDisabled()
+      fireEvent.click(screen.getByTestId('processes-show-all'))
+      expect(screen.queryByTestId('processes-empty')).toBeNull()
+      expect(screen.getByTestId('processes-row-6161')).toBeInTheDocument()
+      expect(text('processes-kill-listed')).toBe('Kill all listed (1)')
+    })
+
+    it('shows what ending each row frees, in memory and CPU', async () => {
+      const busy = { ...CLAUDE, cpuPercent: 34.4, memBytes: 312 * MB }
+      const tiny = proc({ ...BASH, cpuPercent: 0.3 })
+      mockApi({ processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [busy, GIT, tiny] }))) })
+      openTab()
+      expect((await screen.findByTestId('processes-frees-4242')).textContent).toBe('Frees 312 MB · 34% CPU')
+      expect(text('processes-frees-888')).toBe('Frees 3.0 MB · <1% CPU')
+      // Not sampled (a kill re-check, an older main): memory only, never a made-up 0%.
+      expect(text('processes-frees-777')).toBe('Frees 8.0 MB')
+    })
+
+    it('Kill all listed ends every row shown, and never one the toggle hides', async () => {
+      const api = mockApi({
+        processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [CLAUDE, GIT, IDLE] }))),
+        processesKillStuck: vi.fn().mockResolvedValue(ok({ killed: [CLAUDE.pid, GIT.pid], failed: [], skipped: [] })),
+      })
+      openTab()
+      const listed = await screen.findByTestId('processes-kill-listed')
+      expect(listed.textContent).toBe('Kill all listed (2)')
+      fireEvent.click(listed)
+      expect(confirmQuestion()).toBe('Kill 2 processes, plus 2 child processes under them?')
+      fireEvent.click(screen.getByTestId('processes-confirm-kill'))
+      expect(api.processesKillStuck).toHaveBeenCalledWith(
+        [
+          { pid: CLAUDE.pid, created: CLAUDE.created },
+          { pid: GIT.pid, created: GIT.created },
+        ],
+        { stuckOnly: false },
+      )
+      expect((await screen.findByTestId('processes-result')).textContent).toBe('Killed 2 processes.')
+    })
+
+    it('Kill selected never ends a selected row the toggle has since hidden', async () => {
+      const api = mockApi({ processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [CLAUDE, IDLE] }))) })
+      openTab()
+      fireEvent.click(await screen.findByTestId('processes-show-all'))
+      fireEvent.click(screen.getByTestId('processes-check-6161'))
+      fireEvent.click(screen.getByTestId('processes-check-4242'))
+      expect(text('processes-kill-selected')).toBe('Kill selected (2)')
+      fireEvent.click(screen.getByTestId('processes-show-all'))
+      expect(text('processes-kill-selected')).toBe('Kill selected (1)')
+      fireEvent.click(screen.getByTestId('processes-kill-selected'))
+      fireEvent.click(screen.getByTestId('processes-confirm-kill'))
+      expect(api.processesKillStuck).toHaveBeenCalledWith([{ pid: CLAUDE.pid, created: CLAUDE.created }], { stuckOnly: false })
+      await waitFor(() => expect(text('processes-refresh')).toBe('Refresh'))
+    })
+
+    it('a failed scan offers Retry next to its error, and Retry scans again', async () => {
+      const api = mockApi({
+        processesScanStuck: vi.fn().mockResolvedValueOnce(fail('Could not list processes')).mockResolvedValueOnce(ok(scan())),
+      })
+      openTab()
+      await screen.findByTestId('processes-error')
+      const retry = screen.getByRole('button', { name: 'Retry' })
+      expect(retry).toBe(screen.getByTestId('processes-retry'))
+      fireEvent.click(retry)
+      await screen.findByTestId('processes-row-4242')
+      expect(api.processesScanStuck).toHaveBeenCalledTimes(2)
+      expect(screen.queryByTestId('processes-retry')).toBeNull()
+    })
+
+    it('a scan stopped at the 60 s ceiling shows what it found, says so, and offers Retry', async () => {
+      const warning = 'The scan stopped at its 60-second limit; what it found by then is shown. Press Refresh to try again.'
+      const api = mockApi({
+        processesScanStuck: vi.fn().mockResolvedValueOnce(ok(scan({ cutShort: true, warnings: [warning] }))).mockResolvedValueOnce(ok(scan())),
+      })
+      openTab()
+      await screen.findByTestId('processes-row-4242')
+      expect(screen.getAllByTestId('processes-warning').map((w) => w.textContent)).toEqual([warning])
+      fireEvent.click(screen.getByTestId('processes-retry'))
+      await waitFor(() => expect(api.processesScanStuck).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(screen.queryByTestId('processes-retry')).toBeNull())
+    })
+
+    it('lets go of a scan main never answers at 70 s: an error with Retry, main asked to stop, the late answer dropped', async () => {
+      vi.useFakeTimers()
+      const first = deferred<unknown>()
+      const api = mockApi({
+        processesScanStuck: vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(ok(scan())),
+        processesCancelScan: vi.fn().mockResolvedValue(ok(true)),
+      })
+      openTab()
+      act(() => {
+        vi.advanceTimersByTime(69_000)
+      })
+      expect(screen.getByTestId('processes-loading')).toBeInTheDocument()
+      expect(api.processesCancelScan).not.toHaveBeenCalled()
+      act(() => {
+        vi.advanceTimersByTime(1_000)
+      })
+      expect(text('processes-error')).toBe('The scan did not answer within 70 seconds, so it was stopped. Press Retry to try again.')
+      expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
+      expect(screen.queryByTestId('processes-loading')).toBeNull()
+      await act(async () => {
+        first.resolve(ok(scan({ processes: [GIT] })))
+      })
+      expect(screen.queryByTestId('processes-row-777')).toBeNull()
+      expect(screen.getByTestId('processes-error')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('processes-retry'))
+      await act(async () => {})
+      expect(screen.getByTestId('processes-row-4242')).toBeInTheDocument()
+      expect(screen.queryByTestId('processes-error')).toBeNull()
+      // The watchdog of an answered scan never fires later.
+      act(() => {
+        vi.advanceTimersByTime(120_000)
+      })
+      expect(screen.queryByTestId('processes-error')).toBeNull()
+      expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
+    })
+
+    it('a Cancel stops the watchdog too', () => {
+      vi.useFakeTimers()
+      const api = mockApi({ processesScanStuck: vi.fn().mockReturnValue(new Promise(() => {})), processesCancelScan: vi.fn().mockResolvedValue(ok(true)) })
+      openTab()
+      fireEvent.click(screen.getByTestId('processes-cancel'))
+      act(() => {
+        vi.advanceTimersByTime(120_000)
+      })
+      expect(screen.queryByTestId('processes-error')).toBeNull()
+      expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
     })
   })
 })
