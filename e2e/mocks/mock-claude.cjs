@@ -17,6 +17,33 @@
  *      With `--model <alias>`, which STEP 4 lets a conductor add, the stub is a
  *      Claude Code already past that dialog: at its input box, which
  *      write_to_terminal's submit waits for, types into, and sends with Enter.
+ *   4. MOCK_CLAUDE_RELAY=<dir> (auto-relay.spec.ts, AUTORELAY 1.63.6): a Claude Code session
+ *      that keeps a transcript <dir>/<session id>.jsonl the way the real CLI does and runs the
+ *      memory hook Termpolis registered in the profile (TERMPOLIS_TEST_AGENT_HOME), for the events
+ *      it is registered for only, at session start, on each prompt and after `/compact-e2e` and
+ *      `/compact-manual-e2e`, which stand in for an automatic and a typed compaction. A
+ *      prompt that asks for memory_write writes a handoff note over MCP and replies with its id.
+ *      `--resume <id>` continues that session. Ctrl+C quits the way 2.1.336 does: the first press
+ *      draws "Press Ctrl-C again to exit", a second within 800 ms exits. Each start, note and exit is
+ *      logged to <dir>/log.jsonl for the spec. GOBACKRACE: a <dir>/exit-lag file (ms) keeps each
+ *      session that long after its exiting press, the way a real Claude takes seconds to tear down,
+ *      and logs every key that arrives then as a stray (it would land in the shell); a
+ *      <dir>/start-lag file (ms) holds the next session's start, hook included, back that long. A <dir>/dialog-next file gives the next session
+ *      one of Claude Code's select dialogs, before or after SessionStart (auto-relay-dialog.spec.ts).
+ *      A <dir>/note-sizes file ("11000 8000") pads the next handoff notes to those lengths, one
+ *      number per note written. Each hook's additionalContext is capped the way 2.1.336 caps it
+ *      (HOOKCAP): past 10000 characters the transcript gets the persisted-output preview instead.
+ *
+ * 1.64.1: the relay writes its handoff note with a hidden fork of the session, `claude --resume <id> --fork-session
+ *      --no-session-persistence ... -p <prompt>`, and nothing is typed into the pane. With MOCK_CLAUDE_RELAY set, that
+ *      argv (`--fork-session` and `-p`) is answered by runRelayFork below: it reads the resumed session's transcript in
+ *      <dir>, writes NO transcript, runs NO hook, logs {ev:'fork', sid, ...} to <dir>/log.jsonl and prints one JSON
+ *      line {"type":"result","result":<note>,"session_id":<new id>,...}. The note starts "Handoff from session <id>.
+ *      Goal: the e2e relay." and is padded by the same <dir>/note-sizes file (one size per answer, so the first fork
+ *      can be over the limit and the shorten fork under it). A <dir>/fork-fail file ("exit empty") makes the next forks
+ *      fail, one mode each: exit (code 1, a message, no JSON), empty (JSON with an empty result), nojson (a warning and
+ *      no JSON, as the real CLI does from a folder it has not been trusted in). A <dir>/fork-lag file (ms) holds the
+ *      answer back that long, for a spec that types while the note is being written.
  *
  * In mode 2, MOCK_CLAUDE_RECORD=<file> writes the argv and prompt received there
  * as JSON, so a spec can check what the conductor was actually handed.
@@ -39,6 +66,8 @@ if (argv.includes('--version')) {
 const pIdx = argv.indexOf('-p');
 if (pIdx !== -1 && process.env.MOCK_CLAUDE_WORLD_ANSWER === '1') {
   runWorldAnswer(argv, pIdx);
+} else if (pIdx !== -1 && argv.includes('--fork-session') && process.env.MOCK_CLAUDE_RELAY) {
+  runRelayFork(pIdx);
 } else if (pIdx !== -1) {
   // Like the real CLI, an option it doesn't know ends the run before anything
   // happens. That is what a prompt cut up on the command line did to the
@@ -214,10 +243,103 @@ function readPrompt(args, at) {
   });
 }
 
+// ────────────────────────────────────────────────────────────────────────────
+// The relay's hidden fork (1.64.1): `claude --resume <id> --fork-session --no-session-persistence -p <prompt>`
+// ────────────────────────────────────────────────────────────────────────────
+// What the real CLI does for it (measured on 2.1.337): it loads the resumed session's transcript, answers the prompt once,
+// prints the result as JSON and exits. It forks, so it writes no transcript of its own (and --no-session-persistence says
+// so), and the settings file the relay hands it turns every hook off. It finds the session through CLAUDE_CONFIG_DIR and the
+// session's own folder: run from another folder it prints only a workspace-trust warning and no JSON.
+function runRelayFork(at) {
+  const crypto = require('crypto');
+  const dir = process.env.MOCK_CLAUDE_RELAY;
+  const log = (o) => fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify({ at: Date.now(), ...o }) + '\n');
+  const valueOf = (flag) => { const i = argv.indexOf(flag); return i === -1 ? null : (argv[i + 1] ?? null); };
+  const sid = valueOf('--resume');
+  const model = valueOf('--model');
+  // One mode per fork, taken from the front of the file (the way note-sizes is), so a spec says how the next forks go.
+  const takeFromFile = (name) => {
+    try {
+      const file = path.join(dir, name);
+      const items = fs.readFileSync(file, 'utf8').trim().split(/\s+/).filter(Boolean);
+      const first = items.shift();
+      if (items.length) fs.writeFileSync(file, items.join(' '));
+      else fs.rmSync(file, { force: true });
+      return first || null;
+    } catch { return null; }
+  };
+  readPrompt(argv, at).then(async (raw) => {
+    const prompt = String(raw || '').trim();
+    const forks = (() => { try { return fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"ev":"fork"')).length; } catch { return 0; } })();
+    // What the relay promises about this run, as the process sees it.
+    let hooksOff = false;
+    try { hooksOff = JSON.parse(fs.readFileSync(valueOf('--settings') || '', 'utf8')).disableAllHooks === true; } catch { /* no settings file */ }
+    const same = (a, b) => {
+      const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+      const n = (p) => (process.platform === 'linux' ? real(p) : real(p).toLowerCase());
+      return n(a) === n(b);
+    };
+    const transcript = sid ? path.join(dir, `${sid}.jsonl`) : '';
+    let lines = [];
+    try { lines = fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { /* none */ }
+    const firstCwd = (lines.find((l) => typeof l.cwd === 'string') || {}).cwd || null;
+    const entry = {
+      ev: 'fork', sid, args: argv.filter((a) => a.trim() !== prompt), model, forks: forks + 1,
+      shorten: /short handoff note/.test(prompt), prompt: prompt.slice(0, 80), toolsOff: argv.includes('--tools'), hooksOff,
+      persist: !argv.includes('--no-session-persistence'), terminal: process.env.TERMPOLIS_TERMINAL_ID || null,
+      nonce: process.env.TERMPOLIS_RELAY_NONCE || null, claudecode: process.env.CLAUDECODE || null,
+      configDir: process.env.CLAUDE_CONFIG_DIR || null, cwd: process.cwd(), cwdOk: !!firstCwd && same(firstCwd, process.cwd()),
+    };
+    log(entry);
+    const lag = Number(takeFromFile('fork-lag'));
+    if (Number.isInteger(lag) && lag > 0) await new Promise((r) => setTimeout(r, lag));
+    if (!sid || !lines.length) {
+      console.error(`No conversation found with session ID: ${sid}`);
+      log({ ev: 'fork-end', sid, how: 'no-session' });
+      process.exit(1);
+    }
+    if (!entry.cwdOk) {
+      console.error('Warning: this folder is not trusted by Claude Code yet (run claude here once to trust it).');
+      log({ ev: 'fork-end', sid, how: 'untrusted-cwd', cwd: process.cwd(), firstCwd });
+      process.exit(0);
+    }
+    const mode = takeFromFile('fork-fail');
+    if (mode === 'exit') {
+      console.error('Error: the mock fork was told to fail.');
+      log({ ev: 'fork-end', sid, how: 'exit' });
+      process.exit(1);
+    }
+    if (mode === 'nojson') {
+      console.log('Warning: the mock fork prints no JSON.');
+      log({ ev: 'fork-end', sid, how: 'nojson' });
+      process.exit(0);
+    }
+    const prompts = lines.filter((l) => l.type === 'user' && l.message && typeof l.message.content === 'string' && !l.isCompactSummary && !l.isMeta);
+    const lastPrompt = prompts.length ? prompts[prompts.length - 1].message.content : '';
+    let note = '';
+    if (mode !== 'empty') {
+      note = `Handoff from session ${sid}. Goal: the e2e relay. Done: the first part (${prompts.length} prompts so far, the last: ${lastPrompt.slice(0, 60)}). Next step: check the receipt. Files: e2e/auto-relay.spec.ts. Written by fork ${forks + 1} at ${new Date().toISOString()}.`;
+      const size = Number(takeFromFile('note-sizes'));
+      if (Number.isInteger(size) && size > note.length) {
+        const fill = ' Detail: the parser keeps each test in the suite green, one module at a time, with the files named above.';
+        while (note.length < size) note += fill;
+        note = note.slice(0, size - 1) + '.';
+      }
+    }
+    log({ ev: 'fork-end', sid, how: mode === 'empty' ? 'empty' : 'note', length: note.length });
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, duration_ms: 42, num_turns: 1, result: note, session_id: crypto.randomUUID(), total_cost_usd: 0 }) + '\n');
+    process.exit(0);
+  }).catch((err) => {
+    console.error('[mock fork] fatal:', err && err.stack ? err.stack : err);
+    process.exit(1);
+  });
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // Interactive stub (preserves existing swarm-integration.spec.ts behavior)
 // ───────────────────────────────────────────────────────────────────────────
 function runInteractive() {
+  if (process.env.MOCK_CLAUDE_RELAY) return runRelaySession();
   if (argv.includes('--model')) return runAtInputBox();
   const readline = require('readline');
 
@@ -329,6 +451,334 @@ function runAtInputBox() {
         typed += ch;
         out(ch);
       }
+    }
+  });
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// A Claude Code session with a transcript and the memory hook (AUTORELAY, 1.63.6)
+// ───────────────────────────────────────────────────────────────────────────
+// What the automatic fresh session reads is Claude Code's own data, so this stub writes it the way the
+// real CLI does (the shapes relayRealClaude.test.ts checks against real transcripts) and runs the hook
+// Termpolis registered, unchanged, with the same stdin JSON Claude Code gives it. Like Claude Code, it runs the
+// hook only for the events the profile's settings.json registers it for; an event it is not registered for is
+// logged as hook-skipped (T4 run 6: a legacy ledger registers SessionStart alone, and the relay must work there).
+//   - SessionStart (source startup, or resume with --resume): the hook's additionalContext is written
+//     as the hook_additional_context attachment the receipt looks for.
+//   - each prompt: a user line, the UserPromptSubmit hook, then an assistant line that ends the turn.
+//   - `/compact-e2e`: an automatic compaction mid-turn: the boundary and the summary, SessionStart with
+//     source compact, the PostCompact hook, then the turn carries on and ends.
+//   - `/compact-manual-e2e`: a /compact typed by the user, in the lines Claude Code 2.1.336 writes for one
+//     (claudeBusyCompact.test.ts): the boundary, the summary, SessionStart with source compact, and the
+//     command's own caveat, name and output lines. No prompt hook runs and no assistant line follows.
+//   - `/context-e2e <n>`: a turn whose request carried n tokens of context, split over all three usage
+//     fields the way a long session's is (1 input, up to 20k written to the cache, the rest read from it).
+// The hook finds the app through its data dir, which it reads from APPDATA (Windows), XDG_CONFIG_HOME
+// (Linux) or HOME (macOS); the spec puts the app's --user-data-dir where those point.
+function runRelaySession() {
+  const { spawnSync } = require('child_process');
+  const crypto = require('crypto');
+  const dir = process.env.MOCK_CLAUDE_RELAY;
+  const log = (o) => fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify({ at: Date.now(), ...o }) + '\n');
+  // MOCK_CLAUDE_DRAW=cha draws the way Claude Code 2.1.336 does on Linux and macOS: no space between two
+  // words, a move to the next word's column (CSI n G) instead. The column is counted from the last \r. The
+  // default (literal spaces) is how ConPTY hands Windows output over, and the only way the soaks drew
+  // before, which is why 72 of 72 passed while the relay could not read a word Claude wrote on Linux.
+  const drawCha = process.env.MOCK_CLAUDE_DRAW === 'cha';
+  let col = 1;
+  const byColumn = (s) => {
+    let o = '';
+    for (const part of s.match(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[^[]|\r|\n| +|[^\x1b\r\n ]/gu) || []) {
+      if (part[0] === '\x1b' || part === '\n') o += part;
+      else if (part === '\r') { col = 1; o += part; }
+      else if (part[0] === ' ') { col += part.length; o += `\x1b[${col}G`; }
+      else { col += 1; o += part; }
+    }
+    return o;
+  };
+  const out = (s) => process.stdout.write(drawCha ? byColumn(s) : s);
+
+  const valueOpts = new Set(['--model', '--resume', '-r', '--effort', '--permission-mode', '--session-id', '--settings']);
+  let resume = null;
+  let firstPrompt = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (valueOpts.has(a)) {
+      if (a === '--resume' || a === '-r') resume = argv[i + 1] || null;
+      i += 1;
+      continue;
+    }
+    if (a.startsWith('-')) continue;
+    if (firstPrompt === null) firstPrompt = a;
+  }
+  const sid = resume || crypto.randomUUID();
+  // GOBACKRACE: a start-lag file (ms) holds this session's start back, before its start log and SessionStart hook,
+  // the way a real Claude can take seconds to come up. The rename claims it for one session.
+  try {
+    const mine = path.join(dir, `start-lag-${sid}-${process.pid}`);
+    fs.renameSync(path.join(dir, 'start-lag'), mine);
+    const lag = Number(fs.readFileSync(mine, 'utf8').trim());
+    if (Number.isInteger(lag) && lag > 0) {
+      log({ ev: 'start-lag', sid, ms: lag });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, lag);
+    }
+  } catch { /* no start lag for this session */ }
+  const transcript = path.join(dir, `${sid}.jsonl`);
+  const cwd = process.cwd();
+  const line = (o) => fs.appendFileSync(transcript, JSON.stringify({ sessionId: sid, cwd, timestamp: new Date().toISOString(), uuid: crypto.randomUUID(), ...o }) + '\n');
+
+  // The hook script, from the SessionStart command Termpolis wrote into the profile, and every event the profile
+  // registers it for.
+  let script = null;
+  const registered = new Set();
+  try {
+    const settings = JSON.parse(fs.readFileSync(path.join(process.env.TERMPOLIS_TEST_AGENT_HOME || '', '.claude', 'settings.json'), 'utf8'));
+    for (const [event, groups] of Object.entries((settings && settings.hooks) || {})) {
+      for (const group of Array.isArray(groups) ? groups : []) {
+        for (const h of (group && Array.isArray(group.hooks) ? group.hooks : [])) {
+          const m = typeof h.command === 'string' && h.command.match(/([^"'\s]*memory-primer-hook\.cjs)/);
+          if (!m) continue;
+          registered.add(event);
+          if (event === 'SessionStart' && !script) script = m[1];
+        }
+      }
+    }
+  } catch { /* logged below */ }
+
+  // The app's data dir as the hook works it out, pointed at the spec's --user-data-dir.
+  const userData = process.env.TERMPOLIS_TEST_USER_DATA_DIR || '';
+  const hookEnv = { ...process.env };
+  let dataDirOk = path.basename(userData) === 'termpolis';
+  if (process.platform === 'win32') hookEnv.APPDATA = path.dirname(userData);
+  else if (process.platform === 'darwin') {
+    const tail = path.join('Library', 'Application Support', 'termpolis');
+    dataDirOk = userData.endsWith(path.sep + tail);
+    hookEnv.HOME = userData.slice(0, userData.length - tail.length - 1);
+  } else hookEnv.XDG_CONFIG_HOME = path.dirname(userData);
+  let port = '';
+  try { port = fs.readFileSync(path.join(userData, 'mcp-port'), 'utf8').trim(); } catch { /* logged below */ }
+
+  const runHook = (input) => {
+    if (!script) return '';
+    if (!registered.has(input.hook_event_name)) {
+      log({ ev: 'hook-skipped', event: input.hook_event_name });
+      return '';
+    }
+    const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd, ...input }), env: hookEnv, encoding: 'utf8', timeout: 20000 });
+    log({ ev: 'hook', event: input.hook_event_name, status: r.status, out: (r.stdout || '').length });
+    let context = '';
+    try { context = JSON.parse(r.stdout || '{}').hookSpecificOutput.additionalContext || ''; } catch { return ''; }
+    return capped(context, input.hook_event_name);
+  };
+  // HOOKCAP: Claude Code 2.1.336 caps each hook's additionalContext at Oke = 1e4, a JS string length (UTF-16 code
+  // units, so exactly 10000 passes). Past it (iGt) the whole text is saved to
+  // <project>/<session>/tool-results/hook-<id>-<event>-<hash>-additionalContext.txt and the model, and the transcript's
+  // hook_additional_context, get only a preview: the first 2000 characters, cut back to the last newline when that is
+  // past 1000 (O4e), inside the <persisted-output> wrapper below. The relay's end marker and nonce sit at the END of
+  // what Termpolis injects, so an injection over the cap loses its receipt (T4 run 7 retry). The mock must model
+  // every limit of the real CLI that the relay depends on.
+  const HOOK_CONTEXT_CAP = 10000;
+  const capped = (text, event) => {
+    if (text.length <= HOOK_CONTEXT_CAP) return text;
+    const hash = crypto.createHash('sha256').update(text).digest('hex').slice(0, 32);
+    const file = path.join(dir, sid, 'tool-results', `hook-${crypto.randomUUID()}-${event}-${hash}-additionalContext.txt`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    const nl = text.slice(0, 2000).lastIndexOf('\n');
+    const preview = text.slice(0, nl > 1000 ? nl : 2000);
+    log({ ev: 'hook-persisted', sid, event, length: text.length });
+    return `<persisted-output>\nOutput too large (${Math.round(text.length / 1024)}KB). Full output saved to: ${file}\n\nPreview (first 2KB):\n${preview}${preview.length < text.length ? '\n...\n' : '\n'}</persisted-output>`;
+  };
+  const endTurn = (text, usage = { input_tokens: 10, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0 }) => {
+    line({ type: 'assistant', message: { id: `msg_${crypto.randomBytes(8).toString('hex')}`, role: 'assistant', model: 'claude-mock-e2e', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { ...usage, output_tokens: 20 } } });
+  };
+  const prompt = (text) => {
+    line({ type: 'user', message: { role: 'user', content: text } });
+    runHook({ hook_event_name: 'UserPromptSubmit', prompt: text });
+  };
+
+  log({ ev: 'start', sid, resume, firstPrompt, nonce: process.env.TERMPOLIS_RELAY_NONCE || null, terminal: process.env.TERMPOLIS_TERMINAL_ID || null, script, dataDirOk, port, hooks: [...registered].sort() });
+  if (!script || !dataDirOk || port !== '9315') out(`mock-claude relay: cannot reach the app (hook ${script}, data dir ${dataDirOk}, port ${port || 'none'})\r\n`);
+
+  // RELAYDIALOG: a `dialog-next` file in MOCK_CLAUDE_RELAY ("before" or "after") gives the next session one of
+  // Claude Code's select dialogs, drawn the way 2.1.336 draws its fullscreen renderer offer. "before": drawn before
+  // SessionStart, the trust dialog's order (no hook runs and nothing is claimed until it is answered). "after": drawn
+  // after it, T4 run 3's order with the autocompact notice (the note delivered, the first prompt held until the
+  // answer). Enter answers it; nothing else does, and the second Ctrl+C exits, as the real CLI does at a dialog. The
+  // rename claims the file for one session.
+  let dialog = null;
+  try {
+    const mine = path.join(dir, `dialog-${sid}`);
+    fs.renameSync(path.join(dir, 'dialog-next'), mine);
+    dialog = fs.readFileSync(mine, 'utf8').trim();
+    log({ ev: 'dialog', sid, when: dialog });
+  } catch { /* no dialog for this session */ }
+
+  const sessionStart = (source = resume ? 'resume' : 'startup') => {
+    const context = runHook({ hook_event_name: 'SessionStart', source });
+    line({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', hookName: `SessionStart:${source}`, content: context ? [context] : [] } });
+  };
+
+  const RULE = '─'.repeat(60);
+  const drawBox = () => out(`${RULE}\r\n❯ `);
+  const begin = () => {
+    if (firstPrompt) {
+      prompt(firstPrompt);
+      endTurn('Carrying on from the handoff.');
+      out(`● Carrying on: ${firstPrompt}\r\n\r\n`);
+    }
+    drawBox();
+  };
+  const DIALOG_FRAME = '\r\n Try the new fullscreen renderer?\r\n\r\n ❯ 1. Yes, try it\r\n   2. Not now\r\n\r\n Enter to confirm · Esc to cancel\r\n';
+  let asking = dialog === 'before' || dialog === 'after';
+  let dialogPresses = 0;
+  if (dialog !== 'before') sessionStart();
+  out(`Claude Code v1.0.0 (mock relay) session ${sid}\r\n\r\n`);
+  if (asking) out(DIALOG_FRAME);
+  else begin();
+  const answer = () => {
+    asking = false;
+    log({ ev: 'answer', sid });
+    out('\r\n● Yes, try it\r\n\r\n');
+    if (dialog === 'before') sessionStart();
+    begin();
+  };
+
+  const stdin = process.stdin;
+  if (stdin.setRawMode) stdin.setRawMode(true);
+  stdin.resume();
+  stdin.on('end', () => process.exit(0));
+  let typed = '';
+  let busy = false;
+  // GOBACKRACE: how 2.1.336 quits on Ctrl+C (measured, ITEM 6): the first press draws the hint below, and a second
+  // within the window exits; a press after the window draws the hint again. An exit-lag file (ms, read at the exiting
+  // press) keeps the process that long after it, as a real Claude tearing down for 4 to 11 s; every key that arrives
+  // then is one a real terminal would hand to the shell, so each is logged as a stray.
+  const EXIT_WINDOW_MS = 800;
+  let hintAt = 0;
+  let exiting = false;
+  const quit = () => {
+    log({ ev: 'exit', sid });
+    let lag = 0;
+    try { lag = Number(fs.readFileSync(path.join(dir, 'exit-lag'), 'utf8').trim()); } catch { /* none */ }
+    if (!Number.isInteger(lag) || lag <= 0) process.exit(0);
+    exiting = true;
+    setTimeout(() => process.exit(0), lag);
+  };
+  const submit = async (text) => {
+    busy = true;
+    out('\r\n✢ Working… (esc to interrupt)');
+    try {
+      if (text === '/compact-e2e') {
+        line({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', isMeta: false, compactMetadata: { trigger: 'auto', preTokens: 160000 } });
+        line({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } });
+        sessionStart('compact');
+        runHook({ hook_event_name: 'PostCompact', trigger: 'auto' });
+        endTurn('Compacted, carrying on.');
+        log({ ev: 'compacted', sid, trigger: 'auto' });
+        out('\r\x1b[2K● Context summarised (e2e)\r\n\r\n');
+      } else if (text === '/compact-manual-e2e') {
+        line({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', isMeta: false, compactMetadata: { trigger: 'manual', preTokens: 152000, postTokens: 9400 } });
+        line({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } });
+        sessionStart('compact');
+        line({ type: 'user', isMeta: true, message: { role: 'user', content: '<local-command-caveat>Caveat: The messages below were generated by the user while running local commands. DO NOT respond to these messages or otherwise consider them in your response unless the user explicitly asks you to.</local-command-caveat>' } });
+        line({ type: 'user', message: { role: 'user', content: '<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>' } });
+        line({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<local-command-stdout>Compacted </local-command-stdout>' }] } });
+        log({ ev: 'compacted', sid, trigger: 'manual' });
+        out('\r\x1b[2K● Compacted (ctrl+o to see full summary)\r\n\r\n');
+      } else if (/^\/context-e2e \d+$/.test(text)) {
+        const n = Number(text.slice('/context-e2e '.length));
+        const write = Math.min(20000, n - 1);
+        prompt(text);
+        endTurn(`Read it all: ${n} tokens of context.`, { input_tokens: 1, cache_read_input_tokens: n - 1 - write, cache_creation_input_tokens: write });
+        log({ ev: 'context', sid, context: n });
+        out(`[2K● ${n} tokens of context
+
+`);
+      } else if (text.includes('memory_write')) {
+        prompt(text);
+        const mcp = mcpClient({ hostname: '127.0.0.1', port: 9315, token: fs.readFileSync(path.join(userData, 'mcp-token'), 'utf8').trim() });
+        // A real Claude writes a new note for each ask. Without the per-ask tail a session
+        // asked twice (resumed by Go back, then relayed again) writes byte-identical text,
+        // memory dedups it to the first note's id, and the relay rightly refuses that older
+        // note (soaks 47246569463 / 47246583437 / 47246597156). The ask number counts the
+        // notes already logged, so it carries across resumed processes.
+        let asked = 0;
+        try { asked = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"ev":"note"')).length; } catch { /* first ask */ }
+        let content = `Handoff from session ${sid}. Goal: the e2e relay. Done: the first part. Next step: check the receipt. Files: e2e/auto-relay.spec.ts. Written for ask ${asked + 1} at ${new Date().toISOString()}.`;
+        // HOOKCAP: a note-sizes file pads this note, and the ones after it, to the lengths it lists (one each).
+        try {
+          const sizes = fs.readFileSync(path.join(dir, 'note-sizes'), 'utf8').trim().split(/\s+/).filter(Boolean);
+          const size = Number(sizes.shift());
+          if (sizes.length) fs.writeFileSync(path.join(dir, 'note-sizes'), sizes.join(' '));
+          else fs.rmSync(path.join(dir, 'note-sizes'), { force: true });
+          if (Number.isInteger(size) && size > content.length) {
+            const fill = ' Detail: the parser keeps each test in the suite green, one module at a time, with the files named above.';
+            while (content.length < size) content += fill;
+            content = content.slice(0, size - 1) + '.';
+          }
+        } catch { /* no padding asked for */ }
+        const e = await mcp('memory_write', { agentId: 'claude', kind: 'note', content });
+        const id = e && e.id;
+        log({ ev: 'note', sid, id: id || null, length: content.length });
+        endTurn(String(id));
+        // Drawn by column, the id comes after words, the way a real reply puts it ("Saved as mem-…").
+        out(drawCha ? `\r\x1b[2K● Handoff saved as ${id}\r\n\r\n` : `\r\x1b[2K● ${id}\r\n\r\n`);
+      } else {
+        prompt(text);
+        endTurn(`On it: ${text}`);
+        out(`\r\x1b[2K● On it: ${text}\r\n\r\n`);
+      }
+    } catch (err) {
+      log({ ev: 'error', sid, message: String(err && err.message) });
+      out(`\r\x1b[2K● error: ${err && err.message}\r\n\r\n`);
+    }
+    drawBox();
+    busy = false;
+  };
+  let pasting = false;
+  stdin.on('data', (buf) => {
+    let s = buf.toString('utf8');
+    if (exiting) { log({ ev: 'stray', sid, data: s }); return; }
+    if (asking) {
+      dialogPresses += (s.match(/\x03/g) || []).length;
+      if (dialogPresses >= 2) { quit(); return; }
+      if (/[\r\n]/.test(s)) answer();
+      return;
+    }
+    if (s.includes('\x03')) { // Ctrl+C
+      const now = Date.now();
+      if (hintAt && now - hintAt <= EXIT_WINDOW_MS) { quit(); return; }
+      hintAt = now;
+      out('\r\n  Press Ctrl-C again to exit\r\n');
+      return;
+    }
+    if (busy) return;
+    // A bracketed paste goes into the box as text, Enter and all, and waits for a real Enter.
+    while (s) {
+      if (pasting) {
+        const end = s.indexOf('\x1b[201~');
+        typed += (end === -1 ? s : s.slice(0, end)).replace(/[\r\n]+/g, ' ');
+        if (end === -1) return;
+        pasting = false;
+        s = s.slice(end + 6);
+        continue;
+      }
+      const start = s.indexOf('\x1b[200~');
+      const keys = start === -1 ? s : s.slice(0, start);
+      for (const ch of keys.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b./g, '')) {
+        if (ch === '\r' || ch === '\n') {
+          const text = typed.trim();
+          typed = '';
+          if (text) { void submit(text); return; }
+          continue;
+        }
+        if (ch === '\x7f') { typed = typed.slice(0, -1); continue; }
+        if (ch >= ' ') { typed += ch; out(ch); }
+      }
+      if (start === -1) return;
+      pasting = true;
+      s = s.slice(start + 6);
     }
   });
 }

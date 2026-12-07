@@ -340,6 +340,11 @@ export function spawnTerminal(
     // terminal id alone, no secret, could not prove.
     [TERMINAL_SPAWN_ENV]: spawnValue,
   } as Record<string, string>
+  // A Claude Code started in this pane is the pane's own interactive session. Were Termpolis itself started from a Claude
+  // Code session or an IDE terminal, these two would make its transcript say another entrypoint, and the automatic fresh
+  // session would take the pane for a nested run and never start.
+  delete baseEnv.CLAUDECODE
+  delete baseEnv.CLAUDE_CODE_ENTRYPOINT
 
   // Shell integration: teach the shell to announce its working directory every time it
   // draws a prompt, so the git mark follows `cd` instead of freezing at the directory

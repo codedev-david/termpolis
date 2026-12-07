@@ -110,7 +110,8 @@ initMainSentry()
 }
 import { join, dirname, isAbsolute } from 'path'
 import { writeFileSync, readFileSync, mkdirSync, readdirSync, statSync, unlinkSync, existsSync, appendFileSync, rmSync, renameSync } from 'fs'
-import { runSecondOpinion, type SecondOpinionAgent } from './secondOpinion'
+import { runSecondOpinion, deliverWithDeadline, type SecondOpinionAgent } from './secondOpinion'
+import { forkArgs, forkDriftWarning, forkEnv, FORK_SETTINGS, FORK_TIMEOUT_MS } from './relayWrite'
 import { createSecondOpinionDeliver } from './secondOpinionDeliver'
 import { createNoPersistProbe } from './cliFlagProbe'
 import {
@@ -239,7 +240,7 @@ import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setPro
 import { codexHomeRoutes } from './codexLaunch'
 import { readJsonObject } from './agentConfigIO'
 import { claudeLaunchEnv as buildClaudeLaunchEnv, withAutoSubagent, withRouteHeader } from './headroom/shapingEnv'
-import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode } from './messageRouter'
+import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode, routeLogLine } from './messageRouter'
 import { isSeedLabel } from '../shared/routerSeeds'
 import type { RouterTuning } from '../shared/taskRouter'
 import { readClaudeWindowSettings } from './headroom/shapingEnvReader'
@@ -329,6 +330,7 @@ import {
   setMemoryRetryGovernor,
   routerClassify, routerLearn, routerWarm,
   type CallRoute,
+  memoryNoteById,
 } from './memoryClient'
 import { memoryUnavailableInfo, skipPassWhileUnavailable, isWriteRefusedMessage } from './memoryFallbackGuard'
 import { registerMemoryTraceSources } from './memoryTraceSources'
@@ -770,6 +772,7 @@ import {
   ensureWorkspaceTrust,
 } from './workspaceTrust'
 import { resolveNodeCommand, resolveNodeRunner, termpolisServerEntry, hasPrimerHook, type ServerEntry } from './agentMcpRegistry'
+import { createRelayMain, relayPaths, profileReady } from './relayMain'
 import { createLinkedJobMcp } from './linkedJobMcp'
 import {
   resolveAgentIntegrationPaths,
@@ -778,6 +781,7 @@ import {
   getAgentIntegrationStatus,
   isAgentIntegrationGrantedAsync,
   agentMemoryHookAsync,
+  isLeanModeOnAsync,
   setAgentIntegration,
   isFolderTrustAllowed,
   trustFolderForAgents,
@@ -789,6 +793,7 @@ import {
   type AgentIntegrationPaths,
   type AgentIntegrationRuntime,
 } from './agentIntegrationManager'
+import { LEAN_RULE } from '../shared/leanText'
 import {
   accountSettingsEnv, codexHomeFor, connectedProfileTargets, endAccountSignIns, forgetTerminalAccount, isTerminalAccountConnected,
   firstPromptTerminal, noteSwarmWorker, noteTypedInput, noteWorkerCommand, noteWorkerInput, registerAccountsIpc, resolveAccountTarget, resolveLaunchTarget, withLimitChooser, workerStopCarried,
@@ -1060,7 +1065,7 @@ configureRouter({
   // v1.58.0: a Codex turn's effort (codexRoute.ts in the proxy waits briefly for it).
   setCodexRoute: (terminal, key, effort) => setProxyCodexRoute(terminal, key, effort),
   forgetCodex: (terminal) => forgetProxyCodexTerminal(terminal),
-  notify: (e) => mainWindow?.webContents.send('router:message', e),
+  notify: (e) => { console.log(routeLogLine(e)); mainWindow?.webContents.send('router:message', e) },
   tuning: () => routerTuning,
 })
 onProxyAgentTask((q) => { void routeAgentTask(q).catch(() => null) })
@@ -3507,6 +3512,49 @@ ipcMain.handle('memory:set-vector-quantize', async (_, opts: { value: boolean })
 // or null when there is no relevant memory to seed. The instruction routes the
 // agent to memory_primer/memory_search; the digest itself loads via the tool, not
 // inline, so it never bloats the system prompt.
+// AUTORELAY (1.63.6): the automatic fresh session (relayMain.ts). Its files sit under userData, looked up when used;
+// the note is read by its id; a launch is ready only on a connected account whose profile has the memory hook.
+let forkSettingsWritten: Promise<void> | null = null
+const relayMain = createRelayMain({
+  get dir() { return relayPaths(app.getPath('userData')).dir },
+  get logFile() { return relayPaths(app.getPath('userData')).logFile },
+  noteById: (id) => memoryNoteById(id),
+  ready: (accountId) => {
+    const paths = agentIntegrationPaths()
+    return profileReady(resolveLaunchTarget(paths, accountId, 'claude'), paths.claudeDir, (f) => fsPromises.readFile(f, 'utf8'), hasPrimerHook)
+  },
+  send: (channel, payload) => { mainWindow?.webContents.send(channel, payload) },
+  // 1.64.1: the handoff note is written by a hidden fork of the pane's session (relayWrite.ts), through the same
+  // deliver as Second Opinion: the prompt never goes on a command line, and the run ends at its deadline and at quit.
+  fork: async ({ sessionId, transcript, cwd, model, prompt, signal }) => {
+    const dir = relayPaths(app.getPath('userData')).dir
+    await fsPromises.mkdir(dir, { recursive: true })
+    const settings = join(dir, 'fork-settings.json')
+    // Written once per run, atomically: two panes forking together never read a half-written file.
+    forkSettingsWritten ??= (async () => {
+      const tmp = `${settings}.tmp-${process.pid}`
+      await fsPromises.writeFile(tmp, FORK_SETTINGS, 'utf8')
+      await fsPromises.rename(tmp, settings)
+    })().catch((e) => { forkSettingsWritten = null; throw e })
+    await forkSettingsWritten
+    const r = await deliverWithDeadline(deliverSecondOpinion, 'claude', forkArgs(sessionId, model, settings), prompt, FORK_TIMEOUT_MS, undefined,
+      { cwd, signal, env: forkEnv(transcript, homedir()) })
+    if (r.code !== 0 && !r.stdout.trim()) throw new Error(`claude exited ${r.code}: ${(r.stderr ?? '').trim().slice(-200)}`)
+    // 1.64.2 drift check: the fork must save nothing. A Claude Code release that ignores --no-session-persistence would
+    // leave the fork's transcript beside the session's, so it would show in /resume: logged, so the drift is seen.
+    const drift = await forkDriftWarning(r.stdout, sessionId, transcript, (f) => fsPromises.access(f).then(() => true, () => false))
+    if (drift) console.warn(drift)
+    return r.stdout
+  },
+  writeNote: async (content, project) => {
+    const e = await memoryWrite({ agentId: 'termpolis-relay', kind: 'note', content, tags: ['handoff', 'relay'], project })
+    return e.id
+  },
+})
+relayMain.register(ipcMain)
+// The context trigger: every few seconds, each Claude pane's own transcript (async reads only).
+relayMain.watchContext()
+
 ipcMain.handle('memory:prepare-primer-file', async (_, opts: { query: string; cwd?: string; accountId?: string }) => {
   try {
     // The primer points the session at the project's saved memory, so an account the user didn't
@@ -3882,9 +3930,12 @@ ipcMain.handle(AGENT_INTEGRATION_IPC.set, async (_, req: AgentIntegrationSetRequ
     const primerHook = typeof req.primerHook === 'boolean' ? req.primerHook : undefined
     const removeForeignPrimerHooks = req.removeForeignPrimerHooks === true ? true : undefined
     const promptHook = typeof req.promptHook === 'boolean' ? req.promptHook : undefined
+    // LEANMODE (1.64.0): only a real true or false switches lean mode; anything else leaves the stored choice.
+    const leanMode = typeof req.leanMode === 'boolean' ? req.leanMode : undefined
     const result = setAgentIntegration(agentIntegrationRuntime(), {
       connect: req.connect, primerHook,
       ...(promptHook !== undefined ? { promptHook } : {}),
+      ...(leanMode !== undefined ? { leanMode } : {}),
       ...(removeForeignPrimerHooks ? { removeForeignPrimerHooks } : {}),
     })
     // The swarm conductor's config is Termpolis's own and is kept either way.
@@ -5048,6 +5099,11 @@ async function semanticPoolOptions(
       // launch pointer) instead of having the digest pasted into the terminal.
       // Current-directory context leads; cross-project hits follow, labeled.
       routePrompt: (opts) => routePrompt(opts),
+      // AUTORELAY (1.63.6): the memory hook claims a pane's handoff note at SessionStart, and names its transcript.
+      relayHandoff: (terminalId, nonce, sessionId, transcriptPath) => relayMain.claim(terminalId, nonce, sessionId, transcriptPath),
+      // LEANMODE (1.64.0): the rule while lean mode is on, read from the ledger at each session start.
+      leanRule: async () => ((await isLeanModeOnAsync(agentIntegrationPaths())) ? LEAN_RULE : null),
+      noteTranscript: (terminalId, sessionId, transcriptPath, started) => relayMain.noteTranscript(terminalId, sessionId, transcriptPath, started),
       memoryPrimer: async (opts) => {
         const project = opts.cwd ? normalizeProjectSlug(opts.cwd) : ''
         const query = (opts.query || '').trim() ||

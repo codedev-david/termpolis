@@ -6,7 +6,8 @@
 // Ledger: `<userData>/agent-integration.json`
 //   { version: 1, consent: 'granted' | 'declined' | null, primerHook: boolean, legacy: boolean,
 //     migrations: string[], trustedByTermpolis: string[],
-//     profiles?: [{ agent, dir, claudeJson?, migrated? }], trustedByFile?: { [claudeJson]: string[] } }
+//     profiles?: [{ agent, dir, claudeJson?, migrated? }], trustedByFile?: { [claudeJson]: string[] },
+//     leanMode?: boolean, leanFiles?: [{ path, sha256 }] }
 //
 // Accounts (Settings ▸ Accounts) add more profiles: each connected account's Claude Code config
 // dir or CODEX_HOME gets the same entries as the default one (`profiles` on the runtime). The
@@ -20,7 +21,7 @@
 // every agent config when there is no full home folder to find them in: a relative path would
 // land in whatever folder Termpolis was started from.
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'fs'
-import { dirname, isAbsolute, join, resolve, sep, win32 } from 'path'
+import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from 'path'
 import { CODEX_AUTO_APPROVED_TOOLS, MCP_TOOLS_AUTO_ALLOWED, isUnsafeTrustRoot } from '../shared/agentIntegration'
 import type {
   AgentId, AgentIntegrationAgentStatus, AgentIntegrationChange, AgentIntegrationConsent,
@@ -46,6 +47,8 @@ import { buildCodexInstruction, cleanAgentsMd } from './codexParity'
 import { sudoAskpassPath } from './sudoAskpass'
 import { accountProfileTargets, isReachable, loadAccounts } from './agentAccounts'
 import type { ProfileTarget } from './agentAccounts'
+import { LEAN_FILE_WHAT, installLeanFiles, leanFileKey, leanTargets, removeLeanFiles, type LeanRecord } from './leanFiles'
+import { LEAN_NEEDS_HOOK } from '../shared/leanText'
 
 export interface AgentIntegrationPaths {
   /** The user's home folder as a full path, or '' when none is known. With '' no agent config
@@ -175,6 +178,32 @@ interface Ledger {
   profiles?: LedgerProfile[]
   /** Folder-trust keys Termpolis switched on in an account profile's `.claude.json`, by file. */
   trustedByFile?: Record<string, string[]>
+  /** LEANMODE: the user's choice. Absent means no choice yet, which is ON since 1.64.1; a literal true is an explicit on;
+   *  false (or any other stored value) is an explicit off and stays off across a disconnect and a reconnect. Lean mode
+   *  runs only while consent is granted and the memory hook is on (isLeanOn). */
+  leanMode?: boolean
+  /** The lean files Termpolis wrote and each text's hash. After off or a disconnect, the ones it could not take
+   *  back stay here so a later apply, start or disconnect tries again. */
+  leanFiles?: LeanRecord[]
+}
+
+function isLeanRecord(v: unknown): v is LeanRecord {
+  if (!v || typeof v !== 'object') return false
+  const r = v as Record<string, unknown>
+  return typeof r.path === 'string' && isAbsolute(r.path) && !!LEAN_FILE_WHAT[basename(r.path)]
+    && typeof r.sha256 === 'string' && /^[0-9a-f]{64}$/.test(r.sha256)
+}
+
+/** Lean mode is on: not turned off by the user (no stored choice counts as on, since 1.64.1), consent granted (an install
+ *  an older Termpolis connected and nobody has reviewed yet gets nothing new until its owner answers) and the memory
+ *  hook on, which carries the rule. */
+function isLeanOn(ledger: Ledger): boolean {
+  return ledger.leanMode !== false && ledger.primerHook && ledger.consent === 'granted'
+}
+
+function setLeanFiles(ledger: Ledger, list: LeanRecord[]): void {
+  if (list.length) ledger.leanFiles = list
+  else delete ledger.leanFiles
 }
 
 interface LedgerProfile {
@@ -245,6 +274,10 @@ function ledgerFrom(r: JsonObjectRead): Ledger | null {
     }
   }
   if (Object.keys(byFile).length) ledger.trustedByFile = byFile
+  // No stored choice (absent or null) is the default, on; anything stored that is not a literal true is an explicit off.
+  if (v.leanMode !== undefined && v.leanMode !== null) ledger.leanMode = v.leanMode === true
+  const leanFiles = Array.isArray(v.leanFiles) ? v.leanFiles.filter(isLeanRecord) : []
+  if (leanFiles.length) ledger.leanFiles = leanFiles.map((r) => ({ path: r.path, sha256: r.sha256 }))
   return ledger
 }
 
@@ -808,6 +841,29 @@ function applyAll(rt: AgentIntegrationRuntime, hooks: HookChoice, consent: Agent
   return rows
 }
 
+/** LEANMODE: on, write the lean files into the default Claude folder and every account profile's; off, take back the
+ *  ones on record (and, right after it was turned off, any shipped text in those folders) and keep on record only
+ *  what could not be taken back. Updates `ledger.leanFiles`; the caller saves it. */
+function applyLean(rt: AgentIntegrationRuntime, ledger: Ledger, turnedOff: boolean): AgentIntegrationChange[] {
+  const recorded = ledger.leanFiles ?? []
+  const profileDirs = extraProfiles(rt).filter((t) => t.agent === 'claude').map((t) => t.dir)
+  if (isLeanOn(ledger)) {
+    // Write-ahead (R9): lean files go only into a profile the ledger already records, so none lands where a disconnect
+    // would not look. A profile whose record could not be saved gets none this time.
+    const dirs = [rt.paths.claudeDir, ...extraProfiles(rt).filter((t) => t.agent === 'claude' && profileRecorded(ledger, t)).map((t) => t.dir)]
+    const planned = new Set(leanTargets(dirs).map((t) => leanFileKey(t.path)))
+    const r = installLeanFiles(dirs, recorded)
+    // A record for a file outside these folders (a profile no longer listed) stays, for off or disconnect.
+    setLeanFiles(ledger, [...r.records, ...recorded.filter((x) => !planned.has(leanFileKey(x.path)))])
+    return r.rows
+  }
+  if (!turnedOff && !recorded.length) return []
+  const recordedDirs = (ledger.profiles ?? []).filter((p) => p.agent === 'claude').map((p) => p.dir)
+  const r = removeLeanFiles(unique([...claudeDirs(rt.paths), ...profileDirs, ...recordedDirs]), recorded)
+  setLeanFiles(ledger, r.kept)
+  return r.rows
+}
+
 // ── Account profiles ────────────────────────────────────────────────────────────────────
 
 /** A folder as the filesystem compares it: links resolved, case folded on Windows. */
@@ -835,6 +891,11 @@ function extraProfiles(rt: AgentIntegrationRuntime): ProfileTarget[] {
     out.push(t)
   }
   return out
+}
+
+/** Does the ledger already record `t`? */
+function profileRecorded(ledger: Ledger, t: ProfileTarget): boolean {
+  return (ledger.profiles ?? []).some((p) => p.agent === t.agent && sameFile(p.dir, t.dir))
 }
 
 /** Record `t` in the ledger before anything is written into it. False when the record couldn't
@@ -890,7 +951,15 @@ export function connectAccountProfile(rt: AgentIntegrationRuntime, t: ProfileTar
     if (isDefaultProfile(rt.paths, t)) return []
     if (t.agent === 'claude' && !(t.claudeJson && isAbsolute(t.claudeJson))) return []
     const entry = termpolisServerEntry(rt.node, rt.adapterPath)
-    return applyTarget(rt, t, hookChoice(ledger), entry, ledger).filter(isChange)
+    const rows = applyTarget(rt, t, hookChoice(ledger), entry, ledger).filter(isChange)
+    if (t.agent === 'claude' && isLeanOn(ledger) && profileRecorded(ledger, t)) {
+      const r = installLeanFiles([t.dir], ledger.leanFiles ?? [])
+      const added = new Set(r.records.map((x) => leanFileKey(x.path)))
+      setLeanFiles(ledger, [...(ledger.leanFiles ?? []).filter((x) => !added.has(leanFileKey(x.path))), ...r.records])
+      writeLedger(rt.paths, ledger)
+      rows.push(...r.rows.filter(isChange))
+    }
+    return rows
   } catch (e) {
     return [change(t.agent, t.dir, 'skipped', 'Account profile', errorTextSafe(e))]
   }
@@ -905,11 +974,27 @@ export function disconnectAccountProfile(paths: AgentIntegrationPaths, t: Profil
     const saved = readLedger(paths)
     const wrote = !!saved?.profiles?.some((p) => p.agent === t.agent && sameFile(p.dir, t.dir))
     const { rows, reverted } = stripProfile(paths.home, t, saved?.trustedByFile ?? {}, wrote)
+    let dirty = false
     if (saved?.trustedByFile && reverted.length) {
       for (const f of reverted) delete saved.trustedByFile[f]
       if (!Object.keys(saved.trustedByFile).length) delete saved.trustedByFile
-      writeLedger(paths, saved)
+      dirty = true
     }
+    if (t.agent === 'claude') {
+      // The lean files in this profile only: one its skills/ or commands/ shares with the default folder (a link) is
+      // Agent Integration's, so it stays.
+      const shared = new Set(leanTargets(claudeDirs(paths)).map((x) => leanFileKey(x.path)))
+      const own = new Set(leanTargets([t.dir]).map((x) => leanFileKey(x.path)).filter((k) => !shared.has(k)))
+      const recorded = saved?.leanFiles ?? []
+      const mine = recorded.filter((x) => own.has(leanFileKey(x.path)))
+      const r = removeLeanFiles([t.dir], mine, undefined, shared)
+      rows.push(...r.rows)
+      if (saved && mine.length) {
+        setLeanFiles(saved, [...recorded.filter((x) => !mine.includes(x)), ...r.kept])
+        dirty = true
+      }
+    }
+    if (saved && dirty) writeLedger(paths, saved)
     return rows.filter(isChange)
   } catch (e) {
     return [change(t.agent, t.dir, 'skipped', 'Account profile', errorTextSafe(e))]
@@ -1006,6 +1091,8 @@ export function codexHasTermpolisServer(paths: AgentIntegrationPaths): boolean {
 
 function statusOf(paths: AgentIntegrationPaths, ledger: Ledger): AgentIntegrationStatus {
   let foreign: string[] = []
+  // LEANMODE: lean mode is on but Codex's own developer_instructions win, so its rule is not added there.
+  let leanCodexUserSet = false
   const status = (agents: AgentIntegrationStatus['agents'], codexHomeTrusted: boolean): AgentIntegrationStatus => ({
     consent: ledger.consent,
     legacyDetected: ledger.legacy,
@@ -1018,6 +1105,10 @@ function statusOf(paths: AgentIntegrationPaths, ledger: Ledger): AgentIntegratio
     trustedFolders: [...ledger.trustedByTermpolis],
     codexHomeTrusted,
     ...(foreign.length > 0 ? { foreignPrimerHooks: foreign } : {}),
+    leanMode: isLeanOn(ledger),
+    ...(ledger.leanMode === false ? { leanTurnedOff: true as const } : {}),
+    leanFiles: (ledger.leanFiles ?? []).map((r) => r.path),
+    ...(leanCodexUserSet ? { leanCodexUserSet: true as const } : {}),
   })
   // With no home folder no config is read, so no agent shows as installed.
   if (!agentPaths(paths)) return status({ claude: noAgent(), codex: noAgent(), gemini: noAgent() }, false)
@@ -1031,6 +1122,8 @@ function statusOf(paths: AgentIntegrationPaths, ledger: Ledger): AgentIntegratio
   const gemini = readJson(geminiFile)
   const antigravity = readJson(antigravityFiles(paths.geminiDir).mcpConfig)
   const codexTrusted = codex === null ? [] : codexTrustedProjects(codex)
+  leanCodexUserSet = isLeanOn(ledger) && codex !== null && codexOwner(codex) === 'ours'
+    && codexConfigSets(codex, 'developer_instructions') === true
   return status({
     claude: { installed: existsSync(paths.claudeDir), configPath: paths.claudeJson, registered: !!claudeJson && hasServerEntry(claudeJson) },
     codex: { installed: existsSync(paths.codexHome), configPath: codexFile, registered: codex !== null && codexOwner(codex) === 'ours' },
@@ -1083,6 +1176,9 @@ export function bootAgentIntegration(rt: AgentIntegrationRuntime): AgentIntegrat
       if (!rows.some((r) => r.action === 'skipped')) ledger.migrations.push(m.id)
     }
     if (isConnected(ledger)) changes.push(...applyAll(rt, hookChoice(ledger), ledger.consent, ledger))
+    // Lean mode is on by default (1.64.1), so the first start after an update installs its files here for every connected
+    // profile, with no click; with lean off, a file left on record is tried again.
+    changes.push(...applyLean(rt, ledger, false))
     if (JSON.stringify(ledger) !== before) writeLedger(rt.paths, ledger)
     return { status: statusOf(rt.paths, ledger), changes: changes.filter(isChange) }
   } catch (e) {
@@ -1123,7 +1219,21 @@ export function getAgentIntegrationStatus(paths: AgentIntegrationPaths): AgentIn
       consent: null, legacyDetected: false, connected: false, primerHook: true, promptHook: true,
       agents: { claude: none, codex: none, gemini: none },
       autoAllowedTools: [...MCP_TOOLS_AUTO_ALLOWED], trustedFolders: [], codexHomeTrusted: false,
+      leanMode: false, leanFiles: [],
     }
+  }
+}
+
+/** LEANMODE: is lean mode on? For the memory hook at every session start, so the ledger is read on the thread pool
+ *  (the typing-lag rule). With no ledger it can read there is no consent on record, so lean mode is off; this never creates one. */
+export async function isLeanModeOnAsync(paths: AgentIntegrationPaths): Promise<boolean> {
+  try {
+    const file = ledgerPath(paths)
+    if (file === null || (await stat(file)).size > MAX_CONFIG_BYTES) return false
+    const saved = ledgerFrom(parseJsonObjectText(await readFile(file, 'utf-8')))
+    return saved !== null && isLeanOn(saved)
+  } catch {
+    return false
   }
 }
 
@@ -1197,14 +1307,27 @@ export function setAgentIntegration(
       return { status: getAgentIntegrationStatus(rt.paths), changes: rows, ...(saveError === null ? {} : { saveError }) }
     }
     const ledger = loadLedger(rt.paths)
+    const wasLeanOn = isLeanOn(ledger)
     ledger.consent = 'granted'
     if (typeof req.primerHook === 'boolean') ledger.primerHook = req.primerHook
     if (typeof req.promptHook === 'boolean') ledger.promptHook = req.promptHook
+    // LEANMODE: the memory hook carries the rule, so lean mode needs it. With the hook off lean mode is not running, but
+    // the user's choice is kept, so the hook back on brings back what they had (on, unless they turned it off).
+    const leanRows: AgentIntegrationChange[] = []
+    if (req.leanMode === true && !ledger.primerHook) leanRows.push(change('claude', rt.paths.claudeDir, 'skipped', 'Lean mode', LEAN_NEEDS_HOOK))
+    else if (req.leanMode === true) ledger.leanMode = true
+    if (req.leanMode === false) ledger.leanMode = false
+    const turnedOff = req.leanMode === false || (wasLeanOn && !isLeanOn(ledger))
     // Connected without the answer on record, the agents would stay connected at the next start
     // with no consent saved for it. Nothing is written until the answer can be kept.
     const saveError = writeLedger(rt.paths, ledger)
     if (saveError !== null) return { status: getAgentIntegrationStatus(rt.paths), changes: [], saveError }
     const changes = applyAll(rt, hookChoice(ledger), ledger.consent, ledger).filter(isChange)
+    if (agentPaths(rt.paths)) {
+      const before = JSON.stringify(ledger.leanFiles ?? [])
+      changes.push(...leanRows, ...applyLean(rt, ledger, turnedOff).filter(isChange))
+      if (JSON.stringify(ledger.leanFiles ?? []) !== before) writeLedger(rt.paths, ledger)
+    }
     // Asked for from the Settings warning: the other memory primers come out of the same settings files,
     // through the same read-modify-write, and show in the same list of changes.
     if (req.removeForeignPrimerHooks && agentPaths(rt.paths)) {
@@ -1251,11 +1374,14 @@ function disconnect(paths: AgentIntegrationPaths, recordDecline: boolean): { row
   const trustedByFile: Record<string, string[]> = { ...(saved?.trustedByFile ?? {}) }
   // Keep the keys when a revert failed, so the next disconnect can try again.
   let trustKept = true
+  let leanKept: LeanRecord[] = saved?.leanFiles ?? []
   const at = agentPaths(paths)
   if (!at) {
     rows.push(noHomeRow())
   } else {
-    for (const dir of attempt('claude', at.claudeDir, () => claudeDirs(paths), [])) {
+    // Listed once: a failure listing them is one row, and the lean pass below reuses the same list.
+    const dirs = attempt('claude', at.claudeDir, () => claudeDirs(paths), [])
+    for (const dir of dirs) {
       const settings = join(dir, 'settings.json')
       run('claude', settings, () => editConfig('claude', settings, [
         { what: 'Tool permissions', run: removeAllowRules },
@@ -1292,12 +1418,20 @@ function disconnect(paths: AgentIntegrationPaths, recordDecline: boolean): { row
 
     // Every account's profile too, so Settings, `--disconnect-agents`, the Windows uninstaller
     // and the .deb prerm all leave none of Termpolis's entries in any of them.
-    for (const t of attempt('claude', ledgerFileFor(paths), () => profilesToDisconnect(paths, saved), [])) {
+    const profiles = attempt('claude', ledgerFileFor(paths), () => profilesToDisconnect(paths, saved), [])
+    for (const t of profiles) {
       const wrote = !!saved?.profiles?.some((p) => p.agent === t.agent && sameFile(p.dir, t.dir))
       const r = attempt(t.agent, t.dir, () => stripProfile(at.home, t, trustedByFile, wrote), { rows: [], reverted: [] })
       rows.push(...r.rows)
       for (const f of r.reverted) delete trustedByFile[f]
     }
+
+    // LEANMODE: the lean files in every Claude folder, and every one on record wherever it is. Disconnect clears lean
+    // mode itself; only a file that could not be taken back stays on record, for the next try.
+    const profileDirs = profiles.filter((t) => t.agent === 'claude').map((t) => t.dir)
+    const lean = attempt('claude', at.claudeDir, () => removeLeanFiles([...dirs, ...profileDirs], leanKept), { rows: [], kept: leanKept })
+    rows.push(...lean.rows)
+    leanKept = lean.kept
   }
 
   const ledger: Ledger = {
@@ -1311,7 +1445,10 @@ function disconnect(paths: AgentIntegrationPaths, recordDecline: boolean): { row
   }
   // Kept: the profiles, so a later disconnect still finds them, and any trust whose revert failed.
   if (saved?.profiles) ledger.profiles = saved.profiles
+  // An explicit off outlives a disconnect, so a reconnect does not turn lean mode back on behind the user's back.
+  if (saved?.leanMode === false) ledger.leanMode = false
   if (Object.keys(trustedByFile).length) ledger.trustedByFile = trustedByFile
+  if (leanKept.length) ledger.leanFiles = leanKept
   const saveError = writeLedger(paths, ledger)
   return { rows: rows.filter(isChange), saveError }
 }
@@ -1391,7 +1528,8 @@ export function prepareCodexLaunch(
   }
   const base = cleaned ? { agentsMdCleaned: cleaned } : {}
   try {
-    if (!isConnected(loadLedger(paths))) return { developerInstructions: null, skipped: 'no-consent', approvals: 0, ...base }
+    const ledger = loadLedger(paths)
+    if (!isConnected(ledger)) return { developerInstructions: null, skipped: 'no-consent', approvals: 0, ...base }
     if (opts.accountConnected === false) return { developerInstructions: null, skipped: 'account-not-connected', approvals: 0, ...base }
     // No home folder: Codex's config.toml can't be found, so Codex counts as not connected.
     if (!agentPaths(paths)) return { developerInstructions: null, skipped: 'disabled', approvals: 0, ...base }
@@ -1412,7 +1550,7 @@ export function prepareCodexLaunch(
     const userSet = codexConfigSets(text, 'developer_instructions')
     if (typeof userSet === 'object') return { developerInstructions: null, skipped: 'disabled', approvals, ...base }
     if (userSet) return { developerInstructions: null, skipped: 'user-set', approvals, ...base }
-    return { developerInstructions: buildCodexInstruction(opts.steering, sudoAskpassPath() !== null), approvals, ...base }
+    return { developerInstructions: buildCodexInstruction(opts.steering, sudoAskpassPath() !== null, isLeanOn(ledger)), approvals, ...base }
   } catch {
     return { developerInstructions: null, skipped: 'disabled', approvals: 0, ...base }
   }

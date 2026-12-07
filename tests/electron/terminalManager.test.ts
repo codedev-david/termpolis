@@ -671,6 +671,21 @@ describe('terminalManager', () => {
     expect(env.TERMPOLIS_TERMINAL_ID).toBe('pane-7')
   })
 
+  it('a pane never inherits the entrypoint of the Claude Code that started Termpolis (the automatic fresh session reads it)', () => {
+    const saved = { a: process.env.CLAUDECODE, b: process.env.CLAUDE_CODE_ENTRYPOINT }
+    process.env.CLAUDECODE = '1'
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'sdk-cli'
+    try {
+      spawnTerminal('pane-ep', '/bin/bash', '/tmp', vi.fn())
+      const env = vi.mocked(pty.spawn).mock.calls[0][2]?.env as Record<string, string>
+      expect('CLAUDECODE' in env).toBe(false)
+      expect('CLAUDE_CODE_ENTRYPOINT' in env).toBe(false)
+    } finally {
+      if (saved.a === undefined) delete process.env.CLAUDECODE; else process.env.CLAUDECODE = saved.a
+      if (saved.b === undefined) delete process.env.CLAUDE_CODE_ENTRYPOINT; else process.env.CLAUDE_CODE_ENTRYPOINT = saved.b
+    }
+  })
+
   // 23. spawnTerminal accepts extra PATH entries
   it('spawnTerminal prepends extra paths to PATH env var', () => {
     spawnTerminal('t23', '/bin/bash', '/tmp', vi.fn(), ['/opt/custom/bin'])

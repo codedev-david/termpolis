@@ -1,0 +1,307 @@
+[
+ {
+  "id": "lf-ours-known",
+  "file": "src/main/leanFiles.ts",
+  "find": "return known.includes(have) || rec?.sha256 === have",
+  "replace": "return rec?.sha256 === have",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "lf-ours-rec",
+  "file": "src/main/leanFiles.ts",
+  "find": "return known.includes(have) || rec?.sha256 === have",
+  "replace": "return known.includes(have)",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "lf-foreign",
+  "file": "src/main/leanFiles.ts",
+  "find": "if (read.text !== null && !isOurs(",
+  "replace": "if (read.text !== null && false && !isOurs(",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "lf-edited",
+  "file": "src/main/leanFiles.ts",
+  "find": "if (!isOurs(read.text, known, rec)) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "lf-kept-readerr",
+  "file": "src/main/leanFiles.ts",
+  "find": "rows.push(row(path, 'skipped', read.error))\n        kept.push(rec)",
+  "replace": "rows.push(row(path, 'skipped', read.error))",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "lf-rmdir",
+  "file": "src/main/leanFiles.ts",
+  "find": "if (basename(path) === 'SKILL.md') try",
+  "replace": "if (false) try",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "lf-seen",
+  "file": "src/main/leanFiles.ts",
+  "find": "if (seen.has(key)) continue",
+  "replace": "",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "lf-isabs",
+  "file": "src/main/leanFiles.ts",
+  "find": "if (!isAbsolute(dir) || !isDir(dir)) continue",
+  "replace": "if (!isDir(dir)) continue",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "lf-recorded-outside",
+  "file": "src/main/leanFiles.ts",
+  "find": "for (const r of recorded) if (isAbsolute(r.path)",
+  "replace": "for (const r of []) if (isAbsolute(r.path)",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "lf-same-unchanged",
+  "file": "src/main/leanFiles.ts",
+  "find": "rows.push(row(t.path, 'unchanged'))\n      records.push({ path: t.path, sha256: want })",
+  "replace": "rows.push(row(t.path, 'unchanged'))",
+  "tests": [
+   "tests/electron/leanFiles.test.ts"
+  ]
+ },
+ {
+  "id": "aim-on-hook",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "return ledger.leanMode === true && ledger.primerHook && isConnected(ledger)",
+  "replace": "return ledger.leanMode === true && isConnected(ledger)",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-on-connected",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "return ledger.leanMode === true && ledger.primerHook && isConnected(ledger)",
+  "replace": "return ledger.leanMode === true && ledger.primerHook",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-literal-true",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "if (v.leanMode === true) ledger.leanMode = true",
+  "replace": "if (v.leanMode) ledger.leanMode = true",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-refuse-row",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "if (req.leanMode === true && !ledger.primerHook) leanRows.push(",
+  "replace": "if (false) leanRows.push(",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-off-clears",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "if (req.leanMode === false || !ledger.primerHook) delete ledger.leanMode",
+  "replace": "if (!ledger.primerHook) delete ledger.leanMode",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-disc-kept",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "if (leanKept.length) ledger.leanFiles = leanKept",
+  "replace": "",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-reconnect",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "    legacy: false,\n    migrations: saved?.migrations ?? [],",
+  "replace": "    legacy: false,\n    ...(saved?.leanMode ? { leanMode: true as const } : {}),\n    migrations: saved?.migrations ?? [],",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-codex-lean",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "buildCodexInstruction(opts.steering, sudoAskpassPath() !== null, isLeanOn(ledger))",
+  "replace": "buildCodexInstruction(opts.steering, sudoAskpassPath() !== null, false)",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-codex-userset",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "leanCodexUserSet = isLeanOn(ledger) && codex",
+  "replace": "leanCodexUserSet = false && codex",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-profile-install",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "if (t.agent === 'claude' && isLeanOn(ledger)) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-boot-apply",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "changes.push(...applyLean(rt, ledger, false))",
+  "replace": "",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "aim-ledger-first",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "if (saveError !== null) return { status: getAgentIntegrationStatus(rt.paths), changes: [], saveError }\n    const changes = applyAll",
+  "replace": "const changes = applyAll",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts"
+  ]
+ },
+ {
+  "id": "cp-lean",
+  "file": "src/main/codexParity.ts",
+  "find": "if (lean) return `${base} ${LEAN_RULE}`",
+  "replace": "if (false) return `${base} ${LEAN_RULE}`",
+  "tests": [
+   "tests/electron/codexParity.test.ts"
+  ]
+ },
+ {
+  "id": "mcp-source",
+  "file": "src/main/mcpServer.ts",
+  "find": "if (args.source === 'session-start' && handlers.leanRule) {",
+  "replace": "if (handlers.leanRule) {",
+  "tests": [
+   "tests/electron/mcpServerLean.test.ts"
+  ]
+ },
+ {
+  "id": "mcp-down",
+  "file": "src/main/mcpServer.ts",
+  "find": "if (lean) return { project: null, primer: joinWithin3(handoff, lean, null) }",
+  "replace": "",
+  "tests": [
+   "tests/electron/mcpServerLean.test.ts"
+  ],
+  "occurrence": 1
+ },
+ {
+  "id": "mcp-digest-fail",
+  "file": "src/main/mcpServer.ts",
+  "find": "if (lean) return { project: null, primer: joinWithin3(handoff, lean, null) }",
+  "replace": "",
+  "tests": [
+   "tests/electron/mcpServerLean.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "mcp-throw",
+  "file": "src/main/mcpServer.ts",
+  "find": "} catch { lean = null }",
+  "replace": "} catch { lean = \"x\" }",
+  "tests": [
+   "tests/electron/mcpServerLean.test.ts"
+  ]
+ },
+ {
+  "id": "hc-lean-budget",
+  "file": "src/main/hookContext.ts",
+  "find": "if (used + add <= budget) {\n      head.push(lean)",
+  "replace": "if (true) {\n      head.push(lean)",
+  "tests": [
+   "tests/electron/hookContext.test.ts"
+  ]
+ },
+ {
+  "id": "hc-lean-sep",
+  "file": "src/main/hookContext.ts",
+  "find": "const add = (head.length ? ",
+  "replace": "const add = (false ? ",
+  "tests": [
+   "tests/electron/hookContext.test.ts"
+  ]
+ },
+ {
+  "id": "aim-disc-dirs-once",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "removeLeanFiles([...dirs, ...profileDirs], leanKept)",
+  "replace": "removeLeanFiles([...claudeDirs(paths), ...profileDirs], leanKept)",
+  "tests": [
+   "tests/electron/agentIntegrationManager.robustness.test.ts",
+   "-t",
+   "a failure listing the files"
+  ]
+ },
+ {
+  "id": "lf-unlink-kept",
+  "file": "src/main/leanFiles.ts",
+  "find": "      if (rec) kept.push(rec)\n      continue\n    }\n    rows.push(row(path, 'remove'))",
+  "replace": "      continue\n    }\n    rows.push(row(path, 'remove'))",
+  "tests": [
+   "tests/electron/leanFiles.unlink.test.ts"
+  ]
+ },
+ {
+  "id": "im-lean-async-truthy",
+  "file": "src/main/agentIntegrationManager.ts",
+  "find": "if (v.leanMode === true) ledger.leanMode = true",
+  "replace": "if (v.leanMode) ledger.leanMode = true",
+  "tests": [
+   "tests/electron/agentIntegrationLean.test.ts",
+   "-t",
+   "is true only for a ledger that has lean mode on"
+  ]
+ },
+ {
+  "id": "im-lean-rule-always",
+  "file": "src/main/index.ts",
+  "find": "leanRule: async () => ((await isLeanModeOnAsync(agentIntegrationPaths())) ? LEAN_RULE : null),",
+  "replace": "leanRule: async () => (await isLeanModeOnAsync(agentIntegrationPaths()), LEAN_RULE),",
+  "tests": [
+   "tests/electron/mainAgentIntegrationIpc.test.ts",
+   "-t",
+   "hands the memory hook the lean rule only while"
+  ]
+ }
+]

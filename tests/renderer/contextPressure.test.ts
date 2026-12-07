@@ -74,10 +74,17 @@ describe('extractTokensFromEvents', () => {
     expect(extractTokensFromEvents([e])).toBe(150)
   })
 
-  it('keeps max when totals fluctuate', () => {
-    const a = mk({ id: 'a', kind: 'token_update', payload: { inputTokens: 50 } })
-    const b = mk({ id: 'b', kind: 'token_update', payload: { inputTokens: 30 } })
-    expect(extractTokensFromEvents([a, b])).toBe(50)
+  it('takes the latest count, so a compaction brings the gauge down (1.64.3)', () => {
+    const a = mk({ id: 'a', ts: 1, kind: 'token_update', payload: { inputTokens: 50 } })
+    const b = mk({ id: 'b', ts: 2, kind: 'token_update', payload: { inputTokens: 30 } })
+    expect(extractTokensFromEvents([a, b])).toBe(30)
+    expect(extractTokensFromEvents([b, a])).toBe(30)
+  })
+
+  it('reads a session that compacted at its current size, not its peak', () => {
+    const peak = mk({ id: 'p', ts: 100, taskId: 's', kind: 'token_update', payload: { inputTokens: 1_000, cacheReadInputTokens: 166_000 } })
+    const after = mk({ id: 'q', ts: 200, taskId: 's', kind: 'token_update', payload: { inputTokens: 500, cacheReadInputTokens: 99_480 } })
+    expect(extractTokensFromEvents([peak, after])).toBe(99_980)
   })
 
   it('ignores non-token events', () => {
@@ -103,7 +110,7 @@ describe('extractTokensFromEvents', () => {
     expect(extractTokensFromEvents([old, fresh])).toBe(5_000)
   })
 
-  it('still uses max within the latest session', () => {
+  it('uses the latest count within the latest session', () => {
     const a = mk({
       id: 'a', ts: 100, taskId: 's1', kind: 'token_update',
       payload: { inputTokens: 8_000 },
@@ -115,7 +122,7 @@ describe('extractTokensFromEvents', () => {
     expect(extractTokensFromEvents([a, b])).toBe(12_000)
   })
 
-  it('falls back to max across all events when no taskId is present', () => {
+  it('takes the latest event when no taskId is present', () => {
     // Codex-style events without sessionIds — preserve prior behavior.
     const a = mk({ id: 'a', ts: 1, kind: 'token_update', payload: { inputTokens: 50 } })
     const b = mk({ id: 'b', ts: 2, kind: 'token_update', payload: { inputTokens: 90 } })
@@ -130,8 +137,8 @@ describe('extractTokensFromEvents', () => {
       payload: { inputTokens: 1_000 },
     })
     // Stray event has no taskId so the current-session filter does not exclude it
-    // (we only exclude events whose taskId differs). Max wins.
-    expect(extractTokensFromEvents([stray, scoped])).toBe(99_999)
+    // (we only exclude events whose taskId differs). The latest event wins, so an old peak never shows.
+    expect(extractTokensFromEvents([stray, scoped])).toBe(1_000)
   })
 })
 

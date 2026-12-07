@@ -56,6 +56,7 @@ const DISCONNECTED = {
   consent: null, legacyDetected: false, connected: false, primerHook: true, promptHook: true,
   agents: { claude: NONE, codex: NONE, gemini: NONE },
   autoAllowedTools: [...MCP_TOOLS_AUTO_ALLOWED], trustedFolders: [], codexHomeTrusted: false,
+  leanMode: false, leanFiles: [],
 }
 /** What every entry point reports when there is no home folder to find agent configs in. */
 const NO_HOME_ROW = {
@@ -205,7 +206,8 @@ describe('no full home folder: nothing lands in the working directory', () => {
 
   it('connect: keeps the answer, and writes no agent config', () => {
     expect(setAgentIntegration(rt, { connect: true })).toEqual({
-      status: { ...DISCONNECTED, consent: 'granted', connected: true },
+      // Lean mode is on by default (1.64.1); with no home folder it writes nothing either.
+      status: { ...DISCONNECTED, consent: 'granted', connected: true, leanMode: true },
       changes: [NO_HOME_ROW],
     })
     expect(readJson(sb.ledgerFile).consent).toBe('granted')

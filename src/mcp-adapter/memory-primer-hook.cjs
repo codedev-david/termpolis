@@ -129,6 +129,16 @@ function quietRun(env) {
   return !!env && (env.TERMPOLIS_LINKED_JOB !== undefined || env.TERMPOLIS_READ_ONLY_RUN !== undefined)
 }
 
+// The pane's own interactive Claude, not a `claude -p` that something inside the pane started (an agent's Bash call,
+// a script): that nested run inherits TERMPOLIS_TERMINAL_ID, and naming the pane from it would point the automatic
+// fresh session at the nested run's transcript, which looks idle, so the relay fired mid-turn (1.64.1). Claude Code sets
+// CLAUDE_CODE_ENTRYPOINT to 'cli' for an interactive session and to 'sdk-cli' (or another sdk/ide name) otherwise; an
+// older Claude Code that sets none counts as the pane's own.
+function paneSession(env) {
+  const entry = env && env.CLAUDE_CODE_ENTRYPOINT
+  return entry === undefined || entry === '' || entry === 'cli'
+}
+
 // Parse the SessionStart hook JSON from stdin into an object; any non-object / bad
 // JSON yields {} so callers can safely read .source/.cwd.
 function parseHookInput(str) {
@@ -220,11 +230,36 @@ function extractOutline(respString) {
 
 // The first-prompt call. TERMPOLIS_TERMINAL_ID, set in every Termpolis terminal, names the pane the
 // session runs in, so the app can offer that pane a better-fitting model (v1.55.0 early re-route),
-// a session started by hand included.
-function promptArgs(cwd, query, sessionId, env) {
+// a session started by hand included. With the pane named, the transcript path goes too: the app reads
+// Claude's own transcript to tell whether the session is at a clean point for a fresh session (AUTORELAY).
+function promptArgs(cwd, query, sessionId, env, transcriptPath) {
   const args = { cwd, query, limit: PROMPT_LIMIT, source: 'prompt', sessionId }
   const terminalId = env && env.TERMPOLIS_TERMINAL_ID
-  if (typeof terminalId === 'string' && /^[\w-]{1,128}$/.test(terminalId)) args.terminalId = terminalId
+  if (typeof terminalId === 'string' && /^[\w-]{1,128}$/.test(terminalId) && paneSession(env)) {
+    args.terminalId = terminalId
+    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath
+  }
+  return args
+}
+
+// The session-start call. Every session in a Termpolis pane names the pane, its session id and its transcript, on
+// every source (startup, resume, clear, compact): main follows that transcript for the automatic fresh session
+// (AUTORELAY, 1.63.6), and on a profile connected before v1.55 SessionStart is the only event this hook is installed
+// for (T4 run 6). A linked job or a read-only run names nothing. A Claude that Termpolis started as an automatic fresh
+// session also carries TERMPOLIS_RELAY_NONCE in its environment; with the pane id it lets the app hand this session
+// the previous session's note, once. Only a new session (source startup) forwards the nonce, never resume, clear or
+// compaction.
+function sessionStartArgs(cwd, source, env, sessionId, transcriptPath) {
+  const args = { cwd, limit: LIMIT, source: 'session-start' }
+  const terminalId = env && env.TERMPOLIS_TERMINAL_ID
+  if (typeof terminalId !== 'string' || !/^[\w-]{1,128}$/.test(terminalId) || quietRun(env) || !paneSession(env)) return args
+  args.terminalId = terminalId
+  const nonce = env.TERMPOLIS_RELAY_NONCE
+  if ((source || 'startup') === 'startup' && typeof nonce === 'string' && /^[A-Za-z0-9]{16,64}$/.test(nonce)) args.relayNonce = nonce
+  if (typeof sessionId === 'string' && /^[\w-]{1,128}$/.test(sessionId)) {
+    args.sessionId = sessionId
+    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath
+  }
   return args
 }
 
@@ -255,11 +290,11 @@ async function main() {
     } else if (!shouldPrime(hook.source)) return
 
     const cwd = hook.cwd || process.cwd()
-    let args = { cwd, limit: LIMIT, source: 'session-start' }
+    let args = sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)
     if (onPrompt || afterCompact) {
       const query = redactPrompt(afterCompact ? await lastUserPrompt(hook.transcript_path) : hook.prompt)
       if (!query.trim()) return
-      args = promptArgs(cwd, query, hook.session_id, process.env)
+      args = promptArgs(cwd, query, hook.session_id, process.env, hook.transcript_path)
       if (afterCompact) args.source = 'post-compact'
       else if (!isSubstantive(hook.prompt)) args.prime = false
     }
@@ -280,4 +315,4 @@ async function main() {
 
 if (require.main === module) main()
 
-module.exports = { tokenPath, shouldPrime, parseHookInput, extractPrimer, buildOutput, isSubstantive, redactPrompt, quietRun, promptArgs, isTypedPrompt, typedText, lastUserPrompt, COMPACT_INSTRUCTIONS, isWholeRead, extractOutline }
+module.exports = { tokenPath, shouldPrime, sessionStartArgs, parseHookInput, extractPrimer, buildOutput, isSubstantive, redactPrompt, quietRun, paneSession, promptArgs, isTypedPrompt, typedText, lastUserPrompt, COMPACT_INSTRUCTIONS, isWholeRead, extractOutline }

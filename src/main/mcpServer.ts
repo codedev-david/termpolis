@@ -1,6 +1,7 @@
 import * as http from 'http'
 import { primerGuardKey, resetServed, servedIds, markServed, alreadyLoadedLine, claimFirstPrompt, claimOffer, emitFirstPrompt, armOf, PROMPT_PRIMER_LIMIT } from './primerSessionGuard'
-import { getLastPrimerIds } from './contextPrimer'
+import { fitPrimer, joinWithin, joinWithin3 } from './hookContext'
+import { getLastPrimerIds, getLastPrimerLines } from './contextPrimer'
 import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -723,6 +724,14 @@ export interface McpToolHandlers {
   memoryPrimer: (opts: { cwd?: string; query?: string; limit?: number; excludeIds?: ReadonlySet<string>; focused?: boolean }) => Promise<{ project: string | null; primer: string | null }>
   /** v1.56.0: pick the model a submitted message runs on (messageRouter.routePrompt); null = not routed. */
   routePrompt?: (opts: { terminalId?: unknown; prompt?: unknown }) => Promise<unknown>
+  /** AUTORELAY (1.63.6): claim the pending handoff note of a pane once (relayHandoff.consumePending) and give the
+   *  text to inject, or null when there is none for that pane and nonce. */
+  relayHandoff?: (terminalId: string, nonce: string, sessionId: string | null, transcriptPath: string | null) => Promise<string | null>
+  /** LEANMODE (1.64.0): the lean rule while lean mode is on, else null. Asked for at session start only. */
+  leanRule?: () => string | null | Promise<string | null>
+  /** AUTORELAY: the memory hook names the transcript the pane's Claude session writes; `started`: it was a SessionStart
+   *  delivery (GOBACKRACE: main stamps when the session started). */
+  noteTranscript?: (terminalId: string, sessionId: string, transcriptPath: string, started: boolean) => void
   memoryRelated: (opts: { id?: string; query?: string; limit?: number }) => Promise<any>
   memoryLink: (opts: { from: string; to: string; relation?: string }) => any
   memoryGraph: (opts: { id?: string; query?: string; relation?: string; depth?: number; limit?: number }) => Promise<any>
@@ -1617,9 +1626,36 @@ export async function executeTool(
       if (args.source === 'prompt' && handlers.routePrompt) {
         try { routed = (await handlers.routePrompt({ terminalId: args.terminalId, prompt: args.query })) != null } catch { /* the message runs where it is */ }
       }
+      // AUTORELAY (1.63.6): a session Termpolis started as an automatic fresh session gets the previous
+      // session's note first. The claim is once only, so from here the note must reach the session even when
+      // the digest can't be built.
+      // AUTORELAY (1.63.6): which transcript a pane's Claude writes, so the app can tell from Claude's own data
+      // whether it is at a clean point. Only what the hook sent; main checks the file is named by the session id.
+      if (handlers.noteTranscript && typeof args.terminalId === 'string' && typeof args.sessionId === 'string' && typeof args.transcriptPath === 'string') {
+        try { handlers.noteTranscript(args.terminalId, args.sessionId, args.transcriptPath, args.source === 'session-start') } catch { /* only a hint */ }
+      }
+      let handoff: string | null = null
+      if (args.source === 'session-start' && handlers.relayHandoff && typeof args.terminalId === 'string' && typeof args.relayNonce === 'string') {
+        const sid = typeof args.sessionId === 'string' ? args.sessionId : null
+        const transcript = typeof args.transcriptPath === 'string' ? args.transcriptPath : null
+        try { handoff = await handlers.relayHandoff(args.terminalId, args.relayNonce, sid, transcript) } catch { handoff = null }
+      }
+      // LEANMODE (1.64.0): with lean mode on, the rule goes in the session-start context after the note and before
+      // the digest, also when memory is down or the digest fails. A handler that throws or answers nothing is off.
+      let lean: string | null = null
+      if (args.source === 'session-start' && handlers.leanRule) {
+        try {
+          const rule = await handlers.leanRule()
+          lean = typeof rule === 'string' && rule ? rule : null
+        } catch { lean = null }
+      }
       // The primer builder turns a failing search into an empty primer, which an agent that asked for
       // it would read as "no context saved". While memory is unavailable, say so (v1.54.5).
-      if (isMemoryUnavailable()) throw new Error(unavailableMessage())
+      if (isMemoryUnavailable()) {
+        if (lean) return { project: null, primer: joinWithin3(handoff, lean, null) }
+        if (handoff) return { project: null, primer: handoff }
+        throw new Error(unavailableMessage())
+      }
       // One primer per session (v1.55.0): the SessionStart hook loads the digest and says so with
       // source 'session-start', which starts the session's record afresh. A later call in the same
       // folder (the agent asking again, or a second hook) gets only notes it was not shown yet.
@@ -1658,21 +1694,36 @@ export async function executeTool(
       }
       if (args.source === 'session-start') resetServed(guardKey)
       const seen = servedIds(guardKey, now)
-      const res = await handlers.memoryPrimer({
-        cwd: args.cwd,
-        query: args.query,
-        limit: args.limit,
-        ...(seen.size > 0 ? { excludeIds: seen } : {}),
-      })
-      markServed(guardKey, getLastPrimerIds(), now)
+      let res: Awaited<ReturnType<McpToolHandlers['memoryPrimer']>>
+      try {
+        res = await handlers.memoryPrimer({
+          cwd: args.cwd,
+          query: args.query,
+          limit: args.limit,
+          ...(seen.size > 0 ? { excludeIds: seen } : {}),
+        })
+      } catch (err) {
+        if (lean) return { project: null, primer: joinWithin3(handoff, lean, null) }
+        if (handoff) return { project: null, primer: handoff }
+        throw err
+      }
       if (seen.size > 0 && res) {
         const head = alreadyLoadedLine(seen.size)
         res.primer = res.primer ? `${head}
 
 ${res.primer}` : head
       }
+      // HOOKCAP (1.63.6): what the session-start hook injects stays within Claude Code's hook cap. The handoff goes
+      // first and whole; the digest after it only as far as it fits, cut at whole snippet lines (hookContext.ts).
+      if (lean) res = { ...(res ?? {}), project: res?.project ?? null, primer: joinWithin3(handoff, lean, res?.primer ?? null) }
+      else if (handoff) res = res ? { ...res, primer: joinWithin(handoff, res.primer) } : { project: null, primer: handoff }
+      else if (args.source === 'session-start' && res) res = { ...res, primer: fitPrimer(res.primer) }
       // WP-E: audit what context was injected into an agent (the primer). Size only, no content.
       const primerText = res?.primer ?? ''
+      // TRIMSERVED: the session's record of what it was shown is written after the cut above, and holds only the notes whose
+      // line went in. A note cut away is not already loaded: a later primer in the session may still give it.
+      const injected = new Set(primerText.split('\n'))
+      markServed(guardKey, getLastPrimerLines().filter((l) => injected.has(l.line)).map((l) => l.id), now)
       auditMemory({ event: 'inject', target: 'primer', memoryIds: [], approxTokens: Math.ceil(primerText.length / 4) })
       return res
     }

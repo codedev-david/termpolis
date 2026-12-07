@@ -120,6 +120,15 @@ export function _resetMessageRouterForTests(): void {
   deps = null; mode = 'every'; terminals.clear()
 }
 
+/** One log line per routed message, so a session that sits on one model can be explained from app.log. Never the message. */
+export function routeLogLine(e: RouteEvent): string {
+  const move = e.from && e.from !== e.model ? `${e.from}>${e.model}` : e.model
+  const effort = e.effort ? `/${e.effort}` : ''
+  const codex = e.codex ? ` codex=${e.codex.from ?? '?'}>${e.codex.effort}` : ''
+  return `[termpolis][router] ${String(e.terminalId).slice(0, 8)}${e.agent ? ' subagent' : ''} label=${e.label} conf=${e.confidence.toFixed(2)} ` +
+    `run=${move}${effort} reason=${e.reason} switched=${e.switched} source=${e.source} ms=${Math.round(e.ms)}${codex}`
+}
+
 export function configureRouter(d: RouterDeps): void { deps = d }
 
 export function isRouterMode(v: unknown): v is RouterMode {

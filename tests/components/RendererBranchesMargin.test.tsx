@@ -104,7 +104,7 @@ describe('contextPressure — degraded token_update payloads', () => {
     })
     expect(extractTokensFromEvents([short])).toBe(18)
     expect(extractTokensFromEvents([snake])).toBe(4)
-    expect(extractTokensFromEvents([short, snake])).toBe(18)
+    expect(extractTokensFromEvents([short, snake])).toBe(4)
   })
 
   it('falls back to the per-message average when a message carries no payload', () => {

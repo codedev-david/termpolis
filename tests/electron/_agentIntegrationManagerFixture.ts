@@ -169,6 +169,9 @@ export function writeLedger(sb: Sandbox, fields: Record<string, unknown> = {}): 
     legacy: false,
     migrations: [...ALL_MIGRATIONS],
     trustedByTermpolis: [],
+    // Lean mode is on by default from 1.64.1. Tests that are not about lean mode start with it turned off, so their
+    // exact change lists stay about what they test; pass `leanMode: undefined` for the default (JSON drops the key).
+    leanMode: false,
     ...fields,
   })
 }

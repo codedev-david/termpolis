@@ -63,7 +63,8 @@ function snapshot(): Record<string, string | null> {
 
 const freshLedger = { version: 1, consent: null, primerHook: true, promptHook: true, legacy: false, migrations: [], trustedByTermpolis: [] }
 // A ledger saved before v1.55.0 (writeLedger's default): no first-prompt hook answer yet.
-const savedLedger = { version: 1, consent: null, primerHook: true, legacy: false, migrations: [], trustedByTermpolis: [] }
+// leanMode: false is the fixture's (lean mode is on by default from 1.64.1; these tests are not about it).
+const savedLedger = { version: 1, consent: null, primerHook: true, legacy: false, migrations: [], trustedByTermpolis: [], leanMode: false }
 
 describe('test sandbox', () => {
   it('resolves every agent path inside the per-test temp home, never a real agent config', () => {
@@ -161,6 +162,8 @@ describe('getAgentIntegrationStatus', () => {
       autoAllowedTools: [...MCP_TOOLS_AUTO_ALLOWED],
       trustedFolders: [],
       codexHomeTrusted: false,
+      leanMode: false,
+      leanFiles: [],
     })
     expect(s.autoAllowedTools).not.toBe(MCP_TOOLS_AUTO_ALLOWED)
     expect(readText(sb.ledgerFile)).toBe(JSON.stringify(freshLedger, null, 2) + '\n')
@@ -253,6 +256,8 @@ describe('getAgentIntegrationStatus', () => {
       autoAllowedTools: [...MCP_TOOLS_AUTO_ALLOWED],
       trustedFolders: [],
       codexHomeTrusted: false,
+      leanMode: false,
+      leanFiles: [],
     })
   })
 
@@ -826,7 +831,8 @@ describe('bootAgentIntegration', () => {
       hooks: { SessionStart: [ourHookGroup()] },
     })
     expect(readJson(sb.files.claudeJson)).toEqual({ mcpServers: { termpolis: ourClaudeServer() } })
-    expect(readJson(sb.ledgerFile)).toEqual({ ...savedLedger, legacy: true, migrations: [...ALL_MIGRATIONS] })
+    // A first ledger records no lean choice; an install not reviewed yet gets no lean files (none in the changes above).
+    expect(readJson(sb.ledgerFile)).toEqual({ ...savedLedger, leanMode: undefined, legacy: true, migrations: [...ALL_MIGRATIONS] })
     expect(r.status).toMatchObject({ consent: null, legacyDetected: true, connected: true, primerHook: true })
   })
 
