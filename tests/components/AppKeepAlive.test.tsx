@@ -97,7 +97,7 @@ vi.mock('../../src/renderer/src/components/ConsentReview/ConsentReviewModal', ()
   consentNeedsReview: async () => false,
   ConsentReviewModal: () => null,
 }))
-vi.mock('../../src/renderer/src/hooks/useAutoCodeIndex', () => ({ startRepoResweep: () => () => {} }))
+vi.mock('../../src/renderer/src/hooks/useAutoCodeIndex', () => ({ startRepoResweep: () => () => {}, useAutoCodeIndex: () => {} }))
 
 // What a pane feeds its output to, made inert (TerminalPaneHidden.test.tsx does the same).
 vi.mock('../../src/renderer/src/corrections/correctionEngine', () => ({ getSuggestion: vi.fn(() => Promise.resolve(null)) }))
