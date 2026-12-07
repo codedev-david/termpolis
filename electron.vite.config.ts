@@ -150,6 +150,8 @@ export default defineConfig({
     },
     plugins: [react()],
     build: {
+      // SZCOLD DIAG (DRAG-RESID, LEAD 2026-12-07, never lands): readable profile frames.
+      minify: false,
       rollupOptions: {
         output: {
           // Lumopolis's Try again loads the World chunk again at lumopolis-world.js?attempt=N (OF-3,
