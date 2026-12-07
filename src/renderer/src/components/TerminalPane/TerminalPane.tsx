@@ -1600,7 +1600,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // A focus-out report xterm sent because it is REPLAYING an old `?1004h` (see writeHistory):
       // not the user's input, and not news to the app. Dropped before it is forwarded or recorded.
       if (historyParses.count > 0 && data === FOCUS_OUT) return
-      // AUTORELAY: a key cancels a fresh-session countdown, and the relay never quits Claude while the user types.
+      // AUTORELAY: a key sends a fresh-session countdown back to waiting (1.64.3), and the relay never quits Claude while
+      // the user types.
       if (isUserKey(data)) noteRelayKey(terminalId)
       // Pass data to PTY
       echo.write(data)
@@ -2215,6 +2216,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       catalog: modelCatalog,
       launchCommand: relayLaunch(),
       draft: unsubmittedLine,
+      // 1.64.3: a closed terminal ends a relay still waiting for a clean point.
+      alive: () => useTerminalStore.getState().terminals.some((t) => t.id === terminalId),
     }
   }
 

@@ -89,7 +89,8 @@ export function claudeLaunchIn(line: string): string | null | undefined {
   return undefined
 }
 
-export type RelayResult = { started: true; id: string } | { started: false; reason: string }
+/** `busy`: nothing was quit because work (or the user's typing) showed up first; the relay can wait and try again. */
+export type RelayResult = { started: true; id: string } | { started: false; reason: string; busy?: true }
 
 export interface RelayIO extends RelaunchIO {
   /** Set when the user cancels; checked between polls. */
@@ -239,7 +240,7 @@ export async function launchFromHandoff(io: RelayIO, id: string, model: ClaudeMo
   if (!line) return { started: false, reason: `That model can't be started here; the handoff is saved.` }
   if (ticket.quit !== false) {
     const quit = await quitClaude(io)
-    if (quit === 'busy') return { started: false, reason: BUSY_REASON() }
+    if (quit === 'busy') return { started: false, reason: BUSY_REASON(), busy: true }
     if (quit === 'stuck') return { started: false, reason: `Claude did not quit, so nothing was typed; the handoff is saved.` }
   }
   await io.sleep(PROMPT_SETTLE_MS)

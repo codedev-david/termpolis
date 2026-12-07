@@ -169,7 +169,7 @@ describe('launchFromHandoff', () => {
   it('AUTORELAY: unknown background work counts as busy, as does a probe that fails or is missing', async () => {
     for (const busy of [null, true]) {
       const io = fakeIo({ alone: [true], busy })
-      expect(await launchFromHandoff(io, ID, null, null, 'claude', TICKET)).toEqual({ started: false, reason: expect.stringMatching(/background work.*handoff is saved/) })
+      expect(await launchFromHandoff(io, ID, null, null, 'claude', TICKET)).toEqual({ started: false, reason: expect.stringMatching(/background work.*handoff is saved/), busy: true })
       expect(io.writes).toEqual([])
     }
     const failing = { ...fakeIo({ alone: [true] }), backgroundWork: async (): Promise<boolean | null> => { throw new Error('gone') } }
@@ -183,7 +183,7 @@ describe('launchFromHandoff', () => {
   it('AUTORELAY: the exit dialog on screen stops the presses at once and is answered with Stay, and the reason names it', async () => {
     const io = fakeIo({ alone: [false], output: () => 'Background work is running · The following will stop when you exit: shell' })
     const res = await launchFromHandoff(io, ID, null, null, 'claude', TICKET)
-    expect(res).toEqual({ started: false, reason: expect.stringMatching(/background work running.*handoff is saved/i) })
+    expect(res).toEqual({ started: false, reason: expect.stringMatching(/background work running.*handoff is saved/i), busy: true })
     expect(io.writes).toEqual(['\x03', '\x1b'])
   })
 

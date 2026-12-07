@@ -55,7 +55,7 @@ export function RelayBadge({ view, context, offeredOff, onNotNow, onRetry, onGoB
   const phase = view?.phase
   const failed = view?.phase === 'failed' ? view : null
   const resume = view?.phase === 'done' ? view.resume : failed?.resume ?? null
-  const notNow = phase === 'waiting' || phase === 'countdown'
+  const notNow = phase === 'waiting' || phase === 'countdown' || phase === 'writing'
   const closable = !view || phase === 'not-ready' || phase === 'done' || phase === 'failed' || phase === 'back'
   const tone = failed || phase === 'not-ready' ? 'border-[#c0392b]' : 'border-[#1177bb]'
   return (
@@ -64,7 +64,7 @@ export function RelayBadge({ view, context, offeredOff, onNotNow, onRetry, onGoB
       data-phase={phase ?? 'off'}
       role="status"
       className={`flex items-center gap-1 text-[10px] font-medium text-[#e0e0e0] bg-[#2d2d2d]/90 border ${tone} rounded px-1.5 py-0.5 max-w-[42rem]`}
-      title={`Termpolis starts a fresh Claude session from a handoff note once this one holds ${kTokens(RELAY_CONTEXT_TOKENS)} tokens of context or has just compacted, at a moment when nothing is running and you aren't typing. Any key or Not now stops it.`}
+      title={`Termpolis starts a fresh Claude session from a handoff note once this one holds ${kTokens(RELAY_CONTEXT_TOKENS)} tokens of context or has just compacted, at a moment when nothing is running and you aren't typing. Typing never stops your work: it waits until you step away. Not now stops it.`}
     >
       <span data-testid="model-relay-text" className="truncate">{text}</span>
       {notNow && (

@@ -5,7 +5,7 @@ import {
   runAutoRelay, runGoBack, startAutoRelay, startGoBack, cancelAutoRelay, noteRelayKey, relayViewOf, subscribeRelayViews,
   clearRelayView, relayRunning, resetAutoRelayForTests, autoRelayOn, setAutoRelayOn, isUserKey, relayWatchingLate, checkRelayWatch, endRelayWatch,
   WATCH_FIRST_MS, WATCH_EVERY_MS,
-  COUNTDOWN_S, CLEAN_POLL_MS, OFFER_WAIT_MS, SETTLE_WAIT_MS, RECEIPT_WAIT_MS, RECEIPT_POLL_MS, AUTO_RELAY_KEY, WRITE_POLL_MS,
+  COUNTDOWN_S, CLEAN_POLL_MS, OFFER_WAIT_MS, MAX_WRITES, MAX_SWITCH_TRIES, TYPING_QUIET_MS, RECEIPT_WAIT_MS, RECEIPT_POLL_MS, AUTO_RELAY_KEY,
   DIALOG_BOUND_MS, DIALOG_BOUND_TEXT, DIALOG_TEXT,
   type AutoRelayDeps, type GoBackDeps, type RelayView, type RelayResume, type RelayApi,
 } from '../../src/renderer/src/lib/autoRelay'
@@ -63,6 +63,7 @@ function rig() {
       }),
       relayReceipt: vi.fn(async (_tid: string, _n: string): Promise<RelayReceipt> => ({ state: 'begun', sessionId: 'new' })),
       relayCancel: vi.fn(async (_tid: string, _why: string): Promise<void> => undefined),
+      relayKeep: vi.fn(async (_tid: string, _n: string): Promise<boolean> => true),
     },
   }
   r.tick = () => {
@@ -213,7 +214,7 @@ describe('runAutoRelay: the clean point (unknown counts as busy)', () => {
   })
 })
 
-describe('runAutoRelay: Not now and any key cancel, with nothing typed', () => {
+describe('runAutoRelay: Not now ends it, a key only defers it (1.64.3), with nothing typed', () => {
   it('Not now while waiting', async () => {
     const { r, deps } = rig()
     r.probe = MID_TURN
@@ -224,15 +225,46 @@ describe('runAutoRelay: Not now and any key cancel, with nothing typed', () => {
     expect(r.writes).toEqual([])
   })
 
-  it('Not now, or a key, during the countdown', async () => {
-    for (const act of [(r: ReturnType<typeof rig>['r']) => { r.cancelled = true }, (r: ReturnType<typeof rig>['r']) => { r.key = r.t }]) {
-      const { r, deps } = rig()
-      let s = 0
-      r.onSleep = () => { if (++s === 4) act(r) }
-      expect(await runAutoRelay(deps())).toBe('cancelled')
-      expect(r.writes).toEqual([])
-      expect(r.api.relayPrepare).not.toHaveBeenCalled()
-    }
+  it('Not now during the countdown', async () => {
+    const { r, deps } = rig()
+    let s = 0
+    r.onSleep = () => { if (++s === 4) r.cancelled = true }
+    expect(await runAutoRelay(deps())).toBe('cancelled')
+    expect(r.writes).toEqual([])
+    expect(r.api.relayPrepare).not.toHaveBeenCalled()
+  })
+
+  it('a key during the countdown sends it back to waiting; it counts down again once the user is away', async () => {
+    const { r, deps } = rig()
+    let s = 0
+    r.onSleep = () => { if (++s === 4) r.key = r.t }
+    expect(await runAutoRelay(deps())).toBe('done')
+    const ph = phases(r.views)
+    expect(ph.slice(4, 5)).toEqual(['waiting'])
+    expect((r.views[4] as { why: string }).why).toMatch(/while you type/)
+    expect(ph.filter((p) => p === 'countdown')).toHaveLength(4 + COUNTDOWN_S)
+    expect(r.api.relayWrite).toHaveBeenCalledTimes(1)
+    expect(r.api.relayCancel).not.toHaveBeenCalled()
+  })
+
+  it('a closed pane ends a waiting relay quietly', async () => {
+    const { r, deps } = rig()
+    r.probe = MID_TURN
+    let open = true
+    r.onSleep = () => { open = false }
+    expect(await runAutoRelay(deps({ alive: () => open }))).toBe('cancelled')
+    expect(r.writes).toEqual([])
+    expect(r.api.relayWrite).not.toHaveBeenCalled()
+  })
+
+  it('another session started in the pane ends it: this relay was for the old one', async () => {
+    const { r, deps } = rig()
+    let s = 0
+    // A key in the countdown sends it back to waiting; meanwhile the user starts another session.
+    r.onSleep = () => { if (++s === 2) { r.key = r.t; r.probe = { ...CLEAN, sessionId: 'other' } } }
+    expect(await runAutoRelay(deps())).toBe('cancelled')
+    expect(r.writes).toEqual([])
+    expect(r.api.relayWrite).not.toHaveBeenCalled()
   })
 })
 
@@ -245,24 +277,47 @@ describe('runAutoRelay: the note (before the quit: nothing pressed, this session
     expect(last(r.views)).toEqual({ phase: 'done', resume: { id: ID2, oldSessionId: OLD, askedAt: r.writingAt } })
   })
 
-  it('a key while the note is written stops the write (main ends the fork), and nothing is quit', async () => {
+  it('a key while the note is written does not stop the write; the switch waits until the user is away', async () => {
     const { r, deps } = rig()
-    r.api.relayWrite.mockImplementation(() => new Promise<RelayWriteResult>(() => {}))
+    let done: ((v: RelayWriteResult) => void) | null = null
+    r.api.relayWrite.mockImplementation(() => new Promise<RelayWriteResult>((res) => { done = res }))
     let s = 0
-    r.onSleep = () => { if (++s === 3) r.key = r.t }
-    expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
-    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/started typing.*keeps running/), resume: null, from: 'relay' })
-    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'typing')
-    expect(r.writes).toEqual([])
-    expect(r.t - r.writingAt!).toBeLessThanOrEqual(3 * WRITE_POLL_MS)
+    let keyAt = 0
+    r.onSleep = () => {
+      s++
+      if (s === 3) { r.key = r.t; keyAt = r.t }
+      if (s === 5 && done) { done({ ok: true, nonce: NONCE, marker: 'END', memoryId: ID }); done = null }
+    }
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+    expect(r.api.relayWrite).toHaveBeenCalledTimes(1)
+    expect(r.api.relayCancel).not.toHaveBeenCalled()
+    expect(phases(r.views)).toContain('waiting')
+    // The quit came only once the user had been away for the quiet time.
+    expect(r.writes.indexOf('\x03')).toBeGreaterThanOrEqual(0)
+    expect(r.t - keyAt).toBeGreaterThanOrEqual(TYPING_QUIET_MS)
   })
 
-  it('a draft typed while the note is written stops it too', async () => {
+  it('a draft typed while the note is written holds the switch until it is sent or cleared, with the same note', async () => {
+    const { r, deps } = rig()
+    let s = 0
+    r.api.relayWrite.mockImplementation(async (tid: string, old: string, at: number) => {
+      r.draft = 'hi'
+      const p = await r.api.relayPrepare(tid, ID, old, at)
+      return p.ok ? { ...p, memoryId: ID } : p
+    })
+    r.onSleep = () => { if (++s === 3) r.draft = '' }
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+    expect(r.api.relayWrite).toHaveBeenCalledTimes(1)
+    expect(r.api.relayCancel).not.toHaveBeenCalled()
+  })
+
+  it('a closed pane while the note is written stops the write', async () => {
     const { r, deps } = rig()
     r.api.relayWrite.mockImplementation(() => new Promise<RelayWriteResult>(() => {}))
-    r.onSleep = () => { r.draft = 'hi' }
-    expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
-    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'typing')
+    let open = true
+    r.onSleep = () => { open = false }
+    expect(await runAutoRelay(deps({ countdown: false, alive: () => open }))).toBe('cancelled')
+    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'not-now')
     expect(r.writes).toEqual([])
   })
 
@@ -322,27 +377,68 @@ describe('runAutoRelay: the note (before the quit: nothing pressed, this session
   }
 })
 
-describe('runAutoRelay: after the note, before the quit (the pending note is dropped, nothing pressed)', () => {
-  it('Claude is still busy after writing the note', async () => {
+describe('runAutoRelay: after the note, before the quit (1.64.3: back to waiting, the note kept while current)', () => {
+  it('Claude busy after the note, then idle where the note left it: the same note, nothing pressed meanwhile', async () => {
     const { r, deps } = rig()
+    let quitsWhileBusy = -1
     r.api.relayPrepare.mockImplementation(async () => { r.probe = MID_TURN; return { ok: true, nonce: NONCE, marker: 'END' } })
-    const before = r.t
+    r.onSleep = () => { if (r.probe === MID_TURN && last(r.views).phase === 'waiting') { quitsWhileBusy = quitKeys(r.writes).length; r.probe = CLEAN } }
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+    expect(quitsWhileBusy).toBe(0)
+    expect(r.api.relayWrite).toHaveBeenCalledTimes(1)
+    expect(r.api.relayCancel).not.toHaveBeenCalled()
+    // The pending note is kept alive in main while the relay waits.
+    expect(r.api.relayKeep).toHaveBeenCalledWith('t1', NONCE)
+  })
+
+  it('the session moved on after the note (a new turn): the old note is dropped and a current one written', async () => {
+    const { r, deps } = rig()
+    let n = 0
+    r.api.relayPrepare.mockImplementation(async () => { if (++n === 1) r.probe = { ...CLEAN, context: 160_000 }; return { ok: true, nonce: NONCE, marker: 'END' } })
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+    expect(r.api.relayWrite).toHaveBeenCalledTimes(2)
+    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'stale')
+  })
+
+  it(`a session that keeps moving on is written for at most ${MAX_WRITES} times, then keeps running`, async () => {
+    const { r, deps } = rig()
+    r.api.relayPrepare.mockImplementation(async () => { r.probe = { ...CLEAN, context: (r.probe as RelayProbe).context + 1 }; return { ok: true, nonce: NONCE, marker: 'END' } })
     expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
-    expect(r.t - before).toBeGreaterThanOrEqual(SETTLE_WAIT_MS)
-    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'not-clean')
-    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/still busy after writing.*this session keeps running.*handoff is saved/), resume: null, from: 'relay' })
+    expect(r.api.relayWrite).toHaveBeenCalledTimes(MAX_WRITES)
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/kept moving on.*keeps running/), resume: null, from: 'relay' })
     expect(quitKeys(r.writes)).toEqual([])
   })
 
-  it('the user starts typing', async () => {
+  it('a note main no longer holds (past its life) is written again', async () => {
     const { r, deps } = rig()
-    let at = 0
-    r.api.relayPrepare.mockImplementation(async () => { r.draft = 'wait'; at = r.t; return { ok: true, nonce: NONCE, marker: 'END' } })
-    expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
-    // at once, not at the end of the settle wait
-    expect(r.t).toBe(at)
-    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'typing')
-    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/started typing, so nothing was quit/), resume: null, from: 'relay' })
+    r.api.relayKeep.mockImplementation(async () => false)
+    let n = 0
+    r.api.relayPrepare.mockImplementation(async () => { if (++n === 1) r.probe = MID_TURN; return { ok: true, nonce: NONCE, marker: 'END' } })
+    // Idle again once the relay has gone back to waiting (and found its note gone from main).
+    r.onSleep = () => { if (r.probe === MID_TURN && last(r.views).phase === 'waiting') r.probe = CLEAN }
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'expired')
+    expect(r.api.relayWrite).toHaveBeenCalledTimes(2)
+  })
+
+  it('the user starts typing after the note: it waits until they are away, then switches on the same note', async () => {
+    const { r, deps } = rig()
+    let n = 0
+    r.api.relayPrepare.mockImplementation(async () => { if (++n === 1) r.draft = 'wait'; return { ok: true, nonce: NONCE, marker: 'END' } })
+    let s = 0
+    r.onSleep = () => { if (r.draft && ++s === 3) r.draft = '' }
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+    expect(r.views.some((v) => v.phase === 'waiting' && /while you type/.test(v.why))).toBe(true)
+    expect(r.api.relayWrite).toHaveBeenCalledTimes(1)
+    expect(r.api.relayCancel).not.toHaveBeenCalled()
+  })
+
+  it('Not now while it waits after the note drops the note', async () => {
+    const { r, deps } = rig()
+    r.api.relayPrepare.mockImplementation(async () => { r.probe = MID_TURN; return { ok: true, nonce: NONCE, marker: 'END' } })
+    r.onSleep = () => { if (r.probe === MID_TURN) r.cancelled = true }
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('cancelled')
+    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'not-now')
     expect(quitKeys(r.writes)).toEqual([])
   })
 })
@@ -365,28 +461,45 @@ describe('runAutoRelay: the quit and launch', () => {
     expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/failed partway; this session keeps running/), resume: null, from: 'relay' })
   })
 
-  it('background work that starts at the last moment: nothing pressed, the pending note dropped', async () => {
+  // 1.64.3: work or a key at the last moment sends a new relay back to waiting, with nothing pressed and the note kept.
+  const lastMoment: Array<[string, (r: ReturnType<typeof rig>['r']) => void]> = [
+    ['background work', (r) => { r.probe = { ...CLEAN, live: [{ id: 'x', kind: 'shell' }], busy: true } }],
+    ['a key', (r) => { r.key = r.t }],
+    ['the transcript turning unreadable', (r) => { r.probe = { ...CLEAN, known: false } }],
+  ]
+  for (const [name, act] of lastMoment) {
+    it(`${name} at the last moment: nothing pressed, back to waiting, then the switch on the same note`, async () => {
+      const { r, io, hold, deps } = rig()
+      let n = 0
+      let pressedFirst = -1
+      hold.mockImplementation(async (fn) => {
+        if (++n === 1) act(r)
+        const out = await fn(io.write)
+        if (n === 1) { pressedFirst = quitKeys(r.writes).length; r.probe = CLEAN }
+        return out
+      })
+      expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+      expect(pressedFirst).toBe(0)
+      expect(hold).toHaveBeenCalledTimes(2)
+      expect(r.api.relayWrite).toHaveBeenCalledTimes(1)
+      expect(r.api.relayCancel).not.toHaveBeenCalled()
+    })
+  }
+
+  it(`work that shows up at every try: after ${MAX_SWITCH_TRIES} tries it stops, nothing pressed, the note dropped`, async () => {
     const { r, hold, deps } = rig()
-    hold.mockImplementation(async (fn) => { r.probe = { ...CLEAN, live: [{ id: 'x', kind: 'shell' }], busy: true }; return fn((d) => r.writes.push(d)) })
+    hold.mockImplementation(async (fn) => {
+      r.probe = { ...CLEAN, live: [{ id: 'x', kind: 'shell' }], busy: true }
+      const out = await fn((d) => r.writes.push(d))
+      r.probe = CLEAN
+      return out
+    })
     expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
+    expect(hold).toHaveBeenCalledTimes(MAX_SWITCH_TRIES)
     expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'not-quit')
     expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/background work running.*handoff is saved/), resume: null, from: 'relay' })
     expect(quitKeys(r.writes)).toEqual([])
-  })
-
-  it('a key at the last moment counts as busy: nothing pressed', async () => {
-    const { r, hold, deps } = rig()
-    hold.mockImplementation(async (fn) => { r.key = r.t; return fn((d) => r.writes.push(d)) })
-    expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
-    expect(quitKeys(r.writes)).toEqual([])
     expect(r.writes).not.toContain(LINE)
-  })
-
-  it('the transcript turning unreadable at the quit counts as busy', async () => {
-    const { r, hold, deps } = rig()
-    hold.mockImplementation(async (fn) => { r.probe = { ...CLEAN, known: false }; return fn((d) => r.writes.push(d)) })
-    expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
-    expect(quitKeys(r.writes)).toEqual([])
   })
 
   it('Claude does not quit: Esc, nothing typed after it', async () => {
@@ -693,16 +806,21 @@ describe('the terminal store', () => {
     expect(seen.at(-1)?.phase).toBe('done')
   })
 
-  it('Not now cancels the run and clears its badge; a key noted in the pane does the same', async () => {
-    for (const act of [() => cancelAutoRelay('t1'), () => noteRelayKey('t1', 1)]) {
-      resetAutoRelayForTests()
-      const x = rig()
-      let s = 0
-      x.r.onSleep = () => { if (++s === 3) act() }
-      expect(await startAutoRelay(storeDeps(x))).toBe('cancelled')
-      expect(relayViewOf('t1')).toBeNull()
-      expect(x.r.writes).toEqual([])
-    }
+  it('Not now cancels the run and clears its badge', async () => {
+    const x = rig()
+    let s = 0
+    x.r.onSleep = () => { if (++s === 3) cancelAutoRelay('t1') }
+    expect(await startAutoRelay(storeDeps(x))).toBe('cancelled')
+    expect(relayViewOf('t1')).toBeNull()
+    expect(x.r.writes).toEqual([])
+  })
+
+  it('a key noted in the pane during the countdown only defers the run (1.64.3)', async () => {
+    const x = rig()
+    let s = 0
+    x.r.onSleep = () => { if (++s === 3) noteRelayKey('t1', x.r.t) }
+    expect(await startAutoRelay(storeDeps(x))).toBe('done')
+    expect(relayViewOf('t1')).toEqual(expect.objectContaining({ phase: 'done' }))
   })
 
   it('a key noted just now holds the run in waiting; Not now with no run does nothing', async () => {
