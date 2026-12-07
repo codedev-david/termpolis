@@ -218,6 +218,40 @@ describe('threeRenderer pick', () => {
     r.dispose()
   })
 
+  // A2.1 TIERCOST: heldTier holds no margin at a tier's edge (the spec's fixed ZOOM_FAR and ZOOM_NEAR), so a hand
+  // wheeling back and forth over it between frames crosses it on every turn. Each crossing is tiered at once for a pick;
+  // the scene is laid out for the tier (the walk over every part, which sets the slabs shown or not) once, by the next frame.
+  it("a hand crossing a tier's edge back and forth between frames is tiered at once each time, and laid out once, by the next frame", () => {
+    const r = drawn()
+    r.setSelected(null)
+    atRatio(r, h.frames, 0.73) // just inside the buildings: one turn of the wheel out is past ZOOM_FAR
+    expect(r.drawnCounts().tier).toBe('buildings')
+    let slab: THREE.Object3D | undefined
+    sceneOf().traverse((o) => { if (!slab && Array.isArray(o.userData.slabIds)) slab = o })
+    let shown = slab!.visible
+    let walks = 0
+    Object.defineProperty(slab!, 'visible', { configurable: true, get: () => shown, set: (v: boolean) => { shown = v; walks++ } })
+    const district1 = { kind: 'district', id: 'd1' }
+    const crossings = (n: number, out: boolean): void => {
+      for (let i = 0; i < n; i++, out = !out) {
+        wheel(r, out ? 100 : -100)
+        expect(r.drawnCounts().tier).toBe(out ? 'districts' : 'buildings')
+        expect(pickAt(r, topFloor('a'))).toEqual(out ? district1 : { kind: 'node', id: 'a' })
+      }
+    }
+    crossings(11, true) // ends past the edge, at the districts
+    expect(walks).toBe(0)
+    h.frames.step()
+    expect(walks).toBe(1)
+    expect(shown).toBe(true) // laid out for the districts
+    expect(pickAt(r, topFloor('a'))).toEqual(district1)
+    crossings(10, false) // in and out again, ending at the districts the scene is laid out for: nothing to walk
+    h.frames.step()
+    expect(walks).toBe(1)
+    expect(pickAt(r, topFloor('a'))).toEqual(district1)
+    r.dispose()
+  })
+
   it('a planned part on no district stays drawn and pickable from far away: a linked build world (round 3 A)', () => {
     // Drawn: its group is shown and a mesh in it (its block, or its floors nearer in) is too.
     const shown = (world: THREE.Object3D, id: string): boolean => {
