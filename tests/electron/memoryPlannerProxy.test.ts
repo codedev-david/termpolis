@@ -128,7 +128,7 @@ vi.mock('../../src/main/codeWatch', () => ({ ensureRepoWatch: vi.fn(), stopRepoW
 // The CODE graph stays in main and stays synchronous — that is exactly why runWeave's resolveCode dep
 // is left alone. Stubbed so the bridge miner's resolution is deterministic.
 vi.mock('../../src/main/codeGraph', () => ({
-  initCodeGraph: vi.fn(), buildCodeGraph: vi.fn(async () => ({})), reindexWatchedChange: vi.fn(),
+  initCodeGraph: vi.fn(), loadCodeGraphInBackground: vi.fn(async () => {}), buildCodeGraph: vi.fn(async () => ({})), reindexWatchedChange: vi.fn(),
   codeExplore: vi.fn(() => []), codeCallers: vi.fn(() => []), codeCallees: vi.fn(() => []),
   codeImpact: vi.fn(() => []), codeSymbols: vi.fn(() => []), codeGraphStats: vi.fn(() => ({})),
   graphKeyForRoot: vi.fn((r: string) => `key:${r}`), resolveCodeRefs: mockResolveCodeRefs,
