@@ -68,7 +68,7 @@ export function TerminalStatusBar({ terminalId, shellType, cwd, parsedBranch, ag
   }
 
   return (
-    <div className="flex items-center gap-3 px-2 py-0.5 bg-[#007acc] text-white text-[11px] shrink-0 select-none overflow-hidden">
+    <div className="flex items-center gap-3 px-2 py-0.5 bg-[#007acc] text-white text-[12px] shrink-0 select-none overflow-hidden">
       {isRecording && (
         <span className="flex items-center gap-1 shrink-0" title="Recording session">
           <span className="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
@@ -77,25 +77,25 @@ export function TerminalStatusBar({ terminalId, shellType, cwd, parsedBranch, ag
       )}
       {agent && (
         <span
-          className="flex items-center gap-1 shrink-0 rounded px-1.5 py-px text-[10px] font-medium"
+          className="flex items-center gap-1 shrink-0 rounded px-1.5 py-px text-[11px] font-medium"
           style={{ backgroundColor: agent.color, color: '#fff' }}
           title={`AI Agent: ${agent.name}`}
         >
-          <i className={`${agent.icon} text-[10px]`}></i>
+          <i className={`${agent.icon} text-[11px]`}></i>
           {agent.name}
         </span>
       )}
       <span className="flex items-center gap-1 shrink-0" title="Shell">
-        <i className="fa-solid fa-terminal text-[10px]"></i>
+        <i className="fa-solid fa-terminal text-[11px]"></i>
         {shellLabel[shellType] ?? shellType}
       </span>
       <span className="flex items-center gap-1 truncate min-w-0" title={`Working directory: ${cwd}`}>
-        <i className="fa-solid fa-folder text-[10px] shrink-0"></i>
+        <i className="fa-solid fa-folder text-[11px] shrink-0"></i>
         <span className="truncate">{cwd}</span>
       </span>
       {gitBranch && (
         <span className="flex items-center gap-1 shrink-0" title={`Git branch: ${gitBranch}`}>
-          <i className="fa-brands fa-git-alt text-[10px]"></i>
+          <i className="fa-brands fa-git-alt text-[11px]"></i>
           {gitBranch}
         </span>
       )}
