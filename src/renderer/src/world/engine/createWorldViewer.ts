@@ -8,6 +8,7 @@ import { edgeSummary } from '../../../../shared/world/edgeText'
 import type { WorldAction, WorldDoc } from '../../../../shared/world/types'
 import { ACTION_GAP_MS, createActionQueue } from './actionQueue'
 import { focusHolds } from './batching'
+import { layoutDragging, onLayoutDragEnd } from './layoutDrag'
 import { createChangeToast } from './changeToast'
 import { buildingCard, edgeCard, escapeHtml, techCard, usesTech, type TourStop } from './cards'
 import { renderFallback } from './fallback2d'
@@ -677,7 +678,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let down: { x: number; y: number } | null = null
   /** A button is down on the 3D map: an orbit or a pan may be under way, so a regrouped world waits (ls11). */
   let pressed = false
-  /** A regrouped world waiting for the button to be let go (load's `regrouped`). */
+  /** A regrouped world waiting for the button to be let go, or a layout drag to end (load's `regrouped`). */
   let regroupWaiting: WorldDoc | null = null
   // Chromium reports a click's (and a double-click's) clientX/clientY as whole pixels, cut down,
   // while the pointer events around it carry the true fractional point. A click near a building's
@@ -719,12 +720,23 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     pressed = true
     container.focus({ preventScroll: true })
   }
-  /** The button was let go: a regrouped world that waited for it is drawn now. */
-  const letGo = (): void => {
-    pressed = false
+  /**
+   * A regrouped world waits while a button is down on the map or a layout drag (the pane divider) is under way
+   * (DRAG-RESID): drawing it rebuilds every conduit, about 900 ms, which would stall the drag.
+   */
+  const held = (): boolean => pressed || layoutDragging()
+  /** Nothing holds the map any more: a regrouped world that waited is drawn now. */
+  const applyWaiting = (): void => {
+    if (held()) return
     const w = regroupWaiting
     regroupWaiting = null
     if (w !== null && !disposed && doc !== null && doc.projectKey === w.projectKey) loadRegrouped(w)
+  }
+  const offLayoutDragEnd = onLayoutDragEnd(applyWaiting)
+  /** The button was let go. */
+  const letGo = (): void => {
+    pressed = false
+    applyWaiting()
   }
   const onPointerUp = (e: PointerEvent): void => {
     up = { x: e.clientX, y: e.clientY }
@@ -1156,7 +1168,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       // Any newer world replaces a regrouped one still waiting for a drag to end.
       regroupWaiting = null
       if (loadOpts.regrouped === true && doc !== null && doc.projectKey === d.projectKey && !relaidSince(doc, d)) {
-        if (r3 && pressed) regroupWaiting = d
+        if (r3 && held()) regroupWaiting = d
         else loadRegrouped(d)
         return
       }
@@ -1289,6 +1301,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     dispose() {
       if (disposed) return
       disposed = true
+      offLayoutDragEnd()
       clearTimeout(watch)
       cancelActions()
       unwireCanvas()
