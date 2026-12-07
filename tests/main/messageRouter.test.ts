@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
   _resetMessageRouterForTests, configureRouter, isRouterMode, setRouterMode, getRouterMode, registerTerminal,
-  forgetTerminal, pinTerminal, noteProxyResult, routePrompt, routeAgentTask, FIRST_MIN_CONFIDENCE, AGENT_BUDGET_MS, type RouterDeps,
+  forgetTerminal, pinTerminal, noteProxyResult, routePrompt, routeAgentTask, FIRST_MIN_CONFIDENCE, AGENT_BUDGET_MS, routeLogLine, type RouterDeps,
 } from '../../src/main/messageRouter'
 import type { ClassifyResult } from '../../src/main/routerModel'
 import { HAIKU_MAX_CTX } from '../../src/shared/switchEconomics'
@@ -326,5 +326,20 @@ describe('messageRouter', () => {
     registerTerminal('t', true)
     const e = await routeAgentTask({ terminal: 't', key: 1, task: BUILD, asked: 'sonnet' })
     expect(e!.ms).toBeGreaterThanOrEqual(7)
+  })
+})
+
+describe('routeLogLine (1.64.2): one app.log line per routed message, never the message', () => {
+  const base = { terminalId: 'abcdef12-3456', prompt: 'SECRET prompt text', model: 'haiku' as const, from: null, switched: true, reason: 'first', label: 'haiku' as const, source: 'local-model' as const, confidence: 0.734, ms: 13.6, saving: 0 }
+  it('names the label, confidence, model, reason and time', () => {
+    expect(routeLogLine({ ...base, effort: 'low' })).toBe('[termpolis][router] abcdef12 label=haiku conf=0.73 run=haiku/low reason=first switched=true source=local-model ms=14')
+  })
+  it('shows a move, a subagent and a Codex effort, and never the prompt', () => {
+    const l = routeLogLine({ ...base, model: 'sonnet', from: 'haiku', reason: 'needs-stronger', agent: true, codex: { from: null, effort: 'high' } })
+    expect(l).toContain(' subagent ')
+    expect(l).toContain('run=haiku>sonnet ')
+    expect(l).toContain('codex=?>high')
+    expect(l).not.toContain('SECRET')
+    expect(routeLogLine({ ...base, from: 'haiku', switched: false, reason: 'same' })).toContain('run=haiku reason=same switched=false')
   })
 })

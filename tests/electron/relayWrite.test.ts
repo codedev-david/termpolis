@@ -3,7 +3,7 @@
 // --fork-session --no-session-persistence), never typed into the pane: the user never sees the prompt or the id.
 import { describe, it, expect, vi } from 'vitest'
 import {
-  forkArgs, noteFromForkOutput, trimToBytes, writeHandoff, HANDOFF_NOTE_PROMPT, HANDOFF_SHORTEN_PROMPT, FORK_TRIES, FORK_SETTINGS, safeModel, forkEnv,
+  forkArgs, noteFromForkOutput, trimToBytes, writeHandoff, HANDOFF_NOTE_PROMPT, HANDOFF_SHORTEN_PROMPT, FORK_TRIES, FORK_SETTINGS, safeModel, forkEnv, forkSessionId, forkTranscriptPath, forkDriftWarning,
 } from '../../src/main/relayWrite'
 import { RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
 import { PROMPT_TOKEN } from '../../src/main/secondOpinion'
@@ -150,5 +150,41 @@ describe('forkEnv', () => {
       expect(k in e).toBe(true)
       expect(e[k]).toBeUndefined()
     }
+  })
+})
+
+describe('forkSessionId / forkTranscriptPath (1.64.2 drift check)', () => {
+  it('reads the session id from the JSON Claude prints, the last object winning', () => {
+    expect(forkSessionId(`noise\n${JSON.stringify({ type: 'result', session_id: 'abc-123' })}\n`)).toBe('abc-123')
+    expect(forkSessionId(`${JSON.stringify({ session_id: 'a' })}\n${JSON.stringify({ session_id: 'b' })}`)).toBe('b')
+  })
+  it('no id, a non-string, an odd id or no JSON is null', () => {
+    for (const out of ['', 'plain', '{broken', JSON.stringify({ result: 'x' }), JSON.stringify({ session_id: 5 }), JSON.stringify({ session_id: '../x' }), JSON.stringify({ session_id: 'a b' })]) {
+      expect(forkSessionId(out)).toBeNull()
+    }
+  })
+  it("names the fork's transcript beside the pane's", () => {
+    expect(forkTranscriptPath(String.raw`C:\Users\d\.claude\projects\C--r\s.jsonl`, 'f1', true)).toBe(String.raw`C:\Users\d\.claude\projects\C--r\f1.jsonl`)
+    expect(forkTranscriptPath('/h/.claude/projects/-r/s.jsonl', 'f1', false)).toBe('/h/.claude/projects/-r/f1.jsonl')
+  })
+})
+
+describe('forkDriftWarning (1.64.2)', () => {
+  const out = (id: unknown): string => JSON.stringify({ type: 'result', session_id: id })
+  const tr = '/h/.claude/projects/-r/pane.jsonl'
+  it('warns only when the fork left its own transcript', async () => {
+    const seen: string[] = []
+    const yes = async (f: string): Promise<boolean> => { seen.push(f); return true }
+    expect(await forkDriftWarning(out('fork1'), 'pane', tr, yes)).toMatch(/drift: the handoff fork saved a transcript \(fork1\)/)
+    expect(seen[0]).toMatch(/fork1\.jsonl$/)
+    expect(await forkDriftWarning(out('fork1'), 'pane', tr, async () => false)).toBeNull()
+    expect(await forkDriftWarning(out('fork1'), 'pane', tr, async () => { throw new Error('io') })).toBeNull()
+  })
+  it('no id, or the pane\'s own id, is never a drift (and nothing is looked up)', async () => {
+    let looked = 0
+    const yes = async (): Promise<boolean> => { looked += 1; return true }
+    expect(await forkDriftWarning('', 'pane', tr, yes)).toBeNull()
+    expect(await forkDriftWarning(out('pane'), 'pane', tr, yes)).toBeNull()
+    expect(looked).toBe(0)
   })
 })

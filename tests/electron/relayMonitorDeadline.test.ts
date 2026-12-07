@@ -34,7 +34,7 @@ describe('a monitor alive past its inferred deadline', () => {
       backgroundWork: async () => tracker.busy(past),
     }
     const res = await launchFromHandoff(io, ID, null, null, 'claude', { nonce: 'a'.repeat(32), family: 'posix' })
-    expect(res).toEqual({ started: false, reason: expect.stringMatching(/background work running.*mem-1764756000000-3-a1b2c3/i) })
+    expect(res).toEqual({ started: false, reason: expect.stringMatching(/background work running.*not quit.*the handoff is saved/i) })
     expect(writes).toEqual(['\x03', '\x1b'])
     expect(writes.join('')).not.toContain('\r')
   })

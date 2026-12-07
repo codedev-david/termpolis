@@ -74,7 +74,7 @@ import '@xterm/xterm/css/xterm.css'
 import { hasHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
-import { pinRoute, routeChipText, routeChipTitle, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
+import { pinRoute, type RouteEvent } from '../../lib/messageRoute'
 
 interface Props {
   terminalId: string
@@ -2610,36 +2610,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                   >
                     <i className="fa-solid fa-xmark text-[9px]"></i>
                   </button>
-                </span>
-              )}
-              {routeEvent && !reroute && !relaunchInFlight && (provider === 'claude' ? !routeEvent.codex : provider === 'codex' && !!routeEvent.codex) && (
-                <span
-                  data-testid="model-route-chip"
-                  className="flex items-center gap-1 text-[10px] font-medium text-[#e0e0e0] bg-[#2d2d2d]/90 border border-[#3c3c3c] rounded pl-1.5 whitespace-nowrap"
-                  title={routeChipTitle(routeEvent)}
-                >
-                  <i className="fa-solid fa-bolt text-[9px] text-[#d7ba7d]" aria-hidden="true"></i>
-                  {routeChipText(routeEvent)}
-                  <select
-                    data-testid="model-route-teach"
-                    aria-label="What this message should have run on"
-                    value=""
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => {
-                      e.stopPropagation()
-                      const label = e.target.value as RouteLabel
-                      if (!label) return
-                      teachRoute(routeEvent, label)
-                      setMemoryNotice?.('Thanks. The router will send messages like that one there from now on.')
-                    }}
-                    className="bg-transparent text-[#9ca3af] hover:text-white border-l border-[#3c3c3c] px-0.5 py-0.5 outline-hidden w-4"
-                  >
-                    <option value="">Should have been…</option>
-                    <option value="haiku">{routeEvent.codex ? 'Low effort' : 'Haiku'}</option>
-                    <option value="sonnet">{routeEvent.codex ? 'Medium effort' : 'Sonnet'}</option>
-                    <option value="opus">{routeEvent.codex ? 'High effort' : 'Opus'}</option>
-                    <option value="keep">{routeEvent.codex ? 'The effort it was on' : 'The model it was on'}</option>
-                  </select>
                 </span>
               )}
               </>
