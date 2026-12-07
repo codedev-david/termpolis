@@ -5,11 +5,15 @@
 //              says why. Nothing ever types the note into Claude.
 //   waiting    a clean point: Claude's turn has ended, no background work (shells, agents, monitors, workflows) is
 //              open, nothing is queued, and the user is not typing. Unknown counts as busy.
-//   countdown  10 s on the badge. "Not now" or any key in the pane cancels it; main sends a session's context
-//              trigger once, so only a compaction or a new session offers it again.
+//   countdown  10 s on the badge. A key in the pane puts it back to waiting (1.64.3: it never ends the relay, so
+//              work is never interrupted and the fresh session still comes once the user steps away). Not now ends
+//              it; main sends a session's context trigger once, so only a compaction or a new session offers it again.
 //   writing    1.64.1: main writes the handoff note in the background (relayWrite.ts: a hidden fork of the session
 //              with no tools and no hooks, which saves nothing) and makes it pending. Nothing is typed into the pane:
-//              the user never sees a handoff prompt or a memory id. Any key, or Not now, stops the write.
+//              the user never sees a handoff prompt or a memory id. Keys don't stop the write (1.64.3); Not now does.
+//              The switch then waits for the next clean point with the user away. A note the session has moved past
+//              (a new turn since it was written, or past its pending life) is dropped and written again at the next
+//              one, at most MAX_WRITES times per relay.
 //   switching  main makes the note pending under a nonce; once the turn that wrote it has ended, Claude is quit and
 //              the new session starts with the nonce in its environment (lib/relay.ts launchFromHandoff).
 //   verifying  the receipt from the new session's own transcript: the note and its end marker delivered at
@@ -39,8 +43,14 @@ export const CLEAN_POLL_MS = 3_000
 export const TYPING_QUIET_MS = 3_000
 /** How long the turn that wrote the note gets to end. */
 export const SETTLE_WAIT_MS = 120_000
-/** How long the offer waits for a clean point before it gives up quietly (it comes back a depth band later). */
-export const OFFER_WAIT_MS = 30 * 60_000
+/** How long the relay waits for a clean point with the user away before it gives up quietly (1.64.3: a working day,
+ *  since typing only defers it; it also ends at once when the pane closes or another session runs there). */
+export const OFFER_WAIT_MS = 12 * 60 * 60_000
+/** How many handoff notes one relay writes at most: each rewrite follows a note the session moved past. */
+export const MAX_WRITES = 3
+/** How many times one relay goes back to waiting because work or a key showed up as it began the quit. Each such try
+ *  may have pressed one Ctrl+C at Claude's prompt (harmless there), so they are few. */
+export const MAX_SWITCH_TRIES = 4
 /** How often the background write checks for a key or Not now. */
 export const WRITE_POLL_MS = 250
 export const RECEIPT_WAIT_MS = 90_000
@@ -114,6 +124,8 @@ export interface AutoRelayDeps {
   draft: () => string
   /** Not now. */
   cancelled: () => boolean
+  /** False once the terminal is closed: a waiting relay ends. Absent counts as open. */
+  alive?: () => boolean
   view: (v: RelayView) => void
   /** False for Retry: the user asked, so there is no countdown. */
   countdown: boolean
@@ -185,8 +197,8 @@ async function check(d: AutoRelayDeps): Promise<{ probe: RelayProbe | null; why:
   return { probe, why: null }
 }
 
-/** Polls until a clean point; `limitMs` bounds the wait, `stop` ends it early. */
-async function waitClean(d: AutoRelayDeps, limitMs: number, stop: () => boolean, show: boolean): Promise<RelayProbe | null> {
+/** Polls until a clean point; `limitMs` bounds the wait, `stop` ends it early, `tick` runs on each poll. */
+async function waitClean(d: AutoRelayDeps, limitMs: number, stop: () => boolean, show: boolean, tick?: () => Promise<void>): Promise<RelayProbe | null> {
   const until = d.io.now() + limitMs
   for (;;) {
     if (stop()) return null
@@ -194,6 +206,7 @@ async function waitClean(d: AutoRelayDeps, limitMs: number, stop: () => boolean,
     if (!why) return probe
     if (show) d.view({ phase: 'waiting', why })
     if (d.io.now() >= until) return null
+    if (tick) await tick()
     await d.io.sleep(CLEAN_POLL_MS)
   }
 }
@@ -202,14 +215,23 @@ async function dropPending(d: AutoRelayDeps, reason: string): Promise<void> {
   await safe(() => d.api.relayCancel!(d.terminalId, reason))
 }
 
-/** The background write, stopped (and its fork ended by main) as soon as a key is pressed or Not now is chosen. */
-async function writeInBackground(d: AutoRelayDeps, oldSessionId: string, askedAt: number, typed: () => boolean): Promise<RelayWriteResult | null | 'typed' | 'stopped'> {
+/** What the session has reached: a new turn (a new request, or more context) changes it. A note written at one mark is
+ *  out of date at another. */
+export function sessionMark(p: RelayProbe | null): string {
+  if (!p) return ''
+  const calls = p.lastCalls ?? []
+  const last = calls.length ? calls[calls.length - 1] : null
+  return `${p.sessionId ?? ''}|${p.context}|${last ? `${last.at ?? ''}:${last.output}` : ''}`
+}
+
+/** The background write (1.64.3: keys don't stop it, since nothing is typed into the pane); Not now stops it, and main
+ *  ends its fork. */
+async function writeInBackground(d: AutoRelayDeps, oldSessionId: string, askedAt: number): Promise<RelayWriteResult | null | 'stopped'> {
   let got: { r: RelayWriteResult | null } | null = null
   const run = safe(() => d.api.relayWrite!(d.terminalId, oldSessionId, askedAt)).then((r) => { got = { r } })
   for (;;) {
     if (got) return (got as { r: RelayWriteResult | null }).r
-    if (typed()) { await dropPending(d, 'typing'); return 'typed' }
-    if (d.cancelled()) { await dropPending(d, 'not-now'); return 'stopped' }
+    if (d.cancelled() || (d.alive && !d.alive())) { await dropPending(d, 'not-now'); return 'stopped' }
     await Promise.race([run, d.io.sleep(WRITE_POLL_MS)])
   }
 }
@@ -245,68 +267,130 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
   let committedKey = d.keyAt()
   const typed = (): boolean => d.keyAt() !== committedKey || d.draft().replace(CONTROL, '').trim() !== ''
 
-  let prep: RelayPrepareResult | RelayWriteResult | null
-  if (d.resume) {
-    ({ id, oldSessionId, askedAt } = d.resume)
-    prep = await safe(() => api.relayPrepare!(d.terminalId, id, oldSessionId, askedAt))
-  } else {
-    // 1. A clean point, then the countdown. Any key or Not now cancels it.
-    let probe: RelayProbe | null = null
-    for (;;) {
-      probe = await waitClean(d, OFFER_WAIT_MS, d.cancelled, true)
-      if (!probe) return 'cancelled'
-      if (!d.countdown) break
-      const keyAtStart = d.keyAt()
-      for (let s = COUNTDOWN_S; s > 0; s--) {
-        d.view({ phase: 'countdown', secondsLeft: s })
-        await d.io.sleep(1_000)
-        if (d.cancelled() || d.keyAt() !== keyAtStart) return 'cancelled'
-      }
-      const again = await check(d)
-      if (!again.why) { probe = again.probe; break }
+  let prep: RelayPrepareResult | RelayWriteResult | null = null
+  // 1.64.3: the user's work is never interrupted. Typing only defers the relay: it goes on at the next clean point
+  // with the user away, and only Not now, a closed pane or another session in it ends it.
+  const ended = (): boolean => d.cancelled() || (!!d.alive && !d.alive())
+  let anchor: string | null = null
+  let note: { w: RelayWriteResult & { ok: true }; mark: string; askedAt: number; session: string } | null = null
+  let writes = 0
+  // One bound for the whole wait, however often typing or work sends the relay back to waiting.
+  const until = d.io.now() + OFFER_WAIT_MS
+  let switchTries = 0
+  /** Keeps the pending note alive while the relay waits; one main no longer holds (past its life) is written again. */
+  const keepNote = async (): Promise<void> => {
+    if (!note || !d.api.relayKeep) return
+    const n = note
+    if ((await safe(() => d.api.relayKeep!(d.terminalId, n.w.nonce))) === false) {
+      await dropPending(d, 'expired')
+      note = null
     }
-    oldSessionId = probe!.sessionId!
-    committedKey = d.keyAt()
-
-    // 2. The note, written in the background (1.64.1): nothing is typed into the pane.
-    d.view({ phase: 'writing' })
-    askedAt = d.io.now()
-    const w = await writeInBackground(d, oldSessionId, askedAt, typed)
-    if (w === 'typed') return fail(d, 'You started typing, so nothing was quit; this session keeps running.', null)
-    if (w === 'stopped') return 'cancelled'
-    prep = w
-    id = w && w.ok ? w.memoryId : ''
+  }
+  const end = async (why: string): Promise<'cancelled'> => {
+    if (note) await dropPending(d, why)
+    return 'cancelled'
+  }
+  /** Steps 1 and 2 of a new relay: a clean point with the user away, the countdown, and a note that is current. */
+  const prepareNew = async (): Promise<AutoRelayOutcome | null> => {
+    for (;;) {
+      // 1. A clean point with the user away, then the countdown. A key sends it back to waiting.
+      const probe = await waitClean(d, Math.max(0, until - d.io.now()), ended, true, keepNote)
+      if (!probe) return end(ended() ? 'not-now' : 'not-clean')
+      // Another session runs in the pane now (the user started one): this relay was for the old one.
+      if (anchor !== null && probe.sessionId !== anchor) return end('not-clean')
+      anchor = probe.sessionId
+      if (note && note.mark !== sessionMark(probe)) { await dropPending(d, 'stale'); note = null }
+      await keepNote()
+      let cur = probe
+      if (d.countdown) {
+        const keyAtStart = d.keyAt()
+        let deferred = false
+        for (let s = COUNTDOWN_S; s > 0 && !deferred; s--) {
+          d.view({ phase: 'countdown', secondsLeft: s })
+          await d.io.sleep(1_000)
+          if (ended()) return end('not-now')
+          if (d.keyAt() !== keyAtStart) deferred = true
+        }
+        if (deferred) continue
+        const again = await check(d)
+        if (again.why || !again.probe || again.probe.sessionId !== anchor) continue
+        cur = again.probe
+        if (note && note.mark !== sessionMark(cur)) { await dropPending(d, 'stale'); note = null }
+      }
+      if (note) return null
+      // 2. The note, written in the background (1.64.1): nothing is typed into the pane.
+      if (writes >= MAX_WRITES) {
+        return fail(d, 'This session kept moving on while Termpolis prepared the fresh session, so it keeps running. It will be offered again after Claude compacts.', null)
+      }
+      writes += 1
+      d.view({ phase: 'writing' })
+      const asked = d.io.now()
+      const w = await writeInBackground(d, cur.sessionId!, asked)
+      if (w === 'stopped') return 'cancelled'
+      if (!w || !w.ok) {
+        const why = (w && PREPARE_TEXT[w.reason]) ?? "Termpolis couldn't prepare the handoff"
+        return fail(d, `${why}, so nothing was quit; this session keeps running.`, null)
+      }
+      note = { w, mark: sessionMark(cur), askedAt: asked, session: cur.sessionId! }
+      // Still a clean point with the user away, and the session where the note left it: switch now. Otherwise wait.
+      const after = await check(d)
+      if (!after.why && sessionMark(after.probe) === note.mark) return null
+    }
   }
 
-  if (!prep || !prep.ok) {
-    const why = (prep && PREPARE_TEXT[prep.reason]) ?? "Termpolis couldn't prepare the handoff"
-    return fail(d, d.resume ? `${why}, so the fresh session wasn't started again.` : `${why}, so nothing was quit; this session keeps running.`, d.resume ?? null)
-  }
-  const nonce = prep.nonce
-
-  // 3. The turn that wrote the note ends (on Retry, the fresh session's turn), and still nothing else runs and
-  //    nobody types.
-  // A Retry whose fresh session was already quit has nothing left to wait for.
-  const idle = d.quitDone ? true : await waitClean(d, SETTLE_WAIT_MS, typed, !!d.resume)
-  if (!idle) {
-    await dropPending(d, typed() ? 'typing' : 'not-clean')
-    const which = d.resume ? 'the fresh session keeps running' : 'this session keeps running'
-    return fail(d, typed()
-      ? `You started typing, so nothing was quit; ${which}. The handoff is saved.`
-      : `Claude was still busy${d.resume ? '' : ' after writing the handoff'}, so nothing was quit; ${which}. The handoff is saved.`, d.resume ?? null)
-  }
-
-  // 4. Quit and launch under the terminal's lock. Typing counts as busy right up to the first key pressed.
-  d.view({ phase: 'switching', id })
-  const backgroundWork = async (): Promise<boolean | null> => {
-    if (typed()) return true
-    const p = await api.relayBusy!(d.terminalId)
-    return p.known ? p.busy : null
-  }
+  let nonce = ''
+  let res: Held | null = null
   // Where the terminal's output stands when the line is typed: the new session's screen is read from there.
   const at: { mark: number | null } = { mark: null }
-  const ticket = { nonce, family: d.family!, marked: (m: number | null) => { at.mark = m }, ...(d.quitDone ? { quit: false as const } : {}) }
-  const res = await safe(() => d.hold((write) => launchFromHandoff({ ...d.io, write, backgroundWork }, id, d.model, d.catalog, d.launchCommand, ticket)))
+  for (;;) {
+    if (d.resume) {
+      ({ id, oldSessionId, askedAt } = d.resume)
+      prep = await safe(() => api.relayPrepare!(d.terminalId, id, oldSessionId, askedAt))
+    } else {
+      const out = await prepareNew()
+      if (out) return out
+      oldSessionId = note!.session
+      askedAt = note!.askedAt
+      prep = note!.w
+      id = note!.w.memoryId
+    }
+    committedKey = d.keyAt()
+
+    if (!prep || !prep.ok) {
+      const why = (prep && PREPARE_TEXT[prep.reason]) ?? "Termpolis couldn't prepare the handoff"
+      return fail(d, d.resume ? `${why}, so the fresh session wasn't started again.` : `${why}, so nothing was quit; this session keeps running.`, d.resume ?? null)
+    }
+    nonce = prep.nonce
+
+    // 3. Still nothing else runs and nobody types. A new relay goes back to waiting if that changed (1.64.3); a Retry
+    //    waits for the fresh session's turn to end.
+    if (!d.resume) {
+      const now = await check(d)
+      if (now.why || typed()) continue
+    } else if (!d.quitDone && !(await waitClean(d, SETTLE_WAIT_MS, typed, true))) {
+      await dropPending(d, typed() ? 'typing' : 'not-clean')
+      return fail(d, typed()
+        ? 'You started typing, so nothing was quit; the fresh session keeps running. The handoff is saved.'
+        : 'Claude was still busy, so nothing was quit; the fresh session keeps running. The handoff is saved.', d.resume)
+    }
+
+    // 4. Quit and launch under the terminal's lock. Typing counts as busy right up to the first key pressed.
+    d.view({ phase: 'switching', id })
+    const backgroundWork = async (): Promise<boolean | null> => {
+      if (typed()) return true
+      const p = await api.relayBusy!(d.terminalId)
+      return p.known ? p.busy : null
+    }
+    const ticket = { nonce, family: d.family!, marked: (m: number | null) => { at.mark = m }, ...(d.quitDone ? { quit: false as const } : {}) }
+    res = await safe(() => d.hold((write) => launchFromHandoff({ ...d.io, write, backgroundWork }, id, d.model, d.catalog, d.launchCommand, ticket)))
+    // Work or a key showed up before anything was quit: a new relay waits for the next clean point (1.64.3).
+    if (!d.resume && res && !('refused' in res) && !res.started && res.busy && ++switchTries < MAX_SWITCH_TRIES) {
+      d.view({ phase: 'waiting', why: 'is waiting for a quiet moment' })
+      await d.io.sleep(CLEAN_POLL_MS)
+      continue
+    }
+    break
+  }
   const resume = { id, oldSessionId, askedAt }
   const keeps = d.resume ? 'the fresh session keeps running' : 'this session keeps running'
   if (!res) {

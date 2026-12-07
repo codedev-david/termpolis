@@ -101,7 +101,7 @@ test.describe.serial('Context-pressure indicator (real app, real bus)', () => {
   })
 
   test('pill escalates to CRITICAL as the window fills', async () => {
-    await publishTokenUpdate(196_000, 'e2e-term') // max(130k,196k)=196k → 98%
+    await publishTokenUpdate(196_000, 'e2e-term') // the latest value, 196k → 98% (1.64.3: the pill shows the latest, not the highest)
     const pill = page.getByTestId('context-pressure-indicator')
     await expect(pill).toHaveAttribute('data-level', 'critical', { timeout: 8000 })
     await expect(pill).toHaveText(/ctx 98%/)

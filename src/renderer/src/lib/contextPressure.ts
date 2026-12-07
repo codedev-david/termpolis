@@ -64,9 +64,10 @@ export function resolveWindowSize(model: string): { tokens: number; label: strin
  * opening a fresh Claude session in a heavily-used project would show
  * the previous session's peak token count instead of the current 0.
  *
- * Within scope, we use max(total) since Claude emits cumulative counts.
- * For events without taskId we fall back to max across all events to
- * preserve prior behavior for non-Claude watchers.
+ * Within scope, the LATEST event wins (1.64.3). A Claude token_update is one turn's context size, not a running
+ * total, and it drops when Claude compacts: the session's peak (what max() gave) kept showing a pre-compaction
+ * high, e.g. 84% while the session held half that. Codex counts only grow, so for them latest and max agree.
+ * Events without a taskId count as the latest session's.
  */
 export function extractTokensFromEvents(events: AgentActivityEvent[]): number {
   if (!events || events.length === 0) return 0
@@ -81,7 +82,8 @@ export function extractTokensFromEvents(events: AgentActivityEvent[]): number {
     }
   }
 
-  let max = 0
+  let latest = 0
+  let latestTs = -Infinity
   for (const e of events) {
     if (e.kind !== 'token_update') continue
     if (latestTaskId && e.taskId && e.taskId !== latestTaskId) continue
@@ -91,9 +93,13 @@ export function extractTokensFromEvents(events: AgentActivityEvent[]): number {
     const cache = Number(p.cacheReadInputTokens ?? p.cache_read_input_tokens ?? 0)
     const creation = Number(p.cacheCreationInputTokens ?? p.cache_creation_input_tokens ?? 0)
     const total = inTok + outTok + cache + creation
-    if (total > max) max = total
+    // Same timestamp: the later event in the list wins. A malformed count reads as 0, never NaN.
+    if (Number.isFinite(e.ts) && e.ts >= latestTs) {
+      latestTs = e.ts
+      latest = Number.isFinite(total) && total > 0 ? total : 0
+    }
   }
-  return max
+  return latest
 }
 
 /**

@@ -401,7 +401,8 @@ export function TokenSavingsSettings() {
         <p data-testid="hr-auto-relay-note" style={{ opacity: 0.8, marginTop: 0 }}>
           Claude writes a handoff note into Termpolis memory, then Termpolis quits it and starts a new session that is
           handed the note when it starts. It waits until Claude has finished its turn, nothing runs in the background,
-          and you aren&rsquo;t typing, then counts down 10 seconds: any key or <b>Not now</b> stops it. Afterwards
+          and you aren&rsquo;t typing, then counts down 10 seconds. Typing never stops your work: a key only makes it wait until you step
+          away, and <b>Not now</b> stops it. Afterwards
           the badge names the note used and offers <b>Go back</b> to the old session. Claude sessions only, never in a
           swarm. Off: the badge only says why one was due.
         </p>

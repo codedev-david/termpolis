@@ -1123,7 +1123,7 @@ describe('TokenSavingsSettings — Automatic fresh session', () => {
     const box = await screen.findByTestId('hr-toggle-auto-relay') as HTMLInputElement
     expect(box.checked).toBe(true)
     const note = screen.getByTestId('hr-auto-relay-note')
-    expect(note).toHaveTextContent('counts down 10 seconds: any key or Not now stops it')
+    expect(note).toHaveTextContent('counts down 10 seconds. Typing never stops your work: a key only makes it wait until you step away, and Not now stops it')
     expect(note).toHaveTextContent('Go back')
     expect(note).toHaveTextContent('never in a swarm')
   })

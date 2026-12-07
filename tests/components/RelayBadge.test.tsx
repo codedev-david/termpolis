@@ -56,7 +56,7 @@ describe('RelayBadge', () => {
     expect(chip.getAttribute('data-phase')).toBe('off')
     expect(chip.getAttribute('role')).toBe('status')
     expect(chip.className).toContain('border-[#1177bb]')
-    expect(chip.getAttribute('title')).toBe("Termpolis starts a fresh Claude session from a handoff note once this one holds 120k tokens of context or has just compacted, at a moment when nothing is running and you aren't typing. Any key or Not now stops it.")
+    expect(chip.getAttribute('title')).toBe("Termpolis starts a fresh Claude session from a handoff note once this one holds 120k tokens of context or has just compacted, at a moment when nothing is running and you aren't typing. Typing never stops your work: it waits until you step away. Not now stops it.")
     expect(screen.getByTestId('model-relay-text').textContent).toBe('Long session: 120k tokens of context. Automatic fresh session is off (Settings ▸ Token Savings).')
     expect(shown).toEqual(['model-relay-dismiss'])
     const x = screen.getByTestId('model-relay-dismiss')
@@ -82,7 +82,8 @@ describe('RelayBadge', () => {
     [{ phase: 'not-ready', reason: 'r' }, ['model-relay-dismiss']],
     [{ phase: 'waiting', why: 'waiting while you type' }, ['model-relay-notnow']],
     [{ phase: 'countdown', secondsLeft: 3 }, ['model-relay-notnow']],
-    [{ phase: 'writing' }, []],
+    // 1.64.3: Not now stops a background write too; typing does not.
+    [{ phase: 'writing' }, ['model-relay-notnow']],
     [{ phase: 'switching', id: 'm' }, []],
     [{ phase: 'verifying', id: 'm' }, []],
     [{ phase: 'verifying', id: 'm', question: true }, []],

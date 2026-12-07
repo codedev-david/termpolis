@@ -36,7 +36,7 @@ function HelpModal({ onClose, onReportProblem, appVersion }: { onClose: () => vo
             <ul className="flex flex-col gap-1 text-[#bbb] leading-relaxed">
               <li><strong>Model and effort per message</strong> (v1.56–1.57). With Auto routing on, each Claude message gets the model and the effort it needs, picked locally in milliseconds. Haiku is used only for quick questions the local model is sure about, and effort goes up while tool calls keep failing</li>
               <li><strong>Codex effort per message</strong> (v1.58). Codex messages get a reasoning effort through the local proxy, and a routed Codex terminal can still switch account and model</li>
-              <li><strong>Fresh session before compaction</strong> (v1.59). When Claude&apos;s context is nearly full, Termpolis starts a fresh session from a handoff note before Claude compacts, not only after; since v1.63.6 it does so by itself once a session holds 120k tokens of context, with a 10-second countdown any key stops</li>
+              <li><strong>Fresh session before compaction</strong> (v1.59). When Claude&apos;s context is nearly full, Termpolis starts a fresh session from a handoff note before Claude compacts, not only after; since v1.63.6 it does so by itself once a session holds 120k tokens of context, with a 10-second countdown, and since v1.64.3 typing only makes it wait until you step away</li>
               <li data-testid="whats-new-current"><strong>Safer phone and linked links</strong> (v1.60). A phone gets no access until you confirm its words on this computer, agents it starts ask before acting, and while another computer&apos;s job runs here the MCP server only answers read-only tools. Closing a terminal now ends everything it started, and Split, Export and Recording work from the command palette</li>
             </ul>
           </section>
@@ -549,7 +549,7 @@ export function StatusBar({ onSwarmClick }: StatusBarProps) {
 
   return (
     <>
-      <div className="flex items-center justify-between px-3 py-1 bg-[#1a1a1a] border-t border-[#3c3c3c] text-[#9ca3af] text-xs select-none shrink-0">
+      <div className="flex items-center justify-between px-3 py-1 bg-[#1a1a1a] border-t border-[#3c3c3c] text-[#9ca3af] text-[13px] select-none shrink-0">
         <span>
           &copy; {new Date().getFullYear()} Termpolis &middot; Apache 2.0 License
           {appVersion && (
@@ -566,13 +566,13 @@ export function StatusBar({ onSwarmClick }: StatusBarProps) {
               title="Open Swarm Dashboard"
             >
               <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#22D3EE] animate-pulse"></span>
-              <i className="fa-solid fa-network-wired text-[10px]"></i>
+              <i className="fa-solid fa-network-wired text-[11px]"></i>
               Swarm Active
               {swarmAgents.length > 0 && (
-                <span className="text-[10px] text-[#9ca3af]">({runningCount}/{swarmAgents.length})</span>
+                <span className="text-[11px] text-[#9ca3af]">({runningCount}/{swarmAgents.length})</span>
               )}
               {errorCount > 0 && (
-                <span className="text-[10px] text-red-400">{errorCount} err</span>
+                <span className="text-[11px] text-red-400">{errorCount} err</span>
               )}
             </button>
           )}
@@ -591,7 +591,7 @@ export function StatusBar({ onSwarmClick }: StatusBarProps) {
             className="text-[#ea4aaa] hover:text-[#f472b6] transition-colors flex items-center gap-1"
             title="Sponsor this project"
           >
-            <i className="fa-solid fa-heart text-[10px]"></i>
+            <i className="fa-solid fa-heart text-[11px]"></i>
             Sponsor
           </a>
           <button

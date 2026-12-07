@@ -12,7 +12,8 @@
  * hook; and Go back resumes the first session by its id.
  *
  * A second compaction is then stopped with Not now: no fork starts and nothing is typed. A fork that fails twice
- * leaves the old session running, with Retry on the chip; typing while the note is written stops the relay.
+ * leaves the old session running, with Retry on the chip; typing while the note is written never stops it (1.64.3): the
+ * switch waits until the user is away, on the same note.
  *
  * Then the other trigger: a turn that ends with 119,999 tokens of context starts nothing; one that ends with
  * 120,000 starts the fresh session the same way, read by main from the pane's own transcript.
@@ -354,13 +355,13 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
 
-  test('typing while the note is written stops the relay: nothing is quit, no note is kept, the old session keeps running', async () => {
+  test('typing while the note is written never stops it: the switch waits until the user is away, then goes on with the same note', async () => {
     test.setTimeout(300_000)
     await page.getByTestId('model-relay-dismiss').click()
     await expect(chip()).toHaveCount(0)
     const all0 = starts()
     const current = all0[all0.length - 1]
-    const before = { starts: all0.length, notes: (await relayNotes(page)).length }
+    const before = { starts: all0.length, forks: forks().length }
     const exits0 = logLines().filter((l) => l.ev === 'exit' && l.sid === current.sid).length
     // The fork takes a while, so there is time to type while it writes.
     fs.writeFileSync(path.join(relayDir, 'fork-lag'), '8000')
@@ -370,22 +371,29 @@ test.describe.serial('Automatic fresh session (real app, real hook, mock Claude)
     await expect(chip()).toHaveAttribute('data-phase', 'writing', { timeout: 30_000 })
     await page.evaluate((id) => (document.querySelector(`[data-terminal-id="${id}"] .xterm-helper-textarea`) as HTMLTextAreaElement | null)?.focus(), term)
     await page.keyboard.type('x')
-    await expect(chip()).toHaveAttribute('data-phase', 'failed', { timeout: 30_000 })
-    await expect(page.getByTestId('model-relay-text')).toContainText('You started typing, so nothing was quit; this session keeps running.')
-    // Longer than the fork's lag: the cancelled fork saves nothing and nothing starts.
+    // The write goes on; with a line in Claude's input box the switch waits, and nothing is quit.
+    await expect(chip()).toHaveAttribute('data-phase', 'waiting', { timeout: 30_000 })
+    await expect(page.getByTestId('model-relay-text')).toContainText('while you type')
+    // Longer than the fork's lag: the note is written, and still nothing is quit while the line is there.
     await page.waitForTimeout(10_000)
+    await expect(chip()).toHaveAttribute('data-phase', 'waiting')
     expect(await handoffAsks()).toBe(0)
-    expect({ starts: starts().length, notes: (await relayNotes(page)).length }).toEqual(before)
+    expect(starts()).toHaveLength(before.starts)
     expect(logLines().filter((l) => l.ev === 'exit' && l.sid === current.sid)).toHaveLength(exits0)
-    // Clear the draft the key left in Claude's input box.
+    // The user clears the line and steps away: the relay counts down and switches, on the one note it wrote.
     await page.keyboard.press('Backspace')
+    await expect(chip()).toHaveAttribute('data-phase', 'done', { timeout: 120_000 })
+    expect(forks().slice(before.forks).map((f) => f.sid)).toEqual([current.sid])
+    expect(starts()).toHaveLength(before.starts + 1)
+    expect(logLines().filter((l) => l.ev === 'exit' && l.sid === current.sid)).toHaveLength(exits0 + 1)
+    expect(await handoffAsks()).toBe(0)
     fs.rmSync(path.join(relayDir, 'fork-lag'), { force: true })
     expect(logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
 
   test('a turn that ends at 120k tokens of context starts a fresh session; 119,999 does not', async () => {
     test.setTimeout(300_000)
-    // The previous test left its "you started typing" chip up: close it, so the count below is this test's own.
+    // The previous test left its "done" chip up: close it, so the count below is this test's own.
     await page.getByTestId('model-relay-dismiss').click()
     await expect(chip()).toHaveCount(0)
     const before = { starts: starts().length, forks: forks().length }
