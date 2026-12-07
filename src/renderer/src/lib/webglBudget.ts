@@ -110,12 +110,13 @@ function rebalance(): void {
   const visible = entries.filter(e => e.visible && offerable(e)).sort((a, b) => rankOf(a) - rankOf(b) || b.seq - a.seq)
   const retained = new Set<Entry>(visible.slice(0, HARD_WEBGL_CONTEXTS))
 
-  // Hidden panes keep warm only in the room the visible ones leave under the soft budget. seq > 0 means "has been on
-  // screen at least once": a terminal never shown (a background agent, a session restored at launch) costs nothing,
-  // so twenty of them starting up cannot fill the budget before you have seen one.
+  // Hidden panes keep warm only in the room the visible ones leave under the soft budget, and only a context they
+  // still hold: a hidden member never ACQUIRES (not when a slot opens, not when its loss backoff ends); it gets one
+  // when it is shown. A terminal never shown (a background agent, a session restored at launch) holds nothing, so
+  // twenty of them starting up cannot fill the budget before you have seen one.
   const slots = MAX_WEBGL_CONTEXTS - retained.size
   if (slots > 0) {
-    const warm = entries.filter(e => !e.visible && e.seq > 0 && offerable(e)).sort((a, b) => b.seq - a.seq)
+    const warm = entries.filter(e => !e.visible && e.held).sort((a, b) => b.seq - a.seq)
     for (const e of warm.slice(0, slots)) retained.add(e)
   }
 
