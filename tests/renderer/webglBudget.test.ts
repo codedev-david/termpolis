@@ -133,6 +133,31 @@ describe('WebGL context budget', () => {
     expect(visible.every(p => p.held)).toBe(true)
   })
 
+  // A hidden member never ACQUIRES (lead ruling, 2026-12-07): a slot that opens while it is hidden stays open.
+  it('a hidden pane released for the visible ones does not take a slot back while hidden', () => {
+    const h = fakePane()
+    registerWebglPane('h', h)
+    setWebglPaneVisible('h', true)
+    setWebglPaneVisible('h', false)
+    expect(h.held).toBe(true)
+    const offs: Array<() => void> = []
+    for (let i = 0; i < MAX_WEBGL_CONTEXTS; i++) {
+      offs.push(registerWebglPane(`v${i}`, fakePane()))
+      setWebglPaneVisible(`v${i}`, true)
+    }
+    expect(h.held).toBe(false)
+    expect(h.releases).toBe(1)
+    // A slot opens: one visible pane hides (and is released past the soft budget), another closes.
+    setWebglPaneVisible('v0', false)
+    offs[1]()
+    expect(h.held).toBe(false)
+    expect(h.acquires).toBe(1)
+    // Shown again: a context at once.
+    setWebglPaneVisible('h', true)
+    expect(h.held).toBe(true)
+    expect(h.acquires).toBe(2)
+  })
+
   it('re-acquires a context when an evicted pane is looked at again', () => {
     const panes: ReturnType<typeof fakePane>[] = []
     for (let i = 0; i < MAX_WEBGL_CONTEXTS + 1; i++) {
@@ -413,7 +438,10 @@ describe('WebGL context budget: a lost context', () => {
     expect(p.acquires).toBe(2)
   })
 
-  it('a hidden loser is not kept warm during its wait, and is after it', () => {
+  // A hidden member never ACQUIRES (lead ruling, 2026-12-07): it may only keep a context it holds. A context made for
+  // a pane no one sees costs a slot and a GPU round trip for nothing, and with panes kept alive while hidden it is
+  // the way a hidden pane takes a context from the next one shown.
+  it('a hidden loser is offered nothing when its wait ends, and acquires when it is shown', () => {
     const p = fakePane()
     registerWebglPane('t', p)
     setWebglPaneVisible('t', true)
@@ -422,9 +450,11 @@ describe('WebGL context budget: a lost context', () => {
     p.held = false
     webglPaneLost('t')
     expect(webglHeld()).toEqual([])
-    vi.advanceTimersByTime(LOST_BACKOFF_MS[0] - 1)
+    vi.advanceTimersByTime(60_000)
     expect(webglHeld()).toEqual([])
-    vi.advanceTimersByTime(1)
+    expect(p.acquires).toBe(1)
+    setWebglPaneVisible('t', true)
+    expect(p.acquires).toBe(2)
     expect(webglHeld()).toEqual(['t'])
   })
 
