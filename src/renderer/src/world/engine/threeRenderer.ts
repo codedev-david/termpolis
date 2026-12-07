@@ -724,12 +724,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     apply: (pose) => {
       camera.position.set(pose.pos[0], pose.pos[1], pose.pos[2])
       controls.target.set(pose.target[0], pose.target[1], pose.target[2])
-      controls.update()
+      controls.update() // a camera moved is tiered by the controls' change (onControlChange)
       poseSet()
-      // Put between frames (an instant flight, a flight landed, the overview after a resize), the camera is tiered at
-      // once: a pick before the next frame picks what the camera there shows (world-hang :127, a new world's overview
-      // after the selection was cleared at the camera before it). In a frame, the frame's own retier does it.
-      if (!drawing) retier()
     },
     // A drag's glide (OrbitControls damping) is spent at once, where the camera is now (spendGlide), and the camera
     // stands where the rig put it.
@@ -880,8 +876,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // Each wakes the loop: the hand moves the camera, and the glide after it (damping) is drawn to its end. The change
   // the loop's own update fires does not: OrbitControls fires it at a camera standing still (viewMath's POSE_STILL), and a wake
   // inside a frame asks for the next one, so the loop never slept; the loop draws the glide while cameraMoved finds it.
+  // A camera moved between frames (by the hand, the wheel, or the rig's put: an instant flight, a flight landed, the
+  // overview after a resize) is tiered at once: a pick before the next frame picks what the camera there shows
+  // (world-hang :127). In a frame, the frame's own retier does it.
   const onControlStart = (): void => { handHeld = true; endTurn(); rig.press(); wake() }
-  const onControlChange = (): void => { rig.move(); if (!loopUpdate) wake() }
+  const onControlChange = (): void => {
+    rig.move()
+    if (!drawing) retier()
+    if (!loopUpdate) wake()
+  }
   const onControlEnd = (): void => { handHeld = false; rig.release(); wake() }
   controls.addEventListener('start', onControlStart)
   controls.addEventListener('change', onControlChange)
@@ -1787,7 +1790,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fogTarget = fogFor()
     fog.density = fogTarget
     applyFocus()
-    applyTier()
+    retier() // tiered at once for the new world's overview and the parts it still has asked for (world-hang :127)
     wake()
   }
 
@@ -2153,6 +2156,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     } finally {
       recheck = false
     }
+    retier() // the overview fitted again: a camera left where it is is tiered at once for it (world-hang :127)
   }
 
   /**
@@ -3641,6 +3645,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     } finally {
       sizing = false
     }
+    retier() // the overview fitted again: a camera left where it is is tiered at once for it (world-hang :127)
     if (held && !hidden()) settleCheck()
     else if (timers.settle === null) resumeLook() // a size with no settle to wait for (the same buffer): the search goes on
   }
