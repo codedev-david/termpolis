@@ -2600,9 +2600,14 @@ describe('on this machine (read-only)', () => {
   }, 400_000)
 
   it('refuses to end a pid that is not a listed row, without signalling anything', async () => {
+    // A pid no process holds, and one every OS's ps accepts (macOS rejects 2 ** 30 as "too large"): the top of the
+    // 16-bit range, walked down to the first free one.
+    let target = 65_000
+    while (target > 1000) {
+      try { process.kill(target, 0); target-- } catch { break }
+    }
     // Stubbed anyway, so a bug here can never end a real process.
     const spy = vi.spyOn(process, 'kill').mockImplementation((() => true) as typeof process.kill)
-    const target = 2 ** 30
     expect(await killStuckProcesses([{ pid: target, created: 0 }])).toEqual({
       killed: [],
       failed: [],

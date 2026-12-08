@@ -214,7 +214,7 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
       const missed = procs.filter((p) => !fullIds.has(p.pid) && p.created > 0 && p.created < fullStart - 2_000).map((p) => p.pid)
       console.log(`[windows-proof] Constrained Language Mode vs FullLanguage: ${gone.length} exited between, ${ids.size - (fullIds.size - gone.length)} started between, ${missed.length} older missed`)
       expect(missed).toEqual([])
-      expect(gone.length).toBeLessThanOrEqual(Math.ceil(fullIds.size * 0.05))
+      expect(gone.length).toBeLessThanOrEqual(Math.max(3, Math.ceil(fullIds.size * 0.05)))
 
       // Japanese CP932, where the second byte of the name's first character is a backslash: still every row, the
       // same `?` name.

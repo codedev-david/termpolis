@@ -86,7 +86,7 @@ describe.runIf(onRunner)(`Settings ▸ Processes finds and ends stray agents on 
     const work = path.join(process.cwd(), `tmp-stray-proof-${process.pid}`)
     expect(new RegExp(AGENT_PGREP_PATTERN, 'i').test(work)).toBe(false)
     mkdirSync(work, { recursive: true })
-    writeFileSync(path.join(work, 'start.js'), START_JS)
+    writeFileSync(path.join(work, 'start.cjs'), START_JS)
     writeFileSync(path.join(work, 'burn.js'), BURN_JS)
     writeFileSync(path.join(work, 'hog.js'), HOG_JS)
     mkdirSync(path.join(work, 'app'), { recursive: true })
@@ -95,7 +95,7 @@ describe.runIf(onRunner)(`Settings ▸ Processes finds and ends stray agents on 
     const everyPid = (): number[] => [...families.values()].flatMap((f) => [f.pid, f.burn, f.hog])
     const start = async (tag: string, args: string[]): Promise<void> => {
       const env = { ...process.env, TP_PROOF_WORK: work, TP_PROOF_TAG: tag }
-      await promisify(execFile)(process.execPath, [path.join(work, 'start.js'), ...args], { env, windowsHide: true })
+      await promisify(execFile)(process.execPath, [path.join(work, 'start.cjs'), ...args], { env, windowsHide: true })
       const file = path.join(work, `${tag}.json`)
       for (let i = 0; i < 300 && !existsSync(file); i++) await sleep(100)
       expect(existsSync(file), `${tag} never got its 300 MB`).toBe(true)
