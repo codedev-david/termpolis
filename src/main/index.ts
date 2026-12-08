@@ -236,11 +236,11 @@ import { describeWireTier } from './headroom/wireTier'
 import { setCcrDir, ccrPut } from './headroom/ccrStore'
 import { summarizeUnifiedSavings } from './headroom/unifiedReceipt'
 import { summarizeElisionHealth } from './headroom/elisionHealth'
-import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setProxySpawner, createProxyTransport, pickFreePort, setProxyMode, setProxyThinkingCap, setProxyDecay, setProxyEnabled, isProxyEnabled, isProxyStarted, isProxyHealthy, userRoutingVar, getProxyMode, setAgentEnvReader, setProxyFirstSight, getProxyFirstSight, setProxyRoute, setProxyAgentRoute, onProxyAgentTask, onProxyCodexTurn, setProxyCodexRoute, forgetProxyCodexTerminal, codexProxyBaseUrl } from './headroomProxy/proxySupervisor'
+import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setProxySpawner, createProxyTransport, pickFreePort, setProxyMode, setProxyThinkingCap, setProxyDecay, setProxyEnabled, isProxyEnabled, isProxyStarted, isProxyHealthy, userRoutingVar, getProxyMode, setAgentEnvReader, setProxyFirstSight, getProxyFirstSight, setProxyRoute, setProxyAgentRoute, setProxyPick, onProxyAgentTask, onProxyCodexTurn, setProxyCodexRoute, forgetProxyCodexTerminal, codexProxyBaseUrl } from './headroomProxy/proxySupervisor'
 import { codexHomeRoutes } from './codexLaunch'
 import { readJsonObject } from './agentConfigIO'
 import { claudeLaunchEnv as buildClaudeLaunchEnv, withAutoSubagent, withRouteHeader } from './headroom/shapingEnv'
-import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode, routeLogLine } from './messageRouter'
+import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, pickModel, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode, routeLogLine } from './messageRouter'
 import { isSeedLabel } from '../shared/routerSeeds'
 import type { RouterTuning } from '../shared/taskRouter'
 import { readClaudeWindowSettings } from './headroom/shapingEnvReader'
@@ -1065,6 +1065,12 @@ configureRouter({
   // v1.58.0: a Codex turn's effort (codexRoute.ts in the proxy waits briefly for it).
   setCodexRoute: (terminal, key, effort) => setProxyCodexRoute(terminal, key, effort),
   forgetCodex: (terminal) => forgetProxyCodexTerminal(terminal),
+  // v1.64.6: a Model menu pick the proxy runs with no restart (modelRoute.setPick).
+  setPick: (terminal, family) => setProxyPick(terminal, family),
+  pinRefused: (terminalId, model) => {
+    console.warn(`[termpolis][router] ${terminalId.slice(0, 8)} picked model refused: ${model}`)
+    mainWindow?.webContents.send('router:pin-refused', { terminalId, model })
+  },
   notify: (e) => { console.log(routeLogLine(e)); mainWindow?.webContents.send('router:message', e) },
   tuning: () => routerTuning,
 })
@@ -1081,6 +1087,10 @@ ipcMain.handle('router:home', (_, opts: { terminalId?: unknown; model?: unknown 
   setTerminalHome(opts?.terminalId, opts?.model)
   return ok()
 })
+// v1.64.6: the user picked this pane's model in its Model menu. true = the proxy runs its next messages on it, with
+// no restart; false = it cannot (messageRouter.pickModel), and the pane restarts the agent on the model instead.
+ipcMain.handle('router:pick-model', (_, opts: { terminalId?: unknown; model?: unknown } = {}) =>
+  ok(pickModel(opts?.terminalId, opts?.model, isProxyEnabled() && isProxyHealthy())))
 // The user moved a message to another model: the classifier keeps its vector (never its text) as an example.
 ipcMain.handle('router:learn', async (_, opts: { prompt?: unknown; label?: unknown } = {}) => {
   const label = opts?.label

@@ -69,6 +69,11 @@ export interface RouterDeps {
   setCodexRoute?: (terminal: string, key: number, effort: CodexEffort | null) => void
   /** A routed Codex terminal closed: the proxy drops what it kept for it. */
   forgetCodex?: (terminal: string) => void
+  /** v1.64.6: run the terminal's session on a model picked in its Model menu, with no restart; null lets it go.
+   *  Without it no pick runs through the proxy (pickModel). */
+  setPick?: (terminal: string, family: RouteFamily | null) => void
+  /** v1.64.6: the API refused the model picked for this terminal: its session runs on its own model again. */
+  pinRefused?: (terminal: string, family: RouteFamily) => void
   notify: (e: RouteEvent) => void
   now?: () => number
   budgetMs?: number
@@ -103,7 +108,16 @@ interface TerminalState {
   /** What the session's own requests last asked for (a /model typed in it moves this, not the home):
    *  what a message left alone runs on. null = not seen since the home was set. */
   asks: RouteFamily | null
+  /** v1.64.6: the model picked in its Model menu that the proxy runs its session on, with no restart (pickModel). */
+  picked: RouteFamily | null
+  /** v1.64.6: the opus, sonnet or haiku its last main request asked for, as the proxy saw it; null = not seen
+   *  since it (re)started, or another model (fable), which a pick leaves alone. */
+  seen: RouteFamily | null
 }
+
+/** v1.64.6: the models a pick can run a session on, and the session models it applies to (modelRoute.setPick). */
+const PICKABLE: ReadonlySet<string> = new Set<RouteFamily>(['opus', 'sonnet', 'haiku'])
+const isPickable = (v: unknown): v is RouteFamily => typeof v === 'string' && PICKABLE.has(v)
 
 /** Codex's efforts for the router's: it has no max, so max asks for its highest. */
 export const CODEX_EFFORT_OF: Readonly<Record<EffortLevel, CodexEffort>> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh' }
@@ -151,7 +165,7 @@ function isFamily(v: unknown): v is RouteFamily {
 function stateOf(id: string): TerminalState {
   let s = terminals.get(id)
   if (!s) {
-    s = { economy: emptyEconomy(), current: null, refused: new Set(), auto: false, effort: null, sent: false, escalated: 0, last: null, codex: false, codexEffort: null, home: null, explicit: false, unplaced: null, routed: null, asks: null }
+    s = { economy: emptyEconomy(), current: null, refused: new Set(), auto: false, effort: null, sent: false, escalated: 0, last: null, codex: false, codexEffort: null, home: null, explicit: false, unplaced: null, routed: null, asks: null, picked: null, seen: null }
     terminals.set(id, s)
   }
   return s
@@ -171,6 +185,15 @@ export function registerTerminal(id: unknown, auto: boolean, codex = false): voi
   s.unplaced = null
   s.routed = null
   s.asks = null
+  dropPick(id, s)
+  s.seen = null
+}
+
+/** Let go of a terminal's pick (pickModel): the proxy runs its session as it asks again. */
+function dropPick(id: string, s: TerminalState): void {
+  if (!s.picked) return
+  s.picked = null
+  deps?.setPick?.(id, null)
 }
 
 /** A model name as a home: a family the router ranks by price, or the name it shows for one it cannot. */
@@ -197,6 +220,10 @@ export function setTerminalHome(id: unknown, model: unknown): void {
   if (typeof id !== 'string' || !TERMINAL_RE.test(id) || typeof model !== 'string') return
   const s = terminals.get(id)
   if (!s) return
+  // A home set by a restart, a launch or a /model typed in the session: a pick made earlier no longer applies,
+  // and what the proxy saw is of the session before it.
+  dropPick(id, s)
+  s.seen = null
   s.auto = false
   s.asks = null
   const name = model.trim()
@@ -207,7 +234,42 @@ export function setTerminalHome(id: unknown, model: unknown): void {
     if ('unplaced' in p) { s.home = null; s.unplaced = p.unplaced; unroute(id, s, true); return }
     s.home = p.home; s.unplaced = null
   }
-  if (s.routed) { s.routed = null; s.sent = true; deps?.setRoute(id, { family: null, effort: null }) }
+  // Any route in force ends, a step down or an Auto pane's pick (review of 1.64.6, #1): neither may hold over the new home.
+  if (s.routed || s.sent) { s.routed = null; s.sent = true; deps?.setRoute(id, { family: null, effort: null }) }
+}
+
+/**
+ * v1.64.6: the user picked `family` in this pane's Model menu. When the proxy can run it, the session runs on it
+ * from its next message and Claude Code keeps running: no restart, nothing written to its settings. The pick is
+ * the pane's home (MODELHOME), as after a restart on it: simple messages still step down, nothing goes above it.
+ * false when it cannot, and the caller restarts the agent on the model instead: the router has no proxy to pick
+ * with, the proxy is not healthy (`ready`), a Codex pane, a model other than opus, sonnet or haiku, one the API
+ * refused here, or a session the proxy has not seen on one of those (not launched through it, not heard from yet,
+ * on fable). A false lets go of an earlier pick, so it cannot rewrite the restarted session.
+ */
+export function pickModel(id: unknown, family: unknown, ready: boolean): boolean {
+  if (typeof id !== 'string' || !TERMINAL_RE.test(id)) return false
+  const s = terminals.get(id)
+  if (!s) return false
+  if (!deps?.setPick || !ready || s.codex || !s.seen || !isPickable(family) || s.refused.has(family)) {
+    // The earlier pick was the home: the session runs on its own model again, so its home is learned from it
+    // anew, should the restart not happen (review of 1.64.6, #2). A restart that does sets it (setTerminalHome).
+    if (s.picked) { s.explicit = false; s.home = null }
+    dropPick(id, s)
+    // What the proxy saw is of the session before the restart.
+    s.seen = null
+    return false
+  }
+  s.picked = family
+  deps.setPick(id, family)
+  s.auto = false
+  s.explicit = true
+  s.home = family
+  s.unplaced = null
+  s.asks = null
+  // Any route in force ends, a step down or an Auto pane's pick (review #1): routing carries on from the new home.
+  if (s.routed || s.sent) { s.routed = null; s.sent = true; deps.setRoute(id, { family: null, effort: null }) }
+  return true
 }
 
 /** What a home terminal's own request asked for. The first one is an "Agent's own default" home; a
@@ -252,6 +314,7 @@ export function forgetTerminal(id: unknown): void {
   if (!s) return
   terminals.delete(id)
   deps?.setRoute(id, null)
+  dropPick(id, s)
   if (s.codex) deps?.forgetCodex?.(id)
 }
 
@@ -279,12 +342,24 @@ export function noteProxyResult(r: ProxyResultLike, now = Date.now()): void {
   if (isFamily(r.refused)) {
     s.refused.add(r.refused)
     if (s.routed === r.refused) s.routed = null
+    // The picked model was refused: the session runs on the model it asks for, which is its home again.
+    if (s.picked === r.refused) {
+      dropPick(id, s)
+      s.explicit = false
+      s.home = null
+      deps?.pinRefused?.(id, r.refused)
+    }
   }
-  // MODELHOME: a home terminal's home is what its own requests ask for.
-  if (!r.agent && r.main && !s.auto && !s.codex) {
+  if (!r.agent && r.main) {
     const asked = r.asked ?? r.model
-    learnHome(id, s, asked)
-    s.asks = isFamily(asked) ? asked : null
+    s.seen = isPickable(asked) ? asked : null
+    // MODELHOME: a home terminal's home is what its own requests ask for. A session run on a pick asks,
+    // in effect, for the pick: the proxy takes its requests so (modelRoute.setPick).
+    if (!s.auto && !s.codex) {
+      const wants = s.picked && s.seen ? s.picked : asked
+      learnHome(id, s, wants)
+      s.asks = isFamily(wants) ? wants : null
+    }
   }
   // A subagent's context is its own: it says nothing of the session's size or warm caches.
   if (r.agent || !r.main || !isFamily(r.model)) return

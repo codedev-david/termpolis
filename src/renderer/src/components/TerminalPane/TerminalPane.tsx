@@ -80,7 +80,7 @@ import '@xterm/xterm/css/xterm.css'
 import { hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
-import { setRouteHome } from '../../lib/messageRoute'
+import { setRouteHome, pickRouteModel, modelName, PROXY_PICKABLE, type RouteModel } from '../../lib/messageRoute'
 
 interface Props {
   terminalId: string
@@ -668,6 +668,24 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   // that types into it, an account switch too.
   const switchingTo = useModelSwitch(terminalId)
   const relaunchInFlight = switchingTo !== undefined
+  // v1.64.6: the latest Model menu pick sent to main (pickRouteModel); an earlier pick's late answer is dropped.
+  const pickSeq = useRef(0)
+  // The model the menu shows is a proxy pick: main lets go of it on a pick it cannot run (review of 1.64.6, #2).
+  const proxyPicked = useRef(false)
+  // v1.64.6: the API refused the model picked for this pane: its session runs on the model it started with again.
+  useEffect(() => {
+    let off: (() => void) | undefined
+    try {
+      off = window.termpolis.onRouterPinRefused?.((p) => {
+        if (p?.terminalId !== terminalId) return
+        proxyPicked.current = false
+        setLiveModel('')
+        const name = PROXY_PICKABLE.has(p.model) ? modelName(p.model as RouteModel) : 'the picked model'
+        setMemoryNotice?.(`⚠️ The API turned down ${name} for this session, so Claude stays on the model it started with.`)
+      })
+    } catch { /* API unavailable (e.g. in tests) */ }
+    return () => off?.()
+  }, [terminalId, setMemoryNotice])
   const voiceToggleRef = useRef<() => void>(() => {})
   const voiceStartRef = useRef<() => void>(() => {})
   const voiceStopRef = useRef<() => void>(() => {})
@@ -2611,6 +2629,36 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
               // The "Model…" placeholder is not a choice: leave the picker on what it shows.
               if (!alias) return
               setReroute(null)
+              // v1.64.6: a Claude session Termpolis launched switches in the proxy, from its next message, and keeps
+              // running: no quit and resume. Main is asked first for every such pick (messageRouter.pickModel: the
+              // pick becomes the pane's home there); one it cannot run falls through to the restart below, and has
+              // let go of any earlier pick. Only the latest pick's answer counts: an earlier one answering late is
+              // dropped, since main already holds what the later one set.
+              if (authoritativeProvider === provider && provider === 'claude' && typeof window.termpolis.routerPickModel === 'function') {
+                const seq = ++pickSeq.current
+                void pickRouteModel(terminalId, alias).then((viaProxy) => {
+                  if (seq !== pickSeq.current) return
+                  if (!viaProxy) {
+                    // Main let go of an earlier proxy pick: the session runs on the model it started with, so
+                    // that is what the menu shows, and goes back to, should the restart not happen.
+                    const from = proxyPicked.current ? '' : undefined
+                    proxyPicked.current = false
+                    if (from !== undefined) setLiveModel(from)
+                    switchByRestart(alias, from)
+                    return
+                  }
+                  proxyPicked.current = true
+                  setLiveModel(alias)
+                  if (routed) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
+                  const target = options.find((o) => o.alias === alias)?.label ?? alias
+                  setMemoryNotice?.(`ℹ️ ${label} runs on ${target} from your next message, with no restart. Claude Code's own status line still names the model it started on.`)
+                })
+                return
+              }
+              switchByRestart(alias)
+            }
+            // The quit-and-resume switch (modelRelaunch.ts), or Claude's in-place `/model` for a session Termpolis did not launch.
+            const switchByRestart = (alias: string, from?: string): void => {
               // MODELHOME: a model picked by hand is this pane's new home. Routing carries on from it: simple
               // messages still step down to a cheaper model, and nothing goes above it. The home moves only
               // once the terminal runs the picked model (review M-2): a refused, reverted or failed switch
@@ -2622,7 +2670,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                 // Claim the terminal first: one call both checks and takes it, so two picks
                 // cannot both pass, and a pane remounted mid-switch is refused too.
                 if (!beginModelSwitch(terminalId, alias)) return
-                const previous = liveModel
+                const previous = from ?? liveModel
                 const back = (): void => setLiveModel(previous)
                 setLiveModel(alias)
                 const target = options.find((o) => o.alias === alias)?.label ?? alias
@@ -2676,7 +2724,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                   pick(e.target.value)
                 }}
                 disabled={relaunchInFlight || !!relaunching}
-                title={`Switch this ${label} agent's model (restarts this terminal's session on the new model and resumes your conversation, when Termpolis launched it; cheaper models save tokens).`}
+                title={provider === 'claude'
+                  ? `Switch this ${label} agent's model. When Termpolis launched it through its proxy, Opus, Sonnet and Haiku apply from your next message with no restart; otherwise it restarts this terminal's session on the new model and resumes your conversation. Cheaper models save tokens.`
+                  : `Switch this ${label} agent's model (restarts this terminal's session on the new model and resumes your conversation, when Termpolis launched it; cheaper models save tokens).`}
                 className="text-[10px] font-medium text-[#e0e0e0] bg-[#2d2d2d]/90 hover:bg-[#0e639c] border border-[#3c3c3c] hover:border-[#1177bb] rounded px-1.5 py-1 transition-colors outline-hidden disabled:opacity-60"
               >
                 {relaunchInFlight && (

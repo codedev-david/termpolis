@@ -5,7 +5,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import * as http from 'http'
 import * as net from 'net'
 import { createProxyServer, resultFrame, applyRouteFrame } from '../../src/main/headroomProxy/proxyMain'
-import { routeTargetOf, agentRouteOf, _resetModelRouteForTests } from '../../src/main/headroomProxy/modelRoute'
+import { routeTargetOf, agentRouteOf, pickOf, _resetModelRouteForTests } from '../../src/main/headroomProxy/modelRoute'
 import { setCodexAsker, setCodexRoute, _resetCodexRouteForTests } from '../../src/main/headroomProxy/codexRoute'
 
 const body = `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"tools":[],"reasoning":{"effort":"medium"},"stream":true}`
@@ -94,6 +94,13 @@ describe('applyRouteFrame: the router frames main sends the proxy child (review 
     expect(agentRouteOf('t', 5)).toEqual({ family: 'sonnet', effort: 'medium' })
     applyRouteFrame({ kind: 'agent-route', terminal: 't', key: 6, family: null, effort: null, on: false })
     expect(agentRouteOf('t', 6)).toMatchObject({ off: true })
+  })
+
+  it('a pick frame sets and lets go of the model picked by hand (v1.64.6)', () => {
+    expect(applyRouteFrame({ kind: 'pick', terminal: 't', family: 'sonnet' })).toBe(true)
+    expect(pickOf('t')).toBe('sonnet')
+    applyRouteFrame({ kind: 'pick', terminal: 't', family: null })
+    expect(pickOf('t')).toBeUndefined()
   })
 
   it('any other frame is left to the caller', () => {

@@ -145,3 +145,17 @@ export function setRouteHome(terminalId: string, model: string): void {
     void window.termpolis.routerHome?.({ terminalId, model })?.catch(() => { /* main learns it from the session */ })
   } catch { /* API unavailable */ }
 }
+
+/** Claude models the proxy can run a pane's session on with no restart (modelRoute.setPick); fable it leaves alone. */
+export const PROXY_PICKABLE: ReadonlySet<string> = new Set(['opus', 'sonnet', 'haiku'])
+
+/** v1.64.6: a model picked in a Claude pane's Model menu, run by the proxy from the pane's next message, with no
+ *  restart. true when main took it; false when it cannot (not launched through a healthy proxy, a model it does
+ *  not run, no request seen yet) or the call failed: then the caller restarts the agent on the model. Main is
+ *  asked for every pick, so a pick it cannot run also lets go of an earlier one before the restart. */
+export async function pickRouteModel(terminalId: string, model: string): Promise<boolean> {
+  try {
+    const res = await window.termpolis.routerPickModel?.({ terminalId, model })
+    return res?.success === true && res.data === true
+  } catch { return false }
+}

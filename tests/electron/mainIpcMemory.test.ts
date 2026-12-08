@@ -4169,6 +4169,20 @@ describe('router IPC', () => {
     expect(await invoke('router:configure', { mode: 'auto-panes' })).toEqual({ success: true, data: 'every' })
   })
 
+  // v1.64.6: a model picked by hand through the proxy, and the window told when the API refuses it.
+  it('pick-model answers false when the proxy cannot run it, and a refusal of a picked model reaches the window', async () => {
+    expect(await invoke('router:pick-model', { terminalId: 'nope', model: 'opus' })).toEqual({ success: true, data: false })
+    expect(await invoke('router:pick-model')).toEqual({ success: true, data: false })
+    const mr = await import('../../src/main/messageRouter')
+    mr.registerTerminal('pk-1', false)
+    mr.noteProxyResult({ terminal: 'pk-1', main: true, model: 'sonnet', usage: { input_tokens: 1 } } as never)
+    expect(mr.pickModel('pk-1', 'opus', true)).toBe(true)
+    mockWebContents.send.mockClear()
+    mr.noteProxyResult({ terminal: 'pk-1', main: true, model: 'sonnet', refused: 'opus', usage: { input_tokens: 1 } } as never)
+    expect(mockWebContents.send).toHaveBeenCalledWith('router:pin-refused', { terminalId: 'pk-1', model: 'opus' })
+    mr.forgetTerminal('pk-1')
+  })
+
   it('MODELHOME: home sets the model a pane starts on, and ignores what is not one', async () => {
     const mr = await import('../../src/main/messageRouter')
     mr.registerTerminal('home-ipc', true)
