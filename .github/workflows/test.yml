@@ -10,6 +10,8 @@ on:
   # threshold, no e2e — so the only thing standing between a red commit and
   # published installers was remembering to watch Tests before tagging.
   workflow_call:
+  # Run by hand on a branch (gh workflow run Tests --ref <branch>), so a fix is proved before it lands on main.
+  workflow_dispatch:
 
 jobs:
   # Fast static checks — run on every push/PR.
@@ -218,6 +220,28 @@ jobs:
       - name: Unit tests
         if: matrix.os != 'windows-latest'
         run: npx vitest run --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+      # Settings ▸ Processes on real stray agents (1.64.5): stand-ins for a headless Claude Code, Codex and Gemini CLI
+      # whose parents are gone, each with a CPU-burning and a ~300 MB child, next to a heavy process that is no agent.
+      # The real scan must list exactly the three, well inside its 60 s ceiling (the time is in the log), and Kill must
+      # end each tree and refuse the other. It scans the machine, so only this step opts in, on all three systems.
+      - name: Stray agent proof (Settings ▸ Processes on real processes)
+        env:
+          TERMPOLIS_AGENT_PROOF: '1'
+        run: npx vitest run tests/electron/stuckProcessesAgentProof.test.ts --retry=0 --reporter=verbose --reporter=json --outputFile.json=agent-proof-output.json
+      # vitest exits 0 when every test in a file is skipped, so the proof counts only when its report shows it passed.
+      - name: Stray agent proof ran (its report shows a passing test)
+        shell: bash
+        run: |
+          node -e '
+            const r = require("./agent-proof-output.json")
+            const tests = r.testResults.flatMap((t) => t.assertionResults)
+            const passed = tests.filter((a) => a.status === "passed" && (a.ancestorTitles[0] || "").includes("on a real " + process.platform + " runner")).length
+            console.log(`agent proof: ${tests.length} tests, ${passed} passed on the real runner; report: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`)
+            if (passed !== 1 || r.numFailedTests !== 0) {
+              console.log("::error::the stray agent proof did not run: its report shows no passing test on the real runner")
+              process.exit(1)
+            }
+          '
       - name: Upload test output on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -226,6 +250,7 @@ jobs:
           path: |
             test-output.json
             lockdown-output.json
+            agent-proof-output.json
             coverage/
           retention-days: 7
 

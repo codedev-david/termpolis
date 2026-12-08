@@ -20,6 +20,10 @@
 // byte can be a backslash, which broke the JSON. So locked-down PowerShell prints ASCII only, a `?` for anything else:
 // a process whose name is not ASCII is listed as such here, once on the runner's own code page and once under CP932.
 //
+// 1.64.5: the scan asks only for Termpolis itself (with its parents) and for agent processes (claude, codex, gemini
+// and MCP by name or command line) and their families, so the process here carries "claude" in its command line, and
+// each list has a few processes, not the whole machine. And every scan ends within its 60-second ceiling.
+//
 // R4: each list must be whole: it ends with its own count of rows and WMI errors (END_MARKER), every row read. The
 // name also holds K (U+212A) and İ (U+0130), which a case-insensitive -replace let through as ASCII letters. The start
 // time is `Get-Date -Format o`, an invariant ASCII string. And the policy counts as gone only when reg query says, in
@@ -147,7 +151,8 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
     // capital I and a Kelvin sign name): FullLanguage writes UTF-8 and keeps both exactly; locked-down PowerShell
     // writes a `?` for each such character.
     const exe = path.join(os.tmpdir(), `termpolis-proof-\u8868-\u00e9-\u0130-\u212a-${process.pid}.exe`)
-    const tag = 'termpolis-proof-caf\u00e9-\u00fc-\u4e2d'
+    // "claude" in its command line puts it in the scoped scan (1.64.5).
+    const tag = 'termpolis-proof-claude-caf\u00e9-\u00fc-\u4e2d'
     copyFileSync(process.execPath, exe)
     const child = spawn(exe, ['-e', 'setTimeout(() => {}, 300000)', tag], { windowsHide: true, stdio: 'ignore' })
     // Names are compared lowercased (windowsRecord), and the Kelvin sign lowercases to an ASCII k.
@@ -176,8 +181,10 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
       everyLineReads(clm.stdout)
       // Every byte locked-down PowerShell wrote is printable ASCII (or a line break), whatever the code page.
       expect(clm.stdout).toMatch(/^[\x20-\x7E\r\n]*$/)
-      expect(procs.length).toBeGreaterThan(10)
-      expect(clm.ms).toBeLessThan(300_000)
+      // The scoped list (1.64.5): this worker and the agent-tagged process at least, never the whole machine.
+      expect(procs.length).toBeGreaterThanOrEqual(2)
+      expect(clm.ms).toBeLessThan(60_000)
+      expect(full.ms).toBeLessThan(60_000)
       // A full list: this very vitest worker is in it with its command line, its parent, its start and its CPU.
       const self = procs.find((p) => p.pid === process.pid)
       const fullSelf = fullProcs.find((p) => p.pid === process.pid)
@@ -195,7 +202,7 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
       const mine = procs.find((p) => p.pid === child.pid)
       console.log(`[windows-proof] the non-ASCII process in Constrained Language Mode: ${JSON.stringify({ name: mine?.name, cmd: mine?.cmd.slice(-70) })}`)
       expect(mine?.name).toBe(asAscii)
-      expect(mine?.cmd).toContain('termpolis-proof-caf?-?-?')
+      expect(mine?.cmd).toContain('termpolis-proof-claude-caf?-?-?')
       expect(mine?.cmd).not.toMatch(/termpolis-proof-\?-\?-[ik]/i)
       expect(mine?.cmd).toContain(`${asAscii}.exe`)
       // The same processes. Tolerance: a process may exit between the two scans (at most 5% of the first list), and
@@ -207,7 +214,7 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
       const missed = procs.filter((p) => !fullIds.has(p.pid) && p.created > 0 && p.created < fullStart - 2_000).map((p) => p.pid)
       console.log(`[windows-proof] Constrained Language Mode vs FullLanguage: ${gone.length} exited between, ${ids.size - (fullIds.size - gone.length)} started between, ${missed.length} older missed`)
       expect(missed).toEqual([])
-      expect(gone.length).toBeLessThanOrEqual(Math.ceil(fullIds.size * 0.05))
+      expect(gone.length).toBeLessThanOrEqual(Math.max(3, Math.ceil(fullIds.size * 0.05)))
 
       // Japanese CP932, where the second byte of the name's first character is a backslash: still every row, the
       // same `?` name.
@@ -219,7 +226,8 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
       expect(jp.dropped).toBe(0)
       expect(jp.complete).toBe(true)
       everyLineReads(cp932.stdout)
-      expect(jp.procs.length).toBeGreaterThan(10)
+      expect(jp.procs.length).toBeGreaterThanOrEqual(2)
+      expect(cp932.ms).toBeLessThan(60_000)
       expect(cp932.stdout).toMatch(/^[\x20-\x7E\r\n]*$/)
       expect(jp.procs.find((p) => p.pid === child.pid)?.name).toBe(asAscii)
       expect(jp.procs.find((p) => p.pid === process.pid)?.ppid).toBe(fullSelf?.ppid)
