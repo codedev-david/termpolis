@@ -136,6 +136,21 @@ describe.runIf(onRunner)(`Settings ▸ Processes finds and ends stray agents on 
       // Let the starters' exits settle and the burners show up in a CPU sample.
       await sleep(1_500)
 
+      if (process.platform === 'linux') {
+        // What the scan decides from, for the log: each stand-in's parent and its cgroup line.
+        const nl = String.fromCharCode(10)
+        const rows = [...families.entries()].map(([kind, f]) => {
+          try {
+            const ppid = Number(readFileSync(`/proc/${f.pid}/stat`, 'utf8').split(') ')[1].split(' ')[1])
+            const parent = readFileSync(`/proc/${ppid}/comm`, 'utf8').trim()
+            const cg = readFileSync(`/proc/${f.pid}/cgroup`, 'utf8').split(nl)[0]
+            return `${kind}: pid ${f.pid} ppid ${ppid} (${parent}) ${cg}`
+          } catch (e) {
+            return `${kind}: ${String(e)}`
+          }
+        })
+        console.log(`[agent-proof] linux parents: ${rows.join(' | ')}`)
+      }
       const at = () => Date.now() + 10 * 60_000
       const started = Date.now()
       const scan = await scanStuckProcesses({ now: at })
