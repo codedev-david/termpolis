@@ -86,6 +86,8 @@ describe.runIf(onRunner)(`Settings ▸ Processes finds and ends stray agents on 
     const work = path.join(process.cwd(), `tmp-stray-proof-${process.pid}`)
     expect(new RegExp(AGENT_PGREP_PATTERN, 'i').test(work)).toBe(false)
     mkdirSync(work, { recursive: true })
+    // The repo is ESM; these stand-ins are CommonJS scripts under it, so say so for everything in this folder.
+    writeFileSync(path.join(work, 'package.json'), '{"type":"commonjs"}')
     writeFileSync(path.join(work, 'start.cjs'), START_JS)
     writeFileSync(path.join(work, 'burn.js'), BURN_JS)
     writeFileSync(path.join(work, 'hog.js'), HOG_JS)

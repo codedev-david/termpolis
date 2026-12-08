@@ -104,10 +104,11 @@ async function scanScript(script: string, lock: boolean, codePage?: number): Pro
   let args = ['-NoProfile', '-NonInteractive', '-Command', command]
   let verbatim = false
   if (codePage) {
-    // The script holds no double quote and no %, so it is one quoted argument to powershell.exe inside the cmd line.
+    // The script holds no double quote, and its % (the WQL wildcards of the 1.64.5 scoped query) never encloses the name of
+    // a variable that is set, so cmd cannot expand one: it is one quoted argument to powershell.exe inside the cmd line.
     const line = `/d /s /c "chcp ${codePage} >nul & chcp & powershell.exe -NoProfile -NonInteractive -Command "${command}""`
     expect(command).not.toContain('"')
-    expect(command).not.toContain('%')
+    for (const m of command.matchAll(/%([^%]*)%/g)) expect(process.env[m[1]], `cmd would expand %${m[1]}%`).toBeUndefined()
     expect(line.length).toBeLessThan(CMD_MAX)
     bin = 'cmd.exe'
     args = [line]
