@@ -2713,6 +2713,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     panelBoxes = null
     wake() // the labels keep off the panels' new boxes; a pane shown again (size 0 before) draws again
     if (!changed || changed.some((e) => e.target === host)) resize()
+    else placeLabelsNow() // a panel alone changed size: the names keep off its new box from now, not from the next frame
   })
   ro?.observe(host)
   undo.push(() => { ro?.disconnect() })
@@ -3196,6 +3197,43 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let wirePulse = 0.55 + 0.45 * Math.sin(0) // the ghost pulse's level, as the last frame set it
   /** The labels' places the last frame drew: a frame that moves one is not idle. */
   let lastShown: ReadonlyMap<string, Nudge> = new Map()
+  /**
+   * Puts the labels where layLabels placed them: each shown one at its nudge, a district name whole or without its
+   * subtitle, over a dark halo when it was left on a building or slab, and as strongly as it reads.
+   */
+  function showLabels(shown: ReadonlyMap<string, Nudge>): void {
+    lastShown = shown
+    for (const l of labels) {
+      l.o.visible = shown.has(l.key)
+      if (l.o.visible) nudgeLabel(l.o.element, shown.get(l.key) as Nudge)
+      const sub = l.kind === 'district' ? subtitleOf(l.o.element) : null
+      const subShown = compactShown.has(l.key) ? 'none' : ''
+      if (sub && sub.style.display !== subShown) sub.style.display = subShown
+      // A district name left on a building or slab reads over a dark halo, not its glow alone.
+      if (l.kind === 'district' && l.o.element.classList.contains('lw-on-solid') !== onSolid.has(l.key)) l.o.element.classList.toggle('lw-on-solid')
+      if (!l.o.visible || l.kind === 'floor' || l.kind === 'proc') continue
+      l.o.element.style.opacity = String(opacities.get(l) as number) // every name shown was found legible (layLabels)
+    }
+    for (const e of edges.values()) {
+      e.label.visible = shown.has('e:' + e.id)
+      if (e.label.visible) nudgeLabel(e.label.element, shown.get('e:' + e.id) as Nudge)
+      if (e.label.visible) e.label.element.style.opacity = String(Math.max(LABEL_MIN_OPACITY, Math.min(1, 1.8 - e.label.getWorldPosition(wp).distanceTo(camera.position) / 110)))
+    }
+  }
+  /**
+   * A panel over the view opened, moved or changed size: the labels are placed again at once, and the label layer
+   * drawn with them, not at the next frame. The labels are placed only as a frame is drawn, and drawn in software the
+   * next frame waits for the GPU to finish the last one (lastDrawn: up to SOFTWARE_FENCE_MAX_MS, seconds for a 4K
+   * city in SwiftShader). A panel that opened just after a frame had the names that frame placed left under it all
+   * that while, the page otherwise still (world-responsive: the answer's card at 3840x2160). The camera moves only in
+   * a frame, so the names are placed for the picture on screen. Nothing is placed before the first frame (no camera
+   * drawn yet) or after dispose.
+   */
+  function placeLabelsNow(): void {
+    if (disposed || frameNo === 0) return
+    showLabels(layLabels())
+    labelRenderer.render(scene, camera)
+  }
   /** A frame is being drawn: a wake from inside it (the controls' change event) is that frame's own, not a change. */
   let drawing = false
   /** A change woke the loop since the last frame: the next frame is drawn at once, whatever the renderer. */
@@ -3447,23 +3485,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // neighbours' names read in full.
     const shown = layLabels()
     if (!sameLayout(lastShown, shown)) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
-    lastShown = shown
-    for (const l of labels) {
-      l.o.visible = shown.has(l.key)
-      if (l.o.visible) nudgeLabel(l.o.element, shown.get(l.key) as Nudge)
-      const sub = l.kind === 'district' ? subtitleOf(l.o.element) : null
-      const subShown = compactShown.has(l.key) ? 'none' : ''
-      if (sub && sub.style.display !== subShown) sub.style.display = subShown
-      // A district name left on a building or slab reads over a dark halo, not its glow alone.
-      if (l.kind === 'district' && l.o.element.classList.contains('lw-on-solid') !== onSolid.has(l.key)) l.o.element.classList.toggle('lw-on-solid')
-      if (!l.o.visible || l.kind === 'floor' || l.kind === 'proc') continue
-      l.o.element.style.opacity = String(opacities.get(l) as number) // every name shown was found legible (layLabels)
-    }
-    for (const e of edges.values()) {
-      e.label.visible = shown.has('e:' + e.id)
-      if (e.label.visible) nudgeLabel(e.label.element, shown.get('e:' + e.id) as Nudge)
-      if (e.label.visible) e.label.element.style.opacity = String(Math.max(LABEL_MIN_OPACITY, Math.min(1, 1.8 - e.label.getWorldPosition(wp).distanceTo(camera.position) / 110)))
-    }
+    showLabels(shown)
     batchFrame()
     renderer.info.reset()
     if (composer) composer.render()
@@ -3525,7 +3547,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (els.length === panels.length && els.every((el, i) => el === panels[i])) {
         const was = panelBoxes
         panelBoxes = null
-        if (was === null || !sameRects(was, blocked())) wake()
+        if (was !== null && sameRects(was, blocked())) return
+        wake()
+        placeLabelsNow() // the names keep off the panels' new boxes from now, not from the next frame (it can wait)
         return
       }
       panelBoxes = null
@@ -3533,6 +3557,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       for (const el of panels) ro?.unobserve(el)
       panels = [...els]
       for (const el of panels) ro?.observe(el)
+      placeLabelsNow()
     },
     setLabelScale(v) {
       if (!(v > 0) || v === labelScale) return
