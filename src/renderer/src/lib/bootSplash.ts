@@ -1,0 +1,174 @@
+// The launch splash (1.64.7): the first card of the 2.0 intro, "Termpolis" over "City of Terminals",
+// from the film's own pre-rendered lettering. It covers the window from the first frame the page can draw
+// until the app has its session, so a slow launch shows a name and not a blank window.
+//
+// On a managed computer whose security software holds every start of Termpolis.exe, the page's own
+// first frame can come a minute after the window: nothing a page draws can show before then. When the
+// launch was held like that (or the app is still not ready a few seconds after the splash appeared), a
+// line says why, so nobody takes the wait for a broken app.
+//
+// It never takes focus and never stops or alters an event, and any key or click ends it at once. A click
+// lands on the splash itself, not on a button it hides. A backstop removes it whatever happens, and an
+// error the app shows ends it.
+import markUrl1x from '../assets/intro/termpolis-mark@1x.png'
+import markUrl2x from '../assets/intro/termpolis-mark@2x.png'
+import tagUrl1x from '../assets/intro/termpolis-tag@1x.png'
+import tagUrl2x from '../assets/intro/termpolis-tag@2x.png'
+
+/** A launch whose entry script ran this long after navigation start was held before the page could run. */
+export const HELD_MS = 8000
+/** The splash is up at least this long, so it reads as a splash and not a flash. */
+export const MIN_SHOWN_MS = 900
+/** After a held launch the splash stays at least this long, so its line can be read. */
+export const HELD_MIN_SHOWN_MS = 2500
+/** Still not ready this long after the splash appeared: the line shows anyway. */
+export const NOTE_AFTER_MS = 5000
+/** Whatever happens, the splash is gone this long after it appeared. */
+export const HARD_CAP_MS = 30_000
+export const FADE_MS = 350
+export const SPLASH_ID = 'boot-splash'
+export const NOTE_TEXT = 'Taking longer than usual: this computer’s security software checks Termpolis each time it starts.'
+
+// The film's stage is 1920 x 1080 and every image has its glyphs `pad` px in from each edge.
+const STAGE_W = 1920
+const STAGE_H = 1080
+const PAD = 160
+const MARK = { w: 1369, h: 520 }
+const TAG = { w: 695, h: 375 }
+const RULE_W = 900
+const RULE_GAP_ABOVE = 34
+const RULE_GAP_BELOW = 30
+const BG = '#03050b'
+
+/** A stage length in px, scaled the way the film's stage is fitted into the window. */
+const fit = (px: number): string => `min(${((px / STAGE_W) * 100).toFixed(4)}vw, ${((px / STAGE_H) * 100).toFixed(4)}vh)`
+const pct = (n: number): string => `${(n * 100).toFixed(4)}%`
+
+const CSS = `
+#${SPLASH_ID}{position:fixed;inset:0;z-index:2147483000;cursor:default;user-select:none;background:${BG};display:flex;flex-direction:column;align-items:center;justify-content:center;transition:opacity ${FADE_MS}ms ease}
+#${SPLASH_ID}::before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 45%,rgba(0,0,0,.65) 100%)}
+#${SPLASH_ID} .bs-glyph{position:relative}
+#${SPLASH_ID} .bs-glyph img{position:absolute;display:block;max-width:none}
+#${SPLASH_ID} .bs-mark{width:${fit(MARK.w - 2 * PAD)};aspect-ratio:${MARK.w - 2 * PAD}/${MARK.h - 2 * PAD};animation:bs-in 400ms ease both}
+#${SPLASH_ID} .bs-mark img{left:${pct(-PAD / (MARK.w - 2 * PAD))};top:${pct(-PAD / (MARK.h - 2 * PAD))};width:${pct(MARK.w / (MARK.w - 2 * PAD))}}
+#${SPLASH_ID} .bs-rule{position:relative;height:2px;width:${fit(RULE_W)};margin:${fit(RULE_GAP_ABOVE)} 0 ${fit(RULE_GAP_BELOW)};background:linear-gradient(90deg,transparent,#5fe3ff,#fff,#ffb45a,transparent);box-shadow:0 0 18px #5fe3ff;transform-origin:center;animation:bs-rule 400ms 300ms cubic-bezier(.45,0,.55,1) both}
+#${SPLASH_ID} .bs-tag{width:${fit(TAG.w - 2 * PAD)};aspect-ratio:${TAG.w - 2 * PAD}/${TAG.h - 2 * PAD};animation:bs-in 300ms 450ms ease both}
+#${SPLASH_ID} .bs-tag img{left:${pct(-PAD / (TAG.w - 2 * PAD))};top:${pct(-PAD / (TAG.h - 2 * PAD))};width:${pct(TAG.w / (TAG.w - 2 * PAD))}}
+#${SPLASH_ID} .bs-note{position:absolute;left:16px;right:16px;bottom:12%;text-align:center;font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#9fb0c8;opacity:0;transition:opacity 400ms ease}
+#${SPLASH_ID}.bs-noted .bs-note{opacity:1}
+@keyframes bs-in{from{opacity:0}to{opacity:1}}
+@keyframes bs-rule{from{opacity:0;transform:scaleX(0)}to{opacity:1;transform:scaleX(1)}}
+@media (prefers-reduced-motion: reduce){#${SPLASH_ID},#${SPLASH_ID} *{animation:none!important;transition:none!important}}
+`
+
+export interface SplashClock {
+  now(): number
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+export interface BootSplash {
+  /** The app has what it needs to show: the splash goes once it has been up long enough. */
+  ready(): void
+  /** Gone now, with no fade (a key, a click, an error the user must see). */
+  dismiss(): void
+  readonly held: boolean
+}
+
+const realClock: SplashClock = {
+  now: () => performance.now(),
+  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimeout: (h) => window.clearTimeout(h as number),
+}
+
+let current: BootSplash | null = null
+
+function glyph(doc: Document, cls: string, src1x: string, src2x: string): HTMLElement {
+  const box = doc.createElement('div')
+  box.className = `bs-glyph ${cls}`
+  const img = doc.createElement('img')
+  img.src = src1x
+  img.srcset = `${src1x} 1x, ${src2x} 2x`
+  img.alt = ''
+  img.draggable = false
+  box.appendChild(img)
+  return box
+}
+
+/**
+ * Puts the splash up. `scriptStartedAt` is when the entry script started, in ms from navigation start
+ * (performance.now() at its first line): a large value means the launch was held before the page could run.
+ * Showing it twice replaces nothing: the splash already up is returned.
+ */
+export function showBootSplash(scriptStartedAt: number, doc: Document = document, clock: SplashClock = realClock): BootSplash {
+  if (current) return current
+  const held = Number.isFinite(scriptStartedAt) && scriptStartedAt >= HELD_MS
+  const shownAt = clock.now()
+  const timers = new Set<unknown>()
+  let gone = false
+  let readyAt: number | null = null
+
+  const style = doc.createElement('style')
+  style.textContent = CSS
+  const root = doc.createElement('div')
+  root.id = SPLASH_ID
+  root.setAttribute('aria-hidden', 'true')
+  const note = doc.createElement('div')
+  note.className = 'bs-note'
+  note.textContent = NOTE_TEXT
+  const rule = doc.createElement('div')
+  rule.className = 'bs-rule'
+  root.append(glyph(doc, 'bs-mark', markUrl1x, markUrl2x), rule, glyph(doc, 'bs-tag', tagUrl1x, tagUrl2x), note)
+  doc.head.appendChild(style)
+  doc.body.appendChild(root)
+
+  const later = (fn: () => void, ms: number): void => {
+    const h = clock.setTimeout(() => { timers.delete(h); fn() }, Math.max(0, ms))
+    timers.add(h)
+  }
+  const showNote = (): void => { if (!gone) root.classList.add('bs-noted') }
+  const opts = { capture: true, passive: true } as const
+  const remove = (): void => {
+    if (gone) return
+    gone = true
+    for (const h of timers) clock.clearTimeout(h)
+    timers.clear()
+    const win = doc.defaultView
+    win?.removeEventListener('keydown', onInput, opts)
+    win?.removeEventListener('click', onInput, opts)
+    root.remove()
+    style.remove()
+    if (current === splash) current = null
+  }
+  const onInput = (): void => remove()
+  const fadeOut = (): void => {
+    if (gone || root.style.opacity === '0') return
+    root.style.opacity = '0'
+    later(remove, FADE_MS)
+  }
+
+  const splash: BootSplash = {
+    held,
+    ready() {
+      if (gone || readyAt !== null) return
+      readyAt = clock.now()
+      const minShown = held ? HELD_MIN_SHOWN_MS : MIN_SHOWN_MS
+      later(fadeOut, minShown - (readyAt - shownAt))
+    },
+    dismiss: remove,
+  }
+  current = splash
+
+  if (held) showNote()
+  else later(showNote, NOTE_AFTER_MS)
+  later(fadeOut, HARD_CAP_MS)
+  const win = doc.defaultView
+  win?.addEventListener('keydown', onInput, opts)
+  win?.addEventListener('click', onInput, opts)
+  return splash
+}
+
+/** The splash on screen, if any (for the app's ready signal and the error boundary). */
+export function bootSplash(): BootSplash | null {
+  return current
+}

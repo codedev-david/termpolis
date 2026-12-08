@@ -5,7 +5,7 @@
 // counts only while that agent is live, and only once it has taken a turn (R4). The terminal is the
 // scripted one of _switchTerminal.ts: a shell and the agent in it, each drawn as it draws itself.
 import { describe, it, expect } from 'vitest'
-import { FOREGROUND_GRACE_MS, agentGone, agentOfLaunch, lookForLimit, noteEnteredLine } from '../../src/main/limitLook'
+import { FOREGROUND_GRACE_MS, SIGN_IN_FOOT_LINES, agentGone, agentOfLaunch, lookForLimit, noteEnteredLine, signsInByHand } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { stopKind } from '../../src/shared/agentStatusDetector'
@@ -418,5 +418,209 @@ describe('a long launch line Git Bash on Windows echoes late (the CI run of 2026
     expect(agentGone(io(BEFORE + AFTER + 'codex -m'), 't', brief, FOREGROUND_GRACE_MS)).toBe(true)
     // The line's head twice, the second time not followed by the rest of it.
     expect(agentGone(io(BEFORE + AFTER + LINE.slice(0, 40) + ' ' + LINE.slice(0, 30) + 'zzz'), 't', start, FOREGROUND_GRACE_MS)).toBe(true)
+  })
+})
+
+describe('lookForLimit: a sign-in that ran out during a turn (1.64.7)', () => {
+  const EXPIRED = '  ⎿  API Error: 401 OAuth token has expired · Please run /login'
+  const CLAUDE_EXPIRED = paint(['❯ Build the login page.', EXPIRED, '', RULE, '❯ ', RULE, '  ⏵⏵ bypass permissions on (shift+tab to cycle)'])
+
+  it('says signIn for "Please run /login" printed after the turn began', () => {
+    const { t, start } = setup()
+    t.agentState = 'busy'
+    t.out += t.frame()
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBeUndefined()
+    t.agentState = 'idle'
+    t.out += CLAUDE_EXPIRED
+    expect(lookForLimit(t.io(), 't', start, 0)).toMatchObject({ live: true, turned: true, signIn: true })
+  })
+
+  it('says nothing for one drawn before any turn: the old screen of a resumed conversation (SWITCH-R1 H)', () => {
+    const { t, start } = setup()
+    t.out += CLAUDE_EXPIRED
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBeUndefined()
+  })
+
+  it('says nothing for one still on screen but printed before the turn that is on now', () => {
+    const { t, start } = setup()
+    t.out += CLAUDE_EXPIRED
+    const io = t.io()
+    // A turn began after the old words were drawn; since then only a cursor move, which leaves them on screen.
+    const turnedStart: LiveStart = { ...start, turned: true, turnedAt: io.end('t') }
+    t.out += `${E}[5;3H`
+    expect(lookForLimit(t.io(), 't', turnedStart, 0)).toMatchObject({ live: true })
+    expect(lookForLimit(t.io(), 't', turnedStart, 0).signIn).toBeUndefined()
+    // The same words printed again since the turn are this turn's.
+    t.out += CLAUDE_EXPIRED
+    expect(lookForLimit(t.io(), 't', turnedStart, 0).signIn).toBe(true)
+  })
+
+  it('says nothing for the words quoted in what the agent shows: mid-line, above the foot, or while it is at work', () => {
+    const quoted = (body: string[]) => paint(['❯ Show me the sign-in code.', ...body, '', RULE, '❯ ', RULE, '  ⏵⏵ bypass permissions on (shift+tab to cycle)'])
+    // A file line that only quotes the words, at the foot.
+    let { t, start } = setup()
+    t.agentState = 'busy'
+    t.out += t.frame()
+    lookForLimit(t.io(), 't', start, 0)
+    t.agentState = 'idle'
+    t.out += quoted(['  42  // the CLI says "Please run /login" under a failed answer (limitLook.ts)'])
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBeUndefined()
+    // The words ending a line, but far above the foot: part of a long reply.
+    ;({ t, start } = setup())
+    t.agentState = 'busy'
+    t.out += t.frame()
+    lookForLimit(t.io(), 't', start, 0)
+    t.agentState = 'idle'
+    t.out += quoted(['  ⎿  API Error: 401 · Please run /login', ...Array.from({ length: SIGN_IN_FOOT_LINES }, (_, i) => `  line ${i}`)])
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBeUndefined()
+  })
+
+  it('says nothing while the agent is still at work, and says it once it stops there', () => {
+    const { t, start } = setup()
+    t.agentState = 'busy'
+    t.out += t.frame()
+    lookForLimit(t.io(), 't', start, 0)
+    // The words at the foot, and the agent still at work under them (it retries, or goes on with the next step).
+    t.out += paint(['❯ Build the login page.', EXPIRED, '', '✻ Thinking… (2s · esc to interrupt)', '', RULE, '❯ ', RULE, '  ⏵⏵ bypass permissions on (shift+tab to cycle)'])
+    expect(lookForLimit(t.io(), 't', start, 0)).toMatchObject({ live: true, status: { status: 'working' } })
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBeUndefined()
+    t.agentState = 'idle'
+    t.out += CLAUDE_EXPIRED
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBe(true)
+  })
+
+  it("says nothing for Claude Code's sign-in screen: the CLI never opens it by itself mid-session, only a /login the user ran does (review V2)", () => {
+    const { t, start } = setup()
+    t.agentState = 'busy'
+    t.out += t.frame()
+    lookForLimit(t.io(), 't', start, 0)
+    t.agentState = 'idle'
+    // `/lo` and Enter on the CLI's suggestion: main saw only `/lo`, and even a line it never saw brings no sheet over the screen.
+    t.out += paint([' Claude Code can be used with your Claude subscription or billed based on API usage.', '', ' Select login method:', '', ' ❯ 1. Claude account with subscription · Pro, Max, Team, or Enterprise', '   2. Anthropic Console account · API usage billing'])
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBeUndefined()
+    t.out += paint([' Paste code here if prompted >'])
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBeUndefined()
+  })
+
+  /** A Claude terminal that took a turn and is idle again, with `rows` drawn since. */
+  const after = (rows: string[], agent: 'claude' | 'codex' = 'claude') => {
+    const { t, start } = setup({ agent })
+    t.agentState = 'busy'
+    t.out += t.frame()
+    lookForLimit(t.io(), 't', start, 0)
+    t.agentState = 'idle'
+    t.out += paint(rows)
+    return lookForLimit(t.io(), 't', start, 0).signIn
+  }
+  const BOX = ['', RULE, '❯ ', RULE, '  ⏵⏵ bypass permissions on (shift+tab to cycle)']
+
+  it("says it for the 401 error Claude Code wraps at the terminal's width, \"/login\" on a row of its own", () => {
+    expect(after(['❯ Build the login page.', '  ⎿  API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth', '     authentication is currently not supported."}} · Please run', '     /login', ...BOX])).toBe(true)
+    expect(after(['❯ Build the login page.', '  ⎿  API Error: 401 {"type":"error","error":{"type":"authentication_error"}} ·', '     Please run /login', ...BOX])).toBe(true)
+    expect(after(['❯ hi', '● Invalid API key · Please run /login', ...BOX])).toBe(true)
+  })
+
+  it('says nothing for a reply that quotes the sign-in words with the input box up, or a line that only ends in them', () => {
+    // Claude's idle reply, quoting the sign-in screen's words (a session working on this very code).
+    expect(after(['❯ What does the sheet look for?', '● It looks for these words:', '', '  Select login method:', '  Paste code here if prompted >', ...BOX])).toBeUndefined()
+    // The footer's words in a reply, above the box: only the footer under it counts.
+    expect(after(['❯ What does the footer say?', '● It says: Not logged in · Run /login', ...BOX])).toBeUndefined()
+    // A listing row that ends in the words, in no error block of the CLI's.
+    expect(after(['❯ Show me the test.', '● Here it is:', '', '  41  const EXPIRED =', '  42    "Please run /login"', ...BOX])).toBeUndefined()
+    expect(after(['❯ Show me the test.', '● Here it is:', '', '  42  // ends "Please run /login"', ...BOX])).toBeUndefined()
+    // The words in the middle of a block, more of it under them.
+    expect(after(['❯ hi', '  ⎿  Invalid API key · Please run /login', '     and some more of the same block', ...BOX])).toBeUndefined()
+  })
+
+  it("says it for Claude Code's footer under its box once a turn ran out of sign-in, as the CLI draws it (lower case, review V3)", () => {
+    expect(after(['❯ hi', '● Done.', '', RULE, '❯ ', RULE, '  ? for shortcuts      Not logged in · run /login'])).toBe(true)
+    expect(after(['❯ hi', '● Done.', '', RULE, '❯ ', RULE, '  ? for shortcuts      Not logged in · Run /login'])).toBe(true)
+    expect(after(['❯ hi', '● Done.', '', RULE, '❯ ', RULE, '  Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile'])).toBe(true)
+    // The footer's words typed into the box are no footer.
+    expect(after(['❯ hi', '● Done.', '', RULE, '❯ Not logged in · run /login', RULE, '  ? for shortcuts'])).toBeUndefined()
+  })
+
+  it('says nothing for an old error block that a newer reply sits under, though the reply quotes its words (review V4)', () => {
+    const { t, start } = setup()
+    t.agentState = 'busy'
+    t.out += t.frame()
+    lookForLimit(t.io(), 't', start, 0)
+    t.agentState = 'idle'
+    t.out += CLAUDE_EXPIRED
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBe(true)
+    // Signed in and relaunched: the resumed transcript shows the old error, and a new turn's short reply quotes it.
+    const again = setup()
+    again.t.out += paint(['❯ Build the login page.', EXPIRED, '', RULE, '❯ ', RULE])
+    again.t.agentState = 'busy'
+    again.t.out += again.t.frame()
+    lookForLimit(again.t.io(), 't', again.start, 0)
+    again.t.agentState = 'idle'
+    again.t.out += paint(['❯ Build the login page.', EXPIRED, '', '❯ why did it say Please run /login?', '● Your sign-in had run out. It said: Please run /login', '', '❯ ok', '● Fine.', ...BOX])
+    expect(lookForLimit(again.t.io(), 't', again.start, 0).signIn).toBeUndefined()
+    // A newer error under a reply, in the same block: the last head's.
+    expect(after(['❯ hi', '● Let me look.', '  ⎿  OAuth token revoked · Please run /login', ...BOX])).toBe(true)
+  })
+
+  it('says it with lines of a todo list or a tall box between the error and the foot of the screen (S2)', () => {
+    const todo = Array.from({ length: SIGN_IN_FOOT_LINES }, (_, i) => `x line ${i}`)
+    expect(after(['❯ hi', '  ⎿  Login expired · Please run /login', '', '', ...BOX.slice(1, 3), ...todo.map(() => '  '), ...BOX.slice(3)])).toBe(true)
+  })
+
+  it('says it for Codex when its access ran out mid-session, and not for the words quoted in a reply', () => {
+    const composer = ['', '› ', '', '  100% context left · ? for shortcuts']
+    expect(after(['› Fix the test.', '', '■ Your access token could not be refreshed because your refresh', '  token has expired. Please log out and sign in again.', ...composer], 'codex')).toBe(true)
+    expect(after(['› Fix the test.', '', '■ Your access token could not be refreshed. Please log out and sign in again.', ...composer], 'codex')).toBe(true)
+    expect(after(['› Fix the test.', '', '• Your access token could not be refreshed, it said.', ...composer], 'codex')).toBeUndefined()
+    expect(after(['› Fix the test.', '', '■ Your authentication session could not be refreshed automatically.', '  Please log out and sign in again.', ...composer], 'codex')).toBe(true)
+    // The words in a diff or a file shown, with a reply under it: the last block is the reply's.
+    expect(after(['› Fix the test.', '', '• Edited src/main/limitLook.ts', '  91 // "Your access token could not be refreshed …"', '  92 // ending "… sign in again."', '', '• Done.', ...composer], 'codex')).toBeUndefined()
+    // Quoted in the middle of a reply, more of it under: the words do not lead the block.
+    expect(after(['› Fix the test.', '', '• The CLI says: Your access token could not be refreshed. Please sign in again.', ...composer], 'codex')).toBeUndefined()
+  })
+
+  it('says nothing for the sign-in screen a /login typed by hand brings up: the sign-in is the user\'s own', () => {
+    const { t, start } = setup()
+    t.agentState = 'busy'
+    t.out += t.frame()
+    lookForLimit(t.io(), 't', start, 0)
+    t.agentState = 'idle'
+    t.out += t.frame()
+    expect(noteEnteredLine(t.io(), 't', start, '/login', t.io().end('t'), 0)).toBeNull()
+    expect(start).toMatchObject({ turned: false })
+    t.out += paint([' Claude Code can be used with your Claude subscription or billed based on API usage.', '', ' Select login method:', '', ' ❯ 1. Claude account with subscription · Pro, Max, Team, or Enterprise', '   2. Anthropic Console account · API usage billing'])
+    expect(lookForLimit(t.io(), 't', start, 0).signIn).toBeUndefined()
+    // Codex's /logout, the same.
+    const codex = setup({ agent: 'codex' })
+    codex.start.turned = true
+    codex.start.turnedAt = 0
+    expect(noteEnteredLine(codex.t.io(), 't', codex.start, '/logout', 10, 0)).toBeNull()
+    expect(codex.start.turnedAt).toBeUndefined()
+  })
+
+  it("reads a /login or /logout cut short for the CLI's completion, or recalled from its history, as the user's own (review V2)", () => {
+    for (const line of ['/login', '/logout', '/lo', '/log', '/logi', '/logo', '/LOGIN', '/login --console']) expect(signsInByHand(line)).toBe(true)
+    for (const line of ['', '/l', '/model', '/loop', '/logs', 'login', 'Fix the login page']) expect(signsInByHand(line)).toBe(false)
+    const { t, start } = setup()
+    start.turned = true
+    start.turnedAt = 0
+    expect(noteEnteredLine(t.io(), 't', start, '/lo', 10, 0)).toBeNull()
+    expect(start.turnedAt).toBeUndefined()
+  })
+
+  it("says it under Claude Code's line at a turn's end, a failed turn's too (review R1)", () => {
+    expect(after(['❯ Build the login page.', EXPIRED, '', '✻ Crunched for 0s · done 1:21 AM', ...BOX])).toBe(true)
+    expect(after(['❯ Build the login page.', EXPIRED, '', '✻ Worked for 12s · done 1:21 AM, and a long row a narrow screen', '  wraps', ...BOX])).toBe(true)
+    // The line alone, under a reply that only quotes the words: nothing.
+    expect(after(['❯ hi', '● It says: Please run /login. Shall I?', '', '✻ Crunched for 0s · done 1:21 AM', ...BOX])).toBeUndefined()
+  })
+
+  it('says nothing once the agent has exited, nor for agy', () => {
+    const { t, start } = setup()
+    t.agentState = 'busy'
+    t.out += t.frame()
+    lookForLimit(t.io(), 't', start, 0)
+    t.out += CLAUDE_EXPIRED
+    expect(lookForLimit(t.io(), 't', { ...start, ended: true }, 0).signIn).toBeUndefined()
+    expect(lookForLimit(t.io(), 't', { ...start, agent: 'agy' }, 0).signIn).toBeUndefined()
   })
 })

@@ -37,6 +37,7 @@ import App from '../../src/renderer/src/App'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
 import { _resetLimitWatchForTest, UNSETTLED_LOOKS } from '../../src/renderer/src/lib/limitWatch'
 import { _resetStopReportsForTest } from '../../src/renderer/src/lib/swarmStopReports'
+import { showBootSplash, bootSplash, SPLASH_ID, MIN_SHOWN_MS, FADE_MS } from '../../src/renderer/src/lib/bootSplash'
 
 const LIMIT_ROWS = ['❯ Build the login page.', "  ⎿  You've hit your session limit · resets 3pm (America/New_York)", '', '─'.repeat(80), '❯ ', '─'.repeat(80)]
 const LIMIT_SCREEN = `\x1b[H\x1b[2J${LIMIT_ROWS.map((r, i) => `\x1b[${i + 1};1H${r}`).join('')}`
@@ -75,7 +76,7 @@ function accountsBridge(limitLook: ReturnType<typeof vi.fn>) {
 const view = (n: number) => ({ accounts: Array.from({ length: n }, (_, i) => ({ id: `acc_${i}`, agent: 'claude', label: `a${i}`, autoOffer: true, order: i })) as never, preferred: {}, chooser: true, hidden: {}, integrationConnected: true, importAvailable: false, drift: [], advice: { stopFailureHooks: [], authOverrides: [] }, home: '/h' })
 const TERM = { id: 't1', name: 'Claude Code', color: '', shellType: 'gitbash' as const, cwd: '/repo', fontSize: 13, theme: 'dark', fontFamily: 'mono', agentCommand: 'claude', agentAccountId: 'acc_0' }
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)) })
-const RESET = { terminals: [], swarmAgents: [], activeTerminalId: null, accountSwitch: null, relaunching: {}, accountsView: null, limitBanners: [], accountMenu: null, switchRuns: {}, queuedSwitches: {}, swarmRestarts: [] }
+const RESET = { terminals: [], swarmAgents: [], activeTerminalId: null, accountSwitch: null, signInSheet: null, relaunching: {}, accountsView: null, limitBanners: [], accountMenu: null, switchRuns: {}, queuedSwitches: {}, swarmRestarts: [] }
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -224,5 +225,47 @@ describe('App: what the 2 s loop wires around the look', () => {
     act(() => { useTerminalStore.setState({ relaunching: {} } as never) })
     await tick()
     expect(limitLook).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('App: a sign-in that ran out mid-conversation (1.64.7)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('opens the sign-in sheet for the terminal\'s own account, once, from the look main answered', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const EXPIRED = { ...NONE, status: { status: 'blocked', summary: 'Session expired — re-authenticate required' }, signIn: true }
+    const limitLook = vi.fn(async () => ({ success: true, data: EXPIRED }))
+    await ticks(LIMIT_SCREEN, limitLook, 2)
+    expect(useTerminalStore.getState().signInSheet).toMatchObject({ accountId: 'acc_0', doneLabel: 'Continue the conversation on a0' })
+    expect(typeof useTerminalStore.getState().signInSheet?.then).toBe('function')
+  })
+})
+
+describe('App: the launch splash goes once the session is loaded (1.64.7)', () => {
+  afterEach(() => { bootSplash()?.dismiss() })
+
+  it('tells the splash the app is ready when the session arrives', async () => {
+    showBootSplash(300)
+    const api = bridge('')
+    accountsBridge(vi.fn(async () => ({ success: true, data: NONE })))
+    render(<App />)
+    await settle()
+    expect(api.loadSession).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(MIN_SHOWN_MS + FADE_MS + 50) })
+    expect(document.getElementById(SPLASH_ID)).toBeNull()
+  })
+
+  it('and when the session failed to load, the launch goes on, says why in the log, and the splash still goes', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    showBootSplash(300)
+    const api = bridge('')
+    api.loadSession.mockImplementation(async () => { throw new Error('ipc') })
+    accountsBridge(vi.fn(async () => ({ success: true, data: NONE })))
+    render(<App />)
+    await settle()
+    await act(async () => { await vi.advanceTimersByTimeAsync(MIN_SHOWN_MS + FADE_MS + 50) })
+    expect(document.getElementById(SPLASH_ID)).toBeNull()
+    expect(logged).toHaveBeenCalledWith('[session] restore failed:', expect.any(Error))
+    logged.mockRestore()
   })
 })

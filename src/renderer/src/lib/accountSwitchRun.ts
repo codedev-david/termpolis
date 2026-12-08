@@ -223,6 +223,149 @@ export interface StartOptions {
   confirmed?: boolean
 }
 
+/**
+ * A sign-in that ran out during a turn (1.64.7, limitWatch.ts noteSignIn): the sign-in sheet opens for the
+ * terminal's own account, and once it is signed in again the agent is relaunched on it in this terminal,
+ * resuming the conversation (a switch onto the account it is on, which main allows for it). Nothing opens
+ * over another sign-in sheet, a switch dialog, or a switch already running here; nor for a swarm worker, whose
+ * stops go to its conductor. With the window in the background, an OS notification opens it instead.
+ * The sign-in itself is the user's: Termpolis types no answer into a sign-in screen (R10).
+ *
+ * False when nothing could be offered now: the caller asks again on its next look. True when the terminal is in an
+ * offer: a sign-in that runs out runs out in every terminal on that account at once, and they share one offer (`offers`):
+ * one sheet, or one notification while the window is in the background, and once the account is signed in every one of
+ * them goes on, with no second sign-in. A sheet cancelled is the answer for all of them: none is offered again until its
+ * screen has moved on (limitWatch.ts noteSignIn). A notification left unclicked opens the sheet when the window is next
+ * focused; one clicked after the offer was answered opens nothing.
+ */
+interface SignInOffer {
+  /** The terminals that asked, each relaunched on the account once it is signed in (if still on it then). */
+  terminals: Set<string>
+  /** The notification was shown: the background tells one, not one per terminal. */
+  notified?: boolean
+  /** The sheet this offer opened, while it is open: a sheet for the account the user opened is not this offer's. */
+  sheet?: () => void
+  /** Waiting for another sheet or a switch dialog to close, to open then (review V1). */
+  waiting?: boolean
+}
+const offers = new Map<string, SignInOffer>()
+
+/** Is this terminal still where an offer for `accountId` found it: on that account, no swarm worker, its agent's? */
+function stillOn(terminalId: string, accountId: string): boolean {
+  const s = store()
+  const terminal = s.terminals.find((t) => t.id === terminalId)
+  const row = s.accountsView?.accounts.find((r) => r.id === accountId)
+  return !!terminal && !terminal.isSwarm && !!row && terminal.agentAccountId === accountId && terminalAgent(terminal) === row.agent
+}
+
+export function offerSignInAgain(terminalId: string, accountId: string, deps: {
+  focused: () => boolean
+  notify: (title: string, body: string, onClick: () => void) => void
+  /** Calls `fn` once, the next time the window is focused. */
+  onFocus?: (fn: () => void) => void
+  run?: RunDeps
+}): boolean {
+  const s = store()
+  const terminal = s.terminals.find((t) => t.id === terminalId)
+  const row = s.accountsView?.accounts.find((r) => r.id === accountId)
+  if (!terminal || !row || !stillOn(terminalId, accountId)) return false
+  const existing = s.switchRuns[terminalId]
+  if (existing && (existing.status === 'checking' || existing.status === 'running')) return false
+  const offer = offers.get(accountId)
+  if (s.signInSheet?.accountId === accountId) {
+    // This offer's sheet: the terminal goes on with it. The user's own sheet for the account: asked again once it closes.
+    if (!offer?.sheet || s.signInSheet.then !== offer.sheet) return false
+    offer.terminals.add(terminalId)
+    return true
+  }
+  if (s.signInSheet || s.accountSwitch) return false
+  const runDeps = deps.run ?? liveRunDeps()
+  const mine: SignInOffer = offer ?? { terminals: new Set<string>() }
+  offers.set(accountId, mine)
+  mine.terminals.add(terminalId)
+  // Signed in just now: no check is run for it (main refuses one for a profile a live terminal runs on, and the
+  // account list may not have caught up with the sign-in yet).
+  const resume = (id: string): void => {
+    if (stillOn(id, accountId)) void startSwitch(id, accountId, { reason: 'signed in again', confirmed: true, known: { kind: 'signed-in', email: null } }, runDeps)
+  }
+  const open = (): void => {
+    const now = store()
+    // Answered already (signed in, or the sheet cancelled): nothing opens.
+    if (offers.get(accountId) !== mine) return
+    // A sheet or a switch dialog is up (another account's offer, the limit chooser): nothing opens over it, and the offer
+    // opens once it is closed. A notification and a focus are each spent once: an offer that only gave way would be
+    // left with no way to open, its terminals never asked again (review V1).
+    if (now.signInSheet || now.accountSwitch) {
+      openOnceClear()
+      return
+    }
+    // A notification clicked late: the terminals may have been moved to another account since.
+    if (![...mine.terminals].some((id) => stillOn(id, accountId))) {
+      offers.delete(accountId)
+      return
+    }
+    const done = (): void => {
+      if (offers.get(accountId) === mine) offers.delete(accountId)
+      for (const id of mine.terminals) resume(id)
+    }
+    mine.sheet = done
+    now.openSignInSheet(accountId, done, {
+      doneLabel: `Continue the conversation on ${row.label}`,
+      cancelled: () => { if (offers.get(accountId) === mine) offers.delete(accountId) },
+      // Another sheet opened over this one (a swarm's offer, a launch that needs a sign-in): neither signed in nor
+      // cancelled, so it opens again once the way is clear (review S-b).
+      // One for the same account (a queued switch onto it, a launch) is the same sign-in: the offer goes on with it, its
+      // terminals resumed and the new sheet's own work done once it signed in, rather than asking for a second sign-in.
+      replaced: (next) => {
+        if (offers.get(accountId) !== mine) return
+        mine.sheet = undefined
+        if (next.accountId !== accountId) return openOnceClear()
+        const then = (): void => { next.then?.(); done() }
+        const cancelled = (): void => {
+          next.cancelled?.()
+          if (offers.get(accountId) === mine) offers.delete(accountId)
+        }
+        mine.sheet = then
+        useTerminalStore.setState({ signInSheet: { ...store().signInSheet!, then, cancelled } })
+      },
+    })
+  }
+  const openOnceClear = (): void => {
+    if (mine.waiting) return
+    mine.waiting = true
+    const stop = useTerminalStore.subscribe((st) => {
+      if (offers.get(accountId) !== mine) {
+        mine.waiting = false
+        stop()
+      } else if (!st.signInSheet && !st.accountSwitch) {
+        mine.waiting = false
+        stop()
+        // After the store's change is done: a sheet's close comes before its done or cancel, which may answer this offer.
+        setTimeout(() => {
+          if (deps.focused()) open()
+          else (deps.onFocus ?? onNextFocus)(open)
+        }, 0)
+      }
+    })
+  }
+  if (deps.focused()) open()
+  else if (!mine.notified) {
+    mine.notified = true
+    deps.notify(`${row.label} needs signing in again`, `${ACCOUNT_AGENT_LABEL[row.agent]} in "${terminal.name}" asks for a sign-in. Sign in and the conversation goes on.`, open)
+    ;(deps.onFocus ?? onNextFocus)(open)
+  }
+  return true
+}
+
+function onNextFocus(fn: () => void): void {
+  window.addEventListener('focus', fn, { once: true })
+}
+
+/** Forgets every offer (tests). */
+export function __resetSignInOffers(): void {
+  offers.clear()
+}
+
 function put(run: SwitchRun): void {
   store().putSwitchRun(run)
 }

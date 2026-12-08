@@ -552,7 +552,7 @@ function turnEndLimit(rows: readonly string[], box: number): string | null {
 
 /** The last row above Claude Code's line at a turn's end (TURN_END) that ends on row `end`, past the
  *  blank rows between them; `end` itself where no such line ends there. */
-function aboveTurnEnd(rows: readonly string[], end: number): number {
+export function aboveTurnEnd(rows: readonly string[], end: number): number {
   let start = end
   while (start > 0 && /^ {2}[^\s⎿]/.test(rows[start])) start--
   if (!TURN_END.test(runTogether(rows.slice(start, end + 1)))) return end

@@ -182,6 +182,13 @@ beforeAll(async () => {
   vi.resetModules()
   await import('../../src/main/index')
   await settle()
+  // Startup's own work is no hot path: the model catalog's first look (1.64.7: each agent found by a stat of every
+  // PATH folder, on the thread pool) ends in the catalog's write, which must not land inside the first measurement.
+  const fs = await import('fs')
+  const path = await import('path')
+  const catalog = path.join(H.userData, 'model-catalog.json')
+  for (let i = 0; i < 400 && !fs.existsSync(catalog); i++) await new Promise<void>((r) => setTimeout(r, 50))
+  await settle()
 }, 240_000)
 afterAll(async () => {
   uninstall()

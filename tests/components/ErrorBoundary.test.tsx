@@ -2,6 +2,7 @@ import React from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ErrorBoundary } from '../../src/renderer/src/components/ErrorBoundary/ErrorBoundary'
+import { showBootSplash, bootSplash, SPLASH_ID } from '../../src/renderer/src/lib/bootSplash'
 
 // Suppress React error boundary console output during tests
 beforeEach(() => {
@@ -26,6 +27,19 @@ describe('ErrorBoundary', () => {
       </ErrorBoundary>
     )
     expect(screen.getByText('Child rendered OK')).toBeInTheDocument()
+  })
+
+  it('takes the launch splash away at once, so the error is never hidden behind it (1.64.7)', () => {
+    showBootSplash(300)
+    expect(document.getElementById(SPLASH_ID)).not.toBeNull()
+    render(
+      <ErrorBoundary>
+        <ThrowingChild shouldThrow={true} />
+      </ErrorBoundary>
+    )
+    expect(screen.getByText('Something went wrong')).toBeInTheDocument()
+    expect(document.getElementById(SPLASH_ID)).toBeNull()
+    expect(bootSplash()).toBeNull()
   })
 
   it('shows fallback UI when a child throws', () => {

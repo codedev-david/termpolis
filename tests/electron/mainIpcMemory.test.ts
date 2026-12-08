@@ -20,12 +20,12 @@ import { NOTES_MANIFEST_FILE } from '../../src/main/claudeNotesIngest'
 // Harness
 // ---------------------------------------------------------------------------
 const ipcHandlers = new Map<string, Function>()
-const mockWebContents = { send: vi.fn(), executeJavaScript: vi.fn() }
+const mockWebContents = { send: vi.fn(), executeJavaScript: vi.fn(), once: vi.fn() }
 const mockMainWindow = {
   minimize: vi.fn(), maximize: vi.fn(), unmaximize: vi.fn(),
   isMaximized: vi.fn(), isMinimized: vi.fn(() => false),
   restore: vi.fn(), focus: vi.fn(), close: vi.fn(), on: vi.fn(),
-  loadURL: vi.fn(), loadFile: vi.fn(), webContents: mockWebContents,
+  loadURL: vi.fn(), loadFile: vi.fn(), webContents: mockWebContents, setProgressBar: vi.fn(),
 }
 function MockBrowserWindow() { return mockMainWindow }
 MockBrowserWindow.prototype = {}
@@ -447,6 +447,9 @@ let auditInit: unknown[] | undefined
 let onBeforeQuit: (() => void) | undefined
 /** index.ts's 'startup:painted' listener (the renderer's first frame), captured for the same reason. */
 let onStartupPainted: ((e: unknown, report: unknown) => void) | undefined
+/** The window's taskbar busy bar and the page listeners index.ts set when it made the window, captured for the same reason. */
+let busyAtStart: unknown[][] = []
+let pageOnce: [string, () => void][] = []
 
 beforeAll(async () => {
   vi.resetModules()
@@ -454,6 +457,8 @@ beforeAll(async () => {
   auditInit = mneme.initMemoryAudit.mock.calls[0]
   onBeforeQuit = ((await import('electron')) as any).app.on.mock.calls.find((c: unknown[]) => c[0] === 'before-quit')?.[1]
   onStartupPainted = ((await import('electron')) as any).ipcMain.on.mock.calls.find((c: unknown[]) => c[0] === 'startup:painted')?.[1]
+  busyAtStart = mockMainWindow.setProgressBar.mock.calls.slice()
+  pageOnce = (mockWebContents.once.mock.calls as unknown as [string, () => void][]).slice()
   // Same post-reset registry index.ts loaded from — a statically imported ledger would be a
   // different module object holding a different Map.
   recalls = await import('../../src/main/recallLedger')
@@ -1310,6 +1315,35 @@ describe('brain:export', () => {
 })
 
 describe('startup:painted', () => {
+  // 1.64.7: Windows' busy bar on the taskbar button from the window's creation to the page's first frame,
+  // so a launch the computer's security software holds for a minute never looks like a dead window.
+  const onWebContents = (event: string) => pageOnce.find((c) => c[0] === event)?.[1]
+  const win = process.platform === 'win32'
+
+  it('shows the busy bar on Windows from the creation of the window, and nowhere else', () => {
+    expect(pageOnce.map((c) => c[0])).toEqual(expect.arrayContaining(['did-finish-load', 'did-fail-load', 'render-process-gone']))
+    expect(busyAtStart).toEqual(win ? [[2, { mode: 'indeterminate' }]] : [])
+  })
+
+  it('takes the busy bar down at the first paint, once the page loaded, when it fails to load, or when its process goes', () => {
+    for (const end of [
+      () => onStartupPainted!({}, { script: 300, paint: 500 }),
+      () => onWebContents('did-finish-load')!(),
+      () => onWebContents('did-fail-load')!(),
+      () => onWebContents('render-process-gone')!(),
+    ]) {
+      mockMainWindow.setProgressBar.mockClear()
+      end()
+      if (win) expect(mockMainWindow.setProgressBar).toHaveBeenCalledWith(-1, undefined)
+      else expect(mockMainWindow.setProgressBar).not.toHaveBeenCalled()
+    }
+  })
+
+  it('a taskbar that refuses the hint never breaks the launch', () => {
+    mockMainWindow.setProgressBar.mockImplementationOnce(() => { throw new Error('no taskbar') })
+    expect(() => onWebContents('did-fail-load')!()).not.toThrow()
+  })
+
   it('starts loading the persisted code graphs once the window has painted (they no longer block the first frame)', () => {
     expect(onStartupPainted).toBeTypeOf('function')
     onStartupPainted!({}, { script: 300, paint: 500 })

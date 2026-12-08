@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import * as Sentry from '@sentry/react'
+import { bootSplash } from '../../lib/bootSplash'
 
 interface Props {
   children: ReactNode
@@ -21,6 +22,8 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    // The launch splash must never hide an error the user has to see.
+    try { bootSplash()?.dismiss() } catch { /* nothing to hide */ }
     console.error('Termpolis ErrorBoundary caught:', error, info.componentStack)
     // Forward to Sentry if DSN is configured; no-op otherwise.
     try {

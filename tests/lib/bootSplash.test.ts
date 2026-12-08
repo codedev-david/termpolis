@@ -1,0 +1,199 @@
+// The 1.64.7 launch splash: "Termpolis" over "City of Terminals" from the first frame until the app has
+// its session, with a line that says why when the launch was held by the computer's security software.
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import {
+  showBootSplash, bootSplash, SPLASH_ID, HELD_MS, MIN_SHOWN_MS, HELD_MIN_SHOWN_MS, NOTE_AFTER_MS, HARD_CAP_MS, FADE_MS, NOTE_TEXT,
+  type SplashClock,
+} from '../../src/renderer/src/lib/bootSplash'
+
+/** A hand-driven clock: `advance` runs every timer that falls due, in time order. */
+function fakeClock() {
+  let t = 1000
+  let seq = 0
+  const timers = new Map<number, { at: number; fn: () => void }>()
+  const clock: SplashClock & { advance(ms: number): void; pending(): number } = {
+    now: () => t,
+    setTimeout: (fn, ms) => { const id = ++seq; timers.set(id, { at: t + ms, fn }); return id },
+    clearTimeout: (h) => { timers.delete(h as number) },
+    advance(ms) {
+      const end = t + ms
+      for (;;) {
+        const due = [...timers.entries()].filter(([, v]) => v.at <= end).sort((a, b) => a[1].at - b[1].at)[0]
+        if (!due) break
+        timers.delete(due[0])
+        t = due[1].at
+        due[1].fn()
+      }
+      t = end
+    },
+    pending: () => timers.size,
+  }
+  return clock
+}
+
+const el = () => document.getElementById(SPLASH_ID)
+const noted = () => el()?.classList.contains('bs-noted') ?? false
+const opacity = () => el()?.style.opacity ?? null
+
+beforeEach(() => { bootSplash()?.dismiss() })
+afterEach(() => { bootSplash()?.dismiss(); document.head.innerHTML = ''; document.body.innerHTML = '' })
+
+describe('showBootSplash', () => {
+  it('puts the lettering up over the window, with no Lumopolis', () => {
+    showBootSplash(200, document, fakeClock())
+    const root = el()!
+    expect(root).not.toBeNull()
+    expect(root.getAttribute('aria-hidden')).toBe('true')
+    const imgs = [...root.querySelectorAll('img')]
+    expect(imgs).toHaveLength(2)
+    expect(imgs[0].getAttribute('srcset')).toMatch(/termpolis-mark@1x\.png 1x, .*termpolis-mark@2x\.png 2x/)
+    expect(imgs[1].getAttribute('srcset')).toMatch(/termpolis-tag@1x\.png 1x, .*termpolis-tag@2x\.png 2x/)
+    expect(imgs.every((i) => i.alt === '' && i.draggable === false)).toBe(true)
+    expect(root.querySelector('.bs-rule')).not.toBeNull()
+    expect(root.textContent).toBe(NOTE_TEXT)
+    expect(root.innerHTML.toLowerCase()).not.toContain('lumopolis')
+    const css = document.head.querySelector('style')!.textContent!
+    // A click lands on the splash (which then goes), not on a button it hides.
+    expect(css).not.toMatch(/#boot-splash\{[^}]*pointer-events:none/)
+    expect(css).toContain('prefers-reduced-motion')
+  })
+
+  it('a fast launch: no line, and the splash fades once the app is ready and it has been up long enough', () => {
+    const clock = fakeClock()
+    const s = showBootSplash(300, document, clock)
+    expect(s.held).toBe(false)
+    expect(noted()).toBe(false)
+    clock.advance(100)
+    s.ready()
+    clock.advance(MIN_SHOWN_MS - 100 - 1)
+    expect(opacity()).toBe('')
+    clock.advance(1)
+    expect(opacity()).toBe('0')
+    expect(el()).not.toBeNull()
+    clock.advance(FADE_MS)
+    expect(el()).toBeNull()
+    expect(document.head.querySelector('style')).toBeNull()
+    expect(bootSplash()).toBeNull()
+    expect(clock.pending()).toBe(0)
+  })
+
+  it('an app ready later than the minimum fades at once', () => {
+    const clock = fakeClock()
+    const s = showBootSplash(300, document, clock)
+    clock.advance(MIN_SHOWN_MS + 500)
+    s.ready()
+    clock.advance(0)
+    expect(opacity()).toBe('0')
+  })
+
+  it('a held launch: the line shows from the first frame and the splash stays long enough to read it', () => {
+    const clock = fakeClock()
+    const s = showBootSplash(HELD_MS, document, clock)
+    expect(s.held).toBe(true)
+    expect(noted()).toBe(true)
+    s.ready()
+    clock.advance(HELD_MIN_SHOWN_MS - 1)
+    expect(opacity()).toBe('')
+    clock.advance(1)
+    expect(opacity()).toBe('0')
+  })
+
+  it('a launch just under the held mark is not held', () => {
+    expect(showBootSplash(HELD_MS - 1, document, fakeClock()).held).toBe(false)
+  })
+
+  it('an unknown start time is not taken for a held launch', () => {
+    expect(showBootSplash(Number.NaN, document, fakeClock()).held).toBe(false)
+  })
+
+  it('an app still not ready a few seconds on shows the line anyway', () => {
+    const clock = fakeClock()
+    showBootSplash(300, document, clock)
+    clock.advance(NOTE_AFTER_MS - 1)
+    expect(noted()).toBe(false)
+    clock.advance(1)
+    expect(noted()).toBe(true)
+  })
+
+  it('an app that is never ready: the backstop takes the splash away', () => {
+    const clock = fakeClock()
+    showBootSplash(300, document, clock)
+    clock.advance(HARD_CAP_MS - 1)
+    expect(opacity()).toBe('')
+    clock.advance(1 + FADE_MS)
+    expect(el()).toBeNull()
+  })
+
+  it('a ready after the backstop already started the fade changes nothing', () => {
+    const clock = fakeClock()
+    const s = showBootSplash(300, document, clock)
+    clock.advance(HARD_CAP_MS)
+    expect(opacity()).toBe('0')
+    s.ready()
+    clock.advance(FADE_MS)
+    expect(el()).toBeNull()
+    expect(clock.pending()).toBe(0)
+  })
+
+  it('a second ready is ignored, and a ready after the splash went does nothing', () => {
+    const clock = fakeClock()
+    const s = showBootSplash(300, document, clock)
+    s.ready()
+    s.ready()
+    expect(clock.pending()).toBe(3) // the line, the backstop, one fade
+    s.dismiss()
+    expect(clock.pending()).toBe(0)
+    s.ready()
+    expect(clock.pending()).toBe(0)
+  })
+
+  it('any key or click ends it at once, and stops listening', () => {
+    for (const type of ['keydown', 'click']) {
+      const clock = fakeClock()
+      showBootSplash(300, document, clock)
+      const ev = new Event(type, { cancelable: true, bubbles: true })
+      el()!.dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(false)
+      expect(el()).toBeNull()
+      expect(clock.pending()).toBe(0)
+      // A splash shown later is not ended by the listener of the one before.
+      const next = showBootSplash(300, document, fakeClock())
+      expect(bootSplash()).toBe(next)
+      next.dismiss()
+    }
+  })
+
+  it('dismiss takes it away with no fade, and twice is harmless', () => {
+    const clock = fakeClock()
+    const s = showBootSplash(300, document, clock)
+    s.dismiss()
+    s.dismiss()
+    expect(el()).toBeNull()
+    expect(bootSplash()).toBeNull()
+  })
+
+  it('shown twice: the splash already up is returned and nothing is added', () => {
+    const clock = fakeClock()
+    const a = showBootSplash(300, document, clock)
+    const b = showBootSplash(HELD_MS, document, clock)
+    expect(b).toBe(a)
+    expect(document.querySelectorAll(`#${SPLASH_ID}`)).toHaveLength(1)
+    expect(document.head.querySelectorAll('style')).toHaveLength(1)
+  })
+
+  it('uses the real clock by default', async () => {
+    const s = showBootSplash(300)
+    expect(el()).not.toBeNull()
+    s.dismiss()
+    expect(el()).toBeNull()
+  })
+
+  it('a document with no window still gets the splash, and it still goes', () => {
+    const doc = document.implementation.createHTMLDocument('x')
+    const clock = fakeClock()
+    const s = showBootSplash(300, doc, clock)
+    expect(doc.getElementById(SPLASH_ID)).not.toBeNull()
+    s.dismiss()
+    expect(doc.getElementById(SPLASH_ID)).toBeNull()
+  })
+})

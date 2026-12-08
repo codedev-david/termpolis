@@ -719,6 +719,47 @@ describe('importing ~/.claude/accounts.sh', () => {
   })
 })
 
+describe('1.64.7 guards in the account list', () => {
+  it('ignores a marker for a sign-in that ran out, and one dated in the future', async () => {
+    mainClaude()
+    writeText(join(sb.paths.claudeDir, 'accounts.sh'), SH)
+    for (const d of ['.claude-codedev', '.claude-work']) mkdirSync(join(sb.home, d))
+    await ok(ACCOUNTS_IPC.import, {})
+    const at = Math.floor(clock / 1000) - 60
+    const row = async () => (await list()).accounts.find((a) => a.label === 'codedev')
+    writeText(join(sb.paths.claudeDir, '.limited-codedev'), `${at} authentication_failed\n`)
+    expect((await row())?.limitedOutside).toBeUndefined()
+    writeText(join(sb.paths.claudeDir, '.limited-codedev'), `${at} rate_limit\n`)
+    expect((await row())?.limitedOutside).toBe(at * 1000)
+    // A clock set back, or a hand-edited file: no "out of usage" for longer than the cooldown.
+    writeText(join(sb.paths.claudeDir, '.limited-codedev'), `${Math.floor(clock / 1000) + 600}\n`)
+    expect((await row())?.limitedOutside).toBeUndefined()
+    writeText(join(sb.paths.claudeDir, '.limited-codedev'), `${Math.floor(clock / 1000) + 30}\n`)
+    expect((await row())?.limitedOutside).toBe((Math.floor(clock / 1000) + 30) * 1000)
+  })
+
+  it('drops a checked identity once the profile is signed in to another email, and keeps it otherwise', async () => {
+    mainClaude()
+    const r = await ok<AddAccountResult>(ACCOUNTS_IPC.add, { agent: 'claude', label: 'b', folder: 'new', copy: false })
+    const file = join(sb.home, '.claude-b', '.claude.json')
+    writeJson(file, { oauthAccount: { emailAddress: 'b@example.test' } })
+    checkAnswer = { identity: { email: 'b@example.test', signedIn: true, checkedAt: 1_000_000, source: 'auth-status' } }
+    await ok(ACCOUNTS_IPC.check, { id: r.account.id })
+    const row = async () => (await list()).accounts.find((a) => a.id === r.account.id) as AccountRowView
+    utimesSync(file, 2000, 2000)
+    expect((await row()).identity?.email).toBe('b@example.test')
+    // The slot is rewritten with another login after the check: "b" would run as someone else.
+    writeJson(file, { oauthAccount: { emailAddress: 'someone.else@example.test' } })
+    utimesSync(file, 2000, 2000)
+    const stale = await row()
+    expect(stale.identity).toBeUndefined()
+    expect(stale.lastEmail).toBe('someone.else@example.test')
+    // Rewritten before the check: the check is the newer word and stands.
+    utimesSync(file, 500, 500)
+    expect((await row()).identity?.email).toBe('b@example.test')
+  })
+})
+
 describe('accounts:check ("signed in now")', () => {
   it('asks the agent\'s own CLI and keeps its answer', async () => {
     mainClaude()

@@ -33,6 +33,7 @@ const mockAddAIProfile = vi.fn()
 const mockRemoveAIProfile = vi.fn()
 const mockSetMemoryNotice = vi.fn()
 const mockUpdateTerminal = vi.fn()
+const mockOpenSignInSheet = vi.fn()
 let mockAiProfiles: any[] = []
 let mockAccountsView: any = null
 
@@ -59,6 +60,7 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => ({
         setLaunchingAgent: mockSetLaunchingAgent,
         setMemoryNotice: mockSetMemoryNotice,
         updateTerminal: mockUpdateTerminal,
+        openSignInSheet: mockOpenSignInSheet,
       })),
       setState: vi.fn(),
     },
@@ -133,8 +135,28 @@ describe('AIProfiles', () => {
       await waitFor(() => expect(screen.getByTitle('Gemini / Antigravity CLI not installed — click for setup instructions')).toBeInTheDocument())
       fireEvent.contextMenu(screen.getByText('Gemini / Antigravity CLI').closest('.group') as HTMLElement)
       fireEvent.click(screen.getAllByTestId('launch-on-account')[0])
-      expect(screen.getByTestId('install-hint-id')).toHaveTextContent('gemini')
+      expect(await screen.findByTestId('install-hint-id')).toHaveTextContent('gemini')
       expect((window as any).accounts.launchAccount).not.toHaveBeenCalled()
+    })
+
+    // 1.64.7 guards: never launch on an expired sign-in, or on a profile that holds another account's login.
+    it('sends an expired or wrong-login account to its sign-in, then launches on it, never straight to a terminal', async () => {
+      mockAccountsView = { accounts: [
+        { ...acc('acc_a', 'claude', 'personal'), lastEmail: 'me@home.test', identity: { email: 'me@home.test', signedIn: true, checkedAt: 1, source: 'auth-status' } },
+        { ...acc('acc_w', 'claude', 'work'), lastEmail: 'me@home.test', email: 'me@work.test', identity: { email: 'me@home.test', signedIn: true, checkedAt: 1, source: 'auth-status' } },
+        { ...acc('acc_x', 'claude', 'spare'), limitedOutside: Date.now() - 1000, limitedOutsideEnds: Date.now() + 3_600_000, identity: { email: null, signedIn: false, checkedAt: 1, source: 'sign-in-screen' } },
+      ] }
+      render(<AIProfiles availableShells={defaultShells} />)
+      await waitFor(() => expect((window as any).termpolis.detectAgents).toHaveBeenCalled())
+      fireEvent.contextMenu(screen.getByText('Claude Code').closest('.group') as HTMLElement)
+      const items = screen.getAllByTestId('launch-on-account')
+      expect(items.map((b) => b.textContent)).toEqual(['personal', 'worksigned in as me@home.test · sign in', 'sparesign-in expired · sign in'])
+      expect(screen.queryAllByTestId('launch-on-limited')).toHaveLength(0)
+      fireEvent.click(items[1])
+      await waitFor(() => expect(mockOpenSignInSheet).toHaveBeenCalledWith('acc_w', expect.any(Function), { doneLabel: 'Launch Claude Code on work' }))
+      expect((window as any).accounts.launchAccount).not.toHaveBeenCalled()
+      mockOpenSignInSheet.mock.calls[0][1]()
+      await waitFor(() => expect((window as any).accounts.launchAccount).toHaveBeenCalledWith('claude', 'acc_w'))
     })
 
     it('marks an account that is out of usage in the list, with when it is back, and no other', async () => {
@@ -305,6 +327,35 @@ describe('AIProfiles', () => {
   })
 
   describe('install hint interactions', () => {
+    // 1.64.6: a held `where claude` at startup said Claude Code was missing, and every click showed "Install".
+    it('asks again before showing Install, and launches when the agent turns out to be installed (1.64.7)', async () => {
+      render(<AIProfiles availableShells={defaultShells} />)
+      await waitFor(() => expect(document.querySelectorAll('.fa-circle-xmark').length).toBe(1))
+      mockInstalledAgents = { claude: true, codex: true, gemini: true }
+      fireEvent.click(screen.getByText('Gemini / Antigravity CLI'))
+      await waitFor(() => expect(mockAddTerminal).toHaveBeenCalled())
+      expect(screen.queryByTestId('install-hint')).toBeNull()
+      expect((window as any).termpolis.detectAgents).toHaveBeenCalledTimes(2)
+      await waitFor(() => expect(document.querySelectorAll('.fa-circle-xmark').length).toBe(0))
+    })
+
+    it('shows Install when the second check also fails or throws', async () => {
+      render(<AIProfiles availableShells={defaultShells} />)
+      await waitFor(() => expect(document.querySelectorAll('.fa-circle-xmark').length).toBe(1))
+      ;(window as any).termpolis.detectAgents = vi.fn().mockRejectedValue(new Error('held'))
+      fireEvent.click(screen.getByText('Gemini / Antigravity CLI'))
+      expect(await screen.findByTestId('install-hint-id')).toHaveTextContent('gemini')
+      expect(mockAddTerminal).not.toHaveBeenCalled()
+    })
+
+    it('launches an installed agent without asking again', async () => {
+      render(<AIProfiles availableShells={defaultShells} />)
+      await waitFor(() => expect(document.querySelectorAll('.fa-circle-check').length).toBeGreaterThan(0))
+      fireEvent.click(screen.getByText('Claude Code'))
+      await waitFor(() => expect(mockAddTerminal).toHaveBeenCalled())
+      expect((window as any).termpolis.detectAgents).toHaveBeenCalledTimes(1)
+    })
+
     it('opens install hint when not-installed red X icon is clicked', async () => {
       render(<AIProfiles availableShells={defaultShells} />)
       await waitFor(() => {
@@ -312,7 +363,7 @@ describe('AIProfiles', () => {
       })
       const xButton = document.querySelector('.fa-circle-xmark')!.closest('button')!
       fireEvent.click(xButton)
-      expect(screen.getByTestId('install-hint')).toBeInTheDocument()
+      expect(await screen.findByTestId('install-hint')).toBeInTheDocument()
     })
 
     it('opens install hint when clicking an uninstalled agent name', async () => {
@@ -321,7 +372,7 @@ describe('AIProfiles', () => {
         expect(document.querySelectorAll('.fa-circle-xmark').length).toBeGreaterThan(0)
       })
       fireEvent.click(screen.getByText('Gemini / Antigravity CLI'))
-      expect(screen.getByTestId('install-hint')).toBeInTheDocument()
+      expect(await screen.findByTestId('install-hint')).toBeInTheDocument()
       expect(screen.getByTestId('install-hint-agent')).toHaveTextContent('Gemini / Antigravity CLI')
     })
 
@@ -331,7 +382,7 @@ describe('AIProfiles', () => {
         expect(document.querySelectorAll('.fa-circle-xmark').length).toBeGreaterThan(0)
       })
       fireEvent.click(screen.getByText('Gemini / Antigravity CLI'))
-      expect(screen.getByTestId('install-hint')).toBeInTheDocument()
+      expect(await screen.findByTestId('install-hint')).toBeInTheDocument()
       fireEvent.click(screen.getByText('Close Hint'))
       expect(screen.queryByTestId('install-hint')).not.toBeInTheDocument()
     })

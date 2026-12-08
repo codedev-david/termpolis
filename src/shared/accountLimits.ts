@@ -31,6 +31,10 @@ export interface LimitLook {
   accountId: string | null
   /** A line typed by hand changed its account since: Termpolis doesn't know it. */
   byHand: boolean
+  /** Its sign-in ran out during a turn: the live CLI asks for a sign-in (its sign-in screen, or
+   *  "Please run /login") printed since that turn began, not an old one of a resumed conversation.
+   *  Present only when true (1.64.7). */
+  signIn?: boolean
 }
 
 /** A stop, without when it lifts: a reset time the CLI redraws as a countdown is the same stop. */

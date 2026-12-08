@@ -89,8 +89,30 @@ export function noteLook(terminalId: string, agent: AccountAgent, look: LimitLoo
   return kind === 'limit' ? { kind: 'limit', ctx } : { kind: 'menu', ctx }
 }
 
+/** Terminals whose agent asks for a sign-in that ran out during a turn (1.64.7), with how many looks in a row
+ *  since showed none: one sign-in offer per time it runs out. */
+const signIns = new Map<string, { clear: number }>()
+
+/** Is this look a sign-in that ran out, new since the last offer for this terminal? Main's look says it only
+ *  for a live agent on a turn (limitLook.ts signInSince); a terminal whose account was changed by hand, or that
+ *  main put on no account, has no account to sign in again. */
+export function noteSignIn(terminalId: string, look: LimitLook): boolean {
+  const last = signIns.get(terminalId)
+  if (!look.signIn || !look.live || !look.accountId || look.byHand) {
+    if (last && (look.status.status === 'working' || ++last.clear >= READS_TO_CLEAR)) signIns.delete(terminalId)
+    return false
+  }
+  if (last) {
+    last.clear = 0
+    return false
+  }
+  signIns.set(terminalId, { clear: 0 })
+  return true
+}
+
 /** Terminals closed since the last tick: their stops go with them. */
 export function pruneStops(open: ReadonlySet<string>): void {
+  for (const id of signIns.keys()) if (!open.has(id)) signIns.delete(id)
   for (const id of stops.keys()) if (!open.has(id)) stops.delete(id)
   for (const id of unsure.keys()) if (!open.has(id)) unsure.delete(id)
 }
@@ -141,6 +163,7 @@ export function pruneChooser(s: { accountSwitch: ShowStore['accountSwitch']; ter
 }
 
 export function _resetLimitWatchForTest(): void {
+  signIns.clear()
   stops.clear()
   unsure.clear()
   swarmOffer = null
@@ -338,6 +361,8 @@ export interface WatchDeps {
   onLimit: (note: Exclude<LimitNote, { kind: 'none' }>) => void
   /** The screen the loop judged (its key): a new one starts the count of looks again (UNSETTLED_LOOKS). */
   screen?: string
+  /** A sign-in that ran out during a turn, once per time (noteSignIn): the account to sign in again. */
+  onSignIn?: (terminalId: string, accountId: string) => boolean | void
 }
 
 /**
@@ -355,8 +380,15 @@ export async function watchTerminal(terminalId: string, agent: AccountAgent, vie
   } catch {
     return false
   }
+  // An offer that was not made (another sheet or dialog open, a switch running) is forgotten, and the same still
+  // screen is looked at again on the next tick: it is still the user's to be offered.
+  let again = false
+  if (look.agent === agent && noteSignIn(terminalId, look) && look.accountId && deps.onSignIn?.(terminalId, look.accountId) === false) {
+    signIns.delete(terminalId)
+    again = true
+  }
   const note = noteLook(terminalId, agent, look, deps.now())
-  if (note.kind === 'none') return !unsettled(terminalId, look, deps.screen)
+  if (note.kind === 'none') return !again && !unsettled(terminalId, look, deps.screen)
   unsure.delete(terminalId)
   const row = note.ctx.accountId ? view?.accounts.find((r) => r.id === note.ctx.accountId) : undefined
   if (note.kind === 'limit' && row) {
