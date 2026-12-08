@@ -74,7 +74,7 @@ import '@xterm/xterm/css/xterm.css'
 import { hasHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
-import { pinRoute, type RouteEvent } from '../../lib/messageRoute'
+import { pinRoute, pickRouteModel, modelName, PROXY_PICKABLE, type RouteEvent, type RouteModel } from '../../lib/messageRoute'
 
 interface Props {
   terminalId: string
@@ -588,7 +588,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   // v1.55.0 early re-route: a better-fitting model offered after the session's first prompt.
   const [reroute, setReroute] = useState<RerouteOffer | null>(null)
   // v1.56.0: the model main routed this pane's last message to (lib/messageRoute.ts).
-  const [routeEvent, setRouteEvent] = useState<RouteEvent | null>(null)
+  const [, setRouteEvent] = useState<RouteEvent | null>(null)
+  // v1.64.6: the latest model pick; an earlier proxy pick that answers late must not undo it.
+  const pickSeq = useRef(0)
   // v1.55.0 relay: after a compaction, offer a fresh session started from a handoff note. AUTORELAY (1.63.6): also
   // once main reads RELAY_CONTEXT_TOKENS of context at a clean turn end in this pane's session (main/relayMain.ts,
   // once per session). The offer starts the automatic fresh session (lib/autoRelay.ts) unless Settings turned it off;
@@ -2195,6 +2197,16 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     })
   }, [terminalId])
 
+  // v1.64.6: the API refused the model picked by hand (it runs through the proxy): the session stays on its own.
+  useEffect(() => {
+    return window.termpolis.onRouterPinRefused?.((p) => {
+      if (p?.terminalId !== terminalId) return
+      setLiveModel('')
+      const name = PROXY_PICKABLE.has(p.model) ? modelName(p.model as RouteModel) : 'that model'
+      useTerminalStore.getState().setMemoryNotice?.(`⚠️ The API turned down ${name} for this session, so Claude stays on the model it started with.`)
+    })
+  }, [terminalId])
+
   // The relay's view of this pane (lib/autoRelay.ts): its IO, the relaunch lock a model pick uses, and the model, flags
   // and account Claude runs on here. A Claude started by hand runs on the default profile, so no account is named.
   const relayDeps = () => {
@@ -2508,8 +2520,29 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
               // The "Model…" placeholder is not a choice: leave the picker on what it shows.
               if (!alias) return
               setReroute(null)
-              // A model picked by hand holds: the router stops moving this pane's messages.
-              if (provider === 'claude' && routeEvent) { pinRoute(terminalId); setRouteEvent(null) }
+              // v1.64.6: a Claude session launched through the proxy switches there, from its next message, and keeps
+              // running: no quit and resume. Anything the proxy cannot do falls through to the restart below.
+              const seq = ++pickSeq.current
+              if (provider === 'claude' && PROXY_PICKABLE.has(alias) && typeof window.termpolis.routerPickModel === 'function') {
+                const target = modelName(alias as RouteModel)
+                void pickRouteModel(terminalId, alias).then((viaProxy) => {
+                  // A later pick came first: it decides (and main already holds whatever it set).
+                  if (seq !== pickSeq.current) return
+                  if (!viaProxy) { switchByRestart(alias); return }
+                  setLiveModel(alias)
+                  setRouteEvent(null)
+                  if (routed) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
+                  setMemoryNotice?.(`ℹ️ ${label} runs on ${target} from your next message, with no restart. Claude Code's own status line still names the model it started on.`)
+                })
+                return
+              }
+              switchByRestart(alias)
+            }
+            // The quit-and-resume switch (modelRelaunch.ts), or Claude's in-place `/model` for a session Termpolis did not launch.
+            const switchByRestart = (alias: string): void => {
+              // A model picked by hand holds: the router stops moving this pane's messages, and a model picked earlier
+              // through the proxy is let go, so it cannot rewrite the restarted session's requests.
+              if (provider === 'claude') { pinRoute(terminalId); setRouteEvent(null) }
               if (authoritativeProvider === provider) {
                 // Claim the terminal first: one call both checks and takes it, so two picks
                 // cannot both pass, and a pane remounted mid-switch is refused too.
@@ -2562,7 +2595,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                   pick(e.target.value)
                 }}
                 disabled={relaunchInFlight || !!relaunching}
-                title={`Switch this ${label} agent's model (restarts this terminal's session on the new model and resumes your conversation, when Termpolis launched it; cheaper models save tokens).`}
+                title={`Switch this ${label} agent's model. Claude moves to Opus, Sonnet or Haiku from your next message with no restart when Termpolis's proxy runs it; otherwise the session restarts on the new model and resumes your conversation. Cheaper models save tokens.`}
                 className="text-[10px] font-medium text-[#e0e0e0] bg-[#2d2d2d]/90 hover:bg-[#0e639c] border border-[#3c3c3c] hover:border-[#1177bb] rounded px-1.5 py-1 transition-colors outline-hidden disabled:opacity-60"
               >
                 {relaunchInFlight && (

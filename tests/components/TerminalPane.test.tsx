@@ -2109,6 +2109,106 @@ describe('TerminalPane', () => {
       vi.useRealTimers()
     })
 
+    // v1.64.6: a hand pick runs through the proxy from the next message, with no quit and resume.
+    it('a hand pick the proxy can run switches with no restart; one it cannot falls back to the restart', async () => {
+      vi.useFakeTimers()
+      osSaysShellAlone(false, true)
+      exitPrints(CLAUDE_EXIT_AFTER_A_TURN)
+      const routerPin = vi.fn(async () => ({ success: true }))
+      const routerPickModel = vi.fn(async () => ({ success: true, data: true }))
+      Object.assign((window as any).termpolis, { routerPin, routerPickModel })
+      const updateTerminal = vi.fn()
+      const cmd = `${FLAGS} --model opus`
+      withClaudeTerminal(cmd, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: cmd, routed: { model: 'haiku', effort: 'low', rule: 'lookup', confidence: 0.7 } }], updateTerminal })
+      render(<TerminalPane {...defaultProps} />)
+      fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'sonnet' } })
+      await vi.runAllTimersAsync()
+      expect(routerPickModel).toHaveBeenCalledWith({ terminalId: 'term-1', model: 'sonnet' })
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+      expect(routerPin).not.toHaveBeenCalled()
+      expect(updateTerminal).toHaveBeenCalledWith('term-1', { routed: undefined })
+      expect(mockSetMemoryNotice).toHaveBeenCalledWith(expect.stringContaining('from your next message, with no restart'))
+      expect((screen.getByTestId('model-picker') as HTMLSelectElement).value).toBe('sonnet')
+      // The proxy cannot run it (not launched through it, nothing seen yet): the restart, as before.
+      routerPickModel.mockResolvedValueOnce({ success: true, data: false })
+      fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'haiku' } })
+      await vi.runAllTimersAsync()
+      expect(routerPin).toHaveBeenCalledWith({ terminalId: 'term-1', pinned: true })
+      expect(mockWriteToTerminal.mock.calls).toEqual([...CTRL_C_x3, ['term-1', resumeLine('haiku')]])
+      for (const k of ['routerPin', 'routerPickModel']) delete (window as any).termpolis[k]
+      vi.useRealTimers()
+    })
+
+    it('a failed proxy pick call falls back to the restart', async () => {
+      vi.useFakeTimers()
+      osSaysShellAlone(false, true)
+      exitPrints(CLAUDE_EXIT_AFTER_A_TURN)
+      const routerPickModel = vi.fn(async () => { throw new Error('ipc gone') })
+      Object.assign((window as any).termpolis, { routerPickModel })
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'sonnet' } })
+      await vi.runAllTimersAsync()
+      expect(mockWriteToTerminal.mock.calls).toEqual([...CTRL_C_x3, ['term-1', resumeLine('sonnet')]])
+      delete (window as any).termpolis.routerPickModel
+      vi.useRealTimers()
+    })
+
+    it('fable never goes through the proxy pick (the proxy leaves it alone)', async () => {
+      vi.useFakeTimers()
+      osSaysShellAlone(false, true)
+      exitPrints(CLAUDE_EXIT_AFTER_A_TURN)
+      const routerPickModel = vi.fn(async () => ({ success: true, data: true }))
+      Object.assign((window as any).termpolis, { routerPickModel })
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'fable' } })
+      await vi.runAllTimersAsync()
+      expect(routerPickModel).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal.mock.calls).toEqual([...CTRL_C_x3, ['term-1', resumeLine('fable')]])
+      delete (window as any).termpolis.routerPickModel
+      vi.useRealTimers()
+    })
+
+    it('a proxy pick that answers after a later pick does nothing', async () => {
+      vi.useFakeTimers()
+      osSaysShellAlone(false, true)
+      exitPrints(CLAUDE_EXIT_AFTER_A_TURN)
+      let answer: (v: unknown) => void = () => {}
+      const routerPickModel = vi.fn(() => new Promise((r) => { answer = r }))
+      Object.assign((window as any).termpolis, { routerPickModel, routerPin: vi.fn(async () => ({ success: true })) })
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'sonnet' } })
+      fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'fable' } })
+      await vi.runAllTimersAsync()
+      expect(mockWriteToTerminal.mock.calls).toEqual([...CTRL_C_x3, ['term-1', resumeLine('fable')]])
+      answer({ success: true, data: true })
+      await vi.runAllTimersAsync()
+      expect(mockSetMemoryNotice).not.toHaveBeenCalledWith(expect.stringContaining('with no restart'))
+      expect((screen.getByTestId('model-picker') as HTMLSelectElement).value).toBe('fable')
+      for (const k of ['routerPin', 'routerPickModel']) delete (window as any).termpolis[k]
+      vi.useRealTimers()
+    })
+
+    it('a refused hand-picked model is named to this pane only', () => {
+      const feed: { send?: (p: unknown) => void } = {}
+      const off = vi.fn()
+      ;(window as any).termpolis.onRouterPinRefused = vi.fn((cb: (p: unknown) => void) => { feed.send = cb; return off })
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      const { unmount } = render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.({ terminalId: 'other', model: 'opus' }))
+      act(() => feed.send?.(null))
+      expect(mockSetMemoryNotice).not.toHaveBeenCalled()
+      act(() => feed.send?.({ terminalId: 'term-1', model: 'opus' }))
+      expect(mockSetMemoryNotice).toHaveBeenLastCalledWith(expect.stringContaining('turned down Opus for this session'))
+      act(() => feed.send?.({ terminalId: 'term-1', model: '' }))
+      expect(mockSetMemoryNotice).toHaveBeenLastCalledWith(expect.stringContaining('turned down that model'))
+      unmount()
+      expect(off).toHaveBeenCalled()
+      delete (window as any).termpolis.onRouterPinRefused
+    })
+
     it('a Claude pane ignores a Codex route (v1.58.0)', () => {
       const feed: { send?: (e: unknown) => void } = {}
       Object.assign((window as any).termpolis, { onRouterMessage: vi.fn((cb: (e: unknown) => void) => { feed.send = cb; return () => {} }) })

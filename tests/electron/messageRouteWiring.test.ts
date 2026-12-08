@@ -67,6 +67,16 @@ describe('the supervisor keeps the routes', () => {
   })
   afterEach(() => { stopProxy(); _resetProxyForTest(); vi.useRealTimers() })
 
+  it('a model picked by hand is posted marked manual, and replayed so (v1.64.6)', async () => {
+    startProxy({ port: 7504 })
+    setProxyRoute('m1', 'haiku', null, true, true)
+    expect(routesOf(children[0])).toEqual([{ kind: 'route', terminal: 'm1', family: 'haiku', effort: null, on: true, manual: true }])
+    stopProxy()
+    startProxy({ port: 7504 })
+    expect(JSON.stringify(children[children.length - 1].posted)).toContain('"manual":true')
+    setProxyRoute('m1', null)
+  })
+
   it('posts a route to the child and replays the table to a respawned one', async () => {
     setProxyRoute('early', 'opus') // before any child: kept for its init
     startProxy({ port: 7501 })

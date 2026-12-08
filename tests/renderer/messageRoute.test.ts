@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
-  getRouterMode, setRouterMode, applyRouterSettings, modelName, routeChipText, routeChipTitle, teachRoute, pinRoute,
+  getRouterMode, setRouterMode, applyRouterSettings, modelName, routeChipText, routeChipTitle, teachRoute, pinRoute, pickRouteModel,
   ROUTER_MODE_KEY, DEFAULT_ROUTER_MODE, ROUTER_MODES, type RouteEvent,
 } from '../../src/renderer/src/lib/messageRoute'
 
@@ -116,5 +116,24 @@ describe('teaching and pinning', () => {
     api.routerLearn = undefined
     api.routerPin = undefined
     expect(() => { teachRoute(ev(), 'keep'); pinRoute('t1') }).not.toThrow()
+  })
+})
+
+describe('pickRouteModel (v1.64.6)', () => {
+  it('asks main only for a model the proxy rewrites, and is true only on its yes', async () => {
+    const pick = vi.fn(async () => ({ success: true, data: true }))
+    api.routerPickModel = pick
+    expect(await pickRouteModel('t1', 'fable')).toBe(false)
+    expect(pick).not.toHaveBeenCalled()
+    expect(await pickRouteModel('t1', 'opus')).toBe(true)
+    expect(pick).toHaveBeenCalledWith({ terminalId: 't1', model: 'opus' })
+    pick.mockResolvedValueOnce({ success: true, data: false })
+    expect(await pickRouteModel('t1', 'haiku')).toBe(false)
+    pick.mockResolvedValueOnce({ success: false } as never)
+    expect(await pickRouteModel('t1', 'haiku')).toBe(false)
+    api.routerPickModel = vi.fn(async () => { throw new Error('x') })
+    expect(await pickRouteModel('t1', 'sonnet')).toBe(false)
+    api.routerPickModel = undefined
+    expect(await pickRouteModel('t1', 'sonnet')).toBe(false)
   })
 })

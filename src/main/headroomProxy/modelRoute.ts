@@ -62,7 +62,9 @@ export const DEFAULT_MODEL_IDS: Readonly<Record<RouteFamily, string>> = {
 const ROUTE_FAMILIES: readonly ModelFamily[] = ['opus', 'sonnet', 'haiku']
 
 /** What a terminal's (or a subagent's) requests run on. null fields leave the request's own. */
-export interface RouteTarget { family: RouteFamily | null; effort: EffortLevel | null }
+/** manual (v1.64.6): a model the user picked by hand. Its requests keep the effort they ask for, are never raised
+ *  for struggling, and the subagents that inherit the session's model move with it, as after a restart on it. */
+export interface RouteTarget { family: RouteFamily | null; effort: EffortLevel | null; manual?: boolean }
 type AgentTarget = RouteTarget & { off?: boolean }
 
 /** A subagent's task, for main to route. */
@@ -110,11 +112,12 @@ function capped<K, V>(m: Map<K, V>, k: K, v: V): void {
 /** Route a terminal's main requests to `family` and `effort` until told otherwise. Both null with `on`
  *  keeps the terminal routed with nothing to change (struggling can still raise its effort, its
  *  subagents are still routed); both null without it stops routing the terminal. */
-export function setRoute(terminal: unknown, family: unknown, effort?: unknown, on?: unknown): void {
+export function setRoute(terminal: unknown, family: unknown, effort?: unknown, on?: unknown, manual?: unknown): void {
   if (typeof terminal !== 'string' || !TERMINAL_RE.test(terminal)) return
   const f = isRouteFamily(family) ? family : null
   const e = isEffort(effort) ? effort : null
-  if (f || e || on === true) routes.set(terminal, { family: f, effort: e })
+  if (manual === true && f) routes.set(terminal, { family: f, effort: null, manual: true })
+  else if (f || e || on === true) routes.set(terminal, { family: f, effort: e })
   else routes.delete(terminal)
 }
 
@@ -317,7 +320,12 @@ export function planRequest(body: string, headers: Record<string, string | strin
   let target: RouteTarget | undefined
   const agent = !main && key > 0
   if (main) target = routes.get(terminal)
-  else if (agent) {
+  else if (agent && routes.get(terminal)?.manual) {
+    // A model picked by hand: a subagent on the session's own model moves with it; one that names its own model
+    // keeps it. Nothing to ask main.
+    const r = routes.get(terminal) as RouteTarget
+    if (asked === mains.get(terminal)?.family) target = { family: r.family, effort: null, manual: true }
+  } else if (agent) {
     const id = `${terminal}:${key}`
     const a = agents.get(id)
     if (a === undefined && asker && conv?.task && routes.has(terminal)) {
@@ -341,9 +349,9 @@ export function planRequest(body: string, headers: Record<string, string | strin
   }
   // The effort: the route's, raised while tool calls keep failing; nothing to write when it is the level
   // the request runs at anyway.
-  const level = escalation(terminal, conv, body.length)
+  const level = target.manual ? 0 : escalation(terminal, conv, body.length)
   const have = effortOrDefault(used, askedEffort)
-  const base: EffortLevel = target.effort ?? (used === asked ? have : effortOrDefault(used, null))
+  const base: EffortLevel = target.effort ?? (used === asked || target.manual ? have : effortOrDefault(used, null))
   const want = level > 0 ? bumpEffort(base, level, ESCALATE_CAP) : base
   let effortChanged = false
   if (want !== have && !refusedEffort.has(terminal)) {

@@ -107,6 +107,20 @@ export function teachRoute(e: RouteEvent, label: RouteLabel): void {
   } catch { /* API unavailable */ }
 }
 
+/** Claude models the proxy can run a pane's messages on (modelRoute.ts); fable it leaves alone. */
+export const PROXY_PICKABLE: ReadonlySet<string> = new Set(['opus', 'sonnet', 'haiku'])
+
+/** v1.64.6: a model picked by hand, run by the proxy from the pane's next message, with no restart. true when main
+ *  took it; false when it cannot (not launched through a healthy proxy, a model it does not rewrite, no request seen
+ *  yet) or the call failed: then the caller restarts the agent on the model. */
+export async function pickRouteModel(terminalId: string, model: string): Promise<boolean> {
+  if (!PROXY_PICKABLE.has(model)) return false
+  try {
+    const res = await window.termpolis.routerPickModel?.({ terminalId, model })
+    return res?.success === true && res.data === true
+  } catch { return false }
+}
+
 /** The user picked this pane's model by hand: the router leaves it alone from now on. */
 export function pinRoute(terminalId: string): void {
   try {

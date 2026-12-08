@@ -90,6 +90,14 @@ const api: TermpolisAPI = {
   },
   routerConfigure: (opts: { mode?: string; tuning?: unknown }) => ipcRenderer.invoke('router:configure', opts),
   routerPin: (opts: { terminalId: string; pinned?: boolean }) => ipcRenderer.invoke('router:pin', opts),
+  /** v1.64.6: run this pane's next messages on `model` through the proxy; data false = restart the agent instead. */
+  routerPickModel: (opts: { terminalId: string; model: string }) => ipcRenderer.invoke('router:pick-model', opts),
+  /** v1.64.6: the API refused the model picked by hand (routerPickModel). */
+  onRouterPinRefused: (cb: (p: { terminalId: string; model: string }) => void) => {
+    const handler = (_e: unknown, p: { terminalId: string; model: string }) => cb(p)
+    ipcRenderer.on('router:pin-refused', handler)
+    return () => ipcRenderer.removeListener('router:pin-refused', handler)
+  },
   routerLearn: (opts: { prompt: string; label: string }) => ipcRenderer.invoke('router:learn', opts),
 
   getAvailableShells: () =>

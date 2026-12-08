@@ -38,7 +38,8 @@ const BY_RANK: readonly RouteFamily[] = ['haiku', 'sonnet', 'opus']
 export type { RouteEvent }
 
 /** What a terminal's (or a subagent's) requests run on; a null field leaves the request's own. */
-export interface RoutePick { family: RouteFamily | null; effort: EffortLevel | null }
+/** manual (v1.64.6): picked by hand (pickModel); the proxy keeps the asked effort and moves inheriting subagents. */
+export interface RoutePick { family: RouteFamily | null; effort: EffortLevel | null; manual?: boolean }
 
 export interface RouterDeps {
   classify: (text: string) => Promise<ClassifyResult>
@@ -51,6 +52,8 @@ export interface RouterDeps {
   /** A routed Codex terminal closed: the proxy drops what it kept for it. */
   forgetCodex?: (terminal: string) => void
   notify: (e: RouteEvent) => void
+  /** v1.64.6: the API refused the model the user picked by hand (pickModel); the pane runs on its launch model. */
+  pinRefused?: (terminal: string, family: RouteFamily) => void
   now?: () => number
   budgetMs?: number
   tuning?: () => RouterTuning | undefined
@@ -62,6 +65,8 @@ interface TerminalState {
   refused: Set<RouteFamily>
   auto: boolean
   pinned: boolean
+  /** v1.64.6: the model the user picked by hand that the proxy runs this pane's messages on (pickModel). */
+  manual: RouteFamily | null
   /** v1.57.0: the effort the main requests last ran at; null = the model's default. */
   effort: EffortLevel | null
   /** A route has been sent since the pane was last unrouted. */
@@ -105,7 +110,8 @@ export function isRouterMode(v: unknown): v is RouterMode {
 
 export function setRouterMode(m: unknown): RouterMode {
   if (isRouterMode(m)) mode = m
-  if (mode === 'off' && deps) for (const [id, s] of terminals) { s.sent = false; deps.setRoute(id, null) }
+  // A model picked by hand is the user's, not the router's: it holds whatever the mode.
+  if (mode === 'off' && deps) for (const [id, s] of terminals) if (!s.manual) { s.sent = false; deps.setRoute(id, null) }
   return mode
 }
 
@@ -118,7 +124,7 @@ function isFamily(v: unknown): v is RouteFamily {
 function stateOf(id: string): TerminalState {
   let s = terminals.get(id)
   if (!s) {
-    s = { economy: emptyEconomy(), current: null, refused: new Set(), auto: false, pinned: false, effort: null, sent: false, escalated: 0, last: null, codex: false, codexEffort: null }
+    s = { economy: emptyEconomy(), current: null, refused: new Set(), auto: false, pinned: false, manual: null, effort: null, sent: false, escalated: 0, last: null, codex: false, codexEffort: null }
     terminals.set(id, s)
   }
   return s
@@ -129,8 +135,11 @@ function stateOf(id: string): TerminalState {
 export function registerTerminal(id: unknown, auto: boolean, codex = false): void {
   if (typeof id !== 'string' || !TERMINAL_RE.test(id)) return
   const s = stateOf(id)
+  // A new launch in the pane: a model picked by hand for the last one goes with it.
+  if (s.manual) { s.sent = false; deps?.setRoute(id, null) }
   s.auto = auto
   s.pinned = false
+  s.manual = null
   s.codex = codex
   s.codexEffort = null
 }
@@ -148,8 +157,30 @@ export function forgetTerminal(id: unknown): void {
 export function pinTerminal(id: unknown, pinned = true): void {
   if (typeof id !== 'string' || !TERMINAL_RE.test(id)) return
   const s = stateOf(id)
+  const hadManual = s.manual !== null
   s.pinned = pinned
-  if (pinned) { s.sent = false; deps?.setRoute(id, null) }
+  s.manual = null
+  // Pinned for a restart onto another model: what the proxy last saw is no longer what the session runs on.
+  if (pinned) s.current = null
+  if (pinned || hadManual) { s.sent = false; deps?.setRoute(id, null) }
+}
+
+/**
+ * v1.64.6: the user picked `family` for this pane by hand. When the proxy can run it, the pane is pinned to it
+ * there, from its next message on, and Claude Code keeps running: no restart, nothing written to its settings.
+ * false when it cannot, and the caller restarts the agent on the model instead. It can when the pane was launched
+ * through a healthy proxy (`ready`), is not Codex, and the proxy has already seen one of its main requests on a model
+ * it rewrites (a session started on fable, or not heard from yet, may be on one it leaves alone).
+ */
+export function pickModel(id: unknown, family: unknown, ready: boolean): boolean {
+  if (!deps || !ready || typeof id !== 'string' || !isFamily(family)) return false
+  const s = terminals.get(id)
+  if (!s || s.codex || !s.current || s.refused.has(family)) return false
+  s.pinned = true
+  s.manual = family
+  s.sent = true
+  deps.setRoute(id, { family, effort: null, manual: true })
+  return true
 }
 
 export interface ProxyResultLike {
@@ -171,9 +202,14 @@ export function noteProxyResult(r: ProxyResultLike, now = Date.now()): void {
   const id = r?.terminal
   if (typeof id !== 'string' || !TERMINAL_RE.test(id)) return
   const s = stateOf(id)
-  if (isFamily(r.refused)) s.refused.add(r.refused)
+  if (isFamily(r.refused)) {
+    s.refused.add(r.refused)
+    if (s.manual === r.refused) { s.manual = null; deps?.pinRefused?.(id, r.refused) }
+  }
   // A subagent's context is its own: it says nothing of the session's size or warm caches.
-  if (r.agent || !r.main || !isFamily(r.model)) return
+  if (r.agent || !r.main) return
+  // The session runs on a model the proxy leaves alone (fable): nothing can be picked for it there.
+  if (!isFamily(r.model)) { if (typeof r.model === 'string' && r.model) s.current = null; return }
   const u = r.usage ?? {}
   const ctx = n(u.input_tokens) + n(u.cache_read_input_tokens) + n(u.cache_creation_input_tokens)
   if (ctx > 0) s.economy.ctx = ctx

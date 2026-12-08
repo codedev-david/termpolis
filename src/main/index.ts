@@ -236,7 +236,7 @@ import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setPro
 import { codexHomeRoutes } from './codexLaunch'
 import { readJsonObject } from './agentConfigIO'
 import { claudeLaunchEnv as buildClaudeLaunchEnv, withAutoSubagent, withRouteHeader } from './headroom/shapingEnv'
-import { configureRouter, registerTerminal, forgetTerminal, pinTerminal, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode, routeLogLine } from './messageRouter'
+import { configureRouter, registerTerminal, forgetTerminal, pinTerminal, pickModel, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode, routeLogLine } from './messageRouter'
 import { isRouteFamily } from './headroomProxy/modelRoute'
 import type { RouterTuning } from '../shared/taskRouter'
 import { readClaudeWindowSettings } from './headroom/shapingEnvReader'
@@ -973,13 +973,19 @@ onFirstPrompt((sessionId, prompt, _cwd, named, afterCompact) => {
 let routerTuning: RouterTuning | undefined
 configureRouter({
   classify: (text) => routerClassify(app.getPath('userData'), text),
-  setRoute: (terminal, pick) => setProxyRoute(terminal, pick?.family ?? null, pick?.effort ?? null, pick !== null),
+  setRoute: (terminal, pick) => pick?.manual
+    ? setProxyRoute(terminal, pick.family, null, true, true)
+    : setProxyRoute(terminal, pick?.family ?? null, pick?.effort ?? null, pick !== null),
   // v1.57.0: a subagent's task is routed on its own (its first request waits briefly for this).
   setAgentRoute: (terminal, key, pick) => setProxyAgentRoute(terminal, key, pick?.family ?? null, pick?.effort ?? null, pick !== null),
   // v1.58.0: a Codex turn's effort (codexRoute.ts in the proxy waits briefly for it).
   setCodexRoute: (terminal, key, effort) => setProxyCodexRoute(terminal, key, effort),
   forgetCodex: (terminal) => forgetProxyCodexTerminal(terminal),
   notify: (e) => { console.log(routeLogLine(e)); mainWindow?.webContents.send('router:message', e) },
+  pinRefused: (terminalId, model) => {
+    console.warn(`[termpolis][router] ${terminalId.slice(0, 8)} picked model refused: ${model}`)
+    mainWindow?.webContents.send('router:pin-refused', { terminalId, model })
+  },
   tuning: () => routerTuning,
 })
 onProxyAgentTask((q) => { void routeAgentTask(q).catch(() => null) })
@@ -995,6 +1001,10 @@ ipcMain.handle('router:pin', (_, opts: { terminalId?: unknown; pinned?: unknown 
   pinTerminal(opts?.terminalId, opts?.pinned !== false)
   return ok()
 })
+// v1.64.6: the user picked this pane's model by hand. true = the proxy runs its next messages on it, with no restart;
+// false = it cannot (messageRouter.pickModel), and the pane restarts the agent on the model instead.
+ipcMain.handle('router:pick-model', (_, opts: { terminalId?: unknown; model?: unknown } = {}) =>
+  ok(pickModel(opts?.terminalId, opts?.model, isProxyEnabled() && isProxyHealthy())))
 // The user moved a message to another model: the classifier keeps its vector (never its text) as an example.
 ipcMain.handle('router:learn', async (_, opts: { prompt?: unknown; label?: unknown } = {}) => {
   const label = opts?.label
