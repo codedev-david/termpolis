@@ -42,6 +42,18 @@ const AGENTS = [
   { kind: 'gemini', script: ['@google', 'gemini-cli', 'dist', 'index.js'], args: ['-p', 'termpolis proof'] },
 ] as const
 
+/** Whether this process runs in a systemd service unit (the unified cgroup line ends in `<name>.service`). */
+function inServiceUnit(): boolean {
+  try {
+    const line = readFileSync('/proc/self/cgroup', 'utf8').split('
+').find((l) => l.startsWith('0::')) ?? ''
+    const unit = line.slice(line.lastIndexOf('/') + 1)
+    return unit.endsWith('.service') && !/^user@\d+\.service$/.test(unit)
+  } catch {
+    return false
+  }
+}
+
 /** Starts its arguments detached, prints the pid, and exits: what it started has lost its parent. */
 const START_JS = `const c = require('child_process').spawn(process.execPath, process.argv.slice(2), { detached: true, stdio: 'ignore', windowsHide: true })
 c.unref()
@@ -97,7 +109,17 @@ describe.runIf(onRunner)(`Settings ▸ Processes finds and ends stray agents on 
     const everyPid = (): number[] => [...families.values()].flatMap((f) => [f.pid, f.burn, f.hog])
     const start = async (tag: string, args: string[]): Promise<void> => {
       const env = { ...process.env, TP_PROOF_WORK: work, TP_PROOF_TAG: tag }
-      await promisify(execFile)(process.execPath, [path.join(work, 'start.cjs'), ...args], { env, windowsHide: true })
+      let bin = process.execPath
+      let argv = [path.join(work, 'start.cjs'), ...args]
+      if (process.platform === 'linux' && inServiceUnit()) {
+        // A hosted runner runs every step inside a systemd service unit, and a process keeps its unit when its parent
+        // dies, so the scan rightly reads these orphans as a service's jobs and leaves them alone. A closed terminal
+        // leaves its orphans in a session scope instead; a cgroup namespace of their own shows that (path "/"), and
+        // the starter drops back to this user, so Kill can end them.
+        bin = 'sudo'
+        argv = ['-n', 'unshare', '--cgroup', `--setuid=${process.getuid?.() ?? 0}`, `--setgid=${process.getgid?.() ?? 0}`, '--', 'env', `TP_PROOF_WORK=${work}`, `TP_PROOF_TAG=${tag}`, process.execPath, ...argv]
+      }
+      await promisify(execFile)(bin, argv, { env, windowsHide: true })
       const file = path.join(work, `${tag}.json`)
       for (let i = 0; i < 300 && !existsSync(file); i++) await sleep(100)
       expect(existsSync(file), `${tag} never got its 300 MB`).toBe(true)
@@ -130,7 +152,9 @@ describe.runIf(onRunner)(`Settings ▸ Processes finds and ends stray agents on 
       expect(scan.processes.map((p) => p.pid).sort((x, y) => x - y)).toEqual(AGENTS.map((a) => (families.get(a.kind) as Family).pid).sort((x, y) => x - y))
       for (const a of AGENTS) {
         const row = scan.processes.find((p) => p.pid === (families.get(a.kind) as Family).pid)
-        expect(row).toMatchObject({ category: 'agent', agent: a.kind, owner: 'orphaned', treeSize: 3, significant: true })
+        expect(row).toMatchObject({ category: 'agent', agent: a.kind, owner: 'orphaned', significant: true })
+        // The agent and its two children; Windows adds a console host to each child that it starts.
+        expect(row?.treeSize).toBeGreaterThanOrEqual(3)
         expect(row?.memBytes).toBeGreaterThanOrEqual(250 * MB)
         expect(row?.cpuPercent).toBeGreaterThanOrEqual(5)
       }
@@ -152,7 +176,9 @@ describe.runIf(onRunner)(`Settings ▸ Processes finds and ends stray agents on 
         return [f.pid, f.burn, f.hog]
       })
       expect(result.failed).toEqual([])
-      expect([...result.killed].sort((x, y) => x - y)).toEqual([...agentPids].sort((x, y) => x - y))
+      // Everything of the agents' trees ends: the three stand-ins and their children (and, on Windows, their console hosts).
+      expect(result.killed).toEqual(expect.arrayContaining(agentPids))
+      expect(result.killed).not.toContain(heavy.pid)
       expect(result.skipped).toHaveLength(1)
       expect(result.skipped[0].pid).toBe(heavy.pid)
       // Windows lists the non-agent orphan as a row the page never shows; elsewhere a bare node orphan is no row.
