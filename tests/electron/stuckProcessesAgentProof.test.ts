@@ -113,10 +113,10 @@ describe.runIf(onRunner)(`Settings ▸ Processes finds and ends stray agents on 
       if (process.platform === 'linux' && inServiceUnit()) {
         // A hosted runner runs every step inside a systemd service unit, and a process keeps its unit when its parent
         // dies, so the scan rightly reads these orphans as a service's jobs and leaves them alone. A closed terminal
-        // leaves its orphans in a session scope instead; a cgroup namespace of their own shows that (path "/"), and
-        // the starter drops back to this user, so Kill can end them.
+        // leaves its orphans in a session scope instead, and a transient scope of their own is the same thing; the
+        // starter drops back to this user, so Kill can end them.
         bin = 'sudo'
-        argv = ['-n', 'unshare', '--cgroup', `--setuid=${process.getuid?.() ?? 0}`, `--setgid=${process.getgid?.() ?? 0}`, '--', 'env', `TP_PROOF_WORK=${work}`, `TP_PROOF_TAG=${tag}`, process.execPath, ...argv]
+        argv = ['-n', 'systemd-run', '--scope', '--quiet', '--collect', `--uid=${process.getuid?.() ?? 0}`, `--gid=${process.getgid?.() ?? 0}`, '--', 'env', `TP_PROOF_WORK=${work}`, `TP_PROOF_TAG=${tag}`, process.execPath, ...argv]
       }
       await promisify(execFile)(bin, argv, { env, windowsHide: true })
       const file = path.join(work, `${tag}.json`)
