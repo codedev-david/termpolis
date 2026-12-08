@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
+import { bootSplashOff, resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
 
 describe('resolveAgentCommand', () => {
   const origEnv = process.env.TERMPOLIS_TEST_AGENTS
@@ -96,5 +96,29 @@ describe('tracesPromptParses', () => {
     expect(tracesPromptParses()).toBe(false)
     process.env.TERMPOLIS_TEST_PROMPT_TRACE = '1'
     expect(tracesPromptParses()).toBe(true)
+  })
+})
+
+describe('bootSplashOff (1.64.8)', () => {
+  const origEnv = process.env.TERMPOLIS_TEST_NO_SPLASH
+  afterEach(() => {
+    delete (globalThis as any).termpolisTestFlags
+    if (origEnv === undefined) delete process.env.TERMPOLIS_TEST_NO_SPLASH
+    else process.env.TERMPOLIS_TEST_NO_SPLASH = origEnv
+  })
+
+  it('is off unless TERMPOLIS_TEST_NO_SPLASH=1: a real launch always shows the splash', () => {
+    delete process.env.TERMPOLIS_TEST_NO_SPLASH
+    expect(bootSplashOff()).toBe(false)
+    process.env.TERMPOLIS_TEST_NO_SPLASH = '1'
+    expect(bootSplashOff()).toBe(true)
+  })
+
+  it('reads the switch off window.termpolisTestFlags in the app, where there is no process', () => {
+    process.env.TERMPOLIS_TEST_NO_SPLASH = '1'
+    ;(globalThis as any).termpolisTestFlags = { agents: false, timing: false, promptTrace: false, noSplash: false }
+    expect(bootSplashOff()).toBe(false)
+    ;(globalThis as any).termpolisTestFlags = { agents: false, timing: false, promptTrace: false, noSplash: true }
+    expect(bootSplashOff()).toBe(true)
   })
 })

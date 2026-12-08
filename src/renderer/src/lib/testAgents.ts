@@ -10,6 +10,7 @@ const TEST_FLAG_ENV = {
   agents: 'TERMPOLIS_TEST_AGENTS',
   timing: 'TERMPOLIS_TEST_TIMING',
   promptTrace: 'TERMPOLIS_TEST_PROMPT_TRACE',
+  noSplash: 'TERMPOLIS_TEST_NO_SPLASH',
 } as const
 
 /**
@@ -32,6 +33,13 @@ function testFlag(name: keyof typeof TEST_FLAG_ENV): boolean {
 /** E2E only: keep a trace of the terminal's prompt parses (see TerminalPane's tracePromptParse). */
 export function tracesPromptParses(): boolean {
   return testFlag('promptTrace')
+}
+
+/** E2E only: launch with no splash (lib/bootSplash.ts). It covers the window until the session loads and
+ *  takes the first click, so a spec that clicks as soon as the page loads would click the splash, not the
+ *  app. e2e/global-setup.ts turns it on for every spec but boot-splash.spec.ts, which drives the splash. */
+export function bootSplashOff(): boolean {
+  return testFlag('noSplash')
 }
 
 export function resolveAgentCommand(command: string): string {

@@ -14,6 +14,10 @@ export default function globalSetup(): () => void {
   // resolveAgentIntegrationPaths() honors it over homedir(), CLAUDE_CONFIG_DIR and CODEX_HOME.
   const agentHome = makeScratchAgentHome()
   process.env.TERMPOLIS_TEST_AGENT_HOME = agentHome.dir
+  // The launch splash (1.64.7) covers the window until the session loads, and a click on it only takes
+  // the splash down. Specs click as soon as the page loads, so they launch without it; boot-splash.spec.ts
+  // clears this and drives the splash as a person meets it.
+  process.env.TERMPOLIS_TEST_NO_SPLASH = '1'
 
   // Kill any lingering Electron processes
   try {
