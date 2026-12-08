@@ -45,8 +45,7 @@ const AGENTS = [
 /** Whether this process runs in a systemd service unit (the unified cgroup line ends in `<name>.service`). */
 function inServiceUnit(): boolean {
   try {
-    const line = readFileSync('/proc/self/cgroup', 'utf8').split('
-').find((l) => l.startsWith('0::')) ?? ''
+    const line = readFileSync('/proc/self/cgroup', 'utf8').split(String.fromCharCode(10)).find((l) => l.startsWith('0::')) ?? ''
     const unit = line.slice(line.lastIndexOf('/') + 1)
     return unit.endsWith('.service') && !/^user@\d+\.service$/.test(unit)
   } catch {
