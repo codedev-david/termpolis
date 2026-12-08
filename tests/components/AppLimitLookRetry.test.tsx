@@ -75,7 +75,7 @@ function accountsBridge(limitLook: ReturnType<typeof vi.fn>) {
 const view = (n: number) => ({ accounts: Array.from({ length: n }, (_, i) => ({ id: `acc_${i}`, agent: 'claude', label: `a${i}`, autoOffer: true, order: i })) as never, preferred: {}, chooser: true, hidden: {}, integrationConnected: true, importAvailable: false, drift: [], advice: { stopFailureHooks: [], authOverrides: [] }, home: '/h' })
 const TERM = { id: 't1', name: 'Claude Code', color: '', shellType: 'gitbash' as const, cwd: '/repo', fontSize: 13, theme: 'dark', fontFamily: 'mono', agentCommand: 'claude', agentAccountId: 'acc_0' }
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)) })
-const RESET = { terminals: [], swarmAgents: [], activeTerminalId: null, accountSwitch: null, relaunching: {}, accountsView: null, limitBanners: [], accountMenu: null, switchRuns: {}, queuedSwitches: {}, swarmRestarts: [] }
+const RESET = { terminals: [], swarmAgents: [], activeTerminalId: null, accountSwitch: null, signInSheet: null, relaunching: {}, accountsView: null, limitBanners: [], accountMenu: null, switchRuns: {}, queuedSwitches: {}, swarmRestarts: [] }
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -224,5 +224,31 @@ describe('App: what the 2 s loop wires around the look', () => {
     act(() => { useTerminalStore.setState({ relaunching: {} } as never) })
     await tick()
     expect(limitLook).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('App: a sign-in that ran out mid-conversation (1.64.7)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('opens the sign-in sheet for the terminal\'s own account, once, from the look main answered', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const EXPIRED = { ...NONE, status: { status: 'blocked', summary: 'Session expired — re-authenticate required' }, signIn: true }
+    const limitLook = vi.fn(async () => ({ success: true, data: EXPIRED }))
+    await ticks(LIMIT_SCREEN, limitLook, 2)
+    expect(useTerminalStore.getState().signInSheet).toMatchObject({ accountId: 'acc_0', doneLabel: 'Continue the conversation on a0' })
+    expect(typeof useTerminalStore.getState().signInSheet?.then).toBe('function')
+  })
+})
+
+describe('App: a session that failed to load (1.64.7)', () => {
+  it('the launch goes on, and says why in the log', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const api = bridge('')
+    api.loadSession.mockImplementation(async () => { throw new Error('ipc') })
+    accountsBridge(vi.fn(async () => ({ success: true, data: NONE })))
+    render(<App />)
+    await settle()
+    expect(logged).toHaveBeenCalledWith('[session] restore failed:', expect.any(Error))
+    logged.mockRestore()
   })
 })

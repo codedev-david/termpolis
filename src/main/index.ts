@@ -747,7 +747,7 @@ const terminalDisplayName = createTerminalNameLookup({
 const MAX_MCP_TERMINALS = 8 // Cap concurrent swarm agent terminals to limit memory
 
 import { isAgentBinary, sanitizeAgentCommand } from './agentCommandSanitizer'
-import { getAgentExtraPaths, getAgentExtraPathsAsync, getExtendedPath, primeInteractiveShellPath } from './agentPaths'
+import { agentSearchDirs, findCommandInDirs, getAgentExtraPathsAsync, getExtendedPath, primeInteractiveShellPath } from './agentPaths'
 import { safeGitAsync, isValidGitRef, parseSafeCommand, runSafeCommandAsync } from './gitCommand'
 import { setProcSpawner, startProcAskHost, execShellOffThread, execCaptureOffThread, shutdownProcHost, endProcHostGroupsNow } from './procClient'
 import { createTerminalTreeKiller, setTerminalTreeKiller } from './terminalTreeKill'
@@ -4151,48 +4151,24 @@ ipcMain.handle('terminal:status', async (_, { terminalId, fallbackCwd }) => {
 // tested with Object.defineProperty(process,'platform',...) without
 // dragging the whole Electron main module through resetModules.
 
-// Check if a command exists — tries `where`/`which` against the *extended*
-// PATH (covers NVM/asdf/volta and macOS GUI-launch PATH gaps from issue #8),
-// then scans known install dirs as a belt-and-braces fallback.
+// Is a command installed? Read from the disk first -- the extended PATH plus the known install folders
+// (Claude Code's native ~/.local/bin among them) -- with no process of its own: where endpoint security
+// vets every new process, a `where claude` at startup timed out and Claude Code showed as not installed
+// (1.64.6). `where`/`which` stays as the last resort, for a PATH entry the file check can't read.
 async function findAgentInstalled(command: string): Promise<boolean> {
+  const dirs = await agentSearchDirs()
+  if (await findCommandInDirs(command, dirs)) return true
   try {
     // `where`/`which` is a SPAWN, and a spawn on the main thread is a frozen PTY (procHost.ts).
-    // Half a dozen of these run back to back on every agents:detect, which is every window open.
     await execShellOffThread(process.platform === 'win32' ? `where ${command}` : `which ${command}`, {
       timeout: 3000,
-      env: { ...process.env, PATH: getExtendedPath() },
+      // The folders already listed off the main thread: no second, synchronous listing of NVM's and fnm's here.
+      env: { ...process.env, PATH: dirs.join(process.platform === 'win32' ? ';' : ':') },
     })
     return true
-  } catch {}
-
-  // Fallback: check known install locations directly (works even if
-  // `which`/`where` is missing from PATH, or the binary is non-executable
-  // but present).
-  const { existsSync } = require('fs')
-  const home = homedir()
-  const ext = process.platform === 'win32' ? '.cmd' : ''
-  const candidates = process.platform === 'win32'
-    ? [
-        join(home, 'AppData', 'Roaming', 'npm', `${command}${ext}`),
-        join(home, 'AppData', 'Roaming', 'npm', `${command}.exe`),
-        join(home, 'AppData', 'Local', 'pnpm', `${command}${ext}`),
-        join(home, 'AppData', 'Local', 'pnpm', `${command}.exe`),
-        join(home, 'AppData', 'Local', 'Google', 'Cloud SDK', 'bin', `${command}${ext}`),
-        join(home, 'AppData', 'Local', 'Google', 'Cloud SDK', 'bin', `${command}.exe`),
-        join(home, 'AppData', 'Local', 'Programs', command, `${command}.exe`),
-        // Antigravity's installer drops `agy` here. getExtendedPath() already
-        // covers it for the `where` probe above, but this fallback list is
-        // hand-rolled rather than derived from getAgentExtraPaths(), so it has
-        // to be named again or a `where`-less box reports an installed agy as
-        // missing — a red x on an agent that is actually there.
-        join(home, 'AppData', 'Local', 'agy', 'bin', `${command}.exe`),
-        join(home, 'AppData', 'Local', 'agy', 'bin', `${command}${ext}`),
-      ]
-    : getAgentExtraPaths().map((dir) => join(dir, command))
-  for (const p of candidates) {
-    if (existsSync(p)) return true
+  } catch {
+    return false
   }
-  return false
 }
 
 /** Which agents are installed here, by the id each is launched under. `agents:detect` answers

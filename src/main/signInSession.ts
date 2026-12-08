@@ -64,7 +64,12 @@ export interface SessionDeps {
   clearInterval: (h: unknown) => void
 }
 
-export type Confirmed = { email: string | null; plan?: string } | { signedOut: true } | { error: string }
+export type Confirmed =
+  | { email: string | null; plan?: string }
+  | { signedOut: true }
+  | { error: string }
+  /** It signed in, but as another account than this one's own email: never taken as this account. */
+  | { wrongAccount: { email: string; expected: string } }
 
 export interface SessionSpec {
   accountId: string
@@ -312,6 +317,10 @@ async function confirm(s: Session, deps: SessionDeps): Promise<void> {
   }
   if ('error' in r) return fail(s, deps, `Termpolis couldn't confirm the sign-in: ${r.error}`)
   if ('signedOut' in r) return fail(s, deps, `${name} said it signed in, but its status still says signed out`)
+  if ('wrongAccount' in r) {
+    const { email, expected } = r.wrongAccount
+    return fail(s, deps, `${s.spec.label} has to sign in as ${expected}, but the browser signed in as ${email}. Termpolis won't run ${s.spec.label} on another account. In your browser, sign out of ${email} (or use a private window), then sign in again as ${expected}.`)
+  }
   succeed(s, deps, r.email, r.plan)
 }
 

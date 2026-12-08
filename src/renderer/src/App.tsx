@@ -83,7 +83,7 @@ import { launchAccountAsked } from './lib/launchAsk'
 import { AddAccountSheet } from './components/Accounts/AddAccountSheet'
 import { AccountMenu } from './components/Accounts/AccountMenu'
 import { AgySwitchSheet } from './components/Accounts/AgySwitchSheet'
-import { installSwitchQueue } from './lib/accountSwitchRun'
+import { installSwitchQueue, offerSignInAgain } from './lib/accountSwitchRun'
 import { LimitBanners } from './components/Accounts/LimitBanners'
 import { SwarmRestartOffers } from './components/Accounts/SwarmRestartOffers'
 import { splitActivePane, exportActivePane, toggleRecordingActivePane } from './lib/paneCommands'
@@ -243,6 +243,9 @@ export default function App() {
         setRestoring(false)
       }
       loaded.current = true
+    }).catch((err: unknown) => {
+      // The launch goes on with no saved session; why goes to the app log.
+      console.error('[session] restore failed:', err)
     })
 
     // Load available shells in parallel with session restore
@@ -915,6 +918,8 @@ export default function App() {
               onLimit: (note) => showLimit(note, {
                 store: useTerminalStore.getState, focused: () => document.hasFocus(), now: Date.now, newId: uuid, notify: osNotify,
               }),
+              // 1.64.7: a sign-in that ran out mid-conversation opens the sign-in sheet, and the conversation goes on after.
+              onSignIn: (id, accountId) => offerSignInAgain(id, accountId, { focused: () => document.hasFocus(), notify: osNotify }),
             })
             // A limit screen is still: a look that failed (main busy, an IPC error), or one main has not
             // caught up with yet, must be tried again on the next tick, not passed by as a screen already judged.

@@ -242,6 +242,13 @@ vi.mock('../../src/main/agentCommandSanitizer', () => ({
 }))
 vi.mock('../../src/main/agentPaths', () => ({
   getAgentExtraPaths: M.getAgentExtraPaths,
+  // 1.64.7: agents:detect reads the disk first (no process). The real lookup, over the mocked folder lists.
+  agentSearchDirs: vi.fn(() => M.getAgentExtraPaths()),
+  findCommandInDirs: async (cmd: string, dirs: string[], opts: object = {}) => {
+    const realFs = (await vi.importActual('fs')) as typeof import('fs')
+    const isFile = async (p: string): Promise<boolean> => realFs.statSync(p, { throwIfNoEntry: false })?.isFile() ?? false
+    return ((await vi.importActual('../../src/main/agentPaths')) as any).findCommandInDirs(cmd, dirs, { ...opts, isFile })
+  },
   // Opening a terminal lists the version managers' folders on the thread pool: the same list, asynchronously.
   getAgentExtraPathsAsync: vi.fn(async () => M.getAgentExtraPaths()),
   getExtendedPath: M.getExtendedPath,
@@ -805,6 +812,32 @@ describe('agents:detect', () => {
     } finally {
       M.getAgentExtraPaths.mockReturnValue(['/opt/agent-bin'])
       realFs.rmSync(binDir, { recursive: true, force: true })
+    }
+  })
+
+  it('finds Claude Code in ~/.local/bin on Windows without starting any process (1.64.7)', async () => {
+    // 1.64.6 on a managed laptop: endpoint security held `where claude` past its timeout at startup,
+    // the fallback list had no ~/.local/bin, and the sidebar showed Claude Code with a red x and every
+    // Launch on opened "Install Claude Code". Now the disk is read first and no `where` runs at all.
+    const realFs = await vi.importActual<typeof import('fs')>('fs')
+    const os = await vi.importActual<typeof import('os')>('os')
+    const home = realFs.mkdtempSync(join(os.tmpdir(), 'tp-home-'))
+    const bin = join(home, '.local', 'bin')
+    realFs.mkdirSync(bin, { recursive: true })
+    realFs.writeFileSync(join(bin, 'claude.exe'), 'MZ')
+    M.execSync.mockReset()
+    M.execSync.mockImplementation(() => { throw new Error('timed out') }) // a held or failing `where`
+    M.getAgentExtraPaths.mockReturnValue([bin])
+    try {
+      await withPlatform('win32', async () => {
+        const r = await invoke('agents:detect')
+        expect(r.data.claude).toBe(true)
+        expect(r.data.codex).toBe(false)
+      })
+      expect(M.execSync.mock.calls.map((c) => String(c[0]))).not.toContain('where claude')
+    } finally {
+      M.getAgentExtraPaths.mockReturnValue(['/opt/agent-bin'])
+      realFs.rmSync(home, { recursive: true, force: true })
     }
   })
 

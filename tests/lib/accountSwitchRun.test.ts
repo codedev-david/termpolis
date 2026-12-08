@@ -19,7 +19,7 @@ import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
 import { launchAgents } from '../../src/renderer/src/lib/agentLaunch'
 import { liveRestartDeps, noteWorkerSwitched } from '../../src/renderer/src/lib/swarmRestart'
 import {
-  QUEUE_POLL_MS, TOAST_MS, actOnRun, cardFor, endpoint, installSwitchQueue, liveRunDeps, newTerminalOn, processQueue, queueSwitch,
+  QUEUE_POLL_MS, TOAST_MS, __resetSignInOffers, actOnRun, cardFor, endpoint, installSwitchQueue, liveRunDeps, newTerminalOn, offerSignInAgain, processQueue, queueSwitch,
   startSwitch, stepLabels, stepsAt, toastFor, toastMs,
 } from '../../src/renderer/src/lib/accountSwitchRun'
 import type { RunDeps, SwitchRun } from '../../src/renderer/src/lib/accountSwitchRun'
@@ -76,13 +76,14 @@ function deps(over: { outcome?: SwitchOutcome; check?: unknown; progress?: Switc
 }
 
 beforeEach(() => {
+  __resetSignInOffers()
   // A done switch's toast has a timer: each test's go with its fake clock, never into the next.
   vi.useFakeTimers({ shouldAdvanceTime: true })
   vi.mocked(launchAgents).mockClear()
   vi.mocked(noteWorkerSwitched).mockClear()
   useTerminalStore.setState({
     terminals: [T], activeTerminalId: 't1', accountsView: view([A, B, CX]), switchRuns: {}, queuedSwitches: {}, relaunching: {},
-    signInSheet: null, memoryNotice: null,
+    signInSheet: null, accountSwitch: null, memoryNotice: null,
   })
 })
 
@@ -840,5 +841,340 @@ describe('a queued switch while a model change holds the terminal (round 1)', ()
     await startSwitch('t1', 'acc_b', {}, d)
     expect(raw.accounts.switchAccount).toHaveBeenCalledTimes(1)
     expect(st().queuedSwitches).toEqual({})
+  })
+})
+
+describe('offerSignInAgain: a sign-in that ran out mid-conversation (1.64.7)', () => {
+  const signedInA = { ...A, identity: { email: 'a@example.test', signedIn: true, checkedAt: 1, source: 'auth-status' as const } }
+
+  it("opens the sign-in sheet for the terminal's own account, then relaunches it there, resuming, confirmed", async () => {
+    const { d, raw } = deps({ check: signedInA })
+    const notify = vi.fn()
+    expect(offerSignInAgain('t1', 'acc_a', { focused: () => true, notify, run: d })).toBe(true)
+    expect(notify).not.toHaveBeenCalled()
+    expect(st().signInSheet).toMatchObject({ accountId: 'acc_a', doneLabel: 'Continue the conversation on personal' })
+    expect(raw.accounts.switchAccount).not.toHaveBeenCalled()
+    st().signInSheet!.then!()
+    await vi.waitFor(() => expect(raw.accounts.switchAccount).toHaveBeenCalledTimes(1))
+    expect(raw.accounts.switchAccount.mock.calls[0][0]).toMatchObject({ terminalId: 't1', targetId: 'acc_a', confirmedCarry: true, reason: 'signed in again' })
+    // A new terminal is not opened: the conversation goes on in this one.
+    expect(raw.termpolis.createTerminal).not.toHaveBeenCalled()
+  })
+
+  it('with the window in the background, an OS notification opens the sheet when clicked', () => {
+    const { d } = deps()
+    const notify = vi.fn()
+    expect(offerSignInAgain('t1', 'acc_a', { focused: () => false, notify, onFocus: () => {}, run: d })).toBe(true)
+    expect(st().signInSheet).toBeNull()
+    expect(notify).toHaveBeenCalledWith('personal needs signing in again', expect.stringContaining('Claude Code in "Claude Code" asks for a sign-in'), expect.any(Function))
+    notify.mock.calls[0][2]()
+    expect(st().signInSheet?.accountId).toBe('acc_a')
+    // A second click, with the sheet open, opens nothing over it.
+    st().openSignInSheet('acc_b')
+    notify.mock.calls[0][2]()
+    expect(st().signInSheet?.accountId).toBe('acc_b')
+  })
+
+  it("never for another account than the terminal's, a swarm worker, an unknown terminal or account, or over an open sheet, dialog or run", () => {
+    const { d } = deps()
+    const o = { focused: () => true, notify: vi.fn(), run: d }
+    expect(offerSignInAgain('t1', 'acc_b', o)).toBe(false)
+    expect(offerSignInAgain('nope', 'acc_a', o)).toBe(false)
+    expect(offerSignInAgain('t1', 'gone', o)).toBe(false)
+    useTerminalStore.setState({ terminals: [{ ...T, isSwarm: true }] })
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(false)
+    useTerminalStore.setState({ terminals: [{ ...T, agentAccountId: 'cx' }] })
+    expect(offerSignInAgain('t1', 'cx', o)).toBe(false)
+    useTerminalStore.setState({ terminals: [T], signInSheet: { accountId: 'acc_b' } })
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(false)
+    useTerminalStore.setState({ signInSheet: null, accountSwitch: { terminalId: 't1' } })
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(false)
+    useTerminalStore.setState({ accountSwitch: null, switchRuns: { t1: { terminalId: 't1', status: 'running' } as SwitchRun } })
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(false)
+    useTerminalStore.setState({ switchRuns: { t1: { terminalId: 't1', status: 'failed' } as SwitchRun } })
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    expect(o.notify).not.toHaveBeenCalled()
+  })
+
+  it('resumes on the sign-in just made, with no check: main refuses one for a profile a live terminal runs on', async () => {
+    // The account list still says signed out: it has not caught up with the sign-in.
+    const { d, raw } = deps({ check: { ...A, identity: { email: null, signedIn: false, checkedAt: 1, source: 'auth-status' } } })
+    expect(offerSignInAgain('t1', 'acc_a', { focused: () => true, notify: vi.fn(), run: d })).toBe(true)
+    st().signInSheet!.then!()
+    await vi.waitFor(() => expect(raw.accounts.switchAccount).toHaveBeenCalledTimes(1))
+    expect(raw.accounts.check).not.toHaveBeenCalled()
+  })
+
+  it('every terminal on the account that ran out goes on after the one sign-in, and none is asked to sign in twice', async () => {
+    const { d, raw } = deps()
+    const T2 = { ...T, id: 't2', name: 'Claude Code 2' }
+    const T3 = { ...T, id: 't3', name: 'Claude Code 3' }
+    useTerminalStore.setState({ terminals: [T, T2, T3] })
+    const o = { focused: () => true, notify: vi.fn(), run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    // The others ask while that sheet is open: they wait on it, and are in the offer.
+    const sheet = st().signInSheet
+    expect(offerSignInAgain('t2', 'acc_a', o)).toBe(true)
+    expect(offerSignInAgain('t2', 'acc_a', o)).toBe(true)
+    expect(offerSignInAgain('t3', 'acc_a', o)).toBe(true)
+    expect(st().signInSheet).toBe(sheet)
+    // t3 is moved to another account before the sign-in is done: it is not carried back.
+    useTerminalStore.setState({ terminals: [T, T2, { ...T3, agentAccountId: 'acc_b' }] })
+    st().signInSheet!.then!()
+    await vi.waitFor(() => expect(raw.accounts.switchAccount).toHaveBeenCalledTimes(2))
+    expect(raw.accounts.switchAccount.mock.calls.map((c) => (c[0] as { terminalId: string }).terminalId).sort()).toEqual(['t1', 't2'])
+  })
+
+  it('in the background, two terminals that ran out get one notification, and the one sign-in carries both on (review 1)', async () => {
+    const { d, raw } = deps()
+    const T2 = { ...T, id: 't2', name: 'Claude Code 2' }
+    useTerminalStore.setState({ terminals: [T, T2] })
+    const notify = vi.fn()
+    const o = { focused: () => false, notify, onFocus: () => {}, run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    expect(offerSignInAgain('t2', 'acc_a', o)).toBe(true)
+    expect(notify).toHaveBeenCalledTimes(1)
+    notify.mock.calls[0][2]()
+    st().signInSheet!.then!()
+    useTerminalStore.setState({ signInSheet: null })
+    await vi.waitFor(() => expect(raw.accounts.switchAccount).toHaveBeenCalledTimes(2))
+    expect(raw.accounts.switchAccount.mock.calls.map((c) => (c[0] as { terminalId: string }).terminalId).sort()).toEqual(['t1', 't2'])
+    // The notification clicked again once it is all done opens no second sign-in.
+    notify.mock.calls[0][2]()
+    expect(st().signInSheet).toBeNull()
+  })
+
+  it('a notification left unclicked opens the sheet once the window is focused again, and only once', () => {
+    const { d } = deps()
+    let focus: (() => void) | undefined
+    const o = { focused: () => false, notify: vi.fn(), onFocus: (fn: () => void) => { focus = fn }, run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    expect(st().signInSheet).toBeNull()
+    focus!()
+    expect(st().signInSheet?.accountId).toBe('acc_a')
+    // The notification clicked as well: nothing opens over the sheet.
+    const sheet = st().signInSheet
+    o.notify.mock.calls[0][2]()
+    expect(st().signInSheet).toBe(sheet)
+  })
+
+  it('by default it waits on the window\'s own focus event', () => {
+    const { d } = deps()
+    expect(offerSignInAgain('t1', 'acc_a', { focused: () => false, notify: vi.fn(), run: d })).toBe(true)
+    window.dispatchEvent(new Event('focus'))
+    expect(st().signInSheet?.accountId).toBe('acc_a')
+  })
+
+  it('a sheet cancelled is the answer for every terminal in the offer: no sheet pops back for the next one (review 2)', () => {
+    const { d, raw } = deps()
+    const T2 = { ...T, id: 't2', name: 'Claude Code 2' }
+    useTerminalStore.setState({ terminals: [T, T2] })
+    const o = { focused: () => true, notify: vi.fn(), run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    expect(offerSignInAgain('t2', 'acc_a', o)).toBe(true)
+    const { cancelled } = st().signInSheet!
+    st().closeSignInSheet()
+    cancelled!()
+    // Both answered true, so limitWatch does not ask for them again until their screens move on: no sheet follows,
+    // and nothing is relaunched.
+    expect(st().signInSheet).toBeNull()
+    expect(raw.accounts.switchAccount).not.toHaveBeenCalled()
+  })
+
+  it('a sign-in that runs out again after the offer was answered is a new offer', () => {
+    const { d } = deps()
+    const o = { focused: () => true, notify: vi.fn(), run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    st().signInSheet!.cancelled!()
+    st().closeSignInSheet()
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    expect(st().signInSheet?.accountId).toBe('acc_a')
+  })
+
+  it("a sheet for the account that the user opened is not the offer's: the terminal is asked about again once it closes", () => {
+    const { d } = deps()
+    const o = { focused: () => true, notify: vi.fn(), run: d }
+    st().openSignInSheet('acc_a')
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(false)
+    st().closeSignInSheet()
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    expect(st().signInSheet?.doneLabel).toBe('Continue the conversation on personal')
+  })
+
+  it('a notification clicked while another sheet is up opens nothing over it, and the sheet opens once that one is closed', async () => {
+    const { d } = deps()
+    const notify = vi.fn()
+    let focused = false
+    expect(offerSignInAgain('t1', 'acc_a', { focused: () => focused, notify, onFocus: () => {}, run: d })).toBe(true)
+    // A terminal asked while another sheet is up is not offered: limitWatch asks again on its next look.
+    st().openSignInSheet('acc_b')
+    expect(offerSignInAgain('t1', 'acc_a', { focused: () => true, notify, onFocus: () => {}, run: d })).toBe(false)
+    focused = true
+    notify.mock.calls[0][2]()
+    expect(st().signInSheet?.accountId).toBe('acc_b')
+    st().closeSignInSheet()
+    await vi.waitFor(() => expect(st().signInSheet?.accountId).toBe('acc_a'))
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('two accounts out in the background: on focus one sheet opens, and the other once it is answered, with no second click (review V1)', async () => {
+    const { d, raw } = deps()
+    const T2 = { ...T, id: 't2', name: 'Claude Code 2', agentAccountId: 'acc_b' }
+    useTerminalStore.setState({ terminals: [T, T2] })
+    let focused = false
+    const focus: Array<() => void> = []
+    const o = { focused: () => focused, notify: vi.fn(), onFocus: (fn: () => void) => { focus.push(fn) }, run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    expect(offerSignInAgain('t2', 'acc_b', o)).toBe(true)
+    expect(o.notify).toHaveBeenCalledTimes(2)
+    focused = true
+    for (const fn of focus.splice(0)) fn()
+    expect(st().signInSheet?.accountId).toBe('acc_a')
+    // acc_a cancelled: acc_b's sheet opens by itself.
+    const a = st().signInSheet!
+    st().closeSignInSheet()
+    a.cancelled!()
+    await vi.waitFor(() => expect(st().signInSheet?.accountId).toBe('acc_b'))
+    const b = st().signInSheet!
+    st().closeSignInSheet()
+    b.then!()
+    await vi.waitFor(() => expect(raw.accounts.switchAccount).toHaveBeenCalledTimes(1))
+    expect(raw.accounts.switchAccount.mock.calls[0][0]).toMatchObject({ terminalId: 't2', targetId: 'acc_b' })
+  })
+
+  it("a sheet opened over the offer's own (a swarm's offer) leaves it unanswered: it opens again once that one closes, and signing in resumes the terminal (review S-b)", async () => {
+    const { d, raw } = deps()
+    const o = { focused: () => true, notify: vi.fn(), run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    const swarm = vi.fn()
+    st().openSignInSheet('acc_b', swarm, { doneLabel: 'Run the conductor again on work' })
+    expect(st().signInSheet?.accountId).toBe('acc_b')
+    // Replaced, not cancelled: the offer still stands, and a terminal asked meanwhile is not offered over the other sheet.
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(false)
+    const other = st().signInSheet!
+    st().closeSignInSheet()
+    other.then!()
+    expect(swarm).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(st().signInSheet?.accountId).toBe('acc_a'))
+    const mine = st().signInSheet!
+    expect(mine.doneLabel).toBe('Continue the conversation on personal')
+    st().closeSignInSheet()
+    mine.then!()
+    await vi.waitFor(() => expect(raw.accounts.switchAccount).toHaveBeenCalledTimes(1))
+    expect(raw.accounts.switchAccount.mock.calls[0][0]).toMatchObject({ terminalId: 't1', targetId: 'acc_a' })
+  })
+
+  it("a sheet for the same account opened over the offer's own is the same sign-in: one sign-in does both (review S-b2)", async () => {
+    const { d, raw } = deps()
+    const o = { focused: () => true, notify: vi.fn(), run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    const queued = vi.fn()
+    st().openSignInSheet('acc_a', queued, { doneLabel: 'Switch Claude Code 9 to personal' })
+    const sheet = st().signInSheet!
+    expect(sheet.doneLabel).toBe('Switch Claude Code 9 to personal')
+    // The offer goes on with it: a terminal asked meanwhile joins.
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    st().closeSignInSheet()
+    sheet.then!()
+    expect(queued).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(raw.accounts.switchAccount).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 5))
+    expect(st().signInSheet).toBeNull()
+  })
+
+  it("a cancel of the same account's sheet that replaced the offer's answers both", async () => {
+    const { d } = deps()
+    const o = { focused: () => true, notify: vi.fn(), run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    const gone = vi.fn()
+    st().openSignInSheet('acc_a', undefined, { cancelled: gone })
+    const sheet = st().signInSheet!
+    st().closeSignInSheet()
+    sheet.cancelled!()
+    expect(gone).toHaveBeenCalledTimes(1)
+    await new Promise((r) => setTimeout(r, 5))
+    expect(st().signInSheet).toBeNull()
+    // Answered: the next look offers afresh.
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    // A plain sheet opened over that one has nothing to hand back to; a cancel with nothing of its own is fine too.
+    st().openSignInSheet('acc_a')
+    const plain = st().signInSheet!
+    st().closeSignInSheet()
+    plain.cancelled!()
+  })
+
+  it('a replaced sheet whose offer was answered meanwhile does nothing', async () => {
+    const { d } = deps()
+    expect(offerSignInAgain('t1', 'acc_a', { focused: () => true, notify: vi.fn(), run: d })).toBe(true)
+    const mine = st().signInSheet!
+    mine.cancelled!()
+    st().openSignInSheet('acc_b')
+    st().closeSignInSheet()
+    await new Promise((r) => setTimeout(r, 5))
+    expect(st().signInSheet).toBeNull()
+  })
+
+  it('an offer that gave way waits for the window when the way clears in the background, and a done offer stops waiting', async () => {
+    const { d } = deps()
+    let focused = true
+    const later: Array<() => void> = []
+    const o = { focused: () => focused, notify: vi.fn(), onFocus: (fn: () => void) => { later.push(fn) }, run: d }
+    useTerminalStore.setState({ accountSwitch: { terminalId: 't9' } as never })
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(false)
+    useTerminalStore.setState({ accountSwitch: null })
+    // Offered with the chooser shut, then the limit chooser opens over it before the click.
+    focused = false
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    useTerminalStore.setState({ accountSwitch: { terminalId: 't9' } as never })
+    o.notify.mock.calls[0][2]()
+    expect(st().signInSheet).toBeNull()
+    useTerminalStore.setState({ accountSwitch: null })
+    await vi.waitFor(() => expect(later.length).toBe(2))
+    expect(st().signInSheet).toBeNull()
+    focused = true
+    later[1]()
+    expect(st().signInSheet?.accountId).toBe('acc_a')
+    // Its own sheet answered while a wait for it was pending: nothing more opens.
+    o.notify.mock.calls[0][2]()
+    const sheet = st().signInSheet!
+    st().closeSignInSheet()
+    sheet.cancelled!()
+    await new Promise((r) => setTimeout(r, 5))
+    expect(st().signInSheet).toBeNull()
+  })
+
+  it('a notification clicked after the terminal moved to another account opens nothing', () => {
+    const { d, raw } = deps()
+    const notify = vi.fn()
+    const o = { focused: () => false, notify, onFocus: () => {}, run: d }
+    expect(offerSignInAgain('t1', 'acc_a', o)).toBe(true)
+    // Nor over a switch dialog opened since.
+    useTerminalStore.setState({ accountSwitch: { terminalId: 't1' } as never })
+    notify.mock.calls[0][2]()
+    expect(st().signInSheet).toBeNull()
+    useTerminalStore.setState({ accountSwitch: null, terminals: [{ ...T, agentAccountId: 'acc_b' }] })
+    notify.mock.calls[0][2]()
+    expect(st().signInSheet).toBeNull()
+    // The offer is dropped with it: the terminal back on the account and the old notification clicked opens nothing.
+    useTerminalStore.setState({ terminals: [T] })
+    notify.mock.calls[0][2]()
+    expect(st().signInSheet).toBeNull()
+    expect(raw.accounts.switchAccount).not.toHaveBeenCalled()
+  })
+
+  it('a terminal moved off the account while its sheet was open is not carried back when it is done', async () => {
+    const { d, raw } = deps()
+    expect(offerSignInAgain('t1', 'acc_a', { focused: () => true, notify: vi.fn(), run: d })).toBe(true)
+    useTerminalStore.setState({ terminals: [{ ...T, agentAccountId: 'acc_b' }] })
+    st().signInSheet!.then!()
+    await Promise.resolve()
+    expect(raw.accounts.switchAccount).not.toHaveBeenCalled()
+  })
+
+  it("with no deps for the run given, the sheet's continue uses the live ones", () => {
+    const { raw } = deps()
+    ;(window as unknown as { accounts: unknown }).accounts = raw.accounts
+    expect(offerSignInAgain('t1', 'acc_a', { focused: () => true, notify: vi.fn() })).toBe(true)
+    expect(() => st().signInSheet!.then!()).not.toThrow()
   })
 })
