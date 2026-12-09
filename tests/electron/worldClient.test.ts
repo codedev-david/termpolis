@@ -1746,7 +1746,7 @@ describe('WP4a: a long first compile, the code graph after it, and the listing f
     // junk in its place is left out.
     spawned[0].emit({ kind: 'updated', projectKey: KEY, notice: 'notes kept' })
     spawned[0].emit({ kind: 'updated', projectKey: KEY, notice: 7 })
-    expect(updated.slice(6)).toEqual([
+    expect(updated.slice(8)).toEqual([
       { root: ROOT, projectKey: KEY, notice: 'notes kept' },
       { root: ROOT, projectKey: KEY }
     ])
