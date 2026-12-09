@@ -876,7 +876,8 @@ function runRelaySession() {
       try {
         fs.renameSync(path.join(dir, 'kill-on-ctrlc'), path.join(dir, `kill-on-ctrlc-${sid}`));
         hintAt = 0;
-        line({ type: 'queue-operation', operation: 'enqueue', content: `1 background agent was stopped by the user: "${AGENT_DESC}".` });
+        // The notice exactly as the probe recorded it (two agents): the plural form is the only one measured.
+        line({ type: 'queue-operation', operation: 'enqueue', content: `2 background agents were stopped by the user: "${AGENT_DESC}", "${AGENT_DESC}".` });
         line({ ...V, type: 'system', subtype: 'agents_killed', isMeta: false });
         log({ ev: 'agents-killed', sid });
         out('\r\n∷ Background agents stopped\r\n');
