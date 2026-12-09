@@ -21,7 +21,7 @@ import { WorldHome, agoText, targetOf } from '../../../src/renderer/src/componen
 import { CloneDialog, CLONE_KEPT_MESSAGE, SIGNING_IN_MESSAGE, STOPPING_MESSAGE, TOKEN_STOPPED_MESSAGE } from '../../../src/renderer/src/components/World/CloneDialog'
 import { CLONE_STOPPED_MESSAGE } from '../../../src/shared/world/repoAccess'
 import { linkCls, whereOf, UI_FAILED } from '../../../src/renderer/src/components/World/worldTargets'
-import { DesignStart } from '../../../src/renderer/src/components/World/DesignStart'
+import { DesignStart, DRAFT_SETTINGS_WAIT_MS, DRAFT_UNREACHABLE } from '../../../src/renderer/src/components/World/DesignStart'
 import { BuildItDialog } from '../../../src/renderer/src/components/World/BuildItDialog'
 import { WorldSwitcher } from '../../../src/renderer/src/components/World/WorldSwitcher'
 
@@ -755,6 +755,62 @@ describe('DesignStart', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await settle()
     expect(screen.getByRole('status').textContent).toBe('')
+  })
+
+  it('a settings read that never answers ends the draft in the error, with Design it back for a retry (DSN-F1)', async () => {
+    vi.useFakeTimers()
+    try {
+      const get = vi.fn((): Promise<Res<{ worldAgent: string }>> => new Promise(() => undefined))
+      const api = bridge({ worldSettingsGet: get })
+      mount()
+      fireEvent.change(box(), { target: { value: 'A shop' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Design it' }))
+      expect(screen.getByRole('status').textContent).toBe('Drafting your design…')
+      await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_SETTINGS_WAIT_MS - 1) })
+      expect(screen.getByRole('status').textContent).toBe('Drafting your design…')
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(screen.getByRole('alert')).toHaveTextContent(DRAFT_UNREACHABLE)
+      expect(screen.getByRole('status').textContent).toBe('')
+      expect(screen.getByRole('button', { name: 'Design it' })).toBeEnabled()
+      expect(api.worldDesignDraft).not.toHaveBeenCalled()
+      // Try again: a settings read that answers now drafts.
+      get.mockResolvedValueOnce(ok({ worldAgent: 'claude' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Design it' }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(api.worldDesignDraft).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a draft cancelled while its settings read waits is never sent (DSN-F1)', async () => {
+    const d = deferred<Res<{ worldAgent: string }>>()
+    const api = bridge({ worldSettingsGet: vi.fn(() => d.promise) })
+    mount()
+    fireEvent.change(box(), { target: { value: 'A shop' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Design it' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await act(async () => { d.resolve(ok({ worldAgent: 'claude' })); await settle() })
+    expect(api.worldDesignDraft).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a settings read that answers in time clears its deadline (DSN-F1)', async () => {
+    vi.useFakeTimers()
+    try {
+      const d = deferred<Res<{ key: string; doc: unknown; text: string }>>()
+      bridge({ worldSettingsGet: vi.fn(async () => ok({ worldAgent: 'claude' })), worldDesignDraft: vi.fn(() => d.promise) })
+      mount()
+      fireEvent.change(box(), { target: { value: 'A shop' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Design it' }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_SETTINGS_WAIT_MS * 3) })
+      // The agent's own run is main's to time: the dialog still drafts, with no error.
+      expect(screen.getByRole('status').textContent).toBe('Drafting your design…')
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says the draft under way over the cap notice, in one status region (A11Y M8)', async () => {

@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildDesignPrompt, createDesigner, DESIGN_AGENT_FAILED, DESIGN_CHANGED, DESIGN_EMPTY, DESIGN_NOT_FOUND, DESIGN_OPEN_FAILED, DESIGN_REPLACED,
-  DESIGN_KEY_RE, DESIGN_NEEDS_PERSON, DESIGN_NOTHING_APPLIED, DESIGN_SAVE_FAILED, DesignFailure, layoutPlacer
+  DESIGN_KEY_RE, DESIGN_NEEDS_PERSON, DESIGN_NOTHING_APPLIED, DESIGN_SAVE_FAILED, DesignFailure, layoutPlacer,
+  DEFAULT_DESIGN_PREP_TIMEOUT_MS, DEFAULT_DESIGN_TIMEOUT_MS
 } from '../../src/main/world/designer'
 import { applyDesignPatch, emptyDesignDoc, type DesignOp } from '../../src/shared/world/designPatch'
 import type { Claim, WorldDoc } from '../../src/shared/world/types'
@@ -35,7 +36,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-function setup(exec: (req: ExecRequest) => Promise<ExecResult>, over: { agent?: () => 'claude' | 'codex' | 'gemini'; runEnv?: () => Promise<{ env: Record<string, string>; baseUrl?: string }>; store?: WorldStore; registry?: SourceRegistry; designsDir?: string; timeoutMs?: number; now?: () => number; annotations?: Pick<AnnotationStore, 'add' | 'listStrict'> & Partial<Pick<AnnotationStore, 'transact'>> } = {}) {
+function setup(exec: (req: ExecRequest) => Promise<ExecResult>, over: { agent?: () => 'claude' | 'codex' | 'gemini'; runEnv?: () => Promise<{ env: Record<string, string>; baseUrl?: string }>; store?: WorldStore; registry?: SourceRegistry; designsDir?: string; timeoutMs?: number; now?: () => number; annotations?: Pick<AnnotationStore, 'add' | 'listStrict'> & Partial<Pick<AnnotationStore, 'transact'>>; prepTimeoutMs?: number; log?: (message: string) => void; makeDir?: (p: string) => Promise<unknown> } = {}) {
   const execFn = vi.fn(exec)
   const execDeps = { deliver: vi.fn() }
   // As the app gives it (index.ts, worldHost.ts): a design shows the notes the annotation store holds (DSN R3-2).
@@ -47,7 +48,10 @@ function setup(exec: (req: ExecRequest) => Promise<ExecResult>, over: { agent?: 
     exec: execFn as never, execDeps: execDeps as never, store, registry,
     agent: over.agent ?? (() => 'claude'), runEnv: over.runEnv ?? (async () => ({ env: {} })),
     designsDir: over.designsDir ?? join(dir, 'world', 'designs'), newId: () => `id${++n}`,
-    timeoutMs: over.timeoutMs, now: over.now, annotations
+    timeoutMs: over.timeoutMs, now: over.now, annotations,
+    ...(over.prepTimeoutMs === undefined ? {} : { prepTimeoutMs: over.prepTimeoutMs }),
+    ...(over.log ? { log: over.log } : {}),
+    ...(over.makeDir ? { makeDir: over.makeDir } : {})
   })
   return { designer, execFn, execDeps, store, registry, annotations }
 }
@@ -187,6 +191,94 @@ describe('createDesigner draft', () => {
     const res = await designer.draft('A shop')
     expect((execFn.mock.calls[0][0] as ExecRequest).timeoutMs).toBe(5000)
     expect(res.doc.generatedAt).toBe(99)
+  })
+})
+
+describe('a draft never hangs before its agent runs (DSN-F1)', () => {
+  const never = <T,>(): Promise<T> => new Promise<T>(() => undefined)
+
+  it('every step before the agent run has a deadline well inside the run\'s own', () => {
+    expect(DEFAULT_DESIGN_PREP_TIMEOUT_MS).toBeGreaterThan(0)
+    expect(DEFAULT_DESIGN_PREP_TIMEOUT_MS).toBeLessThan(DEFAULT_DESIGN_TIMEOUT_MS)
+  })
+
+  it('a run environment that never answers ends the draft in the error, with nothing run or saved, and says so in the log', async () => {
+    const log = vi.fn()
+    const { designer, execFn, registry } = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: never, prepTimeoutMs: 40, log })
+    const began = Date.now()
+    expect(await failure(designer.draft('A shop', 'draft:t1'))).toBe(DESIGN_AGENT_FAILED)
+    expect(Date.now() - began).toBeLessThan(5_000)
+    expect(execFn).not.toHaveBeenCalled()
+    expect(await registry.list()).toEqual([])
+    const lines = log.mock.calls.map((c) => String(c[0]))
+    expect(lines.some((l) => /^\[lumopolis\] design draft draft:t1: the run environment ran out after \d+ ms \(limit 40 ms\)$/.test(l))).toBe(true)
+    expect(lines.some((l) => l === `[lumopolis] design draft draft:t1: failed: ${DESIGN_AGENT_FAILED}`)).toBe(true)
+    // The draft holds no run: a second draft for the same key starts clean.
+    expect(designer.cancel('draft:t1')).toBe(false)
+  })
+
+  it('a designs folder that never gets made ends the draft in the save error, before the run environment is asked', async () => {
+    const runEnv = vi.fn(async () => ({ env: {} }))
+    const log = vi.fn()
+    const { designer, execFn } = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv, makeDir: never, prepTimeoutMs: 40, log })
+    expect(await failure(designer.draft('A shop', 'draft:t2'))).toBe(DESIGN_SAVE_FAILED)
+    expect(runEnv).not.toHaveBeenCalled()
+    expect(execFn).not.toHaveBeenCalled()
+    expect(log.mock.calls.map((c) => String(c[0])).some((l) => /^\[lumopolis\] design draft draft:t2: the design folder ran out after \d+ ms \(limit 40 ms\)$/.test(l))).toBe(true)
+  })
+
+  it('a cancel while the run environment hangs ends the draft at once', async () => {
+    const { designer, execFn } = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: never, prepTimeoutMs: 60_000 })
+    const p = failure(designer.draft('A shop', 'draft:t3'))
+    await vi.waitFor(() => expect(designer.cancel('draft:t3')).toBe(true))
+    const began = Date.now()
+    expect(await p).toBe(DESIGN_REPLACED)
+    expect(Date.now() - began).toBeLessThan(5_000)
+    expect(execFn).not.toHaveBeenCalled()
+  })
+
+  it('a run environment that answers in time is used, and one that fails in time still goes direct', async () => {
+    const ok1 = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: async () => ({ env: { A: '1' } }), prepTimeoutMs: 5_000 })
+    await ok1.designer.draft('A shop')
+    expect((ok1.execFn.mock.calls[0][0] as ExecRequest).env).toEqual({ A: '1' })
+    const direct = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: async () => { throw new Error('proxy down') }, prepTimeoutMs: 5_000 })
+    await direct.designer.draft('A shop')
+    expect((direct.execFn.mock.calls[0][0] as ExecRequest).env).toEqual({})
+  })
+
+  it('logs each step of a draft in order, with its time, and never the description', async () => {
+    const log = vi.fn()
+    const { designer } = setup(async () => okRes(reply('', DRAFT_OPS)), { log })
+    await designer.draft('A secret shop', 'draft:t4')
+    const lines = log.mock.calls.map((c) => String(c[0]))
+    const steps = lines.map((l) => l.replace(/^\[lumopolis\] design draft draft:t4: /, '').replace(/\d+ ms/g, 'N ms'))
+    expect(steps).toEqual([
+      'request in (13 characters)',
+      'design folder ready (N ms)',
+      'run environment ready (N ms)',
+      'agent start (claude)',
+      'agent exit: ok (N ms)',
+      'reply has 4 changes',
+      'saved (N ms)',
+      'done: design:id1 (N ms)'
+    ])
+    expect(lines.every((l) => !l.includes('secret'))).toBe(true)
+  })
+
+  it('logs a run environment that failed, an agent that failed and the error the dialog shows', async () => {
+    const log = vi.fn()
+    const { designer } = setup(async () => ({ ok: false, error: 'stderr may hold anything', output: '', code: 3 }) as ExecResult, { runEnv: async () => { throw new Error('proxy down') }, log })
+    expect(await failure(designer.draft('A shop', 'draft:t5'))).toBe(DESIGN_AGENT_FAILED)
+    const steps = log.mock.calls.map((c) => String(c[0]).replace(/^\[lumopolis\] design draft draft:t5: /, '').replace(/\d+ ms/g, 'N ms'))
+    expect(steps).toEqual([
+      'request in (6 characters)',
+      'design folder ready (N ms)',
+      'run environment failed, going direct (N ms)',
+      'agent start (claude)',
+      // Never the agent's stderr: it may hold anything.
+      'agent exit: failed, code 3 (N ms)',
+      `failed: ${DESIGN_AGENT_FAILED}`
+    ])
   })
 })
 
