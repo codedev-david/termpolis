@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer, type RendererOptions, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import type { Theme } from '../../../src/renderer/src/world/engine/themes'
+import { THEMES, type Theme } from '../../../src/renderer/src/world/engine/themes'
 import { atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, FakeWebGLRenderer, labelTexts, orb, resizeHost, sceneOf, smallCity, smallText, withHarness, worldOf } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
@@ -154,8 +154,8 @@ describe('a world built off the scene (prepare)', () => {
       expect(ran).toBeGreaterThan(2)
       expect(slices.length, 'more than one slice').toBeGreaterThan(2)
       for (const u of slices) expect(u, 'each slice within the cap').toBeLessThanOrEqual(4)
-      // fit 1, districts 2, buildings 4 + 3 + 2, orb 1, slabs 1, two lines 4 each, the tail 1.
-      expect(slices.reduce((a, b) => a + b, 0)).toBe(1 + 2 + 4 + 3 + 2 + 1 + 1 + 8 + 1)
+      // fit 1, districts 2, their hex plates 1, buildings 4 + 3 + 2, orb 1, slabs 1, two lines 4 each, the tail 1.
+      expect(slices.reduce((a, b) => a + b, 0)).toBe(1 + 2 + 1 + 4 + 3 + 2 + 1 + 1 + 8 + 1)
       r.dispose()
     } finally {
       vi.useRealTimers()
@@ -355,8 +355,9 @@ describe('a world built off the scene (prepare)', () => {
       expect(freed().every(Boolean)).toBe(true)
       r.draw(rich(), smallText(), false)
       expect(worldOf(sceneOf())).toBe(built[1])
-      const platform = built[1].children[0].children[0] as THREE.Mesh
-      expect(((platform.material as THREE.MeshStandardMaterial).color).getHex()).toBe(new THREE.Color(BLUEPRINT.district).getHex())
+      // The selection ring is made in the named theme's glow (the districts' platforms are plates now, with no theme colour of their own; the theme object handed with the name is not read).
+      const ring = built[1].children.find((c) => (c as THREE.Mesh).geometry instanceof THREE.TorusGeometry) as THREE.Mesh
+      expect(((ring.material as THREE.MeshBasicMaterial).color).getHex()).toBe(new THREE.Color(THEMES.blueprint.glow).multiplyScalar(1.6).getHex())
 
       // Built, then the theme changes before the draw: the draw builds anew.
       const again = vi.fn()
@@ -421,8 +422,8 @@ function scenario(model: () => SceneModel, sizes: Array<[number, number]>, stage
   h.frames.step()
   return { all: { scene: snapshot(r), seen: observed(r, w, hgt) }, r }
 }
-/** The same scenario's fingerprint (immediate draw), as the code before the staged build drew it: from f529e5021, the last commit without prepare. */
-const IN_PLACE = { rich: '38f0b8cec1b9bc3e7cfc046932adbaf8c4e4545b', wide: '6086885ecaf766208bc2e6ff2813686a367c115b' }
+/** The same scenario's fingerprint (immediate draw), as the code before the staged build drew it: from 2eaa79b87 (main with Holotable, the hex plates and the pane-divider hold), the last head without prepare. */
+const IN_PLACE = { rich: '468b00c9433e7702e6e8b2b953cefc5f499b2b38', wide: '024b014b18554139cace1c60c095bdc2b2e199d6' }
 
 describe('a world built off the scene, swapped in at a view of another size', () => {
   it.each([
@@ -535,7 +536,7 @@ describe('a world built off the scene, swapped in at a view of another size', ()
 })
 
 describe('the scene a staged build gives is the one the draw gave before it', () => {
-  it('has the same picks, visible ids, screen and line points, planes and stars, built off the scene or at once, and as the in-place draw of f529e5021', () => {
+  it('has the same picks, visible ids, screen and line points, planes and stars, built off the scene or at once, and as the in-place draw of 2eaa79b87', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       for (const [name, model, size] of [['rich', rich, [[800, 600]]], ['wide', wide, [[400, 600]]]] as Array<[keyof typeof IN_PLACE, () => SceneModel, Array<[number, number]>]>) {
