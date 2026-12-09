@@ -40,7 +40,10 @@
  *      and a task_status completed, then revived by SendMessage. `/agent-grep-e2e`: launched, then a Bash result that
  *      quotes a completed notification of the live agent (the session grepped its own transcript). While a <dir>/bg-dialog file exists, a Ctrl+C at
  *      the prompt draws Claude Code's "Background work is running" dialog instead of the quit hint; Esc answers Stay,
- *      a second Ctrl+C stops the work and exits (auto-relay-standdown.spec.ts).
+ *      a second Ctrl+C stops the work and exits (auto-relay-standdown.spec.ts). A <dir>/kill-on-ctrlc file makes the next
+ *      Ctrl+C stop a background agent the way 2.1.340 does (agents_killed, nothing else), and a <dir>/start-context-lost
+ *      file makes the next session's SessionStart context go missing after main handed the note over
+ *      (auto-relay-killed-retry.spec.ts).
  *
  * 1.64.1: the relay writes its handoff note with a hidden fork of the session, `claude --resume <id> --fork-session
  *      --no-session-persistence ... -p <prompt>`, and nothing is typed into the pane. With MOCK_CLAUDE_RELAY set, that
@@ -622,9 +625,20 @@ function runRelaySession() {
     log({ ev: 'dialog', sid, when: dialog });
   } catch { /* no dialog for this session */ }
 
+  // RELAYE2E A6: a <dir>/start-context-lost file makes the next session's start (source startup) lose its hook's context:
+  // the hook runs and main hands the note over (claimed), but the transcript records no context, as when the hook gave
+  // up before main answered (the 12-09 relays). The receipt never sees the note. The rename claims it for one session.
   const sessionStart = (source = resume ? 'resume' : 'startup') => {
     const context = runHook({ hook_event_name: 'SessionStart', source });
-    line({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', hookName: `SessionStart:${source}`, content: context ? [context] : [] } });
+    let lost = false;
+    if (source === 'startup') {
+      try {
+        fs.renameSync(path.join(dir, 'start-context-lost'), path.join(dir, `start-context-lost-${sid}`));
+        lost = true;
+        log({ ev: 'start-context-lost', sid, length: context.length });
+      } catch { /* the context is kept */ }
+    }
+    line({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', hookName: `SessionStart:${source}`, content: context && !lost ? [context] : [] } });
   };
 
   const RULE = '─'.repeat(60);
@@ -856,6 +870,19 @@ function runRelaySession() {
     }
     if (s.includes('\x03')) { // Ctrl+C
       log({ ev: 'ctrlc', sid });
+      // RELAYE2E A4: Claude Code 2.1.340 at an idle prompt with a background agent running (measured 12-09, probe 2): one
+      // Ctrl+C stops the agents at once. No dialog, no hint, no exit; the transcript gets the queued notice (left queued)
+      // and system agents_killed, and the screen says so. A <dir>/kill-on-ctrlc file models it for the next press.
+      try {
+        fs.renameSync(path.join(dir, 'kill-on-ctrlc'), path.join(dir, `kill-on-ctrlc-${sid}`));
+        hintAt = 0;
+        line({ type: 'queue-operation', operation: 'enqueue', content: `1 background agent was stopped by the user: "${AGENT_DESC}".` });
+        line({ ...V, type: 'system', subtype: 'agents_killed', isMeta: false });
+        log({ ev: 'agents-killed', sid });
+        out('\r\n∷ Background agents stopped\r\n');
+        drawBox();
+        return;
+      } catch { /* no agent to stop */ }
       if (fs.existsSync(path.join(dir, 'bg-dialog'))) {
         bgAsking = true;
         hintAt = 0;
