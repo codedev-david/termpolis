@@ -141,11 +141,11 @@ describe('pendingBackgroundAgentCount keeps the session busy', () => {
     expect(t.live(T0)).toEqual([{ id: 'sh1', kind: 'bash' }])
   })
 
-  it('a new or resumed session starts with none pending', () => {
-    for (const src of ['SessionStart:startup', 'SessionStart:resume']) {
-      const t = feed(new ClaudeBusyTracker(), endTurn(), duration(3), { type: 'attachment', attachment: { type: 'hook_success', hookName: src } })
-      expect(t.pendingAgents).toBe(0)
-    }
+  it('a new session starts with none pending; a resumed one keeps the count (RELAYFIX A9)', () => {
+    const t = feed(new ClaudeBusyTracker(), endTurn(), duration(3), { type: 'attachment', attachment: { type: 'hook_success', hookName: 'SessionStart:startup' } })
+    expect(t.pendingAgents).toBe(0)
+    const r = feed(new ClaudeBusyTracker(), endTurn(), duration(3), { type: 'attachment', attachment: { type: 'hook_success', hookName: 'SessionStart:resume' } })
+    expect(r.pendingAgents).toBe(3)
   })
 })
 

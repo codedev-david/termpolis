@@ -519,6 +519,27 @@ describe('the context trigger', () => {
     expect(sent).toHaveLength(3)
   })
 
+  it('RELAYFIX A11: a pane the rest of the budget cut short starts the next check, so a long line behind a busy pane is passed', async () => {
+    const filler = `${JSON.stringify({ type: 'progress', data: 'x'.repeat(1_000) })}\n`
+    // Pane a writes almost a whole budget of new lines before every check; pane b has one line longer than what is left.
+    const busy = Buffer.from(filler.repeat(Math.floor((CONTEXT_TICK_BYTES - 200) / filler.length)))
+    const fb = join(dir, 'sid-b.jsonl')
+    writeFileSync(fb, jl({ type: 'progress', data: 'y'.repeat(2_000) }, turn('m-b', AT)))
+    const reads: Array<{ file: string; max: number }> = []
+    const read = async (file: string, from: number, max: number): Promise<Buffer | null> => {
+      reads.push({ file: basename(file), max })
+      return basename(file) === 'sid-a.jsonl' ? busy.subarray(0, max) : readFrom(file, from, max)
+    }
+    const m = mk({ send, probeRead: read })
+    m.noteTranscript('term-a', 'sid-a', join(dir, 'sid-a.jsonl'))
+    m.noteTranscript('term-b', 'sid-b', fb)
+    const fired: string[] = []
+    for (let i = 0; i < 4 && fired.length === 0; i++) fired.push(...(await m.contextTick()).map((t) => t.terminalId))
+    expect(fired).toEqual(['term-b'])
+    // b was cut short once, then read first with the whole budget.
+    expect(reads.filter((r) => r.file === 'sid-b.jsonl').map((r) => r.max)).toEqual([CONTEXT_TICK_BYTES - busy.length, CONTEXT_TICK_BYTES])
+  })
+
   it('a pane whose Claude moves to a new session goes to the end of the round, and is read from its start', async () => {
     const filler = `${JSON.stringify({ type: 'progress', data: 'x'.repeat(1_000) })}\n`
     const lines = Math.ceil((8 * 1024 * 1024 + 1) / filler.length)

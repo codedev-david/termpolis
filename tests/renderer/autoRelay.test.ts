@@ -6,7 +6,7 @@ import {
   clearRelayView, relayRunning, noteRemoteInput, listenRemoteInput, REMOTE_QUIET_MS, resetAutoRelayForTests, autoRelayOn, setAutoRelayOn, isUserKey, relayWatchingLate, checkRelayWatch, endRelayWatch,
   WATCH_FIRST_MS, WATCH_EVERY_MS,
   COUNTDOWN_S, CLEAN_POLL_MS, OFFER_WAIT_MS, MAX_WRITES, MAX_SWITCH_TRIES, TYPING_QUIET_MS, RECEIPT_WAIT_MS, RECEIPT_POLL_MS, AUTO_RELAY_KEY,
-  DIALOG_BOUND_MS, DIALOG_BOUND_TEXT, DIALOG_TEXT,
+  DIALOG_BOUND_MS, DIALOG_BOUND_TEXT, DIALOG_TEXT, sessionMark, AGENT_STOPPED_TEXT, workingFresh, workingFreshText,
   type AutoRelayDeps, type GoBackDeps, type RelayView, type RelayResume, type RelayApi,
 } from '../../src/renderer/src/lib/autoRelay'
 import { HANDOFF_PROMPT, type RelayResult } from '../../src/renderer/src/lib/relay'
@@ -92,6 +92,8 @@ function rig() {
 }
 
 const phases = (vs: RelayView[]) => vs.map((v) => v.phase)
+/** One API call of the session, at main's clock `n`. */
+const call = (n: number) => ({ at: n, context: 150_000, input: 10, cacheRead: 0, cacheWrite: 0, output: n })
 const last = (vs: RelayView[]) => vs[vs.length - 1]
 const quitKeys = (ws: string[]) => ws.filter((w) => w === '\x03' || w === '\x1b')
 
@@ -394,18 +396,20 @@ describe('runAutoRelay: after the note, before the quit (1.64.3: back to waiting
   it('the session moved on after the note (a new turn): the old note is dropped and a current one written', async () => {
     const { r, deps } = rig()
     let n = 0
-    r.api.relayPrepare.mockImplementation(async () => { if (++n === 1) r.probe = { ...CLEAN, context: 160_000 }; return { ok: true, nonce: NONCE, marker: 'END' } })
+    r.api.relayPrepare.mockImplementation(async () => { if (++n === 1) r.probe = { ...CLEAN, context: 160_000, lastCalls: [call(1)] }; return { ok: true, nonce: NONCE, marker: 'END' } })
     expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
     expect(r.api.relayWrite).toHaveBeenCalledTimes(2)
     expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'stale')
   })
 
-  it(`a session that keeps moving on is written for at most ${MAX_WRITES} times, then keeps running`, async () => {
+  it(`a session that keeps moving on is written for at most ${MAX_WRITES} times, then stands down quietly (RELAYFIX B3)`, async () => {
     const { r, deps } = rig()
-    r.api.relayPrepare.mockImplementation(async () => { r.probe = { ...CLEAN, context: (r.probe as RelayProbe).context + 1 }; return { ok: true, nonce: NONCE, marker: 'END' } })
-    expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
+    let n = 0
+    r.api.relayPrepare.mockImplementation(async () => { r.probe = { ...CLEAN, lastCalls: [call(++n)] }; return { ok: true, nonce: NONCE, marker: 'END' } })
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('cancelled')
     expect(r.api.relayWrite).toHaveBeenCalledTimes(MAX_WRITES)
-    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/kept moving on.*keeps running/), resume: null, from: 'relay' })
+    expect(r.views.some((v) => v.phase === 'failed')).toBe(false)
+    expect(r.api.relayCancel.mock.calls).toEqual(Array(MAX_WRITES).fill(['t1', 'stale']))
     expect(quitKeys(r.writes)).toEqual([])
   })
 
@@ -486,7 +490,7 @@ describe('runAutoRelay: the quit and launch', () => {
     })
   }
 
-  it(`work that shows up at every try: after ${MAX_SWITCH_TRIES} tries it stops, nothing pressed, the note dropped`, async () => {
+  it(`work that shows up at every try: after ${MAX_SWITCH_TRIES} tries it stands down quietly, nothing pressed, the note dropped (RELAYFIX B4)`, async () => {
     const { r, hold, deps } = rig()
     hold.mockImplementation(async (fn) => {
       r.probe = { ...CLEAN, live: [{ id: 'x', kind: 'shell' }], busy: true }
@@ -494,10 +498,10 @@ describe('runAutoRelay: the quit and launch', () => {
       r.probe = CLEAN
       return out
     })
-    expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('cancelled')
     expect(hold).toHaveBeenCalledTimes(MAX_SWITCH_TRIES)
-    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'not-quit')
-    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/background work running.*handoff is saved/), resume: null, from: 'relay' })
+    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'busy')
+    expect(r.views.some((v) => v.phase === 'failed')).toBe(false)
     expect(quitKeys(r.writes)).toEqual([])
     expect(r.writes).not.toContain(LINE)
   })
@@ -515,7 +519,6 @@ describe('runAutoRelay: the quit and launch', () => {
 describe('runAutoRelay: the receipt (after the quit: Go back and Retry offered)', () => {
   const waits: Array<[RelayReceipt['state'], RegExp]> = [
     ['waiting', /didn't ask for the handoff note/],
-    ['claimed', /transcript doesn't show it/],
     ['delivered', /didn't start on it/],
   ]
   for (const [state, text] of waits) {
@@ -1000,11 +1003,13 @@ function dialogRig(o: { screen?: (since: number) => Screen; receipt?: (since: nu
     for (const f of d.parked.splice(0)) f()
     await new Promise((res) => setTimeout(res, 0))
   }
-  const resumeOf = (): RelayResume => ({ id: ID, oldSessionId: OLD, askedAt: r.writingAt! })
+  const resumeOf = (): RelayResume => ({ id: ID, oldSessionId: OLD, askedAt: r.writingAt!, nonce: NONCE })
   return { ...x, d, api, keep, io, deps, store, poll, resumeOf }
 }
 
 const reasonOf = (v: RelayView | null | undefined): string => (v as { reason: string }).reason
+// A relay that ends done hands over a resume without a nonce: main holds nothing for the new session once it has the note.
+const plain = ({ nonce: _n, ...r }: RelayResume): RelayResume => r
 const RETRY_TAIL = `. Go back resumes the old session; Retry starts a fresh one from the same note (${ID}).`
 
 describe('runAutoRelay: a question from Claude Code in the new session (RELAYDIALOG)', () => {
@@ -1022,7 +1027,7 @@ describe('runAutoRelay: a question from Claude Code in the new session (RELAYDIA
           { phase: 'verifying', id: ID },
           { phase: 'verifying', id: ID, question: true },
           { phase: 'verifying', id: ID },
-          { phase: 'done', resume: x.resumeOf() },
+          { phase: 'done', resume: plain(x.resumeOf()) },
         ])
         expect(x.r.t - x.d.launchAt!).toBeGreaterThanOrEqual(ANSWER + 2_000)
         expect(x.keep).toHaveBeenCalledWith('t1', NONCE)
@@ -1126,7 +1131,7 @@ describe('the late watch (RELAYDIALOG): a relay that failed on an unanswered que
     expect(relayWatchingLate('t1')).toBe(true)
     // The store keeps its own views; the resume is the one the failed badge offers.
     const resume = (relayViewOf('t1') as { resume: RelayResume }).resume
-    expect(resume).toEqual({ id: ID, oldSessionId: OLD, askedAt: expect.any(Number) })
+    expect(resume).toEqual({ id: ID, oldSessionId: OLD, askedAt: expect.any(Number), nonce: NONCE })
     return { ...x, lateDone, resume }
   }
   const goBackDeps = (x: ReturnType<typeof dialogRig>) => {
@@ -1198,7 +1203,7 @@ describe('the late watch (RELAYDIALOG): a relay that failed on an unanswered que
     expect(x.d.log).toEqual(['C-c', 'C-c', 'cancel:retry', LINE])
     expect(x.r.api.relayPrepare).toHaveBeenCalledTimes(2)
     expect(x.r.api.relayPrepare).toHaveBeenLastCalledWith('t1', ID, OLD, x.resume.askedAt)
-    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: x.resume })
+    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: plain(x.resume) })
     expect(relayWatchingLate('t1')).toBe(false)
   })
 
@@ -1302,8 +1307,19 @@ describe('the late watch (RELAYDIALOG): a relay that failed on an unanswered que
     expect(await startAutoRelay(x.store({ resume: x.resume }))).toBe('done')
     expect(x.d.log).toEqual(['C-c', 'C-c', 'cancel:retry', LINE])
     expect(x.r.api.relayBusy).toHaveBeenCalledWith('t1')
-    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: x.resume })
+    expect(relayViewOf('t1')).toEqual({ phase: 'done', resume: plain(x.resume) })
     expect(relayWatchingLate('t1')).toBe(false)
+  })
+
+  it('RELAYFIX A6: Retry once the fresh session has done work: nothing pressed, the note kept, the watch goes on', async () => {
+    const x = await failedOnQuestion()
+    x.d.receipt = () => BEGUN
+    x.r.probe = { ...CLEAN, sessionId: 'fresh', busy: false, lastCalls: [call(1)] }
+    x.d.log.length = 0
+    expect(await startAutoRelay(x.store({ resume: x.resume }))).toBe('failed')
+    expect(x.d.log).toEqual([])
+    expect(relayViewOf('t1')).toEqual({ phase: 'failed', reason: workingFreshText(ID, true), resume: x.resume, from: 'relay' })
+    expect(relayWatchingLate('t1')).toBe(true)
   })
 
   it('Retry whose quit fails partway, or that Termpolis refuses: nothing typed, the note kept, the watch goes on', async () => {
@@ -1581,5 +1597,98 @@ describe('PHONE1645: input from the phone counts as the user being there', () =>
 
   it('the window is ten minutes', () => {
     expect(REMOTE_QUIET_MS).toBe(10 * 60_000)
+  })
+})
+
+describe('RELAYFIX B5: a compaction alone leaves the note current', () => {
+  it('sessionMark: the context shrinking by a compaction changes nothing; a new call does', () => {
+    const before = { ...CLEAN, lastCalls: [call(1)] }
+    expect(sessionMark({ ...before, context: 40_000 })).toBe(sessionMark(before))
+    expect(sessionMark({ ...before, lastCalls: [call(1), call(2)] })).not.toBe(sessionMark(before))
+    expect(sessionMark({ ...before, sessionId: 'other' })).not.toBe(sessionMark(before))
+  })
+
+  it('a compaction between the write and the switch: the note is used, not written again', async () => {
+    const { r, deps } = rig()
+    r.probe = { ...CLEAN, lastCalls: [call(1)] }
+    r.api.relayPrepare.mockImplementation(async () => { r.probe = { ...CLEAN, context: 40_000, lastCalls: [call(1)] }; return { ok: true, nonce: NONCE, marker: 'END' } })
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+    expect(r.api.relayWrite).toHaveBeenCalledTimes(1)
+    expect(r.api.relayCancel).not.toHaveBeenCalled()
+  })
+})
+
+describe('RELAYFIX A4: the relay\'s own Ctrl+C ended a background agent', () => {
+  it('stops at once, nothing more pressed, nothing typed, and says so plainly', async () => {
+    const { r, io, deps } = rig()
+    io.shellAlone = async () => false
+    r.probe = { ...CLEAN, agentsKilled: 0 }
+    r.onWrite = (d) => { if (d === '\x03') r.probe = { ...CLEAN, agentsKilled: 1 } }
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('failed')
+    expect(quitKeys(r.writes)).toEqual(['\x03'])
+    expect(r.writes).not.toContain(LINE)
+    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'agent-stopped')
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: AGENT_STOPPED_TEXT, resume: null, from: 'relay' })
+  })
+
+  it('an agent stopped before the relay pressed anything is not the relay\'s doing', async () => {
+    const { r, deps } = rig()
+    r.probe = { ...CLEAN, agentsKilled: 2 }
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+  })
+})
+
+describe('RELAYFIX A6: a fresh session that is already working is never quit', () => {
+  const resume: RelayResume = { id: ID, oldSessionId: OLD, askedAt: T0 - 5_000, nonce: NONCE }
+
+  it('Retry over it presses nothing, prepares nothing, and says its next message brings the note', async () => {
+    const { r, deps } = rig()
+    r.probe = { ...CLEAN, sessionId: 'fresh', firstCalls: [call(1)], lastCalls: [call(1)] }
+    expect(await runAutoRelay(deps({ countdown: false, resume }))).toBe('failed')
+    expect(r.writes).toEqual([])
+    expect(r.api.relayPrepare).not.toHaveBeenCalled()
+    expect(r.api.relayCancel).not.toHaveBeenCalled()
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: workingFreshText(ID, true), resume, from: 'relay' })
+    expect(workingFreshText(ID, true)).toContain(ID)
+  })
+
+  it('when main no longer holds the note, it says how to get it from memory', async () => {
+    const { r, deps } = rig()
+    r.api.relayKeep.mockImplementation(async () => false)
+    r.probe = { ...CLEAN, sessionId: 'fresh', lastCalls: [call(1)] }
+    expect(await runAutoRelay(deps({ countdown: false, resume }))).toBe('failed')
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: workingFreshText(ID, false), resume, from: 'relay' })
+  })
+
+  it('review: a fresh session that starts work while Retry waits for its turn to end is still never quit (checked before every press)', async () => {
+    const { r, deps } = rig()
+    // No calls when Retry starts; the first call is in the transcript by the time the key would be pressed.
+    r.probe = { ...CLEAN, sessionId: 'fresh' }
+    r.api.relayPrepare.mockImplementationOnce(async () => {
+      r.probe = { ...CLEAN, sessionId: 'fresh', lastCalls: [call(1)] }
+      return { ok: true, nonce: NONCE, marker: 'END' }
+    })
+    expect(await runAutoRelay(deps({ countdown: false, resume }))).toBe('failed')
+    expect(r.writes).toEqual([])
+    expect(r.api.relayCancel.mock.calls).toEqual([['t1', 'not-quit']])
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: workingFreshText(ID, false), resume: { id: ID, oldSessionId: OLD, askedAt: T0 - 5_000 }, from: 'relay' })
+  })
+
+  it('a fresh session with no calls yet, or the old session back, is relaunched as before', () => {
+    expect(workingFresh({ ...CLEAN, sessionId: 'fresh' }, OLD)).toBe(false)
+    expect(workingFresh({ ...CLEAN, lastCalls: [call(1)] }, OLD)).toBe(false)
+    expect(workingFresh(null, OLD)).toBe(false)
+    expect(workingFresh({ ...CLEAN, sessionId: 'fresh', lastCalls: [call(1)] }, OLD)).toBe(true)
+  })
+
+  it('a receipt stuck at claimed keeps the relay: the late watch, not a cancel', async () => {
+    const { r, deps } = rig()
+    const late = vi.fn()
+    r.api.relayReceipt.mockImplementation(async () => ({ state: 'claimed', sessionId: 'new' }) as RelayReceipt)
+    expect(await runAutoRelay(deps({ countdown: false, late }))).toBe('failed')
+    expect(r.api.relayCancel).not.toHaveBeenCalled()
+    const kept = { id: ID, oldSessionId: OLD, askedAt: r.writingAt, nonce: NONCE }
+    expect(late).toHaveBeenCalledWith(NONCE, kept)
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/next message there brings it in.*Go back resumes the old session/), resume: kept, from: 'relay' })
   })
 })

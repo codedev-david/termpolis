@@ -7,6 +7,10 @@
 //          the session id and transcript path it came with are kept for the receipt.
 // receipt: what the new session's own transcript shows: nothing yet, the note delivered (nonce and end marker in
 //          its SessionStart context), or the first assistant turn begun after it.
+// late:    RELAYFIX (1.65.2): the claimed text is kept until the receipt sees it in the new session. When the
+//          SessionStart hook gave up before main answered (the note claimed, then lost: three relays on 2026-12-09),
+//          the session's prompt hook asks with the same nonce and gets it then, while the transcript still lacks it,
+//          at most LATE_DELIVERIES times (RELAYFIX A6: a fresh session already working gets it on its next message).
 // cancel:  a cancelled or failed relay drops the pending note, so nothing can claim it later.
 
 import { basename, isAbsolute } from 'path'
@@ -51,10 +55,17 @@ interface Relay {
   nonce: string
   marker: string
   claimed: { sessionId: string | null; transcript: string | null } | null
+  /** The text handed out at the claim, until the receipt sees it delivered or the first prompt has taken it. */
+  held?: string | null
+  /** How many more times `late` may hand the held text out. */
+  lateLeft?: number
   /** When the note was made pending, and when the relay last kept it alive (keep). Memory only. */
   since: number
   keptAt?: number
 }
+
+/** How many times a claimed note may be handed out again on a prompt while the transcript lacks it. */
+export const LATE_DELIVERIES = 3
 
 export function createRelayService(deps: RelayServiceDeps) {
   const now = deps.now ?? Date.now
@@ -87,8 +98,24 @@ export function createRelayService(deps: RelayServiceDeps) {
       // Only the session's own transcript is read later: an absolute path whose file is named by that session id.
       const transcript = sid && typeof transcriptPath === 'string' && isAbsolute(transcriptPath) && basename(transcriptPath) === `${sid}.jsonl` ? transcriptPath : null
       const r = relays.get(p.terminalId)
-      if (r && r.nonce === p.nonce) r.claimed = { sessionId: sid, transcript }
-      return injectedText(p)
+      const text = injectedText(p)
+      if (r && r.nonce === p.nonce) { r.claimed = { sessionId: sid, transcript }; r.held = text }
+      return text
+    },
+
+    /** A prompt hook of the session that claimed the note: the same text again when its transcript doesn't show the
+     *  note (the SessionStart hook gave up before the answer came), at most LATE_DELIVERIES times; otherwise null. */
+    async late(terminalId: unknown, nonce: unknown, sessionId: unknown): Promise<string | null> {
+      const r = typeof terminalId === 'string' ? relays.get(terminalId) : undefined
+      if (!r || typeof nonce !== 'string' || r.nonce !== nonce || !r.claimed || !r.held) return null
+      if (typeof sessionId !== 'string' || (r.claimed.sessionId !== null && r.claimed.sessionId !== sessionId)) return null
+      const text = r.held
+      r.lateLeft = (r.lateLeft ?? LATE_DELIVERIES) - 1
+      if (r.lateLeft <= 0) r.held = null
+      const { transcript } = r.claimed
+      const head = transcript ? await readHead(transcript, RECEIPT_READ_BYTES) : null
+      if (head !== null && receiptFrom(head, nonce, r.marker).delivered) { r.held = null; return null }
+      return text
     },
 
     async receipt(terminalId: string, nonce: string): Promise<RelayReceiptState> {
@@ -101,6 +128,7 @@ export function createRelayService(deps: RelayServiceDeps) {
       if (text === null) return { state: 'claimed', sessionId }
       const got = receiptFrom(text, nonce, r.marker)
       if (!got.delivered) return { state: 'claimed', sessionId }
+      r.held = null
       return got.turnBegun ? { state: 'begun', sessionId } : { state: 'delivered', sessionId }
     },
 

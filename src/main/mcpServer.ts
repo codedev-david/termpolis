@@ -75,6 +75,8 @@ let auditBytes = 0
 /** Lines that arrived while the log was being moved aside: written to the fresh one, in order. */
 let heldWhileRotating: string[] | null = null
 const MAX_HELD_LINES = 1000
+/** RELAYFIX (1.65.2): how long a session-start primer that carries a claimed handoff note waits for the digest. */
+export const HANDOFF_DIGEST_WAIT_MS = 2_500
 
 export function initAuditLog(userDataPath: string): void {
   auditLogPath = path.join(userDataPath, 'mcp-audit.log')
@@ -721,6 +723,9 @@ export interface McpToolHandlers {
   /** AUTORELAY (1.63.6): claim the pending handoff note of a pane once (relayHandoff.consumePending) and give the
    *  text to inject, or null when there is none for that pane and nonce. */
   relayHandoff?: (terminalId: string, nonce: string, sessionId: string | null, transcriptPath: string | null) => Promise<string | null>
+  /** RELAYFIX (1.65.2): the first prompt of the session that claimed the note asks again: the same text, once, when
+   *  its transcript doesn't show the note (the SessionStart hook gave up first); else null. */
+  relayLate?: (terminalId: string, nonce: string, sessionId: string) => Promise<string | null>
   /** LEANMODE (1.64.0): the lean rule while lean mode is on, else null. Asked for at session start only. */
   leanRule?: () => string | null | Promise<string | null>
   /** AUTORELAY: the memory hook names the transcript the pane's Claude session writes; `started`: it was a SessionStart
@@ -1546,6 +1551,13 @@ export async function executeTool(
         const transcript = typeof args.transcriptPath === 'string' ? args.transcriptPath : null
         try { handoff = await handlers.relayHandoff(args.terminalId, args.relayNonce, sid, transcript) } catch { handoff = null }
       }
+      // RELAYFIX (1.65.2): the note the SessionStart hook lost goes with the session's first prompt, before anything
+      // else can fail, and alone: the focused notes can wait for the next prompt.
+      if (args.source === 'prompt' && handlers.relayLate && typeof args.terminalId === 'string' && typeof args.relayNonce === 'string' && typeof args.sessionId === 'string') {
+        let late: string | null = null
+        try { late = await handlers.relayLate(args.terminalId, args.relayNonce, args.sessionId) } catch { late = null }
+        if (late) return { project: null, primer: late }
+      }
       // LEANMODE (1.64.0): with lean mode on, the rule goes in the session-start context after the note and before
       // the digest, also when memory is down or the digest fails. A handler that throws or answers nothing is off.
       let lean: string | null = null
@@ -1602,12 +1614,23 @@ export async function executeTool(
       const seen = servedIds(guardKey, now)
       let res: Awaited<ReturnType<McpToolHandlers['memoryPrimer']>>
       try {
-        res = await handlers.memoryPrimer({
+        const digest = handlers.memoryPrimer({
           cwd: args.cwd,
           query: args.query,
           limit: args.limit,
           ...(seen.size > 0 ? { excludeIds: seen } : {}),
         })
+        // RELAYFIX (1.65.2): with a claimed note, the digest gets HANDOFF_DIGEST_WAIT_MS. The note was claimed once
+        // and the hook gives up after a while: a slow digest lost it three times on 2026-12-09.
+        if (handoff) {
+          digest.catch(() => {})
+          const late = Symbol('late')
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const got = await Promise.race([digest, new Promise<typeof late>((done) => { timer = setTimeout(() => done(late), HANDOFF_DIGEST_WAIT_MS) })])
+          clearTimeout(timer)
+          if (got === late) return { project: null, primer: lean ? joinWithin3(handoff, lean, null) : handoff }
+          res = got
+        } else res = await digest
       } catch (err) {
         if (lean) return { project: null, primer: joinWithin3(handoff, lean, null) }
         if (handoff) return { project: null, primer: handoff }

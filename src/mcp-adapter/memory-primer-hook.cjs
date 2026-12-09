@@ -27,6 +27,10 @@ const LIMIT = 12
 // v1.55.0 first-prompt primer: Claude Code waits for a UserPromptSubmit hook before it sends the
 // prompt, so this one gets a shorter budget and fewer notes, matched to what the prompt asks.
 const PROMPT_TIMEOUT_MS = 3000
+// RELAYFIX (1.65.2): a call that carries a relay nonce waits longer. The app hands the note out once, at the claim:
+// a hook that gives up before the answer loses it (three relays on 2026-12-09 at 5 s). Claude Code's own hook limit
+// is 60 s, and the app answers a claimed note within 2.5 s of its digest.
+const RELAY_TIMEOUT_MS = 20000
 // The Read hook runs before every whole-file Read, so it gives up fast (v1.55.0 outline hint).
 const OUTLINE_TIMEOUT_MS = 1200
 const PROMPT_LIMIT = 6
@@ -38,6 +42,8 @@ const MIN_PROMPT_WORDS = 12
 const COMPACT_INSTRUCTIONS = 'Keep decisions made and why, file paths touched, the open next step, and failing test names. ' +
   'Drop tool output bodies. Durable facts live in Termpolis memory (memory_search), so they need not be repeated here.'
 const TRANSCRIPT_TAIL_BYTES = 512 * 1024
+// How much of the start of the transcript shows whether the SessionStart context held the relay note (RELAYFIX).
+const RELAY_HEAD_BYTES = 1024 * 1024
 
 // Location of Termpolis's local-server bearer token. Shared with the CLI and the MCP adapter so the
 // win32/darwin/linux logic (lowercase name, XDG_CONFIG_HOME on Linux) cannot drift — dataDir.cjs.
@@ -242,6 +248,34 @@ function promptArgs(cwd, query, sessionId, env, transcriptPath) {
   return args
 }
 
+// RELAYFIX (1.65.2): the relay nonce of a session Termpolis started as an automatic fresh session, when its
+// transcript doesn't show the handoff note yet (the SessionStart hook gave up before the app answered). The first
+// prompt then asks the app for the note again. '' otherwise.
+async function relayNonceToAsk(env, transcriptPath) {
+  const nonce = env && env.TERMPOLIS_RELAY_NONCE
+  if (typeof nonce !== 'string' || !/^[A-Za-z0-9]{16,64}$/.test(nonce)) return ''
+  if (typeof transcriptPath !== 'string' || !transcriptPath) return nonce
+  let fh
+  try {
+    fh = await fs.promises.open(transcriptPath, 'r')
+    const { size } = await fh.stat()
+    const len = Math.min(size, RELAY_HEAD_BYTES)
+    const buf = Buffer.alloc(len)
+    await fh.read(buf, 0, len, 0)
+    return buf.toString('utf-8').includes(`relay ${nonce}`) ? '' : nonce
+  } catch {
+    return nonce
+  } finally {
+    if (fh) await fh.close().catch(() => {})
+  }
+}
+
+// How long the hook waits for the app: longer when the call carries a relay nonce.
+function timeoutFor(args, onPromptOrCompact) {
+  if (args && typeof args.relayNonce === 'string') return RELAY_TIMEOUT_MS
+  return onPromptOrCompact ? PROMPT_TIMEOUT_MS : TIMEOUT_MS
+}
+
 // The session-start call. Every session in a Termpolis pane names the pane, its session id and its transcript, on
 // every source (startup, resume, clear, compact): main follows that transcript for the automatic fresh session
 // (AUTORELAY, 1.63.6), and on a profile connected before v1.55 SessionStart is the only event this hook is installed
@@ -297,13 +331,17 @@ async function main() {
       args = promptArgs(cwd, query, hook.session_id, process.env, hook.transcript_path)
       if (afterCompact) args.source = 'post-compact'
       else if (!isSubstantive(hook.prompt)) args.prime = false
+      if (onPrompt && args.terminalId) {
+        const nonce = await relayNonceToAsk(process.env, hook.transcript_path)
+        if (nonce) args.relayNonce = nonce
+      }
     }
 
     let token
     try { token = fs.readFileSync(tokenPath(), 'utf-8').trim() } catch { return } // not installed/running
     if (!token) return
 
-    const resp = await memoryPrimer(token, args, onPrompt || afterCompact ? PROMPT_TIMEOUT_MS : TIMEOUT_MS)
+    const resp = await memoryPrimer(token, args, timeoutFor(args, onPrompt || afterCompact))
     const primer = extractPrimer(resp)
     if (!primer || afterCompact) return
 
@@ -315,4 +353,4 @@ async function main() {
 
 if (require.main === module) main()
 
-module.exports = { tokenPath, shouldPrime, sessionStartArgs, parseHookInput, extractPrimer, buildOutput, isSubstantive, redactPrompt, quietRun, paneSession, promptArgs, isTypedPrompt, typedText, lastUserPrompt, COMPACT_INSTRUCTIONS, isWholeRead, extractOutline }
+module.exports = { RELAY_TIMEOUT_MS, TIMEOUT_MS, PROMPT_TIMEOUT_MS, timeoutFor, relayNonceToAsk, tokenPath, shouldPrime, sessionStartArgs, parseHookInput, extractPrimer, buildOutput, isSubstantive, redactPrompt, quietRun, paneSession, promptArgs, isTypedPrompt, typedText, lastUserPrompt, COMPACT_INSTRUCTIONS, isWholeRead, extractOutline }

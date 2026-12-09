@@ -3153,6 +3153,9 @@ const relayMain = createRelayMain({
     const e = await memoryWrite({ agentId: 'termpolis-relay', kind: 'note', content, tags: ['handoff', 'relay'], project })
     return e.id
   },
+  // RELAYFIX (1.65.2): a handoff note the relay wrote and dropped is deleted, with keepContentHash (as the memory tour
+  // does): a plain delete tombstones the text, and the same handoff written again later would be refused as deleted.
+  deleteNote: (id) => memoryDelete(id, { keepContentHash: true }),
 })
 relayMain.register(ipcMain)
 // The context trigger: every few seconds, each Claude pane's own transcript (async reads only).
@@ -4563,6 +4566,7 @@ async function semanticPoolOptions(
       routePrompt: (opts) => routePrompt(opts),
       // AUTORELAY (1.63.6): the memory hook claims a pane's handoff note at SessionStart, and names its transcript.
       relayHandoff: (terminalId, nonce, sessionId, transcriptPath) => relayMain.claim(terminalId, nonce, sessionId, transcriptPath),
+      relayLate: (terminalId, nonce, sessionId) => relayMain.late(terminalId, nonce, sessionId),
       // LEANMODE (1.64.0): the rule while lean mode is on, read from the ledger at each session start.
       leanRule: async () => ((await isLeanModeOnAsync(agentIntegrationPaths())) ? LEAN_RULE : null),
       noteTranscript: (terminalId, sessionId, transcriptPath, started) => relayMain.noteTranscript(terminalId, sessionId, transcriptPath, started),

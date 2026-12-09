@@ -33,6 +33,14 @@
  *      A <dir>/note-sizes file ("11000 8000") pads the next handoff notes to those lengths, one
  *      number per note written. Each hook's additionalContext is capped the way 2.1.336 caps it
  *      (HOOKCAP): past 10000 characters the transcript gets the persisted-output preview instead.
+ *      RELAYE2E: every Ctrl+C the session gets is logged ({ev:'ctrlc'}). `/agent-resume-e2e` writes, in Claude Code
+ *      2.1.340's lines (version, turn_duration), the background agent of the 12-09 incident: launched, a "finished"
+ *      notification, resumed by SendMessage, then a completed notification that says it is waiting on its own background
+ *      work, and an automatic compaction (auto-relay-agents.spec.ts). `/agent-revive-e2e`: launched, a final notification
+ *      and a task_status completed, then revived by SendMessage. `/agent-grep-e2e`: launched, then a Bash result that
+ *      quotes a completed notification of the live agent (the session grepped its own transcript). While a <dir>/bg-dialog file exists, a Ctrl+C at
+ *      the prompt draws Claude Code's "Background work is running" dialog instead of the quit hint; Esc answers Stay,
+ *      a second Ctrl+C stops the work and exits (auto-relay-standdown.spec.ts).
  *
  * 1.64.1: the relay writes its handoff note with a hidden fork of the session, `claude --resume <id> --fork-session
  *      --no-session-persistence ... -p <prompt>`, and nothing is typed into the pane. With MOCK_CLAUDE_RELAY set, that
@@ -575,6 +583,91 @@ function runRelaySession() {
     exiting = true;
     setTimeout(() => process.exit(0), lag);
   };
+  // RELAYE2E: Claude Code's dialog when a Ctrl+C would stop background work (BACKGROUND_DIALOG in claudeScreenMarkers.ts).
+  const BG_DIALOG_FRAME = '\r\n Background work is running. Exit anyway?\r\n\r\n ❯ 1. Stay\r\n   2. Stop the work and exit\r\n\r\n Esc to stay\r\n';
+  let bgAsking = false;
+  // RELAYE2E (B1, the 12-09 incident in lead session 9a316a53): the lines Claude Code 2.1.340 wrote for a background agent
+  // that was launched, said it had finished, was resumed by SendMessage, and then sent a completed notification that says
+  // it is still waiting on its own background work, so the agent is still running. Then an automatic compaction, and the
+  // turn ends with a turn_duration that carries no pendingBackgroundAgentCount, as the real one did.
+  const AGENT_ID = 'a0ae12dcb7938c8d1';
+  const AGENT_DESC = 'Package resume';
+  const V = { version: '2.1.340', entrypoint: 'cli', userType: 'external', isSidechain: false };
+  const toolId = () => `toolu_${crypto.randomBytes(12).toString('hex')}`;
+  const msgId = () => `msg_${crypto.randomBytes(8).toString('hex')}`;
+  const usage = { input_tokens: 4, cache_read_input_tokens: 90000, cache_creation_input_tokens: 600, output_tokens: 120 };
+  const said = (text, stop = 'end_turn') => line({ ...V, type: 'assistant', message: { id: msgId(), role: 'assistant', model: 'claude-opus-5-5', stop_reason: stop, content: [{ type: 'text', text }], usage } });
+  const called = (id, name, input) => line({ ...V, type: 'assistant', message: { id: msgId(), role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }], usage } });
+  const duration = (extra = {}) => line({ ...V, type: 'system', subtype: 'turn_duration', durationMs: 4200, isMeta: false, ...extra });
+  const notification = (useId, summary, extra = '') => `<task-notification>\n<task-id>${AGENT_ID}</task-id>\n<tool-use-id>${useId}</tool-use-id>\n<output-file>${path.join(dir, 'tasks', `${AGENT_ID}.output`)}</output-file>\n<status>completed</status>\n<summary>${summary}</summary>${extra}\n<result>Round done; the branch is pushed.</result>\n</task-notification>`;
+  const notified = (content) => {
+    line({ type: 'queue-operation', operation: 'enqueue', content });
+    line({ type: 'queue-operation', operation: 'dequeue' });
+    line({ ...V, type: 'user', message: { role: 'user', content } });
+  };
+  const agentLaunched = (text) => {
+    line({ ...V, type: 'user', message: { role: 'user', content: text } });
+    runHook({ hook_event_name: 'UserPromptSubmit', prompt: text });
+    const launch = toolId();
+    called(launch, 'Agent', { description: AGENT_DESC, subagent_type: 'general-purpose', prompt: 'Resume the package and push the branch.', run_in_background: true });
+    line({ ...V, type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: launch, content: [{ type: 'text', text: `Async agent launched successfully.\nagentId: ${AGENT_ID} (internal ID - do not mention to user. Use SendMessage with to: '${AGENT_ID}', summary: '<5-10 word recap>' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.` }] }] }, toolUseResult: { isAsync: true, status: 'async_launched', agentId: AGENT_ID, description: AGENT_DESC, resolvedModel: 'claude-opus-5-5', prompt: 'Resume the package and push the branch.' } });
+    said('The package agent is running in the background.');
+    duration({ pendingBackgroundAgentCount: 1 });
+    return launch;
+  };
+  const sentMessage = () => {
+    const send = toolId();
+    called(send, 'SendMessage', { to: AGENT_ID, summary: 'Ruling: carry on', message: 'Ruling: carry on with the next round.' });
+    const resumed = { success: true, message: `Resuming agent ${AGENT_ID.slice(0, 7)}`, resumedAgentId: AGENT_ID, revivedAgentId: AGENT_ID, pin: { id: AGENT_ID, name: AGENT_ID, ref: crypto.randomBytes(3).toString('hex') } };
+    line({ ...V, type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: send, content: [{ type: 'text', text: JSON.stringify(resumed) }] }] }, toolUseResult: resumed });
+    said('Sent the ruling; the agent is back at work.');
+    duration();
+  };
+  const autoCompacted = () => {
+    line({ ...V, type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', isMeta: false, compactMetadata: { trigger: 'auto', preTokens: 160000 } });
+    line({ ...V, type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } });
+    sessionStart('compact');
+    runHook({ hook_event_name: 'PostCompact', trigger: 'auto' });
+  };
+  // B1 (i): launched, "finished", resumed by SendMessage, then an interim completed notification; then a compaction.
+  const agentResumeTurns = (text) => {
+    const launch = agentLaunched(text);
+    notified(notification(launch, `Agent "${AGENT_DESC}" finished`));
+    said('The package agent finished its round.');
+    duration();
+    sentMessage();
+    notified(notification(launch, `Agent "${AGENT_DESC}" is waiting on its own background work`, '\n<note>This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.</note>'));
+    autoCompacted();
+    said('The package agent is waiting on its own background work; I will wait for its next notification.');
+    duration();
+  };
+  // (iv) A SendMessage revival: launched, a final notification AND a task_status completed attachment, then resumed by
+  // SendMessage (running again); a compaction, and the turn ends with no pendingBackgroundAgentCount.
+  const agentReviveTurns = (text) => {
+    const launch = agentLaunched(text);
+    notified(notification(launch, `Agent "${AGENT_DESC}" finished`));
+    line({ ...V, type: 'attachment', attachment: { type: 'task_status', taskId: AGENT_ID, taskType: 'local_agent', status: 'completed', description: AGENT_DESC } });
+    said('The package agent finished its round.');
+    duration();
+    sentMessage();
+    autoCompacted();
+    said('The package agent is running its next round; I will wait for its notification.');
+    duration();
+  };
+  // (v) A session that greps its own transcript while the agent runs: a Bash tool_result whose text (a string, as
+  // Claude Code writes Bash output) holds a completed <task-notification> block naming the live agent. Then a
+  // compaction, and the turn ends with no pendingBackgroundAgentCount.
+  const agentGrepTurns = (text) => {
+    const launch = agentLaunched(text);
+    autoCompacted();
+    const grep = toolId();
+    const own = path.join(dir, `${sid}.jsonl`);
+    called(grep, 'Bash', { command: `grep -n "task-notification" "${own}" | tail -3`, description: 'Find the agent notifications in this session' });
+    const found = `412:${JSON.stringify({ type: 'user', message: { role: 'user', content: notification(launch, `Agent "${AGENT_DESC}" finished`) } })}`;
+    line({ ...V, type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: grep, content: found, is_error: false }] }, toolUseResult: { stdout: found, stderr: '', interrupted: false, isImage: false } });
+    said('That block was an example in an old note; the package agent is still running.');
+    duration();
+  };
   const submit = async (text) => {
     busy = true;
     out('\r\n✢ Working… (esc to interrupt)');
@@ -596,13 +689,18 @@ function runRelaySession() {
         line({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<local-command-stdout>Compacted </local-command-stdout>' }] } });
         log({ ev: 'compacted', sid, trigger: 'manual' });
         out('\r\x1b[2K● Compacted (ctrl+o to see full summary)\r\n\r\n');
+      } else if (text === '/agent-resume-e2e' || text === '/agent-revive-e2e' || text === '/agent-grep-e2e') {
+        ({ '/agent-resume-e2e': agentResumeTurns, '/agent-revive-e2e': agentReviveTurns, '/agent-grep-e2e': agentGrepTurns })[text](text);
+        log({ ev: 'compacted', sid, trigger: 'auto' });
+        out('\r\x1b[2K● The package agent is waiting on its own background work. Context summarised (e2e)\r\n\r\n');
       } else if (/^\/context-e2e \d+$/.test(text)) {
         const n = Number(text.slice('/context-e2e '.length));
         const write = Math.min(20000, n - 1);
         prompt(text);
         endTurn(`Read it all: ${n} tokens of context.`, { input_tokens: 1, cache_read_input_tokens: n - 1 - write, cache_creation_input_tokens: write });
         log({ ev: 'context', sid, context: n });
-        out(`[2K● ${n} tokens of context
+        out(`
+[2K● ${n} tokens of context
 
 `);
       } else if (text.includes('memory_write')) {
@@ -656,7 +754,25 @@ function runRelaySession() {
       if (/[\r\n]/.test(s)) answer();
       return;
     }
+    if (bgAsking) {
+      if (s.includes('\x03')) { log({ ev: 'ctrlc', sid, bgDialog: true }); quit(); return; }
+      if (s === '\x1b' || s.startsWith('\x1b') && !s.startsWith('\x1b[')) {
+        bgAsking = false;
+        log({ ev: 'bg-stay', sid });
+        out('\r\n● Stayed: the background work keeps running\r\n\r\n');
+        drawBox();
+      }
+      return;
+    }
     if (s.includes('\x03')) { // Ctrl+C
+      log({ ev: 'ctrlc', sid });
+      if (fs.existsSync(path.join(dir, 'bg-dialog'))) {
+        bgAsking = true;
+        hintAt = 0;
+        log({ ev: 'bg-dialog', sid });
+        out(BG_DIALOG_FRAME);
+        return;
+      }
       const now = Date.now();
       if (hintAt && now - hintAt <= EXIT_WINDOW_MS) { quit(); return; }
       hintAt = now;
