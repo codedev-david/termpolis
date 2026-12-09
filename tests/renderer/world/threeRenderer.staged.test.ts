@@ -416,7 +416,7 @@ function scenario(model: () => SceneModel, sizes: Array<[number, number]>, stage
     resized()
   }
   const [w, hgt] = sizes[sizes.length - 1]
-  if (!staged) again()
+  again() // a build the draw makes (one built off the scene for another view is built again) starts from the same numbers
   r.draw(model(), smallText(), false)
   h.frames.step()
   return { all: { scene: snapshot(r), seen: observed(r, w, hgt) }, r }

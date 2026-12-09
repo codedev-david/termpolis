@@ -1451,6 +1451,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     bank: Bank; steps: Array<{ units: number; run: () => void }>; at: number
     /** The overview's distance at the first fit (the grid's size) and the points it fitted (overviewBase), for the draw. */
     dist1: number; base: typeof overviewBase
+    /** The view that first fit read (fitInputs), null before it: a draw in another view fits again (refit). */
+    view: string | null
     timer: ReturnType<typeof setTimeout> | undefined
     /** Its shaders' compile under way (compileAsync): three reads its materials until it settles. */
     compiling: Promise<unknown> | null
@@ -1458,6 +1460,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   let stage: Stage | null = null
   const fresh = (s: Stage): boolean => s.theme === theme && s.extras === extras && s.reduced === reduced
+  /** Whether `s` builds this world (the same objects, or equal ones; the cheap test first). */
+  const same = (s: Stage, model: SceneModel, text: SceneText): boolean =>
+    (s.model === model || deepEqual(s.model, model)) && (s.text === text || deepEqual(s.text, text))
   /** Set while a world built off the scene is fitted (fitAside): the fit measures it and writes nothing else. */
   let fittingAside = false
   /**
@@ -1479,6 +1484,24 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       overviewPos.copy(was.pos)
     }
   }
+  /** What a first fit reads of the view: its shape, its lens, its height and the portrait it turns from. */
+  const fitInputs = (): string => `${fitAspect(false)}|${fitFov(false)}|${height}|${portrait}`
+  /**
+   * Whether the build `s` is the world a draw would make in the view now: its first fit was made in the view of the
+   * time, and a view that has changed since (a drag, a resize) is fitted again, in the empty world the first was fitted
+   * in. The grid's size and the points follow the new fit; a build of another scale (the lines, packets and fog are
+   * sized by it) is not the one to draw: false, and the caller builds it again.
+   */
+  function refit(s: Stage): boolean {
+    if (s.view === null || s.view === fitInputs()) return true
+    const view = fitInputs()
+    const fit = withBank(emptyBank(), () => fitAside(s.model))
+    if (Math.max(1, Math.sqrt(fit.dist / PROTO_OVERVIEW)) !== s.bank.scale) return false
+    s.dist1 = fit.dist
+    s.base = fit.base
+    s.view = view
+    return true
+  }
   /** drawWorld's build of `s`, in steps: the first fit, the districts, buildings and orbs, the slabs, the lines, the rest. */
   function stepsOf(s: Stage): Stage['steps'] {
     const { model, text } = s
@@ -1486,6 +1509,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       units: 1,
       run: () => {
         // First: the world's scale sizes the lines, packets and fog below.
+        s.view = fitInputs()
         const fit = fitAside(model)
         s.dist1 = fit.dist
         s.base = fit.base
@@ -1543,7 +1567,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return steps
   }
   function newStage(model: SceneModel, text: SceneText, all: boolean, ready?: () => void): Stage {
-    const s: Stage = { model, text, all, ready, theme, extras, reduced, bank: emptyBank(), steps: [], at: 0, dist1: overviewDist, base: null, timer: undefined, compiling: null, done: false }
+    const s: Stage = { model, text, all, ready, theme, extras, reduced, bank: emptyBank(), steps: [], at: 0, dist1: overviewDist, base: null, view: null, timer: undefined, compiling: null, done: false }
     s.steps = stepsOf(s)
     return s
   }
@@ -1597,8 +1621,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (stage !== s || s.done) return
       clearTimeout(s.timer)
       s.timer = undefined
+      if (!fresh(s) || !refit(s)) {
+        // The theme, or the view's scale, changed under it while its shaders compiled: built again.
+        stage = null
+        release(s)
+        startStage(s.model, s.text, s.all, s.ready)
+        return
+      }
       s.done = true
       s.ready?.()
+    }
+    const settled = (): void => {
+      s.compiling = null
+      finish()
     }
     const gl = renderer as unknown as {
       compileAsync?: (o: THREE.Object3D, c: THREE.Camera, t: THREE.Scene) => Promise<unknown>
@@ -1614,22 +1649,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     world.visible = false
     if (into) renderer.setRenderTarget(into)
     try {
-      if (how === 'async') wait = (gl.compileAsync as NonNullable<typeof gl.compileAsync>)(s.bank.world, camera, scene)
-      else (gl.compile as NonNullable<typeof gl.compile>)(s.bank.world, camera, scene)
+      try {
+        if (how === 'async') {
+          // Held at once: a build dropped from here on is freed when this settles (release).
+          wait = (gl.compileAsync as NonNullable<typeof gl.compileAsync>)(s.bank.world, camera, scene)
+          s.compiling = wait
+          wait.then(settled, settled)
+        } else (gl.compile as NonNullable<typeof gl.compile>)(s.bank.world, camera, scene)
+      } finally {
+        world.visible = shown
+        if (into) renderer.setRenderTarget(was)
+      }
+      opts.stageCompiled?.(how, performance.now() - t0)
     } catch {
-      wait = null // left to the first frame, as before
-    } finally {
-      world.visible = shown
-      if (into) renderer.setRenderTarget(was)
+      // A compile that fails (a lost context) drops the build and says it ready: the draw builds the world itself.
+      dropStage()
+      s.ready?.()
+      return
     }
-    opts.stageCompiled?.(how, performance.now() - t0)
     if (wait === null) { finish(); return }
-    const settled = (): void => {
-      s.compiling = null
-      finish()
-    }
-    s.compiling = wait
-    wait.then(settled, settled)
     s.timer = setTimeout(finish, STAGE_COMPILE_WAIT_MS)
   }
   /**
@@ -1640,13 +1678,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const b = s.bank
     if (s.compiling === null) { freeBank(b); return }
     let freed = false
+    let wait: ReturnType<typeof setTimeout> | undefined
     const free = (): void => {
       if (freed) return
       freed = true
+      clearTimeout(wait)
       freeBank(b)
     }
     s.compiling.then(free, free)
-    setTimeout(free, STAGE_COMPILE_WAIT_MS)
+    wait = setTimeout(free, STAGE_COMPILE_WAIT_MS)
   }
   function dropStage(): void {
     const s = stage
@@ -1659,7 +1699,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function prepare(next: { model: SceneModel; text: SceneText; allEdgeLabels: boolean } | null, ready?: () => void): void {
     if (next === null) { dropStage(); return }
     const s = stage
-    if (s !== null && s.all === next.allEdgeLabels && fresh(s) && deepEqual(s.model, next.model) && deepEqual(s.text, next.text)) {
+    if (s !== null && s.all === next.allEdgeLabels && fresh(s) && same(s, next.model, next.text) && refit(s)) {
       // The same world asked for again: the build under way, or built, is kept.
       s.ready = ready
       if (s.done) ready?.()
@@ -1674,12 +1714,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function takeStage(model: SceneModel, text: SceneText, all: boolean): Stage | null {
     const s = stage
-    if (s === null || s.all !== all || !deepEqual(s.model, model) || !deepEqual(s.text, text)) return null
+    if (s === null || s.all !== all || !same(s, model, text)) return null
     stage = null
     clearTimeout(s.timer)
     s.timer = undefined
     if (!fresh(s)) { release(s); return null }
-    if (s.at < s.steps.length) withBank(s.bank, () => { while (s.at < s.steps.length) s.steps[s.at++].run() })
+    try {
+      if (s.at < s.steps.length) withBank(s.bank, () => { while (s.at < s.steps.length) s.steps[s.at++].run() })
+      // The view it was fitted in is not the one now (a drag, a resize): fitted again; a build of another scale is not drawn.
+      if (!refit(s)) { release(s); return null }
+    } catch (e) {
+      release(s)
+      throw e
+    }
     return s
   }
   /** Builds the world for a draw now, off the scene all the same: the draw swaps it in as it does one built by prepare. */
@@ -1698,6 +1745,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     movePose(() => {
       const old = stash()
       install(b, false) // counted here, once
+      portrait = old.portrait // the hysteresis of the fit the draw does next is the shown view's, not the build's
       const at = scene.children.indexOf(old.world)
       scene.remove(old.world)
       scene.add(world)
@@ -2154,16 +2202,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   function drawWorld(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void {
     if (drawAskedAt === null) drawAskedAt = performance.now()
-    newLayout() // a line close-up is searched again in the new city
-    lastModel = model
-    overviewBase = null // a world drawn again may be the same one changed: its points are made again
-    lastText = text
-    allLabels = allEdgeLabels
-    changes.settle() // the objects rising or pulsing are about to be freed
+    // A world drawn again may be the same one changed: its points are made again, by the build's first fit as well.
+    overviewBase = null
     // The world built off the scene for this draw (prepare), or built now the same way, swapped in whole at the shown
-    // world's place, which is freed (DRAG-RESID option C): the scene is the same either way.
+    // world's place, which is freed (DRAG-RESID option C): the scene is the same either way. What the draw records is
+    // set after it: a build that throws leaves the renderer's state, and the world shown, as they were.
     const built = takeStage(model, text, allEdgeLabels) ?? buildNow(model, text, allEdgeLabels)
     swapWorld(built.bank)
+    newLayout() // a line close-up is searched again in the new city
+    lastModel = model
+    lastText = text
+    allLabels = allEdgeLabels
+    changes.settle() // the objects rising or pulsing were freed with the old world: they settle where they are
     solids = null
     scene.background = new THREE.Color(theme.background)
     fog.color.set(theme.background)
