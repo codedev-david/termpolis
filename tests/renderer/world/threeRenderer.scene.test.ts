@@ -1225,9 +1225,13 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(r.drawnCounts().districtBoxes.map((d) => d.id)).toEqual(['a', 'b'])
     // The next world's names throw once its plates are made and before its slabs are (buildBuilding reads them).
     const text = emptyText()
-    Object.defineProperty(text, 'labels', { get: () => { throw new Error('no names') } })
+    // Armed for that one draw: the next draw compares its text with this one's (the world it asks no frame for), which reads the names too (LOOKB: A2.1's same-world check).
+    let armed = true
+    const names = text.labels
+    Object.defineProperty(text, 'labels', { get: () => { if (armed) throw new Error('no names'); return names } })
     const next = [district('a', [0, 0, 0], 20), district('n', [-70, 0, 10], 12)]
     expect(() => r.draw({ districts: next, buildings: [bldg('x', [0, 0, 0], { floors: 2, height: 4 })], conduits: [], orbs: [] }, text, false)).toThrow('no names')
+    armed = false
     expect(r.drawnCounts().tier).toBe('districts')
     expect(r.drawnCounts().districtBoxes).toEqual([])
     // A whole draw after it gives every district its box again.

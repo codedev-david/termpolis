@@ -1293,9 +1293,11 @@ describe('threeRenderer: a 4K canvas is never blank (look spec 5.3)', () => {
 
   it('the canvas host carries the starting theme background from creation, and keeps it when handed that same theme (a no-op setTheme still leaves it set)', () => {
     const r = createThreeRenderer(h.host, REDUCED)
-    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.neon.background)
-    r.setTheme('neon', { ...THEMES.neon }) // the theme it holds: a no-op
-    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.neon.background)
+    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.holotable.background)
+    r.setTheme('holotable', { ...THEMES.holotable }) // the theme it holds: a no-op
+    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.holotable.background)
+    r.setTheme('neon', { ...THEMES.holotable }) // a saved Neon is Holotable now (D2): also a no-op
+    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.holotable.background)
     r.dispose()
   })
 })
