@@ -7,6 +7,7 @@ import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../..
 import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
+import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, DEFAULT_OPTS, district, gpu, makeHost, rendererOf, resizeHost, smallCity, smallText, withHarness, type Frames } from './threeHarness'
 
@@ -1273,6 +1274,14 @@ describe('threeRenderer: a 4K canvas is never blank (look spec 5.3)', () => {
     r.draw(smallCity(), smallText(), false)
     r.setTheme('glass', { background: '#111827', district: '#eeeeee', conduit: '#0000ff', glow: '#00ffff', text: '#000000', fogDensity: 0.004 })
     expect(h.host.style.getPropertyValue('--world-bg')).toBe('#111827')
+    r.dispose()
+  })
+
+  it('the canvas host carries the starting theme background from creation, and keeps it when handed that same theme (a no-op setTheme still leaves it set)', () => {
+    const r = createThreeRenderer(h.host, REDUCED)
+    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.neon.background)
+    r.setTheme('neon', { ...THEMES.neon }) // the theme it holds: a no-op
+    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.neon.background)
     r.dispose()
   })
 })

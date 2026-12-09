@@ -1096,6 +1096,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let themeName: ThemeName = 'neon'
   let theme: Theme = { background: '#03050a', district: '#0a0f1c', conduit: '#60a5fa', glow: '#22d3ee', text: '#e2e8f0', fogDensity: 0.006 }
   let extras = EXTRAS.neon
+  // The starting theme's background sits behind the canvas from creation: setTheme handed this same theme is a no-op
+  // and sets nothing (look spec §5.3).
+  host.style.setProperty('--world-bg', theme.background)
   scene.background = new THREE.Color(theme.background)
   const fog = new THREE.FogExp2(theme.background, theme.fogDensity)
   scene.fog = fog
