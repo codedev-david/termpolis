@@ -144,23 +144,41 @@ async function toSplit(page: Page): Promise<void> {
 }
 
 /**
- * Holds every animation frame callback of the page back by ms (in the order they were asked for), until releaseFrames: a
- * frame that stalls. xterm syncs its scroll area, and draws, in animation frames.
+ * Holds every animation frame callback of the page back, in the order they were asked for, until ms have passed or
+ * releaseFrames runs them: a frame that stalls and then ends. xterm syncs its scroll area, and draws, in animation frames.
  */
 async function holdFrames(page: Page, ms: number): Promise<void> {
   await page.evaluate((delay) => {
-    const w = window as unknown as { requestAnimationFrame: typeof requestAnimationFrame; __frameReal?: typeof requestAnimationFrame }
+    const w = window as unknown as { requestAnimationFrame: typeof requestAnimationFrame; __frameReal?: typeof requestAnimationFrame; __frameHeld?: { cb: FrameRequestCallback; timer: number; done: boolean }[] }
     if (w.__frameReal) return
     const real = w.requestAnimationFrame.bind(window)
+    const held: { cb: FrameRequestCallback; timer: number; done: boolean }[] = []
+    const run = (item: { cb: FrameRequestCallback; timer: number; done: boolean }): void => {
+      if (item.done) return
+      item.done = true
+      clearTimeout(item.timer)
+      item.cb(performance.now())
+    }
     w.__frameReal = real
-    w.requestAnimationFrame = (cb) => real(() => { setTimeout(() => cb(performance.now()), delay) })
+    w.__frameHeld = held
+    w.requestAnimationFrame = (cb) => real(() => {
+      const item = { cb, timer: 0, done: false }
+      item.timer = window.setTimeout(() => run(item), delay)
+      held.push(item)
+    })
   }, ms)
 }
 
+/** Ends the stall: the held frames run now, in order, and animation frames are the browser's again. */
 async function releaseFrames(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const w = window as unknown as { requestAnimationFrame: typeof requestAnimationFrame; __frameReal?: typeof requestAnimationFrame }
-    if (w.__frameReal) { w.requestAnimationFrame = w.__frameReal; delete w.__frameReal }
+    const w = window as unknown as { requestAnimationFrame: typeof requestAnimationFrame; __frameReal?: typeof requestAnimationFrame; __frameHeld?: { cb: FrameRequestCallback; timer: number; done: boolean }[] }
+    if (!w.__frameReal) return
+    w.requestAnimationFrame = w.__frameReal
+    delete w.__frameReal
+    const held = w.__frameHeld ?? []
+    delete w.__frameHeld
+    for (const item of held) { if (!item.done) { item.done = true; clearTimeout(item.timer); item.cb(performance.now()) } }
   })
 }
 
