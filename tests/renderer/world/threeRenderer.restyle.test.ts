@@ -185,7 +185,7 @@ function sceneDiff(sa: THREE.Object3D, sb: THREE.Object3D): string[] {
     const sig = (im: THREE.InstancedMesh): string => {
       const m = im.material as THREE.MeshStandardMaterial
       const first = Array.from(im.instanceMatrix.array.slice(0, 16), (v) => v.toFixed(6))
-      return JSON.stringify([im.userData.batchRank, im.renderOrder, im.count, m.opacity, m.color.getHex(), first])
+      return JSON.stringify([im.userData.batchRank, im.renderOrder, im.count, m.opacity, m.color?.getHex() ?? m.type, first])
     }
     const live = (g: THREE.Group): THREE.InstancedMesh[] =>
       (g.children as THREE.InstancedMesh[]).filter((im) => im.count > 0).sort((p, q) => (sig(p) < sig(q) ? -1 : sig(p) > sig(q) ? 1 : 0))

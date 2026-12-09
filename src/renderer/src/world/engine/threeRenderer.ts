@@ -1922,7 +1922,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     districtOf = districtsOf(model.buildings, model.districts)
     buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)
     // What each plate shows of its district from far away (applyTier's uFar): the slab signals.
-    plates?.setSignals(new Map(slabLooks.map((sg) => [sg.id, { heat: sg.heat, look: LOOK_CODE[slabLook(sg)], outline: sg.outline }])))
+    sendPlateSignals()
     const heightAt = new Map<string, number>()
     const idAt = new Map<string, string>()
     for (const b of model.buildings) { heightAt.set(posKey(b.pos), b.height); idAt.set(posKey(b.pos), b.id) }
@@ -2052,6 +2052,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
   }
 
+  /** The plates' far-away signals from the slabs' (slabLooks): a draw sends them, and a restyle that rebuilds the slabs sends them again (LOOKB: A2.1's restyle with the hex plates). */
+  function sendPlateSignals(): void {
+    plates?.setSignals(new Map(slabLooks.map((sg) => [sg.id, { heat: sg.heat, look: LOOK_CODE[slabLook(sg)], outline: sg.outline }])))
+  }
+
   /** The slabs built again for `model`, where the last draw put them, shown at the tier laid out now. */
   function rebuildSlabs(model: SceneModel): void {
     const old: THREE.Object3D[] = [...slabMeshes, ...slabLines]
@@ -2071,6 +2076,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     slabMeshes = []
     slabLines = []
     buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)
+    sendPlateSignals()
     const made: THREE.Object3D[] = [...slabMeshes, ...slabLines]
     world.children.splice(world.children.length - made.length, made.length)
     world.children.splice(at, 0, ...made)

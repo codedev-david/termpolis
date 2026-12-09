@@ -27,7 +27,7 @@ vi.mock('../../../src/renderer/src/world/engine', async (importOriginal) => {
         getSelection: vi.fn(() => []), cameraRegion: vi.fn(() => []), resetView: vi.fn(), setPaused: vi.fn(), requestFrame: vi.fn(), setTitle: vi.fn(), dispose: vi.fn(),
         screenPoint: vi.fn(() => null), linePoints: vi.fn(() => []), pickAt: vi.fn(() => null),
         drawn: vi.fn(() => ({ layers: real.DEFAULT_LAYERS, processShells: 0, conduits: 0, software: false, presented: h.presented })),
-        perf: vi.fn(() => null), perfBegin: vi.fn(), perfEnd: vi.fn(() => null), setQuality: vi.fn(),
+        perf: vi.fn(() => null), perfBegin: vi.fn(), perfEnd: vi.fn(() => null), setQuality: vi.fn(), setWorking: vi.fn(),
         cameraState: vi.fn(() => null), setCamera: vi.fn(async () => undefined),
       }
       h.viewers.push(v)
