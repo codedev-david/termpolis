@@ -97,13 +97,27 @@ run('REAL Claude: one Ctrl+C at the idle prompt while a background agent runs', 
       expect(ended, 'the turn ended after the launch').toBe(true)
       const lastDur = linesOf(tr).filter((l) => l.subtype === 'turn_duration').slice(-1)[0]
       evidence(`last turn_duration: ${JSON.stringify(lastDur ? { pendingBackgroundAgentCount: lastDur.pendingBackgroundAgentCount, durationMs: lastDur.durationMs } : null)}`)
-      await sleep(4000)
+      // Truly idle: the agent's own interim notification (if any) has been answered, the last transcript line is a
+      // turn_duration, and the footer shows no "esc to interrupt" for 6 s running.
+      let quietSince = 0
+      const idleBy = Date.now() + 180_000
+      while (Date.now() < idleBy) {
+        await sleep(1000)
+        const foot = tail(await screenOf(buf), 8)
+        const ls = linesOf(tr)
+        const last = ls[ls.length - 1]
+        const idle = !/esc to interrupt/i.test(foot) && last?.type === 'system' && last?.subtype === 'turn_duration'
+        quietSince = idle ? (quietSince || Date.now()) : 0
+        if (quietSince && Date.now() - quietSince >= 6000) break
+      }
+      evidence(`idle before Ctrl+C: ${quietSince > 0}; agent still listed: ${/sleeper/.test(tail(await screenOf(buf), 8))}`)
       const before = await screenOf(buf)
       evidence(`SCREEN BEFORE Ctrl+C (idle, agent running):\n${tail(before)}`)
       const sizeBefore = linesOf(tr).length
 
       t.write('\x03')
       await sleep(4000)
+      const later = async (): Promise<void> => { await sleep(8000); const s2 = await screenOf(buf); evidence(`12 s AFTER ONE Ctrl+C (no other key): exited=${EXIT_BANNER.test(s2)} agentListed=${/sleeper/.test(tail(s2, 8))} agentsKilledLines=${linesOf(tr).slice(sizeBefore).filter((l) => l.subtype === 'agents_killed').length}\n${tail(s2, 10)}`) }
       const after = await screenOf(buf)
       const added = linesOf(tr).slice(sizeBefore)
       const dialog = BACKGROUND_DIALOG.test(tail(after, 30))
@@ -111,6 +125,7 @@ run('REAL Claude: one Ctrl+C at the idle prompt while a background agent runs', 
       const hint = /again to exit/i.test(tail(after, 30))
       evidence(`SCREEN 4 s AFTER ONE Ctrl+C:\n${tail(after, 24)}`)
       evidence(`RESULT one Ctrl+C: backgroundDialog=${dialog} exited=${exited} pressAgainHint=${hint} agentsKilledLines=${added.filter((l) => l.subtype === 'agents_killed').length} newTranscriptLines=${JSON.stringify(added.map((l) => l.type + (l.subtype ? '/' + l.subtype : '') + (l.attachment?.type ? '/' + l.attachment.type : '')))}`)
+      if (!dialog) await later()
       if (dialog) {
         t.write('\x1b')
         await sleep(3000)
