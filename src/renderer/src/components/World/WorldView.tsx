@@ -34,7 +34,7 @@ import { formatTokens } from '../../../../shared/world/tokens'
 import { sameParts } from '../../../../shared/world/diff'
 import { worldTitle } from '../../../../shared/world/worldTitle'
 import { isRuntimeText, runtimeText } from '../../../../shared/world/runtimeNames'
-import { buildingCard, createWorldViewer, DEFAULT_LAYERS, edgeCard, escapeHtml, hasWebGL, loadBookmarks, removeBookmark, renderFallback, saveBookmark, techCard, THEMES, usesTech } from '../../world/engine'
+import { buildingCard, createWorldViewer, DEFAULT_LAYERS, edgeCard, escapeHtml, hasWebGL, loadBookmarks, removeBookmark, renderFallback, saveBookmark, techCard, THEMES, usesTech, DEFAULT_THEME, normalizeTheme, PALETTES } from '../../world/engine'
 import type { Bookmark, CameraState, LayerState, ThemeName, WorldDrawn, WorldQuality, WorldViewer, WorldViewerOptions } from '../../world/engine'
 import type { WakeNote } from '../../world/engine/threeRenderer'
 import { exposesWorldProbe } from '../../lib/testAgents'
@@ -135,6 +135,8 @@ export interface WorldProbe {
   cameraState(): CameraState | null
   /** Where the loaded world lays out building `id` (x, y, z), or null. */
   position(id: string): number[] | null
+  /** The generatedAt of the world the pane has loaded and drawn: the e2e's wait for a stored world (or a regrouped one) to be on the screen. */
+  generatedAt(): number
   /** Runs one world action (focus, tour step...) as the agent would. */
   apply(a: WorldAction): Promise<void>
   /** The selected part's id (the open card's), or none: what the viewer's getSelection says. */
@@ -158,13 +160,15 @@ const frameRateLine = (p: WorldDrawn['perf']): string =>
 /**
  * Test only, under the e2e harness's worldProbe flag: the viewer's staged first-frame slowdown
  * (window.__worldFirstFrameSlowdown, read when the first frame is drawn) and the tier an Auto map starts at
- * (window.__worldStartTier, read when the viewer is made; anything but a tier's name is ignored).
+ * (window.__worldStartTier, read when the viewer is made; anything but a tier's name is ignored), and a count of the
+ * shader programs that fail to link (drawn().shaderErrors: every Holotable shader compiles on the GPU e2e runs on).
  */
-const probeOptions = (): Pick<WorldViewerOptions, 'firstFrameSlowdown' | 'startTier'> => {
+const probeOptions = (): Pick<WorldViewerOptions, 'firstFrameSlowdown' | 'startTier' | 'countShaderErrors'> => {
   const w = window as unknown as { __worldFirstFrameSlowdown?: unknown; __worldStartTier?: unknown }
   const start = w.__worldStartTier
   return {
     firstFrameSlowdown: () => Number(w.__worldFirstFrameSlowdown) || 1,
+    countShaderErrors: true,
     ...(start === 'high' || start === 'low' || start === 'flat' ? { startTier: start } : {}),
   }
 }
@@ -389,7 +393,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   legendOpenRef.current = legendOpen
   const widthRef = useRef(width)
   widthRef.current = width
-  const [theme, setThemeState] = useState<ThemeName>('neon')
+  const [theme, setThemeState] = useState<ThemeName>(DEFAULT_THEME)
   const [confirmRelayout, setConfirmRelayout] = useState(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -490,7 +494,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // The ask box's side: its Esc handler, whether it is answering, and a world held back meanwhile.
   const askEscRef = useRef<(() => boolean) | null>(null)
   const askBusyRef = useRef(false)
-  /** askBusyRef as state: a yes held back while the pane opens, and the offer of a held 3D map, wait for the answer under way (OPENHANG, OF-8). */
+  /** askBusyRef as state: a yes held back while the pane opens, and the offer of a held 3D map, wait for the answer under way (OPENHANG, OF-8), and the map shows the world at work (setWorking). */
   const [askBusy, setAskBusy] = useState(false)
   const heldDocRef = useRef<WorldDoc | null>(null)
   /** The doc a status-only push brought (CI's late answer, WP4b fix round 1, M6): the viewer restyles it in place. */
@@ -522,7 +526,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     onEscape: (fn) => { askEscRef.current = fn },
     setBusy: (b) => {
       askBusyRef.current = b
-      setAskBusy(b)
+      setAskBusy(b) // after the pane closed React drops it
       const held = heldDocRef.current
       if (b || held === null) return
       // A regrouped world waits for a tour still under way too: the tour's end lets it go (below).
@@ -623,6 +627,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     setError(null)
     setMapping(false)
     setProgress(null)
+    // A recompile still going belongs to the folder being left: it settles unheard (recompile).
+    setRecompiling(false)
     setCard(null)
     let live = true
     const api = window.termpolis
@@ -671,13 +677,17 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // pushes it through the listener below, so the new map arrives like any other change.
   // A recompile that fails says so over the saved map, which stays up, and Try again maps the folder again.
   const [recompileError, setRecompileError] = useState<{ at: string; message: string } | null>(null)
+  /** A recompile of the open folder is under way (the map shows the world at work until it settles). */
+  const [recompiling, setRecompiling] = useState(false)
   const recompile = (at: string): void => {
     setRecompileError(null)
+    setRecompiling(true)
     // A recompile that fails pushes no world: its last progress must not read as a run still going. A world
     // opened meanwhile has its own runs, so only this folder's progress is cleared, and only it hears the failure.
     const settled = (): boolean => {
       if (!mountedRef.current || rootRef.current !== at) return false
       setProgress(null)
+      setRecompiling(false)
       return true
     }
     window.termpolis.worldCompile(at).then(
@@ -929,6 +939,17 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // The Quality menu's choice reaches the viewer as it is read from the settings and as it is picked.
   useEffect(() => { viewer?.setQuality(quality) }, [viewer, quality])
 
+  /**
+   * A compile or labelling run is going (an export uses the map as it was last saved), and what it is doing:
+   * describing the parts (the labelling stage), or any other update.
+   */
+  const mapRun = progress !== null && progress.pct < 100 ? (progress.stage === 'labelling' ? 'describing' : 'updating') : null
+  // The world at work, its projector disc sweeping (look spec §3.2): an Ask answering, a relayout or a repository
+  // update under way, a recompile over the saved map until it settles, a compile or labelling run reporting its
+  // progress, or a first map shown while the full world compiles.
+  const working = askBusy || busy || repoBusy || recompiling || mapRun !== null || doc?.provisional === true
+  useEffect(() => { viewer?.setWorking(working) }, [viewer, working])
+
   // Nothing to draw while the home or a loading screen covers the map: stop the render loop.
   const covered = world.kind === 'home' || !doc
   // A 3D map made behind the 2D map (upgrading) draws, so its first frame is there when it takes the 2D map's place.
@@ -1006,7 +1027,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const positions = doc.layout.positions
     const probe: WorldProbe = {
       screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), wakes: () => viewer.wakeNotes?.() ?? [],
-      cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, apply: (a) => viewer.apply(a),
+      cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, generatedAt: () => doc.generatedAt, apply: (a) => viewer.apply(a),
       selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current,
     }
     w.__termpolis_world = probe
@@ -1184,9 +1205,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     setLayersState((l) => ({ ...l, ...patch }))
     viewer?.setLayers(patch)
   }
-  const onTheme = (t: ThemeName): void => {
-    setThemeState(t)
-    viewer?.setTheme(t)
+  const onTheme = (t: ThemeName | 'neon'): void => {
+    const known = normalizeTheme(t) // a saved neon is Holotable now (D2); an unknown name changes nothing
+    if (known === null) return
+    setThemeState(known)
+    viewer?.setTheme(known)
   }
   const onTour = (tour: Tour): void => {
     armedRef.current = false
@@ -1379,7 +1402,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const projectName = worldTitle(entries, { root: worldRoot, designKey })
   // The lit parts drawn on the 2D map (its list and its picture), and the first lit item of the list scrolled into view.
   const fallbackRef = useRef<HTMLDivElement>(null)
-  const fallbackHtml = flat && doc ? renderFallback(doc, projectName, { planned: layers.planned, proposal }) : null
+  const fallbackHtml = flat && doc ? renderFallback(doc, projectName, { planned: layers.planned, proposal }, PALETTES[theme]) : null
   useEffect(() => {
     const on = new Set(lit2d)
     for (const el of Array.from(fallbackRef.current?.querySelectorAll('[data-id]') ?? [])) el.toggleAttribute('data-lit', on.has(el.getAttribute('data-id') as string))
@@ -1497,12 +1520,6 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     setNotice(null)
     setSaved(file)
   }
-  /**
-   * A compile or labelling run is going (an export uses the map as it was last saved), and what it is doing:
-   * describing the parts (the labelling stage), or any other update.
-   */
-  const mapRun = progress !== null && progress.pct < 100 ? (progress.stage === 'labelling' ? 'describing' : 'updating') : null
-
   return (
     <UiScaleContext.Provider value={scale}>
     <div
@@ -1564,7 +1581,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             // Its own stacking context beneath the panels: the label layer numbers each label's
             // z-index up from zero, which would otherwise draw names over the card and legend.
             // The theme's background (the renderer sets --world-bg) shows before the first frame paints (look spec §5.3).
-            style={{ position: 'absolute', inset: 0, zIndex: 0, isolation: 'isolate', visibility: doc && !shows2d ? 'visible' : 'hidden', background: 'var(--world-bg, #03050a)' }}
+            style={{ position: 'absolute', inset: 0, zIndex: 0, isolation: 'isolate', visibility: doc && !shows2d ? 'visible' : 'hidden', background: 'var(--world-bg, #010409)' }}
             onPointerDown={() => { armedRef.current = false; cancelBookmark() }}
             onWheel={cancelBookmark}
             // HOLD-B #92: the renderer's WASD/QE keys move the camera as a drag does, so they cut a restore short too.

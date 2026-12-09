@@ -283,6 +283,21 @@ describe('registerWorldIpc', () => {
     expect(await invoke('world:get', { root: 'C:/repo' })).toEqual({ success: true, data: null })
   })
 
+  it('the pane\'s get hands refinePending (the building-cap post-pass is still owed) on as the host gave it, with or without aliasKeys', async () => {
+    const owed = { ...DOC, refinePending: true as const }
+    const prepare = vi.fn(async (): Promise<string[] | void> => undefined)
+    const asker: WorldAsker = { ask: vi.fn(), cancel: vi.fn(), prepare }
+    const { invoke, client } = setup(() => null, fakeSettings(), asker)
+    ;(client.get as ReturnType<typeof vi.fn>).mockResolvedValue(owed)
+    expect(await invoke('world:get', { root: 'C:/repo' })).toEqual({ success: true, data: owed })
+    expect(client.get).toHaveBeenLastCalledWith('C:/repo', { provisional: true })
+    prepare.mockResolvedValueOnce(['k-old'])
+    expect(await invoke('world:get', { root: 'C:/repo' })).toEqual({ success: true, data: { ...owed, aliasKeys: ['k-old'] } })
+    ;(client.get as ReturnType<typeof vi.fn>).mockResolvedValue(DOC)
+    const idle = await invoke('world:get', { root: 'C:/repo' })
+    expect((idle as { data: object }).data).not.toHaveProperty('refinePending')
+  })
+
   it('handlers return err() shapes for a missing root or a failure', async () => {
     const { invoke, client } = setup()
     for (const args of [undefined, null, 'C:/repo', {}, { root: '   ' }, { root: 5 }]) {

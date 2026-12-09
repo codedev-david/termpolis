@@ -9,7 +9,9 @@ import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_SHARE, softwareL
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { bldg, boxCanvas, DEFAULT_OPTS, district, gpu, makeHost, rendererOf, resizeHost, smallCity, smallText, withHarness, type Frames } from './threeHarness'
+import { bldg, boxCanvas, DEFAULT_OPTS, district, gpu, makeHost, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
+import * as THREE from 'three'
+import { PLATE_FOCUS } from '../../../src/renderer/src/world/engine/themes'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -116,6 +118,18 @@ describe('threeRenderer frames on demand', () => {
     const m = frames(calm)
     h.frames.run(100)
     expect(frames(calm)).toBe(m)
+    calm.dispose()
+  })
+
+  it('a plate easing to its focus keeps the loop drawing until it arrives, then it sleeps', () => {
+    const calm = idle({ quality: 'flat', reducedMotion: false }, still())
+    void calm.overview(true)
+    settle(h.frames)
+    calm.setFocus({ ids: new Set(['p']), edgeIds: new Set() })
+    expect(settle(h.frames)).toBeLessThan(2000)
+    let plate: THREE.InstancedMesh | undefined
+    sceneOf().traverse((o) => { if (o.userData.plateIds) plate = o as THREE.InstancedMesh })
+    expect(plate?.geometry.attributes.aFocus.getX(0)).toBe(PLATE_FOCUS.lit) // arrived, not left part of the way
     calm.dispose()
   })
 
@@ -758,6 +772,24 @@ describe('threeRenderer drawn in software', () => {
     r.dispose()
   })
 
+  // LOOKB review: the grain's pattern is a looping motion too (it steps MOTION_HZ.grain times a second), so a held pace holds its seed.
+  it('held looping motions hold the grain\'s seed where it stood, through a change drawn after a long hold, and let it step once let go', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 600
+    const r = idle(DEFAULT_OPTS)
+    expect(r.motionState().loopsHeld).toBe(true)
+    const grade = gpu.composers[0].passes[3] as unknown as { uniforms: { uSeed: { value: number } } }
+    const seed = grade.uniforms.uSeed.value
+    h.frames.run(1250) // 20 s, nothing drawn: the clock goes on
+    r.setHovered('a')
+    drawnNext(r)
+    settle(h.frames)
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(grade.uniforms.uSeed.value).toBe(seed)
+    r.dispose()
+  })
+
   it('held looping motions move on from where they stood after a frame of SOFTWARE_LOOP_RESUME_MS or less, and not before', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
@@ -1279,9 +1311,11 @@ describe('threeRenderer: a 4K canvas is never blank (look spec 5.3)', () => {
 
   it('the canvas host carries the starting theme background from creation, and keeps it when handed that same theme (a no-op setTheme still leaves it set)', () => {
     const r = createThreeRenderer(h.host, REDUCED)
-    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.neon.background)
-    r.setTheme('neon', { ...THEMES.neon }) // the theme it holds: a no-op
-    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.neon.background)
+    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.holotable.background)
+    r.setTheme('holotable', { ...THEMES.holotable }) // the theme it holds: a no-op
+    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.holotable.background)
+    r.setTheme('neon', { ...THEMES.holotable }) // a saved Neon is Holotable now (D2): also a no-op
+    expect(h.host.style.getPropertyValue('--world-bg')).toBe(THEMES.holotable.background)
     r.dispose()
   })
 })

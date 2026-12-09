@@ -8,6 +8,6 @@ export { loadBookmarks, MAX_BOOKMARKS, removeBookmark, saveBookmark } from './bo
 export type { Bookmark } from './bookmarks'
 export { DEFAULT_LAYERS } from './sceneModel'
 export type { LayerState } from './sceneModel'
-export { THEMES } from './themes'
-export type { Theme, ThemeName } from './themes'
+export { DEFAULT_THEME, normalizeTheme, PALETTES, THEMES } from './themes'
+export type { HoloPalette, Theme, ThemeName } from './themes'
 export { validateWorld } from '../../../../shared/world/validate'

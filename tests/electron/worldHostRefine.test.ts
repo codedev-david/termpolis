@@ -511,6 +511,188 @@ describe('the e2e post-pass trace (testHostDeps)', () => {
   })
 })
 
+// LOOK-B: the pane's get says whether a post-pass is still owed for the world it shows (`refinePending`, set only on a
+// pane get, never stored), so the e2e that reads the map's labels can wait for the in-place regroup (ls11) instead of
+// meeting it mid-read. Owed = running, queued, being loaded for its turn, or stopped by another world's open and not
+// started over yet; anything else is idle at once, a failed or stopped pass included.
+describe('the post-pass is still owed (refinePending on the pane get)', () => {
+  /** What a pane get of `key` answers now: whether it carries refinePending, and the world it carries it on. */
+  const paneGet = async (s: ReturnType<typeof setup>, key: string): Promise<{ pending: boolean; doc: WorldDoc & { refinePending?: true } }> => {
+    const before = s.out.length
+    await s.call('get', [key, { provisional: true }])
+    const res = s.out.slice(before).find((m) => m.kind === 'result') as { ok: boolean; result: WorldDoc & { refinePending?: true } }
+    expect(res.ok).toBe(true)
+    return { pending: res.result.refinePending === true, doc: res.result }
+  }
+
+  it('owed, then running, then idle: pending from the save until the regroup is pushed, and the stored world never carries it', async () => {
+    const s = setup()
+    s.world.slices = 3
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    expect((await paneGet(s, 'k1')).pending).toBe(true)
+    await s.g.step()
+    expect((await paneGet(s, 'k1')).pending).toBe(true)
+    await s.g.settle()
+    expect(s.updated('k1')).toEqual([{ kind: 'updated', projectKey: 'k1' }, { kind: 'updated', projectKey: 'k1', regrouped: true }])
+    const idle = await paneGet(s, 'k1')
+    expect(idle.pending).toBe(false)
+    expect('refinePending' in idle.doc).toBe(false)
+    expect(s.store.saves.every((d) => !('refinePending' in d))).toBe(true)
+    expect('refinePending' in (s.store.docs.get('k1') as object)).toBe(false)
+  })
+
+  it('a read that is not the pane\'s never carries it', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    const before = s.out.length
+    await s.call('get', ['k1'])
+    const res = s.out.slice(before).find((m) => m.kind === 'result') as { result: object }
+    expect('refinePending' in res.result).toBe(false)
+    await s.g.settle()
+  })
+
+  it('no pass owed (a grouping with no building past the cap): idle at once', async () => {
+    const s = setup()
+    s.world.capless = true
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    expect((await paneGet(s, 'k1')).pending).toBe(false)
+    expect(s.refineSteps).not.toHaveBeenCalled()
+  })
+
+  it('a world stored but not compiled in this host\'s lifetime has no pass to wait for: idle at once, never a hang', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    s.store.docs.set('k9', doc('k9'))
+    s.store.stages.set('k9', stages('k9', 'h1', [[0, 1]], false))
+    expect((await paneGet(s, 'k9')).pending).toBe(false)
+    await s.g.settle()
+    expect(s.refineSteps).not.toHaveBeenCalled()
+  })
+
+  it('moves equal to the first map\'s push nothing, and the world still goes idle', async () => {
+    const s = setup()
+    s.world.solved = s.world.first
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    expect((await paneGet(s, 'k1')).pending).toBe(true)
+    await s.g.settle()
+    expect(s.updated('k1')).toEqual([{ kind: 'updated', projectKey: 'k1' }])
+    expect(s.store.stages.get('k1')?.grouping?.cap?.refined).toBe(true)
+    expect((await paneGet(s, 'k1')).pending).toBe(false)
+  })
+
+  it('a pass that fails counts as idle, and is not waited for', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    s.refineSteps.mockImplementationOnce(() => ({
+      next: () => { throw new Error('solver broke') },
+    }) as unknown as Generator<void, CapResult, unknown>)
+    await s.compile('k1')
+    expect((await paneGet(s, 'k1')).pending).toBe(true)
+    await s.g.settle()
+    expect(s.updated('k1')).toHaveLength(1)
+    // Idle now, and a later open does not start the same structure again (it would fail the same way: never a loop).
+    expect((await paneGet(s, 'k1')).pending).toBe(false)
+    await s.g.settle()
+    expect((await paneGet(s, 'k1')).pending).toBe(false)
+    expect(s.refineSteps).toHaveBeenCalledTimes(1)
+  })
+
+  it('a world removed mid-pass is idle, not waited for', async () => {
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    await s.send({ kind: 'labelling-stopped', keys: ['k1'] })
+    await s.g.settle()
+    expect((await paneGet(s, 'k1')).pending).toBe(false)
+  })
+
+  it('files changed mid-pass: pending all the way through the new structure\'s own pass', async () => {
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    s.world.hash = 'h2'
+    await s.compile('k1')
+    // The stopped pass has not reached its next slice, the new one has not started: still owed.
+    expect((await paneGet(s, 'k1')).pending).toBe(true)
+    await s.g.step()
+    expect((await paneGet(s, 'k1')).pending).toBe(true)
+    await s.g.settle()
+    expect(s.updated('k1').filter((m) => m.kind === 'updated' && m.regrouped === true)).toHaveLength(1)
+    expect((await paneGet(s, 'k1')).pending).toBe(false)
+  })
+
+  it('a world queued behind another world\'s pass and loaded for its turn is owed until its pass ends', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.compile('k2')
+    // k2 queues behind k1's pass (a pane get of it would open it, and stop k1's pass for it: not asked here).
+    // Its stage cache is slow to read when its turn comes: the world is neither queued nor running then.
+    let release: () => void = () => undefined
+    const held = new Promise<void>((r) => { release = r })
+    const read = s.store.read
+    s.store.read = async (k) => {
+      if (k === 'k2') await held
+      return read(k)
+    }
+    // Let k1's pass finish; k2 is then loaded for its turn.
+    while (s.updated('k1').length < 2) await s.g.step()
+    for (let i = 0; i < 5; i++) await tick()
+    expect(s.refineSteps).toHaveBeenCalledTimes(1)
+    expect((await paneGet(s, 'k2')).pending).toBe(true)
+    release()
+    await s.g.settle()
+    expect(s.updated('k2')).toEqual([{ kind: 'updated', projectKey: 'k2' }, { kind: 'updated', projectKey: 'k2', regrouped: true }])
+    expect((await paneGet(s, 'k2')).pending).toBe(false)
+  })
+
+  it('re-open: a world another world\'s open stopped is owed until its own open starts it over, then idle', async () => {
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.compile('k2')
+    await s.g.step()
+    // k2 is opened: k1's pass stops at its next slice and is not queued again.
+    await paneGet(s, 'k2')
+    await s.g.settle()
+    expect(s.store.stages.get('k1')?.grouping?.cap?.refined).toBe(false)
+    expect((await paneGet(s, 'k2')).pending).toBe(false)
+    // k1 is opened again: owed from that get on, until the pass it starts is done.
+    expect((await paneGet(s, 'k1')).pending).toBe(true)
+    await s.g.settle()
+    expect(s.store.stages.get('k1')?.grouping?.cap?.refined).toBe(true)
+    expect((await paneGet(s, 'k1')).pending).toBe(false)
+  })
+
+  it('re-open of a world whose pass was stopped and is no longer owed (already refined meanwhile): idle, never a hang', async () => {
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.compile('k2')
+    await s.g.step()
+    await paneGet(s, 'k2')
+    await s.g.settle()
+    // k1 was stopped (owed), then its stage cache was refined by other means: the next get clears it.
+    const cache = s.store.stages.get('k1') as StageCache
+    s.store.stages.set('k1', { ...cache, grouping: { ...(cache.grouping as NonNullable<StageCache['grouping']>), cap: { ...(cache.grouping?.cap as NonNullable<NonNullable<StageCache['grouping']>['cap']>), refined: true } } })
+    expect((await paneGet(s, 'k1')).pending).toBe(true)
+    await s.g.settle()
+    expect((await paneGet(s, 'k1')).pending).toBe(false)
+    expect(s.refineSteps).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('regroupedFiles', () => {
   it('names every file of a building whose files changed or that is new, those buildings, and the new ids', () => {
     const before = doc('k1')

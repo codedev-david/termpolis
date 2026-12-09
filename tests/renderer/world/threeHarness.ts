@@ -11,12 +11,19 @@ import type * as THREE from 'three'
 import type { RendererOptions, SceneText, ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from '../../../src/renderer/src/world/engine/sceneModel'
 
-/** Counts what a real renderer would issue a draw call for: every visible mesh, line, point cloud and sprite. */
+/**
+ * Counts what a real renderer would issue a draw call for: every visible mesh, line, point cloud and
+ * sprite whose material is visible (three skips an object with `material.visible` false, as a line's
+ * fat pick tube is, and an instanced mesh with no instances), each visible material of an array once.
+ */
 export function drawables(scene: THREE.Object3D): number {
   let n = 0
   scene.traverseVisible((o) => {
-    const d = o as unknown as { isMesh?: boolean; isLine?: boolean; isPoints?: boolean; isSprite?: boolean }
-    if (d.isMesh || d.isLine || d.isPoints || d.isSprite) n++
+    const d = o as unknown as { isMesh?: boolean; isLine?: boolean; isPoints?: boolean; isSprite?: boolean; isInstancedMesh?: boolean; count?: number; material?: { visible: boolean } | Array<{ visible: boolean }> }
+    if (!(d.isMesh || d.isLine || d.isPoints || d.isSprite)) return
+    if (d.isInstancedMesh && d.count === 0) return
+    const mats = Array.isArray(d.material) ? d.material : [d.material]
+    n += mats.filter((m) => m === undefined || m.visible).length
   })
   return n
 }
@@ -53,6 +60,9 @@ export const gpu = {
    * signals (performance.now ms; null: never), the fences put in, and the ones still not deleted.
    */
   fences: { on: false, signalAfter: 0 as number | null, made: [] as FakeSync[], live: new Set<FakeSync>() },
+  /** The renderer's context: WebGL 2 (capabilities.isWebGL2), and the WebGL extensions it has (extensions.has). */
+  webgl2: true,
+  glExtensions: new Set<string>(),
   reset(): void {
     gpu.renderers.length = 0
     gpu.composers.length = 0
@@ -66,6 +76,8 @@ export const gpu = {
     gpu.contextLost = false
     gpu.allocMax = null
     gpu.fences = { on: false, signalAfter: 0, made: [], live: new Set() }
+    gpu.webgl2 = true
+    gpu.glExtensions = new Set()
   },
 }
 
@@ -95,7 +107,8 @@ const fenceCalls = (): Record<string, unknown> => ({
 export class FakeWebGLRenderer {
   readonly args: unknown[]
   readonly domElement: HTMLCanvasElement = document.createElement('canvas')
-  readonly capabilities = { isWebGL2: true, maxTextures: 16, maxSamples: 4 }
+  readonly capabilities = { isWebGL2: gpu.webgl2, maxTextures: 16, maxSamples: 4 }
+  readonly extensions = { has: (name: string): boolean => gpu.glExtensions.has(name) }
   readonly info = {
     autoReset: true,
     render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 },
@@ -104,6 +117,8 @@ export class FakeWebGLRenderer {
   }
   toneMapping = 0
   toneMappingExposure = 1
+  /** As three.js's: shader programs are checked as they link (its default), and a failure goes to onShaderError when one is set. */
+  readonly debug: { checkShaderErrors: boolean; onShaderError: ((gl: unknown, program: unknown, vs: unknown, fs: unknown) => void) | null } = { checkShaderErrors: true, onShaderError: null }
   readonly sizes: Array<[number, number]> = []
   readonly pixelRatios: number[] = []
   /** The drawing buffer [across, down] after each setSize or setPixelRatio (each of which sizes it, as in three.js). */
@@ -362,7 +377,7 @@ export function emptyText(over: Partial<SceneText> = {}): SceneText {
 }
 
 export const district = (id: string, pos: Vec3, radius = 20, over: Partial<SceneDistrict> = {}): SceneDistrict =>
-  ({ id, pos, radius, hue: 200, label: id.toUpperCase(), ...over })
+  ({ id, pos, radius, hue: 200, label: id.toUpperCase(), members: 1, ...over })
 
 export const bldg = (id: string, pos: Vec3, over: Partial<SceneBuilding> = {}): SceneBuilding =>
   ({ id, pos, floors: 3, height: 9, look: 'solid', ring: false, outline: false, heat: 0, ...over })
@@ -423,6 +438,11 @@ type Obj = THREE.Object3D & { isGroup?: boolean; isCSS2DObject?: boolean; isInst
 /** The `world` group: the first group the renderer adds to its scene (the change layer and batch layer come after). */
 export const worldOf = (scene: THREE.Object3D): THREE.Group => scene.children.filter((c) => (c as Obj).isGroup)[0] as THREE.Group
 export const batchLayerOf = (scene: THREE.Object3D): THREE.Group => scene.children.filter((c) => (c as Obj).isGroup)[2] as THREE.Group
+/** The Holotable stage (the disc, the track, the beams and the shafts): a group of its own, after the batch layer. */
+export const stageOf = (scene: THREE.Object3D): THREE.Group => scene.children.find((c) => c.name === 'holo-stage') as THREE.Group
+/** The stage part of `kind` ('disc', 'track', 'beams' or 'shafts'), if one is built. */
+export const stagePart = (scene: THREE.Object3D, kind: string): THREE.Mesh | undefined =>
+  stageOf(scene).children.find((c) => c.userData.stage === kind) as THREE.Mesh | undefined
 
 export function withData(root: THREE.Object3D, key: string): THREE.Mesh[] {
   const out: THREE.Mesh[] = []

@@ -14,6 +14,7 @@ import { ACTION_GAP_MS } from '../../../src/renderer/src/world/engine/actionQueu
 import type { TourStop } from '../../../src/renderer/src/world/engine/cards'
 import { DEFAULT_LAYERS } from '../../../src/renderer/src/world/engine/sceneModel'
 import { building, minimal, rich } from './helpers'
+import { PALETTES, THEMES } from '../../../src/renderer/src/world/engine/themes'
 
 const { createThreeRenderer } = vi.hoisted(() => ({ createThreeRenderer: vi.fn() }))
 vi.mock('../../../src/renderer/src/world/engine/threeRenderer', () => ({ createThreeRenderer }))
@@ -479,8 +480,31 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
     viewer.setLayers({ labels: 'tech' })
     expect(host.querySelector('section.world-fallback')).not.toBe(drawn)
     expect(host.querySelector('[data-kind="building"][data-id="b1"]')).not.toBeNull()
-    for (const t of ['neon', 'blueprint', 'glass'] as const) expect(() => viewer.setTheme(t)).not.toThrow()
+    for (const t of ['holotable', 'blueprint', 'glass'] as const) expect(() => viewer.setTheme(t)).not.toThrow()
     expect(() => viewer.setTheme('nope' as never)).not.toThrow()
+  })
+
+  it('draws the 2D map in the palette of the theme; a saved neon draws it in Holotable, an unknown name leaves it', () => {
+    const { viewer, host } = setup()
+    const map = (): string => (host.querySelector('section.world-fallback') as HTMLElement).innerHTML
+    expect(map()).toContain(`fill="${PALETTES.holotable.holo}"`) // the map opens in Holotable
+    viewer.setTheme('blueprint')
+    expect(map()).toContain(`fill="${PALETTES.blueprint.holo}"`)
+    expect(map()).not.toContain(`fill="${PALETTES.holotable.holo}"`)
+    viewer.setTheme('neon')
+    expect(map()).toContain(`fill="${PALETTES.holotable.holo}"`)
+    const drawn = host.querySelector('section.world-fallback')
+    viewer.setTheme('nope' as never)
+    expect(host.querySelector('section.world-fallback')).toBe(drawn)
+    // Before a world loads there is no map to draw again; the theme still holds for the first one.
+    const early = document.createElement('div')
+    document.body.appendChild(early)
+    const v = createWorldViewer(early, { renderCard: () => undefined })
+    v.setTheme('glass')
+    expect(early.querySelector('section.world-fallback')).toBeNull()
+    v.load(rich())
+    expect((early.querySelector('section.world-fallback') as HTMLElement).innerHTML).toContain(`fill="${PALETTES.glass.holo}"`)
+    v.dispose()
   })
 
   it('load replaces the world, clears the selection and redraws', () => {
@@ -513,7 +537,7 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
     expect(viewer.screenPoint('b1')).toBeNull()
     expect(viewer.linePoints('e1')).toEqual([])
     expect(viewer.pickAt(1, 2)).toBeNull()
-    expect(viewer.drawn()).toEqual({ layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, loopsHeld: false, framedAt: 0, restHeld: null, restAt: 0 } })
+    expect(viewer.drawn()).toEqual({ layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, loopsHeld: false, framedAt: 0, restHeld: null, restAt: 0, discAngle: 0, sweep: 0, dustDrift: 0 }, shaderErrors: 0, shown: null })
   })
 
   it('has no frame times in 2D: perfBegin does nothing, and perfEnd gives no frames', () => {
@@ -599,9 +623,12 @@ describe('2D fallback: dispose', () => {
 const MOTION = {
   ringAngle: 1, fogDrift: 2, wirePulse: 3, selectionRingAngle: 4, bloom: true, stars: 3500, dust: 600, platformSides: { d1: 6 }, platformLights: 1,
   floorOrder: { b1: ['ui', 'logic'] }, orbs: ['x-api'], exploded: 'b1', explodeGap: 2.5, flight: { active: true, t: 0.5, eased: 0.5 }, lineLabels: 3, loopsHeld: false, framedAt: null, restHeld: 'frame', restAt: null,
+  discAngle: 0.25, sweep: 0.5, dustDrift: 7,
 }
 
 /** The stand-in renderer's frame times. */
+/** The camera the renderer's last presented frame was drawn with: the viewer passes it on as it is. */
+const SHOWN = { presented: 7, since: 5, pos: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number], view: Array.from({ length: 16 }, (_, i) => i), projection: Array.from({ length: 16 }, (_, i) => -i) }
 const RPERF = { tier: 'high' as TierName, frames: 9, p50: 16, p95: 20, p99: 22, worst: 30, drops: 1, firstFrameMs: 120, resizeWorstMs: 34, resizeCount: 21 }
 
 /** The stand-in, drawing at `start` (what the viewer asked for; 'auto' is High, as on a GPU) until setTier changes it. */
@@ -618,9 +645,10 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     stopPulses: vi.fn(), pick: vi.fn(() => hit), setCursor: vi.fn(), setHovered: vi.fn(), visibleIds: vi.fn(() => ['b1']), isShown: vi.fn((id: string) => id !== 'b1'),
     screenPoint: vi.fn((id: string) => (id === 'b1' ? { x: 5, y: 6 } : null)),
     linePoints: vi.fn((id: string) => (id === 'e1' ? [{ x: 7, y: 8 }] : [])),
-    drawnCounts: vi.fn(() => ({ processShells: 2, conduits: 3, changing: 1, tier: 'floors' as const, drawCalls: 42, triangles: 900, buildings: 4, districts: 2, slabs: 0, slabLooks: [], frames: 7, software: true, presented: 7, contextLost: false, drawnCamera: { pos: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number] }, perf: { ...RPERF, tier } })),
+    drawnCounts: vi.fn(() => ({ processShells: 2, conduits: 3, changing: 1, tier: 'floors' as const, drawCalls: 42, triangles: 900, buildings: 4, districts: 2, slabs: 0, slabLooks: [], slabBlend: ['add'], slabGain: [0.4], boxes: 12, districtBoxes: [], frames: 7, software: true, presented: 7, contextLost: false, drawnCamera: { pos: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number] }, perf: { ...RPERF, tier }, shaderErrors: 1, shown: SHOWN })),
     perf: vi.fn(() => ({ ...RPERF, tier })),
     setTier: vi.fn((t: TierName) => { tier = t }),
+    setWorking: vi.fn(),
     perfBegin: vi.fn(), perfEnd: vi.fn(() => ({ frames: 2, p50: 16, p95: 17, p99: 17, worst: 17 })),
     motionState: vi.fn(() => ({ ...MOTION })),
     wakeNotes: vi.fn(() => []),
@@ -1327,7 +1355,7 @@ describe('WebGL path (stand-in renderer)', () => {
     aim({ kind: 'edge', id: 'e1' })
     expect(viewer.pickAt(3, 4)).toEqual({ kind: 'edge', id: 'e1' })
     expect(r.pick).toHaveBeenLastCalledWith(3, 4)
-    expect(viewer.drawn()).toEqual({ layers: DEFAULT_LAYERS, processShells: 2, conduits: 3, changing: 1, tier: 'floors', drawCalls: 42, triangles: 900, frames: 7, software: true, presented: 7, contextLost: false, drawnCamera: { pos: [1, 2, 3], target: [0, 0, 0] }, perf: { ...RPERF, auto: true }, buildings: 4, districts: 2, slabs: 0, slabLooks: [], wireframes: ['b4'], shownWireframes: ['b4'], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: MOTION })
+    expect(viewer.drawn()).toEqual({ layers: DEFAULT_LAYERS, processShells: 2, conduits: 3, changing: 1, tier: 'floors', drawCalls: 42, triangles: 900, frames: 7, software: true, presented: 7, contextLost: false, drawnCamera: { pos: [1, 2, 3], target: [0, 0, 0] }, perf: { ...RPERF, auto: true }, shaderErrors: 1, shown: SHOWN, buildings: 4, districts: 2, slabs: 0, slabLooks: [], slabBlend: ['add'], slabGain: [0.4], boxes: 12, districtBoxes: [], wireframes: ['b4'], shownWireframes: ['b4'], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: MOTION })
   })
 
   it('drawn().perf is the frame times of the renderer, auto unless a quality was asked for; perfBegin/perfEnd go to the renderer', () => {
@@ -1387,6 +1415,12 @@ describe('WebGL path (stand-in renderer)', () => {
     const { r, viewer } = setup3d()
     viewer.setTheme('glass')
     expect(r.setTheme).toHaveBeenLastCalledWith('glass', expect.objectContaining({ background: expect.any(String) }))
+    expect(r.setTheme.mock.calls[0]).toEqual(['holotable', THEMES.holotable]) // the renderer starts in Holotable
+    viewer.setTheme('neon') // a saved Neon is Holotable now (D2)
+    expect(r.setTheme).toHaveBeenLastCalledWith('holotable', THEMES.holotable)
+    const themed = r.setTheme.mock.calls.length
+    viewer.setTheme('nope' as never)
+    expect(r.setTheme.mock.calls.length).toBe(themed)
     const draws = r.draw.mock.calls.length
     viewer.setLayers({ allLineLabels: true })
     expect(r.draw.mock.calls.length).toBe(draws + 1)
@@ -1514,6 +1548,67 @@ describe('WebGL path (stand-in renderer)', () => {
     createWorldViewer(host)
     expect((createThreeRenderer.mock.calls[0][1] as { firstFrameSlowdown?: () => number }).firstFrameSlowdown).toBe(slow)
     expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('firstFrameSlowdown')
+  })
+
+  it('asks the renderer to count failed shader programs (test only) only when told to', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host, { countShaderErrors: true })
+    createWorldViewer(host, { countShaderErrors: false })
+    expect(createThreeRenderer.mock.calls[0][1]).toMatchObject({ countShaderErrors: true })
+    expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('countShaderErrors')
+  })
+
+  it('passes a slab gain scale (test only) to the renderer only when given one', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host, { slabGainScale: 0.14 })
+    createWorldViewer(host, { slabGainScale: 0 })
+    createWorldViewer(host, {})
+    expect(createThreeRenderer.mock.calls[0][1]).toMatchObject({ slabGainScale: 0.14 })
+    expect(createThreeRenderer.mock.calls[1][1]).toMatchObject({ slabGainScale: 0 })
+    expect(createThreeRenderer.mock.calls[2][1]).not.toHaveProperty('slabGainScale')
+  })
+
+  it('passes the hidden districts (test only) to the renderer only when given them', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host, { hideDistricts: ['d2'] })
+    createWorldViewer(host, {})
+    expect(createThreeRenderer.mock.calls[0][1]).toMatchObject({ hideDistricts: ['d2'] })
+    expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('hideDistricts')
+  })
+
+  it('passes a star seed (test only) to the renderer only when given one, 0 included', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host, { starSeed: 0x5eed })
+    createWorldViewer(host, { starSeed: 0 })
+    createWorldViewer(host, {})
+    expect(createThreeRenderer.mock.calls[0][1]).toMatchObject({ starSeed: 0x5eed })
+    expect(createThreeRenderer.mock.calls[1][1]).toMatchObject({ starSeed: 0 })
+    expect(createThreeRenderer.mock.calls[2][1]).not.toHaveProperty('starSeed')
+  })
+
+  it('asks the renderer to record the presented camera (test only) only when given recordShown', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host, { recordShown: true })
+    createWorldViewer(host, { recordShown: false })
+    createWorldViewer(host, {})
+    expect(createThreeRenderer.mock.calls[0][1]).toMatchObject({ recordShown: true })
+    expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('recordShown')
+    expect(createThreeRenderer.mock.calls[2][1]).not.toHaveProperty('recordShown')
   })
 
   it('passes the ask bar strip on to the renderer, at creation and when it changes, and not after dispose', () => {
@@ -2628,6 +2723,30 @@ describe('the quality governor in the viewer (look spec §5.1, plan Task 3)', ()
     viewer.dispose()
     viewer.setQuality('low') // after dispose: nothing
     expect(r.setTier).toHaveBeenCalledTimes(3)
+  })
+
+  it('passes working on to the renderer; nothing once it dropped to the 2D map, without WebGL, or after dispose', () => {
+    const { viewer, made, r } = mount3d({ reducedMotion: true })
+    viewer.setWorking(true)
+    viewer.setWorking(false)
+    expect(r.setWorking.mock.calls).toEqual([[true], [false]])
+    made.onContextLost()
+    made.onContextLost() // the second loss: the 2D map
+    viewer.setWorking(true)
+    expect(r.setWorking).toHaveBeenCalledTimes(2)
+    viewer.dispose()
+    viewer.setWorking(false)
+    expect(r.setWorking).toHaveBeenCalledTimes(2)
+    const after = mount3d({ reducedMotion: true })
+    after.viewer.dispose()
+    after.viewer.setWorking(true)
+    expect(after.r.setWorking).not.toHaveBeenCalled()
+    forgetWebGL()
+    getContext.mockReturnValue(null)
+    const flat = createWorldViewer(document.createElement('div'))
+    flat.setWorking(true) // nothing in 2D to sweep
+    expect(flat.drawn()).toMatchObject({ shaderErrors: 0, visual: { discAngle: 0, sweep: 0, dustDrift: 0 } })
+    flat.dispose()
   })
 
   it('a startTier starts an auto map there; a chosen quality is drawn as chosen', () => {

@@ -1,0 +1,831 @@
+[
+ {
+  "id": "flat-fog-outline-unwashed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const line = look === 'fog' ? col.clone().lerp(new THREE.Color(extras.fogTint), 0.4) : col",
+  "replace": "const line = col",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-fog-outline-lerp-0",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "lerp(new THREE.Color(extras.fogTint), 0.4) : col",
+  "replace": "lerp(new THREE.Color(extras.fogTint), 0) : col",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "flat-fading-line-opaque",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "vertexColors: true, transparent: fading, depthWrite: !fading",
+  "replace": "vertexColors: true, transparent: false, depthWrite: !fading",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-fading-line-writes-depth",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "vertexColors: true, transparent: fading, depthWrite: !fading",
+  "replace": "vertexColors: true, transparent: fading, depthWrite: true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-fading-line-not-pulsed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (fading) fadeMats.push(lm)",
+  "replace": "if (false) fadeMats.push(lm)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-fade-opacity-unscaled",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "m.opacity = fade * m.userData.f",
+  "replace": "m.opacity = m.userData.f",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-plate-look-solid",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "look: LOOK_CODE[slabLook(sg)]",
+  "replace": "look: LOOK_CODE.solid",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-plate-not-far",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "plates?.setFar(far)",
+  "replace": "plates?.setFar(false)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "plate-alook-zero",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "attr.aLook.setX(i, sg ? sg.look : 0)",
+  "replace": "attr.aLook.setX(i, 0)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "plate-fade-unset",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "u.uFade.value = fade",
+  "replace": "u.uFade.value = 1",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "plate-far-inverted",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "setFar: (far) => { u.uFar.value = far ? 1 : 0 }",
+  "replace": "setFar: (far) => { u.uFar.value = far ? 0 : 1 }",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "plate-order-over-slabs",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "mesh.renderOrder = PLATFORM_ORDER",
+  "replace": "mesh.renderOrder = 1",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "holo-normal-blend",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "blending: THREE.AdditiveBlending, side: THREE.DoubleSide,",
+  "replace": "blending: THREE.NormalBlending, side: THREE.DoubleSide,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "plate-frag-fade-dropped",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "  col *= mix(1.0, uFade, fading);\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "plate-frag-fog-tint-zero",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "mix(vColor, uFogTint, fog * 0.4)",
+  "replace": "mix(vColor, uFogTint, fog * 0.0)",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-flat-blend-additive",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "  m.blending = THREE.CustomBlending\n  m.blendEquation",
+  "replace": "  m.blending = THREE.AdditiveBlending\n  m.blendEquation",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-flat-src-zero",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blendSrc = THREE.OneFactor",
+  "replace": "m.blendSrc = THREE.SrcAlphaFactor",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-flat-dst-zero",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blendDst = THREE.OneFactor",
+  "replace": "m.blendDst = THREE.OneMinusSrcAlphaFactor",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-flat-eq-add",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blendEquation = THREE.MaxEquation\n",
+  "replace": "m.blendEquation = THREE.AddEquation\n",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "blendof-ignores-equation",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blending === THREE.CustomBlending && m.blendEquation === THREE.MaxEquation ? 'max' : 'add'",
+  "replace": "m.blending === THREE.CustomBlending ? 'max' : 'add'",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "blendof-ignores-blending",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blending === THREE.CustomBlending && m.blendEquation === THREE.MaxEquation ? 'max' : 'add'",
+  "replace": "m.blendEquation === THREE.MaxEquation ? 'max' : 'add'",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-scale-ignored-start",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "  u.uGain.value *= scale\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-scale-ignored-tier",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "u.uGain.value = slabTierGain(t, max) * scale",
+  "replace": "u.uGain.value = slabTierGain(t, max)",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "renderer-scale-not-passed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "renderer.extensions.has('EXT_blend_minmax'), opts.slabGainScale)",
+  "replace": "renderer.extensions.has('EXT_blend_minmax'))",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "viewer-scale-not-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.slabGainScale !== undefined ? { slabGainScale: opts.slabGainScale } : {}),",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts"
+  ]
+ },
+ {
+  "id": "boxes-no-halo",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "screenBox(p.radius * PLATE_REACH,",
+  "replace": "screenBox(p.radius,",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "boxes-no-outline-height",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "h * OUTLINE_SCALE, slabToWorld",
+  "replace": "h, slabToWorld",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "boxes-no-translation",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])",
+  "replace": "slabToWorld.makeTranslation(0, 0, 0)",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "blend-not-deduped",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "blend: () => [...new Set([...made].map(slabBlendOf))]",
+  "replace": "blend: () => [...made].map(slabBlendOf)",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "drawn-boxes-any-tier",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "districtBoxes: tier === 'districts' ? districtBoxes() : []",
+  "replace": "districtBoxes: districtBoxes()",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "hide-plate-filter-dropped",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "createPlates(plateSpecs.filter((p) => !hiddenDistricts.has(p.id)), look,",
+  "replace": "createPlates(plateSpecs, look,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "hide-plate-filter-inverted",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "plateSpecs.filter((p) => !hiddenDistricts.has(p.id))",
+  "replace": "plateSpecs.filter((p) => hiddenDistricts.has(p.id))",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "hide-option-ignored",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const hiddenDistricts = new Set(opts.hideDistricts ?? [])",
+  "replace": "const hiddenDistricts = new Set<string>()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "hide-drops-the-district",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "plateSpecs.push({ id: d.id,",
+  "replace": "if (!hiddenDistricts.has(d.id)) plateSpecs.push({ id: d.id,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "viewer-hide-not-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes the hidden districts"
+  ]
+ },
+ {
+  "id": "viewer-hide-always-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),",
+  "replace": "hideDistricts: opts.hideDistricts ?? [],",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes the hidden districts"
+  ]
+ },
+ {
+  "id": "harness-hide-parse-dropped",
+  "file": "tests/e2e/fixtures/world-harness.html",
+  "find": "      ...(query.has('hidedistrict') ? { hideDistricts: query.getAll('hidedistrict') } : {}),\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/worldTestOnlyOptions.test.ts"
+  ]
+ },
+ {
+  "id": "harness-hide-parse-first-only",
+  "file": "tests/e2e/fixtures/world-harness.html",
+  "find": "hideDistricts: query.getAll('hidedistrict')",
+  "replace": "hideDistricts: [query.get('hidedistrict')]",
+  "tests": [
+   "tests/renderer/world/worldTestOnlyOptions.test.ts"
+  ]
+ },
+ {
+  "id": "hide-slab-before-signals",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)",
+  "replace": "    buildSlabs(slabsFor(model.districts, model.buildings).filter((sl) => !hiddenDistricts.has(sl.id)), model, districtOf)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "slabs-skip-empty",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "return districts.map((d) => {",
+  "replace": "return districts.filter((d) => sum.has(d.id)).map((d) => {",
+  "tests": [
+   "tests/renderer/world/batching.test.ts",
+   "-t",
+   "gives every district a slab, in order"
+  ]
+ },
+ {
+  "id": "slabs-skip-one-file",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "return districts.map((d) => {",
+  "replace": "return districts.filter((d) => sum.get(d.id)?.n !== 1).map((d) => {",
+  "tests": [
+   "tests/renderer/world/batching.test.ts",
+   "-t",
+   "gives every district a slab, in order"
+  ]
+ },
+ {
+  "id": "hide-outline-not-filtered",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const outlined = (i: number): boolean => !hiddenDistricts.has(slabs[i].id)",
+  "replace": "const outlined = (i: number): boolean => true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "hide-outline-inverted",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const outlined = (i: number): boolean => !hiddenDistricts.has(slabs[i].id)",
+  "replace": "const outlined = (i: number): boolean => hiddenDistricts.has(slabs[i].id)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "hide-count-counts-hidden",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "n + (outlined(i) ? rim.count + seams[j].length * 12 : 0)",
+  "replace": "n + (rim.count + seams[j].length * 12)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "hide-outline-written-anyway",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        if (!outlined(i)) return\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "hide-fill-dropped",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        im.setMatrixAt(j, bm)\n",
+  "replace": "        im.setMatrixAt(j, outlined(i) ? bm : new THREE.Matrix4().makeScale(0, 0, 0))\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "hide-fill-pooled-apart",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    for (const [look, idx] of byLook) {\n",
+  "replace": "    for (const [look, all] of byLook) {\n      const idx = [...all.filter((i) => outlined(i)), ...all.filter((i) => !outlined(i))]\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) leaves picking alone"
+  ]
+ },
+ {
+  "id": "hide-ring-not-filtered",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "slabLooks[i].outline && outlined(i)",
+  "replace": "slabLooks[i].outline",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate, its slab outline and its ring"
+  ]
+ },
+ {
+  "id": "clear-keeps-heights",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    slabHeight = new Map()\n    farPickables",
+  "replace": "    farPickables",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a draw that throws partway"
+  ]
+ },
+ {
+  "id": "boxes-no-undefined-guard",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "return h === undefined ? [] :",
+  "replace": "return false ? [] :",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a draw that throws partway"
+  ]
+ },
+ {
+  "id": "stars-unseeded",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only",
+  "replace": "const random = opts.starSeed === undefined ? Math.random : Math.random // starSeed: test only",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "the stars are Math.random"
+  ]
+ },
+ {
+  "id": "stars-prng-scale",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": ">>> 0) / 4294967296",
+  "replace": ">>> 0) / 2147483648",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "the stars are Math.random"
+  ]
+ },
+ {
+  "id": "stars-prng-no-step",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "a = (a + 0x6d2b79f5) >>> 0",
+  "replace": "a = a >>> 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "the stars are Math.random"
+  ]
+ },
+ {
+  "id": "shown-number-off",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      shownFrame = {\n        presented, since:",
+  "replace": "      shownFrame = {\n        presented: presented - 1, since:",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-view-inverse",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const view = Array.from(camera.matrixWorld.elements)",
+  "replace": "const view = Array.from(camera.matrixWorldInverse.elements)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-target-is-pos",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "target: [controls.target.x, controls.target.y, controls.target.z], view, projection,",
+  "replace": "target: [camera.position.x, camera.position.y, camera.position.z], view, projection,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-not-exposed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "shaderErrors, shown: shownFrame,",
+  "replace": "shaderErrors, shown: null,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-since-always-new",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "since: same ? was.since : presented,",
+  "replace": "since: presented,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-since-never-new",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "since: same ? was.since : presented,",
+  "replace": "since: was === null ? presented : was.since,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-since-ignores-view",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const same = was !== null && view.every((v, i) => v === was.view[i]) && ",
+  "replace": "const same = was !== null && ",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-since-ignores-projection",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": " && projection.every((v, i) => v === was.projection[i])",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "stars-production-seeded",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only",
+  "replace": "const random = mulberry32(opts.starSeed ?? 0x5eed) // starSeed: test only",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "the stars are Math.random"
+  ]
+ },
+ {
+  "id": "stars-seed-ignored",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only",
+  "replace": "const random = opts.starSeed === undefined ? Math.random : mulberry32(0x5eed) // starSeed: test only",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "the stars are Math.random"
+  ]
+ },
+ {
+  "id": "viewer-star-seed-dropped",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "        ...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/worldTestOnlyOptions.test.ts"
+  ]
+ },
+ {
+  "id": "viewer-star-seed-not-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),",
+  "replace": "...({}),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes a star seed"
+  ]
+ },
+ {
+  "id": "viewer-star-seed-zero-dropped",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),",
+  "replace": "...(opts.starSeed ? { starSeed: opts.starSeed } : {}),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes a star seed"
+  ]
+ },
+ {
+  "id": "viewer-star-seed-always",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),",
+  "replace": "...({ starSeed: opts.starSeed }),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes a star seed"
+  ]
+ },
+ {
+  "id": "shown-record-always",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (opts.recordShown) {",
+  "replace": "if (true) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "shown-record-never",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (opts.recordShown) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "shown-view-copied-every-frame",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    presented++\n    if (opts.recordShown) {",
+  "replace": "    presented++\n    void Array.from(camera.matrixWorld.elements)\n    if (opts.recordShown) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "shown-projection-copied-every-frame",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    presented++\n    if (opts.recordShown) {",
+  "replace": "    presented++\n    void Array.from(camera.projectionMatrix.elements)\n    if (opts.recordShown) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "shown-matrix-updated-every-frame",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    presented++\n    if (opts.recordShown) {",
+  "replace": "    presented++\n    camera.updateMatrixWorld()\n    if (opts.recordShown) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "viewer-record-not-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "        ...(opts.recordShown ? { recordShown: true } : {}),\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "record the presented camera"
+  ]
+ },
+ {
+  "id": "viewer-record-always",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.recordShown ? { recordShown: true } : {}),",
+  "replace": "...({ recordShown: true }),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "record the presented camera"
+  ]
+ },
+ {
+  "id": "viewer-record-false-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.recordShown ? { recordShown: true } : {}),",
+  "replace": "...(opts.recordShown !== undefined ? { recordShown: opts.recordShown } : {}),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "record the presented camera"
+  ]
+ },
+ {
+  "id": "harness-record-dropped",
+  "file": "tests/e2e/fixtures/world-harness.html",
+  "find": "      recordShown: true,\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/worldTestOnlyOptions.test.ts"
+  ]
+ }
+]

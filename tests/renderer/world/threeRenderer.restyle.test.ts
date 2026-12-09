@@ -185,7 +185,7 @@ function sceneDiff(sa: THREE.Object3D, sb: THREE.Object3D): string[] {
     const sig = (im: THREE.InstancedMesh): string => {
       const m = im.material as THREE.MeshStandardMaterial
       const first = Array.from(im.instanceMatrix.array.slice(0, 16), (v) => v.toFixed(6))
-      return JSON.stringify([im.userData.batchRank, im.renderOrder, im.count, m.opacity, m.color.getHex(), first])
+      return JSON.stringify([im.userData.batchRank, im.renderOrder, im.count, m.opacity, m.color?.getHex() ?? m.type, first])
     }
     const live = (g: THREE.Group): THREE.InstancedMesh[] =>
       (g.children as THREE.InstancedMesh[]).filter((im) => im.count > 0).sort((p, q) => (sig(p) < sig(q) ? -1 : sig(p) > sig(q) ? 1 : 0))
@@ -406,6 +406,29 @@ describe('ThreeRenderer.restyle: the world drawn in its new looks', () => {
     for (const m of mats) m.opacity = -1 // disposed: nothing writes it now
     p.settle()
     for (const m of mats) expect(m.opacity, 'a disposed slab material, pulsed').toBe(-1)
+    p.done()
+  })
+
+  // LOOKB: a slab's geometry is its own (the hexagon cloned for its per-slab attributes, its outline built per draw), so a rebuilt slab's old geometry is disposed whole.
+  it('a district\'s slab built again disposes the old slab\'s geometry, its mesh and its outline, and none of it is the shared hexagon', () => {
+    const fog = (look: 'solid' | 'fog'): SceneModel => {
+      const m = before()
+      for (const b of m.buildings) if (b.id === 'c' || b.id === 'f2') b.look = look // all of d2: its slab changes look
+      return m
+    }
+    const p = pair(fog('solid'), fog('fog'))
+    p.at(0.5)
+    const world = worldOf(p.sceneA)
+    const kids = [...world.children]
+    const disposed = new Set<THREE.BufferGeometry>()
+    for (const o of kids) {
+      const g = (o as THREE.Mesh).geometry
+      if (g) g.addEventListener('dispose', () => disposed.add(g))
+    }
+    expect(p.a.restyle(fog('fog'), cityText(), false)).toBe(true)
+    const gone = kids.filter((o) => !world.children.includes(o)) as THREE.Mesh[]
+    expect(gone.length, 'the slabs were built again').toBeGreaterThan(0)
+    for (const o of gone) expect(disposed.has(o.geometry), `${o.type} geometry disposed`).toBe(true)
     p.done()
   })
 

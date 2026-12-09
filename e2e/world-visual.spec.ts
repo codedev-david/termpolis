@@ -62,7 +62,7 @@ const CLICK_JITTER: Array<[number, number]> = [[2, 0], [-2, 0], [0, 3], [0, -3]]
  */
 const AIM_DROP_PX = 10
 
-const THEMES = ['neon', 'blueprint', 'glass'] as const
+const THEMES = ['holotable', 'blueprint', 'glass'] as const
 const SHOTS = path.resolve('test-results/world-visual')
 
 let app: ElectronApplication
@@ -169,7 +169,7 @@ const canvas = () => page.locator('[data-testid="world-canvas-host"] canvas')
 const card = () => page.locator('[data-testid="world-card"]')
 
 interface Drawn { changing: number; conduits: number; tier: string; drawCalls: number; buildings: number; districts: number; slabs: number }
-interface Probe { screenPoint(id: string): { x: number; y: number } | null; linePoints(id: string): Array<{ x: number; y: number }>; pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): Drawn; apply(a: { type: 'focus'; ids: string[] }): Promise<void> }
+interface Probe { screenPoint(id: string): { x: number; y: number } | null; linePoints(id: string): Array<{ x: number; y: number }>; pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): Drawn; generatedAt(): number; apply(a: { type: 'focus'; ids: string[] }): Promise<void> }
 
 /** Adds a terminal whose working folder is `cwd` (the Add Terminal dialog's folder field). */
 async function createTerminal(name: string, cwd: string): Promise<void> {
@@ -304,24 +304,24 @@ const overlappingDistrictLabels = (): Promise<string[]> =>
   })
 
 interface Line { id: string; from: string; to: string; label: string }
-interface World { ids: string[]; connected: string[]; names: Record<string, string>; districts: number; edges: Line[]; provisional: boolean }
+interface World { ids: string[]; connected: string[]; names: Record<string, string>; districts: number; edges: Line[]; provisional: boolean; pending: boolean; generatedAt: number }
 
 /** Building ids from the stored world of `root` (also those with a connection, the busiest first), their names, its district count and its lines,
  *  and whether it is still the first map drawn from the file listing (or no world yet). */
 async function world(root: string): Promise<World> {
   return page.evaluate(async (r) => {
-    interface Doc { buildings: { id: string; name: string }[]; districts: unknown[]; edges: { id: string; from: string; to: string; label: string }[]; provisional?: boolean }
+    interface Doc { buildings: { id: string; name: string }[]; districts: unknown[]; edges: { id: string; from: string; to: string; label: string }[]; provisional?: boolean; refinePending?: true; generatedAt: number }
     const api = (window as unknown as { termpolis: { gitFindRoot: (c: string) => Promise<{ success: boolean; data?: string }>; worldGet: (c: string) => Promise<{ success: boolean; data?: Doc | null }> } }).termpolis
     const top = await api.gitFindRoot(r)
     const res = await api.worldGet(top.success && top.data ? top.data : r)
-    if (!res.success || !res.data) return { ids: [], connected: [], names: {}, districts: 0, edges: [], provisional: true }
+    if (!res.success || !res.data) return { ids: [], connected: [], names: {}, districts: 0, edges: [], provisional: true, pending: false, generatedAt: 0 }
     const lines = new Map<string, number>()
     for (const e of res.data.edges) for (const end of [e.from, e.to]) lines.set(end, (lines.get(end) ?? 0) + 1)
     const ids = res.data.buildings.map((b) => b.id)
     // The busiest building first: its hover labels gather over it, the case where they caught the click.
     const connected = ids.filter((id) => lines.has(id)).sort((a, b) => (lines.get(b) as number) - (lines.get(a) as number))
     const edges = res.data.edges.map((e) => ({ id: e.id, from: e.from, to: e.to, label: e.label }))
-    return { ids, connected, names: Object.fromEntries(res.data.buildings.map((b) => [b.id, b.name])), districts: res.data.districts.length, edges, provisional: res.data.provisional === true }
+    return { ids, connected, names: Object.fromEntries(res.data.buildings.map((b) => [b.id, b.name])), districts: res.data.districts.length, edges, provisional: res.data.provisional === true, pending: res.data.refinePending === true, generatedAt: res.data.generatedAt }
   }, root)
 }
 
@@ -647,6 +647,21 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     await expect.poll(async () => (await world(dir)).provisional, { timeout: 240_000 }).toBe(false)
     await settled(240_000)
   }
+  // The full world is followed, by design, by the building-cap post-pass (ls11): a regrouped world, pushed a few seconds
+  // later and drawn in place, which rebuilds the labels. The checks read the labels on a still camera, so they wait for
+  // the pass to be over (the host's world:get says whether one is still owed: a pass that changes nothing pushes nothing)
+  // and for the pane to have drawn the stored world, then for the frames to settle.
+  await expect.poll(async () => (await world(dir)).pending, { timeout: 240_000, message: 'the building-cap post-pass is still owed' }).toBe(false)
+  await expect
+    .poll(
+      async () => {
+        const stored = (await world(dir)).generatedAt
+        return page.evaluate((g) => (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.generatedAt() === g, stored)
+      },
+      { timeout: 60_000, message: 'the pane has not drawn the stored world' }
+    )
+    .toBe(true)
+  await settled(240_000)
   const w = await world(dir)
   const { ids, connected, names, districts } = w
   expect(ids.length).toBeGreaterThan(1)
@@ -837,7 +852,7 @@ test.describe.serial('Lumopolis can be seen', () => {
       const fx = fixtures.find((f) => f.label === label)!
       await checkWorld(label, fx.dir, THEMES)
       const { ids } = await world(fx.dir)
-      await (await toolbarControl(page, 'world-theme')).selectOption('neon')
+      await (await toolbarControl(page, 'world-theme')).selectOption('holotable')
       await closeMore(page)
 
       // A resize fits the overview again: the city stays on the canvas and out of the legend's strip.
@@ -847,7 +862,7 @@ test.describe.serial('Lumopolis can be seen', () => {
       expect(await underLegend(ids), `${label}: under the legend after a resize`).toEqual([])
       expect(await overlappingLabels(), `${label}: labels overlap after a resize`).toEqual([])
       expect(await askOutsideStage(), `${label}: the ask bar runs past the pane after a resize`).toEqual([])
-      await page.screenshot({ path: path.join(SHOTS, `${label}-neon-resized.png`) })
+      await page.screenshot({ path: path.join(SHOTS, `${label}-holotable-resized.png`) })
       await page.setViewportSize({ width: 1280, height: 800 })
       await page.waitForTimeout(1500)
       expect(await underLegend(ids), `${label}: under the legend after resizing back`).toEqual([])
@@ -856,7 +871,7 @@ test.describe.serial('Lumopolis can be seen', () => {
 
   test('3. this repository (Termpolis) keeps its labels apart and its clicks true', async () => {
     test.setTimeout(420_000)
-    await checkWorld('termpolis', path.resolve('.'), ['neon'])
+    await checkWorld('termpolis', path.resolve('.'), ['holotable'])
   })
 
   /** The world compiler's building cap (src/main/world/group.ts), read from its source: group.ts imports main-process modules. */
@@ -878,13 +893,13 @@ test.describe.serial('Lumopolis can be seen', () => {
     await settled(240_000)
     const { ids } = await world(fx.dir)
     expect(ids.length).toBeGreaterThan(1)
-    await (await toolbarControl(page, 'world-theme')).selectOption('neon')
+    await (await toolbarControl(page, 'world-theme')).selectOption('holotable')
     await closeMore(page)
     await toOverview()
     const drawn = (): Promise<Drawn> => page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.drawn())
     const far = await drawn()
     console.log(`[world-visual] huge: ${far.buildings} buildings in ${far.districts} districts (${far.slabs} slabs), ${far.drawCalls} draw calls at the overview (tier ${far.tier}, ${far.conduits} conduits)`)
-    await page.screenshot({ path: path.join(SHOTS, 'huge-neon-overview.png') })
+    await page.screenshot({ path: path.join(SHOTS, 'huge-holotable-overview.png') })
     expect(far.tier).toBe('districts')
     // 600 files group into as many buildings as the compiler allows, and from far away each district is one slab.
     expect(far.buildings).toBe(compilerBuildingCap())
@@ -901,7 +916,7 @@ test.describe.serial('Lumopolis can be seen', () => {
     const near = await drawn()
     console.log(`[world-visual] huge: ${near.drawCalls} draw calls focused on one building (tier ${near.tier})`)
     expect(near.slabs).toBe(0)
-    await page.screenshot({ path: path.join(SHOTS, 'huge-neon-focused.png') })
+    await page.screenshot({ path: path.join(SHOTS, 'huge-holotable-focused.png') })
     await toOverview()
     await expect.poll(async () => (await drawn()).tier, { timeout: 10_000 }).toBe('districts')
   })
@@ -909,7 +924,7 @@ test.describe.serial('Lumopolis can be seen', () => {
 
 /**
  * What is drawn, read off the renderer's own objects (drawn().visual), on the small app with a
- * verified store and an outside service, in the neon theme at high quality (the default), with
+ * verified store and an outside service, in the holotable theme at high quality (the default), with
  * motion on: the exploded building, the orbit and the flying keys, the ring, the bloom, the stars
  * and dust, the hexagonal platforms and their lights, the floors, the orbs, the eased flights and
  * the line labels.
@@ -960,7 +975,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     await createTerminal('Visual motion', fx.dir)
     await openPane()
     await settled(240_000)
-    await (await toolbarControl(page, 'world-theme')).selectOption('neon')
+    await (await toolbarControl(page, 'world-theme')).selectOption('holotable')
     await closeMore(page)
     // OrbitControls (three r160) divides the wheel delta by `devicePixelRatio | 0` (see pointerOnCanvas).
     await page.evaluate(() => { if ((window.devicePixelRatio | 0) === 0) Object.defineProperty(window, 'devicePixelRatio', { get: () => 1, configurable: true }) })
