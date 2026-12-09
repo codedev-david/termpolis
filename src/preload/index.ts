@@ -447,6 +447,15 @@ contextBridge.exposeInMainWorld('termpolisTestFlags', {
   noSplash: process.env.TERMPOLIS_TEST_NO_SPLASH === '1',
 })
 
+// 1.65.1: whether main's native launch splash is up over the window (src/main/launchSplash.ts), asked once as the
+// page's script starts so its own splash can start settled under it (lib/bootSplash.ts). Sync: the answer has to be
+// there before that splash is built. Null when it isn't up, or main can't say.
+contextBridge.exposeInMainWorld('termpolisLaunch', {
+  nativeSplash: (): unknown => {
+    try { return ipcRenderer.sendSync?.('launch-splash:state') ?? null } catch { return null }
+  },
+})
+
 contextBridge.exposeInMainWorld('windowControls', {
   minimize: () => ipcRenderer.send('window:minimize'),
   maximize: () => ipcRenderer.send('window:maximize'),

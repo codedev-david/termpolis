@@ -1,9 +1,9 @@
 // The 1.64.7 launch splash: "Termpolis" over "City of Terminals" from the first frame until the app has
 // its session, with a line that says why when the launch was held by the computer's security software.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   showBootSplash, bootSplash, SPLASH_ID, HELD_MS, MIN_SHOWN_MS, HELD_MIN_SHOWN_MS, NOTE_AFTER_MS, HARD_CAP_MS, FADE_MS, NOTE_TEXT,
-  LOADING_AFTER_MS, LOADING_TEXT,
+  LOADING_AFTER_MS, LOADING_TEXT, PREPAINT_CAP_MS, PULSE_MS, nativeSplashUp,
   type SplashClock,
 } from '../../src/renderer/src/lib/bootSplash'
 
@@ -30,6 +30,17 @@ function fakeClock() {
     pending: () => timers.size,
   }
   return clock
+}
+
+/** A clock whose frames are drawn by hand: `draw` runs what waited for the first frame. */
+function framedClock(startAt = 1000) {
+  const clock = fakeClock()
+  clock.advance(startAt - 1000)
+  const waiting: Array<() => void> = []
+  return Object.assign(clock, {
+    afterFirstFrame: (fn: () => void) => { waiting.push(fn) },
+    draw: () => { for (const fn of waiting.splice(0)) fn() },
+  })
 }
 
 const el = () => document.getElementById(SPLASH_ID)
@@ -235,6 +246,161 @@ describe('showBootSplash', () => {
     expect(document.head.querySelectorAll('style')).toHaveLength(1)
   })
 
+  describe('1.65.1: timed from the first frame it is drawn in', () => {
+    it("David's 1.64.8 launch: ready long before the first frame, and the splash is still seen for the full time", () => {
+      // Script at 66.7 s, session ready soon after, first frame at 85.6 s: the splash used to be gone by then.
+      const clock = framedClock(66_700)
+      const s = showBootSplash(66_700, document, clock)
+      clock.advance(500)
+      s.ready()
+      clock.advance(18_400)
+      expect(el()).not.toBeNull()
+      expect(opacity()).toBe('')
+      clock.draw()
+      expect(noted()).toBe(true)
+      clock.advance(HELD_MIN_SHOWN_MS - 1)
+      expect(opacity()).toBe('')
+      clock.advance(1)
+      expect(opacity()).toBe('0')
+      clock.advance(FADE_MS)
+      expect(el()).toBeNull()
+      expect(clock.pending()).toBe(0)
+    })
+
+    it('nothing is timed before the first frame: no line, no loading line, no backstop', () => {
+      const clock = framedClock()
+      showBootSplash(300, document, clock)
+      clock.advance(HARD_CAP_MS + NOTE_AFTER_MS)
+      expect(noted()).toBe(false)
+      expect(loadingOn()).toBe(false)
+      expect(opacity()).toBe('')
+      expect(clock.pending()).toBe(1) // only the cap for a frame that never comes
+    })
+
+    it('times count from the frame: the line, the loading line and the backstop', () => {
+      const clock = framedClock()
+      showBootSplash(300, document, clock)
+      clock.advance(3000)
+      clock.draw()
+      clock.advance(LOADING_AFTER_MS - 1)
+      expect(loadingOn()).toBe(false)
+      clock.advance(1)
+      expect(loadingOn()).toBe(true)
+      clock.advance(NOTE_AFTER_MS - LOADING_AFTER_MS - 1)
+      expect(noted()).toBe(false)
+      clock.advance(1)
+      expect(noted()).toBe(true)
+      clock.advance(HARD_CAP_MS - NOTE_AFTER_MS - 1)
+      expect(opacity()).toBe('')
+      clock.advance(1)
+      expect(opacity()).toBe('0')
+    })
+
+    it('a script on time whose first frame comes HELD_MS or more after navigation counts as held', () => {
+      const clock = framedClock(500)
+      const s = showBootSplash(500, document, clock)
+      expect(s.held).toBe(false)
+      clock.advance(HELD_MS - 500)
+      clock.draw()
+      expect(s.held).toBe(true)
+      expect(noted()).toBe(true)
+      s.ready()
+      clock.advance(HELD_MIN_SHOWN_MS - 1)
+      expect(opacity()).toBe('')
+      clock.advance(1)
+      expect(opacity()).toBe('0')
+    })
+
+    it('a first frame just under the held mark is not held', () => {
+      const clock = framedClock(500)
+      const s = showBootSplash(500, document, clock)
+      clock.advance(HELD_MS - 501)
+      clock.draw()
+      expect(s.held).toBe(false)
+      expect(noted()).toBe(false)
+    })
+
+    it('a ready after the frame fades once the splash has been up long enough from that frame', () => {
+      const clock = framedClock()
+      const s = showBootSplash(300, document, clock)
+      clock.advance(5000)
+      clock.draw()
+      clock.advance(200)
+      s.ready()
+      clock.advance(MIN_SHOWN_MS - 201)
+      expect(opacity()).toBe('')
+      clock.advance(1)
+      expect(opacity()).toBe('0')
+    })
+
+    it('a first frame that never comes: the splash is taken down so it never covers the app later', () => {
+      const clock = framedClock()
+      showBootSplash(300, document, clock)
+      clock.advance(PREPAINT_CAP_MS - 1)
+      expect(el()).not.toBeNull()
+      clock.advance(1)
+      expect(el()).toBeNull()
+      expect(bootSplash()).toBeNull()
+      expect(clock.pending()).toBe(0)
+      // The frame that finally comes finds nothing to time.
+      clock.draw()
+      expect(clock.pending()).toBe(0)
+    })
+
+    it('a key before the first frame ends it, and the frame after starts nothing', () => {
+      const clock = framedClock()
+      showBootSplash(300, document, clock)
+      el()!.dispatchEvent(new Event('keydown', { bubbles: true }))
+      expect(el()).toBeNull()
+      expect(clock.pending()).toBe(0)
+      clock.draw()
+      expect(clock.pending()).toBe(0)
+    })
+
+    it('a second frame changes nothing', () => {
+      const clock = framedClock()
+      showBootSplash(300, document, clock)
+      clock.draw()
+      const n = clock.pending()
+      clock.afterFirstFrame(() => undefined)
+      clock.draw()
+      expect(clock.pending()).toBe(n)
+    })
+
+    it('the real clock waits two animation frames', () => {
+      const frames: FrameRequestCallback[] = []
+      const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => { frames.push(cb); return frames.length })
+      try {
+        showBootSplash(300)
+        expect(noted()).toBe(false)
+        expect(frames).toHaveLength(1)
+        frames.shift()!(0)
+        expect(frames).toHaveLength(1)
+        frames.shift()!(16)
+        // Drawn: the timers now run on the real clock (the backstop is pending, the line is not shown yet).
+        expect(el()).not.toBeNull()
+      } finally {
+        raf.mockRestore()
+      }
+    })
+
+    it('with no animation frames at all, the real clock counts it drawn on the next turn', async () => {
+      vi.useFakeTimers()
+      const saved = window.requestAnimationFrame
+      // @ts-expect-error simulating a window with no animation frames
+      window.requestAnimationFrame = undefined
+      try {
+        showBootSplash(HELD_MS)
+        expect(noted()).toBe(false)
+        vi.advanceTimersByTime(0)
+        expect(noted()).toBe(true)
+      } finally {
+        window.requestAnimationFrame = saved
+        vi.useRealTimers()
+      }
+    })
+  })
+
   it('uses the real clock by default', async () => {
     const s = showBootSplash(300)
     expect(el()).not.toBeNull()
@@ -249,5 +415,112 @@ describe('showBootSplash', () => {
     expect(doc.getElementById(SPLASH_ID)).not.toBeNull()
     s.dismiss()
     expect(doc.getElementById(SPLASH_ID)).toBeNull()
+  })
+})
+
+describe('1.65.1: settled under the native splash', () => {
+  const settledClock = (wall: number) => Object.assign(framedClock(), { wallNow: () => wall })
+  const has = (c: string) => el()?.classList.contains(c) ?? false
+
+  it('starts with no intro: the loading line and the note on, held, before any frame', () => {
+    const clock = settledClock(10_000)
+    const s = showBootSplash(300, document, clock, { pulseStartedAt: 9_000 })
+    expect(has('bs-settled')).toBe(true)
+    expect(noted()).toBe(true)
+    expect(loadingOn()).toBe(true)
+    expect(has('bs-pulsing')).toBe(false)
+    expect(s.held).toBe(true)
+    const css = document.head.querySelector('style')!.textContent!
+    expect(css).toContain('.bs-settled .bs-mark')
+    expect(css).toContain(`.bs-settled.bs-pulsing .bs-loading{animation:bs-pulse ${PULSE_MS}ms var(--bs-pulse-delay,0ms)`)
+  })
+
+  it("its pulse picks up at the native one's phase at the first frame", () => {
+    const clock = settledClock(10_000 + 2 * PULSE_MS + 700)
+    showBootSplash(300, document, clock, { pulseStartedAt: 10_000 })
+    clock.draw()
+    expect(has('bs-pulsing')).toBe(true)
+    expect(el()!.style.getPropertyValue('--bs-pulse-delay')).toBe('-700ms')
+  })
+
+  it('a native start a little in the future (clock skew) still gives a phase inside one period', () => {
+    const clock = settledClock(10_000)
+    showBootSplash(300, document, clock, { pulseStartedAt: 10_300 })
+    clock.draw()
+    expect(el()!.style.getPropertyValue('--bs-pulse-delay')).toBe(`-${PULSE_MS - 300}ms`)
+  })
+
+  it('without a wall clock it reads Date.now', () => {
+    const clock = framedClock()
+    showBootSplash(300, document, clock, { pulseStartedAt: Date.now() - 100 })
+    clock.draw()
+    const d = Number(el()!.style.getPropertyValue('--bs-pulse-delay').replace('ms', ''))
+    expect(d).toBeLessThanOrEqual(-100)
+    expect(d).toBeGreaterThan(-PULSE_MS)
+  })
+
+  it('needs no time of its own: a ready fades it at the first frame', () => {
+    const clock = settledClock(0)
+    const s = showBootSplash(300, document, clock, { pulseStartedAt: 0 })
+    s.ready()
+    clock.advance(5000)
+    expect(opacity()).toBe('')
+    clock.draw()
+    clock.advance(0)
+    expect(opacity()).toBe('0')
+    clock.advance(FADE_MS)
+    expect(el()).toBeNull()
+  })
+
+  it('on the real clock, the phase is read from Date.now at the first frame', () => {
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => { frames.push(cb); return frames.length })
+    try {
+      showBootSplash(300, document, undefined, { pulseStartedAt: Date.now() - 250 })
+      frames.shift()!(0)
+      frames.shift()!(16)
+      const d = Number(el()!.style.getPropertyValue('--bs-pulse-delay').replace('ms', ''))
+      expect(d).toBeLessThanOrEqual(-250)
+      expect(d).toBeGreaterThan(-PULSE_MS)
+    } finally {
+      raf.mockRestore()
+    }
+  })
+
+  it('a ready after the frame fades it at once', () => {
+    const clock = settledClock(0)
+    const s = showBootSplash(300, document, clock, { pulseStartedAt: 0 })
+    clock.draw()
+    clock.advance(10)
+    s.ready()
+    clock.advance(0)
+    expect(opacity()).toBe('0')
+  })
+
+  it('with no native splash it is the usual splash', () => {
+    showBootSplash(300, document, framedClock(), null)
+    expect(has('bs-settled')).toBe(false)
+    expect(loadingOn()).toBe(false)
+  })
+})
+
+describe('nativeSplashUp', () => {
+  const win = (bridge: unknown) => ({ termpolisLaunch: bridge }) as unknown as Window
+
+  it("reads main's answer through the preload bridge", () => {
+    expect(nativeSplashUp(win({ nativeSplash: () => ({ pulseStartedAt: 123 }) }))).toEqual({ pulseStartedAt: 123 })
+  })
+
+  it('null when there is no bridge, no splash, a bad answer, or the bridge throws', () => {
+    expect(nativeSplashUp(win(undefined))).toBeNull()
+    expect(nativeSplashUp(win({}))).toBeNull()
+    expect(nativeSplashUp(win({ nativeSplash: () => null }))).toBeNull()
+    expect(nativeSplashUp(win({ nativeSplash: () => ({ pulseStartedAt: 'x' }) }))).toBeNull()
+    expect(nativeSplashUp(win({ nativeSplash: () => ({ pulseStartedAt: Infinity }) }))).toBeNull()
+    expect(nativeSplashUp(win({ nativeSplash: () => { throw new Error('no ipc') } }))).toBeNull()
+  })
+
+  it("uses the page's own window by default", () => {
+    expect(nativeSplashUp()).toBeNull()
   })
 })

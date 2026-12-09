@@ -1,7 +1,7 @@
 {
   "name": "termpolis",
   "private": true,
-  "version": "1.65.0",
+  "version": "1.65.1",
   "description": "Secure AI-assisted development. Local-first multi-agent terminal for Claude, Codex, and Gemini with a built-in AI Security Center, MCP server, split panes, and live observability.",
   "author": "Termpolis",
   "license": "Apache-2.0",
@@ -94,7 +94,24 @@
           "sha256"
         ]
       },
-      "signAndEditExecutable": true
+      "signAndEditExecutable": true,
+      "extraResources": [
+        {
+          "from": "native/launchsplash/out/x64",
+          "to": "launch-splash",
+          "filter": [
+            "launchsplash.node"
+          ]
+        },
+        {
+          "from": "src/renderer/src/assets/intro",
+          "to": "launch-splash",
+          "filter": [
+            "termpolis-mark@2x.png",
+            "termpolis-tag@2x.png"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": true,

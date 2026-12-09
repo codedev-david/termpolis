@@ -12,15 +12,16 @@ import { ErrorBoundary } from './components/ErrorBoundary/ErrorBoundary'
 import App from './App'
 import { seedAutoDefault } from './lib/autoModel'
 import { applyRouterSettings } from './lib/messageRoute'
-import { showBootSplash } from './lib/bootSplash'
+import { showBootSplash, nativeSplashUp } from './lib/bootSplash'
 import { bootSplashOff } from './lib/testAgents'
 
 // When this entry script started running, in ms from the page's navigation start (for app.log's `[startup]` line).
 const scriptStartedAt = performance.now()
 
 // 1.64.7: the launch splash covers the window from this first frame until the app has its session
-// (lib/bootSplash.ts). A splash that fails to show is never worth a failed launch.
-try { if (!bootSplashOff()) showBootSplash(scriptStartedAt) } catch { /* the app still starts */ }
+// (lib/bootSplash.ts). A splash that fails to show is never worth a failed launch. 1.65.1: when main's native splash
+// covers a held launch, this one starts settled under it and takes over at the first paint.
+try { if (!bootSplashOff()) showBootSplash(scriptStartedAt, document, undefined, nativeSplashUp()) } catch { /* the app still starts */ }
 
 // Mirror this side's console into the app log BEFORE anything else runs, so a failure
 // during the very first render still ends up somewhere a user can read it (Ctrl+Shift+O).

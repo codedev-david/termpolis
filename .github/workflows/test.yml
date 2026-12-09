@@ -396,6 +396,11 @@ jobs:
         run: bash scripts/download-embedding-model.sh
       - name: Build app
         run: npm run build
+      # The native launch splash (1.65.1, native/launchsplash): packaging needs it (afterPack checks
+      # it), and the app loads it from native/launchsplash/out/x64 when run from out/.
+      - name: Build the launch splash module
+        shell: cmd
+        run: native\launchsplash\build.cmd x64
       - name: Package an unsigned installer
         shell: bash
         env:
@@ -525,6 +530,11 @@ jobs:
           done
       - name: Build
         run: npm run build
+      # The native launch splash (1.65.1, native/launchsplash): packaging needs it (afterPack checks
+      # it), and the app loads it from native/launchsplash/out/x64 when run from out/.
+      - name: Build the launch splash module
+        shell: cmd
+        run: native\launchsplash\build.cmd x64
       # bash, as in e2e-soak, where these specs were stabilized on Windows: the shells the specs
       # open inherit this step's environment. TERMPOLIS_E2E_PREBUILT: the specs launch the Build
       # step's out/ instead of each building it again (ensureE2eBuild, e2e/helpers/launch.ts).

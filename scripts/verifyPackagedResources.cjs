@@ -35,6 +35,16 @@ const path = require('path')
  */
 const REQUIRED_RESOURCE_FILES = ['mcp-adapter/stdio-adapter.cjs', 'mcp-adapter/termpolis-console-list.cjs']
 
+// Windows only (1.65.1): the launch splash drawn natively while the endpoint holds the first paint
+// (main/index.ts launchSplashFile, package.json build.win.extraResources). Without these files a
+// held launch falls back to a black window, with nothing in the build to say so. The .node is built
+// by native/launchsplash/build.cmd before electron-builder runs.
+const LAUNCH_SPLASH_FILES = [
+  'launch-splash/launchsplash.node',
+  'launch-splash/termpolis-mark@2x.png',
+  'launch-splash/termpolis-tag@2x.png',
+]
+
 // The bundled offline embedding model + its WASM runtime. Verified SEPARATELY
 // (not in REQUIRED_RESOURCE_FILES) because a build without the model downloaded
 // is still valid — the app degrades to keyword search. The package-verify CI
@@ -160,6 +170,24 @@ function verifyNoBuildTooling(resourcesDir, listPackage = listAsar) {
 }
 
 /**
+ * Throw unless the Windows launch splash (LAUNCH_SPLASH_FILES) shipped, each file non-empty.
+ */
+function verifyLaunchSplashBundled(resourcesDir) {
+  const missing = LAUNCH_SPLASH_FILES.filter((rel) => {
+    const full = path.join(resourcesDir, rel)
+    return !fs.existsSync(full) || fs.statSync(full).size === 0
+  })
+  if (missing.length > 0) {
+    throw new Error(
+      `[verifyPackagedResources] FATAL: the Windows launch splash is missing from ${resourcesDir}\n` +
+        `Missing or empty:\n  - ${missing.join('\n  - ')}\n\n` +
+        `Run native\\launchsplash\\build.cmd x64 before electron-builder, and keep package.json ` +
+        `"build.win.extraResources" copying it and the two @2x intro images to "launch-splash".`,
+    )
+  }
+}
+
+/**
  * Main entrypoint for the electron-builder afterPack hook.
  * Throws if verification fails (which fails the build).
  */
@@ -173,6 +201,7 @@ function verifyFromAfterPack(context) {
   console.log(`[verifyPackagedResources] Checking: ${resourcesDir}`)
   verifyResourcesFolder(resourcesDir)
   verifyNoBuildTooling(resourcesDir)
+  if (context.electronPlatformName === 'win32') verifyLaunchSplashBundled(resourcesDir)
   // eslint-disable-next-line no-console
   console.log(
     `[verifyPackagedResources] OK — all ${REQUIRED_RESOURCE_FILES.length} required file(s) present, no build tooling packed`,
@@ -310,11 +339,13 @@ function verifyEmbeddingModelBundled(appOutDir) {
 
 module.exports = {
   REQUIRED_RESOURCE_FILES,
+  LAUNCH_SPLASH_FILES,
   resolveResourcesDir,
   verifyResourcesFolder,
   verifyNoBuildTooling,
   verifyFromAfterPack,
   verifyEmbeddingModelBundled,
+  verifyLaunchSplashBundled,
 }
 
 // If invoked directly, run CLI mode. `--model <appOutDir>` verifies the bundled
@@ -323,6 +354,10 @@ if (require.main === module) {
   try {
     if (process.argv[2] === '--model') {
       verifyEmbeddingModelBundled(process.argv[3])
+    } else if (process.argv[2] === '--launch-splash') {
+      verifyLaunchSplashBundled(path.join(path.resolve(process.argv[3] || '.'), 'resources'))
+      // eslint-disable-next-line no-console
+      console.log('[verifyPackagedResources] OK: the launch splash shipped')
     } else {
       verifyFromCLI(process.argv[2])
     }
