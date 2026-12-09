@@ -153,3 +153,16 @@ describe('B2(c): the first prompt asks again for a note its session never showed
     expect(receiptFrom(line('PostToolUse'), N, marker).delivered).toBe(false)
   })
 })
+
+describe('RELAYFIX B3: a late note main cannot hand over changes nothing', () => {
+  beforeEach(() => resetPrimerGuard())
+
+  it('a relayLate that throws falls through to the focused digest', async () => {
+    const relayLate = vi.fn(async () => { throw new Error('main is busy') })
+    const memoryPrimer = vi.fn(async () => ({ project: 'p', primer: 'FOCUSED' }))
+    const handlers = { memoryPrimer, relayLate } as unknown as Handlers
+    const prompt = { cwd: '/repo', source: 'prompt', query: 'Carry on from the handoff note', sessionId: 'sid-1', terminalId: 'term-1', relayNonce: N }
+    expect(await executeTool('memory_primer', prompt, handlers)).toEqual({ project: 'p', primer: 'FOCUSED' })
+    expect(relayLate).toHaveBeenCalledTimes(1)
+  })
+})

@@ -2,7 +2,7 @@
 // system actually DID: what it stored, recalled, learned, and injected into an agent's context.
 // (Distinct from the AI Security audit, which is default-OFF and about cloud egress.) Local-only,
 // previews run through the secret scanner, file capped + rotated.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -487,5 +487,40 @@ describe('the record, as the user sees it and clears it', () => {
     expect(fs.existsSync(file('memory-audit.prev.jsonl'))).toBe(false) // a count of 210 left over would have rotated these two
     await offMainFiles.idle()
     expect(readMemoryAudit(10)).toHaveLength(2)
+  })
+
+  it('a file operation that cannot even be queued is swallowed, and the next line still goes out', async () => {
+    initMemoryAudit(tmp)
+    const spy = vi.spyOn(offMainFiles, 'run').mockImplementationOnce(() => { throw new Error('no pool') })
+    try {
+      expect(() => auditMemory({ event: 'learn', kind: 'reflect', detail: 'lost' })).not.toThrow()
+    } finally { spy.mockRestore() }
+    // The batch that never went out is not left waiting: a line after it starts its own.
+    auditMemory({ event: 'learn', kind: 'reflect', detail: 'after' })
+    await offMainFiles.idle()
+    expect(readMemoryAudit(10)).toHaveLength(1)
+  })
+
+  it('a batch whose write fails leaves a newer batch waiting, so the line after it still joins that one', async () => {
+    initMemoryAudit(tmp)
+    let failFirst: (e: Error) => void = () => {}
+    const real = offMainFiles.run.bind(offMainFiles)
+    const spy = vi.spyOn(offMainFiles, 'run')
+      .mockImplementationOnce(((_k: string, fn: () => Promise<unknown>) => {
+        void fn().catch(() => {}) // the first batch starts, so it is no longer waiting
+        return new Promise((_ok, no) => { failFirst = no })
+      }) as never)
+      .mockImplementationOnce((() => new Promise(() => {})) as never) // the second batch is queued and never starts
+    try {
+      auditMemory({ event: 'learn', kind: 'reflect', detail: 'first' })
+      auditMemory({ event: 'learn', kind: 'reflect', detail: 'second' })
+      failFirst(new Error('disk full'))
+      await new Promise((r) => setTimeout(r, 0))
+      // The first one's failure did not drop the second batch: this line joins it rather than asking for a third operation.
+      auditMemory({ event: 'learn', kind: 'reflect', detail: 'third' })
+      expect(spy).toHaveBeenCalledTimes(2)
+    } finally { spy.mockRestore() }
+    await real('settle', async () => {})
+    await offMainFiles.idle()
   })
 })

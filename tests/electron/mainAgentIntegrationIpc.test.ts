@@ -1315,6 +1315,11 @@ describe('Settings ▸ Accounts wiring', () => {
     expect(await call('relay:receipt', 't-relay', 'f'.repeat(32))).toEqual({ state: 'unknown' })
     expect(await call('relay:keep', 't-relay', 'f'.repeat(32))).toBe(false)
     expect(await H.mcpHandlers!.relayHandoff('t-relay', 'f'.repeat(32), null, null)).toBeNull()
+    // RELAYFIX (1.65.2): the first prompt's second chance, and the delete that keeps the content hash.
+    expect(await H.mcpHandlers!.relayLate!('t-relay', 'f'.repeat(32), 'sid-1')).toBeNull()
+    const memoryClient = await import('../../src/main/memoryClient')
+    await RELAY.deps.deleteNote('mem-1764790000000-3-abcdef')
+    expect(memoryClient.memoryDelete).toHaveBeenCalledWith('mem-1764790000000-3-abcdef', { keepContentHash: true })
     RELAY.notes.length = 0
     expect((H.mcpHandlers!.noteTranscript as (...a: unknown[]) => unknown)('t-relay', 'sid-1', 'not-absolute.jsonl', true)).toBeUndefined()
     // GOBACKRACE: whether the delivery was a session's start reaches main's relay as given.
