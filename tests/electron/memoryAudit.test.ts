@@ -87,6 +87,28 @@ describe('memory/learning audit (WP-E)', () => {
     expect(fs.statSync(auditFile()).size).toBeLessThan(4000 + 500) // live file stays near the cap, not unbounded
   })
 
+  // A quit waits for the memory host's queued audit lines, inside a 2 s bound (memoryClient MEMORY_HOST_DRAIN_MS). One file
+  // operation per line put 200 lines past that bound on a busy Windows runner (156 of 200 on disk, C-R2 48366732528): lines
+  // asked for before the earlier ones start go out together, in order.
+  it('lines asked for while the file is busy go out in one append, in order', async () => {
+    await offMainFiles.idle()
+    const runs = offMainFiles.stats().runs
+    for (let i = 0; i < 50; i++) auditMemory({ event: 'write', id: 'b' + i, kind: 'fact', preview: 'batched' }, i)
+    await offMainFiles.idle()
+    expect(offMainFiles.stats().runs - runs).toBeLessThanOrEqual(2)
+    const ids = fs.readFileSync(auditFile(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).id)
+    expect(ids).toEqual(Array.from({ length: 50 }, (_, i) => 'b' + i))
+  })
+
+  it('a batch past 8 MB waiting sheds its oldest lines, like any other appended log', async () => {
+    _setMaxBytesForTests(1e9) // no rotation in the way
+    await offMainFiles.idle()
+    for (let i = 0; i < 10; i++) auditMemory({ event: 'write', id: `${i}:${'x'.repeat(1_000_000)}`, kind: 'fact', preview: 'big' }, i)
+    await offMainFiles.idle()
+    const ids = fs.readFileSync(auditFile(), 'utf8').split('\n').filter(Boolean).map((l) => String(JSON.parse(l).id).split(':')[0])
+    expect(ids).toEqual(['2', '3', '4', '5', '6', '7', '8', '9'])
+  })
+
   it('flushMemoryAudit waits for the lines asked for so far, and has nothing to wait for before the log is set up', async () => {
     auditMemory({ event: 'write', id: 'f1', kind: 'fact', preview: 'one' }, 1)
     auditMemory({ event: 'write', id: 'f2', kind: 'fact', preview: 'two' }, 2)
