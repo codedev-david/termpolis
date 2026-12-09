@@ -772,6 +772,24 @@ describe('threeRenderer drawn in software', () => {
     r.dispose()
   })
 
+  // LOOKB review: the grain's pattern is a looping motion too (it steps MOTION_HZ.grain times a second), so a held pace holds its seed.
+  it('held looping motions hold the grain\'s seed where it stood, through a change drawn after a long hold, and let it step once let go', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 600
+    const r = idle(DEFAULT_OPTS)
+    expect(r.motionState().loopsHeld).toBe(true)
+    const grade = gpu.composers[0].passes[3] as unknown as { uniforms: { uSeed: { value: number } } }
+    const seed = grade.uniforms.uSeed.value
+    h.frames.run(1250) // 20 s, nothing drawn: the clock goes on
+    r.setHovered('a')
+    drawnNext(r)
+    settle(h.frames)
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(grade.uniforms.uSeed.value).toBe(seed)
+    r.dispose()
+  })
+
   it('held looping motions move on from where they stood after a frame of SOFTWARE_LOOP_RESUME_MS or less, and not before', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true

@@ -4692,7 +4692,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     holo.tick(dt, working, reduced, pace.held) // held (softwareLoopPace), the stage's clocks stand where they are, as every looping motion does
     // The grain's pattern steps MOTION_HZ.grain times a second, never per frame, and holds still under reduced motion.
-    if (grade) grade.uniforms.uSeed.value = reduced ? 0 : Math.floor(clock.elapsedTime * MOTION_HZ.grain)
+    // Held (softwareLoopPace) it stands at the seed it had, as every looping motion does.
+    if (grade && !pace.held) grade.uniforms.uSeed.value = reduced ? 0 : Math.floor(clock.elapsedTime * MOTION_HZ.grain)
     // The slow opening turn (it loops until a hand, a key or a flight ends it), or the glide after a hand lets go (damping).
     // The turn takes the frame's time, so it keeps its speed at any frame rate (the 60 fps turn of one call before).
     // So does the glide: OrbitControls spends a share of what is left of it on each update, and that share is the time
