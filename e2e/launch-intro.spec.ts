@@ -16,7 +16,7 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { INTRO_BUDGET_MS, INTRO_HARD_CAP_MS, INTRO_TOTAL_MS, NOT_PAINTED_MS } from '../src/renderer/src/lib/launchIntro'
+import { INTRO_BUDGET_MS, INTRO_HARD_CAP_MS, INTRO_TOTAL_MS, NOT_PAINTED_MS, NO_FRAME_LIMIT_MS } from '../src/renderer/src/lib/launchIntro'
 import { UPDATE_RESTART_FILE } from '../src/main/launchIntro'
 import { HOLD_LOAD_ENV, dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, firstWindowWithInitScripts, quitApp } from './helpers/launch'
 
@@ -79,9 +79,11 @@ let app: ElectronApplication | null = null
 // hard cap ends it INTRO_HARD_CAP_MS after that frame, so it is never stuck and never blocks input.
 // What such a launch cannot do is meet the frame-exact checks below, which hold a launch that draws
 // on time. So the spec pays the cold launch once, before it measures anything, in a folder no test
-// uses, and holds it to what the app promises a cold launch: the intro is gone within the hard cap
-// (plus the frames a starved launch takes to compute its first one) of being put in the page, and
-// the app then draws.
+// uses, and holds it to what the app promises a cold launch: the intro is gone within the hard cap of
+// its first frame, or within the no-frame limit of being put in the page when no frame comes, either
+// plus WARM_UP_SLACK_MS for timers a starved main thread runs late, and the app then draws. The wait
+// for that first frame is not the intro's time: nothing of it is on screen before it (a cold Linux
+// runner took over 7 s to compute it, so timing from the mount failed though the app kept its cap).
 const WARM_UP_SLACK_MS = 3000
 test.beforeAll(async () => {
   ensureE2eBuild()
@@ -95,9 +97,16 @@ test.beforeAll(async () => {
     // is bounded below.
     await page.waitForFunction(() => (window as unknown as { __introSpan?: IntroSpan }).__introSpan?.detachedAt != null, undefined, { timeout: 60_000 })
     const span = await page.evaluate(() => (window as unknown as { __introSpan: IntroSpan }).__introSpan)
-    console.log(`intro warm-up: in the page for ${((span.detachedAt as number) - (span.attachedAt as number)).toFixed(1)} ms`)
+    const attached = span.attachedAt as number
+    const detached = span.detachedAt as number
+    const toFrame = span.firstFrameAt === null ? null : span.firstFrameAt - attached
+    console.log(`intro warm-up: in the page for ${(detached - attached).toFixed(1)} ms, its first frame ${toFrame === null ? 'never came' : `${toFrame.toFixed(1)} ms after the mount`}`)
     expect(await page.evaluate(() => (window as unknown as { __introSeen?: boolean }).__introSeen)).toBe(true)
-    expect((span.detachedAt as number) - (span.attachedAt as number)).toBeLessThanOrEqual(INTRO_HARD_CAP_MS + WARM_UP_SLACK_MS)
+    if (span.firstFrameAt === null || span.firstFrameAt > detached) {
+      expect(detached - attached, 'gone within the no-frame limit of the mount').toBeLessThanOrEqual(NO_FRAME_LIMIT_MS + WARM_UP_SLACK_MS)
+    } else {
+      expect(detached - span.firstFrameAt, 'gone within the hard cap of its first frame').toBeLessThanOrEqual(INTRO_HARD_CAP_MS + WARM_UP_SLACK_MS)
+    }
     await expect(page.locator('button[title="Settings"]')).toBeVisible({ timeout: 30_000 })
     await page.screenshot()
   } finally {
@@ -118,13 +127,19 @@ const WATCH_SCRIPT = `(() => {
   }).observe(document, { childList: true, subtree: true })
 })()`
 
-interface IntroSpan { attachedAt: number | null; detachedAt: number | null }
-/** Stamps when the overlay is first put in the page and when it leaves it. */
+interface IntroSpan { attachedAt: number | null; firstFrameAt: number | null; detachedAt: number | null }
+/**
+ * Stamps when the overlay is first put in the page, the first frame the page computes with it in (no
+ * later than the intro's own first frame, which starts its hard cap), and when it leaves the page.
+ */
 const SPAN_SCRIPT = `(() => {
-  const m = window.__introSpan = { attachedAt: null, detachedAt: null }
+  const m = window.__introSpan = { attachedAt: null, firstFrameAt: null, detachedAt: null }
   new MutationObserver(() => {
     const on = !!document.querySelector('${INTRO}')
-    if (on && m.attachedAt === null) m.attachedAt = performance.now()
+    if (on && m.attachedAt === null) {
+      m.attachedAt = performance.now()
+      requestAnimationFrame((t) => { if (m.firstFrameAt === null) m.firstFrameAt = t })
+    }
     if (!on && m.attachedAt !== null && m.detachedAt === null) m.detachedAt = performance.now()
   }).observe(document, { childList: true, subtree: true })
 })()`
