@@ -201,6 +201,12 @@ jobs:
           fail-on-cache-miss: true
       - name: Build
         run: npm run build
+      # The native launch splash (1.65.1, native/launchsplash), as Tests' e2e-windows builds it: the app loads it
+      # from native/launchsplash/out/x64 when run from out/, and e2e/launch-splash-native.spec.ts fails without it.
+      - name: Build the launch splash module
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: native\launchsplash\build.cmd x64
       # node-pty forks through its prebuilt spawn-helper on macOS, which npm can extract without
       # +x; every terminal then fails to start ("posix_spawnp failed") and specs that open one in
       # a project folder never get past the New Terminal dialog. Same step as test.yml/release.yml.

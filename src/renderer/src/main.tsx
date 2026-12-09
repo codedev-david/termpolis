@@ -28,6 +28,8 @@ const scriptStartedAt = performance.now()
 const framed = window.top !== window.self
 
 if (!framed) startApp()
+// Nor does it show index.html's title-bar outline (drawn before this script runs): the framed root is left empty.
+else document.getElementById('root')?.replaceChildren()
 
 function startApp(): void {
   // Mirror this side's console into the app log BEFORE anything else runs, so a failure
