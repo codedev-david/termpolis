@@ -9,6 +9,7 @@ import {
   folderKey,
   forbiddenFolder,
   forbiddenFolderReal,
+  isClonedAlias,
   isCloneRoot,
   isFolderEmpty,
   isInside,
@@ -63,6 +64,51 @@ describe('isCloneRoot', () => {
     expect(isCloneRoot(ud, join(ud, 'world'))).toBe(false)
     expect(isCloneRoot(ud, join(dir, 'code'))).toBe(false)
     expect(isCloneRoot(ud, join(ud, 'World', 'Repos', 'abc'), true)).toBe(true)
+  })
+})
+
+describe('isClonedAlias (sweepfollow R-8)', () => {
+  it('is a root not spelled as a clone whose real path is in one, a linked userData resolved too', async () => {
+    const ud = join(dir, 'ud')
+    const clone = join(ud, 'world', 'repos', 'abc')
+    const map = new Map<string, string>([
+      [join(dir, 'alias'), clone],
+      [join(dir, 'alias', 'src'), join(clone, 'src')],
+      [join(dir, 'link-ud'), ud],
+      [join(dir, 'to-repos'), join(ud, 'world', 'repos')],
+    ])
+    const real = async (p: string): Promise<string> => map.get(p) ?? p
+    expect(await isClonedAlias(ud, join(dir, 'alias'), real)).toBe(true)
+    expect(await isClonedAlias(ud, join(dir, 'alias', 'src'), real)).toBe(true)
+    // A clone reached through a linked userData: the root's real path is in the real userData's clones.
+    expect(await isClonedAlias(join(dir, 'link-ud'), clone, real)).toBe(true)
+    // Spelled as a clone: read as one (confined), never refused.
+    expect(await isClonedAlias(ud, clone, real)).toBe(false)
+    // The repos folder itself, and a plain folder, are no clone.
+    expect(await isClonedAlias(ud, join(dir, 'to-repos'), real)).toBe(false)
+    expect(await isClonedAlias(ud, join(dir, 'plain'), real)).toBe(false)
+  })
+
+  it('judges a path that cannot be resolved as written, and no userData yet as no alias; never rejects', async () => {
+    const ud = join(dir, 'ud')
+    const fail = vi.fn(async (): Promise<string> => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }) })
+    expect(await isClonedAlias(ud, join(dir, 'missing'), fail)).toBe(false)
+    expect(fail).toHaveBeenCalled()
+    const never = vi.fn(async (p: string) => p)
+    expect(await isClonedAlias('', join(dir, 'x'), never)).toBe(false)
+    expect(never).not.toHaveBeenCalled()
+  })
+
+  it('on the real file system: a junction to a clone is one, the clone and a plain folder are not', async () => {
+    const ud = join(dir, 'ud')
+    const clone = join(ud, 'world', 'repos', 'abc')
+    await mkdir(join(clone, 'src'), { recursive: true })
+    await mkdir(join(dir, 'plain'), { recursive: true })
+    await symlink(clone, join(dir, 'alias'), 'junction')
+    expect(await isClonedAlias(ud, join(dir, 'alias'))).toBe(true)
+    expect(await isClonedAlias(ud, join(dir, 'alias', 'src'))).toBe(true)
+    expect(await isClonedAlias(ud, clone)).toBe(false)
+    expect(await isClonedAlias(ud, join(dir, 'plain'))).toBe(false)
   })
 })
 
