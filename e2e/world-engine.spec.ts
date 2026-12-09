@@ -153,6 +153,20 @@ async function stageAtHighWorking(): Promise<void> {
   await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().frames), { timeout: 30_000 }).toBeGreaterThan(before)
 }
 
+/**
+ * Shrinks the view to 320 x 200. Drawn in software, the looping motions are held where they stand once two frames in a
+ * row are dearer than their share (softwareLoopPace), and a High frame of the full 1280 x 800 view is that on a CI
+ * runner (the Windows and macOS soaks of 0036771f4 held the disc, the sweep and the dust at every pass). A small view
+ * costs a small share of it, so the stage's motion is judged on one, and `loopsHeld` says whether the frame held it.
+ * Motion at full size on real GPU hardware is judged by the hardware proof (LOOK-E, Task 20), not here.
+ */
+const smallView = (): Promise<void> => page.evaluate(() => {
+  const v = document.getElementById('view') as HTMLElement
+  v.style.inset = 'auto'
+  v.style.width = '320px'
+  v.style.height = '200px'
+})
+
 /** Loads A with its first building guessed (so it is fog), selects the verified one, and reads the four motions 800 ms apart. */
 async function motionTwice(): Promise<[Visual, Visual]> {
   await page.waitForSelector('body[data-ready="1"]', { timeout: 30_000 })
@@ -200,6 +214,7 @@ test('reduced motion freezes the ring, fog drift, wireframe pulse and selection 
   // (look spec §3.4) however long it is watched. Nothing loops under reduced motion, so a frame is asked for 800 ms
   // later and waited for: the frame drawn then would move whatever was not frozen.
   await page.goto(base)
+  await smallView() // the same view as the motion half below, so the two compare like with like
   await stageAtHighWorking()
   const s1 = await readMotion()
   const framesBefore = await page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().frames)
@@ -211,12 +226,15 @@ test('reduced motion freezes the ring, fog drift, wireframe pulse and selection 
   expect({ discAngle: s1.discAngle, sweep: s1.sweep, dustDrift: s1.dustDrift }).toEqual(AT_REST)
   expect({ discAngle: s2.discAngle, sweep: s2.sweep, dustDrift: s2.dustDrift }).toEqual(AT_REST)
   await page.goto(base + '?motion=1')
+  await smallView()
   await stageAtHighWorking()
   const m = await readMotion()
+  // A held pace never reads as a pass or hides as a fail: the same poll asks that no frame held the motions.
   await expect.poll(async () => {
     const d = await readMotion()
-    return { disc: d.discAngle !== m.discAngle, sweep: d.sweep !== m.sweep, dust: d.dustDrift !== m.dustDrift }
-  }, { message: 'with motion on at High, the disc turns, the working sweep runs and the dust drifts', timeout: 10_000 }).toEqual({ disc: true, sweep: true, dust: true })
+    const held = await page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().visual.loopsHeld)
+    return { held, disc: d.discAngle !== m.discAngle, sweep: d.sweep !== m.sweep, dust: d.dustDrift !== m.dustDrift }
+  }, { message: 'with motion on at High, the disc turns, the working sweep runs and the dust drifts, and no frame has held them', timeout: 10_000 }).toEqual({ held: false, disc: true, sweep: true, dust: true })
 })
 
 test('a building with live latency is drawn hot, and one without is not', async () => {
