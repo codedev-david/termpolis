@@ -63,6 +63,12 @@ const CLICK_JITTER: Array<[number, number]> = [[2, 0], [-2, 0], [0, 3], [0, -3]]
  * pixels above it on every building; the floor or two below it are the building's face alone.
  */
 const AIM_DROP_PX = 10
+/**
+ * How long each building-cap post-pass waits before its first slice (TERMPOLIS_TEST_REFINE_DELAY_MS, worldHost.ts
+ * testHostDeps; NODE_ENV=test only), so this repository's regrouped world lands after test 3 has read the names drawn
+ * before it, on any runner: the pass otherwise lands 6 to 23 s after the full compile, sometimes before that read.
+ */
+const REFINE_DELAY_MS = 15_000
 
 const THEMES = ['holotable', 'blueprint', 'glass'] as const
 const SHOTS = path.resolve('test-results/world-visual')
@@ -131,7 +137,7 @@ test.beforeAll(async () => {
       '--ignore-gpu-blocklist',
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     ],
-    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_SMOKE_SKIP_PICKERS: '1', TERMPOLIS_TEST_WORLD_PROBE: '1' },
+    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_SMOKE_SKIP_PICKERS: '1', TERMPOLIS_TEST_WORLD_PROBE: '1', TERMPOLIS_TEST_REFINE_DELAY_MS: String(REFINE_DELAY_MS) },
   })
   recordRenderer(app)
   page = await app.firstWindow()
@@ -268,6 +274,22 @@ const districtLabels = (): Promise<LabelState[]> =>
       }
     })
   })
+
+/** The district labels' names (the label's text before its subtitle): every one on the page, and the readable ones. */
+const districtNames = async (): Promise<{ all: string[]; readable: string[] }> => {
+  const names = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('.lw-district')].map((el) => {
+      const c = document.querySelector('[data-testid="world-canvas-host"] canvas')!.getBoundingClientRect()
+      const r = el.getBoundingClientRect()
+      let opacity = 1
+      for (let e: HTMLElement | null = el; e && e !== document.body; e = e.parentElement) opacity *= Number(getComputedStyle(e).opacity)
+      const cs = getComputedStyle(el)
+      const inside = r.width > 0 && r.height > 0 && r.left >= c.left && r.right <= c.right && r.top >= c.top && r.bottom <= c.bottom
+      return { name: el.firstChild?.nodeType === Node.TEXT_NODE ? (el.firstChild.textContent ?? '') : '', inside, opacity, visibility: cs.visibility, font: parseFloat(cs.fontSize) }
+    })
+  )
+  return { all: names.map((l) => l.name), readable: names.filter((l) => l.inside && l.opacity > 0.05 && l.visibility === 'visible' && l.font >= MIN_LABEL_FONT_PX).map((l) => l.name).sort() }
+}
 
 /**
  * The ask bar's controls (its chips, its input and its buttons) whose box runs past the pane's stage,
@@ -649,6 +671,26 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     await expect.poll(async () => (await world(dir)).provisional, { timeout: 240_000 }).toBe(false)
     await settled(240_000)
   }
+  // This repository's post-pass regroups it (its regrouped world is drawn in place): a district name on show before it,
+  // whose district is still in the regrouped world, must still be on show after it, and the view must never be left without its names in between (the redraw takes the
+  // old labels out of the page; they must be back before it can paint). The pass is held REFINE_DELAY_MS, so it is still owed here; a run where it was not, or
+  // where no regrouped world was drawn, fails saying so rather than passing with nothing checked.
+  let regroup: { names: string[]; drawnAt: number } | null = null
+  if (tag === 'termpolis') {
+    expect((await world(dir)).pending, `the post-pass ran before the names were read, despite its ${REFINE_DELAY_MS} ms delay`).toBe(true)
+    regroup = { names: (await districtNames()).readable, drawnAt: await page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.generatedAt()) }
+    // From here on, each time labels leave or join the page: whether the task that moved them left no district name
+    // in it. The observer runs before the page can paint, so a redraw that puts its names back only at the next frame
+    // is caught, and one that puts them back before it returns is not.
+    await page.evaluate(() => {
+      const w = window as unknown as { __namesGone?: number; __namesWatch?: MutationObserver }
+      w.__namesGone = 0
+      w.__namesWatch = new MutationObserver(() => {
+        if (document.querySelectorAll('.lw-district').length === 0) w.__namesGone = (w.__namesGone ?? 0) + 1
+      })
+      w.__namesWatch.observe(document.querySelector('[data-testid="world-canvas-host"]')!, { childList: true, subtree: true })
+    })
+  }
   // The full world is followed, by design, by the building-cap post-pass (ls11): a regrouped world, pushed a few seconds
   // later and drawn in place, which rebuilds the labels. The checks read the labels on a still camera, so they wait for
   // the pass to be over (the host's world:get says whether one is still owed: a pass that changes nothing pushes nothing)
@@ -664,6 +706,19 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     )
     .toBe(true)
   await settled(240_000)
+  if (regroup) {
+    const gone = await page.evaluate(() => {
+      const w = window as unknown as { __namesGone?: number; __namesWatch?: MutationObserver }
+      w.__namesWatch?.disconnect()
+      return w.__namesGone ?? 0
+    })
+    const drawnAt = await page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.generatedAt())
+    expect(drawnAt, 'no regrouped world was drawn after the names were read: nothing was checked').not.toBe(regroup.drawnAt)
+    const after = await districtNames()
+    const kept = regroup.names.filter((n) => after.all.includes(n))
+    expect(kept.filter((n) => !after.readable.includes(n)), `${tag}: district names on show before the regrouped world, gone after it (${kept.length} kept of ${regroup.names.length})`).toEqual([])
+    expect(gone, `${tag}: times the regrouped world's redraw left the page with no district name to paint`).toBe(0)
+  }
   const w = await world(dir)
   const { ids, connected, names, districts } = w
   expect(ids.length).toBeGreaterThan(1)
