@@ -29,8 +29,7 @@ import {
   type IngestWatermark,
 } from './ingestWatermark'
 import { recordPass } from './passCounters'
-import { whenTypingQuiet } from './typingQuiet'
-import { whenNotShed } from './loopGovernor'
+import { sweepPause } from './sweepPause'
 
 /** Most bytes one background pass reads before it stops and leaves the rest to the next. */
 export const INGEST_PASS_BYTES = 8 * 1024 * 1024
@@ -124,12 +123,11 @@ export function configureConversationIngest(cfg: IngestRuntimeConfig): void {
     statFile: fileStamp,
     readText: (filePath) => filePieces(filePath),
     readHead: fileHead,
-    // Asked before each file and at every slice boundary: the user typing holds the pass back (bounded), and so does the
-    // event-loop governor's SHED (until it ends, at most SHED_WAIT_CAP_MS a boundary; never with TERMPOLIS_NO_GOVERNOR=1).
-    quiet: async () => {
-      await whenTypingQuiet()
-      await whenNotShed()
-    },
+    // Asked before each file and at every slice boundary, as every sweep asks (sweepPause, sweepfollow R-2): the event-loop
+    // governor's SHED first (until it ends, at most SHED_WAIT_CAP_MS a boundary; never with TERMPOLIS_NO_GOVERNOR=1), then
+    // the user typing (bounded), last, so the pass goes on only just after typing was seen quiet, not after a shed wait
+    // the user may have started typing during.
+    quiet: () => sweepPause(),
     canMark: async () => !(await cfg.isLocked()),
     record,
   }

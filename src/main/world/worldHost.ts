@@ -30,7 +30,7 @@ import { RUNS_WAIT_MS, type TestRun } from './testStatus'
 import { cleanTranscriptFiles, readTranscriptRuns, TRANSCRIPT_CACHE_MS } from './transcriptRuns'
 import { MAX_DETECT_FILE_CHARS } from './detectors'
 import { SOURCE_TOO_LARGE } from './readCap'
-import { confinedReader, isCloneRoot } from './folderSafety'
+import { FORBIDDEN_FOLDER, confinedReader, isClonedAlias, isCloneRoot } from './folderSafety'
 import {
   CANCELLED_MESSAGE,
   CLONE_TIMEOUT_MS,
@@ -697,6 +697,17 @@ interface HostState {
 
 export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: WorldHostDeps = {}): WorldHost {
   const plain = deps.compile
+  /**
+   * A root read as a clone is one spelled as one (isCloneRoot). A root spelled otherwise whose real path is in a clone is
+   * refused with the folder pick's own refusal (FORBIDDEN_FOLDER) and read by no reader (sweepfollow R-8, fail closed).
+   * Every compile request, every watcher recompile (its snapshot is main's newest) and every snapshot from files asks,
+   * with the real paths as they are then. A label follow-up or a late-CI recompile reuses a snapshot a compile already
+   * asked about, so a link re-pointed into a clone between that ask and such a recompile is read as the folder it was:
+   * a concurrent local writer, outside the threat model like the other time-of-check residuals.
+   */
+  const refuseClonedAlias = async (st: HostState, root: string): Promise<void> => {
+    if (await isClonedAlias(st.userDataPath, root)) throw Object.assign(new Error(FORBIDDEN_FOLDER), { code: 'FORBIDDEN_FOLDER' })
+  }
   const staged = deps.compileStaged ?? compileWorldStaged
   const compile = async (input: StagedInput, d: CompileDeps): Promise<{ doc: WorldDoc; cache: StageCache | null }> =>
     plain ? { doc: await plain(input, d), cache: null } : staged(input, d)
@@ -1390,6 +1401,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
             // Once this lifetime has checked the cache, only the changed files are read again and the rest of
             // the scan comes from it; before that, every file is read and hash-checked.
             const cache = await stagesOf(st, key)
+            await refuseClonedAlias(st, cur.snap.root)
             const reread = st.checked.has(key) ? undefined : [...cur.snap.files]
             const input = { snap: cur.snap, projectKey: key, head: cur.head, previous, changed, ...stagedArg(cache, reread), ...planArg(cur.plan) }
             st.checked.delete(key)
@@ -1491,6 +1503,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
           // With a stored stage cache every file is read but only one whose text changed is scanned again; a file the
           // snapshot just read is scanned from that text, never read twice.
           const cache = await stagesOf(st, key)
+          await refuseClonedAlias(st, snap.root)
           st.checked.delete(key)
           const input = { snap, projectKey: key, head, previous, ...stagedArg(cache), ...plan, ...(drawn ? { layoutFrom: drawn } : {}) }
           const out = await compile(input, stoppable(withPrescan(depsFor(st, key, snap, head, labelled ? cacheOnly : null), scans), stop))
@@ -1623,6 +1636,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     // map before they finish (drawFirst).
     snapshotFromFiles: async (root: unknown, opts?: { projectKey?: unknown; head?: unknown }) => {
       if (!isStr(root) || root === '') throw new Error('worldHost: root required')
+      await refuseClonedAlias(st, root)
       const read = isCloneRoot(st.userDataPath, root) || !(deps.readSource ?? deps.readFile) ? confinedTo(root, readSource) : readSource
       const early = opts && isStr(opts.projectKey) && opts.projectKey !== '' ? opts.projectKey : null
       const head = isHead(opts?.head) ? opts.head : { head: '', dirty: false }

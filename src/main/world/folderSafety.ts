@@ -62,6 +62,26 @@ export async function forbiddenFolderReal(
   return forbiddenFolder(r, opts) ?? forbiddenFolder(r, { home, userData, isWindows: opts.isWindows })
 }
 
+/**
+ * Whether `root`, not spelled as a Lumopolis clone (isCloneRoot), has its real path in one: a junction or symlink to a
+ * clone, or a folder reached through one, with a linked userData resolved too. The world host refuses such a root with
+ * the pick's refusal (fail closed, ruled 11-27): the pick refuses it already, so this holds should a new way in skip the
+ * pick. A path that cannot be resolved is judged as written (a root that does not resolve cannot be read either). With
+ * no userData yet ('', before init) it answers false: the host is given userData at init, before any compile.
+ * Never rejects.
+ */
+export async function isClonedAlias(
+  userData: string,
+  root: string,
+  real: (p: string) => Promise<string> = (p) => fsp.realpath(p),
+  isWindows?: boolean
+): Promise<boolean> {
+  if (userData === '' || isCloneRoot(userData, root, isWindows)) return false
+  const resolved = (p: string): Promise<string> => real(p).catch(() => p)
+  const [r, ud] = await Promise.all([resolved(root), resolved(userData)])
+  return isCloneRoot(ud, r, isWindows)
+}
+
 /** The slice of a `fs.promises` Dir isFolderEmpty uses. */
 export interface DirLike {
   read(): Promise<unknown | null>
