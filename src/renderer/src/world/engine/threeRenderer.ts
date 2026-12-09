@@ -2064,7 +2064,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const oldMats = new Set<THREE.Material>()
     for (const o of old as Array<THREE.Mesh | THREE.LineSegments>) {
       world.remove(o)
-      if (!shared.has(o.geometry)) o.geometry.dispose()
+      o.geometry.dispose() // a slab's own geometry (its hexagon cloned for its per-slab attributes, its outline built per draw): none of these is shared
       const m = o.material as THREE.Material
       m.dispose()
       oldMats.add(m)

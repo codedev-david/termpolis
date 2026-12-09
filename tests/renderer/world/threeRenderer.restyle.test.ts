@@ -409,6 +409,29 @@ describe('ThreeRenderer.restyle: the world drawn in its new looks', () => {
     p.done()
   })
 
+  // LOOKB: a slab's geometry is its own (the hexagon cloned for its per-slab attributes, its outline built per draw), so a rebuilt slab's old geometry is disposed whole.
+  it('a district\'s slab built again disposes the old slab\'s geometry, its mesh and its outline, and none of it is the shared hexagon', () => {
+    const fog = (look: 'solid' | 'fog'): SceneModel => {
+      const m = before()
+      for (const b of m.buildings) if (b.id === 'c' || b.id === 'f2') b.look = look // all of d2: its slab changes look
+      return m
+    }
+    const p = pair(fog('solid'), fog('fog'))
+    p.at(0.5)
+    const world = worldOf(p.sceneA)
+    const kids = [...world.children]
+    const disposed = new Set<THREE.BufferGeometry>()
+    for (const o of kids) {
+      const g = (o as THREE.Mesh).geometry
+      if (g) g.addEventListener('dispose', () => disposed.add(g))
+    }
+    expect(p.a.restyle(fog('fog'), cityText(), false)).toBe(true)
+    const gone = kids.filter((o) => !world.children.includes(o)) as THREE.Mesh[]
+    expect(gone.length, 'the slabs were built again').toBeGreaterThan(0)
+    for (const o of gone) expect(disposed.has(o.geometry), `${o.type} geometry disposed`).toBe(true)
+    p.done()
+  })
+
   it('restyled under a selection, a hover and a focus that dims a building, it is the world drawn in the new looks under the same, and stays so as they change', () => {
     const p = pair(before(), after())
     p.at(0.5)
