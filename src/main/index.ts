@@ -25,9 +25,12 @@ import { installForceShed } from './shedTestHook'
 // initialization" and disconnected nothing (tests/electron/mainDisconnectAgentsExit.test.ts).
 import { homedir, release } from 'os'
 import { startShutdownTrace, describeInflight } from './shutdownTrace'
+import { installE2eLoadGate, loadWhenE2eReleased } from './e2eLoadGate'
 
 // e2e: remember where every in-flight request came from, so a quit that stalls on one can say so.
 if (process.env.NODE_ENV === 'test') startShutdownTrace()
+// e2e: a spec can hold the window's page until its init scripts are in (e2eLoadGate.ts). Off unless asked for.
+installE2eLoadGate()
 
 // Force a stable app name. When launched via `electron out/main/index.js`
 // (dev, E2E tests) Electron defaults to "Electron" for app.getName() and
@@ -943,11 +946,15 @@ function createWindow() {
     if (isWebUrl(url)) shell.openExternal(url).catch(() => { /* no browser to hand it to */ })
   })
 
-  if (process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  } else {
-    mainWindow.loadFile(rendererIndexFile())
-  }
+  // At once, except in an e2e launch that holds the page until its init scripts are in (e2eLoadGate.ts).
+  const win = mainWindow
+  loadWhenE2eReleased(win, () => {
+    if (process.env['ELECTRON_RENDERER_URL']) {
+      win.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    } else {
+      win.loadFile(rendererIndexFile())
+    }
+  })
 
   // Confirm close when AI agents are running. Skipped in test mode, and skipped
   // when the user already chose Restart for an update — the agents-running
