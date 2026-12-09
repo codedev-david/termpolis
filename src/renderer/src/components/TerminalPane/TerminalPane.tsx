@@ -49,6 +49,7 @@ import { agentOfCommand, canSwitchAccount, hasAccounts } from '../../lib/account
 import { VoiceGroqGate } from './VoiceGroqGate'
 import { useTerminalStore } from '../../store/terminalStore'
 import { setPendingSettingsTab } from '../../lib/settingsNav'
+import { visibleTerminalAt } from '../../lib/terminalOrder'
 import { matchesKeybinding, matchLaunchAgentSlot, matchCustomKeybinding, matchTerminalSwitch, isEditableTarget, RESERVED_COPY_ACTIONS, KEYBINDING_LABELS, DEFAULT_KEYBINDINGS } from '../../lib/keybindings'
 import { moveCaret, toLinearSelection, selectionKeyAction, isAnchorSelectClick, cellFromOffsets, type GridCtx, type GridPos, type SelectionAction } from '../../lib/terminalSelection'
 import { useVoiceInput } from '../../hooks/useVoiceInput'
@@ -1480,7 +1481,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         if (leaveTo !== null) {
           e.preventDefault()
           const st = useTerminalStore.getState()
-          const target = st.terminals[leaveTo]
+          const target = visibleTerminalAt(st.terminals, leaveTo)
           if (target) st.setActiveTerminal(target.id)
           return false
         }
@@ -1664,7 +1665,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       if (switchTo !== null) {
         e.preventDefault()
         const st = useTerminalStore.getState()
-        const target = st.terminals[switchTo]
+        const target = visibleTerminalAt(st.terminals, switchTo)
         if (target) st.setActiveTerminal(target.id)
         return false
       }

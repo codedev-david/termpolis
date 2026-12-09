@@ -225,6 +225,7 @@ vi.mock('../../src/main/swarmMemory', () => ({
 // name it does not define, so this covers every export index.ts touches, as the model does.
 vi.mock('../../src/main/memoryClient', () => ({
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   setMemoryHostSpawner: vi.fn(),
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),

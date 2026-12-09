@@ -49,6 +49,7 @@ import { Welcome } from './components/Welcome/Welcome'
 import { useTerminalStore, buildPaneTree } from './store/terminalStore'
 import { startRepoResweep } from './hooks/useAutoCodeIndex'
 import { useShallow } from 'zustand/react/shallow'
+import { stepVisibleTerminal, visibleTerminalAt } from './lib/terminalOrder'
 import { matchesKeybinding, matchLaunchAgentSlot, matchCustomKeybinding, matchTerminalSwitch, isEditableTarget, withReservedDefaults } from './lib/keybindings'
 import { primaryModifier } from './lib/platform'
 import { DEFAULT_AI_PROFILES, agentLaunchConfig, launchAgentProfile, welcomeShellType } from './lib/aiProfiles'
@@ -425,21 +426,18 @@ export default function App() {
 
       if (matchesKeybinding(e, kb.nextTerminal)) {
         e.preventDefault()
+        // In the list's order, skipping hidden terminals (a swarm's workers, the scratch shell).
         const { terminals, activeTerminalId } = useTerminalStore.getState()
-        if (terminals.length === 0) return
-        const idx = terminals.findIndex(t => t.id === activeTerminalId)
-        const next = terminals[(idx + 1) % terminals.length]
-        setActiveTerminal(next.id)
+        const next = stepVisibleTerminal(terminals, activeTerminalId, 1)
+        if (next) setActiveTerminal(next.id)
         return
       }
 
       if (matchesKeybinding(e, kb.prevTerminal)) {
         e.preventDefault()
         const { terminals, activeTerminalId } = useTerminalStore.getState()
-        if (terminals.length === 0) return
-        const idx = terminals.findIndex(t => t.id === activeTerminalId)
-        const prev = terminals[(idx - 1 + terminals.length) % terminals.length]
-        setActiveTerminal(prev.id)
+        const prev = stepVisibleTerminal(terminals, activeTerminalId, -1)
+        if (prev) setActiveTerminal(prev.id)
         return
       }
 
@@ -604,10 +602,9 @@ export default function App() {
       const idx = matchTerminalSwitch(e)
       if (idx !== null) {
         e.preventDefault()
-        const { terminals: terms } = useTerminalStore.getState()
-        if (idx < terms.length) {
-          setActiveTerminal(terms[idx].id)
-        }
+        // The number on the sidebar row, which counts visible terminals only.
+        const target = visibleTerminalAt(useTerminalStore.getState().terminals, idx)
+        if (target) setActiveTerminal(target.id)
         return
       }
 
@@ -1099,9 +1096,11 @@ export default function App() {
         break
       case 'goto_terminal':
         if (captured) {
+          // Numbered as the sidebar numbers them: hidden terminals don't count.
+          const shown = state.terminals.filter(t => !t.hidden)
           const idx = parseInt(captured) - 1
-          if (idx >= 0 && idx < state.terminals.length) {
-            setActiveTerminal(state.terminals[idx].id)
+          if (idx >= 0 && idx < shown.length) {
+            setActiveTerminal(shown[idx].id)
           }
         }
         break

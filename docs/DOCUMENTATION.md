@@ -222,11 +222,15 @@ Terminals are shown in one of two view modes.
 
 The active terminal fills the window. Switch terminals by clicking one in the sidebar's **Terminals** list, with `Alt+1`…`Alt+9`, or with `Ctrl+Tab` / `Ctrl+Shift+Tab`.
 
+### Reordering terminals
+
+Drag a terminal in the sidebar's **Terminals** list above or below another to move it there. You can also right-click a terminal in the list and use **Top**, **Up**, **Down** or **Bottom** under **Position in list**; these act at once, without **Save**. The order is the one `Alt+1`…`Alt+9` and `Ctrl+Tab` follow, and the one split view lays its panes out in, for as long as the app runs.
+
 ### Split view
 
 ![Split view](../e2e/screenshots/docs/06-split-view.png)
 
-Every open terminal gets its own pane, sized evenly. Each pane's header has **Split Right** and **Split Down**, which open a new terminal with the same shell and folder beside or below it; the terminal's right-click menu has them too. Splits nest, so you can split a split. Drag a divider to resize. Click a pane to make it the active terminal, and use the close button in its header (or `Ctrl+Shift+W`) to close it.
+Every open terminal gets its own pane, sized evenly. Each pane's header has **Split Right** and **Split Down**, which open a new terminal with the same shell and folder beside or below it; the terminal's right-click menu has them too. Splits nest, so you can split a split. Drag a divider to resize. Drag a pane's header onto another pane to swap the two; the sidebar list follows. Click a pane to make it the active terminal, and use the close button in its header (or `Ctrl+Shift+W`) to close it.
 
 ### Switching views
 

@@ -13,6 +13,9 @@ import { resolvePalette } from '../../src/shared/terminalQueries'
 import {
   HOST_LOST_NOTE,
   READY_TIMEOUT_MS,
+  SPAWN_WAIT_MS,
+  ptyHostPending,
+  whenPtyHostReady,
   _resetPtyHostClientForTests,
   connectRendererPort,
   gateHostPty,
@@ -454,5 +457,131 @@ describe('ptyHostClient: the answers of a terminal in the host (TERMQUERY)', () 
     startPtyHost({})
     t2.reply({ kind: 'ready' })
     expect(t2.sent.filter((m) => m.kind === 'app-mouse')).toEqual([])
+  })
+})
+
+describe('ptyHostClient: a terminal waits for a host that is starting (1.65.0)', () => {
+  it('pending: wired, not off, not ready, not gone; whether started yet or not', () => {
+    expect(ptyHostPending({})).toBe(false) // no spawner
+    const t = fakeTransport()
+    setPtyHostSpawner(() => t)
+    expect(ptyHostPending({})).toBe(true) // wired, start deferred
+    expect(ptyHostPending({ TERMPOLIS_NO_PTY_HOST: '1' })).toBe(false)
+    expect(typeof ptyHostPending()).toBe('boolean')
+    startPtyHost({})
+    expect(ptyHostPending({})).toBe(true)
+    t.reply({ kind: 'ready' })
+    expect(ptyHostPending({})).toBe(false)
+  })
+
+  it('answers at once when ready (true) or when nothing is coming (false)', async () => {
+    await expect(whenPtyHostReady(10, {})).resolves.toBe(false)
+    readyHost()
+    await expect(whenPtyHostReady(10, {})).resolves.toBe(true)
+    await expect(whenPtyHostReady()).resolves.toBe(true)
+  })
+
+  it('a wait made before the deferred start resolves true once the host, started later, says ready', async () => {
+    const t = fakeTransport()
+    setPtyHostSpawner(() => t)
+    const a = whenPtyHostReady(SPAWN_WAIT_MS, {})
+    const b = whenPtyHostReady(SPAWN_WAIT_MS, {})
+    startPtyHost({})
+    t.reply({ kind: 'ready' })
+    await expect(a).resolves.toBe(true)
+    await expect(b).resolves.toBe(true)
+    // A second ready settles nothing twice.
+    t.reply({ kind: 'ready' })
+  })
+
+  it('times out to false after its own wait, and logs why', async () => {
+    vi.useFakeTimers()
+    setPtyHostSpawner(() => fakeTransport())
+    const w = whenPtyHostReady(1000, {})
+    let got: boolean | null = null
+    void w.then((v) => { got = v })
+    await vi.advanceTimersByTimeAsync(999)
+    expect(got).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(got).toBe(false)
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('not ready 1000 ms after a terminal asked'))
+  })
+
+  it('the default wait is SPAWN_WAIT_MS, longer than the host’s own ready timeout', async () => {
+    expect(SPAWN_WAIT_MS).toBeGreaterThanOrEqual(30_000)
+    vi.useFakeTimers()
+    setPtyHostSpawner(() => fakeTransport())
+    let got: boolean | null = null
+    void whenPtyHostReady().then((v) => { got = v })
+    await vi.advanceTimersByTimeAsync(SPAWN_WAIT_MS - 1)
+    expect(got).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(got).toBe(false)
+  })
+
+  it('resolves false when the host goes down: a crash, no ready in time, a spawner that throws, shutdown', async () => {
+    // a crash before ready
+    let t = fakeTransport()
+    setPtyHostSpawner(() => t)
+    startPtyHost({})
+    let w = whenPtyHostReady(SPAWN_WAIT_MS, {})
+    t.die(1)
+    await expect(w).resolves.toBe(false)
+
+    // the host's own ready timeout
+    _resetPtyHostClientForTests()
+    vi.useFakeTimers()
+    t = fakeTransport()
+    setPtyHostSpawner(() => t)
+    startPtyHost({})
+    w = whenPtyHostReady(SPAWN_WAIT_MS, {})
+    await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS)
+    await expect(w).resolves.toBe(false)
+    vi.useRealTimers()
+
+    // a spawner that throws, waited on before the start
+    _resetPtyHostClientForTests()
+    setPtyHostSpawner(() => { throw new Error('no fork') })
+    w = whenPtyHostReady(SPAWN_WAIT_MS, {})
+    startPtyHost({})
+    await expect(w).resolves.toBe(false)
+
+    // shutdown before the deferred start ever ran
+    _resetPtyHostClientForTests()
+    setPtyHostSpawner(() => fakeTransport())
+    w = whenPtyHostReady(SPAWN_WAIT_MS, {})
+    shutdownPtyHost()
+    await expect(w).resolves.toBe(false)
+
+    // shutdown of a started host
+    _resetPtyHostClientForTests()
+    t = fakeTransport()
+    setPtyHostSpawner(() => t)
+    startPtyHost({})
+    w = whenPtyHostReady(SPAWN_WAIT_MS, {})
+    shutdownPtyHost()
+    await expect(w).resolves.toBe(false)
+  })
+
+  it('a deferred start that finds the kill switch on lets waiters go to main', async () => {
+    setPtyHostSpawner(() => fakeTransport())
+    const w = whenPtyHostReady(SPAWN_WAIT_MS, {})
+    startPtyHost({ TERMPOLIS_NO_PTY_HOST: '1' })
+    await expect(w).resolves.toBe(false)
+  })
+
+  it('the test reset releases a waiter', async () => {
+    setPtyHostSpawner(() => fakeTransport())
+    const w = whenPtyHostReady(SPAWN_WAIT_MS, {})
+    _resetPtyHostClientForTests()
+    await expect(w).resolves.toBe(false)
+  })
+})
+
+describe('pty host: how long main waits for it (1.65.0)', () => {
+  it('gives the host as long to start as a new terminal waits for it', async () => {
+    const m = await import('../../src/main/ptyHostClient')
+    expect(m.READY_TIMEOUT_MS).toBe(40_000)
+    expect(m.READY_TIMEOUT_MS).toBeGreaterThanOrEqual(m.SPAWN_WAIT_MS)
   })
 })

@@ -17,21 +17,23 @@ export async function splitPane(terminalId: string, direction: SplitDirection): 
   const newId = uuidv4()
   const res = await window.termpolis.createTerminal(newId, terminal.shellType, terminal.cwd)
   if (!res?.success) return null
-  useTerminalStore.setState(s => ({
-    terminals: [
-      ...s.terminals,
-      {
-        id: newId,
-        name: `${terminal.name} (split)`,
-        color: terminal.color,
-        shellType: terminal.shellType,
-        cwd: terminal.cwd,
-        fontSize: terminal.fontSize,
-        theme: terminal.theme,
-        fontFamily: terminal.fontFamily,
-      },
-    ],
-  }))
+  const split = {
+    id: newId,
+    name: `${terminal.name} (split)`,
+    color: terminal.color,
+    shellType: terminal.shellType,
+    cwd: terminal.cwd,
+    fontSize: terminal.fontSize,
+    theme: terminal.theme,
+    fontFamily: terminal.fontFamily,
+  }
+  // Right after the terminal split, where its pane goes too (1.65.0): the sidebar list stays in the
+  // layout's order, so its numbers, Ctrl+Tab and a drag in the list match what is on screen. (The
+  // source can have closed while the shell started: then it goes at the end.)
+  useTerminalStore.setState(s => {
+    const at = s.terminals.findIndex(t => t.id === terminalId)
+    return { terminals: at < 0 ? [...s.terminals, split] : [...s.terminals.slice(0, at + 1), split, ...s.terminals.slice(at + 1)] }
+  })
   useTerminalStore.getState().splitTerminal(terminalId, direction, newId)
   return newId
 }
