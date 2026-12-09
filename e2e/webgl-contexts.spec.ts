@@ -13,7 +13,7 @@
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'fs'
 import path from 'path'
-import { dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, quitApp } from './helpers/launch'
+import { HOLD_LOAD_ENV, dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, firstWindowWithInitScripts, quitApp } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, removeDirs } from './helpers/world'
 import { toolbarControl } from './helpers/worldToolbar'
 import {
@@ -82,17 +82,21 @@ async function launch(base: string, { terminals = 0, viewMode = 'tabs', spoof = 
       TERMPOLIS_TEST_WEBGL_PROBE: '1',
       TERMPOLIS_SMOKE_SKIP_PICKERS: '1',
       TERMPOLIS_TEST_WORLD_PICK_FILE: pickFile,
+      ...HOLD_LOAD_ENV,
     },
   })
-  // Before the window exists, so the scripts are in the document from its first byte.
-  for (const content of spoof ? [GPU_SPOOF_SCRIPT, CONTEXT_RECORD_SCRIPT] : [CONTEXT_RECORD_SCRIPT]) await app.context().addInitScript({ content })
-  const page = await app.firstWindow()
-  // The app's own line per probe answer (webglSupport's settleHardware, FR-5): which renderer the terminals were given
-  // and why, so a run whose panes never take WebGL can tell a late worker from a software answer. Logged, not asserted.
+  // The window holds its page (HOLD_LOAD_ENV) until the scripts are on it, so they are in its first document.
+  // app.context().addInitScript missed a window still attaching when it was added (window-first boot, 1.65.0):
+  // SOAK-U 48240093996 ran 6 of this spec's launches with no __webglRecord at all.
   webglNotes = []
-  page.on('console', (m) => { const t = m.text(); if (t.startsWith('[webgl]')) webglNotes.push(`${Math.round(performance.now() - launchedAt)} ms: ${t}`) })
   const pageErrors: string[] = []
-  page.on('pageerror', (e) => pageErrors.push(`${e.name}: ${e.message}\n${e.stack ?? ''}`))
+  const page = await firstWindowWithInitScripts(app, spoof ? [GPU_SPOOF_SCRIPT, CONTEXT_RECORD_SCRIPT] : [CONTEXT_RECORD_SCRIPT], async (p) => {
+    // The app's own line per probe answer (webglSupport's settleHardware, FR-5): which renderer the terminals were given
+    // and why, so a run whose panes never take WebGL can tell a late worker from a software answer. Logged, not asserted.
+    // On before the page loads, so no early line is missed.
+    p.on('console', (m) => { const t = m.text(); if (t.startsWith('[webgl]')) webglNotes.push(`${Math.round(performance.now() - launchedAt)} ms: ${t}`) })
+    p.on('pageerror', (e) => pageErrors.push(`${e.name}: ${e.message}\n${e.stack ?? ''}`))
+  })
   await page.waitForLoadState('domcontentloaded')
   await dismissOnboarding(page)
   return { page, pageErrors, pickFile }
