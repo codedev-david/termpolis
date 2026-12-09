@@ -324,8 +324,8 @@ const labelFor = (base: string): string => `${base}-${test.info().retry}`
 async function launch(base: string, { introSwitch = true, init = [] }: LaunchOptions = {}): Promise<Page> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1' }
   if (introSwitch) env.TERMPOLIS_TEST_LAUNCH_INTRO = '1'
-  if (init.length) Object.assign(env, HOLD_LOAD_ENV)
   else delete env.TERMPOLIS_TEST_LAUNCH_INTRO
+  if (init.length) Object.assign(env, HOLD_LOAD_ENV)
   // Device scale factor 1 whatever the display: on a machine whose window opens at another scale
   // (a laptop with mixed-scale monitors reported devicePixelRatio 0.99999998 and innerWidth 1281 for
   // a 1280 viewport), the stage lands a fraction of a pixel off, and every image of the artwork is
