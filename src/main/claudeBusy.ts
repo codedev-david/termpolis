@@ -314,7 +314,9 @@ export class ClaudeBusyTracker {
       if (r.backgroundTaskId != null && r.backgroundTaskId !== '') this.open.set(String(r.backgroundTaskId), 'bash')
       if (r.status === 'async_launched' && r.agentId != null && r.agentId !== '') this.open.set(String(r.agentId), 'agent')
       const resumed = str(r.resumedAgentId) || str(r.revivedAgentId)
-      if (resumed && r.success !== false) { this.open.set(resumed, 'agent'); this.waiting.delete(resumed) }
+      // A revived agent runs again; like an interim one, only its own final notification, a kill or TaskStop closes it,
+      // never a task_status "completed" (Claude Code writes one for it after a compaction while it still runs).
+      if (resumed && r.success !== false) { this.open.set(resumed, 'agent'); this.waiting.add(resumed) }
       if (r.taskId != null && r.taskId !== '' && (r.backgroundTaskId == null || r.backgroundTaskId === '') && (tool === 'Monitor' || tool === 'Workflow')) {
         const id = String(r.taskId)
         this.open.set(id, tool === 'Monitor' ? 'monitor' : 'workflow')

@@ -372,6 +372,8 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
   let nonce = ''
   let res: Held | null = null
   let killed = false
+  // RELAYFIX A6: a Retry finds, before a press, that the fresh session has started work since it was first looked at.
+  let fresh = false
   // Where the terminal's output stands when the line is typed: the new session's screen is read from there.
   const at: { mark: number | null } = { mark: null }
   for (;;) {
@@ -425,12 +427,13 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
       const k = p.agentsKilled ?? 0
       if (killedBefore === null) killedBefore = k
       else if (k > killedBefore) { killed = true; return true }
+      if (d.resume && !d.quitDone && workingFresh(p, oldSessionId)) { fresh = true; return true }
       return p.known ? p.busy : null
     }
     const ticket = { nonce, family: d.family!, marked: (m: number | null) => { at.mark = m }, ...(d.quitDone ? { quit: false as const } : {}) }
     res = await safe(() => d.hold((write) => launchFromHandoff({ ...d.io, write, backgroundWork }, id, d.model, d.catalog, d.launchCommand, ticket)))
     // Work or a key showed up before anything was quit: a new relay waits for the next clean point (1.64.3).
-    if (killed) break
+    if (killed || fresh) break
     if (!d.resume && res && !('refused' in res) && !res.started && res.busy && ++switchTries < MAX_SWITCH_TRIES) {
       d.view({ phase: 'waiting', why: 'is waiting for a quiet moment' })
       await d.io.sleep(CLEAN_POLL_MS)
@@ -452,6 +455,11 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
     if (killed) {
       await dropPending(d, 'agent-stopped')
       return fail(d, AGENT_STOPPED_TEXT, d.resume ? resume : null)
+    }
+    if (fresh) {
+      // The note stays in memory for it; main's hand-over for this Retry is dropped, so the text says how to read it.
+      await dropPending(d, 'not-quit')
+      return fail(d, workingFreshText(id, false), resume)
     }
     // RELAYFIX B3/B4: background work kept a new relay from quitting: a stand-down, so the offer ends quietly.
     if (!d.resume && res.busy) return end('busy')

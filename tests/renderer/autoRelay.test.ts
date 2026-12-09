@@ -1660,6 +1660,20 @@ describe('RELAYFIX A6: a fresh session that is already working is never quit', (
     expect(last(r.views)).toEqual({ phase: 'failed', reason: workingFreshText(ID, false), resume, from: 'relay' })
   })
 
+  it('review: a fresh session that starts work while Retry waits for its turn to end is still never quit (checked before every press)', async () => {
+    const { r, deps } = rig()
+    // No calls when Retry starts; the first call is in the transcript by the time the key would be pressed.
+    r.probe = { ...CLEAN, sessionId: 'fresh' }
+    r.api.relayPrepare.mockImplementationOnce(async () => {
+      r.probe = { ...CLEAN, sessionId: 'fresh', lastCalls: [call(1)] }
+      return { ok: true, nonce: NONCE, marker: 'END' }
+    })
+    expect(await runAutoRelay(deps({ countdown: false, resume }))).toBe('failed')
+    expect(r.writes).toEqual([])
+    expect(r.api.relayCancel.mock.calls).toEqual([['t1', 'not-quit']])
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: workingFreshText(ID, false), resume: { id: ID, oldSessionId: OLD, askedAt: T0 - 5_000 }, from: 'relay' })
+  })
+
   it('a fresh session with no calls yet, or the old session back, is relaunched as before', () => {
     expect(workingFresh({ ...CLEAN, sessionId: 'fresh' }, OLD)).toBe(false)
     expect(workingFresh({ ...CLEAN, lastCalls: [call(1)] }, OLD)).toBe(false)

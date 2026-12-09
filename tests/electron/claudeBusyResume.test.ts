@@ -106,8 +106,8 @@ describe('RELAYFIX B1: the task list Claude Code writes after a compaction', () 
     expect(t.live(NOW)).toEqual([{ id: ID, kind: 'agent' }, { id: 'b1', kind: 'bash' }])
   })
 
-  it('a resume clears the wait: a later "completed" closes', () => {
+  it('review: a revived agent is not closed by a later task_status "completed" either (only its own notification, a kill or TaskStop)', () => {
     const t = read(LAUNCH_CALL, LAUNCHED, INTERIM_QUEUED, RESUMED, STATUS_AFTER_COMPACT('completed'))
-    expect(t.live(NOW)).toEqual([])
+    expect(t.live(NOW).map((w) => w.kind)).toEqual(['agent'])
   })
 })
