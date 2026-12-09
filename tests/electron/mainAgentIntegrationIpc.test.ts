@@ -45,6 +45,7 @@
 // the two files the block runs under both environments.
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type MockInstance } from 'vitest'
+import { abandonProxyStart } from '../../src/main/headroomProxy/proxySupervisor'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { AGENT_INTEGRATION_IPC as IPC } from '../../src/shared/agentIntegration'
@@ -882,6 +883,10 @@ describe('terminal:create with codexRoute', () => {
     invoke('terminal:create', { id: 't-cx', shellType: 'powershell', cwd: '/scratch/home', codexRoute: true, ...extra })
 
   beforeEach(() => {
+    // A terminal opened before the proxy's first answer waits for it, up to 15 s (awaitProxyFirstAnswer); this file
+    // never starts the proxy, so that answer came only from a real-time port lookup racing the test, and two creates in
+    // one test sat at the 30 s limit. Settle it here: the wait is not what these tests are about.
+    abandonProxyStart()
     mockDetectAvailableShells.mockResolvedValue([{ type: 'powershell', executable: 'powershell.exe' }])
     H.resolveAgentIntegrationPaths.mockReturnValue(H.agentPaths)
     H.codexHomeFor.mockReturnValue({})
