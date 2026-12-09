@@ -1266,6 +1266,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     // redraw() lights the kept selection again, keeps the hovered building while it exists, and sets the open building.
     redraw()
     if (!r3) return
+    // The renderer keeps a build only to be drawn: one it did not draw (the world was restyled, not redrawn) is freed.
+    r3.prepare?.(null)
     if (!selection) r3.setSelected(null)
     hoverStale = hoverAt !== null
     if (hovered !== null && kindOf(hovered) === null) {
@@ -1283,10 +1285,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     load(d, loadOpts = {}) {
       if (disposed) return
       if (r3 && !watchArmed) { watchArmed = true; watch = setTimeout(watchTick, WATCH_TICK_MS) }
-      // Any newer world replaces a regrouped one still waiting for a drag to end.
+      // Any newer world replaces a regrouped one still waiting for a drag to end, and one being built, or built and kept
+      // for the drag's end (the renderer holds its build): a newer regrouped world is built in its place, as is a
+      // status-only one of the same parts; any other frees it.
+      const building = staging ?? (typeof r3?.prepare === 'function' ? regroupWaiting : null)
       regroupWaiting = null
-      // And one being built: a newer regrouped world is built in its place, as is a status-only one of the same parts.
-      const building = staging
       staging = null
       if (loadOpts.regrouped === true && doc !== null && doc.projectKey === d.projectKey && !relaidSince(doc, d)) {
         // Built while the map is held, where the renderer builds off the scene; else it waits to be built.
@@ -1296,7 +1299,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       }
       if (building !== null) {
         if (loadOpts.statusOnly === true && building.projectKey === d.projectKey && sameParts(building, d)) { loadRegrouped(d); return }
-        r3?.prepare(null)
+        r3?.prepare?.(null)
       }
       if (loadOpts.statusOnly === true && doc !== null && sameParts(doc, d)) {
         doc = d
