@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
   runAutoRelay, runGoBack, startAutoRelay, startGoBack, cancelAutoRelay, noteRelayKey, relayViewOf, subscribeRelayViews,
-  clearRelayView, relayRunning, resetAutoRelayForTests, autoRelayOn, setAutoRelayOn, isUserKey, relayWatchingLate, checkRelayWatch, endRelayWatch,
+  clearRelayView, relayRunning, noteRemoteInput, listenRemoteInput, REMOTE_QUIET_MS, resetAutoRelayForTests, autoRelayOn, setAutoRelayOn, isUserKey, relayWatchingLate, checkRelayWatch, endRelayWatch,
   WATCH_FIRST_MS, WATCH_EVERY_MS,
   COUNTDOWN_S, CLEAN_POLL_MS, OFFER_WAIT_MS, MAX_WRITES, MAX_SWITCH_TRIES, TYPING_QUIET_MS, RECEIPT_WAIT_MS, RECEIPT_POLL_MS, AUTO_RELAY_KEY,
   DIALOG_BOUND_MS, DIALOG_BOUND_TEXT, DIALOG_TEXT,
@@ -1516,5 +1516,70 @@ describe('checkRelayWatch: a Claude pane Termpolis cannot follow says so', () =>
     expect(relayViewOf('t1')).toBeNull()
     go({ ok: false, reason: 'no-hook' })
     expect(await run).toBe('not-ready')
+  })
+})
+
+describe('PHONE1645: input from the phone counts as the user being there', () => {
+  it('phone input during the countdown defers the relay like a key, and the note is written only after the phone has been quiet', async () => {
+    const { r, deps } = rig()
+    let s = 0
+    r.onSleep = (t) => { if (++s === 3) noteRemoteInput('t1', t) }
+    const phoneAt = { t: 0 }
+    r.api.relayWrite.mockImplementation(async (tid: string, old: string, at: number) => {
+      phoneAt.t = at
+      const p = await r.api.relayPrepare(tid, ID, old, at)
+      return p.ok ? { ...p, memoryId: ID } : p
+    })
+    expect(await runAutoRelay(deps({ countdown: true }))).toBe('done')
+    expect(phases(r.views)).toContain('waiting')
+    expect(r.views.some((v) => v.phase === 'waiting' && /phone/.test((v as { why: string }).why))).toBe(true)
+    // Nothing was asked before the phone had been quiet for REMOTE_QUIET_MS.
+    expect(phoneAt.t - (T0 + 3_000)).toBeGreaterThanOrEqual(REMOTE_QUIET_MS)
+  })
+
+  it('phone input while the note is written holds the quit until the phone is quiet', async () => {
+    const { r, deps } = rig()
+    let done: ((v: RelayWriteResult) => void) | null = null
+    r.api.relayWrite.mockImplementation(() => new Promise<RelayWriteResult>((res) => { done = res }))
+    let s = 0
+    let at = 0
+    r.onSleep = (t) => {
+      s++
+      if (s === 3) { noteRemoteInput('t1', t); at = t }
+      if (s === 5 && done) { done({ ok: true, nonce: NONCE, marker: 'END', memoryId: ID }); done = null }
+    }
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+    const firstQuit = r.writes.indexOf('')
+    expect(firstQuit).toBeGreaterThanOrEqual(0)
+    expect(r.t - at).toBeGreaterThanOrEqual(REMOTE_QUIET_MS)
+  })
+
+  it('a relay started while the phone is driving does not touch the session until the phone has been quiet for the window', async () => {
+    const { r, deps } = rig()
+    noteRemoteInput('t1', T0 - 1_000)
+    expect(await runAutoRelay(deps({ countdown: false }))).toBe('done')
+    expect(r.writes[0]).toBe('')
+    expect(r.t - (T0 - 1_000)).toBeGreaterThanOrEqual(REMOTE_QUIET_MS)
+  })
+
+  it('listenRemoteInput feeds the window phone events in, and copes with a preload that has none', async () => {
+    expect(listenRemoteInput(undefined)()).toBeUndefined()
+    expect(listenRemoteInput({})()).toBeUndefined()
+    let fire: ((id: string) => void) | null = null
+    const off = vi.fn()
+    const stop = listenRemoteInput({ onRemoteInput: (cb) => { fire = cb; return off } })
+    const { r, deps } = rig()
+    r.t = Date.now()
+    fire!('t1')
+    r.onSleep = () => { r.cancelled = true }
+    await runAutoRelay(deps({ countdown: false }))
+    expect(r.views.some((v) => v.phase === 'waiting' && /phone/.test((v as { why: string }).why))).toBe(true)
+    expect(r.writes).toEqual([])
+    stop()
+    expect(off).toHaveBeenCalled()
+  })
+
+  it('the window is ten minutes', () => {
+    expect(REMOTE_QUIET_MS).toBe(10 * 60_000)
   })
 })

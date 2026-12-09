@@ -684,6 +684,8 @@ export interface McpToolHandlers {
    *  the sidebar; an agent's is a swarm worker, which the renderer keeps hidden. */
   createTerminal: (name: string, shell: string, cwd: string, remote?: RemoteOrigin) => Promise<string>
   runCommand: (terminalId: string, command: string) => void
+  /** PHONE1645: a paired phone wrote to this terminal, so the user is there (the automatic fresh session waits). */
+  remoteInput?: (terminalId: string) => void
   runAndWait: (opts: { command: string; cwd?: string; shell?: string; timeoutMs?: number }) => Promise<{ exitCode: number; output: string; timedOut?: boolean }>
   testCoverage: (opts: { file: string; cwd?: string; startLine?: number; endLine?: number }) => { file: string; hasCoverage: boolean; hint?: string; covered?: number; total?: number; percent?: number | null; uncovered?: number[]; stale?: boolean; source?: string }
   readOutput: (terminalId: string, lines: number) => string
@@ -1523,6 +1525,7 @@ export async function executeTool(
       // Whether the terminal hosts an agent now, for submit: its latest command says, and where in
       // the output it was typed, marked before it is.
       const command = String(args.command ?? '').trim()
+      if (device) handlers.remoteInput?.(args.terminalId)
       const locked = handlers.relaunchLock?.(args.terminalId)
       if (locked) throw new Error(locked)
       if (isAgentBinary(command.split(/\s+/)[0])) agentStarts.set(args.terminalId, { at: handlers.outputOffset?.(args.terminalId) ?? 0, commands: agentCommands(command) })
@@ -1559,6 +1562,7 @@ export async function executeTool(
     case 'write_to_terminal': {
       // Raw unless asked: scripts rely on every byte arriving as sent, at once (remoteBridge/
       // dispatcher.ts writeThenSubmit says why the Enter split isn't the default).
+      if (device) handlers.remoteInput?.(args.terminalId)
       // A prompt being sent there: a submit waits behind it (submitToTerminal), anything else is refused.
       const locked = handlers.relaunchLock?.(args.terminalId)
       if (locked && !(args.submit === true && locked === RELAUNCH_HELD.submit)) throw new Error(locked)

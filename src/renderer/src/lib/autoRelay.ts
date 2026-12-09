@@ -41,6 +41,9 @@ export const COUNTDOWN_S = 10
 export const CLEAN_POLL_MS = 3_000
 /** A key pressed this recently means the user is typing. */
 export const TYPING_QUIET_MS = 3_000
+/** PHONE1645: input from a paired phone this recently means the user is driving the session from it: no relay. The
+ *  phone shows no countdown and no Not now, so the wait is long. */
+export const REMOTE_QUIET_MS = 10 * 60_000
 /** How long the turn that wrote the note gets to end. */
 export const SETTLE_WAIT_MS = 120_000
 /** How long the relay waits for a clean point with the user away before it gives up quietly (1.64.3: a working day,
@@ -186,10 +189,21 @@ function typing(d: AutoRelayDeps): boolean {
   return d.io.now() - d.keyAt() < TYPING_QUIET_MS || d.draft().replace(CONTROL, '').trim() !== ''
 }
 
+/** When a paired phone last wrote to the terminal (PHONE1645); -Infinity when never. */
+function remoteAt(terminalId: string): number {
+  return remote.get(terminalId) ?? -Infinity
+}
+
+/** Whether the user is driving the session from the phone. */
+function phoneDriving(d: AutoRelayDeps): boolean {
+  return d.io.now() - remoteAt(d.terminalId) < REMOTE_QUIET_MS
+}
+
 /** The pane's state now, and why it is not a clean point (null when it is). */
 async function check(d: AutoRelayDeps): Promise<{ probe: RelayProbe | null; why: string | null }> {
   const probe = await safe(() => d.api.relayBusy!(d.terminalId))
   if (typing(d)) return { probe, why: 'waiting while you type' }
+  if (phoneDriving(d)) return { probe, why: 'waiting while you use this session from your phone' }
   if (!probe || !probe.known || !probe.sessionId) return { probe, why: "waiting until Termpolis can read this session's state" }
   if (probe.live.length > 0) return { probe, why: 'waiting for background work to finish' }
   if (probe.queued > 0) return { probe, why: 'waiting for the messages queued for Claude' }
@@ -265,7 +279,8 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
   let askedAt: number
   // Keys pressed after this point abort the relay: the quit would clear what the user typed.
   let committedKey = d.keyAt()
-  const typed = (): boolean => d.keyAt() !== committedKey || d.draft().replace(CONTROL, '').trim() !== ''
+  let committedRemote = remoteAt(d.terminalId)
+  const typed = (): boolean => d.keyAt() !== committedKey || remoteAt(d.terminalId) !== committedRemote || d.draft().replace(CONTROL, '').trim() !== ''
 
   let prep: RelayPrepareResult | RelayWriteResult | null = null
   // 1.64.3: the user's work is never interrupted. Typing only defers the relay: it goes on at the next clean point
@@ -304,12 +319,13 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
       let cur = probe
       if (d.countdown) {
         const keyAtStart = d.keyAt()
+        const remoteAtStart = remoteAt(d.terminalId)
         let deferred = false
         for (let s = COUNTDOWN_S; s > 0 && !deferred; s--) {
           d.view({ phase: 'countdown', secondsLeft: s })
           await d.io.sleep(1_000)
           if (ended()) return end('not-now')
-          if (d.keyAt() !== keyAtStart) deferred = true
+          if (d.keyAt() !== keyAtStart || remoteAt(d.terminalId) !== remoteAtStart) deferred = true
         }
         if (deferred) continue
         const again = await check(d)
@@ -355,6 +371,7 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
       id = note!.w.memoryId
     }
     committedKey = d.keyAt()
+    committedRemote = remoteAt(d.terminalId)
 
     if (!prep || !prep.ok) {
       const why = (prep && PREPARE_TEXT[prep.reason]) ?? "Termpolis couldn't prepare the handoff"
@@ -530,6 +547,8 @@ const listeners = new Set<() => void>()
 const running = new Set<string>()
 const cancels = new Set<string>()
 const keys = new Map<string, number>()
+/** PHONE1645: when a paired phone last wrote to each terminal. */
+const remote = new Map<string, number>()
 
 /** A relay that failed on an unanswered question, still watched for the late answer: one per terminal. */
 interface LateWatch { nonce: string; resume: RelayResume; stop: () => void; restart: () => void }
@@ -614,6 +633,20 @@ export function isUserKey(data: string): boolean {
 /** A key the user pressed in that terminal's pane. */
 export function noteRelayKey(terminalId: string, at: number = Date.now()): void {
   keys.set(terminalId, at)
+}
+
+/** PHONE1645: a paired phone wrote to that terminal (main's write_to_terminal or run_command for the phone). It counts as
+ *  a key, and no relay touches the session until the phone has been quiet for REMOTE_QUIET_MS. */
+export function noteRemoteInput(terminalId: string, at: number = Date.now()): void {
+  keys.set(terminalId, at)
+  remote.set(terminalId, at)
+}
+
+/** The window's phone events (preload mcpEvents.onRemoteInput) fed to noteRemoteInput; absent on an older preload.
+ *  Returns the unsubscribe. */
+export function listenRemoteInput(events: { onRemoteInput?: (cb: (terminalId: string) => void) => () => void } | undefined): () => void {
+  const off = events?.onRemoteInput?.((terminalId) => noteRemoteInput(terminalId))
+  return () => { off?.() }
 }
 
 /** Not now: the countdown or the wait for a clean point stops, and nothing was typed. */
@@ -764,5 +797,5 @@ export function relayWatchingLate(terminalId: string): boolean {
 /** Tests only. */
 export function resetAutoRelayForTests(): void {
   for (const w of [...lateWatches.values()]) w.stop()
-  views.clear(); listeners.clear(); running.clear(); cancels.clear(); keys.clear(); lateWatches.clear(); watchNotices.clear(); watchDismissed.clear()
+  views.clear(); listeners.clear(); running.clear(); cancels.clear(); keys.clear(); remote.clear(); lateWatches.clear(); watchNotices.clear(); watchDismissed.clear()
 }

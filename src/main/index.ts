@@ -26,11 +26,17 @@ import { installForceShed } from './shedTestHook'
 import { homedir, release } from 'os'
 import { startShutdownTrace, describeInflight } from './shutdownTrace'
 import { installE2eLoadGate, loadWhenE2eReleased } from './e2eLoadGate'
+import { createStartupTimer } from './startupTiming'
 
 // e2e: remember where every in-flight request came from, so a quit that stalls on one can say so.
 if (process.env.NODE_ENV === 'test') startShutdownTrace()
 // e2e: a spec can hold the window's page until its init scripts are in (e2eLoadGate.ts). Off unless asked for.
 installE2eLoadGate()
+
+// One `[startup]` line per launch in app.log: where the time to the first painted frame went (startupTiming.ts).
+// `modules` is here, the first statement after every import has been evaluated.
+const startupTimer = createStartupTimer(() => process.uptime(), (line) => logToApp('info', 'main', [line]))
+startupTimer.mark('modules')
 
 // Force a stable app name. When launched via `electron out/main/index.js`
 // (dev, E2E tests) Electron defaults to "Electron" for app.getName() and
@@ -344,7 +350,7 @@ import { noteTyping, whenTypingQuiet } from './typingQuiet'
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
+import { initCodeGraph, loadCodeGraphInBackground, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
 import { shownError } from './world/windowError'
@@ -946,6 +952,7 @@ function createWindow() {
     if (isWebUrl(url)) shell.openExternal(url).catch(() => { /* no browser to hand it to */ })
   })
 
+  mainWindow.webContents?.once?.('did-start-loading', () => startupTimer.mark('navigation'))
   // At once, except in an e2e launch that holds the page until its init scripts are in (e2eLoadGate.ts).
   const win = mainWindow
   loadWhenE2eReleased(win, () => {
@@ -4355,6 +4362,13 @@ ipcMain.handle('app-log:path', async () => ok(appLogFilePath()))
 
 // Renderer-side console lines. `on`, not `handle`: a log line that makes the caller
 // await a round trip would put IPC latency inside every console.log in the app.
+// The renderer's first frame reached the screen: completes this launch's `[startup]` line (startupTiming.ts).
+ipcMain.on('startup:painted', (_e, report) => {
+  startupTimer.painted(report)
+  // The persisted code graphs load now that the window is on screen, one file per turn (see initCodeGraph).
+  void loadCodeGraphInBackground()
+})
+
 ipcMain.on('app-log:append', (_e, payload) => {
   const message = typeof payload?.message === 'string' ? payload.message : String(payload?.message ?? '')
   logToApp(normalizeLevel(payload?.level), 'renderer', [message])
@@ -4641,6 +4655,7 @@ if (!gotTheLock) {
   let mcpExecSeq = 0
 
   app.whenReady().then(() => {
+    startupTimer.mark('ready')
     // FIRST, before anything can want a child process. Every spawn main used to do — git for the
     // status bar and the Changes rail, `where`/`which` for agent detection, the login-shell PATH
     // dump, swarm test runs — now goes to the procHost utilityProcess instead. CreateProcess blocks
@@ -4691,6 +4706,7 @@ if (!gotTheLock) {
     // Before the window, so the first terminal it opens already has SUDO_ASKPASS (sudoAskpass.ts).
     installSudoAskpass(app.getPath('userData'))
     createWindow()
+    startupTimer.mark('window')
     // Windows, once the window has loaded (so neither costs the first paint): the proc host that serves console asks,
     // started now so the first submit to an agent does not wait for a utility process to start (SHELLFLAKE OF-6, P5);
     // then that host's kept helper started (the prime), so the first ask finds it loaded. If the window never loads, the
@@ -4958,6 +4974,8 @@ async function semanticPoolOptions(
         phoneLaunches.delete(terminalId)
         mainWindow?.webContents.send('mcp:terminal-closed', terminalId)
       },
+      // PHONE1645: the phone typed here, so the window's automatic fresh session waits for the user to be away.
+      remoteInput: (terminalId) => { mainWindow?.webContents.send('mcp:remote-input', terminalId) },
       writeToTerminal: (terminalId, text) => {
         writeToTerminal(terminalId, text)
         // A prompt the conductor sends a worker is the worker's turn (R4).
@@ -5589,7 +5607,7 @@ async function semanticPoolOptions(
       }
       return scan
     })
-    initCodeGraph(app.getPath('userData'), { rebuild: rebuildInBackground }) // native code graph: load any persisted structural graph
+    initCodeGraph(app.getPath('userData'), { rebuild: rebuildInBackground, defer: true }) // native code graph: lists the persisted graphs; they load after the first paint
     // Warm the embedder shortly after startup so the FIRST recall isn't a cold model-load spike (was
     // ~2.8 s in the field). Since v1.26.0 the embedder lives in the memory utilityProcess, so the load
     // is OFF the main thread — it can no longer stall first keystrokes and needn't wait the old ~20 s;
@@ -6277,6 +6295,8 @@ async function semanticPoolOptions(
         mainWindow.webContents.send('global:toggle-swarm')
       }
     })) console.log(`Global hotkey ${hotkeys.toggleSwarm} unavailable (already registered by the OS)`)
+    // The end of launch work that runs before this thread can let the window's page load (see startupTiming.ts).
+    startupTimer.mark('init')
   })
 
   // How far teardown got, so the `will-quit` watchdog below can name the step it stalled on. Under

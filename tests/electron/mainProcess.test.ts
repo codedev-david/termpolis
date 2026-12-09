@@ -2490,6 +2490,12 @@ describe('MCP handler callbacks', () => {
     expect(mockWebContents.send).toHaveBeenCalledWith('mcp:terminal-closed', 'close-notify')
   })
 
+  it('PHONE1645: remoteInput tells the renderer the phone typed in that terminal', () => {
+    mockWebContents.send.mockClear()
+    capturedMcpHandlers.remoteInput('phone-t')
+    expect(mockWebContents.send).toHaveBeenCalledWith('mcp:remote-input', 'phone-t')
+  })
+
   it('getGitStatus returns empty strings when all git commands fail', async () => {
     mockExecSync.mockImplementation(() => { throw new Error('not a git repo') })
     const result = await capturedMcpHandlers.getGitStatus('/no-git')

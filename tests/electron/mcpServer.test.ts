@@ -710,6 +710,19 @@ describe('MCP HTTP server', () => {
     }
   })
 
+  it('PHONE1645: a write or command made for a paired phone tells the window the phone is typing; an agent\'s does not', async () => {
+    const remoteInput = vi.fn()
+    const h = { ...handlers, remoteInput } as any
+    await executeTool('write_to_terminal', { terminalId: 'tp', text: 'hi' }, h, 'phone-1')
+    await executeTool('run_command', { terminalId: 'tp', command: 'ls' }, h, 'phone-1')
+    expect(remoteInput).toHaveBeenCalledTimes(2)
+    expect(remoteInput).toHaveBeenCalledWith('tp')
+    remoteInput.mockClear()
+    await executeTool('write_to_terminal', { terminalId: 'tp', text: 'hi' }, h)
+    await executeTool('run_command', { terminalId: 'tp', command: 'ls' }, h, null)
+    expect(remoteInput).not.toHaveBeenCalled()
+  })
+
   it('still masks any other thrown message, such as one that names a path', async () => {
     ;(handlers as any).relaunchLock = vi.fn(() => 'Termpolis is switching C:\\secret\\path')
     try {

@@ -19,6 +19,9 @@ import { exposesWorldProbe } from './lib/testAgents'
 // Vite's `?worker` suffix bundles the probe as its own worker file, as monaco-bootstrap.ts does for Monaco's.
 import WebglProbeWorker from './lib/webglProbe.worker?worker'
 
+// When this entry script started running, in ms from the page's navigation start (for app.log's `[startup]` line).
+const scriptStartedAt = performance.now()
+
 // Termpolis runs only as its window's own page. A copy of it framed inside the page (the
 // permission e2e frames one, to show main refuses a subframe at the app's own URL) starts nothing:
 // no log bridge, no settings writes, no render.
@@ -53,6 +56,11 @@ function startApp(): void {
       </ErrorBoundary>
     </React.StrictMode>
   )
+  // Two frames on, React's first render is on screen: tell main, which completes this launch's `[startup]` line
+  // in app.log (src/main/startupTiming.ts) with how long the page took to get here.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    window.termpolis?.reportStartupPainted?.({ script: scriptStartedAt, paint: performance.now() })
+  }))
   // The terminals' GPU check, asked once at start in a worker, off this thread: on this thread it froze the page for
   // seconds whenever the GPU was busy (lib/webglSupport.ts).
   warmHardwareWebgl(WebglProbeWorker as unknown as new () => Worker)

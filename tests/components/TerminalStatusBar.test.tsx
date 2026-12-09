@@ -61,6 +61,16 @@ describe('TerminalStatusBar', () => {
     expect(screen.getByText('Claude Code')).toBeInTheDocument()
   })
 
+  it('the blue bar text is one pixel larger in 1.64.5: 12 px text, 11 px badge and icons', () => {
+    const agent = { name: 'Claude Code', color: '#c15f3c', icon: 'fa-brands fa-claude', command: 'claude' } as any
+    const { container } = render(<TerminalStatusBar terminalId="t1" shellType="bash" cwd="/repo" parsedBranch="main" agent={agent} />)
+    const bar = container.firstElementChild as HTMLElement
+    expect(bar.className).toContain('bg-[#007acc]')
+    expect(bar.className).toContain('text-[12px]')
+    expect(bar.innerHTML).toContain('text-[11px]')
+    expect(bar.outerHTML).not.toMatch(/text-\[10px\]/)
+  })
+
   it('does not render the context gauge', () => {
     const agent = { name: 'Claude', color: '#c15f3c', icon: 'fa-brands fa-claude', command: 'claude' } as any
     render(<TerminalStatusBar terminalId="t1" shellType="bash" cwd="/repo" agent={agent} />)

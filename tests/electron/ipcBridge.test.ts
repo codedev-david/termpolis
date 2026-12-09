@@ -297,4 +297,9 @@ describe('window.mcpEvents IPC channels', () => {
     exposed.mcpEvents.onTerminalClosed(vi.fn())
     expect(mockOn).toHaveBeenCalledWith('mcp:terminal-closed', expect.any(Function))
   })
+
+  it('onRemoteInput registers mcp:remote-input listener (PHONE1645)', () => {
+    exposed.mcpEvents.onRemoteInput(vi.fn())
+    expect(mockOn).toHaveBeenCalledWith('mcp:remote-input', expect.any(Function))
+  })
 })
