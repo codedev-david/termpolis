@@ -8,6 +8,9 @@ import { btnCls, dialogCls, fieldCls, primaryCls } from './worldTargets'
 import { lumopolisModel } from './worldAgentModel'
 import { useUiZoom } from './worldPane'
 import { usePaneDialog } from './usePaneDialog'
+import { DRAFT_SETTINGS_WAIT_MS } from '../../../../shared/world/draftTimes'
+
+export { DRAFT_SETTINGS_WAIT_MS }
 
 export interface DesignStartProps {
   onDrafted: (key: string) => void
@@ -52,8 +55,16 @@ export function DesignStart({ onDrafted, onClose, onStart, escRef }: DesignStart
       if (designKey) onDrafted(designKey)
       else setError(message)
     }
-    lumopolisModel().then((model) => window.termpolis.worldDesignDraft(description, key, model)).then(
-      (res) => (res.success ? done(null, res.data.key) : done(res.error)),
+    // DSN-F1: the settings read has a deadline, so a main that never answers ends the draft in the error, with Design it
+    // back for a retry. A draft cancelled while it waited is never sent.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    new Promise<string | undefined>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('the settings read ran out')), DRAFT_SETTINGS_WAIT_MS)
+      lumopolisModel().then(resolve, reject)
+    }).finally(() => clearTimeout(timer)).then(
+      (model) => (current.current === key ? window.termpolis.worldDesignDraft(description, key, model) : null),
+    ).then(
+      (res) => { if (res) { if (res.success) done(null, res.data.key); else done(res.error) } },
       () => done(DRAFT_UNREACHABLE),
     )
   }

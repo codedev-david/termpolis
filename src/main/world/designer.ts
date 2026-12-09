@@ -21,6 +21,7 @@ import { createKeyedLock } from './keyedLock'
 import { districtRadius, layoutWorld, placeBuilding } from './layout'
 import type { SourceRegistry, WorldSource } from './sources'
 import { WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError, type StoreTx, type WorldStore } from './worldStore'
+import { DEFAULT_DESIGN_PREP_TIMEOUT_MS, DEFAULT_DESIGN_TIMEOUT_MS } from '../../shared/world/draftTimes'
 
 export interface DesignerDeps {
   exec: (req: ExecRequest, deps: ExecDeps) => Promise<ExecResult>
@@ -38,6 +39,12 @@ export interface DesignerDeps {
   annotations: Pick<AnnotationStore, 'add' | 'listStrict'> & Partial<Pick<AnnotationStore, 'transact'>>
   now?(): number
   timeoutMs?: number
+  /** DSN-F1: the deadline for each step before the agent run (default DEFAULT_DESIGN_PREP_TIMEOUT_MS). */
+  prepTimeoutMs?: number
+  /** DSN-F1: writes a line to the app log. Default console.warn, which main mirrors into the app log. */
+  log?: (message: string) => void
+  /** Makes the design's folder (default mkdir, recursive); a test holds it. */
+  makeDir?: (path: string) => Promise<unknown>
 }
 
 /** What world_propose names: an existing design by key, or a new design linked to a project folder. */
@@ -90,7 +97,7 @@ export const DESIGN_CHANGED = "The design changed after your agent read it, so L
  */
 export const DESIGN_NEEDS_PERSON =
   "Removing a district that has buildings needs the person's OK, so Lumopolis didn't make this change. Ask them to make it in the Change the design box."
-export const DEFAULT_DESIGN_TIMEOUT_MS = 90_000
+export { DEFAULT_DESIGN_PREP_TIMEOUT_MS, DEFAULT_DESIGN_TIMEOUT_MS }
 
 export const DESIGN_KEY_RE = /^design:([A-Za-z0-9][A-Za-z0-9._-]*)$/ // a leading letter or digit: never '..'
 const MAX_TITLE = 40
@@ -253,6 +260,32 @@ function titleFor(description: string): string {
   return flat.length <= MAX_TITLE ? flat : `${flat.slice(0, MAX_TITLE - 1).trimEnd()}…`
 }
 
+/** Logs one step of a draft or refine (DSN-F1). */
+type Say = (step: string) => void
+
+type PrepOutcome<T> = { kind: 'ok'; value: T } | { kind: 'failed' } | { kind: 'ran out' } | { kind: 'stopped' }
+
+/**
+ * DSN-F1: one step before the agent run, given `ms`: its value, its failure, 'ran out' once `ms` pass, or 'stopped' when
+ * `signal` aborts (a cancel, or a newer draft or refine for the key), whichever comes first. A step that throws before it
+ * returns a promise is a failure. The timer and the listener are always cleared.
+ */
+const prepStep = <T>(start: () => Promise<T>, ms: number, signal: AbortSignal): Promise<PrepOutcome<T>> =>
+  new Promise((resolve) => {
+    if (signal.aborted) { resolve({ kind: 'stopped' }); return }
+    const finish = (outcome: PrepOutcome<T>): void => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', stop)
+      resolve(outcome)
+    }
+    const stop = (): void => finish({ kind: 'stopped' })
+    const timer = setTimeout(() => finish({ kind: 'ran out' }), ms)
+    signal.addEventListener('abort', stop, { once: true })
+    let started: Promise<T>
+    try { started = start() } catch (err) { started = Promise.reject(err) }
+    started.then((value) => finish({ kind: 'ok', value }), () => finish({ kind: 'failed' }))
+  })
+
 export function createDesigner(deps: DesignerDeps): Designer {
   const running = new Map<string, AbortController>()
   /** Bumped per key by every cancel and every refine, running or not: a refine still opening its design or
@@ -274,26 +307,46 @@ export function createDesigner(deps: DesignerDeps): Designer {
   let heldCount = 0
   const now = (): number => (deps.now ? deps.now() : Date.now())
 
-  /** Makes the design's folder, runs the agent there and parses its reply. */
-  const run = async (key: string, cwd: string, task: string, model?: string): Promise<DesignReply & { tokens: number }> => {
-    try {
-      await mkdir(cwd, { recursive: true })
-    } catch {
-      throw new DesignFailure(DESIGN_SAVE_FAILED)
-    }
+  const log = deps.log ?? ((message: string): void => console.warn(message))
+  const makeDir = deps.makeDir ?? ((p: string): Promise<unknown> => mkdir(p, { recursive: true }))
+  const prepMs = deps.prepTimeoutMs ?? DEFAULT_DESIGN_PREP_TIMEOUT_MS
+
+  /**
+   * Makes the design's folder, runs the agent there and parses its reply. DSN-F1: every step before the agent run has a
+   * deadline (prepMs). A folder that is not made in time is the save error, and a run environment that does not answer
+   * in time is the agent error, each said in the log; a cancel ends a held step at once. `say` logs each step.
+   */
+  const run = async (key: string, cwd: string, task: string, model: string | undefined, say: Say): Promise<DesignReply & { tokens: number }> => {
     running.get(key)?.abort()
     const ctl = new AbortController()
     running.set(key, ctl)
     try {
+      let began = Date.now()
+      const folder = await prepStep(() => makeDir(cwd), prepMs, ctl.signal)
+      if (folder.kind === 'stopped') throw new DesignFailure(DESIGN_REPLACED)
+      if (folder.kind === 'ran out') say(`the design folder ran out after ${Date.now() - began} ms (limit ${prepMs} ms)`)
+      if (folder.kind !== 'ok') throw new DesignFailure(DESIGN_SAVE_FAILED)
+      say(`design folder ready (${Date.now() - began} ms)`)
       const agent = deps.agent()
       let route: { env: Record<string, string>; baseUrl?: string } = { env: {} }
-      try {
-        route = await deps.runEnv(agent, cwd)
-      } catch {
+      began = Date.now()
+      const env = await prepStep(() => deps.runEnv(agent, cwd), prepMs, ctl.signal)
+      if (env.kind === 'stopped') throw new DesignFailure(DESIGN_REPLACED)
+      if (env.kind === 'ran out') {
+        say(`the run environment ran out after ${Date.now() - began} ms (limit ${prepMs} ms)`)
+        throw new DesignFailure(DESIGN_AGENT_FAILED)
+      }
+      if (env.kind === 'ok') {
+        route = env.value
+        say(`run environment ready (${Date.now() - began} ms)`)
+      } else {
         // A broken proxy must not block a design: the run goes direct.
+        say(`run environment failed, going direct (${Date.now() - began} ms)`)
       }
       if (ctl.signal.aborted) throw new DesignFailure(DESIGN_REPLACED)
       let res: ExecResult
+      say(`agent start (${agent})`)
+      began = Date.now()
       try {
         res = await deps.exec(
           {
@@ -305,8 +358,11 @@ export function createDesigner(deps: DesignerDeps): Designer {
           deps.execDeps
         )
       } catch {
+        say(`agent exit: threw (${Date.now() - began} ms)`)
         throw new DesignFailure(ctl.signal.aborted ? DESIGN_REPLACED : DESIGN_AGENT_FAILED)
       }
+      // Never the agent's stderr (res.error): it may hold anything.
+      say(`agent exit: ${res.ok ? 'ok' : `failed, code ${res.code}`} (${Date.now() - began} ms)`)
       if (ctl.signal.aborted) throw new DesignFailure(DESIGN_REPLACED)
       if (!res.ok && isMissingCli(res.error)) throw new DesignFailure(agentMissingMessage(agent))
       if (!res.ok) throw new DesignFailure(res.error === ISOLATION_SETUP_FAILED ? ISOLATION_SETUP_FAILED : DESIGN_AGENT_FAILED)
@@ -399,13 +455,26 @@ export function createDesigner(deps: DesignerDeps): Designer {
     async draft(description, cancelKey, model) {
       const id = deps.newId()
       const key = `design:${id}`
-      const reply = await run(cancelKey ?? key, join(deps.designsDir, id), buildDesignPrompt(null, description, ''), model)
-      const patch = applyDesignPatch(emptyDesignDoc(key, now()), reply.ops, layoutPlacer)
-      if (patch.applied === 0) throw new DesignFailure(DESIGN_EMPTY)
-      await save(patch.doc)
-      const title = titleFor(description)
-      await register({ kind: 'design', id, title }, title)
-      return { key, doc: patch.doc, text: reply.text, tokens: reply.tokens }
+      // DSN-F1: each step in main's log, so a draft that hangs shows where. Never the description itself.
+      const say: Say = (step) => log(`[lumopolis] design draft ${cancelKey ?? key}: ${step}`)
+      const began = Date.now()
+      say(`request in (${description.length} characters)`)
+      try {
+        const reply = await run(cancelKey ?? key, join(deps.designsDir, id), buildDesignPrompt(null, description, ''), model, say)
+        say(`reply has ${reply.ops.length} changes`)
+        const patch = applyDesignPatch(emptyDesignDoc(key, now()), reply.ops, layoutPlacer)
+        if (patch.applied === 0) throw new DesignFailure(DESIGN_EMPTY)
+        const saving = Date.now()
+        await save(patch.doc)
+        say(`saved (${Date.now() - saving} ms)`)
+        const title = titleFor(description)
+        await register({ kind: 'design', id, title }, title)
+        say(`done: ${key} (${Date.now() - began} ms)`)
+        return { key, doc: patch.doc, text: reply.text, tokens: reply.tokens }
+      } catch (err) {
+        say(`failed: ${err instanceof DesignFailure ? err.message : 'an unexpected error'}`)
+        throw err
+      }
     },
 
     async refine(key, message, summary, model) {
@@ -418,7 +487,7 @@ export function createDesigner(deps: DesignerDeps): Designer {
       // The agent run holds no lock (it can take minutes). Its ops are applied to the design as it is
       // after the run, under the design's lock, so a propose saved meanwhile is kept, not overwritten,
       // unless it changed a part these ops name (D2).
-      const reply = await run(key, join(deps.designsDir, id), buildDesignPrompt(doc, message, summary), model)
+      const reply = await run(key, join(deps.designsDir, id), buildDesignPrompt(doc, message, summary), model, (step) => log(`[lumopolis] design refine ${key}: ${step}`))
       const check = (current: WorldDoc): void => {
         stillMine(key, mine)
         unchangedSince(doc, current, reply.ops)

@@ -39,6 +39,7 @@ import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { DEFAULT_DESIGN_PREP_TIMEOUT_MS, DEFAULT_DESIGN_TIMEOUT_MS, DRAFT_SETTINGS_WAIT_MS } from '../src/shared/world/draftTimes'
 import { createWorldProbe, persistenceSnapshot, rootsNow, type WorldProbe, type OpenWatch } from './helpers/worldProbe'
 
 attachRendererLogOnFailure()
@@ -57,6 +58,12 @@ const VIDEO_DIR = path.join(SHOTS, 'video')
  *  way, so outside CI the video is opt-in (HOLD-B #107). */
 const RECORD = process.env.TERMPOLIS_E2E_RECORD_VIDEO === '1' || (Boolean(process.env.CI) && process.platform !== 'win32')
 const DESCRIPTION = 'A small pet shop'
+/**
+ * DSN-F1: the longest a design draft can take before the dialog shows the design or an error: the dialog's settings read
+ * (DRAFT_SETTINGS_WAIT_MS), the designer's steps before the agent (the design folder and the run environment, each
+ * DEFAULT_DESIGN_PREP_TIMEOUT_MS), the agent run (DEFAULT_DESIGN_TIMEOUT_MS), and 30 s for the save after it.
+ */
+const DRAFT_END_MS = DRAFT_SETTINGS_WAIT_MS + 2 * DEFAULT_DESIGN_PREP_TIMEOUT_MS + DEFAULT_DESIGN_TIMEOUT_MS + 30_000
 const PROJECT_NAME = 'My Project'
 /** A second project beside the first, also under the path with spaces, which only the quoted folder in test 8 opens. */
 const OTHER_NAME = 'Other Project'
@@ -680,7 +687,8 @@ test.describe.serial('Lumopolis on this platform', () => {
   })
 
   test('9. Design something new opens a design world of three planned parts', async () => {
-    test.setTimeout(120_000)
+    // Five opens of up to 20 s each on Windows (100 s), the draft's DRAFT_END_MS (160 s), the planned parts' 60 s, and room.
+    test.setTimeout(400_000)
     // Test 8 is skipped on Windows (its `lumopolis` command is the bash and zsh one), so there the pane is still open
     // from test 7, and a run would time one later open against the other platforms' five (test 8's four and this
     // one). On Windows only, close and reopen it five times, so that a soak's later opens count the same on every OS
@@ -713,7 +721,13 @@ test.describe.serial('Lumopolis on this platform', () => {
     const start = page.getByRole('dialog', { name: 'Design something new' })
     await start.getByPlaceholder('Describe the app you want…').fill(DESCRIPTION)
     await start.getByRole('button', { name: 'Design it' }).click()
-    await expect(projectName()).toHaveText(DESCRIPTION, { timeout: 60_000 })
+    // DSN-F1: the wait is longer than the longest a draft can take (DRAFT_END_MS), so a draft ends here in the design
+    // world or in the dialog's error, never in a bare timeout. An error fails the test with the words the dialog shows;
+    // main's log of each draft step is attached to a failure (main-log.txt).
+    const failed = start.getByRole('alert')
+    await expect(projectName().or(failed), 'the draft ended in neither the design world nor an error').toBeVisible({ timeout: DRAFT_END_MS })
+    expect((await failed.count()) > 0 ? await failed.textContent() : null, "the draft ended in the dialog's error").toBeNull()
+    await expect(projectName()).toHaveText(DESCRIPTION, { timeout: 5_000 })
     await expect(await toolbarControl(page, 'world-layer-planned')).toHaveAttribute('aria-pressed', 'true')
     await closeMore(page)
     if (mode === 'webgl') {

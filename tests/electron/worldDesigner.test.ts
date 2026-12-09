@@ -237,6 +237,30 @@ describe('a draft never hangs before its agent runs (DSN-F1)', () => {
     expect(execFn).not.toHaveBeenCalled()
   })
 
+  it('a cancel while the design folder hangs ends the draft at once, before the run environment is asked', async () => {
+    const runEnv = vi.fn(async () => ({ env: {} }))
+    const { designer, execFn } = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv, makeDir: never, prepTimeoutMs: 60_000 })
+    const p = failure(designer.draft('A shop', 'draft:t6'))
+    await vi.waitFor(() => expect(designer.cancel('draft:t6')).toBe(true))
+    expect(await p).toBe(DESIGN_REPLACED)
+    expect(runEnv).not.toHaveBeenCalled()
+    expect(execFn).not.toHaveBeenCalled()
+  })
+
+  it('a cancel that lands between the folder and the run environment ends the draft without asking it', async () => {
+    const runEnv = vi.fn(never)
+    let cancelNow = (): void => undefined
+    const { designer, execFn } = setup(async () => okRes(reply('', DRAFT_OPS)), {
+      agent: () => { cancelNow(); return 'claude' }, runEnv, prepTimeoutMs: 60_000
+    })
+    cancelNow = () => { designer.cancel('draft:t7') }
+    const began = Date.now()
+    expect(await failure(designer.draft('A shop', 'draft:t7'))).toBe(DESIGN_REPLACED)
+    expect(Date.now() - began).toBeLessThan(5_000)
+    expect(runEnv).not.toHaveBeenCalled()
+    expect(execFn).not.toHaveBeenCalled()
+  })
+
   it('a run environment that answers in time is used, and one that fails in time still goes direct', async () => {
     const ok1 = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: async () => ({ env: { A: '1' } }), prepTimeoutMs: 5_000 })
     await ok1.designer.draft('A shop')
@@ -244,6 +268,10 @@ describe('a draft never hangs before its agent runs (DSN-F1)', () => {
     const direct = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: async () => { throw new Error('proxy down') }, prepTimeoutMs: 5_000 })
     await direct.designer.draft('A shop')
     expect((direct.execFn.mock.calls[0][0] as ExecRequest).env).toEqual({})
+    // One that throws before it returns a promise goes direct too, and leaves no deadline behind.
+    const thrown = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: (() => { throw new Error('no proxy') }) as never, prepTimeoutMs: 5_000 })
+    await thrown.designer.draft('A shop')
+    expect((thrown.execFn.mock.calls[0][0] as ExecRequest).env).toEqual({})
   })
 
   it('logs each step of a draft in order, with its time, and never the description', async () => {
