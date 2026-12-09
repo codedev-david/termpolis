@@ -30,9 +30,33 @@ import { test, expect, type ElectronApplication, type Page } from '@playwright/t
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
-import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { attachRendererLogOnFailure, rendererLog } from './helpers/rendererLog'
 
 attachRendererLogOnFailure()
+
+/**
+ * OF24-DOMFALLBACK: test 5 logs, on every run and whatever its outcome, which renderer the terminals were given
+ * (the renderer's "[webgl] terminals render on ..." lines) and whether the 3000 ms fallback to the DOM fired, so a
+ * run's p95 can be read against it. The failure-only renderer-log.txt never shows this for a passing run.
+ */
+const TYPING_TEST = '5. '
+let typingLogStart = 0
+// eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+test.beforeEach(({}, testInfo) => {
+  if (testInfo.title.startsWith(TYPING_TEST)) typingLogStart = rendererLog().length
+})
+// eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+test.afterEach(({}, testInfo) => {
+  if (!testInfo.title.startsWith(TYPING_TEST)) return
+  const lines = rendererLog()
+  const webgl = lines.map((line, i) => ({ line: line.replace(/\s+\([^()]*\.js:\d+\)$/, ''), during: i >= typingLogStart })).filter((x) => x.line.includes('[webgl]'))
+  const verdicts = webgl.filter((x) => x.line.includes('terminals render on'))
+  const last = verdicts.length ? verdicts[verdicts.length - 1].line : ''
+  const verdict = !last ? 'none' : last.includes('the WebGL canvas') ? 'canvas' : last.includes('no answer in') ? 'DOM-fallback' : 'DOM'
+  const fallback = verdicts.some((x) => x.line.includes('the DOM (no answer in'))
+  const list = webgl.map((x) => `${x.during ? '[during test 5] ' : ''}${x.line}`).join(' | ')
+  console.log(`[typing while compiling, webgl] status=${testInfo.status} verdict=${verdict} domFallback=${fallback ? 'yes' : 'no'} (${webgl.length} [webgl] lines since the file began): ${list || 'none'}`)
+})
 
 let app: ElectronApplication
 let page: Page
