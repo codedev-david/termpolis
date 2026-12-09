@@ -1214,7 +1214,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(picks(['a', 'b'])).toEqual(all)
   })
 
-  it('a draw that throws partway leaves no district box, neither the last world\'s height nor a NaN one', () => {
+  it('a draw that throws partway leaves the world shown as it was, its own district boxes: neither the last world\'s height under the next districts nor a NaN one', () => {
     const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true })
     boxCanvas(r.canvas, 800, 600)
     const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12)]
@@ -1233,7 +1233,11 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(() => r.draw({ districts: next, buildings: [bldg('x', [0, 0, 0], { floors: 2, height: 4 })], conduits: [], orbs: [] }, text, false)).toThrow('no names')
     armed = false
     expect(r.drawnCounts().tier).toBe('districts')
-    expect(r.drawnCounts().districtBoxes).toEqual([])
+    // The next world is built off the scene and swapped in whole (DRAG-RESID): one that throws leaves the world shown
+    // whole as it was (a draw in place left none), so its districts and boxes are its own, not the next world's.
+    const kept = r.drawnCounts().districtBoxes
+    expect(kept.map((d) => d.id)).toEqual(['a', 'b'])
+    for (const d of kept) for (const v of d.box ?? [NaN]) expect(Number.isFinite(v)).toBe(true)
     // A whole draw after it gives every district its box again.
     r.draw({ districts: next, buildings: [bldg('x', [0, 0, 0], { floors: 2, height: 4 })], conduits: [], orbs: [] }, emptyText(), false)
     frames.step()
