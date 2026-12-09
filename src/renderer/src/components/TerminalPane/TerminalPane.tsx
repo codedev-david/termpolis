@@ -82,6 +82,7 @@ import { hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
 import { setRouteHome, pickRouteModel, modelName, PROXY_PICKABLE, type RouteModel } from '../../lib/messageRoute'
+import { resyncViewportScroll } from './viewportResync'
 
 interface Props {
   terminalId: string
@@ -2285,6 +2286,17 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       }, 0)
     }
   }, [isVisible, terminalId])
+
+  // Shown in a new place (a keep-alive slot took the pane: back from Settings, or another view): the move reset xterm's
+  // scroll element to the top without xterm knowing, so it is put back where the buffer is before the next wheel turn.
+  // Once per placement, when the pane is on screen; the mount's own placement needs nothing.
+  const syncedPlacementRef = useRef(placement)
+  useEffect(() => {
+    if (!isVisible || syncedPlacementRef.current === placement) return
+    syncedPlacementRef.current = placement
+    const term = termRef.current
+    if (term) resyncViewportScroll(term)
+  }, [placement, isVisible])
 
   // Declared after the mount effect on purpose: registration has to exist before the
   // first visibility report, and React runs effects in declaration order.

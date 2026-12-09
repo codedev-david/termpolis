@@ -323,6 +323,50 @@ describe('App keep-alive: a pane is moved between views, never rebuilt (TYPEP95-
     expect(h.resizes.filter((r) => r.parked)).toEqual([])
   })
 
+  // KEEPSCROLL: moving the pane resets its scroll element's offset in a browser (not in jsdom), so the pane makes xterm
+  // write it again on every new placement, once it is on screen; the e2e terminal-keepalive-scroll shows the wheel jump.
+  it('a pane shown in a new place has xterm put its scroll offset back, at the line it showed', async () => {
+    render(<App />)
+    await settle(50)
+    await act(async () => {
+      useTerminalStore.setState({
+        terminals: [terminal('t1'), terminal('t2')] as never,
+        activeTerminalId: 't1', viewMode: 'tabs', paneTree: null, showSettings: false,
+      })
+    })
+    await settle()
+    const t1 = h.terms.find((t) => paneOf('t1')?.contains(t.element ?? null))!
+    const t2 = h.terms.find((t) => paneOf('t2')?.contains(t.element ?? null))!
+    await new Promise<void>((resolve) => t1.write(Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\r\n'), resolve))
+    await new Promise<void>((resolve) => t2.write(Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\r\n'), resolve))
+    const scrolled: Record<string, number[]> = { t1: [], t2: [] }
+    for (const [id, t] of [['t1', t1], ['t2', t2]] as const) {
+      const orig = t.scrollLines.bind(t)
+      t.scrollLines = (n: number) => { scrolled[id].push(n); orig(n) }
+    }
+    const bottom = t1.buffer.active.baseY
+    expect(bottom).toBeGreaterThan(0)
+
+    await act(async () => { useTerminalStore.getState().setShowSettings(true) })
+    await settle()
+    expect.soft(scrolled).toEqual({ t1: [], t2: [] }) // parked: nothing on screen to put back
+    await act(async () => { useTerminalStore.getState().setShowSettings(false) })
+    await settle()
+    // t1 is on screen in its new slot: one line up and back, still at the bottom. t2 is hidden behind it: not yet.
+    expect.soft(scrolled).toEqual({ t1: [-1, 1], t2: [] })
+    expect.soft(t1.buffer.active.viewportY).toBe(bottom)
+
+    // t2 shown in the slot it took while hidden: put back then, once; t1 hidden again does nothing.
+    await act(async () => { useTerminalStore.getState().setActiveTerminal('t2') })
+    await settle()
+    expect.soft(scrolled).toEqual({ t1: [-1, 1], t2: [-1, 1] })
+    expect.soft(t2.buffer.active.viewportY).toBe(t2.buffer.active.baseY)
+    // Shown again in the same place: no move, nothing to put back.
+    await act(async () => { useTerminalStore.getState().setActiveTerminal('t1') })
+    await settle()
+    expect.soft(scrolled).toEqual({ t1: [-1, 1], t2: [-1, 1] })
+  })
+
   it('closing a terminal unmounts its pane, gives up its lease and removes its host', async () => {
     render(<App />)
     await settle(50)
