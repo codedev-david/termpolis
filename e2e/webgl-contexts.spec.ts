@@ -143,6 +143,27 @@ async function toSplit(page: Page): Promise<void> {
   await expect(page.locator('button[title="Tab View"]').first()).toBeVisible()
 }
 
+/**
+ * Holds every animation frame callback of the page back by ms (in the order they were asked for), until releaseFrames: a
+ * frame that stalls. xterm syncs its scroll area, and draws, in animation frames.
+ */
+async function holdFrames(page: Page, ms: number): Promise<void> {
+  await page.evaluate((delay) => {
+    const w = window as unknown as { requestAnimationFrame: typeof requestAnimationFrame; __frameReal?: typeof requestAnimationFrame }
+    if (w.__frameReal) return
+    const real = w.requestAnimationFrame.bind(window)
+    w.__frameReal = real
+    w.requestAnimationFrame = (cb) => real(() => { setTimeout(() => cb(performance.now()), delay) })
+  }, ms)
+}
+
+async function releaseFrames(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { requestAnimationFrame: typeof requestAnimationFrame; __frameReal?: typeof requestAnimationFrame }
+    if (w.__frameReal) { w.requestAnimationFrame = w.__frameReal; delete w.__frameReal }
+  })
+}
+
 /** True when the pane draws with the DOM renderer: its rows are in the page with text in them. */
 async function onDom(page: Page, id: string): Promise<boolean> {
   return page.evaluate((tid) => {
@@ -454,8 +475,11 @@ test.describe('WebGL contexts', () => {
     await expectLedgerMatches(page)
   })
 
-  test('soak: a pane types, scrolls and selects on WebGL, and still does after a context lost and restored and after one lost for good', async () => {
-    const { page, pageErrors } = await launch('soak', { terminals: 2 })
+  // The soak runs twice: as it is, and with every animation frame from the output of round 4 held back (stallMs), the
+  // slow frame a new context's first draws can make on a software GPU. Its scroll position is read only once the frame
+  // that syncs xterm's scroll area has run.
+  const soak = async (name: string, stallMs: number): Promise<void> => {
+    const { page, pageErrors } = await launch(name, { terminals: 2 })
     const ids = await activateWorkspace(page, 2)
     await toSplit(page)
     await expect.poll(async () => (await glPanes(page)).length, { timeout: 20_000 }).toBe(2)
@@ -474,10 +498,12 @@ test.describe('WebGL contexts', () => {
       await page.waitForTimeout(300)
       const rows = SHELL === 'bash' ? `for i in $(seq 1 150); do echo soak${r}_row_$i; done` : `1..150 | % { "soak${r}_row_$_" }`
       await page.keyboard.type(rows, { delay: 5 })
+      if (stallMs > 0 && r === 4) await holdFrames(page, stallMs)
       await page.keyboard.press('Enter')
       await expect.poll(() => terminalText(page, target), { message: `round ${r}: the shell's output came back`, timeout: 30_000 }).toContain(`soak${r}_row_150`)
       await page.waitForTimeout(300)
       const bottom = await viewport.evaluate((el) => el.scrollTop)
+      await releaseFrames(page)
       expect(bottom, `round ${r}: there is scrollback to scroll`).toBeGreaterThan(0)
       const box = (await pane.locator('.xterm-screen').first().boundingBox())!
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
@@ -516,6 +542,14 @@ test.describe('WebGL contexts', () => {
     expect(evictions(await readContexts(page))).toEqual([])
     await expectLedgerMatches(page)
     expect(pageErrors, pageErrors.join('\n---\n')).toEqual([])
+  }
+
+  test('soak: a pane types, scrolls and selects on WebGL, and still does after a context lost and restored and after one lost for good', async () => {
+    await soak('soak', 0)
+  })
+
+  test('soak with the frames of round 4 held back 700 ms: the scroll position is read once the frame that syncs it has run', async () => {
+    await soak('soak-held', 700)
   })
 
   test('R4: the map whose context is lost for good is not stranded: after the 2.5 s wait it draws in 3D again on a new context', async () => {
