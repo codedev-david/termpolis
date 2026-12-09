@@ -16,8 +16,11 @@ let clock: number
 const noteById = vi.fn(async (_id: string) => ({ content: NOTE, ts: 2_000 }))
 const ready = vi.fn(async (_a: string | undefined) => ({ ok: true as const }))
 
+const made: Array<ReturnType<typeof createRelayMain>> = []
 function mk(extra: Partial<Parameters<typeof createRelayMain>[0]> = {}) {
-  return createRelayMain({ dir: join(dir, 'pending'), noteById, ready, now: () => clock, logFile: join(dir, 'relay-log.jsonl'), ...extra })
+  const m = createRelayMain({ dir: join(dir, 'pending'), noteById, ready, now: () => clock, logFile: join(dir, 'relay-log.jsonl'), ...extra })
+  made.push(m)
+  return m
 }
 const jl = (...o: unknown[]): string => o.map((x) => `${JSON.stringify(x)}\n`).join('')
 const req = (id: string, input: number, output = 1): unknown => ({ type: 'assistant', message: { id, stop_reason: 'end_turn', usage: { input_tokens: input, output_tokens: output } } })
@@ -32,7 +35,11 @@ beforeEach(() => {
   noteById.mockClear()
   ready.mockClear()
 })
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+// The fired-sessions save runs in the background (a new relay-fired.json): the folder goes only after it, or macOS answers ENOTEMPTY.
+afterEach(async () => {
+  await Promise.all(made.splice(0).map((m) => m.settled()))
+  rmSync(dir, { recursive: true, force: true })
+})
 
 describe('panes and the clean-point check', () => {
   it('a pane with no transcript named is unknown, and unknown is busy', async () => {
@@ -403,6 +410,17 @@ describe('the context trigger', () => {
     expect(sent).toHaveLength(1)
   })
 
+  it('settled() resolves once the background save of the fired sessions is on disk', async () => {
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), turn('m1', AT)))
+    const m = mk({ send })
+    await m.settled() // nothing to wait for yet
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.contextTick()).toHaveLength(1)
+    await m.settled()
+    expect(JSON.parse(readFileSync(join(dir, 'relay-fired.json'), 'utf8'))).toEqual({ fired: ['sid-1'] })
+  })
+
   it('a pane with no transcript named, or one that cannot be read, starts nothing; with no sender it is only returned', async () => {
     expect(await mk({ send }).contextTick()).toEqual([])
     const f = join(dir, 'sid-1.jsonl')
@@ -517,6 +535,27 @@ describe('the context trigger', () => {
     expect(ticks).toHaveLength(4)
     expect(fired).toEqual(['term-a', 'term-b', 'term-c'])
     expect(sent).toHaveLength(3)
+  })
+
+  it('RELAYFIX A11: a pane the rest of the budget cut short starts the next check, so a long line behind a busy pane is passed', async () => {
+    const filler = `${JSON.stringify({ type: 'progress', data: 'x'.repeat(1_000) })}\n`
+    // Pane a writes almost a whole budget of new lines before every check; pane b has one line longer than what is left.
+    const busy = Buffer.from(filler.repeat(Math.floor((CONTEXT_TICK_BYTES - 200) / filler.length)))
+    const fb = join(dir, 'sid-b.jsonl')
+    writeFileSync(fb, jl({ type: 'progress', data: 'y'.repeat(2_000) }, turn('m-b', AT)))
+    const reads: Array<{ file: string; max: number }> = []
+    const read = async (file: string, from: number, max: number): Promise<Buffer | null> => {
+      reads.push({ file: basename(file), max })
+      return basename(file) === 'sid-a.jsonl' ? busy.subarray(0, max) : readFrom(file, from, max)
+    }
+    const m = mk({ send, probeRead: read })
+    m.noteTranscript('term-a', 'sid-a', join(dir, 'sid-a.jsonl'))
+    m.noteTranscript('term-b', 'sid-b', fb)
+    const fired: string[] = []
+    for (let i = 0; i < 4 && fired.length === 0; i++) fired.push(...(await m.contextTick()).map((t) => t.terminalId))
+    expect(fired).toEqual(['term-b'])
+    // b was cut short once, then read first with the whole budget.
+    expect(reads.filter((r) => r.file === 'sid-b.jsonl').map((r) => r.max)).toEqual([CONTEXT_TICK_BYTES - busy.length, CONTEXT_TICK_BYTES])
   })
 
   it('a pane whose Claude moves to a new session goes to the end of the round, and is read from its start', async () => {

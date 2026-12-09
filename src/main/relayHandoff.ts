@@ -90,6 +90,32 @@ export async function dropPending(dir: string, terminalId: string): Promise<void
   await drop(mine.filter((n) => n.endsWith('.json.claim')))
 }
 
+/** The names createPending and consumePending make: a note, its claim, and a note still being written. */
+const PENDING_FILE = /^[\w-]{1,128}\.[0-9a-f]{32}\.json(?:\.claim|\.tmp-[0-9a-f]{8})?$/
+
+/**
+ * RELAYFIX (1.65.2): a crash leaves notes nobody will claim, claims nobody will release and half-written files. Once at
+ * start, every one of those older than a note's life is removed. Only files named like pending notes are looked at, by
+ * their own entry (lstat), so a link or a folder with such a name is left alone and nothing outside `dir` is followed.
+ * The age is the file's modified time; a time ahead of the clock is not old. Resolves with how many were removed.
+ */
+export async function sweepPending(dir: string, now: number = Date.now()): Promise<number> {
+  let names: string[] = []
+  try { names = await fsp.readdir(dir) } catch { return 0 }
+  let removed = 0
+  for (const n of names) {
+    if (!PENDING_FILE.test(n)) continue
+    const file = join(dir, n)
+    try {
+      const st = await fsp.lstat(file)
+      if (!st.isFile() || !(now - st.mtimeMs > PENDING_TTL_MS)) continue
+      await fsp.rm(file, { force: true })
+      removed += 1
+    } catch { /* gone already, or busy: the next start tries again */ }
+  }
+  return removed
+}
+
 /**
  * Every file operation a claim makes. The app always uses the real ones; relayHandoff.test.ts passes its own to
  * model a filesystem that picks no winner (OF-2).
@@ -183,7 +209,8 @@ export function receiptFrom(jsonl: string, nonce: string, marker: string): Recei
     try { o = JSON.parse(line) } catch { continue }
     if (!r.sessionId && typeof o.sessionId === 'string') r.sessionId = o.sessionId
     const a = o.attachment
-    if (!r.delivered && o.type === 'attachment' && a?.type === 'hook_additional_context' && a.hookEvent === 'SessionStart') {
+    // RELAYFIX (1.65.2): or in its first prompt's context, when the SessionStart hook gave up first (relayService late).
+    if (!r.delivered && o.type === 'attachment' && a?.type === 'hook_additional_context' && (a.hookEvent === 'SessionStart' || a.hookEvent === 'UserPromptSubmit')) {
       const text = textOf(a.content)
       if (text.includes(marker) && text.includes(`relay ${nonce}`)) r.delivered = true
     }
