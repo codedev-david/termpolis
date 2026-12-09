@@ -342,6 +342,7 @@ vi.mock('../../src/main/swarmMemory', () => ({
 vi.mock('../../src/main/memoryClient', () => ({
   memoryNoteById: H.memoryNoteById,
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   setMemoryHostSpawner: vi.fn(),
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),

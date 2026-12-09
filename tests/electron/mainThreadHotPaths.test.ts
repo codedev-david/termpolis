@@ -46,6 +46,8 @@ vi.mock('electron', () => {
   const webContents = {
     send: vi.fn((channel: string, ...args: any[]) => { H.sent.push({ channel, args }) }),
     executeJavaScript: vi.fn(), setWindowOpenHandler: vi.fn(), on: vi.fn(),
+    // 1.65.0: the helper processes start on the window's first signal. The page is "up" at once here.
+    once: vi.fn((ev: string, cb: () => void) => { if (ev === 'dom-ready') cb() }),
     session: { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() },
   }
   const win = {
@@ -131,6 +133,7 @@ vi.mock('../../src/main/memoryClient', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   // The host is never started: its client answers from the in-process store, which this test does not touch.
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   stopMemoryHost: vi.fn(),
   setMemoryHostSpawner: vi.fn(),
 }))

@@ -59,6 +59,8 @@ test('the splash is up at launch, goes by itself once the session loads, and the
   // The entry script puts it up before the page's DOMContentLoaded, and it stays at least 0.9 s.
   await expect(page.locator(SPLASH)).toBeAttached({ timeout: 5_000 })
   await expect(page.locator(SPLASH)).toContainText('Taking longer than usual', { useInnerText: false })
+  // 1.65.0: the "loading" line is in it from the start, shown once the name card has had its moment.
+  await expect(page.locator(SPLASH)).toContainText('Termpolis loading', { useInnerText: false })
   // No click, no key: the app's session arrives and the splash fades out (30 s is its hard cap).
   await expect(page.locator(SPLASH)).toHaveCount(0, { timeout: 30_000 })
   // A fresh profile shows the tour, under the splash all along; its first click is the tour's own.

@@ -134,6 +134,12 @@ let transport: MemoryHostTransport | null = null
 let mode: Mode = 'unstarted'
 let initParams: HostInitMsg | null = null
 let readyPromise: Promise<void> | null = null
+// 1.65.0: the app announces the start at launch and makes it once the window has painted. A call made in between waits
+// for the start (then for the host, as any call does) instead of rejecting as if nothing would ever start the store.
+let announced: { promise: Promise<void>; resolve: () => void } | null = null
+// The longest a call waits for that start. The app makes it within its own 30 s fallback; this only bounds a launch that
+// failed before it could, so a memory call then rejects as it always did instead of hanging until quit.
+const ANNOUNCED_START_WAIT_MS = 60_000
 let nextId = 1
 const pending = new Map<number, Pending>()
 const restartTimes: number[] = []
@@ -210,6 +216,7 @@ export function setMemoryStoreSizeProbe(fn: StoreSizeProbe | null): void {
 
 /** @internal test-only — tear the client back down to a virgin module. */
 export function _resetMemoryClientForTests(): void {
+  releaseAnnouncedStart()
   try { transport?.kill() } catch { /* already gone */ }
   for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('memory client reset')) }
   pending.clear()
@@ -686,6 +693,14 @@ async function spawnAndInit(opts: SpawnOptions = {}): Promise<void> {
  * the child cannot serve: this resolves 'unavailable' and the child is retried in the background.
  */
 export async function startMemoryHost(opts: StartMemoryHostOptions): Promise<Mode> {
+  // Whatever happens below, even a throw before the spawn (the key read, the OS encryption probe), the calls that waited
+  // for this start are let go: they then answer as calls to an unstarted client do, never hang.
+  // Only the gate this start was announced by: a start that finishes late must not release a later announcement's.
+  const gate = announced
+  try { return await startMemoryHostOnce(opts) } finally { if (gate && announced === gate) releaseAnnouncedStart() }
+}
+
+async function startMemoryHostOnce(opts: StartMemoryHostOptions): Promise<Mode> {
   if (stopped) return mode
   const userDataPath = opts.userDataPath
   const syncDir = opts.syncDir ?? null
@@ -726,6 +741,8 @@ export async function startMemoryHost(opts: StartMemoryHostOptions): Promise<Mod
     abandonChild()
     await fallBack(`could not start the memory host: ${(err as Error)?.message}`)
   })
+  // Calls that waited for the start now wait on readyPromise, which is set.
+  releaseAnnouncedStart()
   try { await readyPromise } catch { /* fallBack does not throw; the mode below says what happened */ }
   // Resolve only once the size is known (or was given up on after 3 s): the first failure is then judged
   // without waiting for the disk. Nothing depends on this promise (calls wait on readyPromise, and the
@@ -736,11 +753,39 @@ export async function startMemoryHost(opts: StartMemoryHostOptions): Promise<Mod
 }
 
 /**
+ * The app will call startMemoryHost() shortly (1.65.0: once the window has painted, so the host's process start never
+ * queues ahead of the window's). Until it does, calls wait for it instead of rejecting. A no-op once started or stopped.
+ */
+export function announceMemoryHostStart(): void {
+  if (announced || readyPromise || stopped || mode !== 'unstarted') return
+  let resolve!: () => void
+  const promise = new Promise<void>((r) => { resolve = r })
+  announced = { promise, resolve }
+}
+
+function waitForAnnouncedStart(started: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const capped = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ANNOUNCED_START_WAIT_MS)
+    ;(timer as { unref?: () => void }).unref?.()
+  })
+  return Promise.race([started, capped]).finally(() => clearTimeout(timer))
+}
+
+function releaseAnnouncedStart(): void {
+  const a = announced
+  announced = null
+  a?.resolve()
+}
+
+/**
  * Stop the child (app shutdown). The store is already durable on disk. Final: the app is quitting,
  * so a host that is still starting, or one that exits after this, is never replaced.
  */
 export function stopMemoryHost(): void {
   stopped = true
+  // A call still waiting for a start that will never come now rejects, as any call after the stop does.
+  releaseAnnouncedStart()
   // v1.54.5: a pending retry must not start a child in the middle of the quit, and the panel's record
   // must not outlive the thing it describes.
   clearRetryTimer()
@@ -778,6 +823,8 @@ async function call<T>(fn: string, args: unknown[] = []): Promise<T> {
   // Order matters and the two states are distinguishable: a client that was never started (or was
   // stopped) has readyPromise === null and still rejects, which is what keeps a call from silently
   // falling through to an uninitialised in-process store and answering "you have no memories".
+  // 1.65.0: announced but not made yet (the window has not painted): wait for the start itself first.
+  if (!readyPromise && announced && mode === 'unstarted') await waitForAnnouncedStart(announced.promise)
   if (readyPromise) { try { await readyPromise } catch { /* handled — mode is now inproc */ } }
   if (mode === 'unstarted') {
     throw new Error(`memory client: startMemoryHost() has not been called (fn "${fn}")`)

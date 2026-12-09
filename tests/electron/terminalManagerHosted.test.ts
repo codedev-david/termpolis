@@ -259,3 +259,160 @@ describe('terminalManager: the direct typing line (1.61.0)', () => {
     expect((host.sent.at(-1) as Extract<PtyHostRequest, { kind: 'spawn' }>).direct).toEqual({ id: 'd3', base: 0, until: 5000 })
   })
 })
+
+describe('terminalManager: a terminal asked for while the pty host is starting waits for it (1.65.0)', () => {
+  /** The host wired but not started yet: what the app has between whenReady and the window's first signal. */
+  function hostWired() {
+    let onMsg: ((m: PtyHostReply) => void) | null = null
+    let onExit: ((c: number) => void) | null = null
+    const sent: PtyHostRequest[] = []
+    const t = {
+      postMessage: vi.fn((m: PtyHostRequest) => { sent.push(m) }),
+      onMessage: (cb: (m: PtyHostReply) => void) => { onMsg = cb },
+      onExit: (cb: (c: number) => void) => { onExit = cb },
+      kill: vi.fn(),
+    }
+    client.setPtyHostSpawner(() => t)
+    return {
+      sent,
+      start: () => client.startPtyHost({}),
+      reply: (m: PtyHostReply) => onMsg!(m),
+      die: (c: number) => onExit!(c),
+    }
+  }
+
+  /** node-pty's pty, for a terminal that ends up in main. */
+  function mainPty() {
+    const p = {
+      pid: 4242,
+      process: 'cmd.exe',
+      write: vi.fn(),
+      resize: vi.fn(),
+      kill: vi.fn(),
+      onData: vi.fn(() => ({ dispose() {} })),
+      onExit: vi.fn(() => ({ dispose() {} })),
+    }
+    h.spawn.mockImplementationOnce((() => p) as never)
+    return p
+  }
+
+  it('waits instead of opening in main, keeps what is typed meanwhile, and opens in the host once it is ready', async () => {
+    const host = hostWired()
+    let settled = false
+    const started = tm.spawnTerminal('w1', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
+    void started.then(() => { settled = true }, () => { settled = true })
+    tm.writeToTerminal('w1', 'dir\r')
+    tm.writeToTerminal('w1', 'own', true)
+    tm.resizeTerminal('w1', 100, 30)
+    tm.resizeTerminal('w1', 120, 40) // the last size wins
+    await flush()
+    expect(h.spawn).not.toHaveBeenCalled()
+    expect(host.sent).toEqual([])
+    expect(settled).toBe(false)
+    expect(tm.getTerminalSize('w1')).toBeNull()
+    host.start()
+    host.reply({ kind: 'ready' })
+    await flush()
+    const spawn = host.sent[0] as Extract<PtyHostRequest, { kind: 'spawn' }>
+    expect(spawn.kind).toBe('spawn')
+    expect(host.sent.slice(1)).toEqual([
+      { kind: 'write', key: spawn.key, data: 'dir\r' },
+      { kind: 'write', key: spawn.key, data: 'own' },
+      { kind: 'resize', key: spawn.key, cols: 120, rows: 40 },
+    ])
+    expect(tm.getTerminalSize('w1')).toEqual({ cols: 120, rows: 40 })
+    host.reply({ kind: 'spawned', key: spawn.key, pid: 901 })
+    await started
+    expect(tm.getTerminalPid('w1')).toBe(901)
+    expect(h.spawn).not.toHaveBeenCalled()
+  })
+
+  it('a host not ready in time: the terminal opens in main after the wait, with what was typed meanwhile', async () => {
+    vi.useFakeTimers()
+    try {
+      hostWired()
+      const p = mainPty()
+      const started = tm.spawnTerminal('w2', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
+      tm.writeToTerminal('w2', 'echo hi\r')
+      await vi.advanceTimersByTimeAsync(client.SPAWN_WAIT_MS - 1)
+      expect(h.spawn).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await started
+      expect(h.spawn).toHaveBeenCalledTimes(1)
+      expect(p.write).toHaveBeenCalledWith('echo hi\r')
+      expect(tm.getTerminalPid('w2')).toBe(4242)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a host that goes down while a terminal waits: it opens in main at once', async () => {
+    const host = hostWired()
+    const p = mainPty()
+    host.start()
+    const started = tm.spawnTerminal('w3', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
+    await flush()
+    expect(h.spawn).not.toHaveBeenCalled()
+    host.die(3)
+    await started
+    expect(h.spawn).toHaveBeenCalledTimes(1)
+    tm.resizeTerminal('w3', 90, 20)
+    expect(p.resize).toHaveBeenCalledWith(90, 20)
+  })
+
+  it('a spawn in main that fails after the wait rejects as it always has', async () => {
+    const host = hostWired()
+    host.start()
+    const started = tm.spawnTerminal('w4', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
+    host.die(1)
+    await expect(started).rejects.toThrow('Failed to open terminal')
+  })
+
+  it('a terminal closed while it waits never starts a shell, and the app quitting closes every waiting one', async () => {
+    const host = hostWired()
+    const onExit = vi.fn()
+    const a = tm.spawnTerminal('w5', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, onExit, PREP)
+    const b = tm.spawnTerminal('w6', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, onExit, PREP)
+    tm.killTerminal('w5')
+    tm.killAll()
+    host.start()
+    host.reply({ kind: 'ready' })
+    await expect(a).resolves.toBeUndefined()
+    await expect(b).resolves.toBeUndefined()
+    expect(host.sent).toEqual([])
+    expect(h.spawn).not.toHaveBeenCalled()
+    expect(onExit).not.toHaveBeenCalled()
+    expect(tm.runningShellCount()).toBe(0)
+  })
+
+  it('a second ask under the same id while the first waits: both open, each settles its own wait', async () => {
+    const host = hostWired()
+    const a = tm.spawnTerminal('w7', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
+    const b = tm.spawnTerminal('w7', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
+    host.start()
+    host.reply({ kind: 'ready' })
+    await flush()
+    const spawns = host.sent.filter((m) => m.kind === 'spawn') as Array<{ key: number }>
+    expect(spawns).toHaveLength(2)
+    for (const s of spawns) host.reply({ kind: 'spawned', key: s.key, pid: 10 + s.key })
+    await Promise.all([a, b])
+  })
+
+  it('off Windows a wired host is never waited for', () => {
+    hostWired()
+    setPlatform('linux')
+    expect(() => tm.spawnTerminal('w8', '/bin/bash', '/tmp', vi.fn(), undefined, undefined, undefined, PREP)).toThrow('Failed to open terminal')
+    expect(h.spawn).toHaveBeenCalledTimes(1)
+  })
+
+  it('with the kill switch on, a wired host is not waited for', () => {
+    hostWired()
+    process.env.TERMPOLIS_NO_PTY_HOST = '1'
+    try {
+      expect(() => tm.spawnTerminal('w9', 'cmd.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)).toThrow('Failed to open terminal')
+      expect(h.spawn).toHaveBeenCalledTimes(1)
+    } finally {
+      delete process.env.TERMPOLIS_NO_PTY_HOST
+    }
+  })
+})

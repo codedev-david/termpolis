@@ -188,6 +188,8 @@ const M = vi.hoisted(() => ({
   isProxyEnabled: vi.fn(() => true),
   isProxyStarted: vi.fn(() => false),
   isProxyHealthy: vi.fn(() => true),
+  whenProxyAnswered: vi.fn(async (_ms: number) => {}),
+  abandonProxyStart: vi.fn(),
   userRoutingVar: vi.fn((): string | null => null),
   getProxyMode: vi.fn(() => 'aggressive'),
   // mcp gateway
@@ -249,7 +251,16 @@ const M_startRun = (...a: unknown[]): unknown => M.wfStartRun(...a)
 // Electron
 // ---------------------------------------------------------------------------
 const ipcHandlers = new Map<string, Function>()
-const mockWebContents = { send: vi.fn(), executeJavaScript: vi.fn(), session: undefined }
+/** The window's once-listeners, by event: 1.65.0 starts the helper processes on the first of them. */
+const webContentsOnce = new Map<string, Array<() => void>>()
+const mockWebContents = {
+  send: vi.fn(), executeJavaScript: vi.fn(), session: undefined,
+  // 1.65.0: the helper processes start on the window's first signal. The page is "up" at once here.
+  once: vi.fn((ev: string, cb: () => void) => {
+    webContentsOnce.set(ev, [...(webContentsOnce.get(ev) ?? []), cb])
+    if (ev === 'dom-ready') cb()
+  }),
+}
 const mockMainWindow = {
   minimize: vi.fn(), maximize: vi.fn(), unmaximize: vi.fn(),
   isMaximized: vi.fn(() => false), isMinimized: vi.fn(() => false),
@@ -598,6 +609,7 @@ vi.mock('../../src/main/headroomProxy/proxySupervisor', () => ({
   setProxyRoute: M.setProxyRoute, setProxyAgentRoute: M.setProxyAgentRoute, onProxyAgentTask: M.onProxyAgentTask,
   setProxyCodexRoute: M.setProxyCodexRoute, onProxyCodexTurn: M.onProxyCodexTurn,
   forgetProxyCodexTerminal: M.forgetProxyCodexTerminal, codexProxyBaseUrl: M.codexProxyBaseUrl,
+  whenProxyAnswered: M.whenProxyAnswered, abandonProxyStart: M.abandonProxyStart,
 }))
 
 // ---- workflow ----
@@ -680,6 +692,7 @@ const MEMC = vi.hoisted(() => ({
   graphStats: vi.fn(() => ({})),
   graphRelationStats: vi.fn(() => ({})),
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   setMemoryHostSpawner: vi.fn(),
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
@@ -1114,6 +1127,23 @@ describe('tokenSavings IPC', () => {
     // no free port
     M.pickFreePort.mockResolvedValueOnce(0)
     await flip()
+    expect(M.startProxy).not.toHaveBeenCalled()
+  })
+
+  it('a start that does not happen says so, so no launch waits out the cap for it', async () => {
+    const flip = async () => { await invoke('tokenSavings:set-settings', { wireProxy: true }); await new Promise((r) => setTimeout(r, 0)) }
+    M.startProxy.mockClear(); M.abandonProxyStart.mockClear()
+    for (let i = 0; i < 3; i++) M.setHeadroomSettings.mockReturnValueOnce({ ...BASE_HR, wireProxy: true } as never)
+    M.pickFreePort.mockResolvedValueOnce(0)
+    await flip()
+    expect(M.abandonProxyStart).toHaveBeenCalledTimes(1)
+    M.pickFreePort.mockRejectedValueOnce(new Error('no ports'))
+    await flip()
+    expect(M.abandonProxyStart).toHaveBeenCalledTimes(2)
+    // started meanwhile by another flip: that child answers, nothing to abandon
+    M.pickFreePort.mockResolvedValueOnce(51237); M.isProxyStarted.mockReturnValueOnce(false).mockReturnValueOnce(true).mockReturnValueOnce(true)
+    await flip()
+    expect(M.abandonProxyStart).toHaveBeenCalledTimes(2)
     expect(M.startProxy).not.toHaveBeenCalled()
   })
 
@@ -2716,5 +2746,35 @@ describe('closing the last window, then quitting', () => {
     expect(M.stopLinkedHost).toHaveBeenCalledTimes(1)
     expect(M.stopRemoteBridgeHost).toHaveBeenCalledTimes(1)
     expect(app.quit).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('window first: the helper processes start after the window (1.65.0)', () => {
+  it('listens for the page coming up, failing to load and its process going, before the page is loaded', () => {
+    for (const ev of ['dom-ready', 'did-fail-load', 'render-process-gone']) expect(webContentsOnce.has(ev), ev).toBe(true)
+    // The first window's dom-ready listener goes on before its first load (a later window is another test's).
+    const calls = mockWebContents.once.mock.calls
+    const order = mockWebContents.once.mock.invocationCallOrder
+    const firstDomReady = order[calls.findIndex((c: unknown[]) => c[0] === 'dom-ready')]
+    const loadOrder = [...mockMainWindow.loadURL.mock.invocationCallOrder, ...mockMainWindow.loadFile.mock.invocationCallOrder]
+    expect(loadOrder.length).toBeGreaterThan(0)
+    expect(firstDomReady).toBeLessThan(Math.min(...loadOrder))
+  })
+
+  it('announces the memory host before it is made, so an early call waits instead of failing', () => {
+    expect(MEMC.announceMemoryHostStart).toHaveBeenCalled()
+    expect(MEMC.announceMemoryHostStart.mock.invocationCallOrder[0])
+      .toBeLessThan(MEMC.startMemoryHost.mock.invocationCallOrder[0])
+  })
+
+  it('a later signal (a failed load, the renderer gone, the first paint) starts nothing a second time', async () => {
+    const memory = MEMC.startMemoryHost.mock.calls.length
+    const bridge = M.startRemoteBridgeHost.mock.calls.length
+    for (const ev of ['did-fail-load', 'render-process-gone', 'dom-ready']) for (const cb of webContentsOnce.get(ev) ?? []) cb()
+    const painted = await ipcOn('startup:painted')
+    painted({}, { script: 1, paint: 2 })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(MEMC.startMemoryHost.mock.calls.length).toBe(memory)
+    expect(M.startRemoteBridgeHost.mock.calls.length).toBe(bridge)
   })
 })

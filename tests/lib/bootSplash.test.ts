@@ -3,6 +3,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import {
   showBootSplash, bootSplash, SPLASH_ID, HELD_MS, MIN_SHOWN_MS, HELD_MIN_SHOWN_MS, NOTE_AFTER_MS, HARD_CAP_MS, FADE_MS, NOTE_TEXT,
+  LOADING_AFTER_MS, LOADING_TEXT,
   type SplashClock,
 } from '../../src/renderer/src/lib/bootSplash'
 
@@ -34,6 +35,7 @@ function fakeClock() {
 const el = () => document.getElementById(SPLASH_ID)
 const noted = () => el()?.classList.contains('bs-noted') ?? false
 const opacity = () => el()?.style.opacity ?? null
+const loadingOn = () => el()?.classList.contains('bs-loading-on') ?? false
 
 beforeEach(() => { bootSplash()?.dismiss() })
 afterEach(() => { bootSplash()?.dismiss(); document.head.innerHTML = ''; document.body.innerHTML = '' })
@@ -50,7 +52,9 @@ describe('showBootSplash', () => {
     expect(imgs[1].getAttribute('srcset')).toMatch(/termpolis-tag@1x\.png 1x, .*termpolis-tag@2x\.png 2x/)
     expect(imgs.every((i) => i.alt === '' && i.draggable === false)).toBe(true)
     expect(root.querySelector('.bs-rule')).not.toBeNull()
-    expect(root.textContent).toBe(NOTE_TEXT)
+    expect(root.querySelector('.bs-loading')!.textContent).toBe(LOADING_TEXT)
+    expect(root.querySelector('.bs-note')!.textContent).toBe(NOTE_TEXT)
+    expect(root.textContent).toBe(LOADING_TEXT + NOTE_TEXT)
     expect(root.innerHTML.toLowerCase()).not.toContain('lumopolis')
     const css = document.head.querySelector('style')!.textContent!
     // A click lands on the splash (which then goes), not on a button it hides.
@@ -115,6 +119,56 @@ describe('showBootSplash', () => {
     expect(noted()).toBe(true)
   })
 
+  it('1.65.0: after the name card, "Termpolis loading…" shows until the app is ready, and goes with the splash', () => {
+    const clock = fakeClock()
+    const s = showBootSplash(300, document, clock)
+    // In the layout from the first frame, so the card never moves; only its class shows it.
+    expect(el()!.querySelector('.bs-loading')).not.toBeNull()
+    expect(loadingOn()).toBe(false)
+    clock.advance(LOADING_AFTER_MS - 1)
+    expect(loadingOn()).toBe(false)
+    clock.advance(1)
+    expect(loadingOn()).toBe(true)
+    // Stays through the wait, past the "taking longer" line.
+    clock.advance(NOTE_AFTER_MS)
+    expect(loadingOn()).toBe(true)
+    expect(noted()).toBe(true)
+    s.ready()
+    expect(loadingOn()).toBe(true)
+    clock.advance(0)
+    expect(opacity()).toBe('0')
+    clock.advance(FADE_MS)
+    expect(el()).toBeNull()
+    expect(clock.pending()).toBe(0)
+  })
+
+  it('an app ready before the name card has played never shows the loading line', () => {
+    const clock = fakeClock()
+    const s = showBootSplash(300, document, clock)
+    clock.advance(LOADING_AFTER_MS - 200)
+    s.ready()
+    clock.advance(200)
+    expect(loadingOn()).toBe(false)
+    clock.advance(MIN_SHOWN_MS)
+    expect(el()).toBeNull()
+  })
+
+  it('a held launch shows the loading line too, under the note', () => {
+    const clock = fakeClock()
+    showBootSplash(HELD_MS, document, clock)
+    expect(noted()).toBe(true)
+    expect(loadingOn()).toBe(false)
+    clock.advance(LOADING_AFTER_MS)
+    expect(loadingOn()).toBe(true)
+  })
+
+  it('the loading line is in the stylesheet, faded in, still under reduced motion', () => {
+    showBootSplash(300, document, fakeClock())
+    const css = document.head.querySelector('style')!.textContent!
+    expect(css).toMatch(/\.bs-loading-on \.bs-loading\{opacity:\.85/)
+    expect(css).toMatch(/\.bs-loading\{[^}]*opacity:0/)
+  })
+
   it('an app that is never ready: the backstop takes the splash away', () => {
     const clock = fakeClock()
     showBootSplash(300, document, clock)
@@ -140,7 +194,7 @@ describe('showBootSplash', () => {
     const s = showBootSplash(300, document, clock)
     s.ready()
     s.ready()
-    expect(clock.pending()).toBe(3) // the line, the backstop, one fade
+    expect(clock.pending()).toBe(4) // the line, the loading line, the backstop, one fade
     s.dismiss()
     expect(clock.pending()).toBe(0)
     s.ready()

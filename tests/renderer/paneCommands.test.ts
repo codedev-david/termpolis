@@ -61,6 +61,34 @@ describe('splitPane', () => {
   })
 })
 
+describe('splitPane keeps the list in the layout order (1.65.0)', () => {
+  const leaves = (n: any): string[] => n.type === 'terminal' ? [n.terminalId] : [...leaves(n.children[0]), ...leaves(n.children[1])]
+
+  it('the new terminal goes right after the one split, in the list as in the layout', async () => {
+    useTerminalStore.setState({
+      terminals: [{ ...base }, { ...base, id: 't2' }, { ...base, id: 'h', hidden: true }, { ...base, id: 't3' }] as any,
+      paneTree: { type: 'split', direction: 'vertical', ratio: 0.5, children: [
+        { type: 'terminal', terminalId: 't1' },
+        { type: 'split', direction: 'horizontal', ratio: 0.5, children: [{ type: 'terminal', terminalId: 't2' }, { type: 'terminal', terminalId: 't3' }] },
+      ] } as any,
+    })
+    const id = (await splitPane('t1', 'vertical'))!
+    const s = useTerminalStore.getState()
+    expect(s.terminals.map(t => t.id)).toEqual(['t1', id, 't2', 'h', 't3'])
+    expect(leaves(s.paneTree)).toEqual(s.terminals.filter(t => !t.hidden).map(t => t.id))
+  })
+
+  it('when the terminal split closed while the shell started, the new one goes at the end', async () => {
+    useTerminalStore.setState({ terminals: [{ ...base }, { ...base, id: 't2' }] as any })
+    createTerminal.mockImplementation(async () => {
+      useTerminalStore.setState(s => ({ terminals: s.terminals.filter(t => t.id !== 't1') }))
+      return { success: true }
+    })
+    const id = (await splitPane('t1', 'vertical'))!
+    expect(useTerminalStore.getState().terminals.map(t => t.id)).toEqual(['t2', id])
+  })
+})
+
 describe('splitActivePane', () => {
   it('splits the active terminal below (Split Down = horizontal)', async () => {
     const newId = await splitActivePane('horizontal')

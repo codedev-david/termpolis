@@ -25,6 +25,7 @@ import { registerShedTargets } from './shedRegistrations'
 import { homedir, release } from 'os'
 import { startShutdownTrace, describeInflight } from './shutdownTrace'
 import { createStartupTimer } from './startupTiming'
+import { createDeferredStart } from './deferredBoot'
 
 // e2e: remember where every in-flight request came from, so a quit that stalls on one can say so.
 if (process.env.NODE_ENV === 'test') startShutdownTrace()
@@ -32,6 +33,11 @@ if (process.env.NODE_ENV === 'test') startShutdownTrace()
 // One `[startup]` line per launch in app.log: where the time to the first painted frame went (startupTiming.ts).
 // `modules` is here, the first statement after every import has been evaluated.
 const startupTimer = createStartupTimer(() => process.uptime(), (line) => logToApp('info', 'main', [line]))
+// Window first (1.65.0, deferredBoot.ts): the helper processes start once the renderer shows it is running, so on a
+// laptop that holds every process start their starts never queue ahead of the window's own.
+// A renderer signal that lands during the quit (a page load aborted by the close, a renderer going with it) must not
+// start helpers the quit has just stopped: the remote bridge would come back, and each start is a held process launch.
+const deferredStart = createDeferredStart({ log: (line) => logToApp('info', 'main', [line]), blocked: () => appQuitting })
 startupTimer.mark('modules')
 
 // Force a stable app name. When launched via `electron out/main/index.js`
@@ -232,7 +238,7 @@ import { describeWireTier } from './headroom/wireTier'
 import { setCcrDir, ccrPut } from './headroom/ccrStore'
 import { summarizeUnifiedSavings } from './headroom/unifiedReceipt'
 import { summarizeElisionHealth } from './headroom/elisionHealth'
-import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setProxySpawner, createProxyTransport, pickFreePort, setProxyMode, setProxyThinkingCap, setProxyDecay, setProxyEnabled, isProxyEnabled, isProxyStarted, isProxyHealthy, userRoutingVar, getProxyMode, setAgentEnvReader, setProxyFirstSight, getProxyFirstSight, setProxyRoute, setProxyAgentRoute, onProxyAgentTask, onProxyCodexTurn, setProxyCodexRoute, forgetProxyCodexTerminal, codexProxyBaseUrl } from './headroomProxy/proxySupervisor'
+import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setProxySpawner, createProxyTransport, pickFreePort, setProxyMode, setProxyThinkingCap, setProxyDecay, setProxyEnabled, isProxyEnabled, isProxyStarted, isProxyHealthy, userRoutingVar, getProxyMode, setAgentEnvReader, setProxyFirstSight, getProxyFirstSight, setProxyRoute, setProxyAgentRoute, onProxyAgentTask, onProxyCodexTurn, setProxyCodexRoute, forgetProxyCodexTerminal, codexProxyBaseUrl, whenProxyAnswered, abandonProxyStart } from './headroomProxy/proxySupervisor'
 import { codexHomeRoutes } from './codexLaunch'
 import { readJsonObject } from './agentConfigIO'
 import { claudeLaunchEnv as buildClaudeLaunchEnv, withAutoSubagent, withRouteHeader } from './headroom/shapingEnv'
@@ -306,7 +312,7 @@ import { initRecallBench, loadBenchBaseline, saveBenchBaseline } from './recallB
 //
 // normalizeProjectSlug / projectKeyOf / entityDedupHash are pure string helpers and stay SYNC.
 import {
-  startMemoryHost, setMemoryHostSpawner, createMemoryHostTransport, stopMemoryHost, memoryHostMode, memoryHostPid,
+  startMemoryHost, announceMemoryHostStart, setMemoryHostSpawner, createMemoryHostTransport, stopMemoryHost, memoryHostMode, memoryHostPid,
   graphStats, graphRelationStats,
   memoryWrite, memorySearch, memoryRelated, memoryLink, memoryGraphQuery, memoryFeedback, memoryList, memoryCount, memoryClear, memoryKnownHashes, edgeKeysIncident, memoryStats, memoryDashboardStats, memoryGraphSample, memoryRecentActivity, embeddingsReady, memorySourceById, memoryDelete, consolidationCandidates, consolidationSimOf,
   memoryPatchProjects, normalizeProjectSlug, memoryLessons, memoryPruneCodePath, warmProbeEmbeddings, compactSelfShard,
@@ -766,7 +772,22 @@ import {
  *  it meanwhile, or the user may have switched it straight back off. */
 function ensureHeadroomProxy(): void {
   if (isProxyStarted()) return
-  void pickFreePort().then((port) => { if (port > 0 && !isProxyStarted() && isProxyEnabled()) startProxy({ port }) })
+  // A start that does not happen says so, or a launch waiting for the proxy's first answer would wait out its cap.
+  void pickFreePort().then((port) => {
+    if (port > 0 && !isProxyStarted() && isProxyEnabled()) startProxy({ port })
+    else if (!isProxyStarted()) abandonProxyStart()
+  }).catch(() => abandonProxyStart())
+}
+
+// 1.65.0: the proxy starts with the other helpers, after the window. A Claude or Codex terminal opened before the
+// proxy's first child has answered waits for that answer, so it is not launched direct for its whole life; at most
+// this long. Nothing waits when the proxy is switched off or the user's own environment routes Anthropic traffic.
+const PROXY_FIRST_ANSWER_WAIT_MS = 15_000
+async function awaitProxyFirstAnswer(): Promise<void> {
+  try {
+    if (!isProxyEnabled() || userRoutingVar()) return
+    await whenProxyAnswered(PROXY_FIRST_ANSWER_WAIT_MS)
+  } catch { /* a wait is never worth a failed launch */ }
 }
 
 // Load the window/taskbar icon from a Buffer. We previously used
@@ -884,6 +905,12 @@ function createWindow() {
   mainWindow.webContents?.once?.('did-finish-load', () => showLaunchBusy(false))
   mainWindow.webContents?.once?.('did-fail-load', () => showLaunchBusy(false))
   mainWindow.webContents?.once?.('render-process-gone', () => showLaunchBusy(false))
+  // The helper processes start once the page is up (dom-ready: the splash is on screen by then), or it painted, or it
+  // can't (failed, its process went), or the fallback timer ran out: whichever is first, once per launch.
+  mainWindow.webContents?.once?.('dom-ready', () => { deferredStart.trigger('dom-ready') })
+  mainWindow.webContents?.once?.('did-fail-load', () => { deferredStart.trigger('load-failed') })
+  mainWindow.webContents?.once?.('render-process-gone', () => { deferredStart.trigger('renderer-gone') })
+  deferredStart.arm()
   if (process.env['ELECTRON_RENDERER_URL']) {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
@@ -962,7 +989,8 @@ registerTerminalDataRouting(ipcMain)
 // ours (readSettings from the profile folder, not Termpolis's default Claude folder). No account = the
 // default folder, as before. A terminal moved to another sign-in LATER, by a typed line, keeps the env it
 // was created with: docs/DOCUMENTATION.md names that limit.
-const claudeLaunchEnv = (cwd: string, accountId?: unknown) => {
+const claudeLaunchEnv = async (cwd: string, accountId?: unknown) => {
+  await awaitProxyFirstAnswer()
   const paths = agentIntegrationPaths()
   const profileDir = accountId === undefined ? null : (resolveAccountTarget(paths, accountId).target?.dir ?? null)
   return buildClaudeLaunchEnv(cwd, {
@@ -1089,6 +1117,7 @@ ipcMain.handle('terminal:create', async (_, { id, shellType, cwd, extraPaths, cl
 async function codexLaunchUrl(id: unknown, accountId: unknown): Promise<string | null> {
   try {
     if (typeof id !== 'string' || getRouterMode() === 'off') return null
+    await awaitProxyFirstAnswer()
     const url = codexProxyBaseUrl(id)
     if (!url) return null
     const paths = agentIntegrationPaths()
@@ -3772,6 +3801,7 @@ ipcMain.handle('app-log:path', async () => ok(appLogFilePath()))
 ipcMain.on('startup:painted', (_e, report) => {
   startupTimer.painted(report)
   showLaunchBusy(false)
+  deferredStart.trigger('painted')
   // The persisted code graphs load now that the window is on screen, one file per turn (see initCodeGraph).
   void loadCodeGraphInBackground()
 })
@@ -3991,31 +4021,35 @@ if (!gotTheLock) {
     // Closing a terminal ends the process tree under its shell too (terminalTreeKill.ts): on Windows a taskkill /T
     // the proc host runs, on macOS and Linux the shell's process group. Quit keeps its own path (killAll).
     setTerminalTreeKiller(createTerminalTreeKiller())
-    // Windows: the terminal process host (ptyHost.ts), started now so it is ready (about 1.3 s) before most first
-    // terminals. Until it is, and if it ever dies, terminals open in this process as before. TERMPOLIS_NO_PTY_HOST=1: never.
+    // Windows: the terminal process host (ptyHost.ts). Wired now, started with the other helpers once the window is up
+    // (deferredBoot.ts, 1.65.0). A terminal asked for before it is ready waits for it (whenPtyHostReady); only a host
+    // that does not come up in time, or dies, sends terminals to this process. TERMPOLIS_NO_PTY_HOST=1: never.
     if (process.platform === 'win32') {
       setPtyHostSpawner(() => createPtyHostTransport())
-      startPtyHost()
+      deferredStart.run('the pty host', () => startPtyHost())
     }
-    // Warm the shell-PATH cache off-thread so the sync readers of it never fork a login shell.
-    // No-op on Windows, where PATH is global and the sync version short-circuits anyway.
-    void primeInteractiveShellPath()
-    // Same idea for the bundled-tools probe: spawnTerminal asks whether jq/yq/nano exist, and
-    // asking it there means three CreateProcess calls on the main thread while the user waits for
-    // the terminal to open. Answered here instead, long before the first terminal.
-    void primeBundledToolsCheck()
-    // Windows: node-pty's folder and the console-list helper script, found and written now, so the first submit to an agent
-    // and the first close of a terminal make no file call on this thread.
-    void primeShellAlone().catch(() => { /* the first ask finds out */ })
-    // The shells installed here, probed once (on the thread pool), so a workflow step that opens a terminal
-    // reads them from memory instead of probing the disk on the main thread.
-    void Promise.resolve().then(() => detectAvailableShells()).catch(() => { /* none found: the next terminal asks again */ })
-    // Refresh what each installed agent says its own models are, so the pickers offer
-    // today's list rather than whatever was hardcoded at release. Fire-and-forget and
-    // fully guarded: it reads Codex's own cache file and starts no agent CLI (Gemini's
-    // `agy models` waits for an explicit refresh), and every failure path leaves the
-    // previous cached list in place.
-    void primeModelCatalog()
+    // The primes below ask the proc host, whose first call forks it: they wait for the window too.
+    deferredStart.run('the start-up primes', () => {
+      // Warm the shell-PATH cache off-thread so the sync readers of it never fork a login shell.
+      // No-op on Windows, where PATH is global and the sync version short-circuits anyway.
+      void primeInteractiveShellPath()
+      // Same idea for the bundled-tools probe: spawnTerminal asks whether jq/yq/nano exist, and
+      // asking it there means three CreateProcess calls on the main thread while the user waits for
+      // the terminal to open. Answered here instead, long before the first terminal.
+      void primeBundledToolsCheck()
+      // Windows: node-pty's folder and the console-list helper script, found and written now, so the first submit to an agent
+      // and the first close of a terminal make no file call on this thread.
+      void primeShellAlone().catch(() => { /* the first ask finds out */ })
+      // The shells installed here, probed once (on the thread pool), so a workflow step that opens a terminal
+      // reads them from memory instead of probing the disk on the main thread.
+      void Promise.resolve().then(() => detectAvailableShells()).catch(() => { /* none found: the next terminal asks again */ })
+      // Refresh what each installed agent says its own models are, so the pickers offer
+      // today's list rather than whatever was hardcoded at release. Fire-and-forget and
+      // fully guarded: it reads Codex's own cache file and starts no agent CLI (Gemini's
+      // `agy models` waits for an explicit refresh), and every failure path leaves the
+      // previous cached list in place.
+      void primeModelCatalog()
+    })
 
     // null on Windows/Linux (custom title bar, no menu bar); a minimal app/edit/window role menu on
     // macOS, without which Cmd+Q and copy/paste in native inputs do not work. See appMenu.ts.
@@ -4061,14 +4095,17 @@ if (!gotTheLock) {
       // …and put back a pinned shortcut that was DELETED while the pin stayed (Defender's
       // quarantine of the unsigned v1.49.1 took it): the taskbar draws that pin blank, and no
       // reinstall writes it back. Never rejects.
-      const pinChecked = stampFile(join(app.getPath('userData'), 'taskbar-pin-check'), { readFileSync, writeFileSync })
-      void restoreVanishedTaskbarPin({
-        ...shortcuts,
-        pinPath: taskbarPinPath(process.env, join),
-        installStamp: exeInstallStamp(process.execPath, statSync),
-        readCheckedStamp: pinChecked.read,
-        writeCheckedStamp: pinChecked.write,
-        readPinRecord: () => readTaskbarPinRecord(execCaptureOffThread),
+      // After the window: reading the pin's record goes through the proc host, whose first call forks it.
+      deferredStart.run('the taskbar pin check', () => {
+        const pinChecked = stampFile(join(app.getPath('userData'), 'taskbar-pin-check'), { readFileSync, writeFileSync })
+        void restoreVanishedTaskbarPin({
+          ...shortcuts,
+          pinPath: taskbarPinPath(process.env, join),
+          installStamp: exeInstallStamp(process.execPath, statSync),
+          readCheckedStamp: pinChecked.read,
+          writeCheckedStamp: pinChecked.write,
+          readPinRecord: () => readTaskbarPinRecord(execCaptureOffThread),
+        })
       })
     }
 
@@ -4842,8 +4879,9 @@ async function semanticPoolOptions(
         logToApp('info', 'main', [describeWireTier(hs.mode, wireMode, hs.floorControl, getProxyFirstSight())])
       } catch { /* defaults hold */ }
       // Switched off → no child at all. Settings starts it the moment the user turns it back on.
-      if (getHeadroomSettings().wireProxy) ensureHeadroomProxy()
-    } catch { /* headroom proxy is best-effort; Claude launches direct */ }
+      // Its process starts with the other helpers, after the window; a Claude or Codex launch before then waits for its first answer.
+      deferredStart.run('the headroom proxy', () => { if (getHeadroomSettings().wireProxy) ensureHeadroomProxy(); else abandonProxyStart() })
+    } catch { abandonProxyStart() /* headroom proxy is best-effort; Claude launches direct */ }
 
     // ── The memory brain starts in ANOTHER PROCESS ────────────────────────────────────────────────
     // initSwarmMemory() blocked THIS thread for ~4,276 ms on a real 475 MB / 90,817-entry store —
@@ -4865,7 +4903,10 @@ async function semanticPoolOptions(
     let rerank = true
     try { rerank = getRerankSearch() } catch { /* the default: on */ }
     setMemoryHostSpawner(() => createMemoryHostTransport())
-    void startMemoryHost({
+    // 1.65.0: started with the other helpers once the window is up. Announced now, so a call made before that waits
+    // for the start instead of being refused.
+    announceMemoryHostStart()
+    deferredStart.run('the memory host', () => { void startMemoryHost({
       userDataPath: app.getPath('userData'),
       quantize,
       rerank,
@@ -4878,7 +4919,7 @@ async function semanticPoolOptions(
       else if (m === 'unstarted') { /* the app quit before the host came up: nothing to report */ }
       else if (m === 'unavailable') console.warn(`[termpolis][memory] UNAVAILABLE — the brain could not start and its store is too large to load on the main thread; retrying in the background (mode=${m})`)
       else console.warn(`[termpolis][memory] FALLBACK — the brain is running ON the main thread (mode=${m}); launch and typing will stall`)
-    })
+    }).catch((e) => console.error('[termpolis][memory] the brain could not start:', e)) })
     // Memory-at-rest secret scrub. Redact secrets BEFORE a memory is hashed, embedded, or
     // written to disk, so a key sitting in a transcript or an indexed source file never
     // lands in the brain — and can therefore never be recalled back into an agent's context
@@ -5496,8 +5537,8 @@ async function semanticPoolOptions(
         // is off in that run, and every channel and the agent tool say so.
         console.error(`[linked] failed to start: ${(e as Error).message}`)
       }
-      try {
-        startRemoteBridgeHost({
+      // Its process starts with the other helpers, after the window (deferredBoot.ts): at once when they already have.
+      deferredStart.run('the remote bridge', () => { try { startRemoteBridgeHost({
           userDataDir: app.getPath('userData'),
           mcpPort: boundPort,
           // Its own key, never on disk: the one in mcp-token is limited while a linked job runs.
@@ -5518,12 +5559,11 @@ async function semanticPoolOptions(
           // What a phone's list shows, so every badge on it stays current, not just the open one.
           listTerminalIds: () =>
             remoteTerminals.merge(loadSession().terminals.map(t => ({ id: t.id, name: t.name, shellType: t.shellType, cwd: t.cwd }))).map(t => t.id),
-        })
-      } catch (e) {
+        }) } catch (e) {
         // A wiring fault here must not fatal `whenReady` -- the app-boot rule. Remote
         // is off in that run and every channel says so; the terminal still works.
         console.error(`[remote] failed to start: ${(e as Error).message}`)
-      }
+      } })
     }).catch(() => { /* the port failure is already reported above */ })
 
     // Agent integration (Claude Code, Codex, Gemini CLI) is consent-gated. agentIntegrationManager

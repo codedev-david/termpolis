@@ -248,6 +248,7 @@ vi.mock('../../src/main/swarmMemory', () => ({
 // export index.ts touches — including the lifecycle it calls in app.whenReady().
 vi.mock('../../src/main/memoryClient', () => ({
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   setMemoryHostSpawner: vi.fn(),
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),

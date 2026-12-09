@@ -154,6 +154,7 @@ vi.mock('uuid', () => ({ v4: vi.fn(() => 'mock-uuid') }))
 const mem = vi.hoisted(() => ({
   // memoryClient-only surface (lifecycle + the batched calls)
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   // v1.56.0 per-message router
   routerClassify: vi.fn(async () => ({ cls: { label: 'haiku', confidence: 0.9, topSim: 0.9 }, ms: 2 })),
   routerLearn: vi.fn(async () => true),

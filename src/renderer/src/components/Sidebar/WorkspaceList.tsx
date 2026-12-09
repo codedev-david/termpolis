@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { useTerminalStore } from '../../store/terminalStore'
+import { useTerminalStore, buildPaneTree } from '../../store/terminalStore'
 import { getHomedir } from '../../lib/homedir'
 import { isClaudeCommand } from '../../lib/testAgents'
 import { agentTargets, launchAgents } from '../../lib/agentLaunch'
@@ -64,6 +64,9 @@ export function WorkspaceList() {
       terminals: newTerminals,
       activeTerminalId: newTerminals[0]?.id ?? null,
       showSettings: false,
+      // Split view's layout follows the new terminals; left alone it named the closed ones and
+      // the split view stayed blank until it was toggled off and on.
+      paneTree: useTerminalStore.getState().viewMode === 'split' ? buildPaneTree(newTerminals.map(t => t.id)) : null,
     })
 
     // A workspace records WHICH agent each terminal was running; restoring only the

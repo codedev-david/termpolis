@@ -314,6 +314,7 @@ const MEMC = vi.hoisted(() => ({
   // memoryClient-only surface: the utilityProcess lifecycle + the batched calls that replace a
   // per-item RPC inside a sync planner/ingest loop.
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   setMemoryHostSpawner: vi.fn(),
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
@@ -432,6 +433,9 @@ type ScanResult = { clean: boolean; scannedBytes: number; hitCount: number; hits
 type ReflexDeps = Record<string, (...a: any[]) => any>
 
 const X = vi.hoisted(() => ({
+  whenProxyAnswered: vi.fn<(ms: number) => Promise<void>>(),
+  isProxyEnabled: vi.fn<() => boolean>(),
+  userRoutingVar: vi.fn<() => string | null>(),
   gpuPolicy: vi.fn<(p: string, env: NodeJS.ProcessEnv) => GpuFlags>(
     () => ({ disableVaapi: false, disableHardwareAcceleration: false, disableGpuSwitch: false }),
   ),
@@ -503,7 +507,13 @@ vi.mock('../../src/main/codeLocate', async (importOriginal) => {
 })
 vi.mock('../../src/main/headroomProxy/proxySupervisor', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/main/headroomProxy/proxySupervisor')>()
-  return { ...actual, getProxyEnv: X.getProxyEnv }
+  X.whenProxyAnswered.mockImplementation(actual.whenProxyAnswered)
+  X.isProxyEnabled.mockImplementation(actual.isProxyEnabled)
+  X.userRoutingVar.mockImplementation(actual.userRoutingVar)
+  return {
+    ...actual, getProxyEnv: X.getProxyEnv,
+    whenProxyAnswered: X.whenProxyAnswered, isProxyEnabled: X.isProxyEnabled, userRoutingVar: X.userRoutingVar,
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -568,6 +578,31 @@ describe('terminal:create — the Headroom proxy env reaches the PTY only when e
     await invoke('terminal:create', { id: 'hr-off', shellType: 'powershell', cwd: '/repo', claudeHeadroom: false })
     expect(M.spawnTerminal.mock.calls[0][5]).toBeUndefined()
     expect(X.getProxyEnv).not.toHaveBeenCalled()
+  })
+
+  it('waits for the proxy first answer (15 s at most) before it reads the proxy env', async () => {
+    const order: string[] = []
+    X.isProxyEnabled.mockReturnValueOnce(true); X.userRoutingVar.mockReturnValueOnce(null)
+    X.whenProxyAnswered.mockImplementationOnce(async () => { order.push('wait') })
+    X.getProxyEnv.mockImplementation(() => { order.push('env'); return PROXY_ENV })
+    M.spawnTerminal.mockClear()
+    expect((await invoke('terminal:create', { id: 'hr-wait', shellType: 'powershell', cwd: '/repo', claudeHeadroom: true })).success).toBe(true)
+    expect(X.whenProxyAnswered).toHaveBeenLastCalledWith(15_000)
+    expect(order.slice(0, 2)).toEqual(['wait', 'env'])
+    expect(M.spawnTerminal.mock.calls[0][5]).toEqual(PROXY_ENV)
+    X.getProxyEnv.mockReset(); X.getProxyEnv.mockReturnValue(null)
+  })
+
+  it('does not wait when the proxy is off or the user routes Anthropic traffic, and a failed wait still launches', async () => {
+    X.whenProxyAnswered.mockClear()
+    X.isProxyEnabled.mockReturnValueOnce(false)
+    expect((await invoke('terminal:create', { id: 'hr-off2', shellType: 'powershell', cwd: '/repo', claudeHeadroom: true })).success).toBe(true)
+    X.isProxyEnabled.mockReturnValueOnce(true); X.userRoutingVar.mockReturnValueOnce('HTTPS_PROXY')
+    expect((await invoke('terminal:create', { id: 'hr-own', shellType: 'powershell', cwd: '/repo', claudeHeadroom: true })).success).toBe(true)
+    expect(X.whenProxyAnswered).not.toHaveBeenCalled()
+    X.isProxyEnabled.mockReturnValueOnce(true); X.userRoutingVar.mockReturnValueOnce(null)
+    X.whenProxyAnswered.mockRejectedValueOnce(new Error('supervisor gone'))
+    expect((await invoke('terminal:create', { id: 'hr-fail', shellType: 'powershell', cwd: '/repo', claudeHeadroom: true })).success).toBe(true)
   })
 
   it('launches direct when headroom is on but the proxy is not healthy', async () => {

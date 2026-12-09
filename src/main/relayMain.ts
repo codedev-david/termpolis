@@ -236,12 +236,20 @@ export function createRelayMain(deps: RelayMainDeps) {
       const fork = deps.fork
       const writeNote = deps.writeNote
       if (!fork || !writeNote) return { ok: false, reason: 'no-writer' }
-      const seen = await p.probe.probe(p.file, now())
-      if (!seen.cwd) return { ok: false, reason: 'not-watching' }
-      const cwd = seen.cwd
+      // Registered before the probe reads (1.65.0): a cancel, or a newer write, that lands while it reads stops this
+      // write too. Registered after it, such a cancel found nothing to stop, and the fork ran and the note was prepared.
       writes.get(terminalId)?.abort()
       const ac = new AbortController()
       writes.set(terminalId, ac)
+      const release = (): void => { if (writes.get(terminalId) === ac) writes.delete(terminalId) }
+      let seen: Awaited<ReturnType<typeof p.probe.probe>>
+      try { seen = await p.probe.probe(p.file, now()) } catch (e) { release(); throw e }
+      if (ac.signal.aborted || writes.get(terminalId) !== ac) {
+        await log({ event: 'write-cancelled', terminalId })
+        return { ok: false, reason: 'cancelled' }
+      }
+      if (!seen.cwd) { release(); return { ok: false, reason: 'not-watching' } }
+      const cwd = seen.cwd
       const started = mono()
       await log({ event: 'writing', terminalId, sessionId: p.sessionId, context: seen.context })
       const current = (): boolean => writes.get(terminalId) === ac && !ac.signal.aborted && panes.get(terminalId)?.sessionId === oldSessionId

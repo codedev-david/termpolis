@@ -3638,7 +3638,8 @@ describe('TerminalPane', () => {
     it('Alt+2 switches to the second terminal, leaks no ESC+digit and is consumed (xterm stopped it before App heard it)', () => {
       const setActiveTerminal = vi.fn()
       mocks.mockGetState.mockImplementation(() => ({
-        terminals: [{ id: 'term-1', isSwarm: false }, { id: 'term-2', isSwarm: false }],
+        // 1.65.0: a hidden terminal does not take a number; Alt+2 is the second row the list shows.
+        terminals: [{ id: 'term-1', isSwarm: false }, { id: 'hidden-1', isSwarm: false, hidden: true }, { id: 'term-2', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
         autocompleteEnabled: true,
@@ -3666,7 +3667,8 @@ describe('TerminalPane', () => {
       const setActiveTerminal = vi.fn()
       const noteHeldKey = vi.fn()
       mocks.mockGetState.mockImplementation(() => ({
-        terminals: [{ id: 'term-1', isSwarm: false }, { id: 'term-2', isSwarm: false }],
+        // 1.65.0: a hidden terminal does not take a number; Alt+2 is the second row the list shows.
+        terminals: [{ id: 'term-1', isSwarm: false }, { id: 'hidden-1', isSwarm: false, hidden: true }, { id: 'term-2', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
         autocompleteEnabled: true,

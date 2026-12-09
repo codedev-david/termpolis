@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useTerminalStore } from '../../store/terminalStore'
 import { TerminalTab } from './TerminalTab'
+import { TERMINAL_DRAG_TYPE, dropTargetIndex, isTerminalDrag } from '../../lib/terminalOrder'
 import { AddTerminalModal } from './AddTerminalModal'
 import { WorkspaceList } from './WorkspaceList'
 import { AIProfiles } from './AIProfiles'
@@ -29,19 +30,34 @@ export function Sidebar() {
   // including them in the selection never causes an extra render.
   const {
     terminals, activeTerminalId, viewMode, showSettings, defaultShell,
-    addTerminal, removeTerminal, updateTerminal,
+    addTerminal, removeTerminal, updateTerminal, moveTerminal,
     setActiveTerminal, toggleViewMode, setShowSettings,
     sidebarCollapsed, setSidebarCollapsed, swarmActive, setWorkflows,
   } = useTerminalStore(useShallow(s => ({
     terminals: s.terminals, activeTerminalId: s.activeTerminalId, viewMode: s.viewMode,
     showSettings: s.showSettings, defaultShell: s.defaultShell,
     addTerminal: s.addTerminal, removeTerminal: s.removeTerminal, updateTerminal: s.updateTerminal,
+    moveTerminal: s.moveTerminal,
     setActiveTerminal: s.setActiveTerminal, toggleViewMode: s.toggleViewMode, setShowSettings: s.setShowSettings,
     sidebarCollapsed: s.sidebarCollapsed, setSidebarCollapsed: s.setSidebarCollapsed, swarmActive: s.swarmActive,
     setWorkflows: s.setWorkflows,
   })))
 
   const [showAddModal, setShowAddModal] = useState(false)
+  // The row a dragged terminal would land next to, and on which side; null when no drag is over the list.
+  const [dropMark, setDropMark] = useState<{ id: string; after: boolean } | null>(null)
+  // A pane header dragged over the list and then dropped elsewhere or cancelled (Esc) ends on no row
+  // here: the drop line goes whenever any drag ends.
+  useEffect(() => {
+    if (!dropMark) return
+    const clear = () => setDropMark(null)
+    window.addEventListener('dragend', clear, true)
+    window.addEventListener('drop', clear, true)
+    return () => {
+      window.removeEventListener('dragend', clear, true)
+      window.removeEventListener('drop', clear, true)
+    }
+  }, [dropMark])
   const [showSwarm, setShowSwarm] = useState(false)
   const [showGit, setShowGit] = useState(false)
   // The workflow orchestrator overlay: null = closed, else authoring a new
@@ -137,6 +153,9 @@ export function Sidebar() {
     setShowAddModal(false)
   }
 
+  // The rows the list shows, in order: their index is the Alt+number each row carries.
+  const visibleTerminals = terminals.filter(t => !t.hidden)
+
   const handleClose = (id: string) => {
     window.termpolis.killTerminal(id)
     removeTerminal(id)
@@ -217,19 +236,51 @@ export function Sidebar() {
         <button onClick={() => setTerminalsCollapsed(!terminalsCollapsed)} className="flex items-center gap-1.5 text-xs text-[#9ca3af] uppercase tracking-wider hover:text-[#d4d4d4]">
           <i className={`fa-solid fa-chevron-${terminalsCollapsed ? 'right' : 'down'} text-[9px]`}></i>
           Terminals
-          <span className="text-[10px] normal-case tracking-normal">({terminals.filter(t => !t.hidden).length})</span>
+          <span className="text-[10px] normal-case tracking-normal">({visibleTerminals.length})</span>
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto">
-        {!terminalsCollapsed && terminals.filter(t => !t.hidden).map((t, i) => (
+      <div
+        className="flex-1 overflow-y-auto"
+        data-terminal-list
+        // A terminal dropped below the last row goes to the bottom of the list.
+        onDragOver={e => {
+          if (!isTerminalDrag(e.dataTransfer)) return
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'move'
+          const last = visibleTerminals[visibleTerminals.length - 1]
+          // The same mark object while it stays put: dragover fires many times a second.
+          if (last) setDropMark(m => (m?.id === last.id && m.after ? m : { id: last.id, after: true }))
+        }}
+        onDragLeave={e => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropMark(null)
+        }}
+        onDrop={e => {
+          if (!isTerminalDrag(e.dataTransfer)) return
+          e.preventDefault()
+          const dragged = e.dataTransfer.getData(TERMINAL_DRAG_TYPE)
+          if (dragged) moveTerminal(dragged, visibleTerminals.length - 1)
+          setDropMark(null)
+        }}
+      >
+        {!terminalsCollapsed && visibleTerminals.map((t, i) => (
           <TerminalTab
             key={t.id}
             terminal={t}
             index={i}
+            count={visibleTerminals.length}
             isActive={t.id === activeTerminalId && !showSettings}
             onClick={() => setActiveTerminal(t.id)}
             onClose={() => handleClose(t.id)}
             onUpdate={patch => updateTerminal(t.id, patch)}
+            onMove={to => moveTerminal(t.id, to)}
+            dropMark={dropMark?.id === t.id ? (dropMark.after ? 'after' : 'before') : null}
+            onDragOverRow={after => setDropMark(m => (m?.id === t.id && m.after === after ? m : { id: t.id, after }))}
+            onDropRow={(dragged, after) => {
+              const from = visibleTerminals.findIndex(x => x.id === dragged)
+              if (from >= 0) moveTerminal(dragged, dropTargetIndex(from, i, after))
+              setDropMark(null)
+            }}
+            onDragEndRow={() => setDropMark(null)}
           />
         ))}
       </div>

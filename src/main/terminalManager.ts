@@ -13,7 +13,7 @@ import { sudoAskpassEnv } from './sudoAskpass'
 import { integrationScriptState, INTEGRATION_SCRIPT_NAME, type SpawnPrep } from './terminalSpawnPrep'
 import { hasJobControl, shellAlone, readConsoleProcessList } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
-import { gateHostPty, isHostPty, ptyHostReady, spawnInPtyHost, type HostPty } from './ptyHostClient'
+import { gateHostPty, isHostPty, ptyHostPending, ptyHostReady, spawnInPtyHost, whenPtyHostReady, type HostPty } from './ptyHostClient'
 import type { DirectSpawn } from './ptyHost'
 import { terminalTreeKiller, withoutEnded, type TerminalTreeKiller } from './terminalTreeKill'
 import {
@@ -58,6 +58,14 @@ export function getTerminalSize(id: string): { cols: number; rows: number } | nu
 }
 
 const processes = new Map<string, PtyProcess>()
+
+/** A terminal waiting for the pty host to come up (1.65.0): what was asked of it meanwhile, done once its shell starts. */
+interface WaitingSpawn {
+  writes: Array<{ data: string; own: boolean }>
+  size: { cols: number; rows: number } | null
+  killed: boolean
+}
+const waitingSpawns = new Map<string, WaitingSpawn>()
 
 /** Geometry a terminal is born with, before the renderer's fit reports the real
  *  one. Only ever visible for the first instant of a terminal's life. */
@@ -288,9 +296,59 @@ export function spawnTerminal(
 
   const spawnOpts = { name: 'xterm-256color', cols: SPAWN_COLS, rows: SPAWN_ROWS, cwd: resolvedCwd, env }
   // Windows, once the pty host is up (perf155 P14): the shell starts there, and ConPTY's CreateProcess blocks that
-  // process instead of this thread. Until then, or with TERMPOLIS_NO_PTY_HOST=1, or after the host died, here as always.
+  // process instead of this thread. 1.65.0: while the host is still coming up (it starts after the window paints), the
+  // terminal waits for it rather than opening here. With TERMPOLIS_NO_PTY_HOST=1, after the host died, or when it is
+  // not up in time, here as always.
   if (process.platform === 'win32' && ptyHostReady()) return spawnHosted(id, executable, resolvedCwd, args, spawnOpts, onData, onExit, direct)
+  if (process.platform === 'win32' && ptyHostPending()) return spawnWhenHostReady(id, executable, resolvedCwd, args, spawnOpts, onData, onExit, direct)
+  return spawnLocal(id, executable, resolvedCwd, args, spawnOpts, onData, onExit)
+}
 
+type SpawnOpts = { name: string; cols: number; rows: number; cwd: string; env: Record<string, string> }
+
+/**
+ * A terminal asked for while the pty host is still starting: waits for it (whenPtyHostReady), then opens there, or here
+ * when it did not come up in time or went down. Writes and resizes made meanwhile are kept and made once the shell is
+ * asked for, in order; a close made meanwhile means the shell is never started (and onExit is not called, as for a
+ * close of a terminal that does not exist).
+ */
+async function spawnWhenHostReady(
+  id: string,
+  executable: string,
+  resolvedCwd: string,
+  args: string[],
+  opts: SpawnOpts,
+  onData: (data: string) => void,
+  onExit?: (exitCode: number) => void,
+  direct?: { base: number; until?: number },
+): Promise<void> {
+  const w: WaitingSpawn = { writes: [], size: null, killed: false }
+  waitingSpawns.set(id, w)
+  let hosted: boolean
+  try {
+    hosted = await whenPtyHostReady()
+  } finally {
+    if (waitingSpawns.get(id) === w) waitingSpawns.delete(id)
+  }
+  if (w.killed) return
+  const started = hosted && ptyHostReady()
+    ? spawnHosted(id, executable, resolvedCwd, args, opts, onData, onExit, direct)
+    : spawnLocal(id, executable, resolvedCwd, args, opts, onData, onExit)
+  for (const { data, own } of w.writes) writeToTerminal(id, data, own)
+  if (w.size) resizeTerminal(id, w.size.cols, w.size.rows)
+  return started
+}
+
+/** The terminal's pty in this process (node-pty). Throws "Failed to open terminal" when the spawn does. */
+function spawnLocal(
+  id: string,
+  executable: string,
+  resolvedCwd: string,
+  args: string[],
+  spawnOpts: SpawnOpts,
+  onData: (data: string) => void,
+  onExit?: (exitCode: number) => void,
+): Promise<void> {
   let proc: pty.IPty
   try {
     proc = pty.spawn(executable, args, spawnOpts)
@@ -418,6 +476,8 @@ export function killTerminal(id: string): void {
 }
 
 function endTerminal(id: string, endTree: TerminalTreeKiller | null): void {
+  const waiting = waitingSpawns.get(id)
+  if (waiting && !processes.has(id)) { waiting.killed = true; return }
   const proc = processes.get(id)
   if (proc) {
     try { proc.coalescer.dispose() } catch {}
@@ -476,6 +536,8 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
 /** Every write main makes to a terminal's PTY. All but a switch's own (`own`) are recorded as the last write to the shell's line
  *  (shellLine.ts): a switch types at the prompt only where that line is proven empty (1.63.4). */
 export function writeToTerminal(id: string, data: string, own = false): void {
+  const waiting = processes.has(id) ? undefined : waitingSpawns.get(id)
+  if (waiting) { waiting.writes.push({ data, own }); return }
   if (!own) noteForeignWrite(id, data)
   try { processes.get(id)?.pty.write(data) } catch {}
 }
@@ -488,7 +550,11 @@ export function gateTerminal(id: string, until: number): void {
 
 export function resizeTerminal(id: string, cols: number, rows: number): void {
   const proc = processes.get(id)
-  if (proc === undefined) return
+  if (proc === undefined) {
+    const waiting = waitingSpawns.get(id)
+    if (waiting) waiting.size = { cols, rows }
+    return
+  }
   // Bytes already read from the pty were drawn for the size it still has, and everything that reads them
   // later asks for the size then (the phone pump does, as it sends). So they leave first: the coalescer's
   // held bytes, then the remote pump's, both at the old size (ptyResizeFlush.ts). A resize to the size
@@ -506,6 +572,7 @@ export function resizeTerminal(id: string, cols: number, rows: number): void {
 /** Quit: every shell ends now, without the tree step. Its taskkill runs on the proc host, which the quit shuts down
  *  right after this, and the app's exit closes every console (ending what is attached to it) on its way out. */
 export function killAll(): void {
+  for (const w of waitingSpawns.values()) w.killed = true
   for (const [id] of processes) endTerminal(id, null)
 }
 
@@ -555,6 +622,7 @@ export function runningShellCount(): number {
 
 /** @internal test-only */
 export function _resetTerminalExitsForTests(): void {
+  waitingSpawns.clear()
   running.clear()
   exitWaiters.splice(0)
 }

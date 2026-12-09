@@ -1,6 +1,6 @@
 import React from 'react'
-import { render, screen, fireEvent } from '@testing-library/react'
-import { describe, it, expect, vi } from 'vitest'
+import { render, screen, fireEvent, act } from '@testing-library/react'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { TabPopover } from '../../src/renderer/src/components/TabPopover/TabPopover'
 
 describe('TabPopover', () => {
@@ -130,6 +130,86 @@ describe('TabPopover', () => {
     const popover = container.firstChild as HTMLElement
     expect(popover.style.top).toBe('100px')
     expect(popover.style.left).toBe('204px')
+  })
+
+  describe('stays inside the window (1.65.0)', () => {
+    const rectAt = (top: number, right: number) => ({
+      top, left: right - 150, right, bottom: top + 20, width: 150, height: 20, x: right - 150, y: top, toJSON: () => {},
+    })
+    const sized = (h: number, w: number) => {
+      const hs = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(h)
+      const ws = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(w)
+      return () => { hs.mockRestore(); ws.mockRestore() }
+    }
+    const view = (h: number, w: number) => {
+      vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(h)
+      vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(w)
+    }
+    afterEach(() => { vi.restoreAllMocks() })
+
+    it('a row near the bottom lifts the popover so its bottom edge stays on screen', () => {
+      view(600, 1200)
+      const restore = sized(420, 288)
+      const anchorEl = document.createElement('div')
+      anchorEl.getBoundingClientRect = vi.fn(() => rectAt(500, 200))
+      const { container } = render(<TabPopover {...props} anchorEl={anchorEl} />)
+      const popover = container.firstChild as HTMLElement
+      expect(popover.style.top).toBe('172px') // 600 - 420 - 8
+      expect(popover.style.left).toBe('204px')
+      restore()
+    })
+
+    it('a popover taller than the window starts at the top edge and scrolls inside itself', () => {
+      view(300, 1200)
+      const restore = sized(420, 288)
+      const anchorEl = document.createElement('div')
+      anchorEl.getBoundingClientRect = vi.fn(() => rectAt(200, 200))
+      const { container } = render(<TabPopover {...props} anchorEl={anchorEl} />)
+      const popover = container.firstChild as HTMLElement
+      expect(popover.style.top).toBe('8px')
+      expect(popover.style.maxHeight).toBe('calc(100vh - 16px)')
+      expect(popover.style.overflowY).toBe('auto')
+      restore()
+    })
+
+    it('a row at the right edge keeps the popover inside the window', () => {
+      view(800, 400)
+      const restore = sized(300, 288)
+      const anchorEl = document.createElement('div')
+      anchorEl.getBoundingClientRect = vi.fn(() => rectAt(100, 380))
+      const { container } = render(<TabPopover {...props} anchorEl={anchorEl} />)
+      expect((container.firstChild as HTMLElement).style.left).toBe('104px') // 400 - 288 - 8
+      restore()
+    })
+
+    it('follows the row after a Move, and re-places itself when the window is resized', () => {
+      view(800, 1200)
+      const restore = sized(300, 288)
+      let top = 100
+      const anchorEl = document.createElement('div')
+      anchorEl.getBoundingClientRect = vi.fn(() => rectAt(top, 200))
+      const position = { index: 2, count: 4, onMove: vi.fn() }
+      const { container, rerender } = render(<TabPopover {...props} anchorEl={anchorEl} position={position} />)
+      const popover = container.firstChild as HTMLElement
+      expect(popover.style.top).toBe('100px')
+      top = 70
+      rerender(<TabPopover {...props} anchorEl={anchorEl} position={{ ...position, index: 1 }} />)
+      expect(popover.style.top).toBe('70px')
+      top = 40
+      vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(320)
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(popover.style.top).toBe('12px') // 320 - 300 - 8
+      restore()
+    })
+
+    it('stops listening for resizes once closed', () => {
+      const remove = vi.spyOn(window, 'removeEventListener')
+      const anchorEl = document.createElement('div')
+      anchorEl.getBoundingClientRect = vi.fn(() => rectAt(100, 200))
+      const { unmount } = render(<TabPopover {...props} anchorEl={anchorEl} />)
+      unmount()
+      expect(remove).toHaveBeenCalledWith('resize', expect.any(Function))
+    })
   })
 
   it('clicking outside closes popover', () => {

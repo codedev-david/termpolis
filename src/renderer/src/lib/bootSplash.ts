@@ -7,6 +7,10 @@
 // launch was held like that (or the app is still not ready a few seconds after the splash appeared), a
 // line says why, so nobody takes the wait for a broken app.
 //
+// 1.65.0: once the name card has played, a "Termpolis loading…" line sits under it until the app is ready, so a
+// launch that is still starting its helper processes in the background (main starts them after the window) reads
+// as loading, not stuck.
+//
 // It never takes focus and never stops or alters an event, and any key or click ends it at once. A click
 // lands on the splash itself, not on a button it hides. A backstop removes it whatever happens, and an
 // error the app shows ends it.
@@ -26,6 +30,10 @@ export const NOTE_AFTER_MS = 5000
 /** Whatever happens, the splash is gone this long after it appeared. */
 export const HARD_CAP_MS = 30_000
 export const FADE_MS = 350
+/** The "loading" line shows this long after the splash appeared (the name card's own animation is over by then),
+ *  unless the app was ready first. */
+export const LOADING_AFTER_MS = 1200
+export const LOADING_TEXT = 'Termpolis loading…'
 export const SPLASH_ID = 'boot-splash'
 export const NOTE_TEXT = 'Taking longer than usual: this computer’s security software checks Termpolis each time it starts.'
 
@@ -56,6 +64,9 @@ const CSS = `
 #${SPLASH_ID} .bs-tag img{left:${pct(-PAD / (TAG.w - 2 * PAD))};top:${pct(-PAD / (TAG.h - 2 * PAD))};width:${pct(TAG.w / (TAG.w - 2 * PAD))}}
 #${SPLASH_ID} .bs-note{position:absolute;left:16px;right:16px;bottom:12%;text-align:center;font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#9fb0c8;opacity:0;transition:opacity 400ms ease}
 #${SPLASH_ID}.bs-noted .bs-note{opacity:1}
+#${SPLASH_ID} .bs-loading{position:relative;margin-top:${fit(48)};font:15px/1.5 "Segoe UI",system-ui,sans-serif;letter-spacing:.04em;color:#cfe3ff;opacity:0;transition:opacity 400ms ease}
+#${SPLASH_ID}.bs-loading-on .bs-loading{opacity:.85;animation:bs-pulse 1800ms 400ms ease-in-out infinite}
+@keyframes bs-pulse{0%,100%{opacity:.85}50%{opacity:.45}}
 @keyframes bs-in{from{opacity:0}to{opacity:1}}
 @keyframes bs-rule{from{opacity:0;transform:scaleX(0)}to{opacity:1;transform:scaleX(1)}}
 @media (prefers-reduced-motion: reduce){#${SPLASH_ID},#${SPLASH_ID} *{animation:none!important;transition:none!important}}
@@ -118,7 +129,11 @@ export function showBootSplash(scriptStartedAt: number, doc: Document = document
   note.textContent = NOTE_TEXT
   const rule = doc.createElement('div')
   rule.className = 'bs-rule'
-  root.append(glyph(doc, 'bs-mark', markUrl1x, markUrl2x), rule, glyph(doc, 'bs-tag', tagUrl1x, tagUrl2x), note)
+  // In the layout from the start (only its opacity changes), so the name card never moves when it shows.
+  const loading = doc.createElement('div')
+  loading.className = 'bs-loading'
+  loading.textContent = LOADING_TEXT
+  root.append(glyph(doc, 'bs-mark', markUrl1x, markUrl2x), rule, glyph(doc, 'bs-tag', tagUrl1x, tagUrl2x), loading, note)
   doc.head.appendChild(style)
   doc.body.appendChild(root)
 
@@ -127,6 +142,8 @@ export function showBootSplash(scriptStartedAt: number, doc: Document = document
     timers.add(h)
   }
   const showNote = (): void => { if (!gone) root.classList.add('bs-noted') }
+  // Not once the app is ready: the splash is on its way out by then.
+  const showLoading = (): void => { if (!gone && readyAt === null) root.classList.add('bs-loading-on') }
   const opts = { capture: true, passive: true } as const
   const remove = (): void => {
     if (gone) return
@@ -161,6 +178,7 @@ export function showBootSplash(scriptStartedAt: number, doc: Document = document
 
   if (held) showNote()
   else later(showNote, NOTE_AFTER_MS)
+  later(showLoading, LOADING_AFTER_MS)
   later(fadeOut, HARD_CAP_MS)
   const win = doc.defaultView
   win?.addEventListener('keydown', onInput, opts)
