@@ -763,7 +763,7 @@ describe('WorldToolbar in a narrow pane', () => {
     expect(menu.value).toBe('auto') // no quality given: Auto
     expect(menu.parentElement).toHaveAttribute('title', QUALITY_TITLE)
     expect(QUALITY_CHOICES.map((c) => c.label)).toEqual(['Auto', 'High', 'Low', 'Flat'])
-    // PENDING SIGN-OFF (look A2.1): Auto lowers the quality, and raises it at most once a session (MAX_RISES).
+    // SIGNED OFF 2026-11-27 (signoff-decisions.md, A2 / A2.1): Auto lowers the quality, and raises it at most once a session (MAX_RISES).
     expect(QUALITY_TITLE).toBe('How much the 3D map draws. Auto lowers it when frames come too slowly, and can raise it once when they stay fast.')
     // Right after the theme, among the secondary controls.
     expect(screen.getByTestId('world-theme').nextElementSibling).toBe(menu.parentElement)
