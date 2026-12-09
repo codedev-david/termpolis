@@ -173,13 +173,15 @@ describe('an edit that makes a file too big', () => {
 describe('W4-2: full builds of one project can overlap, and share the revisions until the last of them ends', () => {
   it('a build that ends first leaves the revisions a build still filling needs', async () => {
     const Y = '/repo/y.ts'
+    // The build asked for first ends first: the later request is the one installed (sweepfollow R-5), so it is the one
+    // whose fill must still hold the revisions when the first ends.
+    const g = holdParse(Y)
+    const early = buildCodeGraph({ listFiles: async () => [Y], readFile: async () => 'export function why() { return 0 }\n' }, KEY)
+    await g.reached
     const asked = gate()
     let readA!: (text: string) => void
     const late = buildCodeGraph({ listFiles: async () => [A], readFile: () => { asked.hit(); return new Promise<string>((r) => { readA = r }) } }, KEY)
-    await asked.reached // the late build is reading a.ts, before the watcher's edit
-    const g = holdParse(Y)
-    const early = buildCodeGraph({ listFiles: async () => [Y], readFile: async () => 'export function why() { return 0 }\n' }, KEY)
-    await g.reached // both are filling
+    await asked.reached // both are filling; the late build is reading a.ts, before the watcher's edit
     await reindexPaths([A], async () => 'export function newA() { return 2 }\n', KEY)
     g.open()
     await early // the first to end, while the other still fills
