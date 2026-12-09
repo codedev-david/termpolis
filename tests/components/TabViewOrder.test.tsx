@@ -12,6 +12,7 @@ vi.mock('../../src/renderer/src/components/TerminalPane/TerminalPane', () => ({
 }))
 
 import { TabView } from '../../src/renderer/src/components/TabView/TabView'
+import { TerminalHosts } from '../../src/renderer/src/components/TerminalHosts/TerminalHosts'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
 import type { TerminalSession } from '../../src/renderer/src/types'
 
@@ -29,7 +30,7 @@ beforeEach(() => {
 
 describe('TabView pane order (1.65.0)', () => {
   it('moving terminals in the list leaves every pane node where it was', () => {
-    const { container } = render(<TabView />)
+    const { container } = render(<><TabView /><TerminalHosts /></>)
     const before = nodes(container)
     expect(before.map(n => n.dataset.paneId)).toEqual(['c', 'a', 'b']) // the list's order when first shown
     act(() => { useTerminalStore.getState().moveTerminal('b', 0) })
@@ -40,7 +41,7 @@ describe('TabView pane order (1.65.0)', () => {
   })
 
   it('still shows only the active terminal, and a new terminal gets a pane without moving the others', () => {
-    const { container } = render(<TabView />)
+    const { container } = render(<><TabView /><TerminalHosts /></>)
     const before = nodes(container)
     act(() => { useTerminalStore.getState().addTerminal(term('0')) })
     const after = nodes(container)
@@ -50,7 +51,7 @@ describe('TabView pane order (1.65.0)', () => {
   })
 
   it('a new terminal goes last even after a reorder, a closed one leaves no gap, and a shown-again one goes last', () => {
-    const { container } = render(<TabView />)
+    const { container } = render(<><TabView /><TerminalHosts /></>)
     act(() => { useTerminalStore.getState().moveTerminal('b', 0) })
     act(() => { useTerminalStore.getState().addTerminal(term('z')) })
     expect(nodes(container).map(n => n.dataset.paneId)).toEqual(['c', 'a', 'b', 'z'])

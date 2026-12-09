@@ -3497,6 +3497,67 @@ describe('WorldView WP2: lost graphics, WebGL found later, the keyboard on the 2
     expect(h.viewers).toHaveLength(1)
   })
 
+  // CTXEVICT: a context Chromium evicted may never come back. The viewer gives it up ('stale') and a new one, on a new
+  // canvas, takes its place at once and loads the world again; a loss of that one is the 2D map for good.
+  it('a lost context given up (stale) makes the viewer again, which loads the world; the notice and the 2D map go', async () => {
+    bridge()
+    await mount()
+    const v = viewer()
+    expect(v.opts.priorLosses).toBeUndefined()
+    act(() => { v.opts.onGraphics('lost') })
+    expect(notice()).toHaveTextContent(GRAPHICS_LOST)
+    fireEvent.click(screen.getByTestId('world-fallback').querySelector('[data-id="b1"]') as Element)
+    expect(screen.getByTestId('world-card')).toBeInTheDocument()
+    act(() => { v.opts.onGraphics('stale') })
+    await settle()
+    expect(v.dispose).toHaveBeenCalledTimes(1)
+    expect(h.viewers).toHaveLength(2)
+    const next = viewer()
+    expect(next).not.toBe(v)
+    expect(next.opts.priorLosses).toBe(1)
+    expect(next.load).toHaveBeenCalledTimes(1)
+    expect(notice()).toBeNull()
+    expect(screen.queryByTestId('world-card')).toBeNull() // a 2D card has no 3D selection under it
+    expect(screen.queryByTestId('world-fallback')).toBeNull()
+    expect(screen.getByTestId('world-canvas-host').style.visibility).toBe('visible')
+    // The new viewer's loss: priorLosses makes it 'flat' straight away, and the 2D map stays.
+    act(() => { next.opts.onGraphics('flat') })
+    await settle()
+    expect(notice()).toHaveTextContent(GRAPHICS_FLAT)
+    expect(next.dispose).toHaveBeenCalledTimes(1)
+    expect(h.viewers).toHaveLength(2)
+  })
+
+  it('a stale context takes down only the lost notice: an error shown while the graphics were away stays', async () => {
+    bridge({ worldRelayout: vi.fn(async () => fail('host crashed')) })
+    await mount()
+    const v = viewer()
+    act(() => { v.opts.onGraphics('lost') })
+    expect(notice()).toHaveTextContent(GRAPHICS_LOST)
+    fireEvent.click(screen.getByTestId('world-relayout'))
+    fireEvent.click(screen.getByTestId('world-relayout-go'))
+    await settle()
+    expect(notice()).toHaveTextContent(/^host crashed$/)
+    act(() => { v.opts.onGraphics('stale') })
+    await settle()
+    expect(h.viewers).toHaveLength(2)
+    expect(notice()).toHaveTextContent(/^host crashed$/)
+  })
+
+  it('with the 2D switch on, a stale context keeps the 2D card while the viewer is made again', async () => {
+    bridge()
+    await mount()
+    const v = viewer()
+    fireEvent.click(screen.getByTestId('world-map2d'))
+    fireEvent.click(screen.getByTestId('world-fallback').querySelector('[data-id="b1"]') as Element)
+    act(() => { v.opts.onGraphics('lost') })
+    act(() => { v.opts.onGraphics('stale') })
+    await settle()
+    expect(h.viewers).toHaveLength(2)
+    expect(screen.getByTestId('world-card')).toBeInTheDocument()
+    expect(screen.getByTestId('world-map2d')).toHaveAttribute('aria-checked', 'true')
+  })
+
   it('a loss stops what plays and takes the 3D card; a 2D card opened meanwhile goes on the restore; the switch shows the 2D map (M2, N2)', async () => {
     bridge()
     await mount()

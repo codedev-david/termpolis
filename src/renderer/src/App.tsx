@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { TabView } from './components/TabView/TabView'
 import { SplitView } from './components/SplitView/SplitView'
+import { TerminalHosts } from './components/TerminalHosts/TerminalHosts'
 // monaco-bootstrap (which pulls in the ~8.8 MB monaco-editor) is chained into SettingsPane's lazy
 // load instead of being imported eagerly in main.tsx. SettingsPane is the ONLY <Editor> consumer and
 // only renders when Settings is open, so monaco no longer blocks first paint — it loads on demand,
@@ -60,7 +61,8 @@ import { resolveNewTerminalCwd } from './lib/newTerminalCwd'
 import { getTerminalDefaults, agentTerminalName } from './lib/terminalDefaults'
 import { v4 as uuid } from 'uuid'
 import type { ShellInfo } from './types'
-import { testDelay, isClaudeCommand } from './lib/testAgents'
+import { testDelay, isClaudeCommand, exposesWebglProbe } from './lib/testAgents'
+import { webglHeld } from './lib/webglBudget'
 import { launchAgents } from './lib/agentLaunch'
 import { startBridgeForAgent, stopBridgeForAgent } from './lib/swarmBridgeManager'
 import { noteSwarmStop, osNotify, pruneBanners, pruneChooser, pruneStops, showLimit, watchTerminal } from './lib/limitWatch'
@@ -254,6 +256,15 @@ export default function App() {
     window.termpolis.getAvailableShells().then(res => {
       if (res.success && res.data) setAvailableShells(res.data)
     })
+  }, [])
+
+  // The WebGL context budget's books, for e2e/webgl-contexts.spec.ts: which members hold a context now. Only under
+  // the test flag, and read-only.
+  useEffect(() => {
+    if (!exposesWebglProbe()) return
+    const w = window as unknown as { __termpolis_webgl?: () => { held: string[] } }
+    w.__termpolis_webgl = () => ({ held: webglHeld() })
+    return () => { delete w.__termpolis_webgl }
   }, [])
 
   // Expose agent check for close confirmation dialog in main process
@@ -1206,6 +1217,8 @@ export default function App() {
           )}
           <div className="flex-1 overflow-hidden relative">
           {renderMain()}
+          {/* Every terminal's pane, kept alive across view switches and Settings; the views place them (TYPEP95-2). */}
+          <TerminalHosts />
           {launchingAgent && (
             <div
               className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-[#1e1e1e]/85 backdrop-blur-xs cursor-pointer"

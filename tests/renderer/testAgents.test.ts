@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { exposesEchoNudgeProbe, exposesWorldProbe, hangsWorldLoad, resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
+import { exposesEchoNudgeProbe, exposesWebglProbe, exposesWorldProbe, hangsWorldLoad, resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
 
 describe('resolveAgentCommand', () => {
   const origEnv = process.env.TERMPOLIS_TEST_AGENTS
@@ -135,6 +135,29 @@ describe('hangsWorldLoad', () => {
     expect(hangsWorldLoad()).toBe(false)
     process.env.TERMPOLIS_TEST_WORLD_HANG = '1'
     expect(hangsWorldLoad()).toBe(true)
+  })
+
+  it('reads the WebGL-probe switch off the bridge, and only that one', () => {
+    ;(globalThis as any).termpolisTestFlags = { agents: false, timing: false, promptTrace: false, worldProbe: false, webglProbe: true }
+    expect(exposesWebglProbe()).toBe(true)
+    expect(exposesWorldProbe()).toBe(false)
+    ;(globalThis as any).termpolisTestFlags = { agents: true, timing: true, promptTrace: true, worldProbe: true, webglProbe: false }
+    expect(exposesWebglProbe()).toBe(false)
+  })
+})
+
+describe('exposesWebglProbe', () => {
+  const origEnv = process.env.TERMPOLIS_TEST_WEBGL_PROBE
+  afterEach(() => {
+    if (origEnv === undefined) delete process.env.TERMPOLIS_TEST_WEBGL_PROBE
+    else process.env.TERMPOLIS_TEST_WEBGL_PROBE = origEnv
+  })
+
+  it('is off unless TERMPOLIS_TEST_WEBGL_PROBE=1', () => {
+    delete process.env.TERMPOLIS_TEST_WEBGL_PROBE
+    expect(exposesWebglProbe()).toBe(false)
+    process.env.TERMPOLIS_TEST_WEBGL_PROBE = '1'
+    expect(exposesWebglProbe()).toBe(true)
   })
 })
 
