@@ -502,6 +502,20 @@ test.describe('WebGL contexts', () => {
     await toSplit(page)
     await expect.poll(async () => (await glPanes(page)).length, { timeout: 20_000 }).toBe(2)
     const target = ids[0]
+    // DIAGNOSTIC ONLY (wip/ctxevict-diag2, never lands): long tasks, frame gaps >= 100 ms and round marks on one clock.
+    await page.evaluate(() => {
+      const w = window as unknown as { __lt: { t: number; d: number }[]; __gaps: { t: number; d: number }[]; __marks: { l: string; t: number }[]; __acq?: unknown[] }
+      w.__lt = []; w.__gaps = []; w.__marks = []
+      try { new PerformanceObserver((l) => { for (const e of l.getEntries()) w.__lt.push({ t: Math.round(e.startTime), d: Math.round(e.duration) }) }).observe({ type: 'longtask', buffered: true }) } catch { /* no longtask */ }
+      let last = performance.now()
+      const loop = (): void => { const n = performance.now(); if (n - last >= 100) w.__gaps.push({ t: Math.round(last), d: Math.round(n - last) }); last = n; requestAnimationFrame(loop) }
+      requestAnimationFrame(loop)
+    })
+    const diagMark = (l: string): Promise<void> => page.evaluate((x) => { (window as unknown as { __marks: unknown[] }).__marks.push({ l: x, t: Math.round(performance.now()) }) }, l)
+    const diagDump = async (why: string): Promise<void> => {
+      const o = await page.evaluate(() => { const w = window as unknown as Record<string, unknown>; return { lt: w.__lt, gaps: w.__gaps, marks: w.__marks, acq: w.__acq } })
+      console.log(`DIAG2 ${why} ${JSON.stringify(o)}`)
+    }
     const pane = page.locator(`[data-terminal-id="${target}"]`)
     const viewport = pane.locator('.xterm-viewport').first()
     const held = async (): Promise<RecordedContext> => {
@@ -511,6 +525,7 @@ test.describe('WebGL contexts', () => {
     // Typing reaches the shell, the wheel scrolls back and forth through what it printed, and a drag selects a row.
     // The pane draws in every frame of it.
     const round = async (r: number): Promise<void> => {
+      await diagMark(`r${r} start`)
       await startBlankWatch(page, [target])
       await pane.locator('.xterm').first().click()
       await page.waitForTimeout(300)
@@ -542,8 +557,10 @@ test.describe('WebGL contexts', () => {
       const watch = await stopBlankWatch(page)
       expect(watch.frames, `round ${r}: the watch saw frames`).toBeGreaterThan(0)
       expect(watch.blank, `round ${r}: no blank frame`).toEqual({})
+      await diagMark(`r${r} end`)
     }
 
+    try {
     await round(1)
     expect(await glPanes(page), 'round 1 ran on WebGL').toContain(target)
     // Lost and restored by the browser after 1 s: the pane gives the context up at once and takes a new one.
@@ -551,14 +568,20 @@ test.describe('WebGL contexts', () => {
     expect(await loseContext(page, first.id, 1000)).toBe(true)
     await expect.poll(() => onDom(page, target), { message: 'the pane draws on the DOM after the loss', timeout: 2000 }).toBe(true)
     await held()
+    await diagMark('held before r2')
     await round(2)
     // Lost for good: the DOM at once, and round 3 runs there or on the new context the backoff gives.
     const second = await held()
     expect(await loseContext(page, second.id, null)).toBe(true)
     await expect.poll(() => onDom(page, target), { message: 'the pane draws on the DOM after the loss for good', timeout: 2000 }).toBe(true)
+    await diagMark('before r3')
     await round(3)
     await held()
+    await diagMark('held before r4')
     await round(4)
+    } finally {
+      await diagDump('end').catch(() => undefined)
+    }
     expect(await glPanes(page), 'round 4 ran on WebGL').toContain(target)
     expect(evictions(await readContexts(page))).toEqual([])
     await expectLedgerMatches(page)

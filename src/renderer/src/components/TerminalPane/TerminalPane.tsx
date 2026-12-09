@@ -1338,10 +1338,12 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         releaseWebglPane = registerWebglPane(terminalId, {
           acquire: () => {
             if (addon) return
+            const diagT0 = performance.now() // DIAGNOSTIC ONLY (wip/ctxevict-diag2, never lands)
             const a = new WebglAddon()
             a.onContextLoss(() => lost(a))
             term.loadAddon(a)
             addon = a
+            ;((window as unknown as { __acq?: unknown[] }).__acq ??= []).push({ kind: 'acquire', pane: terminalId, t0: Math.round(diagT0), ms: Math.round((performance.now() - diagT0) * 10) / 10 })
             const canvas = webglInternals(a)?._canvas
             if (canvas) {
               const onLost = (): void => {
@@ -1356,10 +1358,12 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
             const a = addon
             addon = null
             if (!a) return
+            const diagT0 = performance.now()
             unwatch?.()
             unwatch = null
             try { webglInternals(a)?._gl?.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* already lost */ }
             drop(a)
+            ;((window as unknown as { __acq?: unknown[] }).__acq ??= []).push({ kind: 'release', pane: terminalId, t0: Math.round(diagT0), ms: Math.round((performance.now() - diagT0) * 10) / 10 })
           },
         })
       } catch { /* WebGL load failed late — DOM renderer stays */ }
