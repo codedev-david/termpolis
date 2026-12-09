@@ -23,6 +23,8 @@ vi.mock('../../src/renderer/src/components/TerminalPane/TerminalPane', () => ({
 }))
 
 import { TabView } from '../../src/renderer/src/components/TabView/TabView'
+// The panes live in TerminalHosts (TYPEP95-2 keep-alive); TabView renders the slots they are shown in.
+import { TerminalHosts } from '../../src/renderer/src/components/TerminalHosts/TerminalHosts'
 
 describe('TabView', () => {
   it('shows empty state when no terminals exist', () => {
@@ -40,7 +42,7 @@ describe('TabView', () => {
       { id: 't2', name: 'Terminal 2', shellType: 'bash', cwd: '/home', fontSize: 14, theme: 'dark', fontFamily: 'monospace', color: '#fff' },
     )
     mockActiveId = 't1'
-    render(<TabView />)
+    render(<><TabView /><TerminalHosts /></>)
     expect(screen.getByTestId('terminal-pane-t1')).toBeInTheDocument()
     expect(screen.getByTestId('terminal-pane-t2')).toBeInTheDocument()
   })

@@ -36,6 +36,10 @@ vi.mock('../../../src/renderer/src/store/terminalStore', () => ({
 }))
 
 import { PaneRenderer } from '../../../src/renderer/src/components/SplitView/PaneRenderer'
+// Since keep-alive (TYPEP95-2) the terminal is not a child of the pane: TerminalHosts renders it into a host
+// that the pane's slot holds, so a drop on the terminal reaches the pane through the DOM, not through React.
+import { TerminalHosts } from '../../../src/renderer/src/components/TerminalHosts/TerminalHosts'
+const renderPanes = () => render(<><PaneRenderer node={tree} /><TerminalHosts /></>)
 
 function dragData(id: string | null, kind: 'terminal' | 'files' = 'terminal') {
   const store: Record<string, string> = id ? { [TERMINAL_DRAG_TYPE]: id } : {}
@@ -74,7 +78,7 @@ beforeEach(() => {
 
 describe('split view pane swap (1.65.0)', () => {
   it("each pane's header is a drag handle carrying its terminal id", () => {
-    render(<PaneRenderer node={tree} />)
+    renderPanes()
     expect(header('t2').getAttribute('draggable')).toBe('true')
     expect(header('t2').title).toMatch(/swap/i)
     const dt = dragData(null)
@@ -84,7 +88,7 @@ describe('split view pane swap (1.65.0)', () => {
   })
 
   it('dropping a header onto another pane swaps the two, even over the terminal itself', () => {
-    render(<PaneRenderer node={tree} />)
+    renderPanes()
     fire('dragOver', term('t3'), dragData('t1'))
     expect(overlay('t3')).not.toBeNull()
     fire('drop', term('t3'), dragData('t1'))
@@ -94,14 +98,14 @@ describe('split view pane swap (1.65.0)', () => {
   })
 
   it('dropping a pane on itself, or a drag with no id, swaps nothing', () => {
-    render(<PaneRenderer node={tree} />)
+    renderPanes()
     fire('drop', pane('t2'), dragData('t2'))
     fire('drop', pane('t2'), dragData(''))
     expect(mockSwapPanes).not.toHaveBeenCalled()
   })
 
   it('a file dropped on a pane still reaches the terminal to be pasted', () => {
-    render(<PaneRenderer node={tree} />)
+    renderPanes()
     fire('dragOver', term('t2'), dragData(null, 'files'))
     expect(overlay('t2')).toBeNull()
     fire('drop', term('t2'), dragData(null, 'files'))
@@ -110,7 +114,7 @@ describe('split view pane swap (1.65.0)', () => {
   })
 
   it('a highlight on another pane goes when the drag ends anywhere (dropped elsewhere or Esc)', () => {
-    render(<PaneRenderer node={tree} />)
+    renderPanes()
     fire('dragOver', pane('t3'), dragData('t1'))
     expect(overlay('t3')).not.toBeNull()
     act(() => { window.dispatchEvent(new Event('dragend')) })
@@ -121,14 +125,14 @@ describe('split view pane swap (1.65.0)', () => {
   })
 
   it('a drag starting on something inside the header is not a pane drag', () => {
-    render(<PaneRenderer node={tree} />)
+    renderPanes()
     const dt = dragData(null)
     fire('dragStart', header('t2').querySelector('span') as HTMLElement, dt)
     expect(dt.getData(TERMINAL_DRAG_TYPE)).toBe('')
   })
 
   it('the highlight goes when the drag leaves the pane or ends, not when it moves inside', () => {
-    render(<PaneRenderer node={tree} />)
+    renderPanes()
     fire('dragOver', pane('t2'), dragData('t1'))
     fire('dragOver', pane('t2'), dragData('t1')) // already showing: stays one overlay
     expect(pane('t2').querySelectorAll('[data-pane-drop]')).toHaveLength(1)

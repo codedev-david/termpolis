@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTerminalStore } from '../../store/terminalStore'
-import { TerminalPane } from '../TerminalPane/TerminalPane'
+import { TerminalSlot } from '../TerminalHosts/TerminalHosts'
 import { SplitDivider } from './SplitDivider'
 import { paneMinPx } from '../../lib/splitRatio'
 import { extractBuffer, generateFilename } from '../../lib/exportTerminal'
@@ -36,6 +36,55 @@ function TerminalPaneWrapper({ terminalId }: { terminalId: string }) {
     }
   }, [dropHere])
 
+  // The drag listeners are native, on the pane's own element, not React props: the terminal below is rendered
+  // by TerminalHosts (kept alive across view switches) and only placed in this pane's DOM, so React sends a
+  // drag over it to the terminal's handlers, never to this component. Native capture on the pane sees it
+  // either way. The terminal takes every drop as files to paste and stops it there, so a pane dragged onto
+  // it is caught on the way down; anything that is not a terminal drag (a file, text) goes on as before.
+  const paneRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = paneRef.current
+    if (!el) return
+    const onDragOver = (e: DragEvent) => {
+      if (!isTerminalDrag(e.dataTransfer)) return
+      e.preventDefault()
+      e.stopPropagation()
+      e.dataTransfer!.dropEffect = 'move'
+      setDropHere(true)
+    }
+    const onDragLeave = (e: DragEvent) => {
+      if (!el.contains(e.relatedTarget as Node | null)) setDropHere(false)
+    }
+    const onDrop = (e: DragEvent) => {
+      if (!isTerminalDrag(e.dataTransfer)) return
+      e.preventDefault()
+      e.stopPropagation()
+      setDropHere(false)
+      const dragged = e.dataTransfer!.getData(TERMINAL_DRAG_TYPE)
+      if (dragged && dragged !== terminalId) swapPanes(dragged, terminalId)
+    }
+    el.addEventListener('dragover', onDragOver, true)
+    el.addEventListener('dragleave', onDragLeave)
+    el.addEventListener('drop', onDrop, true)
+    return () => {
+      el.removeEventListener('dragover', onDragOver, true)
+      el.removeEventListener('dragleave', onDragLeave)
+      el.removeEventListener('drop', onDrop, true)
+    }
+  }, [terminalId, swapPanes, !!terminal])
+
+  // Clicking in the terminal makes its pane the active one. The pane's onClick below still does it for the
+  // header; a click in the terminal never reaches it (it is not this component's React child), so the
+  // terminal area listens natively. The header's buttons stop their click and stay outside this area.
+  const bodyRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = bodyRef.current
+    if (!el) return
+    const onClick = () => setActiveTerminal(terminalId)
+    el.addEventListener('click', onClick)
+    return () => el.removeEventListener('click', onClick)
+  }, [terminalId, setActiveTerminal, !!terminal])
+
   const handleTerminalReady = useCallback((term: any) => {
     termInstanceRef.current = term
   }, [])
@@ -59,12 +108,6 @@ function TerminalPaneWrapper({ terminalId }: { terminalId: string }) {
     [terminalId]
   )
 
-  // Stable split callbacks. Passing `() => handleSplit(...)` inline recreated these every render, so
-  // the memoized TerminalPane saw new props each time and re-rendered on every store write — undoing
-  // the memo in split view. handleSplit is already useCallback'd, so these are cheap to stabilise.
-  const handleSplitRight = useCallback(() => handleSplit('vertical'), [handleSplit])
-  const handleSplitDown = useCallback(() => handleSplit('horizontal'), [handleSplit])
-
   if (!terminal) return null
 
   const isActive = activeTerminalId === terminalId
@@ -74,27 +117,7 @@ function TerminalPaneWrapper({ terminalId }: { terminalId: string }) {
       className={`relative flex flex-col h-full w-full overflow-hidden ${isActive ? 'ring-1 ring-[#007acc]' : ''}`}
       onClick={() => setActiveTerminal(terminalId)}
       data-pane={terminalId}
-      // Capture phase: the terminal below takes every drop as files to paste and stops it there, so a
-      // pane dragged onto it must be caught on the way down. Anything that is not a terminal drag (a
-      // file, text) goes on to the terminal as before.
-      onDragOverCapture={e => {
-        if (!isTerminalDrag(e.dataTransfer)) return
-        e.preventDefault()
-        e.stopPropagation()
-        e.dataTransfer.dropEffect = 'move'
-        if (!dropHere) setDropHere(true)
-      }}
-      onDragLeave={e => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropHere(false)
-      }}
-      onDropCapture={e => {
-        if (!isTerminalDrag(e.dataTransfer)) return
-        e.preventDefault()
-        e.stopPropagation()
-        setDropHere(false)
-        const dragged = e.dataTransfer.getData(TERMINAL_DRAG_TYPE)
-        if (dragged && dragged !== terminalId) swapPanes(dragged, terminalId)
-      }}
+      ref={paneRef}
     >
       {dropHere && (
         <div aria-hidden="true" data-pane-drop className="pointer-events-none absolute inset-0 z-30 border-2 border-[#22D3EE] bg-[#22D3EE]/10" />
@@ -144,20 +167,9 @@ function TerminalPaneWrapper({ terminalId }: { terminalId: string }) {
         >&#x2715;</button>
       </div>
       {/* Terminal */}
-      <div className="flex-1 min-h-0 overflow-hidden relative">
-        <TerminalPane
-          terminalId={terminal.id}
-          terminalName={terminal.name}
-          shellType={terminal.shellType}
-          cwd={terminal.cwd}
-          isVisible={true}
-          fontSize={terminal.fontSize}
-          theme={terminal.theme}
-          fontFamily={terminal.fontFamily}
-          onTerminalReady={handleTerminalReady}
-          onSplitRight={handleSplitRight}
-          onSplitDown={handleSplitDown}
-        />
+      <div ref={bodyRef} className="flex-1 min-h-0 overflow-hidden relative">
+        {/* The pane lives in TerminalHosts (kept alive across view switches); this is where split view shows it. */}
+        <TerminalSlot terminalId={terminal.id} visible split onTerminalReady={handleTerminalReady} />
       </div>
     </div>
   )

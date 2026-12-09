@@ -82,6 +82,7 @@ import { hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
 import { setRouteHome, pickRouteModel, modelName, PROXY_PICKABLE, type RouteModel } from '../../lib/messageRoute'
+import { resyncViewportScroll } from './viewportResync'
 
 interface Props {
   terminalId: string
@@ -95,6 +96,10 @@ interface Props {
   onTerminalReady?: (term: any) => void
   onSplitRight?: () => void
   onSplitDown?: () => void
+  /** Kept alive but in no view (TerminalHosts' parking div, e.g. while Settings is open): no fit, no pty resize, no shortcut. */
+  parked?: boolean
+  /** Bumped each time TerminalHosts puts the pane into a view, so the active pane takes focus again after a switch. */
+  placement?: number
 }
 
 interface ContextMenuState {
@@ -414,7 +419,7 @@ function tracePromptParse(entry: PromptParseTrace): void {
   if (ring.length > PROMPT_TRACE_MAX) ring.splice(0, ring.length - PROMPT_TRACE_MAX)
 }
 
-function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible, fontSize, theme, fontFamily, onTerminalReady, onSplitRight, onSplitDown }: Props) {
+function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible, fontSize, theme, fontFamily, onTerminalReady, onSplitRight, onSplitDown, parked = false, placement = 0 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -453,6 +458,12 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   // The fitter reads visibility live: the mount effect only ever sees the value it was created with.
   const isVisibleRef = useRef(isVisible)
   isVisibleRef.current = isVisible
+  // Parked (TYPEP95-2): the pane's host sits in TerminalHosts' display:none parking div. Read live by the fit paths, which
+  // must not size the pty from a box that is not on screen; the pane is fitted once when it is shown again.
+  const parkedRef = useRef(parked)
+  parkedRef.current = parked
+  // Takes the pane's WebGL lease the first time it is shown (set by the mount effect, null until hardware WebGL is known).
+  const leaseOnShowRef = useRef<(() => void) | null>(null)
   // This mount's per-pass side effects (paneSideEffects.ts), so the visibility effect can run the pending pass the moment
   // the pane is shown; and whether an inactive pane also skips its rendering (read once, when the pane mounts).
   const paneEffectsRef = useRef<PaneEffects | null>(null)
@@ -1028,7 +1039,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   // the active terminal and every pane checks whether it is the one.
   useEffect(() => {
     const onClear = (e: Event) => {
-      if ((e as CustomEvent).detail === terminalId) void handleClearTerminal()
+      if ((e as CustomEvent).detail === terminalId && !parkedRef.current) void handleClearTerminal()
     }
     window.addEventListener('termpolis:clear-terminal', onClear)
     return () => window.removeEventListener('termpolis:clear-terminal', onClear)
@@ -1038,10 +1049,10 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   // App names the active terminal and only that pane acts, through the context menu's own handlers.
   useEffect(() => {
     const onExport = (e: Event) => {
-      if ((e as CustomEvent).detail === terminalId) handleExport('full')
+      if ((e as CustomEvent).detail === terminalId && !parkedRef.current) handleExport('full')
     }
     const onToggleRecording = (e: Event) => {
-      if ((e as CustomEvent).detail !== terminalId) return
+      if ((e as CustomEvent).detail !== terminalId || parkedRef.current) return
       if (recording.isRecording) handleStopRecording()
       else handleStartRecording()
     }
@@ -1366,16 +1377,26 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     }
     // A pane on the DOM renderer is offered each answer that comes after it mounts (the worker's first, or the one asked
     // for after a context lost in the page), until it takes its lease or closes (FLAKES R1, FR-3).
+    // The lease is taken on the pane's FIRST SHOW, not at open (TYPEP95-2, lead ruling (b)): a pane never shown (a
+    // background tab, a pane kept parked) is no member of the budget and holds nothing. Once shown, it stays a member
+    // until it closes; hidden or parked, it is setVisible(false) and the budget decides whether it keeps its context.
+    let leased = false
+    const leaseOnShow = (): void => {
+      if (leased || disposed || !isVisibleRef.current) return
+      leased = true
+      leaseWebgl()
+    }
     let stopWatchingWebgl: (() => void) | null = null
-    if (hardwareWebglNow()) leaseWebgl()
+    if (hardwareWebglNow()) leaseOnShowRef.current = leaseOnShow
     else {
       stopWatchingWebgl = watchHardwareWebgl((ok) => {
         if (!ok) return
         stopWatchingWebgl?.()
         stopWatchingWebgl = null
-        leaseWebgl()
+        leaseOnShowRef.current = leaseOnShow
+        leaseOnShow()
         // Registered after the visibility effect's first report, so it reports here (a pane registers unseen).
-        setWebglPaneVisible(terminalId, isVisibleRef.current)
+        if (leased) setWebglPaneVisible(terminalId, isVisibleRef.current)
       })
     }
 
@@ -1411,7 +1432,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // (With the resize order on, the fit that follows the replay does this, in stream order, and only
     // for a visible pane: a hidden one would otherwise be left with a grid its pty was never told about.)
     requestAnimationFrame(() => {
-      if (!disposed && !sizeHold.active && !ordered) fitAddon.fit()
+      if (!disposed && !sizeHold.active && !ordered && !parkedRef.current) fitAddon.fit()
     })
 
     termRef.current = term
@@ -2075,7 +2096,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     const fitter = ordered
       ? createPaneFitter({
           isDisposed: () => disposed,
-          isHeld: () => sizeHold.active,
+          isHeld: () => sizeHold.active || parkedRef.current,
           isVisible: () => isVisibleRef.current,
           isSelectionActive,
           onFit: () => echo.resize(),
@@ -2091,6 +2112,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     fitterRef.current = fitter
     let resizeTimer: ReturnType<typeof setTimeout> | null = null
     const doFit = (): void => {
+      if (parkedRef.current) return // fitted once when shown again (the visibility effect)
       if (fitter) { fitter.request(); return }
       if (disposed) return
       // A replay still being parsed at the pty's size refits when it is done (landReplay).
@@ -2211,6 +2233,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // terminal needs for TERMINAL_DISPOSE_DELAY_MS.
       releaseWebglPane?.()
       stopWatchingWebgl?.()
+      if (leaseOnShowRef.current === leaseOnShow) leaseOnShowRef.current = null
       hiddenSelectionHold?.dispose()
       if (hiddenSelectionHoldRef.current === hiddenSelectionHold) hiddenSelectionHoldRef.current = null
       // Everything above is synchronous, so `disposed` is already true and every pending
@@ -2244,6 +2267,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     termRef.current.options.theme = getTheme(theme)
     // A replay still being parsed at the pty's size refits once it has (landReplay).
     if (replaySizeHoldRef.current?.active) return
+    if (parkedRef.current) return // fitted when shown again
     if (fitterRef.current) { fitterRef.current.request(); return }
     fitRef.current?.fit()
     window.termpolis.resizeTerminal(terminalId, termRef.current.cols, termRef.current.rows)
@@ -2255,6 +2279,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         if (!fitRef.current || !termRef.current) return
         if (typeof window === 'undefined' || !window.termpolis?.resizeTerminal) return
         if (replaySizeHoldRef.current?.active) return // the replay refits once it has parsed
+        if (parkedRef.current) return
         if (fitterRef.current) { fitterRef.current.request(); return }
         fitRef.current.fit()
         window.termpolis.resizeTerminal(terminalId, termRef.current.cols, termRef.current.rows)
@@ -2262,9 +2287,22 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     }
   }, [isVisible, terminalId])
 
+  // Shown in a new place (a keep-alive slot took the pane: back from Settings, or another view): the move reset xterm's
+  // scroll element to the top without xterm knowing, so it is put back where the buffer is before the next wheel turn.
+  // Once per placement, when the pane is on screen; the mount's own placement needs nothing.
+  const syncedPlacementRef = useRef(placement)
+  useEffect(() => {
+    if (!isVisible || syncedPlacementRef.current === placement) return
+    syncedPlacementRef.current = placement
+    const term = termRef.current
+    if (term) resyncViewportScroll(term)
+  }, [placement, isVisible])
+
   // Declared after the mount effect on purpose: registration has to exist before the
   // first visibility report, and React runs effects in declaration order.
+  // A pane takes its lease when first shown (leaseOnShowRef), then reports.
   useEffect(() => {
+    if (isVisible) leaseOnShowRef.current?.()
     setWebglPaneVisible(terminalId, isVisible)
   }, [isVisible, terminalId])
 
@@ -2308,7 +2346,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     const active = document.activeElement as HTMLElement | null
     if (isEditableTarget(active) && !active?.closest('.xterm')) return
     try { term.focus() } catch { /* terminal disposed before the effect ran */ }
-  }, [isActiveTerminal, isVisible, terminalId, focusNonce])
+  }, [isActiveTerminal, isVisible, terminalId, focusNonce, placement])
 
   // The first prompt of a Claude session in this pane (main sends it from the memory hook's call):
   // offer a better-fitting model while switching still costs little. Only an offer. A compaction no longer starts the
