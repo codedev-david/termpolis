@@ -977,6 +977,15 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const refineWaiting: string[] = []
   /** Per project: the structureHash of the world last saved in this lifetime ('' for a save with no stage cache). */
   const savedHash = new Map<string, string>()
+  /**
+   * The projects whose post-pass is still owed: running, queued, being loaded for its turn, or stopped by another
+   * world's open and not started over yet. The pane's get reports it (`refinePending`) so a reader of the map can wait
+   * for the in-place regroup. A project leaves it as soon as nothing is owed: its pass ended (pushed or not, failed or
+   * stopped), or its stage cache shows nothing to repair, a removed world, or no way to compile it again.
+   */
+  const owed = new Set<string>()
+  /** Per project: the structureHash whose pass threw. It is not run again for that structure (the solve is deterministic). */
+  const failed = new Map<string, string>()
 
   /**
    * Asks for a project's post-pass with the stage cache just saved or loaded. `open`: the person opened this world, so a
@@ -987,7 +996,11 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     const at = refineWaiting.indexOf(key)
     if (at >= 0) refineWaiting.splice(at, 1)
     const cap = cache?.grouping?.cap
-    if (!cache || !cap || cap.refined || removed.has(key) || !compiledFrom.has(key)) return
+    if (!cache || !cap || cap.refined || removed.has(key) || !compiledFrom.has(key) || failed.get(key) === cache.structureHash) {
+      owed.delete(key)
+      return
+    }
+    owed.add(key)
     const run = refining
     if (run !== null && !run.cancelled) {
       // The same pass already runs for this structure.
@@ -1009,7 +1022,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     void stagesOf(st, key)
       .then(
         (c) => refineFor(st, key, c, false),
-        () => undefined
+        () => { owed.delete(key) }
       )
       .finally(() => {
         if (refining === null) nextRefine(st)
@@ -1035,9 +1048,14 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       }
     }
     void pass()
-      .catch((err: unknown) => console.warn('[world host] the building-cap post-pass failed:', err))
+      .catch((err: unknown) => {
+        failed.set(key, hash)
+        console.warn('[world host] the building-cap post-pass failed:', err)
+      })
       .finally(() => {
+        // Another run took over (a new structure, or another world opened): it, or the world's next open, decides.
         if (refining !== run) return
+        owed.delete(key)
         refining = null
         nextRefine(st)
       })
@@ -1407,10 +1425,13 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         // The pane asks for the world it shows (provisional): its building-cap post-pass goes first (ls11), cancelling
         // one running for another world. Not awaited: the answer never waits for it.
         if (opts?.provisional === true) {
+          const pending = owed.has(key)
           void stagesOf(st, key).then(
             (c) => refineFor(st, key, c, true),
-            () => undefined
+            () => { owed.delete(key) }
           )
+          // Whether the pass is still owed, as of this answer: derived, never stored (nor sent for any other read).
+          if (pending) return { ...stored, refinePending: true }
         }
         return stored
       }
@@ -1652,6 +1673,8 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
           // A building-cap post-pass of the old state stops at its next slice; waiting ones are dropped.
           if (refining) refining.cancelled = true
           refineWaiting.length = 0
+          owed.clear()
+          failed.clear()
           const annotations = createAnnotations(msg.userDataPath)
           state = {
             store: withAnnotations(createStore(msg.userDataPath), annotations),

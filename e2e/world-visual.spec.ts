@@ -169,7 +169,7 @@ const canvas = () => page.locator('[data-testid="world-canvas-host"] canvas')
 const card = () => page.locator('[data-testid="world-card"]')
 
 interface Drawn { changing: number; conduits: number; tier: string; drawCalls: number; buildings: number; districts: number; slabs: number }
-interface Probe { screenPoint(id: string): { x: number; y: number } | null; linePoints(id: string): Array<{ x: number; y: number }>; pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): Drawn; apply(a: { type: 'focus'; ids: string[] }): Promise<void> }
+interface Probe { screenPoint(id: string): { x: number; y: number } | null; linePoints(id: string): Array<{ x: number; y: number }>; pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): Drawn; generatedAt(): number; apply(a: { type: 'focus'; ids: string[] }): Promise<void> }
 
 /** Adds a terminal whose working folder is `cwd` (the Add Terminal dialog's folder field). */
 async function createTerminal(name: string, cwd: string): Promise<void> {
@@ -304,24 +304,24 @@ const overlappingDistrictLabels = (): Promise<string[]> =>
   })
 
 interface Line { id: string; from: string; to: string; label: string }
-interface World { ids: string[]; connected: string[]; names: Record<string, string>; districts: number; edges: Line[]; provisional: boolean }
+interface World { ids: string[]; connected: string[]; names: Record<string, string>; districts: number; edges: Line[]; provisional: boolean; pending: boolean; generatedAt: number }
 
 /** Building ids from the stored world of `root` (also those with a connection, the busiest first), their names, its district count and its lines,
  *  and whether it is still the first map drawn from the file listing (or no world yet). */
 async function world(root: string): Promise<World> {
   return page.evaluate(async (r) => {
-    interface Doc { buildings: { id: string; name: string }[]; districts: unknown[]; edges: { id: string; from: string; to: string; label: string }[]; provisional?: boolean }
+    interface Doc { buildings: { id: string; name: string }[]; districts: unknown[]; edges: { id: string; from: string; to: string; label: string }[]; provisional?: boolean; refinePending?: true; generatedAt: number }
     const api = (window as unknown as { termpolis: { gitFindRoot: (c: string) => Promise<{ success: boolean; data?: string }>; worldGet: (c: string) => Promise<{ success: boolean; data?: Doc | null }> } }).termpolis
     const top = await api.gitFindRoot(r)
     const res = await api.worldGet(top.success && top.data ? top.data : r)
-    if (!res.success || !res.data) return { ids: [], connected: [], names: {}, districts: 0, edges: [], provisional: true }
+    if (!res.success || !res.data) return { ids: [], connected: [], names: {}, districts: 0, edges: [], provisional: true, pending: false, generatedAt: 0 }
     const lines = new Map<string, number>()
     for (const e of res.data.edges) for (const end of [e.from, e.to]) lines.set(end, (lines.get(end) ?? 0) + 1)
     const ids = res.data.buildings.map((b) => b.id)
     // The busiest building first: its hover labels gather over it, the case where they caught the click.
     const connected = ids.filter((id) => lines.has(id)).sort((a, b) => (lines.get(b) as number) - (lines.get(a) as number))
     const edges = res.data.edges.map((e) => ({ id: e.id, from: e.from, to: e.to, label: e.label }))
-    return { ids, connected, names: Object.fromEntries(res.data.buildings.map((b) => [b.id, b.name])), districts: res.data.districts.length, edges, provisional: res.data.provisional === true }
+    return { ids, connected, names: Object.fromEntries(res.data.buildings.map((b) => [b.id, b.name])), districts: res.data.districts.length, edges, provisional: res.data.provisional === true, pending: res.data.refinePending === true, generatedAt: res.data.generatedAt }
   }, root)
 }
 
@@ -647,6 +647,21 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     await expect.poll(async () => (await world(dir)).provisional, { timeout: 240_000 }).toBe(false)
     await settled(240_000)
   }
+  // The full world is followed, by design, by the building-cap post-pass (ls11): a regrouped world, pushed a few seconds
+  // later and drawn in place, which rebuilds the labels. The checks read the labels on a still camera, so they wait for
+  // the pass to be over (the host's world:get says whether one is still owed: a pass that changes nothing pushes nothing)
+  // and for the pane to have drawn the stored world, then for the frames to settle.
+  await expect.poll(async () => (await world(dir)).pending, { timeout: 240_000, message: 'the building-cap post-pass is still owed' }).toBe(false)
+  await expect
+    .poll(
+      async () => {
+        const stored = (await world(dir)).generatedAt
+        return page.evaluate((g) => (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.generatedAt() === g, stored)
+      },
+      { timeout: 60_000, message: 'the pane has not drawn the stored world' }
+    )
+    .toBe(true)
+  await settled(240_000)
   const w = await world(dir)
   const { ids, connected, names, districts } = w
   expect(ids.length).toBeGreaterThan(1)

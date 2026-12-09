@@ -108,6 +108,9 @@ export interface WorldDoc {
   provisional?: boolean
   /** The root's older keys (world:get only, never stored): the pane copies its saved views from them (WP5 fix I5). */
   aliasKeys?: string[]
+  /** The pane's world:get only, never stored: the building-cap post-pass (ls11) of this world is still owed, so a regrouped
+   *  world will be pushed or the pass ends with nothing to push. Absent when nothing is owed. */
+  refinePending?: true
   /** The stored world was written by a newer Termpolis: it is opened read-only and never written over, and what this
    *  version compiles is kept in memory only. Never stored. Absent otherwise. */
   savedByNewer?: boolean
