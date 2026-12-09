@@ -1297,6 +1297,11 @@ describe('WorldView', () => {
       await probe().apply({ type: 'focus', ids: ['a'] })
       expect(viewer().apply).toHaveBeenCalledWith({ type: 'focus', ids: ['a'] })
       expect(probe().drawn()).toEqual({ layers: expect.objectContaining({ processes: false }), processShells: 0, conduits: 4, software: false })
+      // The renderer's wake notes, passed on as the viewer has them (none from a viewer without them).
+      expect(probe().wakes()).toEqual([])
+      const note = { what: 'restyle', frame: 7, changed: true, ended: true }
+      viewer().wakeNotes = vi.fn(() => [note])
+      expect(probe().wakes()).toEqual([note])
       unmount()
       expect(probe()).toBeUndefined()
     })
@@ -1370,7 +1375,7 @@ describe('WorldView', () => {
     const perf = () => (window as any).__worldPerf
     const readout = () => screen.queryByTestId('world-frame-rate')
     const at = (p50: number, p95: number, frames = 120, tier = 'high') =>
-      ({ tier, auto: true, frames, p50, p95, p99: p95, worst: p95, drops: 0, firstFrameMs: 40, resizeWorstMs: 0 })
+      ({ tier, auto: true, frames, p50, p95, p99: p95, worst: p95, drops: 0, firstFrameMs: 40, resizeWorstMs: 0, resizeCount: 0 })
     afterEach(() => {
       delete (window as any).termpolisTestFlags
       delete (window as any).__worldPerf

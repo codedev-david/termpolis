@@ -24,12 +24,19 @@ export interface ChangeAnimator {
   /** Starts a rise for each object and a glow pulse for each standard material. */
   start(rise: THREE.Object3D[], pulse: THREE.Material[], now: number): void
   tick(now: number): void
+  /**
+   * Sets a material's resting glow (a restyle, LOOK-A2.1). A pulse running on it goes on, around the new glow, and
+   * ends there; with none, the glow is set at once.
+   */
+  setGlow(m: THREE.MeshStandardMaterial, glow: number): void
   /** Ends rises and pulses at once (their objects are about to be redrawn); kept parts go on fading. */
   settle(): void
   /** Ends everything at once and frees the kept parts. */
   stop(): void
   /** How many rises, pulses and fades are running. */
   active(): number
+  /** How many rises are running: each changes its part's height, frame by frame. */
+  rising(): number
 }
 
 const materialsOf = (o: THREE.Object3D): THREE.Material[] => {
@@ -108,6 +115,13 @@ export function createChangeAnimator(layer: THREE.Object3D, shared: Set<THREE.Bu
         return true
       })
     },
+    setGlow(m, glow) {
+      const p = pulses.find((x) => x.m === m)
+      if (p) {
+        m.emissiveIntensity += glow - p.base // drawn only after tick rewrites it: pinned by threeRenderer.restyle.test's "pin: restyled mid-pulse"
+        p.base = glow
+      } else m.emissiveIntensity = glow
+    },
     settle,
     stop() {
       settle()
@@ -115,5 +129,6 @@ export function createChangeAnimator(layer: THREE.Object3D, shared: Set<THREE.Bu
       fades = []
     },
     active: () => rises.length + pulses.length + fades.length,
+    rising: () => rises.length,
   }
 }
