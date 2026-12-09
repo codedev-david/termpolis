@@ -4,7 +4,7 @@ import './threadpoolEnv'
 // SECOND: in a snap, undoes what electron-builder's snap launcher exported (XDG homes moved into ~/snap, GTK
 // and library paths) before any shell or agent can inherit it (see snapEnv.ts). Nothing outside a snap.
 import { snapEnvCleanup } from './snapEnv'
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeImage, Notification, powerSaveBlocker, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeImage, Notification, powerSaveBlocker, safeStorage, screen as electronScreen, shell, systemPreferences } from 'electron'
 import { initMainSentry } from './sentry'
 import { gpuPolicy } from './gpuPolicy'
 import {
@@ -26,6 +26,9 @@ import { installForceShed } from './shedTestHook'
 import { homedir, release } from 'os'
 import { startShutdownTrace, describeInflight } from './shutdownTrace'
 import { installE2eLoadGate, loadWhenE2eReleased } from './e2eLoadGate'
+import { startLaunchNotice, HELD_FLAG_FILE, type LaunchNotice } from './launchNotice'
+import { showLaunchSplash, type LaunchSplash, type SplashNative } from './launchSplash'
+import type { Bitmap } from './launchSplashFrame'
 import { createStartupTimer } from './startupTiming'
 import { createDeferredStart } from './deferredBoot'
 
@@ -908,6 +911,93 @@ const permissionDeps: PermissionPolicyDeps = {
   isAppContents: (wc) => wc != null && wc === mainWindow?.webContents,
 }
 
+/** This launch's native splash (launchNotice.ts decides when, launchSplash.ts draws it), until the page paints. */
+let launchNotice: LaunchNotice | null = null
+let launchSplash: LaunchSplash | null = null
+
+/** The flag file that says the last launch was held, in userData. */
+function launchHeldFlagPath(): string {
+  return join(app.getPath('userData'), HELD_FLAG_FILE)
+}
+
+/** Where the native splash's module and images are: resources/launch-splash in a release (build.win.extraResources),
+ *  the build output and the renderer's own images in a dev tree. */
+function launchSplashFile(name: 'launchsplash.node' | 'termpolis-mark@2x.png' | 'termpolis-tag@2x.png'): string {
+  if (app.isPackaged) return join(process.resourcesPath, 'launch-splash', name)
+  return name.endsWith('.node')
+    ? join(__dirname, '../../native/launchsplash/out/x64', name)
+    : join(__dirname, '../../src/renderer/src/assets/intro', name)
+}
+
+/** native/launchsplash's module, loaded on first use; null where there is none (only x64 Windows has one). */
+let launchSplashModule: SplashNative | null | undefined
+function loadLaunchSplashModule(): SplashNative | null {
+  if (launchSplashModule !== undefined) return launchSplashModule
+  launchSplashModule = null
+  if (process.platform !== 'win32' || process.arch !== 'x64') return null
+  try {
+    const file = launchSplashFile('launchsplash.node')
+    if (!existsSync(file)) return null
+    const mod: { exports: unknown } = { exports: {} }
+    process.dlopen(mod, file)
+    const m = mod.exports as Partial<SplashNative>
+    if (typeof m.show === 'function' && typeof m.text === 'function' && typeof m.close === 'function') {
+      launchSplashModule = m as SplashNative
+    }
+  } catch (err) {
+    logToApp('warn', 'main', [`[startup] launch splash module did not load: ${(err as Error)?.message ?? err}`])
+  }
+  return launchSplashModule
+}
+
+/** The splash's name mark or tag line at this size, as premultiplied BGRA (what toBitmap gives on Windows). */
+const launchSplashImages = new Map<string, Electron.NativeImage>()
+function launchSplashImage(which: 'mark' | 'tag', width: number, height: number): Bitmap | null {
+  try {
+    const name = which === 'mark' ? 'termpolis-mark@2x.png' : 'termpolis-tag@2x.png'
+    let src = launchSplashImages.get(name)
+    if (!src) {
+      src = nativeImage.createFromBuffer(readFileSync(launchSplashFile(name)), { scaleFactor: 1 })
+      launchSplashImages.set(name, src)
+    }
+    if (src.isEmpty() || width <= 0 || height <= 0) return null
+    const img = src.resize({ width, height, quality: 'best' })
+    const size = img.getSize()
+    const data = img.toBitmap()
+    if (data.length < size.width * size.height * 4) return null
+    return { width: size.width, height: size.height, data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) }
+  } catch {
+    return null
+  }
+}
+
+/** Puts the native splash over `win` (launchSplash.ts). */
+function putUpLaunchSplash(win: BrowserWindow): boolean {
+  launchSplash?.close()
+  launchSplash = showLaunchSplash({
+    native: loadLaunchSplashModule,
+    window: win,
+    bounds: () => electronScreen.dipToScreenRect(win, win.getBounds()),
+    scaleFactor: () => electronScreen.getDisplayMatching(win.getBounds()).scaleFactor,
+    image: launchSplashImage,
+    reducedMotion: () => {
+      try { return systemPreferences.getAnimationSettings().prefersReducedMotion } catch { return false }
+    },
+    now: () => Date.now(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+    log: (line) => logToApp('info', 'main', [line]),
+  })
+  return launchSplash !== null
+}
+
+function takeDownLaunchSplash(): void {
+  launchSplash?.close()
+  launchSplash = null
+  // The images are only needed while it is up.
+  launchSplashImages.clear()
+}
+
 function createWindow() {
   appQuitting = false
   // If the icon fails to load we leave `icon` undefined so the OS uses the
@@ -974,6 +1064,27 @@ function createWindow() {
   })
 
   mainWindow.webContents?.once?.('did-start-loading', () => startupTimer.mark('navigation'))
+  // 1.65.1: on a launch the computer's security software holds, the Termpolis splash is drawn natively over the empty
+  // window until the page's first painted frame (launchNotice.ts, launchSplash.ts); LaunchIntro then shows as it always
+  // does. Never in the end-to-end tests (TERMPOLIS_TEST_NO_SPLASH, e2e/global-setup.ts), so no spec meets it by chance.
+  launchNotice?.closed()
+  const splashWindow = mainWindow
+  launchNotice = process.env.TERMPOLIS_TEST_NO_SPLASH === '1' ? null : startLaunchNotice({
+    platform: process.platform,
+    lastHeld: () => existsSync(launchHeldFlagPath()),
+    setHeld: (held) => {
+      if (held) writeFileSync(launchHeldFlagPath(), '1')
+      else rmSync(launchHeldFlagPath(), { force: true })
+    },
+    show: () => !splashWindow.isDestroyed() && putUpLaunchSplash(splashWindow),
+    hide: takeDownLaunchSplash,
+    now: () => Date.now(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+    log: (line) => logToApp('info', 'main', [line]),
+  })
+  mainWindow.webContents?.once?.('did-fail-load', () => { launchNotice?.closed() })
+  mainWindow.webContents?.once?.('render-process-gone', () => { launchNotice?.closed() })
   // The helper processes start once the page is up (dom-ready: the splash is on screen by then), or it painted, or it
   // can't (failed, its process went), or the fallback timer ran out: whichever is first, once per launch.
   mainWindow.webContents?.once?.('dom-ready', () => { deferredStart.trigger('dom-ready') })
@@ -1026,7 +1137,7 @@ function createWindow() {
   // Without it the marker stays uncleared and the next launch reports a phantom crash (#20).
   if (onSessionEnd) mainWindow.on('session-end', onSessionEnd)
 
-  mainWindow.on('closed', () => { mainWindow = null })
+  mainWindow.on('closed', () => { mainWindow = null; launchNotice?.closed() })
   // Whether anyone can see the window: backgroundThrottling is off (above), so the page's own visibility never
   // changes when the window is minimised or hidden. Lumopolis stops drawing frames while it cannot be seen.
   const sendShown = (): void => {
@@ -4394,6 +4505,7 @@ ipcMain.handle('app-log:path', async () => ok(appLogFilePath()))
 // The renderer's first frame reached the screen: completes this launch's `[startup]` line (startupTiming.ts).
 ipcMain.on('startup:painted', (_e, report) => {
   startupTimer.painted(report)
+  launchNotice?.painted()
   deferredStart.trigger('painted')
   // The persisted code graphs load now that the window is on screen, one file per turn (see initCodeGraph).
   void loadCodeGraphInBackground()

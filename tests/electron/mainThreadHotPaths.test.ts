@@ -30,7 +30,9 @@ const H = vi.hoisted(() => {
   // The real entry starts a lot of things that look in the user's home (agent configs, transcripts, caches).
   // They must look in a synthetic one: this test never reads or writes the real profile.
   const saved: Record<string, string | undefined> = {}
-  for (const [k, v] of Object.entries({ USERPROFILE: home, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_CONFIG_HOME: path.join(home, '.config'), TERMPOLIS_TEST_AGENT_HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex') })) { saved[k] = process.env[k]; process.env[k] = v }
+  // No native launch splash (1.65.1): this window never paints, so its 4 s notice timer would put one up mid-test and
+  // count its one-time module look-up against whatever was being measured then.
+  for (const [k, v] of Object.entries({ USERPROFILE: home, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_CONFIG_HOME: path.join(home, '.config'), TERMPOLIS_TEST_AGENT_HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), TERMPOLIS_TEST_NO_SPLASH: '1' })) { saved[k] = process.env[k]; process.env[k] = v }
   return {
     root, home, userData, saved,
     ipcHandlers: new Map<string, (...a: any[]) => any>(),

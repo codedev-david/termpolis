@@ -179,6 +179,14 @@ jobs:
       # The outer installer is still signed by the existing step further down,
       # and latest.yml's sha512 is recomputed after that — so signing the inner
       # exe (which changes the installer bytes) needs no extra metadata fixup.
+      # The launch splash a held start shows before the first paint (1.65.1): a small Win32 module
+      # built from native/launchsplash with the runner's Visual Studio, then copied in by package.json
+      # build.win.extraResources. afterPack (verifyPackagedResources.cjs) fails the build without it.
+      - name: Build the launch splash module (Windows)
+        if: matrix.platform == 'win'
+        shell: cmd
+        run: native\launchsplash\build.cmd x64
+
       - name: Package — unpacked dir only (Windows)
         if: matrix.platform == 'win'
         run: npx electron-builder --win --dir --publish never
@@ -281,6 +289,10 @@ jobs:
         if: matrix.platform == 'win'
         shell: bash
         run: node scripts/verifyPackagedResources.cjs --model dist-electron-builder/win-unpacked
+      - name: Verify the launch splash in packaged output (Windows)
+        if: matrix.platform == 'win'
+        shell: bash
+        run: node scripts/verifyPackagedResources.cjs --launch-splash dist-electron-builder/win-unpacked
       # Fail-fast guard: the Windows two-phase build silently dropped
       # app-update.yml in v1.15.4/v1.15.5 (issue #14). Never upload a Windows
       # installer whose updater config is missing or malformed.
