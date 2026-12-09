@@ -194,9 +194,17 @@ export async function discoverRepoFiles(repoRoot: string): Promise<string[]> {
   const inside = readProjectCode(repoRoot)
   const readText = (p: string): Promise<string | null> => inside(p).then((t) => t, () => null)
   const walk = (dir: string, cap: number): ReturnType<typeof walkNested> => walkNested(dir, cap, repoRoot)
+  // Of two listings of one root, the notes left are the newer one's, whichever comes back last (sweepfollow R-6). A
+  // listing that fails writes nothing (WP6): an older one that then succeeds still says more than the notes before it.
+  const k = notesKey(repoRoot)
+  const mine = (listingsStarted.get(k) ?? 0) + 1
+  listingsStarted.set(k, mine)
   const listed = await listRepo(repoRoot, { git, exists, isFile, readText, walk })
   if (listed === null) return []
-  listingNotes.set(notesKey(repoRoot), { nestedCapped: listed.nestedCapped, unreadable: listed.unreadable, nested: listed.nested })
+  if (mine > (listingsWritten.get(k) ?? 0)) {
+    listingsWritten.set(k, mine)
+    listingNotes.set(k, { nestedCapped: listed.nestedCapped, unreadable: listed.unreadable, nested: listed.nested })
+  }
   return listed.files.map((rel) => join(repoRoot, rel))
 }
 
@@ -218,6 +226,9 @@ export interface RepoListingNotes {
 }
 
 const listingNotes = new Map<string, RepoListingNotes>()
+/** Per root: how many listings were started, and which of them last wrote the notes (R-6). */
+const listingsStarted = new Map<string, number>()
+const listingsWritten = new Map<string, number>()
 /** The root as a key: `/` separated, no trailing separator, folded to lower case only where the file system folds case. */
 const notesKey = (root: string): string => {
   const key = root.replace(/\\/g, '/').replace(/\/+$/, '')

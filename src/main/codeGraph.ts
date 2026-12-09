@@ -131,6 +131,11 @@ const filling = new Map<string, Fill>()
 /** Per project, the last time its graph was set aside (W5-3: the pane opened another folder of its key): a build, a
  *  confinement or a rebuild that began before it installs nothing. */
 const asides = new Map<string, number>()
+/** Builds of a project in the order they were asked for (sweepfollow R-5), and the newest one installed: a build installs
+ *  only when no build asked for after it has installed already, so of two builds of one project run side by side (a
+ *  rebuild asked for while one is listing) the later request's graph is the one left, whichever listing comes back first. */
+let buildSeq = 0
+const installedSeq = new Map<string, number>()
 let asideSeq = 0
 /** Projects whose saved graph is waiting for, or under, the full build a load scheduled (W5-2). */
 const rebuilding = new Set<string>()
@@ -316,6 +321,7 @@ export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Pro
   devs.clear()
   rebuilding.clear()
   unplaced.clear()
+  installedSeq.clear() // R-5's order holds within one load: a build asked for before a reload installs after it, as before
   ++loadGen
   pendingFiles = []
   activeKey = ''
@@ -830,6 +836,44 @@ export function codeGraphSweepCounters(): CodeGraphSweepCounters {
  */
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve) })
 
+/** How long one read of a sweep may take (sweepfollow R-4). A read still out then is taken as failed for now (the file is
+ *  left as a failed read leaves it), so one that never comes back (a hung network share, a FIFO with a writer that sends
+ *  nothing) cannot hold the build, and the project's sweeping flag, forever. The read itself may still return later; its
+ *  result is dropped. */
+const READ_LIMIT_MS = 30_000
+let readLimitMs = READ_LIMIT_MS
+const READ_TIMED_OUT = Object.assign(new Error('the read took too long'), { code: 'ETIMEDOUT' })
+/** `read(file)`, or a rejection with READ_TIMED_OUT once the read limit passes first. */
+function boundedRead(read: (file: string) => Promise<string>, file: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(READ_TIMED_OUT), readLimitMs)
+    let reading: Promise<string>
+    try {
+      reading = read(file)
+    } catch (e) {
+      clearTimeout(timer) // a read that throws at once leaves no timer behind
+      reject(e)
+      return
+    }
+    reading.then(
+      (v) => { clearTimeout(timer); resolve(v) },
+      (e: unknown) => { clearTimeout(timer); reject(e) },
+    )
+  })
+}
+/** Tests only: a shorter read limit (ms), or the default with none. */
+export function _setCodeGraphReadLimitForTests(ms?: number): void {
+  readLimitMs = ms ?? READ_LIMIT_MS
+}
+/** A read that failed while the file is still there (sweepfollow R-3): an editor's save holding it (EBUSY, a sharing
+ *  violation), no handle left (EMFILE/ENFILE), a read still out at the limit. Says nothing about the file's text, so an
+ *  edit read so changes nothing, and a build's own read of it stands. Any other failure (gone, refused, outside the
+ *  folder) is an answer: the file is left out. */
+function readNotNow(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code
+  return code === 'EBUSY' || code === 'EAGAIN' || code === 'EMFILE' || code === 'ENFILE' || code === 'ETIMEDOUT'
+}
+
 /** Files handled between yields. Low enough that the worst stall stays far under the 400 ms that
  *  reads as a freeze; high enough that the yield overhead is noise. */
 const YIELD_EVERY = 16
@@ -902,8 +946,9 @@ async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Prom
   fill.states.add(next)
   const edits = fill.edits
   const epoch = asides.get(projectKey)
+  const seq = ++buildSeq
   try {
-    return await fillAndSwap(deps, projectKey, next, fill, epoch)
+    return await fillAndSwap(deps, projectKey, next, fill, epoch, seq)
   } finally {
     if (graphs.get(projectKey) !== next) replayEdits(projectKey, fill, edits, epoch)
   }
@@ -923,7 +968,7 @@ function replayEdits(key: string, fill: Fill, before: number, epoch: number | un
   void reindexWatchedChange(root, [], readProjectCode(root))
 }
 
-async function fillAndSwap(deps: CodeGraphDeps, projectKey: string, next: GraphState, fill: Fill, epoch: number | undefined): Promise<CodeGraphStats> {
+async function fillAndSwap(deps: CodeGraphDeps, projectKey: string, next: GraphState, fill: Fill, epoch: number | undefined, seq: number): Promise<CodeGraphStats> {
   const gen = loadGen
   try {
     // Only the folder that claimed the project's root builds it (W5-3): a case-variant sibling's build is refused.
@@ -949,7 +994,7 @@ async function fillAndSwap(deps: CodeGraphDeps, projectKey: string, next: GraphS
     if (files.length === 0) {
       return statsOf(readState(projectKey)) // preserve the last good graph — don't wipe, or write, on empty discovery
     }
-    await fillGraph(next, files, deps, fill)
+    await fillGraph(next, files, deps, fill, () => graphs.get(projectKey))
   } finally {
     // Only this build's own bookkeeping (W5 :560): a reset or a set-aside meanwhile left another fill in its place.
     fill.states.delete(next)
@@ -963,16 +1008,32 @@ async function fillAndSwap(deps: CodeGraphDeps, projectKey: string, next: GraphS
     const again = claimRoot(projectKey, deps.root)
     if (again !== true && !(await again)) return refusedBy(projectKey)
   }
+  // A build asked for after this one has installed its graph meanwhile (R-5): that graph is the newer, and stays. Every
+  // edit the watcher applied went to both fills, so nothing of this one is missing from it.
+  if ((installedSeq.get(projectKey) ?? 0) > seq) return statsOf(readState(projectKey))
+  installedSeq.set(projectKey, seq)
   graphs.set(projectKey, next) // next.stale is false: every file listed was read again, so the graph is this format's
   edgesOf(next)
   const saved = await persistCodeGraph(projectKey)
   return saved.ok ? statsOf(next) : { ...statsOf(next), saveError: saved.code }
 }
 
+/** Copies `file`'s entry (symbols and imports) from `prior`, the installed graph, into `st`, unless `st` holds one
+ *  already (the watcher's, which is newer) or `prior` is a graph of another format (it is never carried forward). */
+function keepPrevious(st: GraphState, prior: GraphState | undefined, file: string): void {
+  if (!prior || prior.stale || st.idsByFile.has(file) || st.fileImports.has(file)) return
+  for (const id of prior.idsByFile.get(file) ?? []) {
+    const s = prior.symbolsById.get(id)
+    if (s) addSymbolRec(st, s)
+  }
+  const imps = prior.fileImports.get(file)
+  if (imps !== undefined) st.fileImports.set(file, [...imps])
+}
+
 /** Fills `st` (a new graph, not yet read by any query) from `files`, yielding to the event loop as it goes.
  *  A path the watcher re-indexed (an edit or a delete) after the fill read it keeps the watcher's result (WP6 W4-2): the
  *  fill's read is older, so what it read is dropped, and a file deleted meanwhile is never put back. */
-async function fillGraph(st: GraphState, files: string[], deps: CodeGraphDeps, fill: Fill): Promise<void> {
+async function fillGraph(st: GraphState, files: string[], deps: CodeGraphDeps, fill: Fill, live: () => GraphState | undefined): Promise<void> {
   const cap = maxGraphFileChars()
   const revision = (file: string): number => fill.revisions.get(file) ?? 0
   let sinceYield = 0
@@ -991,8 +1052,11 @@ async function fillGraph(st: GraphState, files: string[], deps: CodeGraphDeps, f
     const before = revision(file)
     let content: string
     try {
-      content = await deps.readFile(file)
-    } catch {
+      content = await boundedRead(deps.readFile, file)
+    } catch (err) {
+      // A file that is there but did not read now (timed out, busy) keeps what the installed graph holds for it, so it
+      // is not dropped until its next change (LEAD ruling 12-09, R-4). One the installed graph lacks is left out.
+      if (readNotNow(err) && revision(file) === before) keepPrevious(st, live(), file)
       continue
     }
     if (content.length > cap) {
@@ -1035,6 +1099,7 @@ async function reindexPathsImpl(
   files: string[],
   readFile: (file: string) => Promise<string>,
   projectKey?: string,
+  pause?: () => Promise<void>,
 ): Promise<{ n: number; missed: boolean }> {
   const key = projectKey ?? activeKey
   await loading.get(key) // a saved graph is confined first (W4-1), and the edit applies to what is left
@@ -1046,6 +1111,10 @@ async function reindexPathsImpl(
     if (++sinceYield >= YIELD_EVERY) {
       sinceYield = 0
       await yieldToEventLoop() // same starvation trap as buildCodeGraph — see yieldToEventLoop
+      // A watcher's batch pauses as a sweep does (sweepfollow R-1): a checkout of thousands of files is one batch.
+      if (pause) {
+        try { await pause() } catch { /* fail open: the batch goes on */ }
+      }
     }
     // Read and parse first, then apply in one step: the graph read now, and every new graph a full build is filling,
     // so the build's swap keeps the edit (WP6 R3-2). A file gone, unreadable or no longer indexable stays removed.
@@ -1053,8 +1122,18 @@ async function reindexPathsImpl(
     if (isIndexableCodeFile(file) && languageForFile(file)) {
       let content: string | null
       try {
-        content = await readFile(file)
-      } catch {
+        content = await boundedRead(readFile, file)
+      } catch (err) {
+        // Still there but not readable now (R-3): this edit changes nothing, so a build's read of the file stands and the
+        // graph read now keeps the file as it was. The save that held it ends in a change of its own, read then.
+        if (readNotNow(err)) {
+          // Nor is the edit lost (review 5): a build filling replays it if it installs nothing (W6-3), and with no graph
+          // and no build it starts the full build, as any edit then does (W5-1).
+          const f = filling.get(key)
+          if (f) f.edits++
+          else if (!graphs.has(key)) missed = true
+          continue
+        }
         content = null
       }
       if (content !== null) got = content.length > cap ? 'large' : { ex: (await extractFileTS(file, content)) ?? extractFile(file, content), content }
@@ -1107,7 +1186,7 @@ export async function reindexWatchedChange(
       const abs = files.map((f) => path.join(root, f)) // graph file keys are absolute (discoverRepoFiles)
       // So does an edit that reached no graph (W7-2): read while a build was filling, it applied after that build ended
       // with nothing installed, too late for the build to replay it (W6-3). It is never left for the next edit.
-      full = (await reindexPathsImpl(abs, readFile, key)).missed
+      full = (await reindexPathsImpl(abs, readFile, key, () => sweepPause())).missed
     }
     if (full) await reindexRepoGraph(root)
   } catch {
@@ -1484,5 +1563,7 @@ export function _resetCodeGraphForTests(): void {
   pendingFiles = []
   loadGen++
   activeKey = ''
+  installedSeq.clear()
+  readLimitMs = READ_LIMIT_MS
   sweepCounters.parsed = sweepCounters.skippedLarge = sweepCounters.pauses = 0
 }
