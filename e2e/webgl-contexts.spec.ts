@@ -468,7 +468,38 @@ test.describe('WebGL contexts', () => {
     }
     // Typing reaches the shell, the wheel scrolls back and forth through what it printed, and a drag selects a row.
     // The pane draws in every frame of it.
+    // DIAGNOSTIC ONLY (wip/ctxevict-diag): a passive page-side sampler of the viewport's scroll state and the frame gaps. It asserts nothing.
+    const diagStart = async (): Promise<void> => {
+      await page.evaluate((tid) => {
+        const w = window as unknown as { __diag?: { stop: () => void; d: { t0: number; log: string[]; lastRaf: number; maxGap: number; last: string } } }
+        w.__diag?.stop()
+        const vp = document.querySelector(`[data-terminal-id="${tid}"] .xterm-viewport`) as HTMLElement | null
+        const d = { t0: performance.now(), log: [] as string[], lastRaf: performance.now(), maxGap: 0, last: '' }
+        const iv = setInterval(() => {
+          const now = performance.now()
+          const s = vp ? `${Math.round(vp.scrollTop)}/${vp.scrollHeight}/${vp.clientHeight}` : 'none'
+          if (s !== d.last) { d.last = s; d.log.push(`${Math.round(now - d.t0)}ms st/sh/ch=${s} rafAge=${Math.round(now - d.lastRaf)}`) }
+        }, 20)
+        let alive = true
+        const loop = (): void => { if (!alive) return; const n = performance.now(); d.maxGap = Math.max(d.maxGap, n - d.lastRaf); d.lastRaf = n; requestAnimationFrame(loop) }
+        requestAnimationFrame(loop)
+        w.__diag = { d, stop: () => { clearInterval(iv); alive = false } }
+      }, target)
+    }
+    const diagMark = async (label: string): Promise<void> => {
+      await page.evaluate((l) => { const d = (window as unknown as { __diag?: { d: { t0: number; log: string[] } } }).__diag?.d; d?.log.push(`${Math.round(performance.now() - d.t0)}ms MARK ${l}`) }, label)
+    }
+    const diagRead = async (r: number, label: string): Promise<void> => {
+      const o = await page.evaluate((tid) => {
+        const d = (window as unknown as { __diag?: { d: { log: string[]; maxGap: number } } }).__diag?.d
+        const pane = document.querySelector(`[data-terminal-id="${tid}"]`)
+        const screen = pane?.querySelector('.xterm-screen') as HTMLElement | null
+        return { log: d?.log.slice(-14), maxGap: d ? Math.round(d.maxGap) : -1, vis: document.visibilityState, focus: document.hasFocus(), canvases: pane?.querySelectorAll('canvas').length, screenH: screen ? Math.round(screen.getBoundingClientRect().height) : -1, rows: pane?.querySelectorAll('.xterm-rows > div').length, dpr: window.devicePixelRatio }
+      }, target)
+      console.log(`diag r${r} ${label}: ${JSON.stringify(o)} glPanes=${JSON.stringify(await glPanes(page))}`)
+    }
     const round = async (r: number): Promise<void> => {
+      await diagStart()
       await startBlankWatch(page, [target])
       await pane.locator('.xterm').first().click()
       await page.waitForTimeout(300)
@@ -476,13 +507,21 @@ test.describe('WebGL contexts', () => {
       await page.keyboard.type(rows, { delay: 5 })
       await page.keyboard.press('Enter')
       await expect.poll(() => terminalText(page, target), { message: `round ${r}: the shell's output came back`, timeout: 30_000 }).toContain(`soak${r}_row_150`)
+      await diagMark('row150 seen')
       await page.waitForTimeout(300)
       const bottom = await viewport.evaluate((el) => el.scrollTop)
+      await diagMark(`bottom measured ${bottom}`)
+      await diagRead(r, 'at bottom')
       expect(bottom, `round ${r}: there is scrollback to scroll`).toBeGreaterThan(0)
       const box = (await pane.locator('.xterm-screen').first().boundingBox())!
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
       await page.mouse.wheel(0, -600)
-      await expect.poll(() => viewport.evaluate((el) => el.scrollTop), { message: `round ${r}: the wheel scrolls back` }).toBeLessThan(bottom)
+      try {
+        await expect.poll(() => viewport.evaluate((el) => el.scrollTop), { message: `round ${r}: the wheel scrolls back` }).toBeLessThan(bottom)
+      } catch (e) {
+        await diagRead(r, `FAILED wheel-back (bottom ${bottom})`)
+        throw e
+      }
       await page.mouse.wheel(0, 100_000)
       await expect.poll(() => viewport.evaluate((el) => el.scrollTop), { message: `round ${r}: the wheel scrolls to the bottom again` }).toBe(bottom)
       await app!.evaluate(({ clipboard }) => clipboard.writeText(''))
@@ -495,6 +534,7 @@ test.describe('WebGL contexts', () => {
       const watch = await stopBlankWatch(page)
       expect(watch.frames, `round ${r}: the watch saw frames`).toBeGreaterThan(0)
       expect(watch.blank, `round ${r}: no blank frame`).toEqual({})
+      await diagRead(r, `end (bottom ${bottom})`)
     }
 
     await round(1)
