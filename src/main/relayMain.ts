@@ -216,6 +216,9 @@ export function createRelayMain(deps: RelayMainDeps) {
   const main = {
     service,
 
+    /** Resolves when the background save of the fired sessions has finished (a test removes the folder only after it). */
+    settled(): Promise<void> { return saving ?? Promise.resolve() },
+
     /** The memory hook named the transcript a pane's Claude writes. `started` (exactly true): a SessionStart delivery, so
      *  the session just started (or resumed) in the pane; main stamps when, on its own clock. */
     noteTranscript(terminalId: unknown, sessionId: unknown, transcriptPath: unknown, started?: unknown): void {
