@@ -520,6 +520,9 @@ test.describe('WebGL contexts', () => {
       await page.keyboard.press('Enter')
       await expect.poll(() => terminalText(page, target), { message: `round ${r}: the shell's output came back`, timeout: 30_000 }).toContain(`soak${r}_row_150`)
       await page.waitForTimeout(300)
+      // xterm syncs the scroll area in an animation frame it asked for when it parsed the output, so it runs before the
+      // second of two frames asked for now, however long a frame takes. A fixed wait does not.
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
       const bottom = await viewport.evaluate((el) => el.scrollTop)
       await releaseFrames(page)
       expect(bottom, `round ${r}: there is scrollback to scroll`).toBeGreaterThan(0)
