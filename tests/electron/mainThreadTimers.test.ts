@@ -201,16 +201,49 @@ function expectNothing(c: Counts, allow: Record<string, number> = {}): void {
 // in the warm-up, and the warm-up ends when that first pass has FINISHED (a state, not a duration: the pass does real
 // I/O and takes as long as it takes). After it, the claim is about steady state: 40 simulated minutes, which holds the
 // indexer's 30-minute repeat and a few hundred repeats of everything shorter.
+//
+// The start-up primes are start-up work too. Since 1.65.0 they run when the helpers start (deferredBoot.ts): here, with
+// no renderer to say it painted, on the 30 s fallback, inside the warm-up's clock. The model-catalog prime
+// (primeModelCatalog in index.ts) then looks for the agents on the thread pool (a stat per PATH folder and file name,
+// one after another) and only after that reads and writes its cache file, synchronously, as start-up work may. On a
+// slow Windows runner that look ends after the warm-up's clock has (G-R4 48231413435), so the warm-up also waits for
+// the prime to have FINISHED, by its last act: telling the window the catalog changed.
 const WARM_UP = 2 * 60_000
 const STEADY = 40 * 60_000
 
-/** Run the warm-up: simulated time past every first firing, then wait (real clock) until no indexer pass is running. */
-async function warmUp(): Promise<void> {
+/** The start-up model-catalog prime has finished: its last act is this message (a fresh userData has no stored
+ *  catalog, so the prime always refreshes, writes its file and tells the window). */
+const catalogPrimed = (): boolean => H.sent.some((m) => m.channel === 'models:catalog-updated')
+
+/** Run the warm-up: simulated time past every first firing, then wait (real clock) until no indexer pass is running
+ *  and the start-up model-catalog prime has finished. `afterClock` runs between the two. */
+async function warmUp(afterClock?: () => void): Promise<void> {
   const { isIndexing } = await import('../../src/main/memoryIndexer')
   await runClock(WARM_UP, 10_000)
-  for (let i = 0; i < 2000 && isIndexing(); i++) await realWait(10) // a bound on the wait, not a claim about its length
+  afterClock?.()
+  // A bound on the wait, not a claim about its length.
+  for (let i = 0; i < 2000 && (isIndexing() || !catalogPrimed()); i++) await realWait(10)
   expect(isIndexing(), 'the first indexer pass has finished').toBe(false)
+  expect(catalogPrimed(), 'the start-up model-catalog prime has finished').toBe(true)
   await realSettle()
+}
+
+/**
+ * The slow runner, on any machine: every look for a `codex` file on the thread pool (the catalog prime's search for the
+ * agent) waits until `open()`. Until then the prime cannot reach its file calls.
+ */
+async function holdCodexLookups(): Promise<{ open: () => void; held: () => number; restore: () => void }> {
+  const fs = await import('fs')
+  const path = await import('path')
+  const realStat = fs.promises.stat
+  let open!: () => void
+  const gate = new Promise<void>((r) => { open = r })
+  let held = 0
+  const spy = vi.spyOn(fs.promises, 'stat').mockImplementation((async (p: Parameters<typeof realStat>[0], o?: Parameters<typeof realStat>[1]) => {
+    if (/^codex(\.[a-z0-9]+)?$/i.test(path.basename(String(p)))) { held++; await gate }
+    return realStat(p, o)
+  }) as typeof realStat)
+  return { open, held: () => held, restore: () => spy.mockRestore() }
 }
 
 beforeAll(async () => {
@@ -250,7 +283,16 @@ describe('the counters see a timer tick of src/main (control)', () => {
 // A bound for a slow CI machine (the warm-up waits for a real indexer pass; the repo default is 30 s per test).
 describe('steady-state timers of the real main entry', { timeout: 120_000 }, () => {
   it('an app with nothing open: forty simulated minutes of timers, after the warm-up, make no sync call and no spawn', async () => {
-    await warmUp() // un-judged: the first firing of the jobs armed at launch
+    // The slow runner made certain: the catalog prime's search for Codex is held past the warm-up's clock and let go a
+    // second later, so its file calls come after a warm-up that waited for the clock alone, inside the forty minutes.
+    const hold = await holdCodexLookups()
+    try {
+      await warmUp(() => { // un-judged: the first firing of the jobs armed at launch, and the start-up primes
+        expect(hold.held(), 'the catalog prime is searching for Codex, and held').toBeGreaterThan(0)
+        expect(catalogPrimed(), 'the catalog prime has not finished when the clock part of the warm-up ends').toBe(false)
+        realSetTimeout(hold.open, 1000)
+      })
+    } finally { hold.open(); hold.restore() }
     const before = vi.getTimerCount()
     const c = await runClock(STEADY, 10_000)
     expectNothing(c)
