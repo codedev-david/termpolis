@@ -1429,14 +1429,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** Each drawn platform's number of sides, and the district lamps (motionState). */
   const platformSides = new Map<string, number>()
   let platformLights = 0
-  function addLabel(parent: THREE.Object3D, kind: LabelKind, pos: [number, number, number], build: (el: HTMLDivElement) => void): LabelRec {
+  /**
+   * A label for `parent`. Its key names it to the placing (placeLabels, compactShown): a district's is its id's, so a
+   * redraw that keeps the district keeps the name's place (draw); any other is its place among this draw's labels.
+   */
+  function addLabel(parent: THREE.Object3D, kind: LabelKind, pos: [number, number, number], build: (el: HTMLDivElement) => void, id?: string): LabelRec {
     const el = document.createElement('div')
     el.className = 'lw-' + kind
     build(el)
     const o = new CSS2DObject(el)
     o.position.set(pos[0], pos[1], pos[2])
     parent.add(o)
-    const rec: LabelRec = { o, kind, dim: 1, lit: false, key: `${kind}:${labels.length}` }
+    const rec: LabelRec = { o, kind, dim: 1, lit: false, key: id === undefined ? `${kind}:${labels.length}` : `${kind}#${id}` }
     labels.push(rec)
     return rec
   }
@@ -1512,7 +1516,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const sub = document.createElement('span')
       sub.textContent = text.districts[d.id] ?? ''
       el.appendChild(sub)
-    }))
+    }, d.id))
   }
 
   /**
@@ -2055,7 +2059,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     farPickables.push(...slabMeshes)
     const lines = (n: NodeRec): number => text.importance[n.id] ?? 0
     ranked = [...nodes.values()].sort((a, b) => lines(b) - lines(a) || b.height - a.height || (a.id < b.id ? -1 : 1))
-    placed = new Map()
+    // A district drawn again (a regroup redraws in place) keeps its name's place: a name on show stays on the keep gap
+    // rather than competing as new, where one could drop. Every other key named the last draw's labels.
+    const names = new Set(labels.filter((l) => l.kind === 'district').map((l) => l.key))
+    placed = new Map([...placed].filter(([k]) => names.has(k)))
 
     buildSelectionMark()
     if (explodedId !== null && (nodes.get(explodedId)?.orb ?? true)) explodedId = null
@@ -2067,6 +2074,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     retier() // tiered at once for the new world's overview and the parts it still has asked for (world-hang :127)
     holo.build(stageMarks(model, palette, 'high'), model.districts.map((d) => d.radius), look)
     fitStage()
+    // The new labels placed and shown now: clearWorld took the last draw's out of the page, and the next frame may be
+    // a while (a software frame held for the GPU); a redraw never leaves the view without its names.
+    placeLabelsNow()
     wake()
   }
 

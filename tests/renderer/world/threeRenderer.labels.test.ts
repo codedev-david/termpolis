@@ -188,6 +188,33 @@ describe('threeRenderer labels', () => {
     r.dispose()
   })
 
+  it('a redraw gives a building name none of the standing its label\'s turn had in the last draw', () => {
+    // A building's label is named by its turn among the draw's labels, which a redrawn world may give to another
+    // building: only district names (named by their district) carry their place across a redraw.
+    const n = 20
+    const model: SceneModel = {
+      districts: [district('d1', [0, 0, 0], 70)],
+      buildings: Array.from({ length: n }, (_, i) => bldg(`n${i}`, [(i % 5) * 28 - 56, 0, Math.floor(i / 5) * 28 - 42])),
+      conduits: [],
+      orbs: [],
+    }
+    const text = emptyText({
+      labels: Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}`, `N${i}`])),
+      importance: Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}`, n - i])),
+    })
+    const r = drawn(model, text)
+    atRatio(r, h.frames, 0.74)
+    const direct = shown('bldg').length
+    atRatio(r, h.frames, 0.65)
+    atRatio(r, h.frames, 0.74) // back out: the names shown nearer stay a little past the budget
+    expect(shown('bldg').length).toBeGreaterThan(direct)
+    r.draw(model, text, false) // drawn again where it stands: the budget alone
+    expect(shown('bldg')).toHaveLength(direct)
+    h.frames.step()
+    expect(shown('bldg')).toHaveLength(direct)
+    r.dispose()
+  })
+
   it('from far away a planned part on no district shows its name, and a part in a district does not (round 5 M5)', () => {
     const planned = (id: string, pos: V): ReturnType<typeof bldg> => bldg(id, pos, { floors: 2, height: 6, look: 'wire' })
     const model: SceneModel = {
@@ -294,6 +321,44 @@ describe('threeRenderer labels', () => {
     expect(subtitles(40)).toEqual(['', 'none']) // the first fits beside the second name; then the second meets it
     expect(subtitles(30)).toEqual(['', '']) // both fit, a word apart
     short.remove()
+  })
+
+  it('a redraw puts its district names on the page before it returns, so a world drawn in place never paints a frame without them', () => {
+    // A regrouped world is drawn in place: the redraw takes every label off the page, and before, nothing put the
+    // names back until the next drawn frame, so the view showed no names in between.
+    sized(20, 20)
+    const r = drawn(twoDistricts(), emptyText())
+    const before = shown('district').sort()
+    expect(before).toHaveLength(2)
+    r.draw(twoDistricts(), emptyText(), false)
+    // No frame stepped: the layer holds what the page paints next.
+    expect([...layer().querySelectorAll('.lw-district')].map((el) => el.textContent ?? '').sort()).toEqual(before)
+    r.dispose()
+  })
+
+  it('a redraw keeps each district name where it stood, whatever order the redrawn world lists the districts in', () => {
+    // A regrouped world is drawn in place and may list its districts in another order. A name keeps its place by
+    // its district, not by its turn in the list: before, every name was placed afresh, so two that had shared a
+    // spot swapped it (and one that only had room on its old place could be dropped).
+    sized(60, 60)
+    const m: SceneModel = {
+      districts: [district('d1', [-3, 0, 0], 12), district('d2', [3, 0, 0], 12)],
+      buildings: [bldg('a', [-3, 0, 0]), bldg('b', [3, 0, 0])],
+      conduits: [],
+      orbs: [],
+    }
+    const where = (): Record<string, string> =>
+      Object.fromEntries(labelsOf(world(), 'district').map((l) => [l.element.textContent ?? '', `${l.visible} ${l.element.style.marginLeft} ${l.element.style.marginTop}`]))
+    const r = drawn(m, emptyText())
+    h.frames.step()
+    const before = where()
+    expect(Object.keys(before)).toHaveLength(2)
+    expect(new Set(Object.values(before)).size).toBe(2) // the two names stand apart
+    r.draw({ ...m, districts: [m.districts[1], m.districts[0]] }, emptyText(), false)
+    h.frames.step()
+    h.frames.step()
+    expect(where()).toEqual(before)
+    r.dispose()
   })
 
   it('a district name with no subtitle has no compact form, and a hidden subtitle is measured whole again', () => {
