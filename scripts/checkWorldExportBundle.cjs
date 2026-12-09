@@ -13,8 +13,16 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-/** The size bound in bytes: 723,740 measured on 2026-11-21 (Three.js, the engine, ORT glue, the runtime), plus about 10%. */
-const MAX_BYTES = 800_000
+/**
+ * The size bound in bytes: measured size plus about 10%.
+ * 723,740 on 2026-11-21 (Three.js, the engine, ORT glue, the runtime) gave 800,000.
+ * Raised to 880,000 on 2026-12-09 for LOOK-B (Holotable replaces Neon as the default look): main measured 778,086
+ * and LOOK-B 802,344 (+24,258, +3.1%). By source module before minifying: themes.ts +29.7 KB (the Holotable stage,
+ * hologram slabs and hex plates), three's BufferGeometryUtils mergeGeometries +6.9 KB (the slab hexagon), threeRenderer.ts
+ * +0.7 KB, the rest under 1 KB. All of it is the look the exported page renders; nothing renderer-only or test-only came in.
+ * LOOK-C will grow the export again (export parity) and must justify any further bump.
+ */
+const MAX_BYTES = 880_000
 
 const RULES = [
   { re: /<\/script/i, why: 'contains "</script", which would end the inline <script> early' },
