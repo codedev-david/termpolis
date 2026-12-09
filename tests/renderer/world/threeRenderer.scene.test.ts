@@ -847,7 +847,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
   // "Required acceptance (coordinator ruling 2026-11-27)"): every line is its own draw call (here 400 of
   // them) until Task 13 merges the conduits into two light ribbons. This flips to passing when the ribbons
   // land, and Task 13 is not done until it is a plain `it` that passes.
-  it.fails('the overview of a city of 400 lines stays within 80, 55 and 40 draw calls at High, Low and Flat', () => {
+  it('the overview of a city of 400 lines stays within 80, 55 and 40 draw calls at High, Low and Flat', () => {
     const BUDGET = { high: 80, low: 55, flat: 40 }
     for (const q of TIERS) expect(drawsAt(q, 1, 400).total).toBeLessThanOrEqual(BUDGET[q])
   })

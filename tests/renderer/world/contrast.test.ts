@@ -94,10 +94,10 @@ describe('palette contrast (look spec §7)', () => {
     // moved that work to plan Tasks 14 (selection mark) and 15 (focus ring) as a required acceptance item. These stay
     // `it.fails` until then, so the gap shows in every run. If one starts to pass, `it.fails` turns red: make it a plain
     // `it` that reads the mark's real outer colour off the renderer instead of the palette token.
-    it.fails('the selection mark is 3:1 or more against the brightest lit slab (look spec §7; plan Task 14)', () => {
+    it('the selection mark is 3:1 or more against the brightest lit slab (look spec §7; plan Task 14)', () => {
       expect(ratio(p.select, brightestSlab(p.holo))).toBeGreaterThanOrEqual(3)
     })
-    it.fails('the focus ring is 3:1 or more against the brightest lit slab (look spec §7; plan Task 15)', () => {
+    it('the focus ring is 3:1 or more against the brightest lit slab (look spec §7; plan Task 15)', () => {
       expect(ratio(p.attention, brightestSlab(p.holo))).toBeGreaterThanOrEqual(3)
     })
   })
