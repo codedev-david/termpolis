@@ -682,6 +682,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let pressed = false
   /** A regrouped world waiting for the button to be let go, or a layout drag to end (load's `regrouped`). */
   let regroupWaiting: WorldDoc | null = null
+  /** A regrouped world being built off the scene (loadRegrouped): drawn when the renderer says it is ready. */
+  let staging: WorldDoc | null = null
   // Chromium reports a click's (and a double-click's) clientX/clientY as whole pixels, cut down,
   // while the pointer events around it carry the true fractional point. A click near a building's
   // edge was picked up to a pixel left of and above where the press landed and missed it (the e2e
@@ -1132,10 +1134,26 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   }
 
   /**
+   * A regrouped world (load's `regrouped`) is built off the scene first (ThreeRenderer.prepare, DRAG-RESID option C): the
+   * world shown, its selection and card stay as they are until the build is ready, then it is drawn in place. One ready
+   * while the map is held waits for it to be let go (regroupWaiting), and is asked for again then: the renderer hands
+   * back the build it kept.
+   */
+  function loadRegrouped(d: WorldDoc): void {
+    if (!r3 || typeof r3.prepare !== 'function') { drawRegrouped(d); return }
+    staging = d
+    r3.prepare({ model: buildSceneModel(d, layers, { revealProposal, fogged }), text: sceneText(d), allEdgeLabels: layers.allLineLabels }, () => {
+      if (staging !== d || disposed) return
+      staging = null
+      if (held()) regroupWaiting = d
+      else drawRegrouped(d)
+    })
+  }
+  /**
    * Draws a regrouped world in place (load's `regrouped`, ls11): see WorldLoadOptions. The camera is never touched: no
    * overview, no frameOn, no flight stopped.
    */
-  function loadRegrouped(d: WorldDoc): void {
+  function drawRegrouped(d: WorldDoc): void {
     const before = doc as WorldDoc
     doc = d
     if (selection !== null && !kindMatches(selection.id, selection.kind)) {
@@ -1169,10 +1187,18 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (r3 && !watchArmed) { watchArmed = true; watch = setTimeout(watchTick, WATCH_TICK_MS) }
       // Any newer world replaces a regrouped one still waiting for a drag to end.
       regroupWaiting = null
+      // And one being built: a newer regrouped world is built in its place, as is a status-only one of the same parts.
+      const building = staging
+      staging = null
       if (loadOpts.regrouped === true && doc !== null && doc.projectKey === d.projectKey && !relaidSince(doc, d)) {
-        if (r3 && held()) regroupWaiting = d
+        // Built while the map is held, where the renderer builds off the scene; else it waits to be built.
+        if (r3 && held() && typeof r3.prepare !== 'function') regroupWaiting = d
         else loadRegrouped(d)
         return
+      }
+      if (building !== null) {
+        if (loadOpts.statusOnly === true && building.projectKey === d.projectKey && sameParts(building, d)) { loadRegrouped(d); return }
+        r3?.prepare(null)
       }
       if (loadOpts.statusOnly === true && doc !== null && sameParts(doc, d)) {
         doc = d
