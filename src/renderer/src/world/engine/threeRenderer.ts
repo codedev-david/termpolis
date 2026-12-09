@@ -1430,8 +1430,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const platformSides = new Map<string, number>()
   let platformLights = 0
   /**
-   * A label for `parent`. Its key names it to the placing (placeLabels, compactShown): a district's is its id's, so a
-   * redraw that keeps the district keeps the name's place (draw); any other is its place among this draw's labels.
+   * A label for `parent`. Its key names it to the placing (placeLabels, compactShown): a district's is its id and its
+   * name, so a redraw that keeps the district under the same name keeps the name's place (draw), and a district a regroup
+   * renamed (idMigration relabel keeps its id) is placed afresh; any other is its place among this draw's labels.
    */
   function addLabel(parent: THREE.Object3D, kind: LabelKind, pos: [number, number, number], build: (el: HTMLDivElement) => void, id?: string): LabelRec {
     const el = document.createElement('div')
@@ -1516,7 +1517,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const sub = document.createElement('span')
       sub.textContent = text.districts[d.id] ?? ''
       el.appendChild(sub)
-    }, d.id))
+    }, JSON.stringify([d.id, d.label])))
   }
 
   /**
@@ -2059,8 +2060,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     farPickables.push(...slabMeshes)
     const lines = (n: NodeRec): number => text.importance[n.id] ?? 0
     ranked = [...nodes.values()].sort((a, b) => lines(b) - lines(a) || b.height - a.height || (a.id < b.id ? -1 : 1))
-    // A district drawn again (a regroup redraws in place) keeps its name's place: a name on show stays on the keep gap
-    // rather than competing as new, where one could drop. Every other key named the last draw's labels.
+    // A district drawn again under its name (a regroup redraws in place) keeps the name's place: a name on show stays on
+    // the keep gap rather than competing as new, where one could drop. A renamed one, and every other key (the last
+    // draw's labels by their turn), competes as new.
     const names = new Set(labels.filter((l) => l.kind === 'district').map((l) => l.key))
     placed = new Map([...placed].filter(([k]) => names.has(k)))
 

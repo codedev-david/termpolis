@@ -361,6 +361,40 @@ describe('threeRenderer labels', () => {
     r.dispose()
   })
 
+  it('a redraw places a district a regroup renamed afresh, and one under its old name where it stood', () => {
+    // A regroup can give a district a new name and keep its id (idMigration relabel): the new name is a new label and
+    // is placed as one drawn the first time, not where the old name had stepped aside to (off its neighbour's). The
+    // same name, its neighbour gone, keeps its place: nothing moves that need not.
+    sized(60, 60)
+    const m: SceneModel = {
+      districts: [district('d2', [3, 0, 0], 12), district('d1', [-3, 0, 0], 12)], // d1 second: its name steps aside
+      buildings: [bldg('a', [-3, 0, 0]), bldg('b', [3, 0, 0])],
+      conduits: [],
+      orbs: [],
+    }
+    const where = (): Record<string, string> =>
+      Object.fromEntries(labelsOf(world(), 'district').map((l) => [l.element.textContent ?? '', `${l.visible} ${l.element.style.marginLeft} ${l.element.style.marginTop}`]))
+    const alone = (label: string): SceneModel => ({ ...m, districts: [{ ...m.districts[1], label }], buildings: [m.buildings[0]] })
+    const r = drawn(m, emptyText())
+    h.frames.step()
+    const before = where()
+    r.draw(alone('D1'), emptyText(), false)
+    h.frames.step()
+    expect(where()).toEqual({ D1: before.D1 })
+    r.draw(m, emptyText(), false)
+    h.frames.step()
+    expect(where()).toEqual(before)
+    r.draw(alone('Renamed'), emptyText(), false)
+    h.frames.step()
+    const renamed = where()
+    r.dispose()
+    const first = drawn(alone('Renamed'), emptyText()) // the place the new name has drawn the first time
+    h.frames.step()
+    expect(renamed).toEqual(where())
+    expect(renamed.Renamed).not.toBe(before.D1) // not the old name's place
+    first.dispose()
+  })
+
   it('a district name with no subtitle has no compact form, and a hidden subtitle is measured whole again', () => {
     sized(700)
     const r = drawn(twoDistricts(), emptyText({ districts: { d1: 'Electron app tests that drive the chooser' } }))
