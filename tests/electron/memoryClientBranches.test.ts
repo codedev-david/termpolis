@@ -28,7 +28,7 @@ import type { HostRequest, HostResponse } from '../../src/main/memoryHost'
 import {
   startMemoryHost, setMemoryHostSpawner, _resetMemoryClientForTests, memoryHostMode, memoryHostPid,
   provisionMemoryKey, memoryWrite, memoryCount, memoryList, getSyncStatus, enableLocalEncryption,
-  consolidationSimOf, stopMemoryHost, weaveNeighboursBatch,
+  consolidationSimOf, stopMemoryHost, weaveNeighboursBatch, announceMemoryHostStart,
   type MemoryHostTransport,
 } from '../../src/main/memoryClient'
 import {
@@ -574,6 +574,113 @@ describe('memoryClient — the weave batch gets a longer leash', () => {
       expect(settled).toBe(false) // a search would have timed out by now
       await vi.advanceTimersByTimeAsync(240_000)
       expect((await batch)?.message).toBe('memory host timed out after 300000ms (fn "weaveNeighboursBatch")')
+    } finally { vi.useRealTimers() }
+  })
+})
+
+describe('memoryClient — a start announced before the window painted (1.65.0)', () => {
+  // The app now makes the memory host only once the window has painted, so its process start never
+  // queues ahead of the window's. Between whenReady and then, a call must WAIT for the start, not
+  // reject with "has not been called": the start is coming, the app said so.
+  it('a call made after the announcement waits, then goes to the child once the start is made', async () => {
+    const host = makeManualHost({ answer: (c) => ({ kind: 'result', id: c.id, ok: true, result: 7 }) })
+    setMemoryHostSpawner(() => host.transport)
+    announceMemoryHostStart()
+    let settled = false
+    const early = memoryCount().then((n) => { settled = true; return n })
+    await flush()
+    expect(settled).toBe(false)
+    expect(memoryHostMode()).toBe('unstarted')
+    expect(await startMemoryHost({ userDataPath: tmp })).toBe('host')
+    expect(await early).toBe(7)
+  })
+
+  it('a start made in this process releases the waiting calls to it', async () => {
+    announceMemoryHostStart()
+    const early = memoryCount()
+    expect(await startMemoryHost({ userDataPath: tmp, inProcess: true })).toBe('inproc')
+    expect(await early).toBe(0)
+  })
+
+  it('a quit before the start rejects the waiting calls, as any call after the quit', async () => {
+    announceMemoryHostStart()
+    const early = memoryCount()
+    stopMemoryHost()
+    await expect(early).rejects.toThrow('has not been called')
+    // And the start that the quit overtook releases nothing twice.
+    expect(await startMemoryHost({ userDataPath: tmp })).toBe('unstarted')
+  })
+
+  it('without an announcement a call still rejects at once', async () => {
+    await expect(memoryCount()).rejects.toThrow('has not been called')
+  })
+
+  it('announcing is a no-op once started, once stopped, or twice', async () => {
+    announceMemoryHostStart()
+    announceMemoryHostStart() // twice: still one gate, released by one start
+    const a = memoryCount()
+    await startMemoryHost({ userDataPath: tmp, inProcess: true })
+    await a
+    announceMemoryHostStart() // already started (in-process): nothing to wait for
+    expect(await memoryCount()).toBe(0)
+
+    _resetMemoryClientForTests()
+    const host = makeManualHost({ onInit: 'silent' })
+    setMemoryHostSpawner(() => host.transport)
+    void startMemoryHost({ userDataPath: tmp })
+    await flush()
+    announceMemoryHostStart() // starting: calls already wait on the handshake
+    host.push({ kind: 'ready', pid: 7777, entries: 0 })
+
+    _resetMemoryClientForTests()
+    stopMemoryHost()
+    announceMemoryHostStart() // stopped: a call must reject, not hang
+    await expect(memoryCount()).rejects.toThrow('has not been called')
+  })
+
+  it('the test reset releases a waiting call', async () => {
+    announceMemoryHostStart()
+    const early = memoryCount()
+    _resetMemoryClientForTests()
+    await expect(early).rejects.toThrow('has not been called')
+  })
+  it('a start that throws before its spawn still lets the waiting calls go, so they reject instead of hanging', async () => {
+    announceMemoryHostStart()
+    const early = memoryCount()
+    // No folder: the key lookup throws before any child is made.
+    await expect(startMemoryHost({ userDataPath: undefined as unknown as string })).rejects.toThrow()
+    await expect(early).rejects.toThrow('has not been called')
+  })
+
+  it('a start left over from before a reset does not release a later announcement', async () => {
+    const host = makeManualHost({ onInit: 'silent' })
+    setMemoryHostSpawner(() => host.transport)
+    const old = startMemoryHost({ userDataPath: tmp })
+    await flush()
+    _resetMemoryClientForTests()
+    announceMemoryHostStart()
+    let settled = false
+    const early = memoryCount().then(() => { settled = true }, () => { settled = true })
+    host.push({ kind: 'ready', pid: 1, entries: 0 })
+    await Promise.race([old, new Promise((r) => setTimeout(r, 200))])
+    await flush()
+    expect(settled).toBe(false)
+    _resetMemoryClientForTests()
+    await early
+    expect(settled).toBe(true)
+  })
+
+  it('a start that never comes is waited for 60 s at most, then the call rejects as an unstarted one', async () => {
+    vi.useFakeTimers()
+    try {
+      announceMemoryHostStart()
+      let outcome: unknown = 'pending'
+      const early = memoryCount().then(() => 'resolved', (e: Error) => e.message)
+      void early.then((o) => { outcome = o })
+      await vi.advanceTimersByTimeAsync(59_000)
+      expect(outcome).toBe('pending')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(outcome).toContain('has not been called')
     } finally { vi.useRealTimers() }
   })
 })

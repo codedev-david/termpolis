@@ -139,7 +139,11 @@ vi.mock('../../src/main/gitCache', async (importOriginal) => {
 // Electron
 // ---------------------------------------------------------------------------
 const ipcHandlers = new Map<string, Function>()
-const mockWebContents = { send: vi.fn(), executeJavaScript: vi.fn(), session: undefined }
+const mockWebContents = {
+  send: vi.fn(), executeJavaScript: vi.fn(), session: undefined,
+  // 1.65.0: the helper processes start on the window's first signal. The page is "up" at once here.
+  once: vi.fn((ev: string, cb: () => void) => { if (ev === 'dom-ready') cb() }),
+}
 const mockMainWindow = {
   minimize: vi.fn(), maximize: vi.fn(), unmaximize: vi.fn(),
   isMaximized: vi.fn(() => false), isMinimized: vi.fn(() => false),
@@ -422,6 +426,7 @@ const MEMC = vi.hoisted(() => ({
   vectorRamStats: vi.fn(async () => ({ bytes: 0 })),
   setVectorQuantization: vi.fn(async () => ({ bytes: 0 })),
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   setMemoryHostSpawner: vi.fn(),
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),

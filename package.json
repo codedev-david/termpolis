@@ -106,7 +106,24 @@
           "sha256"
         ]
       },
-      "signAndEditExecutable": true
+      "signAndEditExecutable": true,
+      "extraResources": [
+        {
+          "from": "native/launchsplash/out/x64",
+          "to": "launch-splash",
+          "filter": [
+            "launchsplash.node"
+          ]
+        },
+        {
+          "from": "src/renderer/src/assets/intro",
+          "to": "launch-splash",
+          "filter": [
+            "termpolis-mark@2x.png",
+            "termpolis-tag@2x.png"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": true,

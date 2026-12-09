@@ -162,6 +162,7 @@ vi.mock('uuid', () => ({ v4: vi.fn(() => 'mock-uuid') }))
 const mem = vi.hoisted(() => ({
   // memoryClient-only surface (lifecycle + the batched calls)
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   // v1.56.0 per-message router
   routerClassify: vi.fn(async () => ({ cls: { label: 'haiku', confidence: 0.9, topSim: 0.9 }, ms: 2 })),
   routerLearn: vi.fn(async () => true),
@@ -264,6 +265,7 @@ vi.mock('../../src/main/contextPrimer', () => primer)
 
 const cg = vi.hoisted(() => ({
   initCodeGraph: vi.fn(),
+  loadCodeGraphInBackground: vi.fn(async () => {}),
   buildCodeGraph: vi.fn(async () => ({ symbols: 12, edges: 5 })),
   reindexWatchedChange: vi.fn(),
   exploreOrWaiting: vi.fn(() => ({ symbols: [] })),
@@ -533,6 +535,8 @@ let auditInit: unknown[] | undefined
 let onBeforeQuit: (() => void) | undefined
 /** How often index.ts told the world host the settings during startup (they load off the main thread). */
 let settingsAppliedAtStart = 0
+/** index.ts's 'startup:painted' listener (the renderer's first frame), captured for the same reason. */
+let onStartupPainted: ((e: unknown, report: unknown) => void) | undefined
 
 beforeAll(async () => {
   vi.resetModules()
@@ -542,6 +546,7 @@ beforeAll(async () => {
   await import('../../src/main/index')
   auditInit = mneme.initMemoryAudit.mock.calls[0]
   onBeforeQuit = ((await import('electron')) as any).app.on.mock.calls.find((c: unknown[]) => c[0] === 'before-quit')?.[1]
+  onStartupPainted = ((await import('electron')) as any).ipcMain.on.mock.calls.find((c: unknown[]) => c[0] === 'startup:painted')?.[1]
   // Same post-reset registry index.ts loaded from — a statically imported ledger would be a
   // different module object holding a different Map.
   recalls = await import('../../src/main/recallLedger')
@@ -1438,6 +1443,14 @@ describe('brain:export', () => {
     mockShowSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: '/out/brain.zip' })
     fsMock.writeFileSync.mockImplementationOnce(() => { throw new Error('EACCES') })
     expect(await invoke('brain:export')).toEqual({ success: false, error: 'EACCES' })
+  })
+})
+
+describe('startup:painted', () => {
+  it('starts loading the persisted code graphs once the window has painted (they no longer block the first frame)', () => {
+    expect(onStartupPainted).toBeTypeOf('function')
+    onStartupPainted!({}, { script: 300, paint: 500 })
+    expect(cg.loadCodeGraphInBackground).toHaveBeenCalledTimes(1)
   })
 })
 

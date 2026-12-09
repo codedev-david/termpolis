@@ -532,6 +532,22 @@ describe('StatusBar', () => {
     })
   })
 
+  it('shows the version number in bold beside the license (1.64.5)', async () => {
+    render(<StatusBar />)
+    await waitFor(() => expect(screen.getByTestId('footer-app-version')).toHaveTextContent('v9.9.9'))
+    const num = screen.getByText('v9.9.9')
+    expect(num.className).toContain('font-bold')
+    expect(screen.getByTestId('footer-app-version').className).not.toContain('font-bold')
+  })
+
+  it('footer text is one pixel larger in 1.64.5: 14 px for the bar, 12 px for its small items', async () => {
+    render(<StatusBar />)
+    await waitFor(() => expect(screen.getByTestId('footer-app-version')).toBeInTheDocument())
+    const bar = screen.getByTestId('footer-app-version').closest('div')!
+    expect(bar.className).toContain('text-[14px]')
+    expect(bar.innerHTML).not.toMatch(/text-\[(11|13)px\]/)
+  })
+
   it('renders installed app version in the help dialog header', async () => {
     render(<StatusBar />)
     fireEvent.click(screen.getByText('Help / Support'))

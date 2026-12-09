@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-const { setProxySpawner, onProxyResult, onProxyStash, startProxy, isProxyHealthy, getProxyEnv, stopProxy, pickFreePort, setProxyMode, _resetProxyForTest, setProxyEnabled, isProxyEnabled, isProxyStarted, userRoutingVar, setAgentEnvReader, USER_ROUTING_ENV, PROVIDER_SWITCH_ENV, getProxyMode } =
+const { setProxySpawner, onProxyResult, onProxyStash, startProxy, isProxyHealthy, getProxyEnv, stopProxy, pickFreePort, setProxyMode, _resetProxyForTest, setProxyEnabled, isProxyEnabled, isProxyStarted, userRoutingVar, setAgentEnvReader, USER_ROUTING_ENV, PROVIDER_SWITCH_ENV, getProxyMode, whenProxyAnswered, abandonProxyStart } =
   await import('../../src/main/headroomProxy/proxySupervisor')
 import type { ProxyTransport } from '../../src/main/headroomProxy/proxySupervisor'
 
@@ -335,5 +335,77 @@ describe('proxy supervisor — the user decides where Claude traffic goes', () =
     expect(userRoutingVar({ CLAUDE_CODE_USE_VERTEX: '1' }, { CLAUDE_CODE_USE_VERTEX: '0' })).toBeNull()
     expect(userRoutingVar({}, [] as unknown as Record<string, unknown>)).toBeNull()
     stopProxy()
+  })
+})
+
+// 1.65.0: the proxy starts after the window, so a Claude launch can come before its first child answers. It waits for
+// that answer, bounded, and nothing waits once the first answer (of any kind) is in.
+describe('proxy supervisor: the first answer a launch waits for', () => {
+  const state = (p: Promise<void>): { done: boolean } => { const s = { done: false }; void p.then(() => { s.done = true }); return s }
+  const tick = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve() }
+
+  it('a wait made before the start ends when the first child is ready', async () => {
+    let ready: (() => void) | null = null
+    setProxySpawner(() => {
+      let msgCb: (m: unknown) => void = () => {}
+      ready = () => msgCb({ kind: 'ready', port: 4242 })
+      return { postMessage: () => {}, onMessage: (cb: (m: unknown) => void) => { msgCb = cb }, onExit: () => {}, kill: () => {}, pid: 1 } as unknown as ProxyTransport
+    })
+    const w = state(whenProxyAnswered(60_000))
+    startProxy({ port: 4242 })
+    await tick()
+    expect(w.done).toBe(false)
+    ready!()
+    await tick()
+    expect(w.done).toBe(true)
+    expect(isProxyHealthy()).toBe(true)
+    // Answered once: later waits (a later restart included) hold nothing.
+    expect(state(whenProxyAnswered(60_000))).toBeDefined()
+    const later = state(whenProxyAnswered(60_000)); await tick(); expect(later.done).toBe(true)
+  })
+
+  it('an error, an exit, a failed spawn, an abandoned start or the quit each end the wait', async () => {
+    const cases: Array<() => void> = [
+      () => { startProxy({ port: 1 }); (fakes.at(-1) as Fake).fire({ kind: 'error' }) },
+      () => { setProxySpawner(() => { let e: (c: number) => void = () => {}; queueMicrotask(() => e(1)); return { postMessage: () => {}, onMessage: () => {}, onExit: (cb: (c: number) => void) => { e = cb }, kill: () => {}, pid: 1 } as unknown as ProxyTransport }); startProxy({ port: 1 }) },
+      () => { setProxySpawner(() => { throw new Error('no fork') }); startProxy({ port: 1 }) },
+      () => { setProxySpawner(null); startProxy({ port: 1 }) },
+      () => { setProxySpawner(() => ({ postMessage: () => { throw new Error('closed') }, onMessage: () => {}, onExit: () => {}, kill: () => {}, pid: 1 }) as unknown as ProxyTransport); startProxy({ port: 1 }) },
+      () => abandonProxyStart(),
+      () => stopProxy(),
+    ]
+    for (const [i, act] of cases.entries()) {
+      _resetProxyForTest(); fakes = []
+      setProxySpawner(() => { let msgCb: (m: unknown) => void = () => {}; const t = { postMessage: () => {}, onMessage: (cb: (m: unknown) => void) => { msgCb = cb }, onExit: () => {}, kill: () => {}, pid: 1 }; fakes.push({ transport: t, fire: (m: unknown) => msgCb(m), fireExit: () => {}, fireResult: () => {}, fireStash: () => {}, killed: false, posted: [] }); return t as unknown as ProxyTransport })
+      const w = state(whenProxyAnswered(60_000))
+      act()
+      await tick()
+      expect({ i, done: w.done }).toEqual({ i, done: true })
+    }
+  })
+
+  it('a child that never answers is waited for at most the cap', async () => {
+    vi.useFakeTimers()
+    try {
+      setProxySpawner(() => ({ postMessage: () => {}, onMessage: () => {}, onExit: () => {}, kill: () => {}, pid: 1 }) as unknown as ProxyTransport)
+      startProxy({ port: 1 })
+      const w = state(whenProxyAnswered(15_000))
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(w.done).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(w.done).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('an answer from a replaced child does not count, and the test reset starts the wait over', async () => {
+    abandonProxyStart()
+    expect(state(whenProxyAnswered(60_000))).toBeDefined()
+    _resetProxyForTest()
+    const w = state(whenProxyAnswered(60_000))
+    await tick()
+    expect(w.done).toBe(false)
+    abandonProxyStart()
+    await tick()
+    expect(w.done).toBe(true)
   })
 })

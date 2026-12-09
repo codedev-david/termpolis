@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTerminalStore } from '../../store/terminalStore'
 import { TerminalPane } from '../TerminalPane/TerminalPane'
 import { SplitDivider } from './SplitDivider'
@@ -6,6 +6,7 @@ import { paneMinPx } from '../../lib/splitRatio'
 import { extractBuffer, generateFilename } from '../../lib/exportTerminal'
 import { splitPane, type SplitDirection } from '../../lib/paneCommands'
 import type { PaneNode } from '../../types'
+import { TERMINAL_DRAG_TYPE, isTerminalDrag } from '../../lib/terminalOrder'
 
 interface Props {
   node: PaneNode
@@ -18,7 +19,22 @@ function TerminalPaneWrapper({ terminalId }: { terminalId: string }) {
   const activeTerminalId = useTerminalStore(s => s.activeTerminalId)
   const setActiveTerminal = useTerminalStore(s => s.setActiveTerminal)
   const removeTerminal = useTerminalStore(s => s.removeTerminal)
+  const swapPanes = useTerminalStore(s => s.swapPanes)
   const termInstanceRef = useRef<any>(null)
+  // A pane header is being dragged over this pane: dropping it here swaps the two (1.65.0).
+  const [dropHere, setDropHere] = useState(false)
+  // However the drag ends (dropped anywhere, Esc), the highlight goes: Chromium also sends this pane
+  // a dragleave then, but a highlight stuck on a pane is not worth trusting that to.
+  useEffect(() => {
+    if (!dropHere) return
+    const clear = () => setDropHere(false)
+    window.addEventListener('dragend', clear, true)
+    window.addEventListener('drop', clear, true)
+    return () => {
+      window.removeEventListener('dragend', clear, true)
+      window.removeEventListener('drop', clear, true)
+    }
+  }, [dropHere])
 
   const handleTerminalReady = useCallback((term: any) => {
     termInstanceRef.current = term
@@ -55,13 +71,47 @@ function TerminalPaneWrapper({ terminalId }: { terminalId: string }) {
 
   return (
     <div
-      className={`flex flex-col h-full w-full overflow-hidden ${isActive ? 'ring-1 ring-[#007acc]' : ''}`}
+      className={`relative flex flex-col h-full w-full overflow-hidden ${isActive ? 'ring-1 ring-[#007acc]' : ''}`}
       onClick={() => setActiveTerminal(terminalId)}
+      data-pane={terminalId}
+      // Capture phase: the terminal below takes every drop as files to paste and stops it there, so a
+      // pane dragged onto it must be caught on the way down. Anything that is not a terminal drag (a
+      // file, text) goes on to the terminal as before.
+      onDragOverCapture={e => {
+        if (!isTerminalDrag(e.dataTransfer)) return
+        e.preventDefault()
+        e.stopPropagation()
+        e.dataTransfer.dropEffect = 'move'
+        if (!dropHere) setDropHere(true)
+      }}
+      onDragLeave={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropHere(false)
+      }}
+      onDropCapture={e => {
+        if (!isTerminalDrag(e.dataTransfer)) return
+        e.preventDefault()
+        e.stopPropagation()
+        setDropHere(false)
+        const dragged = e.dataTransfer.getData(TERMINAL_DRAG_TYPE)
+        if (dragged && dragged !== terminalId) swapPanes(dragged, terminalId)
+      }}
     >
-      {/* Header bar */}
+      {dropHere && (
+        <div aria-hidden="true" data-pane-drop className="pointer-events-none absolute inset-0 z-30 border-2 border-[#22D3EE] bg-[#22D3EE]/10" />
+      )}
+      {/* Header bar: drag it onto another pane and the two swap places. */}
       <div
-        className="flex items-center gap-2 px-2 py-1 bg-[#2d2d2d] shrink-0"
+        className="flex items-center gap-2 px-2 py-1 bg-[#2d2d2d] shrink-0 cursor-grab"
         style={{ borderLeft: `3px solid ${terminal.color}` }}
+        draggable
+        data-pane-header={terminalId}
+        title="Drag onto another pane to swap them"
+        onDragStart={e => {
+          if (e.target !== e.currentTarget) return // the header itself, not something inside it
+          e.dataTransfer.setData(TERMINAL_DRAG_TYPE, terminalId)
+          e.dataTransfer.effectAllowed = 'move'
+        }}
+        onDragEnd={() => setDropHere(false)}
       >
         <span className="text-xs font-medium truncate flex-1">{terminal.name}</span>
         <button
@@ -127,7 +177,9 @@ export function PaneRenderer({ node, onSplitRatioChange, path = [] }: Props) {
   )
 
   if (node.type === 'terminal') {
-    return <TerminalPaneWrapper terminalId={node.terminalId} />
+    // Keyed by terminal: when two panes swap, each spot mounts the terminal now in it instead of
+    // handing the old pane a different terminalId.
+    return <TerminalPaneWrapper key={node.terminalId} terminalId={node.terminalId} />
   }
 
   const isHorizontal = node.direction === 'horizontal'

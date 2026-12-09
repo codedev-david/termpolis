@@ -10,6 +10,7 @@ import type { LimitBanner, LimitContext } from '../lib/limitWatch'
 import type { QueuedSwitch, SwitchRun } from '../lib/accountSwitchRun'
 import type { SwarmRestartGroup } from '../lib/swarmRestart'
 import type { LaunchAskContext } from '../lib/launchAsk'
+import { moveInVisibleOrder, moveInTree, swapInOrder, swapInTree } from '../lib/terminalOrder'
 
 // ---- Pane tree helpers ----
 
@@ -189,6 +190,11 @@ interface TerminalStore {
   addTerminal: (t: TerminalSession) => void
   removeTerminal: (id: string) => void
   updateTerminal: (id: string, patch: Partial<Omit<TerminalSession, 'id'>>) => void
+  /** Move a terminal to position `to` in the sidebar list (visible terminals only; clamped). In split
+   *  view its pane moves to match: the panes refill in list order and the layout keeps its shape. */
+  moveTerminal: (id: string, to: number) => void
+  /** Split view: panes `a` and `b` trade places (the layout keeps its shape), and so do their rows. */
+  swapPanes: (a: string, b: string) => void
   setActiveTerminal: (id: string | null) => void
   /** Re-focus the active terminal's input line (e.g. right after voice dictation stops). */
   focusActiveTerminal: () => void
@@ -327,8 +333,9 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
 
   removeTerminal: (id) => set(s => {
     const remaining = s.terminals.filter(t => t.id !== id)
+    // The bottom row of the list takes over, not a hidden swarm worker behind it.
     const nextActive = s.activeTerminalId === id
-      ? (remaining[remaining.length - 1]?.id ?? null)
+      ? ([...remaining].reverse().find(t => !t.hidden)?.id ?? remaining[remaining.length - 1]?.id ?? null)
       : s.activeTerminalId
     // Rebuild from scratch so every remaining pane gets equal area in split view.
     const newTree = s.viewMode === 'split'
@@ -349,6 +356,19 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   updateTerminal: (id, patch) => set(s => ({
     terminals: s.terminals.map(t => t.id === id ? { ...t, ...patch } : t),
   })),
+
+  moveTerminal: (id, to) => set(s => {
+    const terminals = moveInVisibleOrder(s.terminals, id, to)
+    if (terminals === s.terminals) return {}
+    if (s.viewMode !== 'split') return { terminals }
+    return { terminals, paneTree: moveInTree(s.paneTree, terminals.filter(t => !t.hidden).map(t => t.id), id) }
+  }),
+
+  swapPanes: (a, b) => set(s => {
+    const paneTree = swapInTree(s.paneTree, a, b)
+    if (paneTree === s.paneTree) return {}
+    return { paneTree, terminals: swapInOrder(s.terminals, a, b) }
+  }),
 
   setActiveTerminal: (id) => set(s => ({ activeTerminalId: id, showSettings: false, focusNonce: s.focusNonce + 1 })),
   focusActiveTerminal: () => set(s => ({ focusNonce: s.focusNonce + 1 })),
@@ -435,7 +455,13 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
       ],
     }
     const newTree = findAndReplace(s.paneTree, terminalId, replacement)
-    return { paneTree: newTree || s.paneTree, activeTerminalId: newTerminalId }
+    // The pane split can be gone: its terminal closed while the new shell started. The new terminal
+    // still needs a pane, or it is active, numbered and on Ctrl+Tab with nowhere to show or type.
+    const visible = s.terminals.filter(t => !t.hidden).map(t => t.id)
+    return {
+      paneTree: newTree || (visible.includes(newTerminalId) ? buildPaneTree(visible) : s.paneTree),
+      activeTerminalId: newTerminalId,
+    }
   }),
 
   removePaneTerminal: (terminalId) => set(s => {

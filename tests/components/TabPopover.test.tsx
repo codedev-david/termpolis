@@ -189,6 +189,27 @@ describe('TabPopover', () => {
     }
   })
 
+  it('follows the row after a Move (1.65.0)', () => {
+    let top = 100
+    const el = document.createElement('div')
+    el.getBoundingClientRect = vi.fn(() => ({ top, left: 50, right: 200, bottom: top + 20, width: 150, height: 20, x: 50, y: top, toJSON: () => {} }))
+    const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top: 0, left: 0, right: 288, bottom: 300, width: 288, height: 300, x: 0, y: 0, toJSON: () => {} })
+    const innerHeight = window.innerHeight
+    try {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+      const position = { index: 2, count: 4, onMove: vi.fn() }
+      const { container, rerender } = render(<TabPopover {...props} anchorEl={el} position={position} />)
+      const popover = container.firstChild as HTMLElement
+      expect(popover.style.top).toBe('100px')
+      top = 70
+      rerender(<TabPopover {...props} anchorEl={el} position={{ ...position, index: 1 }} />)
+      expect(popover.style.top).toBe('70px')
+    } finally {
+      box.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: innerHeight })
+    }
+  })
+
   it('clicking outside closes popover', () => {
     const onClose = vi.fn()
     render(<TabPopover {...props} onClose={onClose} />)

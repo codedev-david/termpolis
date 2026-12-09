@@ -210,6 +210,8 @@ const api: TermpolisAPI = {
     ipcRenderer.invoke('app-log:path'),
   writeAppLog: (level, message) =>
     ipcRenderer.send('app-log:append', { level, message }),
+  reportStartupPainted: (report) =>
+    ipcRenderer.send('startup:painted', report),
 
   // Git operations
   gitFindRoot: (cwd) =>
@@ -841,5 +843,11 @@ contextBridge.exposeInMainWorld('mcpEvents', {
     const handler = (_: Electron.IpcRendererEvent, terminalId: string) => cb(terminalId)
     ipcRenderer.on('mcp:terminal-closed', handler)
     return () => ipcRenderer.removeListener('mcp:terminal-closed', handler)
+  },
+  /** PHONE1645: a paired phone wrote to that terminal. */
+  onRemoteInput: (cb: (terminalId: string) => void) => {
+    const handler = (_: Electron.IpcRendererEvent, terminalId: string) => cb(terminalId)
+    ipcRenderer.on('mcp:remote-input', handler)
+    return () => ipcRenderer.removeListener('mcp:remote-input', handler)
   },
 })

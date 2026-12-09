@@ -4,7 +4,7 @@ import './threadpoolEnv'
 // SECOND: in a snap, undoes what electron-builder's snap launcher exported (XDG homes moved into ~/snap, GTK
 // and library paths) before any shell or agent can inherit it (see snapEnv.ts). Nothing outside a snap.
 import { snapEnvCleanup } from './snapEnv'
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeImage, Notification, powerSaveBlocker, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeImage, Notification, powerSaveBlocker, safeStorage, screen as electronScreen, shell, systemPreferences } from 'electron'
 import { initMainSentry } from './sentry'
 import { gpuPolicy } from './gpuPolicy'
 import {
@@ -26,11 +26,26 @@ import { installForceShed } from './shedTestHook'
 import { homedir, release } from 'os'
 import { startShutdownTrace, describeInflight } from './shutdownTrace'
 import { installE2eLoadGate, loadWhenE2eReleased } from './e2eLoadGate'
+import { startLaunchNotice, HELD_FLAG_FILE, type LaunchNotice } from './launchNotice'
+import { showLaunchSplash, type LaunchSplash, type SplashNative } from './launchSplash'
+import type { Bitmap } from './launchSplashFrame'
+import { createStartupTimer } from './startupTiming'
+import { createDeferredStart } from './deferredBoot'
 
 // e2e: remember where every in-flight request came from, so a quit that stalls on one can say so.
 if (process.env.NODE_ENV === 'test') startShutdownTrace()
 // e2e: a spec can hold the window's page until its init scripts are in (e2eLoadGate.ts). Off unless asked for.
 installE2eLoadGate()
+
+// One `[startup]` line per launch in app.log: where the time to the first painted frame went (startupTiming.ts).
+// `modules` is here, the first statement after every import has been evaluated.
+const startupTimer = createStartupTimer(() => process.uptime(), (line) => logToApp('info', 'main', [line]))
+// Window first (1.65.0, deferredBoot.ts): the helper processes start once the renderer shows it is running, so on a
+// laptop that holds every process start their starts never queue ahead of the window's own.
+// A renderer signal that lands during the quit (a page load aborted by the close, a renderer going with it) must not
+// start helpers the quit has just stopped: the remote bridge would come back, and each start is a held process launch.
+const deferredStart = createDeferredStart({ log: (line) => logToApp('info', 'main', [line]), blocked: () => appQuitting })
+startupTimer.mark('modules')
 
 // Force a stable app name. When launched via `electron out/main/index.js`
 // (dev, E2E tests) Electron defaults to "Electron" for app.getName() and
@@ -239,7 +254,7 @@ import { describeWireTier } from './headroom/wireTier'
 import { setCcrDir, ccrPut } from './headroom/ccrStore'
 import { summarizeUnifiedSavings } from './headroom/unifiedReceipt'
 import { summarizeElisionHealth } from './headroom/elisionHealth'
-import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setProxySpawner, createProxyTransport, pickFreePort, setProxyMode, setProxyThinkingCap, setProxyDecay, setProxyEnabled, isProxyEnabled, isProxyStarted, isProxyHealthy, userRoutingVar, getProxyMode, setAgentEnvReader, setProxyFirstSight, getProxyFirstSight, setProxyRoute, setProxyAgentRoute, setProxyPick, onProxyAgentTask, onProxyCodexTurn, setProxyCodexRoute, forgetProxyCodexTerminal, codexProxyBaseUrl } from './headroomProxy/proxySupervisor'
+import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setProxySpawner, createProxyTransport, pickFreePort, setProxyMode, setProxyThinkingCap, setProxyDecay, setProxyEnabled, isProxyEnabled, isProxyStarted, isProxyHealthy, userRoutingVar, getProxyMode, setAgentEnvReader, setProxyFirstSight, getProxyFirstSight, setProxyRoute, setProxyAgentRoute, setProxyPick, onProxyAgentTask, onProxyCodexTurn, setProxyCodexRoute, forgetProxyCodexTerminal, codexProxyBaseUrl, whenProxyAnswered, abandonProxyStart } from './headroomProxy/proxySupervisor'
 import { codexHomeRoutes } from './codexLaunch'
 import { readJsonObject } from './agentConfigIO'
 import { claudeLaunchEnv as buildClaudeLaunchEnv, withAutoSubagent, withRouteHeader } from './headroom/shapingEnv'
@@ -315,7 +330,7 @@ import { initRecallBench, loadBenchBaseline, saveBenchBaseline } from './recallB
 //
 // normalizeProjectSlug / projectKeyOf / entityDedupHash are pure string helpers and stay SYNC.
 import {
-  startMemoryHost, setMemoryHostSpawner, createMemoryHostTransport, stopMemoryHost, memoryHostMode, memoryHostPid, onMemoryChanged,
+  startMemoryHost, announceMemoryHostStart, setMemoryHostSpawner, createMemoryHostTransport, stopMemoryHost, memoryHostMode, memoryHostPid, onMemoryChanged,
   graphStats, graphRelationStats,
   memoryWrite, memorySearch, memoryRelated, memoryLink, memoryGraphQuery, memoryFeedback, memoryList, memoryCount, memoryClear, memoryKnownHashes, edgeKeysIncident, memoryStats, memoryDashboardStats, memoryGraphSample, memoryRecentActivity, embeddingsReady, memorySourceById, memoryDelete, consolidationCandidates, consolidationSimOf,
   memoryPatchProjects, normalizeProjectSlug, memoryLessons, memoryPruneCodePath, warmProbeEmbeddings, compactSelfShard,
@@ -344,7 +359,7 @@ import { noteTyping, whenTypingQuiet } from './typingQuiet'
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
+import { initCodeGraph, loadCodeGraphInBackground, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
 import { shownError } from './world/windowError'
@@ -831,7 +846,22 @@ import {
  *  it meanwhile, or the user may have switched it straight back off. */
 function ensureHeadroomProxy(): void {
   if (isProxyStarted()) return
-  void pickFreePort().then((port) => { if (port > 0 && !isProxyStarted() && isProxyEnabled()) startProxy({ port }) })
+  // A start that does not happen says so, or a launch waiting for the proxy's first answer would wait out its cap.
+  void pickFreePort().then((port) => {
+    if (port > 0 && !isProxyStarted() && isProxyEnabled()) startProxy({ port })
+    else if (!isProxyStarted()) abandonProxyStart()
+  }).catch(() => abandonProxyStart())
+}
+
+// 1.65.0: the proxy starts with the other helpers, after the window. A Claude or Codex terminal opened before the
+// proxy's first child has answered waits for that answer, so it is not launched direct for its whole life; at most
+// this long. Nothing waits when the proxy is switched off or the user's own environment routes Anthropic traffic.
+const PROXY_FIRST_ANSWER_WAIT_MS = 15_000
+async function awaitProxyFirstAnswer(): Promise<void> {
+  try {
+    if (!isProxyEnabled() || userRoutingVar()) return
+    await whenProxyAnswered(PROXY_FIRST_ANSWER_WAIT_MS)
+  } catch { /* a wait is never worth a failed launch */ }
 }
 
 // Load the window/taskbar icon from a Buffer. We previously used
@@ -879,6 +909,93 @@ const appPage = createAppPage(() => process.env['ELECTRON_RENDERER_URL'] || file
 const permissionDeps: PermissionPolicyDeps = {
   appPageUrl: () => appPage.url(),
   isAppContents: (wc) => wc != null && wc === mainWindow?.webContents,
+}
+
+/** This launch's native splash (launchNotice.ts decides when, launchSplash.ts draws it), until the page paints. */
+let launchNotice: LaunchNotice | null = null
+let launchSplash: LaunchSplash | null = null
+
+/** The flag file that says the last launch was held, in userData. */
+function launchHeldFlagPath(): string {
+  return join(app.getPath('userData'), HELD_FLAG_FILE)
+}
+
+/** Where the native splash's module and images are: resources/launch-splash in a release (build.win.extraResources),
+ *  the build output and the renderer's own images in a dev tree. */
+function launchSplashFile(name: 'launchsplash.node' | 'termpolis-mark@2x.png' | 'termpolis-tag@2x.png'): string {
+  if (app.isPackaged) return join(process.resourcesPath, 'launch-splash', name)
+  return name.endsWith('.node')
+    ? join(__dirname, '../../native/launchsplash/out/x64', name)
+    : join(__dirname, '../../src/renderer/src/assets/intro', name)
+}
+
+/** native/launchsplash's module, loaded on first use; null where there is none (only x64 Windows has one). */
+let launchSplashModule: SplashNative | null | undefined
+function loadLaunchSplashModule(): SplashNative | null {
+  if (launchSplashModule !== undefined) return launchSplashModule
+  launchSplashModule = null
+  if (process.platform !== 'win32' || process.arch !== 'x64') return null
+  try {
+    const file = launchSplashFile('launchsplash.node')
+    if (!existsSync(file)) return null
+    const mod: { exports: unknown } = { exports: {} }
+    process.dlopen(mod, file)
+    const m = mod.exports as Partial<SplashNative>
+    if (typeof m.show === 'function' && typeof m.text === 'function' && typeof m.close === 'function') {
+      launchSplashModule = m as SplashNative
+    }
+  } catch (err) {
+    logToApp('warn', 'main', [`[startup] launch splash module did not load: ${(err as Error)?.message ?? err}`])
+  }
+  return launchSplashModule
+}
+
+/** The splash's name mark or tag line at this size, as premultiplied BGRA (what toBitmap gives on Windows). */
+const launchSplashImages = new Map<string, Electron.NativeImage>()
+function launchSplashImage(which: 'mark' | 'tag', width: number, height: number): Bitmap | null {
+  try {
+    const name = which === 'mark' ? 'termpolis-mark@2x.png' : 'termpolis-tag@2x.png'
+    let src = launchSplashImages.get(name)
+    if (!src) {
+      src = nativeImage.createFromBuffer(readFileSync(launchSplashFile(name)), { scaleFactor: 1 })
+      launchSplashImages.set(name, src)
+    }
+    if (src.isEmpty() || width <= 0 || height <= 0) return null
+    const img = src.resize({ width, height, quality: 'best' })
+    const size = img.getSize()
+    const data = img.toBitmap()
+    if (data.length < size.width * size.height * 4) return null
+    return { width: size.width, height: size.height, data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) }
+  } catch {
+    return null
+  }
+}
+
+/** Puts the native splash over `win` (launchSplash.ts). */
+function putUpLaunchSplash(win: BrowserWindow): boolean {
+  launchSplash?.close()
+  launchSplash = showLaunchSplash({
+    native: loadLaunchSplashModule,
+    window: win,
+    bounds: () => electronScreen.dipToScreenRect(win, win.getBounds()),
+    scaleFactor: () => electronScreen.getDisplayMatching(win.getBounds()).scaleFactor,
+    image: launchSplashImage,
+    reducedMotion: () => {
+      try { return systemPreferences.getAnimationSettings().prefersReducedMotion } catch { return false }
+    },
+    now: () => Date.now(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+    log: (line) => logToApp('info', 'main', [line]),
+  })
+  return launchSplash !== null
+}
+
+function takeDownLaunchSplash(): void {
+  launchSplash?.close()
+  launchSplash = null
+  // The images are only needed while it is up.
+  launchSplashImages.clear()
 }
 
 function createWindow() {
@@ -946,6 +1063,34 @@ function createWindow() {
     if (isWebUrl(url)) shell.openExternal(url).catch(() => { /* no browser to hand it to */ })
   })
 
+  mainWindow.webContents?.once?.('did-start-loading', () => startupTimer.mark('navigation'))
+  // 1.65.1: on a launch the computer's security software holds, the Termpolis splash is drawn natively over the empty
+  // window until the page's first painted frame (launchNotice.ts, launchSplash.ts); LaunchIntro then shows as it always
+  // does. Never in the end-to-end tests (TERMPOLIS_TEST_NO_SPLASH, e2e/global-setup.ts), so no spec meets it by chance.
+  launchNotice?.closed()
+  const splashWindow = mainWindow
+  launchNotice = process.env.TERMPOLIS_TEST_NO_SPLASH === '1' ? null : startLaunchNotice({
+    platform: process.platform,
+    lastHeld: () => existsSync(launchHeldFlagPath()),
+    setHeld: (held) => {
+      if (held) writeFileSync(launchHeldFlagPath(), '1')
+      else rmSync(launchHeldFlagPath(), { force: true })
+    },
+    show: () => !splashWindow.isDestroyed() && putUpLaunchSplash(splashWindow),
+    hide: takeDownLaunchSplash,
+    now: () => Date.now(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+    log: (line) => logToApp('info', 'main', [line]),
+  })
+  mainWindow.webContents?.once?.('did-fail-load', () => { launchNotice?.closed() })
+  mainWindow.webContents?.once?.('render-process-gone', () => { launchNotice?.closed() })
+  // The helper processes start once the page is up (dom-ready: the splash is on screen by then), or it painted, or it
+  // can't (failed, its process went), or the fallback timer ran out: whichever is first, once per launch.
+  mainWindow.webContents?.once?.('dom-ready', () => { deferredStart.trigger('dom-ready') })
+  mainWindow.webContents?.once?.('did-fail-load', () => { deferredStart.trigger('load-failed') })
+  mainWindow.webContents?.once?.('render-process-gone', () => { deferredStart.trigger('renderer-gone') })
+  deferredStart.arm()
   // At once, except in an e2e launch that holds the page until its init scripts are in (e2eLoadGate.ts).
   const win = mainWindow
   loadWhenE2eReleased(win, () => {
@@ -992,7 +1137,7 @@ function createWindow() {
   // Without it the marker stays uncleared and the next launch reports a phantom crash (#20).
   if (onSessionEnd) mainWindow.on('session-end', onSessionEnd)
 
-  mainWindow.on('closed', () => { mainWindow = null })
+  mainWindow.on('closed', () => { mainWindow = null; launchNotice?.closed() })
   // Whether anyone can see the window: backgroundThrottling is off (above), so the page's own visibility never
   // changes when the window is minimised or hidden. Lumopolis stops drawing frames while it cannot be seen.
   const sendShown = (): void => {
@@ -1041,7 +1186,8 @@ registerTerminalDataRouting(ipcMain)
 // ours (readSettings from the profile folder, not Termpolis's default Claude folder). No account = the
 // default folder, as before. A terminal moved to another sign-in LATER, by a typed line, keeps the env it
 // was created with: docs/DOCUMENTATION.md names that limit.
-const claudeLaunchEnv = (cwd: string, accountId?: unknown) => {
+const claudeLaunchEnv = async (cwd: string, accountId?: unknown) => {
+  await awaitProxyFirstAnswer()
   const paths = agentIntegrationPaths()
   const profileDir = accountId === undefined ? null : (resolveAccountTarget(paths, accountId).target?.dir ?? null)
   return buildClaudeLaunchEnv(cwd, {
@@ -1168,6 +1314,7 @@ ipcMain.handle('terminal:create', async (_, { id, shellType, cwd, extraPaths, cl
 async function codexLaunchUrl(id: unknown, accountId: unknown): Promise<string | null> {
   try {
     if (typeof id !== 'string' || getRouterMode() === 'off') return null
+    await awaitProxyFirstAnswer()
     const url = codexProxyBaseUrl(id)
     if (!url) return null
     const paths = agentIntegrationPaths()
@@ -4355,6 +4502,15 @@ ipcMain.handle('app-log:path', async () => ok(appLogFilePath()))
 
 // Renderer-side console lines. `on`, not `handle`: a log line that makes the caller
 // await a round trip would put IPC latency inside every console.log in the app.
+// The renderer's first frame reached the screen: completes this launch's `[startup]` line (startupTiming.ts).
+ipcMain.on('startup:painted', (_e, report) => {
+  startupTimer.painted(report)
+  launchNotice?.painted()
+  deferredStart.trigger('painted')
+  // The persisted code graphs load now that the window is on screen, one file per turn (see initCodeGraph).
+  void loadCodeGraphInBackground()
+})
+
 ipcMain.on('app-log:append', (_e, payload) => {
   const message = typeof payload?.message === 'string' ? payload.message : String(payload?.message ?? '')
   logToApp(normalizeLevel(payload?.level), 'renderer', [message])
@@ -4641,6 +4797,7 @@ if (!gotTheLock) {
   let mcpExecSeq = 0
 
   app.whenReady().then(() => {
+    startupTimer.mark('ready')
     // FIRST, before anything can want a child process. Every spawn main used to do — git for the
     // status bar and the Changes rail, `where`/`which` for agent detection, the login-shell PATH
     // dump, swarm test runs — now goes to the procHost utilityProcess instead. CreateProcess blocks
@@ -4651,39 +4808,43 @@ if (!gotTheLock) {
     // Closing a terminal ends the process tree under its shell too (terminalTreeKill.ts): on Windows a taskkill /T
     // the proc host runs, on macOS and Linux the shell's process group. Quit keeps its own path (killAll).
     setTerminalTreeKiller(createTerminalTreeKiller())
-    // Windows: the terminal process host (ptyHost.ts), started now so it is ready (about 1.3 s) before most first
-    // terminals. Until it is, and if it ever dies, terminals open in this process as before. TERMPOLIS_NO_PTY_HOST=1: never.
+    // Windows: the terminal process host (ptyHost.ts). Wired now, started with the other helpers once the window is up
+    // (deferredBoot.ts, 1.65.0). A terminal asked for before it is ready waits for it (whenPtyHostReady); only a host
+    // that does not come up in time, or dies, sends terminals to this process. TERMPOLIS_NO_PTY_HOST=1: never.
     if (process.platform === 'win32') {
       setPtyHostSpawner(() => createPtyHostTransport())
-      startPtyHost()
+      deferredStart.run('the pty host', () => startPtyHost())
     }
     // TERMQUERY: the answer host, for the models of terminals whose pty is in this process. Linux and macOS: every
     // terminal, so it starts now. Windows: only a terminal opened without the pty host, so it starts with the first.
     // While no host is ready (starting, restarting, or given up on), this process answers itself (answerFallback.ts).
     bootAnswerHost(() => createAnswerHostTransport(), process.platform, inProcessAnswers)
-    // Warm the shell-PATH cache off-thread so the sync readers of it never fork a login shell.
-    // No-op on Windows, where PATH is global and the sync version short-circuits anyway.
-    void primeInteractiveShellPath()
     // A Commit Shield scanner copy that Protect made is brought up to this version's rules, so the hooks naming it scan
     // with them (shieldScanner.ts, I1): four small files, in a packaged build only.
     refreshScannerCopy(app.isPackaged, shippedScannerDir, scannerCopyDir, scannerCopyDeps)
-    // Same idea for the bundled-tools probe: spawnTerminal asks whether jq/yq/nano exist, and
-    // asking it there means three CreateProcess calls on the main thread while the user waits for
-    // the terminal to open. Answered here instead, long before the first terminal.
-    void primeBundledToolsCheck()
     // Windows: node-pty's folder and the console-list helper script, found and written now, so the first submit to an agent
     // and the first close of a terminal make no file call on this thread, even one that comes before the window has loaded.
     // It starts no process: the ask host and its kept helper wait for did-finish-load (below).
     void prepareShellAlone().catch(() => { /* the first ask finds out */ })
-    // The shells installed here, probed once (on the thread pool), so a workflow step that opens a terminal
-    // reads them from memory instead of probing the disk on the main thread.
-    void Promise.resolve().then(() => detectAvailableShells()).catch(() => { /* none found: the next terminal asks again */ })
-    // Refresh what each installed agent says its own models are, so the pickers offer
-    // today's list rather than whatever was hardcoded at release. Fire-and-forget and
-    // fully guarded: it reads Codex's own cache file and starts no agent CLI (Gemini's
-    // `agy models` waits for an explicit refresh), and every failure path leaves the
-    // previous cached list in place.
-    void primeModelCatalog()
+    // The primes below ask the proc host, whose first call forks it: they wait for the window too (1.65.0, deferredBoot.ts).
+    deferredStart.run('the start-up primes', () => {
+      // Warm the shell-PATH cache off-thread so the sync readers of it never fork a login shell.
+      // No-op on Windows, where PATH is global and the sync version short-circuits anyway.
+      void primeInteractiveShellPath()
+      // Same idea for the bundled-tools probe: spawnTerminal asks whether jq/yq/nano exist, and
+      // asking it there means three CreateProcess calls on the main thread while the user waits for
+      // the terminal to open. Answered here instead, long before the first terminal.
+      void primeBundledToolsCheck()
+      // The shells installed here, probed once (on the thread pool), so a workflow step that opens a terminal
+      // reads them from memory instead of probing the disk on the main thread.
+      void Promise.resolve().then(() => detectAvailableShells()).catch(() => { /* none found: the next terminal asks again */ })
+      // Refresh what each installed agent says its own models are, so the pickers offer
+      // today's list rather than whatever was hardcoded at release. Fire-and-forget and
+      // fully guarded: it reads Codex's own cache file and starts no agent CLI (Gemini's
+      // `agy models` waits for an explicit refresh), and every failure path leaves the
+      // previous cached list in place.
+      void primeModelCatalog()
+    })
 
     // null on Windows/Linux (custom title bar, no menu bar); a minimal app/edit/window role menu on
     // macOS, without which Cmd+Q and copy/paste in native inputs do not work. See appMenu.ts.
@@ -4691,6 +4852,7 @@ if (!gotTheLock) {
     // Before the window, so the first terminal it opens already has SUDO_ASKPASS (sudoAskpass.ts).
     installSudoAskpass(app.getPath('userData'))
     createWindow()
+    startupTimer.mark('window')
     // Windows, once the window has loaded (so neither costs the first paint): the proc host that serves console asks,
     // started now so the first submit to an agent does not wait for a utility process to start (SHELLFLAKE OF-6, P5);
     // then that host's kept helper started (the prime), so the first ask finds it loaded. If the window never loads, the
@@ -4738,14 +4900,17 @@ if (!gotTheLock) {
       // …and put back a pinned shortcut that was DELETED while the pin stayed (Defender's
       // quarantine of the unsigned v1.49.1 took it): the taskbar draws that pin blank, and no
       // reinstall writes it back. Never rejects.
-      const pinChecked = stampFile(join(app.getPath('userData'), 'taskbar-pin-check'), { readFileSync, writeFileSync })
-      void restoreVanishedTaskbarPin({
-        ...shortcuts,
-        pinPath: taskbarPinPath(process.env, join),
-        installStamp: exeInstallStamp(process.execPath, statSync),
-        readCheckedStamp: pinChecked.read,
-        writeCheckedStamp: pinChecked.write,
-        readPinRecord: () => readTaskbarPinRecord(execCaptureOffThread),
+      // After the window: reading the pin's record goes through the proc host, whose first call forks it.
+      deferredStart.run('the taskbar pin check', () => {
+        const pinChecked = stampFile(join(app.getPath('userData'), 'taskbar-pin-check'), { readFileSync, writeFileSync })
+        void restoreVanishedTaskbarPin({
+          ...shortcuts,
+          pinPath: taskbarPinPath(process.env, join),
+          installStamp: exeInstallStamp(process.execPath, statSync),
+          readCheckedStamp: pinChecked.read,
+          writeCheckedStamp: pinChecked.write,
+          readPinRecord: () => readTaskbarPinRecord(execCaptureOffThread),
+        })
       })
     }
 
@@ -4958,6 +5123,8 @@ async function semanticPoolOptions(
         phoneLaunches.delete(terminalId)
         mainWindow?.webContents.send('mcp:terminal-closed', terminalId)
       },
+      // PHONE1645: the phone typed here, so the window's automatic fresh session waits for the user to be away.
+      remoteInput: (terminalId) => { mainWindow?.webContents.send('mcp:remote-input', terminalId) },
       writeToTerminal: (terminalId, text) => {
         writeToTerminal(terminalId, text)
         // A prompt the conductor sends a worker is the worker's turn (R4).
@@ -5534,8 +5701,9 @@ async function semanticPoolOptions(
         logToApp('info', 'main', [describeWireTier(hs.mode, wireMode, hs.floorControl, getProxyFirstSight())])
       } catch { /* defaults hold */ }
       // Switched off → no child at all. Settings starts it the moment the user turns it back on.
-      if (getHeadroomSettings().wireProxy) ensureHeadroomProxy()
-    } catch { /* headroom proxy is best-effort; Claude launches direct */ }
+      // Its process starts with the other helpers, after the window; a Claude or Codex launch before then waits for its first answer.
+      deferredStart.run('the headroom proxy', () => { if (getHeadroomSettings().wireProxy) ensureHeadroomProxy(); else abandonProxyStart() })
+    } catch { abandonProxyStart() /* headroom proxy is best-effort; Claude launches direct */ }
 
     // ── The memory brain starts in ANOTHER PROCESS ────────────────────────────────────────────────
     // initSwarmMemory() blocked THIS thread for ~4,276 ms on a real 475 MB / 90,817-entry store —
@@ -5557,7 +5725,10 @@ async function semanticPoolOptions(
     let rerank = true
     try { rerank = getRerankSearch() } catch { /* the default: on */ }
     setMemoryHostSpawner(() => createMemoryHostTransport())
-    void startMemoryHost({
+    // 1.65.0: started with the other helpers once the window is up. Announced now, so a call made before that waits
+    // for the start instead of being refused.
+    announceMemoryHostStart()
+    deferredStart.run('the memory host', () => { void startMemoryHost({
       userDataPath: app.getPath('userData'),
       quantize,
       rerank,
@@ -5570,7 +5741,7 @@ async function semanticPoolOptions(
       else if (m === 'unstarted') { /* the app quit before the host came up: nothing to report */ }
       else if (m === 'unavailable') console.warn(`[termpolis][memory] UNAVAILABLE — the brain could not start and its store is too large to load on the main thread; retrying in the background (mode=${m})`)
       else console.warn(`[termpolis][memory] FALLBACK — the brain is running ON the main thread (mode=${m}); launch and typing will stall`)
-    })
+    }).catch((e) => console.error('[termpolis][memory] the brain could not start:', e)) })
     // Memory-at-rest secret scrub. Redact secrets BEFORE a memory is hashed, embedded, or
     // written to disk, so a key sitting in a transcript or an indexed source file never
     // lands in the brain — and can therefore never be recalled back into an agent's context
@@ -5589,7 +5760,7 @@ async function semanticPoolOptions(
       }
       return scan
     })
-    initCodeGraph(app.getPath('userData'), { rebuild: rebuildInBackground }) // native code graph: load any persisted structural graph
+    initCodeGraph(app.getPath('userData'), { rebuild: rebuildInBackground, defer: true }) // native code graph: lists the persisted graphs; they load after the first paint
     // Warm the embedder shortly after startup so the FIRST recall isn't a cold model-load spike (was
     // ~2.8 s in the field). Since v1.26.0 the embedder lives in the memory utilityProcess, so the load
     // is OFF the main thread — it can no longer stall first keystrokes and needn't wait the old ~20 s;
@@ -6195,8 +6366,8 @@ async function semanticPoolOptions(
         // is off in that run, and every channel and the agent tool say so.
         console.error(`[linked] failed to start: ${(e as Error).message}`)
       }
-      try {
-        startRemoteBridgeHost({
+      // Its process starts with the other helpers, after the window (deferredBoot.ts): at once when they already have.
+      deferredStart.run('the remote bridge', () => { try { startRemoteBridgeHost({
           userDataDir: app.getPath('userData'),
           mcpPort: boundPort,
           // Its own key, never on disk: the one in mcp-token is limited while a linked job runs.
@@ -6217,12 +6388,11 @@ async function semanticPoolOptions(
           // What a phone's list shows, so every badge on it stays current, not just the open one.
           listTerminalIds: () =>
             remoteTerminals.merge(loadSession().terminals.map(t => ({ id: t.id, name: t.name, shellType: t.shellType, cwd: t.cwd }))).map(t => t.id),
-        })
-      } catch (e) {
+        }) } catch (e) {
         // A wiring fault here must not fatal `whenReady` -- the app-boot rule. Remote
         // is off in that run and every channel says so; the terminal still works.
         console.error(`[remote] failed to start: ${(e as Error).message}`)
-      }
+      } })
     }).catch(() => { /* the port failure is already reported above */ })
 
     // Agent integration (Claude Code, Codex, Gemini CLI) is consent-gated. agentIntegrationManager
@@ -6277,6 +6447,8 @@ async function semanticPoolOptions(
         mainWindow.webContents.send('global:toggle-swarm')
       }
     })) console.log(`Global hotkey ${hotkeys.toggleSwarm} unavailable (already registered by the OS)`)
+    // The end of launch work that runs before this thread can let the window's page load (see startupTiming.ts).
+    startupTimer.mark('init')
   })
 
   // How far teardown got, so the `will-quit` watchdog below can name the step it stalled on. Under

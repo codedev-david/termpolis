@@ -145,6 +145,7 @@ vi.mock('../../src/main/memoryClient', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   // The host is never started: its client answers from the in-process store, which this test does not touch.
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   stopMemoryHost: vi.fn(),
   setMemoryHostSpawner: vi.fn(),
 }))

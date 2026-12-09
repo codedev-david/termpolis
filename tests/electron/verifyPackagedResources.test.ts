@@ -64,6 +64,8 @@ function makeWinFixture(appOutDir: string, includeAdapter: boolean, size = 123) 
     writeFileSync(join(res, 'mcp-adapter', 'termpolis-console-list.cjs'), 'x'.repeat(size))
     addAskpass(res)
     addWorldExport(res)
+    mkdirSync(join(res, 'launch-splash'), { recursive: true })
+    for (const rel of verifier.LAUNCH_SPLASH_FILES) writeFileSync(join(res, rel), 'x'.repeat(size))
   }
   return res
 }
@@ -515,3 +517,48 @@ describe('verifyEmbeddingModelBundled', () => {
 // so the former verifyVoiceModelBundled / VOICE_RUNTIME_ORT_FILES contract tests
 // were removed. The Groq transcription path is covered by
 // tests/electron/groqTranscription.test.ts and groqKeyStore.test.ts.
+
+describe('verifyLaunchSplashBundled (1.65.1, Windows)', () => {
+  it('passes when the module and both images shipped', () => {
+    const res = makeWinFixture(join(sandbox, 'win-unpacked'), true)
+    expect(() => verifier.verifyLaunchSplashBundled(res)).not.toThrow()
+  })
+
+  it.each([0, 1, 2])('throws naming the one file that is missing (%i)', (i) => {
+    const res = makeWinFixture(join(sandbox, 'win-unpacked'), true)
+    const rel = verifier.LAUNCH_SPLASH_FILES[i]
+    rmSync(join(res, rel))
+    expect(() => verifier.verifyLaunchSplashBundled(res)).toThrow(rel)
+  })
+
+  it('throws when the module is there but empty', () => {
+    const res = makeWinFixture(join(sandbox, 'win-unpacked'), true)
+    writeFileSync(join(res, 'launch-splash', 'launchsplash.node'), '')
+    expect(() => verifier.verifyLaunchSplashBundled(res)).toThrow(/build\.cmd/)
+  })
+
+  it('fails a Windows afterPack without it, and never asks it of macOS or Linux', () => {
+    const win = join(sandbox, 'win-unpacked')
+    const res = makeWinFixture(win, true)
+    rmSync(join(res, 'launch-splash'), { recursive: true })
+    expect(() => verifier.verifyFromAfterPack({ appOutDir: win, electronPlatformName: 'win32' })).toThrow(/launch splash/)
+    const linux = join(sandbox, 'linux-unpacked')
+    const lres = makeWinFixture(linux, true)
+    rmSync(join(lres, 'launch-splash'), { recursive: true })
+    // Not .not.toThrow(): on a Windows test machine the fixture's askpass cannot carry the executable bit Linux asks of it.
+    expect(() => verifier.verifyFromAfterPack({ appOutDir: linux, electronPlatformName: 'linux' })).not.toThrow(/launch splash/)
+  })
+
+  it('every file it asks for comes from a source the build copies', () => {
+    const pkg = JSON.parse(require('fs').readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
+    const extra: { from: string; to: string; filter: string[] }[] = pkg.build.win.extraResources
+    for (const rel of verifier.LAUNCH_SPLASH_FILES) {
+      const [to, name] = rel.split('/')
+      expect(extra.some((e) => e.to === to && e.filter.includes(name)), rel).toBe(true)
+    }
+    // The images are in the repo; the .node is built in CI (native/launchsplash/build.cmd).
+    expect(existsSync(join(REPO_ROOT, 'src/renderer/src/assets/intro/termpolis-mark@2x.png'))).toBe(true)
+    expect(existsSync(join(REPO_ROOT, 'src/renderer/src/assets/intro/termpolis-tag@2x.png'))).toBe(true)
+    expect(existsSync(join(REPO_ROOT, 'native/launchsplash/build.cmd'))).toBe(true)
+  })
+})

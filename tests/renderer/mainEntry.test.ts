@@ -68,4 +68,24 @@ describe('the renderer entry point', () => {
     await import('../../src/renderer/src/main')
     expect((window as unknown as Flagged).__termpolis_webgl_answer).toBe(h.answer)
   })
+
+  // A copy framed inside the page starts nothing and shows nothing: index.html's title-bar outline, drawn before the
+  // app's script runs (1.64.5), is cleared too, so the frame's root is empty (e2e/permission-policy.spec.ts test 6).
+  it('in a frame, starts nothing and leaves the root empty', async () => {
+    vi.resetModules()
+    h.order.length = 0
+    const root = document.createElement('div')
+    root.id = 'root'
+    root.innerHTML = '<div style="height:40px"></div>'
+    document.body.appendChild(root)
+    const self = Object.getOwnPropertyDescriptor(window, 'self')
+    Object.defineProperty(window, 'self', { value: {}, configurable: true, writable: true })
+    try {
+      await import('../../src/renderer/src/main')
+    } finally {
+      if (self) Object.defineProperty(window, 'self', self)
+    }
+    expect(h.order).toEqual([])
+    expect(root.childElementCount).toBe(0)
+  })
 })

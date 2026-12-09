@@ -531,6 +531,8 @@ export type AgyStepOutcome =
  *  yet) carries the hold's key, and main counts it as the agent's start. */
 export interface ModelHoldRequest {
   terminalId: string
+  /** PHONE1645: 'relay' for the automatic fresh session, whose refusal says so; the model picker's by default. */
+  kind?: 'model' | 'relay'
 }
 
 /** The hold: the key the picker's writes carry while main holds the terminal for it. */
@@ -549,6 +551,7 @@ export const MODEL_HELD = 'an account switch or another model change is running 
 export const RELAUNCH_HELD = {
   account: 'Termpolis is switching this agent\'s account; try again in a few seconds',
   model: 'Termpolis is changing this agent\'s model; try again in a few seconds',
+  relay: 'Termpolis is starting a fresh session in this terminal; try again in a minute',
   worker: 'Termpolis is restarting this worker; wait for system\'s next message',
   /** A prompt Termpolis is sending (submit_prompt, the phone's): its text, the wait for its echo and its Enter hold the terminal as one
    *  (HOLD-C R5 H5-4). */

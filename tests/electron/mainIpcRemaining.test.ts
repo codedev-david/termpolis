@@ -121,7 +121,11 @@ const M = vi.hoisted(() => ({
 // Electron
 // ---------------------------------------------------------------------------
 const ipcHandlers = new Map<string, Function>()
-const mockWebContents = { send: vi.fn(), executeJavaScript: vi.fn(), session: undefined }
+const mockWebContents = {
+  send: vi.fn(), executeJavaScript: vi.fn(), session: undefined,
+  // 1.65.0: the helper processes start on the window's first signal. The page is "up" at once here.
+  once: vi.fn((ev: string, cb: () => void) => { if (ev === 'dom-ready') cb() }),
+}
 const mockMainWindow = {
   minimize: vi.fn(), maximize: vi.fn(), unmaximize: vi.fn(),
   isMaximized: vi.fn(() => false), isMinimized: vi.fn(() => false),
@@ -329,6 +333,7 @@ const MEMC = vi.hoisted(() => ({
   // memoryClient-only surface: the utilityProcess lifecycle + the batched calls that replace a
   // per-item RPC inside a sync planner/ingest loop.
   startMemoryHost: vi.fn(async () => 'host'),
+  announceMemoryHostStart: vi.fn(),
   setMemoryHostSpawner: vi.fn(),
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),

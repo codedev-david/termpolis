@@ -15,6 +15,11 @@ export default function globalSetup(): () => void {
   const agentHome = makeScratchAgentHome()
   process.env.TERMPOLIS_TEST_AGENT_HOME = agentHome.dir
 
+  // 1.65.1: no spec launches with the native launch splash (src/main/launchNotice.ts) over its window by chance: a
+  // slow CI launch would otherwise put it up after 4 s, and launch-intro.spec measures LaunchIntro alone. Workers and
+  // every Electron launch inherit this; launch-splash-native.spec.ts clears it for its own launch.
+  process.env.TERMPOLIS_TEST_NO_SPLASH = '1'
+
   // An app an earlier run of THIS checkout left behind (its runner was killed before quitApp ran) is stopped. Only
   // that one: every e2e launch starts the app as `<checkout>/out/main/index.js`, so the pattern is that full path.
   // This was `pkill -f electron` (and `taskkill /im electron.exe` on Windows), which also killed the app of a

@@ -679,6 +679,8 @@ export interface TermpolisAPI {
   appLogPath: () => Promise<IpcResponse<string | null>>
   /** Fire-and-forget: pushes one renderer-side line into the same log as main's. */
   writeAppLog: (level: AppLogLevel, message: string) => void
+  /** Fire-and-forget, once per page load: the first frame is on screen (ms from navigation start), for app.log's `[startup]` line. */
+  reportStartupPainted: (report: { script: number; paint: number }) => void
 
   // Git operations
   gitFindRoot: (cwd: string) => Promise<IpcResponse<string | null>>
@@ -1065,6 +1067,10 @@ export interface StuckProcessView {
   ageMs: number
   cpuSec: number
   memBytes: number
+  /** CPU across the tree over the scan's short sample, in percent of one core; absent when none was sampled. */
+  cpuPercent?: number
+  /** Ending the tree frees at least 200 MB of memory or 5% of a core: listed without "Show all stray processes". */
+  significant: boolean
   command: string
   detail?: string
   treeSize: number
@@ -1082,6 +1088,8 @@ export interface StuckScanView {
   /** Windows did not return the whole list: the rows are shown, but none is marked orphaned or stuck, and nothing can
    *  be ended from this scan. */
   incomplete?: true
+  /** The scan stopped at its 60-second ceiling: what it found by then is listed, and a warning says so. */
+  cutShort?: true
 }
 
 export interface BasicProcessView {
@@ -1881,6 +1889,8 @@ declare global {
        *  worker. `agentCommand`: the agent the phone launched in it. */
       onTerminalCreated: (cb: (data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string }) => void) => () => void
       onTerminalClosed: (cb: (terminalId: string) => void) => () => void
+      /** PHONE1645: a paired phone wrote to that terminal; absent on an older preload. */
+      onRemoteInput?: (cb: (terminalId: string) => void) => () => void
     }
     remote: RemoteAPI
     /** Optional: only a preload that ships Linked machines defines it, so every

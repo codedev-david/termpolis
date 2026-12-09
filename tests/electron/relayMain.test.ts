@@ -933,6 +933,34 @@ describe('the background handoff (1.64.1, fix C)', () => {
     expect(await m.write('term-1', SID, 1)).toEqual({ ok: false, reason: 'memory-unavailable' })
   })
 
+  it('a cancel while the transcript is still being read stops the write before any fork (1.65.0)', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => { release = r })
+    let reads = 0
+    const probeRead = async (file: string, from: number, max: number): Promise<Buffer | null> => {
+      if (reads++ === 0) await gate
+      return readFrom(file, from, max)
+    }
+    const fork = vi.fn(async () => OUT('note'))
+    const m = mk({ fork, writeNote, noteById: noteFromSaved, probeRead })
+    pane(m)
+    const w = m.write('term-1', SID, 1)
+    await vi.waitFor(() => expect(reads).toBe(1))
+    await m.cancel('term-1', 'key')
+    release()
+    expect(await w).toEqual({ ok: false, reason: 'cancelled' })
+    expect(fork).not.toHaveBeenCalled()
+    expect(writeNote).not.toHaveBeenCalled()
+    expect(logLines().some((l) => l.event === 'write-cancelled')).toBe(true)
+  })
+
+  it('a probe that throws fails the write', async () => {
+    const probeRead = vi.fn(async (): Promise<Buffer | null> => { throw new Error('disk gone') })
+    const m = mk({ fork: async () => OUT('n'), writeNote, noteById: noteFromSaved, probeRead })
+    pane(m)
+    await expect(m.write('term-1', SID, 1)).rejects.toThrow()
+  })
+
   it('a cancel while the fork runs aborts it, and nothing is saved or prepared', async () => {
     let signal: AbortSignal | null = null
     let finish: (s: string) => void = () => {}
@@ -940,7 +968,8 @@ describe('the background handoff (1.64.1, fix C)', () => {
     const m = mk({ fork, writeNote, noteById: noteFromSaved })
     pane(m)
     const w = m.write('term-1', SID, 1)
-    await flush()
+    // The fork has started (a fixed pause raced it on a loaded machine): this test is about a cancel DURING the fork.
+    await vi.waitFor(() => expect(fork).toHaveBeenCalled())
     await m.cancel('term-1', 'key')
     expect(signal!.aborted).toBe(true)
     finish(OUT('late note'))

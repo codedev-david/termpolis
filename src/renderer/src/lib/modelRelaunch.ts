@@ -233,14 +233,14 @@ export async function relaunchHeld(r: HeldRelaunch): Promise<HeldResult> {
 /** The lock alone: `run` gets a write that carries main's key, and both halves are let go on every
  *  outcome. Shared by the picker's relaunch and the v1.55.0 relay (lib/relay.ts). */
 export async function holdTerminal<T>(
-  r: Pick<HeldRelaunch, 'terminalId' | 'begin' | 'end' | 'main' | 'write'>,
+  r: Pick<HeldRelaunch, 'terminalId' | 'begin' | 'end' | 'main' | 'write'> & { kind?: 'model' | 'relay' },
   run: (write: (data: string) => void) => Promise<T>,
 ): Promise<T | { refused: string }> {
   if (!r.begin()) return { refused: MODEL_HELD }
   let key: string | null = null
   try {
     if (r.main) {
-      const res = await r.main.modelHold({ terminalId: r.terminalId })
+      const res = await r.main.modelHold(r.kind === 'relay' ? { terminalId: r.terminalId, kind: 'relay' } : { terminalId: r.terminalId })
       if (!res.success) return { refused: res.error }
       key = res.data.key
     }

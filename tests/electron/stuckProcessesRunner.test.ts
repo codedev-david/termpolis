@@ -34,10 +34,27 @@ describe('the scan\'s default runner (PORT163): a cancellable scan runs its comm
     H.exec.mockResolvedValue({ stdout: '', stderr: '', error: { message: 'no ps here' } })
     const ctl = new AbortController()
     await expect(takeProcessSnapshot({ platform: 'linux', signal: ctl.signal })).rejects.toThrow('Could not list processes: no ps here')
-    expect(H.exec).toHaveBeenCalledTimes(3)
+    // Since 1.64.5 a Linux scan starts with the pgrep seed and the port table together, and stops when the seed fails.
+    expect(H.exec.mock.calls.map((c) => c[0]).sort()).toEqual(['pgrep', 'ss'])
     for (const call of H.exec.mock.calls) {
       expect(call[2]).toMatchObject({ tree: true })
-      expect(call[3]).toBe(ctl.signal)
+      // Since 1.64.5 each command has its own signal, which the scan's signal and its 60 s ceiling both abort.
+      expect(call[3]).toBeInstanceOf(AbortSignal)
     }
+  })
+
+  it('cancelling the scan aborts the signal every one of its commands was given', async () => {
+    const seen: AbortSignal[] = []
+    H.exec.mockImplementation((_b: string, _a: string[], _o: unknown, sig: AbortSignal) => {
+      seen.push(sig)
+      return new Promise((resolve) => sig.addEventListener('abort', () => resolve({ stdout: '', stderr: '', error: { message: 'cancelled' } }), { once: true }))
+    })
+    const ctl = new AbortController()
+    const scan = takeProcessSnapshot({ platform: 'linux', signal: ctl.signal })
+    await vi.waitFor(() => expect(seen.length).toBe(2))
+    expect(seen.every((sig) => !sig.aborted)).toBe(true)
+    ctl.abort()
+    await expect(scan).rejects.toThrow()
+    expect(seen.every((sig) => sig.aborted)).toBe(true)
   })
 })

@@ -1254,6 +1254,20 @@ describe('R7: the lock', () => {
     expect(holdForModel('tM', 2000 + MODEL_HOLD_MS)).not.toBe(again)
   })
 
+  it('PHONE1645: the fresh-session relay\'s hold refuses with its own words, not the model picker\'s, and its key still passes', () => {
+    const key = holdForModel('tRelay', 1000, 'relay') as string
+    expect(key).toMatch(/^[0-9a-f-]{36}$/)
+    expect(relaunchLockReason('tRelay', 1000)).toBe('Termpolis is starting a fresh session in this terminal; try again in a minute')
+    expect(relaunchLockReason('tRelay', 1000, 'k-other')).toBe('Termpolis is starting a fresh session in this terminal; try again in a minute')
+    expect(relaunchLockReason('tRelay', 1000, key)).toBeNull()
+    expect(holdsModelKey('tRelay', key, 1000)).toBe(true)
+    releaseModelHold('tRelay', key)
+    // The model picker\'s words are unchanged.
+    const m = holdForModel('tRelay', 2000) as string
+    expect(relaunchLockReason('tRelay', 2000)).toBe('Termpolis is changing this agent\'s model; try again in a few seconds')
+    releaseModelHold('tRelay', m)
+  })
+
   it('tells the key of the picker\'s live hold from every other: no hold, another key, a lapsed hold, a switch\'s hold', async () => {
     expect(holdsModelKey('tK', 'any', 1000)).toBe(false)
     const key = holdForModel('tK', 1000) as string

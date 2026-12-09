@@ -108,6 +108,31 @@ const routes = new Map<string, RouteFrame>()
 // v1.64.6: each terminal's Model menu pick the child runs with no restart (modelRoute.setPick), kept for a respawn too.
 type PickFrame = { kind: 'pick'; terminal: string; family: string }
 const picks = new Map<string, PickFrame>()
+// 1.65.0: the proxy starts with the other helpers, after the window, so a Claude or Codex terminal can be opened before
+// the first child has answered. Such a launch waits for that answer (whenProxyAnswered) instead of going direct for its
+// whole life. Settled by the first child's ready, error or exit, by a spawn that fails, by abandonProxyStart (it will
+// not start this run) and by stopProxy. Never unsettled: a later restart holds no launch.
+let firstAnswer = false
+const answerWaiters = new Set<() => void>()
+function settleFirstAnswer(): void {
+  if (firstAnswer) return
+  firstAnswer = true
+  for (const w of [...answerWaiters]) w()
+}
+
+/** The proxy will not start this run (switched off, no port): nothing waits for its first answer. */
+export function abandonProxyStart(): void { settleFirstAnswer() }
+
+/** Resolves once the first proxy child has answered (or will never), or after `timeoutMs`, whichever comes first. */
+export function whenProxyAnswered(timeoutMs: number): Promise<void> {
+  if (firstAnswer) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const done = (): void => { answerWaiters.delete(done); clearTimeout(timer); resolve() }
+    const timer = setTimeout(done, timeoutMs)
+    ;(timer as { unref?: () => void }).unref?.()
+    answerWaiters.add(done)
+  })
+}
 
 export function setProxySpawner(fn: Spawner | null): void { spawner = fn }
 export function onProxyResult(cb: ((r: ProxyResultMsg) => void) | null): void { resultCb = cb }
@@ -310,18 +335,18 @@ export function startProxy(opts: { port: number; upstreamHost?: string }): void 
 
 function spawnOnce(): void {
   if (shutDown) return
-  if (!spawner) { healthy = false; return }
+  if (!spawner) { healthy = false; settleFirstAnswer(); return }
   let t: ProxyTransport
   try {
     t = spawner()
-  } catch { healthy = false; transport = null; return }
+  } catch { healthy = false; transport = null; settleFirstAnswer(); return }
   transport = t
   t.onMessage((m) => {
     const msg = m as { kind?: string; port?: number }
     if (!msg) return
     // Health is the CURRENT child's. A replaced one's last words describe nothing that serves.
-    if (msg.kind === 'ready') { if (transport === t) { healthy = true; if (msg.port) port = msg.port } }
-    else if (msg.kind === 'error') { if (transport === t) healthy = false }
+    if (msg.kind === 'ready') { if (transport === t) { healthy = true; if (msg.port) port = msg.port; settleFirstAnswer() } }
+    else if (msg.kind === 'error') { if (transport === t) { healthy = false; settleFirstAnswer() } }
     else if (msg.kind === 'result' && resultCb) { try { resultCb(m as ProxyResultMsg) } catch { /* best effort */ } }
     else if (msg.kind === 'stash' && stashCb) { try { stashCb(m as ProxyStashMsg) } catch { /* best effort */ } }
     else if (msg.kind === 'agent-task' && agentTaskCb) { try { agentTaskCb(m as ProxyAgentTaskMsg) } catch { /* best effort */ } }
@@ -330,14 +355,14 @@ function spawnOnce(): void {
   // Only the current child's exit counts. A replaced one dying late used to null out the
   // transport of the child that replaced it -- leaving that one running where stopProxy can't
   // reach it -- and then spawn yet another.
-  t.onExit(() => { if (transport !== t) return; healthy = false; transport = null; maybeRestart() })
+  t.onExit(() => { if (transport !== t) return; healthy = false; transport = null; settleFirstAnswer(); maybeRestart() })
   try {
     t.postMessage({ kind: 'init', port, upstreamHost: upstream, mode: proxyMode, thinkingCap: proxyThinkingCap, decay: proxyDecay, firstSight: proxyFirstSight })
     // The child freezes what its first init carries, so from here this is the policy for the run.
     firstSightResolved = true
     for (const frame of routes.values()) t.postMessage(frame)
     for (const frame of picks.values()) t.postMessage(frame)
-  } catch { healthy = false }
+  } catch { healthy = false; settleFirstAnswer() }
 }
 
 function maybeRestart(): void {
@@ -383,6 +408,7 @@ export function stopProxy(): void {
   try { transport?.kill() } catch { /* ignore */ }
   transport = null
   healthy = false
+  settleFirstAnswer()
 }
 
 /* v8 ignore start -- thin Electron utilityProcess wrapper; needs a real Electron runtime */
@@ -427,4 +453,5 @@ export function _resetProxyForTest(): void {
   transport = null; healthy = false; port = 0; restartTimes = []; stopped = false; shutDown = false; resultCb = null; stashCb = null; agentTaskCb = null; codexTurnCb = null; spawner = null; upstream = 'api.anthropic.com'; proxyMode = 'aggressive'; proxyEnabled = true; started = false
   proxyFirstSight = 'legacy'; firstSightResolved = false
   routes.clear(); picks.clear()
+  firstAnswer = false; answerWaiters.clear()
 }

@@ -30,7 +30,9 @@ const H = vi.hoisted(() => {
   // The real entry starts a lot of things that look in the user's home (agent configs, transcripts, caches).
   // They must look in a synthetic one: this test never reads or writes the real profile.
   const saved: Record<string, string | undefined> = {}
-  for (const [k, v] of Object.entries({ USERPROFILE: home, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_CONFIG_HOME: path.join(home, '.config'), TERMPOLIS_TEST_AGENT_HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex') })) { saved[k] = process.env[k]; process.env[k] = v }
+  // No native launch splash (1.65.1): this window never paints, so its 4 s notice timer would put one up mid-test and
+  // count its one-time module look-up against whatever was being measured then.
+  for (const [k, v] of Object.entries({ USERPROFILE: home, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_CONFIG_HOME: path.join(home, '.config'), TERMPOLIS_TEST_AGENT_HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), TERMPOLIS_TEST_NO_SPLASH: '1' })) { saved[k] = process.env[k]; process.env[k] = v }
   return {
     root, home, userData, saved,
     ipcHandlers: new Map<string, (...a: any[]) => any>(),
@@ -48,6 +50,8 @@ vi.mock('electron', () => {
   const webContents = {
     send: vi.fn((channel: string, ...args: any[]) => { H.sent.push({ channel, args }) }),
     executeJavaScript: vi.fn(), setWindowOpenHandler: vi.fn(), on: vi.fn(),
+    // 1.65.0: the helper processes start on the window's first signal. The page is "up" at once here.
+    once: vi.fn((ev: string, cb: () => void) => { if (ev === 'dom-ready') cb() }),
     session: { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() },
   }
   const win = {
@@ -155,6 +159,7 @@ vi.mock('../../src/main/memoryClient', async (importOriginal) => {
     // The host is never started: its client answers from the in-process store, which this test does not touch.
     startMemoryHost: vi.fn(async () => 'host'),
     stopMemoryHost: vi.fn(),
+    announceMemoryHostStart: vi.fn(),
     setMemoryHostSpawner: vi.fn(),
     // The store's listing, as the client answers it, unless a test hands it an answer (the indexer pass below lists
     // an empty store, so its recheck passes run to the end and record themselves).
