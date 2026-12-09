@@ -5,12 +5,13 @@
 // in the scene, its labels with it, and frees the old one. A newer prepare, prepare(null), a theme change and dispose
 // each drop a build under way. A draw with nothing built runs the same build and swap back to back: the scene is the
 // same either way.
+import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer, type RendererOptions, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import type { Theme } from '../../../src/renderer/src/world/engine/themes'
-import { bldg, boxCanvas, conduit, DEFAULT_OPTS, district, FakeWebGLRenderer, labelTexts, orb, resizeHost, sceneOf, smallCity, smallText, withHarness, worldOf } from './threeHarness'
+import { atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, FakeWebGLRenderer, labelTexts, orb, resizeHost, sceneOf, smallCity, smallText, withHarness, worldOf } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -38,9 +39,12 @@ const other = (): SceneModel => ({ ...first(), buildings: [bldg('p', [-4, 0, 0])
 const BLUEPRINT: Theme = { background: '#061a33', district: '#002244', conduit: '#3366ff', glow: '#66ccff', text: '#ffffff', fogDensity: 0.005 }
 
 type StageOpts = Pick<RendererOptions, 'stageUnits' | 'stageSlice' | 'stageWorld' | 'stageCompiled'>
-/** A renderer at 800 by 600, flat, reduced motion on, its ResizeObserver inert, with first() drawn and a frame shown. */
+/** Reports the host resized (the last renderer made's observer); the host's size is set by resizeHost first. */
+let resized: () => void = () => {}
+/** A renderer at 800 by 600, flat, reduced motion on, with first() drawn and a frame shown (its ResizeObserver only answers `resized`). */
 function made(over: StageOpts = {}): ThreeRenderer {
   vi.stubGlobal('ResizeObserver', class {
+    constructor(cb: (entries?: Array<{ target: Element }>) => void) { resized = () => cb([{ target: h.host }]) }
     observe(): void {}
     unobserve(): void {}
     disconnect(): void {}
@@ -72,10 +76,16 @@ function watchFreed(root: THREE.Object3D): () => boolean[] {
   })
   return () => [...freed.values()]
 }
-/** A numbered stand-in for Math.random, started again from the same seed for each build compared. */
+const REAL_RANDOM = Math.random.bind(Math)
+/**
+ * A numbered stand-in for Math.random, started again from the same seed for each build compared. three's own ids
+ * (generateUUID, one per object, material and geometry) are left on the real one: they would move the numbers
+ * the world draws with by however many objects were made before, which a staged build makes in another order.
+ */
 function seeded(): () => void {
   let s = 1
   vi.spyOn(Math, 'random').mockImplementation(() => {
+    if ((new Error().stack ?? '').includes('generateUUID')) return REAL_RANDOM()
     s = (s * 16807) % 2147483647
     return (s - 1) / 2147483646
   })
@@ -360,5 +370,364 @@ describe('a world built off the scene (prepare)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+// ---------------- the lead's review of e37e22dea (2026-12-09): what the swap must keep of the draw ----------------
+
+/** A wide city: three districts hundreds of units apart, so its overview is far back (a scale above 1, the stars and planes pushed out). */
+const wide = (): SceneModel => ({
+  districts: [district('d1', [0, 0, 0], 40, { hue: 200 }), district('d2', [600, 0, 0], 40, { hue: 40 }), district('d3', [0, 0, 500], 30, { hue: 120 })],
+  buildings: [bldg('a', [-6, 0, 0], { floors: 3, height: 9, ring: true }), bldg('b', [600, 0, 4], { floors: 2, height: 6 }), bldg('c', [4, 0, 500], { floors: 1, height: 4 })],
+  conduits: [conduit('e1', [-6, 9, 0], [600, 6, 4]), conduit('e2', [600, 6, 4], [4, 2, 500], { dashed: true })],
+  orbs: [orb('x', [300, 0, -300], true)],
+})
+const IDS = ['a', 'b', 'c', 'x', 'e1', 'e2']
+/** A fingerprint of plain data, numbers to four places. */
+const digestOf = (v: unknown): string => createHash('sha1').update(JSON.stringify(v, (_k, x) => (typeof x === 'number' ? Math.round(x * 1e4) / 1e4 : x))).digest('hex')
+/** What a viewer can ask of the drawn world (picks, visible ids, screen and line points) at the overview and at the districts tier, and the camera's planes and the stars. */
+function observed(r: ThreeRenderer, w: number, hgt: number): unknown {
+  const look = (): unknown => {
+    const picks: unknown[] = []
+    for (let y = 30; y < hgt; y += 60) for (let x = 30; x < w; x += 70) picks.push(r.pick(x, y))
+    return { picks, visible: [...r.visibleIds()].sort(), points: IDS.map((id) => [id, r.screenPoint(id), r.linePoints(id)]) }
+  }
+  const overview = look()
+  atRatio(r, h.frames, 6) // far away: the districts tier, where a pick sees the slabs (farPickables)
+  const far = look()
+  const cam = cameraOf()
+  const stars = sceneOf().children.find((c) => c.type === 'Points')
+  return { overview, far, cam: [cam.far, cam.near, cam.aspect, cam.position.toArray()], stars: stars ? stars.scale.toArray() : null }
+}
+/** `model` drawn once the view has been resized through `sizes`, built off the scene first (the resizes come after it is ready) or at the draw. */
+function scenario(model: () => SceneModel, sizes: Array<[number, number]>, staged: boolean, stageWorld?: (g: THREE.Group) => void): { all: unknown; r: ThreeRenderer } {
+  const again = seeded()
+  const r = made({ stageUnits: 3, stageWorld })
+  again()
+  if (staged) {
+    const ready = vi.fn()
+    r.prepare({ model: model(), text: smallText(), allEdgeLabels: false }, ready)
+    tasks(() => ready.mock.calls.length > 0)
+    expect(ready).toHaveBeenCalledTimes(1)
+  }
+  for (const [w, hgt] of sizes) {
+    resizeHost(h.host, w, hgt)
+    boxCanvas(r.canvas, w, hgt)
+    resized()
+  }
+  const [w, hgt] = sizes[sizes.length - 1]
+  if (!staged) again()
+  r.draw(model(), smallText(), false)
+  h.frames.step()
+  return { all: { scene: snapshot(r), seen: observed(r, w, hgt) }, r }
+}
+/** The same scenario's fingerprint (immediate draw), as the code before the staged build drew it: from f529e5021, the last commit without prepare. */
+const IN_PLACE = { rich: '38f0b8cec1b9bc3e7cfc046932adbaf8c4e4545b', wide: '6086885ecaf766208bc2e6ff2813686a367c115b' }
+
+describe('a world built off the scene, swapped in at a view of another size', () => {
+  it.each([
+    ['a narrower view, so another scale and grid', [[400, 600]]],
+    ['a portrait view, so another turn', [[300, 900]]],
+  ] as Array<[string, Array<[number, number]>]>)(
+    'is the world drawn at the final size: %s',
+    (_name, size) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const once = scenario(wide, size, false)
+        once.r.dispose()
+        const staged = scenario(wide, size, true)
+        staged.r.dispose()
+        expect(staged.all).toEqual(once.all)
+        const same = scenario(wide, [[800, 600]], true)
+        same.r.dispose()
+        expect(same.all, 'a view that did not change draws another one: the comparison means something').not.toEqual(staged.all)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('keeps the world built when the view changed but its scale did not; frees it and builds again when the scale did', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const built: THREE.Group[] = []
+      const a = scenario(rich, [[780, 600]], true, (g) => built.push(g))
+      expect(worldOf(sceneOf()), 'a city at scale 1: the build is drawn').toBe(built[0])
+      a.r.dispose()
+      built.length = 0
+      const b = scenario(wide, [[400, 600]], true, (g) => built.push(g))
+      expect(worldOf(sceneOf()), 'the scale changed: the world drawn is not the stale build').not.toBe(built[0])
+      expect(built[0].children, 'which is freed').toHaveLength(0)
+      b.r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a view that stays portrait through the hold band keeps the shown view\'s portrait, not the build\'s: the turn is the one the draw at once gave', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // 300 by 900 turns the overview (portrait), then 630 by 600 (1.05) is still portrait only because the view was.
+      const sizes: Array<[number, number]> = [[300, 900], [630, 600]]
+      const once = scenario(rich, sizes, false)
+      once.r.dispose()
+      const staged = scenario(rich, sizes, true)
+      staged.r.dispose()
+      expect(staged.all).toEqual(once.all)
+      const landscape = scenario(rich, [[630, 600]], false)
+      landscape.r.dispose()
+      expect(landscape.all, 'the band matters here: from landscape the same size is landscape').not.toEqual(once.all)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('asked for again at another scale, a done build is built again off the scene (ready later, not at once) and that build is the one drawn', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const built: THREE.Group[] = []
+      const r = made({ stageUnits: 3, stageWorld: (g) => built.push(g) })
+      const one = vi.fn()
+      r.prepare({ model: wide(), text: smallText(), allEdgeLabels: false }, one)
+      tasks(() => one.mock.calls.length > 0)
+      const freed = watchFreed(built[0])
+      resizeHost(h.host, 400, 600)
+      boxCanvas(r.canvas, 400, 600)
+      resized()
+      const two = vi.fn()
+      r.prepare({ model: wide(), text: smallText(), allEdgeLabels: false }, two)
+      expect(two, 'not the build of the other scale, at once').not.toHaveBeenCalled()
+      expect(built).toHaveLength(2)
+      expect(freed().every(Boolean)).toBe(true)
+      tasks(() => two.mock.calls.length > 0)
+      expect(two).toHaveBeenCalledTimes(1)
+      r.draw(wide(), smallText(), false)
+      expect(worldOf(sceneOf())).toBe(built[1])
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a build that finishes at another scale than it began at starts over rather than say it ready', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const built: THREE.Group[] = []
+      const r = made({ stageUnits: 3, stageWorld: (g) => built.push(g) })
+      const ready = vi.fn()
+      r.prepare({ model: wide(), text: smallText(), allEdgeLabels: false }, ready)
+      vi.advanceTimersByTime(1) // the fit and some of the city, at 800 by 600
+      resizeHost(h.host, 400, 600)
+      boxCanvas(r.canvas, 400, 600)
+      resized()
+      tasks(() => built.length > 1 || ready.mock.calls.length > 0)
+      expect(ready, 'not ready on the stale fit').not.toHaveBeenCalled()
+      expect(built).toHaveLength(2)
+      tasks(() => ready.mock.calls.length > 0)
+      expect(ready).toHaveBeenCalledTimes(1)
+      r.draw(wide(), smallText(), false)
+      expect(worldOf(sceneOf())).toBe(built[1])
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('the scene a staged build gives is the one the draw gave before it', () => {
+  it('has the same picks, visible ids, screen and line points, planes and stars, built off the scene or at once, and as the in-place draw of f529e5021', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (const [name, model, size] of [['rich', rich, [[800, 600]]], ['wide', wide, [[400, 600]]]] as Array<[keyof typeof IN_PLACE, () => SceneModel, Array<[number, number]>]>) {
+        const once = scenario(model, size, false)
+        once.r.dispose()
+        const staged = scenario(model, size, true)
+        staged.r.dispose()
+        expect(staged.all, name).toEqual(once.all)
+        expect(digestOf(once.all), `${name}, drawn at once, as before`).toBe(IN_PLACE[name])
+        expect(digestOf(staged.all), `${name}, built off the scene`).toBe(IN_PLACE[name])
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('a build dropped while its shaders compile', () => {
+  /** compileAsync that settles when the test says (each call's resolver kept). */
+  function pendingCompiles(): { settles: Array<() => void>; asked: () => number; done: () => void } {
+    const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
+    const settles: Array<() => void> = []
+    proto.compileAsync = vi.fn(() => new Promise<void>((res) => { settles.push(res) }))
+    return { settles, asked: () => settles.length, done: () => { delete proto.compileAsync } }
+  }
+
+  it('is freed once the compile settles, never before; one whose compile never settles is freed after the wait, and the wait timer is cleared once it is freed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const c = pendingCompiles()
+    try {
+      const built: THREE.Group[] = []
+      const r = made({ stageWorld: (g) => built.push(g) })
+      const timers = vi.getTimerCount()
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
+      tasks(() => c.asked() > 0)
+      const freed = watchFreed(built[0])
+      r.prepare(null)
+      expect(freed().some(Boolean), 'three still reads its materials').toBe(false)
+      expect(built[0].children.length).toBeGreaterThan(0)
+      c.settles[0]()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(freed().every(Boolean), 'freed when it settled').toBe(true)
+      expect(vi.getTimerCount(), 'the wait timer went with it').toBe(timers)
+
+      r.prepare({ model: other(), text: smallText(), allEdgeLabels: false }, vi.fn())
+      tasks(() => c.asked() > 1)
+      const never = watchFreed(built[1])
+      r.prepare(null)
+      vi.advanceTimersByTime(1_900)
+      expect(never().some(Boolean)).toBe(false)
+      vi.advanceTimersByTime(200)
+      expect(never().every(Boolean), 'freed after the wait, the compile never settling').toBe(true)
+      r.dispose()
+    } finally {
+      c.done()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a theme change while it compiles starts the build over in the new theme: the old one is freed when its compile settles and is never ready', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const c = pendingCompiles()
+    try {
+      const built: THREE.Group[] = []
+      const r = made({ stageWorld: (g) => built.push(g) })
+      const ready = vi.fn()
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+      tasks(() => c.asked() > 0)
+      r.setTheme('blueprint', BLUEPRINT)
+      c.settles[0]()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(ready, 'a build of the old theme is not ready').not.toHaveBeenCalled()
+      expect(built, 'built again').toHaveLength(2)
+      expect(built[0].children, 'the old one freed').toHaveLength(0)
+      tasks(() => c.asked() > 1)
+      c.settles[1]()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(ready).toHaveBeenCalledTimes(1)
+      r.draw(rich(), smallText(), false)
+      expect(worldOf(sceneOf()), 'the new build is the one drawn, not one made at the draw').toBe(built[1])
+      r.dispose()
+    } finally {
+      c.done()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a compile that throws frees the build and says it ready: nothing throws out of the slice, and the draw builds the world itself', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
+    try {
+      const built: THREE.Group[] = []
+      proto.compileAsync = vi.fn(() => { throw new Error('context lost') })
+      const r = made({ stageWorld: (g) => built.push(g), stageCompiled: () => { throw new Error('report failed') } })
+      const ready = vi.fn()
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+      expect(() => tasks(() => ready.mock.calls.length > 0)).not.toThrow()
+      expect(ready).toHaveBeenCalledTimes(1)
+      expect(built[0].children, 'freed').toHaveLength(0)
+      r.draw(rich(), smallText(), false)
+      expect(r.isShown('a')).toBe(true)
+      expect(worldOf(sceneOf())).not.toBe(built[0])
+      r.dispose()
+    } finally {
+      delete proto.compileAsync
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('a step that throws', () => {
+  /** The Object3D.add after `skip` more of them throws, once (the spy is gone after). */
+  const boomOnce = (skip = 0): void => {
+    let n = 0
+    const add = THREE.Object3D.prototype.add
+    const spy = vi.spyOn(THREE.Object3D.prototype, 'add').mockImplementation(function (this: THREE.Object3D, ...o: THREE.Object3D[]) {
+      if (n++ < skip) return add.apply(this, o as never)
+      spy.mockRestore()
+      throw new Error('boom')
+    })
+  }
+
+  it('in a slice drops the build, says it ready, and leaves the world shown; the draw that follows builds the world itself', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const built: THREE.Group[] = []
+      const r = made({ stageUnits: 4, stageWorld: (g) => built.push(g) })
+      const old = worldOf(sceneOf())
+      const oldFreed = watchFreed(old)
+      const ready = vi.fn()
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+      boomOnce()
+      tasks(() => ready.mock.calls.length > 0)
+      expect(ready).toHaveBeenCalledTimes(1)
+      expect(built[0].children, 'the half-built world freed').toHaveLength(0)
+      expect(worldOf(sceneOf())).toBe(old)
+      expect(oldFreed().some(Boolean)).toBe(false)
+      r.draw(rich(), smallText(), false)
+      expect(r.isShown('a')).toBe(true)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('in the draw that finishes a build frees the bank, keeps the world shown, and leaves the renderer\'s state as it was', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const built: THREE.Group[] = []
+      const r = made({ stageUnits: 2, stageWorld: (g) => built.push(g) })
+      const scene = sceneOf()
+      const old = worldOf(scene)
+      const oldFreed = watchFreed(old)
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
+      vi.advanceTimersByTime(1) // part built
+      boomOnce(10)
+      expect(() => r.draw(rich(), smallText(), false)).toThrow('boom')
+      expect(built[0].children, 'the bank freed').toHaveLength(0)
+      expect(worldOf(scene), 'the world shown stays').toBe(old)
+      expect(oldFreed().some(Boolean)).toBe(false)
+      expect(r.isShown('p')).toBe(true)
+      expect(r.isShown('a')).toBe(false)
+      // What the draw would redraw (a theme change) is still the world shown, not the one that failed.
+      r.setTheme('blueprint', BLUEPRINT)
+      expect(r.isShown('p'), 'redrawn from the model drawn before').toBe(true)
+      expect(r.isShown('a')).toBe(false)
+      r.draw(rich(), smallText(), false)
+      expect(r.isShown('a')).toBe(true)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('in a draw that builds at once frees what was built, keeps the world shown, and leaves the renderer\'s state as it was', () => {
+    const r = made()
+    const scene = sceneOf()
+    const old = worldOf(scene)
+    const oldFreed = watchFreed(old)
+    const dispose = vi.spyOn(THREE.Material.prototype, 'dispose')
+    boomOnce(25) // well into the first buildings
+    expect(() => r.draw(rich(), smallText(), false)).toThrow('boom')
+    expect(dispose, 'what was built is freed').toHaveBeenCalled()
+    expect(worldOf(scene)).toBe(old)
+    expect(oldFreed().some(Boolean), 'and only that').toBe(false)
+    expect(r.isShown('p')).toBe(true)
+    r.setTheme('blueprint', BLUEPRINT)
+    expect(r.isShown('p'), 'redrawn from the model drawn before').toBe(true)
+    expect(r.isShown('a')).toBe(false)
+    r.dispose()
   })
 })
