@@ -13,8 +13,11 @@ let clock: number
 const ready = vi.fn(async (_a: string | undefined) => ({ ok: true as const }))
 const noteById = vi.fn(async (_id: string) => ({ content: NOTE, ts: 2_000 }))
 
+const made: Array<ReturnType<typeof createRelayMain>> = []
 function mk(extra: Partial<Parameters<typeof createRelayMain>[0]> = {}) {
-  return createRelayMain({ dir: join(dir, 'pending'), noteById, ready, now: () => clock, logFile: join(dir, 'relay-log.jsonl'), ...extra })
+  const m = createRelayMain({ dir: join(dir, 'pending'), noteById, ready, now: () => clock, logFile: join(dir, 'relay-log.jsonl'), ...extra })
+  made.push(m)
+  return m
 }
 const jl = (...o: unknown[]): string => o.map((x) => `${JSON.stringify(x)}\n`).join('')
 const user = (content: unknown): unknown => ({ type: 'user', message: { content } })
@@ -36,7 +39,11 @@ beforeEach(() => {
   noteById.mockClear()
   fakeIpc.handle.mockClear()
 })
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+// The fired-sessions save runs in the background: the folder goes only after it (Windows and macOS answer ENOTEMPTY otherwise).
+afterEach(async () => {
+  await Promise.all(made.splice(0).map((m) => m.settled()))
+  rmSync(dir, { recursive: true, force: true })
+})
 
 describe('A7: a handoff note the relay dropped is removed from memory', () => {
   const SID = 'sid-w'
