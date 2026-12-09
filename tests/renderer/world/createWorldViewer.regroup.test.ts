@@ -392,6 +392,19 @@ describe('load with regrouped, while the pane divider is dragged', () => {
     expect(r.draw).toHaveBeenCalledTimes(drawn)
   })
 
+  it('a drag that ends while a button is still down on the map leaves the world waiting until the button is let go', () => {
+    const a = before()
+    const s = setup(a)
+    s.at('pointerdown')
+    dragDivider()
+    for (const f of [s.r.draw, ...moving(s.r)]) f.mockClear()
+    s.viewer.load(regrouped(a), { animateFrom: a, regrouped: true })
+    fireEvent.mouseUp(window) // the divider let go
+    expect(s.r.draw, 'the button on the map still holds it').not.toHaveBeenCalled()
+    s.at('pointerup')
+    expect(s.r.draw).toHaveBeenCalledTimes(1)
+  })
+
   it('a map closed mid-drag draws nothing when the drag ends', () => {
     const { viewer, r } = waiting()
     viewer.dispose()

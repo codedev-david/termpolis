@@ -1702,10 +1702,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     opts.stageWorld?.(s.bank.world)
     s.timer = setTimeout(() => slice(s), 0)
   }
-  /** A slice of the build: steps while they fit in its units and its ms (one at least), then the next slice, or the compile. */
+  /**
+   * A slice of the build: steps while they fit in its units and its ms (one at least), then the next slice, or the compile.
+   * Only the current stage's timer runs it: every path that moves `stage` off a build clears that build's timer first.
+   */
   function slice(s: Stage): void {
     s.timer = undefined
-    if (stage !== s) return
     if (!fresh(s)) {
       // The theme changed under it: started over in the new one.
       stage = null
@@ -1870,13 +1872,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const old = stash()
       install(b, false) // counted here, once
       portrait = old.portrait // the hysteresis of the fit the draw does next is the shown view's, not the build's
+      // Put where the shown one was: the world is in the scene from the start, and only ever swapped (here).
       const at = scene.children.indexOf(old.world)
       scene.remove(old.world)
       scene.add(world)
-      if (at >= 0) {
-        scene.children.pop()
-        scene.children.splice(at, 0, world)
-      }
+      scene.children.pop()
+      scene.children.splice(at, 0, world)
       withBank(old, clearWorld) // and the hover, pick boxes, batches and tier with it, as clearWorld always did
       return true
     })
@@ -4492,12 +4493,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function districtBoxes(): Array<{ id: string; box: Rect | null }> {
     camera.updateMatrixWorld()
-    // After a whole draw every plate has its slab's height: both are made from the same districts, and slabsFor gives
-    // every district a slab (batching.test.ts, the pin "gives every district a slab, in order"). A draw that threw
-    // before its slabs were made (clearWorld emptied the heights) gives no box rather than a stale or NaN one.
-    return plateSpecs.flatMap((p) => {
-      const h = slabHeight.get(p.id)
-      return h === undefined ? [] : [{ id: p.id, box: screenBox(p.radius * PLATE_REACH, h * OUTLINE_SCALE, slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])) }]
+    // Every plate shown has its slab's height: both are made from the same districts, slabsFor gives every district a
+    // slab (batching.test.ts, the pin "gives every district a slab, in order"), and only a whole world is ever shown (a
+    // draw that throws partway leaves the shown one as it was: DRAG-RESID's swap), so no box is stale or NaN.
+    return plateSpecs.map((p) => {
+      const h = slabHeight.get(p.id) as number
+      return { id: p.id, box: screenBox(p.radius * PLATE_REACH, h * OUTLINE_SCALE, slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])) }
     })
   }
   function layLabels(): Map<string, Nudge> {

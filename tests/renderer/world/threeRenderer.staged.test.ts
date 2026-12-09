@@ -11,7 +11,7 @@ import * as THREE from 'three'
 import { createThreeRenderer, type RendererOptions, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { THEMES, type Theme } from '../../../src/renderer/src/world/engine/themes'
-import { atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, FakeWebGLRenderer, labelTexts, orb, resizeHost, sceneOf, smallCity, smallText, withHarness, worldOf } from './threeHarness'
+import { atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, labelTexts, orb, resizeHost, sceneOf, smallCity, smallText, withHarness, worldOf } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -38,7 +38,7 @@ const rich = (): SceneModel => {
 const other = (): SceneModel => ({ ...first(), buildings: [bldg('p', [-4, 0, 0]), bldg('z', [8, 0, -4], { floors: 2, height: 6 })] })
 const BLUEPRINT: Theme = { background: '#061a33', district: '#002244', conduit: '#3366ff', glow: '#66ccff', text: '#ffffff', fogDensity: 0.005 }
 
-type StageOpts = Pick<RendererOptions, 'stageUnits' | 'stageSlice' | 'stageWorld' | 'stageCompiled'>
+type StageOpts = Pick<RendererOptions, 'stageUnits' | 'stageSlice' | 'stageWorld' | 'stageCompiled' | 'quality'>
 /** Reports the host resized (the last renderer made's observer); the host's size is set by resizeHost first. */
 let resized: () => void = () => {}
 /** A renderer at 800 by 600, flat, reduced motion on, with first() drawn and a frame shown (its ResizeObserver only answers `resized`). */
@@ -320,9 +320,17 @@ describe('a world built off the scene (prepare)', () => {
     try {
       const built: THREE.Group[] = []
       const r = made({ stageWorld: (g) => built.push(g) })
+      const first = vi.fn()
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, first)
+      // asked again at once: the build is under way, not done
+      // The same world asked for again while it is built: kept, and only the latest asker is told it is ready, once done.
       const one = vi.fn()
       r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, one)
+      expect(one, 'not ready before it is built').not.toHaveBeenCalled()
       tasks(() => one.mock.calls.length > 0)
+      expect(one).toHaveBeenCalledTimes(1)
+      expect(first, 'the earlier asker is not').not.toHaveBeenCalled()
+      expect(built, 'the build under way was kept').toHaveLength(1)
       const freed = watchFreed(built[0])
       const two = vi.fn()
       r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, two)
@@ -554,6 +562,38 @@ describe('the scene a staged build gives is the one the draw gave before it', ()
   })
 })
 
+describe('the compile, where a composer draws the frame', () => {
+  it('compiles into the composer\'s read buffer, the target the frame draws the scene to, and puts the renderer\'s own target back', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
+    const own = { name: 'the renderer\'s own' }
+    let current: unknown = own
+    const into: unknown[] = []
+    try {
+      proto.getRenderTarget = vi.fn(() => current)
+      proto.setRenderTarget = vi.fn((t: unknown) => { current = t })
+      proto.compile = vi.fn(() => { into.push(current) })
+      const r = made({ quality: 'high' })
+      const composer = gpu.composers[gpu.composers.length - 1] as unknown as { readBuffer?: unknown }
+      expect(composer, 'High draws through a composer').toBeDefined()
+      const read = { name: 'the read buffer' }
+      composer.readBuffer = read
+      const ready = vi.fn()
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+      tasks(() => ready.mock.calls.length > 0)
+      expect(ready).toHaveBeenCalledTimes(1)
+      expect(into, 'compiled once, into the read buffer').toEqual([read])
+      expect(current, 'the renderer\'s own target put back').toBe(own)
+      r.dispose()
+    } finally {
+      delete proto.getRenderTarget
+      delete proto.setRenderTarget
+      delete proto.compile
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('a build dropped while its shaders compile', () => {
   /** compileAsync that settles when the test says (each call's resolver kept). */
   function pendingCompiles(): { settles: Array<() => void>; asked: () => number; done: () => void } {
@@ -585,11 +625,20 @@ describe('a build dropped while its shaders compile', () => {
       r.prepare({ model: other(), text: smallText(), allEdgeLabels: false }, vi.fn())
       tasks(() => c.asked() > 1)
       const never = watchFreed(built[1])
+      const disposals = vi.fn()
+      const mats: THREE.Material[] = []
+      built[1].traverse((o) => { const m = (o as THREE.Mesh).material; if (m) mats.push(...([] as THREE.Material[]).concat(m)) })
+      mats[0].addEventListener('dispose', disposals)
       r.prepare(null)
       vi.advanceTimersByTime(1_900)
       expect(never().some(Boolean)).toBe(false)
       vi.advanceTimersByTime(200)
       expect(never().every(Boolean), 'freed after the wait, the compile never settling').toBe(true)
+      // A compile that settles after all, after the wait: the build is not freed twice.
+      c.settles[1]()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(disposals, 'freed once').toHaveBeenCalledTimes(1)
       r.dispose()
     } finally {
       c.done()
