@@ -69,7 +69,11 @@ beforeEach(() => {
   writeFileSync(join(dataDir, 'mcp-token'), 'tok')
   writeFileSync(join(hookDir, 'preload.cjs'), PRELOAD)
 })
-afterEach(() => sb.dispose())
+// The fired-sessions save runs in the background: the folder goes only after it (Windows and macOS answer ENOTEMPTY otherwise).
+afterEach(async () => {
+  await Promise.all(made.splice(0).map((m) => m.settled()))
+  sb.dispose()
+})
 
 /** A Claude Code session in pane `pane`, writing `sid`'s transcript, on the profile the legacy ledger wrote. */
 function session(m: ReturnType<typeof createRelayMain>, pane: string, sid: string) {
@@ -122,8 +126,11 @@ function session(m: ReturnType<typeof createRelayMain>, pane: string, sid: strin
   return { transcript, start, prompt, compactManual, delivered }
 }
 
+const made: Array<ReturnType<typeof createRelayMain>> = []
 function mk(send?: (channel: string, payload: unknown) => void) {
-  return createRelayMain({ dir: join(sb.root, 'pending'), logFile: join(sb.root, 'relay-log.jsonl'), noteById: async () => ({ content: 'Goal: ship.', ts: 2_000 }), ready: async () => ({ ok: true as const }), send })
+  const m = createRelayMain({ dir: join(sb.root, 'pending'), logFile: join(sb.root, 'relay-log.jsonl'), noteById: async () => ({ content: 'Goal: ship.', ts: 2_000 }), ready: async () => ({ ok: true as const }), send })
+  made.push(m)
+  return m
 }
 
 /** The relay log main wrote: one JSON line per step. */
