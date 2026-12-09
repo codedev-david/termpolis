@@ -1,17 +1,17 @@
 /**
- * Test-only: an e2e launch can hold the window's page until the spec has added its init scripts.
+ * Test-only: an e2e launch can hold the window's page until the spec has put its init scripts on it.
  *
- * Playwright's electron.launch returns as it fires the app's `ready` (its loader holds `ready` until
- * then), so the window is made while the spec's `context().addInitScript` is still on its way to the
- * browser. An init script runs only in documents that start after it is added: when the page's first
- * document starts before, the script never runs in it, and a spec that waits on what the script
- * records waits out its timeout (launch-intro.spec's warm-up did, now and then, on a Linux runner).
- * The sooner the window is made after `ready`, the likelier that is.
+ * A spec that records what the launch intro does needs its scripts in the window's first document.
+ * Playwright's `context().addInitScript` cannot promise that: it puts a script only on pages that
+ * have finished initializing, and the window is made at `ready`, the moment electron.launch returns,
+ * so a window still attaching missed the script for good (launch-intro.spec, now and then on a Linux
+ * runner). The spec instead waits for the initialized page, adds the scripts to it, and only then
+ * lets it load (e2e/helpers/launch.ts firstWindowWithInitScripts).
  *
  * So under NODE_ENV=test with TERMPOLIS_E2E_HOLD_LOAD=1, and only then, the window's page loads once
- * the spec calls `globalThis.__termpolisE2eLoad()` in the main process (`app.evaluate`, after its
- * addInitScript calls), or E2E_HOLD_FALLBACK_MS after the latch is installed, so a spec that never
- * releases it fails on what it checks instead of hanging. Nothing changes anywhere else.
+ * the spec calls `globalThis.__termpolisE2eLoad()` in the main process (`app.evaluate`), or
+ * E2E_HOLD_FALLBACK_MS after the latch is installed, so a spec that never releases it fails on what
+ * it checks instead of hanging. Nothing changes anywhere else.
  */
 
 export const E2E_HOLD_LOAD_ENV = 'TERMPOLIS_E2E_HOLD_LOAD'

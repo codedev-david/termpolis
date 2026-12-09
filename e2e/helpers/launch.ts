@@ -218,9 +218,8 @@ const QUIT_TIMEOUT_MS = 20_000
  */
 /**
  * Env for a launch whose window holds its page until releaseE2eLoad (src/main/e2eLoadGate.ts). A spec
- * whose init scripts must be in the page's first document launches with it: electron.launch returns as
- * it fires the app's `ready`, so a `context().addInitScript` sent after it can otherwise reach the
- * browser after that document started, and never run in it.
+ * whose init scripts must run in the window's documents launches with it and opens the window with
+ * firstWindowWithInitScripts.
  */
 export const HOLD_LOAD_ENV: Readonly<Record<string, string>> = { TERMPOLIS_E2E_HOLD_LOAD: '1' }
 
@@ -239,6 +238,29 @@ export async function releaseE2eLoad(app: ElectronApplication): Promise<void> {
     if (Date.now() > deadline) throw new Error('the app never installed the e2e load latch (TERMPOLIS_E2E_HOLD_LOAD)')
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
+}
+
+/**
+ * The first window of a HOLD_LOAD_ENV launch, with `scripts` in every document it loads, its first
+ * included. Not `app.context().addInitScript`: Playwright (1.58) puts a context script only on the
+ * pages that have finished initializing, and a page that is still initializing read the list
+ * before it was added, so a window that was attaching when the spec added a script never ran it:
+ * not in its first document, not after a reload. The window is made at `ready`, the moment
+ * electron.launch returns, so that happened now and then on a Linux runner. Here the scripts go on
+ * the initialized page itself while its page is held, then the page loads.
+ */
+export async function firstWindowWithInitScripts(
+  app: ElectronApplication,
+  scripts: readonly string[],
+  beforeLoad?: (page: Page) => Promise<void>,
+): Promise<Page> {
+  const page = await app.firstWindow()
+  for (const content of scripts) await page.addInitScript({ content })
+  await beforeLoad?.(page)
+  await releaseE2eLoad(app)
+  // Past the blank page the window opened on, so the caller's reads are of the app's document.
+  await page.waitForURL((url) => url.protocol !== 'about:', { waitUntil: 'commit' })
+  return page
 }
 
 export async function quitApp(app: ElectronApplication | null | undefined): Promise<void> {
