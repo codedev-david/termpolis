@@ -18,7 +18,7 @@ import os from 'os'
 import path from 'path'
 import { INTRO_BUDGET_MS, INTRO_HARD_CAP_MS, INTRO_TOTAL_MS, NOT_PAINTED_MS } from '../src/renderer/src/lib/launchIntro'
 import { UPDATE_RESTART_FILE } from '../src/main/launchIntro'
-import { dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, quitApp } from './helpers/launch'
+import { HOLD_LOAD_ENV, dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, quitApp, releaseE2eLoad } from './helpers/launch'
 
 const INTRO = '[data-testid="launch-intro"]'
 // The visible intro (its first frame on screen, to detach) is held to the spec's 4.0 s budget. Its
@@ -85,12 +85,13 @@ let app: ElectronApplication | null = null
 const WARM_UP_SLACK_MS = 3000
 test.beforeAll(async () => {
   ensureE2eBuild()
-  const env: Record<string, string> = { ...(process.env as Record<string, string>), NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', TERMPOLIS_TEST_LAUNCH_INTRO: '1' }
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', TERMPOLIS_TEST_LAUNCH_INTRO: '1', ...HOLD_LOAD_ENV }
   const warm = await electron.launch({ args: [...e2eLaunchArgs('intro-warm-up'), '--force-device-scale-factor=1'], env })
   try {
-    // In the document from its first byte, so an intro that comes and goes before the page is
-    // reachable is still seen.
+    // In the document from its first byte (the page waits for them, HOLD_LOAD_ENV), so an intro that
+    // comes and goes before the page is reachable is still seen.
     for (const content of [WATCH_SCRIPT, SPAN_SCRIPT]) await warm.context().addInitScript({ content })
+    await releaseE2eLoad(warm)
     const page = await warm.firstWindow()
     await page.setViewportSize({ width: VIEW_W, height: VIEW_H })
     // The window opens and the page mounts in their own time on a cold runner; the intro's own time
@@ -323,15 +324,16 @@ const labelFor = (base: string): string => `${base}-${test.info().retry}`
 async function launch(base: string, { introSwitch = true, init = [] }: LaunchOptions = {}): Promise<Page> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1' }
   if (introSwitch) env.TERMPOLIS_TEST_LAUNCH_INTRO = '1'
+  if (init.length) Object.assign(env, HOLD_LOAD_ENV)
   else delete env.TERMPOLIS_TEST_LAUNCH_INTRO
   // Device scale factor 1 whatever the display: on a machine whose window opens at another scale
   // (a laptop with mixed-scale monitors reported devicePixelRatio 0.99999998 and innerWidth 1281 for
   // a 1280 viewport), the stage lands a fraction of a pixel off, and every image of the artwork is
   // resampled at a different phase. The CI runners are already at 1.
   app = await electron.launch({ args: [...e2eLaunchArgs(labelFor(base)), '--force-device-scale-factor=1'], env })
-  // Before the window exists (it opens a few seconds after the process starts), so the scripts
-  // are in the document from its first byte.
+  // The page waits for them (HOLD_LOAD_ENV), so the scripts are in the document from its first byte.
   for (const content of init) await app.context().addInitScript({ content })
+  if (init.length) await releaseE2eLoad(app)
   const page = await app.firstWindow()
   // A fixed 1280x720 viewport at scale 1, so the overlay and its screenshots are the same everywhere
   // (a real window's content size drifts with the OS's display scaling).

@@ -12,6 +12,7 @@
 import { expect, type ElectronApplication, type Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
 import { recordRenderer } from './rendererLog'
+import { HOLD_LOAD_ENV, releaseE2eLoad } from './launch'
 import { execFileSync } from 'child_process'
 import path from 'path'
 import fs from 'fs'
@@ -171,12 +172,12 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
       ...(opts.extraArgs ?? []),
     ],
-    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_SMOKE_SKIP_PICKERS: '1', TERMPOLIS_TEST_WORLD_PROBE: '1', ...opts.env },
+    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_SMOKE_SKIP_PICKERS: '1', TERMPOLIS_TEST_WORLD_PROBE: '1', ...(opts.init?.length ? HOLD_LOAD_ENV : {}), ...opts.env },
     ...(opts.videoDir ? { recordVideo: { dir: opts.videoDir, size: { width: 1280, height: 800 } } } : {}),
   })
-  // Before the window exists (it opens a few seconds after the process starts), so the scripts are in the document
-  // from its first byte.
+  // The page waits for them (HOLD_LOAD_ENV), so the scripts are in the document from its first byte.
   for (const content of opts.init ?? []) await app.context().addInitScript({ content })
+  if (opts.init?.length) await releaseE2eLoad(app)
   // From launch, so a load that never finishes still leaves the renderer's log behind (OF-3).
   recordRenderer(app)
   try {

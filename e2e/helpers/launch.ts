@@ -216,6 +216,31 @@ const QUIT_TIMEOUT_MS = 20_000
  * what still holds its output pipes, a native backtrace where gdb can attach) and then ended
  * outright, so the next one names where it stuck instead of failing a shard.
  */
+/**
+ * Env for a launch whose window holds its page until releaseE2eLoad (src/main/e2eLoadGate.ts). A spec
+ * whose init scripts must be in the page's first document launches with it: electron.launch returns as
+ * it fires the app's `ready`, so a `context().addInitScript` sent after it can otherwise reach the
+ * browser after that document started, and never run in it.
+ */
+export const HOLD_LOAD_ENV: Readonly<Record<string, string>> = { TERMPOLIS_E2E_HOLD_LOAD: '1' }
+
+/**
+ * Lets a held page load: call it after the spec's addInitScript calls. The main process installs the
+ * latch before `ready`; this still tries again for a while in case the call beats it.
+ */
+export async function releaseE2eLoad(app: ElectronApplication): Promise<void> {
+  const deadline = Date.now() + 15_000
+  for (;;) {
+    const reached = await app.evaluate(() => {
+      const release = (globalThis as unknown as { __termpolisE2eLoad?: () => boolean }).__termpolisE2eLoad
+      return typeof release === 'function' ? release() : false
+    })
+    if (reached) return
+    if (Date.now() > deadline) throw new Error('the app never installed the e2e load latch (TERMPOLIS_E2E_HOLD_LOAD)')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
 export async function quitApp(app: ElectronApplication | null | undefined): Promise<void> {
   if (!app) return
   const proc = app.process()
