@@ -908,7 +908,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
    * close-up searched at that size, or (`late`) on the 400x600 canvas before the observer's first call, which then
    * reports the size as a drag begins (the size never holds before the divider moves on).
    */
-  const dragged = async (w: number, hgt: number, late = false): Promise<{ r: ThreeRenderer; resized: (w: number, hgt: number) => void }> => {
+  const dragged = async (w: number, hgt: number, late = false, extra: Array<ReturnType<typeof bldg>> = []): Promise<{ r: ThreeRenderer; resized: (w: number, hgt: number) => void }> => {
     const resized = observe()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const r = createThreeRenderer(h.host, DEFAULT_OPTS)
@@ -916,7 +916,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     boxCanvas(r.canvas, late ? 400 : w, late ? 600 : hgt)
     r.draw({
       districts: [district('d1', [0, 0, 0], 120)],
-      buildings: [bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]), TOWER()],
+      buildings: [bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]), TOWER(), ...extra],
       conduits: [conduit('e', [-40, 0, 0], [40, 0, 0])],
       orbs: [],
     }, smallText(), false)
@@ -1079,6 +1079,39 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       settle()
       expect(n.count()).toBeGreaterThan(0)
       for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      settle()
+      expect(n.count()).toBe(0)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a size the divider passes through, where no look shows both ends, does not decide the look where it comes to rest (CI: world-responsive drag, software frames)', async () => {
+    // In software, frames (and so the divider's moves) come further apart than BUFFER_SETTLE_MS: the settle fires at
+    // sizes the drag only passes through. At 20 px wide no look shows an end inside the view, and the search falls
+    // back to the look from high above; from there, re-aimed to 440 px, the tower u stands in front of p. The size the
+    // view comes to rest at searches again: both ends show.
+    const n = searches()
+    const { r, resized } = await dragged(800, 600, false, [bldg('u', [-28, 0, 7], { floors: 10, height: 60 })])
+    try {
+      n.count()
+      resized(20, 600) // the pane nearly shut, held past the settle
+      settle()
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      settle()
+      expect(n.count()).toBeGreaterThan(0)
+      resized(440, 600) // where the divider comes to rest
+      settle()
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      settle()
+      expect(n.count()).toBeGreaterThan(0)
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
+      // A panel's change at that size only re-aims, as does the next settle at the same size.
+      r.setCardReserve(380, 140)
+      settle()
+      resized(440, 600)
       vi.advanceTimersByTime(BUFFER_SETTLE_MS)
       settle()
       expect(n.count()).toBe(0)

@@ -2126,8 +2126,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * A line's close-up (WP2 M-a). The search (searchLineShot) runs once per line, framing and layout: a resize or a
    * panel change, which the rig answers by asking for the framing's shot again (resized, refit), only fits the kept
    * shot's distance to the new free area (reaim), with no search. After a panel's change, and once a resize's size has
-   * held (the buffer's settle), the re-aimed look is checked as the search accepts one (keptLookHolds); one that fails
-   * there searches again. A new framing, a new layout and an explode search again.
+   * held (the buffer's settle), the re-aimed look is checked as the search accepts one (keptLookFits); one that fails
+   * there searches again; a look that hid an end when it was found searches again at another size of view (keptLookHolds).
+   * A new framing, a new layout and an explode search again.
    */
   const lineShots = createLineShotCache()
   let layoutVersion = 0
@@ -2138,6 +2139,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let recheck = false
   /** The other lines' balls each kept close-up's search tested its camera's clearance against (clearOf). */
   const keptBalls = new WeakMap<CachedLineShot, Map<EdgeRec, THREE.Sphere>>()
+  /** The view's width and height each kept close-up was searched at (lineShot: a look that hid an end, at another size). */
+  const keptSize = new WeakMap<CachedLineShot, readonly [number, number]>()
   /** The box a line end's probe points are measured in, for the ball round them (lineEnds). */
   const endBox = new THREE.Box3()
   function newLayout(): void {
@@ -2154,10 +2157,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // A panel that changed size (the building card giving way to a taller line card), or a view resized, moves the
       // camera along the kept look, closer or further out, where a tower can stand in front of an end that showed from
       // the searched spot, or round the camera itself. After a panel's change, and once a resize's size has held, the
-      // look is checked there as the search accepts one (keptLookHolds): one that fails is dropped, and the search runs
-      // again for the new free area, going on to its next look. Each frame of a divider dragged is only re-aimed, as is
-      // a look that already hid an end when it was found.
-      if (!recheck || !kept.clear || keptLookHolds(kept, e, shot)) return shot
+      // look is checked there as the search accepts one (keptLookFits): one that fails is dropped, and the search runs
+      // again for the new free area, going on to its next look. Each frame of a divider dragged is only re-aimed. A look
+      // that already hid an end when it was found is the best the search saw at the size it ran at: a panel's change
+      // only re-aims it, but once the view has held at another size the search runs again there. A settle can fire
+      // while the divider is still moving (in software, frames and so pointer moves come further apart than
+      // BUFFER_SETTLE_MS), and a size the divider passed through (a pane nearly shut, a free area no look clears)
+      // must not decide the look at the size it comes to rest at (world-responsive: both ends after the drag).
+      if (!recheck || keptLookHolds(kept, e, shot)) return shot
     }
     const { points } = lineFrame(e)
     const { pos, target: aim, clear, balls } = searchLineShot(e, from)
@@ -2169,7 +2176,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const entry: CachedLineShot = { dir, target, points, stretch: dist / fitted, clear }
     lineShots.put(key, entry)
     keptBalls.set(entry, balls)
+    keptSize.set(entry, [width, height])
     return { pos, target: aim }
+  }
+  /**
+   * Whether a kept close-up's look, re-aimed to `shot`, still holds at a recheck: one that showed both ends when it was
+   * found passes the search's test again where it now stands (keptLookFits); one that hid an end holds at the size of
+   * view it was searched at, where the search found nothing better.
+   */
+  function keptLookHolds(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
+    if (kept.clear) return keptLookFits(kept, e, shot)
+    const at = keptSize.get(kept) as readonly [number, number]
+    return at[0] === width && at[1] === height
   }
   /**
    * Whether a kept close-up's look, re-aimed to `shot`, passes the search's own test of a look where it now stands:
@@ -2180,7 +2198,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * again: the search's best look may already hide it (the wide pass keeps one that shows both ends), and testing it
    * would search again, on every check, for a look the search already found the best.
    */
-  function keptLookHolds(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
+  function keptLookFits(kept: CachedLineShot, e: EdgeRec, shot: Shot): boolean {
     scene.updateMatrixWorld()
     takePickBalls()
     return !insideAny(shot.pos) && clearOf(shot.pos, shot.target, e, keptBalls.get(kept) as Map<EdgeRec, THREE.Sphere>) &&
