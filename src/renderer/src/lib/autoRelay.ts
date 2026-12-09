@@ -88,7 +88,8 @@ export type RelayView =
   | { phase: 'going-back'; waiting?: boolean }
   | { phase: 'back' }
 
-export interface RelayResume { id: string; oldSessionId: string; askedAt: number }
+/** `nonce`: set while main still holds the relay for the fresh session (RELAYFIX A6): its next message brings the note in. */
+export interface RelayResume { id: string; oldSessionId: string; askedAt: number; nonce?: string }
 
 export interface RelayApi {
   /** With a pane, also whether main follows that pane's Claude transcript ('not-watching' when not). */
@@ -171,8 +172,23 @@ const PREPARE_TEXT: Record<string, string> = {
 const RECEIPT_TEXT: Record<string, string> = {
   'unknown': 'Termpolis lost track of the fresh session',
   'waiting': "The new session didn't ask for the handoff note (its memory hook didn't run)",
-  'claimed': "The handoff note was handed over, but the new session's transcript doesn't show it",
+  'claimed': "The new session doesn't show the handoff note yet. Your next message there brings it in",
   'delivered': "The new session got the handoff note but didn't start on it",
+}
+
+/** RELAYFIX A4: Claude Code 2.1.340 ends waiting background agents on one Ctrl+C at an idle prompt, with no question. */
+export const AGENT_STOPPED_TEXT = 'Termpolis stopped a background agent: Claude Code ended it on the Ctrl+C meant to quit this session. Nothing more was pressed, and this session keeps running; ask Claude to start the agent again.'
+
+/** RELAYFIX A6: the pane runs a session other than the old one, and that session has done work. Retry never quits it. */
+export function workingFresh(p: RelayProbe | null, oldSessionId: string): boolean {
+  return !!p && !!p.sessionId && p.sessionId !== oldSessionId && ((p.firstCalls?.length ?? 0) > 0 || (p.lastCalls?.length ?? 0) > 0)
+}
+
+/** What Retry says when it leaves a working fresh session alone: the next message brings the note if main holds it. */
+export function workingFreshText(id: string, held: boolean): string {
+  return held
+    ? `The fresh session is already working, so Retry didn't quit it. Your next message there brings in the handoff note (saved in memory as ${id}).`
+    : `The fresh session is already working, so Retry didn't quit it. Ask Claude there to read the handoff note from memory (${id}), or use Go back.`
 }
 
 /** A question was still open when DIALOG_BOUND_MS ran out. */
@@ -229,13 +245,13 @@ async function dropPending(d: AutoRelayDeps, reason: string): Promise<void> {
   await safe(() => d.api.relayCancel!(d.terminalId, reason))
 }
 
-/** What the session has reached: a new turn (a new request, or more context) changes it. A note written at one mark is
- *  out of date at another. */
+/** What the session has reached: a new request changes it. A note written at one mark is out of date at another.
+ *  RELAYFIX B5: only real new work counts; a compaction alone (which only shrinks the context) leaves the mark. */
 export function sessionMark(p: RelayProbe | null): string {
   if (!p) return ''
   const calls = p.lastCalls ?? []
   const last = calls.length ? calls[calls.length - 1] : null
-  return `${p.sessionId ?? ''}|${p.context}|${last ? `${last.at ?? ''}:${last.output}` : ''}`
+  return `${p.sessionId ?? ''}|${last ? `${last.at ?? ''}:${last.output}:${last.input}` : ''}`
 }
 
 /** The background write (1.64.3: keys don't stop it, since nothing is typed into the pane); Not now stops it, and main
@@ -335,9 +351,8 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
       }
       if (note) return null
       // 2. The note, written in the background (1.64.1): nothing is typed into the pane.
-      if (writes >= MAX_WRITES) {
-        return fail(d, 'This session kept moving on while Termpolis prepared the fresh session, so it keeps running. It will be offered again after Claude compacts.', null)
-      }
+      // RELAYFIX B3: a session that keeps moving on is a stand-down, not a failure: the offer ends quietly.
+      if (writes >= MAX_WRITES) return end('moving')
       writes += 1
       d.view({ phase: 'writing' })
       const asked = d.io.now()
@@ -356,11 +371,20 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
 
   let nonce = ''
   let res: Held | null = null
+  let killed = false
   // Where the terminal's output stands when the line is typed: the new session's screen is read from there.
   const at: { mark: number | null } = { mark: null }
   for (;;) {
     if (d.resume) {
       ({ id, oldSessionId, askedAt } = d.resume)
+      if (!d.quitDone) {
+        const here = await safe(() => api.relayBusy!(d.terminalId))
+        if (workingFresh(here, oldSessionId)) {
+          const n = d.resume.nonce
+          const held = !!n && !!api.relayKeep && (await safe(() => api.relayKeep!(d.terminalId, n))) === true
+          return fail(d, workingFreshText(id, held), d.resume)
+        }
+      }
       prep = await safe(() => api.relayPrepare!(d.terminalId, id, oldSessionId, askedAt))
     } else {
       const out = await prepareNew()
@@ -393,14 +417,20 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
 
     // 4. Quit and launch under the terminal's lock. Typing counts as busy right up to the first key pressed.
     d.view({ phase: 'switching', id })
+    // RELAYFIX A4: the count of agents Claude Code stopped, before the first press; a rise after it is the relay's doing.
+    let killedBefore: number | null = null
     const backgroundWork = async (): Promise<boolean | null> => {
       if (typed()) return true
       const p = await api.relayBusy!(d.terminalId)
+      const k = p.agentsKilled ?? 0
+      if (killedBefore === null) killedBefore = k
+      else if (k > killedBefore) { killed = true; return true }
       return p.known ? p.busy : null
     }
     const ticket = { nonce, family: d.family!, marked: (m: number | null) => { at.mark = m }, ...(d.quitDone ? { quit: false as const } : {}) }
     res = await safe(() => d.hold((write) => launchFromHandoff({ ...d.io, write, backgroundWork }, id, d.model, d.catalog, d.launchCommand, ticket)))
     // Work or a key showed up before anything was quit: a new relay waits for the next clean point (1.64.3).
+    if (killed) break
     if (!d.resume && res && !('refused' in res) && !res.started && res.busy && ++switchTries < MAX_SWITCH_TRIES) {
       d.view({ phase: 'waiting', why: 'is waiting for a quiet moment' })
       await d.io.sleep(CLEAN_POLL_MS)
@@ -419,8 +449,14 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
     return fail(d, `Termpolis didn't start the fresh session: ${res.refused}. ${keeps[0].toUpperCase()}${keeps.slice(1)}; the handoff is saved.`, d.resume ? resume : null)
   }
   if (!res.started) {
+    if (killed) {
+      await dropPending(d, 'agent-stopped')
+      return fail(d, AGENT_STOPPED_TEXT, d.resume ? resume : null)
+    }
+    // RELAYFIX B3/B4: background work kept a new relay from quitting: a stand-down, so the offer ends quietly.
+    if (!d.resume && res.busy) return end('busy')
     await dropPending(d, 'not-quit')
-    return fail(d, res.reason, d.resume ? resume : null)
+    return fail(d, d.resume ? res.reason : "Claude didn't quit, so nothing was typed and this session keeps running.", d.resume ? resume : null)
   }
 
   // 5. The receipt, from the new session's own transcript. A question from Claude Code on the new session's screen
@@ -458,13 +494,21 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
     } else if (d.io.now() >= deadline) break
   }
   const retry = `. Go back resumes the old session; Retry starts a fresh one from the same note (${id}).`
+  // RELAYFIX A6: main handed the note over and still holds it; the fresh session's next message brings it in, so the
+  // relay stays (the late watch keeps it and shows done when the session starts on it).
+  if (last.state === 'claimed' && !dialogSeen) {
+    const kept = { ...resume, nonce }
+    d.late?.(nonce, kept)
+    return fail(d, `${RECEIPT_TEXT.claimed}${retry}`, kept)
+  }
   if (!dialogSeen || last.state === 'unknown') {
     await dropPending(d, `receipt-${last.state}`)
     return fail(d, `${RECEIPT_TEXT[last.state]}${retry}`, resume)
   }
   // The new session may still get its answer: the note stays, and a late answer starts on it.
-  d.late?.(nonce, resume)
-  return fail(d, `${asking ? DIALOG_BOUND_TEXT : DIALOG_TEXT}${retry}`, resume)
+  const kept = { ...resume, nonce }
+  d.late?.(nonce, kept)
+  return fail(d, `${asking ? DIALOG_BOUND_TEXT : DIALOG_TEXT}${retry}`, kept)
 }
 
 export interface GoBackDeps {
@@ -689,6 +733,13 @@ export function startAutoRelay(d: TerminalDeps<AutoRelayDeps> & { lateDone?: () 
     watch?.stop()
     let quitDone = false
     if (watch && d.resume && d.api.relayCancel) {
+      // RELAYFIX A6: a fresh session that has done work is never quit; its next message brings the note in.
+      const here = d.api.relayBusy ? await safe(() => d.api.relayBusy!(id)) : null
+      if (workingFresh(here, d.resume.oldSessionId)) {
+        watch.restart()
+        view({ phase: 'failed', reason: workingFreshText(d.resume.id, true), resume: d.resume, from: 'relay' })
+        return 'failed'
+      }
       const fromKey = keyAt()
       const turnless = noTurnYet(d.api, id, watch.nonce)
       const backgroundWork = async (): Promise<boolean | null> => {

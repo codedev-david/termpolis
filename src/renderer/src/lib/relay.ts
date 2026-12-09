@@ -158,8 +158,12 @@ async function workNow(io: RelayIO, ms: number): Promise<boolean | null> {
 
 /**
  * Quit Claude in this pane (AUTORELAY; GOBACKRACE, measured on Claude Code 2.1.336 through a real PTY). Nothing is
- * pressed while Claude has background work open: the press that would exit then opens "Background work is running
- * · 1. Exit and stop tasks 2. Stay" and Claude never exits. Otherwise each Ctrl+C is answered by what the screen
+ * pressed while Claude has background work open. On 2.1.336 the press that would exit then opened "Background work is
+ * running · 1. Exit and stop tasks 2. Stay" and Claude never exited; on 2.1.340 (RELAYE2E, measured through a real PTY)
+ * no dialog guards an agent any more: one Ctrl+C at an idle prompt stops every background agent at once ("Background
+ * agents stopped", system agents_killed in the transcript) and Claude does not exit. So the transcript tracker is the
+ * only guard: any open agent, or any doubt, is busy and nothing is pressed, and after a press the caller checks the
+ * transcript for agents_killed (RELAYFIX A4) and says so. Otherwise each Ctrl+C is answered by what the screen
  * shows, not by a clock: at its prompt Claude prints "Press Ctrl-C again to exit", and the press after that hint is
  * the one that exits; mid-turn the first press only interrupts, and the hint follows the second. Once the exiting
  * press is sent nothing more is pressed: Claude then takes seconds (4 to 11 s measured) to hand the terminal back,
