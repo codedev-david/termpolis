@@ -172,13 +172,13 @@ export async function getAgentExtraPathsAsync(): Promise<string[]> {
 //   the working `~\.local\bin\claude.exe` the user's PATH names first, and
 //   every headless Claude run failed: Second Opinion, `termpolis exec` and
 //   Linked machines jobs alike.
-function searchPath(shellPath: string): string {
+function searchPath(shellPath: string, extra: readonly string[] = getAgentExtraPaths()): string {
   const currentPath = process.env.PATH || ''
   if (process.platform === 'win32') {
-    return [currentPath, ...getAgentExtraPaths(), ...windowsPathTail(currentPath)].filter(Boolean).join(';')
+    return [currentPath, ...extra, ...windowsPathTail(currentPath)].filter(Boolean).join(';')
   }
   const testShimDir = process.env.NODE_ENV === 'test' ? process.env.TERMPOLIS_TEST_SHIM_DIR : undefined
-  return [testShimDir, ...getAgentExtraPaths(), shellPath, currentPath].filter(Boolean).join(':')
+  return [testShimDir, ...extra, shellPath, currentPath].filter(Boolean).join(':')
 }
 
 export function getExtendedPath(): string {
@@ -219,5 +219,52 @@ export async function primeInteractiveShellPath(): Promise<string> {
 /** getExtendedPath with the shell fork done off-thread. Identical result — the sync version reads
  *  the same cache this primes. */
 export async function getExtendedPathAsync(): Promise<string> {
-  return searchPath(await primeInteractiveShellPath())
+  return searchPath(await primeInteractiveShellPath(), await getAgentExtraPathsAsync())
+}
+
+/** The file names a command can have on this platform: Windows tries PATHEXT's extensions (the bare name is not runnable
+ *  there), and .exe/.cmd/.bat whatever PATHEXT says. Not .ps1 unless PATHEXT names it: a PowerShell shim left alone
+ *  is what an npm install leaves behind when Claude Code moved to its native installer, with nothing left to run. */
+export function commandFileNames(command: string, platform: NodeJS.Platform = process.platform, pathext: string | undefined = process.env.PATHEXT): string[] {
+  if (platform !== 'win32') return [command]
+  const exts = (pathext || '.COM;.EXE;.BAT;.CMD').split(';').map((e) => e.trim().toLowerCase()).filter((e) => e.startsWith('.'))
+  for (const e of ['.exe', '.cmd', '.bat']) if (!exts.includes(e)) exts.push(e)
+  return exts.map((e) => command + e)
+}
+
+/**
+ * Is `command` in one of `dirs`, read from the disk alone: no `where`/`which`, no process at all.
+ *
+ * A process start can be held for many seconds where endpoint security vets each new process
+ * (1.64.6 on a managed laptop: `where claude` timed out at startup, so the sidebar showed Claude Code
+ * with a red x and every Launch on opened "Install Claude Code"). A file check can't be held that way.
+ */
+export async function findCommandInDirs(
+  command: string,
+  dirs: readonly string[],
+  opts: { platform?: NodeJS.Platform; pathext?: string; isFile?: (p: string) => Promise<boolean> } = {},
+): Promise<string | null> {
+  const platform = opts.platform ?? process.platform
+  const isFile = opts.isFile ?? (async (p: string) => { try { return (await fsp.stat(p)).isFile() } catch { return false } })
+  const names = commandFileNames(command, platform, opts.pathext)
+  const seen = new Set<string>()
+  for (const raw of dirs) {
+    const dir = raw.trim().replace(/^"(.*)"$/, '$1')
+    if (!dir) continue
+    const key = platform === 'win32' ? dir.toLowerCase() : dir
+    if (seen.has(key)) continue
+    seen.add(key)
+    for (const name of names) {
+      const p = join(dir, name)
+      if (await isFile(p)) return p
+    }
+  }
+  return null
+}
+
+/** Every folder an agent CLI is looked for in: the extended PATH, which holds the known install folders, with the shell's
+ *  PATH and NVM's and fnm's version folders read off the main thread (getExtendedPathAsync). */
+export async function agentSearchDirs(): Promise<string[]> {
+  const sep = process.platform === 'win32' ? ';' : ':'
+  return (await getExtendedPathAsync()).split(sep).filter(Boolean)
 }

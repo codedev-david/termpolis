@@ -102,11 +102,17 @@ const refusedEffort = new Set<string>()
 const agents = new Map<string, AgentTarget | 'pending'>()
 const waiters = new Map<string, Array<() => void>>()
 const escalations = new Map<string, { human: number; level: number }>()
+/** v1.64.6: the model the user picked in a pane's Model menu, run here with no restart (setPick). */
+const picks = new Map<string, RouteFamily>()
+/** Families a pick may name, and the session models it applies to: fable is left alone either way. */
+const PICKABLE: ReadonlySet<ModelFamily> = new Set<ModelFamily>(['opus', 'sonnet', 'haiku'])
+/** The target of a request moved only by a pick: it runs on the picked model, nothing else changes. */
+const PICK_ONLY: RouteTarget = { family: null, effort: null }
 let asker: ((q: AgentAsk) => void) | null = null
 
 export function _resetModelRouteForTests(): void {
   routes.clear(); mains.clear(); seenIds.clear(); refused.clear(); refusedEffort.clear()
-  agents.clear(); waiters.clear(); escalations.clear(); asker = null
+  agents.clear(); waiters.clear(); escalations.clear(); picks.clear(); asker = null
 }
 
 export function isRouteFamily(v: unknown): v is RouteFamily {
@@ -137,6 +143,23 @@ export function routeOf(terminal: string): RouteFamily | undefined {
 
 export function routeTargetOf(terminal: string): RouteTarget | undefined {
   return routes.get(terminal)
+}
+
+/**
+ * v1.64.6: the user picked `family` in this terminal's Model menu; null lets it go. Its session keeps asking for
+ * the model it started on, so each request is taken as asking for the pick, as it would after a restart on it:
+ * the main conversation's, and a subagent's that asks for the session's own model (one that names another keeps
+ * it). Routing (setRoute) then works from there: a step down is measured against the pick. It applies only to a
+ * session on opus, sonnet or haiku, and holds whatever the router's mode, until let go or refused by the API.
+ */
+export function setPick(terminal: unknown, family: unknown): void {
+  if (typeof terminal !== 'string' || !TERMINAL_RE.test(terminal)) return
+  if (typeof family === 'string' && PICKABLE.has(family as ModelFamily)) picks.set(terminal, family as RouteFamily)
+  else picks.delete(terminal)
+}
+
+export function pickOf(terminal: string): RouteFamily | undefined {
+  return picks.get(terminal)
 }
 
 /** Who asks main to route a subagent's task (proxyMain posts it to the parent). */
@@ -336,41 +359,54 @@ export function planRequest(body: string, headers: Record<string, string | strin
   }
   let target: RouteTarget | undefined
   const agent = !main && key > 0
+  // v1.64.6: what the request is taken as asking for. A model picked in the pane's Model menu (setPick) for the
+  // main conversation, and for a subagent on the session's own model, as after a restart on the pick; the
+  // request's own otherwise. Routing below works from it.
+  const pick = picks.get(terminal)
+  const picked = pick !== undefined && PICKABLE.has(asked) && !refused.has(`${terminal}:${pick}`) &&
+    (main || (agent && asked === mains.get(terminal)?.family))
+  const wants: RouteFamily = picked ? pick : asked
   if (main) {
     // Recorded only from a request that could be read (key > 0): one too big or not JSON may be a
     // subagent on the session's own model, which must not set the terminal's effort (review R3-M2).
-    if (key > 0) (mains.get(terminal) as MainConv).effort = effortOrDefault(asked, askedEffort) // isMain has set it
+    if (key > 0) (mains.get(terminal) as MainConv).effort = effortOrDefault(wants, askedEffort) // isMain has set it
     target = routes.get(terminal)
     // MODELHOME: a step down never moves the session up, nor sideways: asked at or below it, it runs as asked.
-    if (target?.down && target.family && !cheaper(target.family, asked)) target = { family: null, effort: null }
+    if (target?.down && target.family && !cheaper(target.family, wants)) target = { family: null, effort: null }
   }
   else if (agent) {
     const id = `${terminal}:${key}`
     const a = agents.get(id)
     if (a === undefined && asker && conv?.task && routes.has(terminal)) {
-      const ask: AgentAsk = { terminal, key, task: conv.task, asked, effort: askedEffort ?? null }
+      const ask: AgentAsk = { terminal, key, task: conv.task, asked: wants, effort: askedEffort ?? null }
       capped(agents, id, 'pending')
       try { asker(ask) } catch { /* nothing routes it: it runs as it asked */ }
       return { ...plain, main, agent, ask }
     }
     if (a && a !== 'pending' && !a.off && routes.has(terminal)) target = a
   }
+  // Nothing goes above a pick: a route made before it (a subagent's, an Auto pane's) that is not a step down from
+  // the pick runs as the pick alone (review of 1.64.6, #3).
+  if (picked && target?.family && target.family !== wants && !cheaper(target.family, wants)) target = PICK_ONLY
+  // A pick alone (router off, a subagent main left alone): the request runs on the picked model, as it asked.
+  if (!target && picked) target = PICK_ONLY
   if (!target) return agent ? { ...plain, main, agent } : { ...plain, main }
   // The model.
   let out = body
-  let used: RouteFamily = asked
+  let used: RouteFamily = wants
   const family = target.family
-  if (family && family !== asked && !refused.has(`${terminal}:${family}`)) {
-    const id = seenIds.get(family) ?? DEFAULT_MODEL_IDS[family]
+  if (family && family !== wants && !refused.has(`${terminal}:${family}`)) used = family
+  if (used !== asked) {
+    const id = seenIds.get(used) ?? DEFAULT_MODEL_IDS[used]
     const idStart = m.index + m[0].length - 1 - m[1].length // m[0] ends with the id and its closing quote
     out = body.slice(0, idStart) + id + body.slice(idStart + m[1].length)
-    used = family
   }
   // The effort: the route's, raised while tool calls keep failing; nothing to write when it is the level
-  // the request runs at anyway.
-  const level = escalation(terminal, conv, body.length)
+  // the request runs at anyway. On a picked model it keeps the effort the request asks for, as a restart
+  // on it would; a pick alone never raises it (the router is off, or left that subagent alone).
+  const level = target === PICK_ONLY ? 0 : escalation(terminal, conv, body.length)
   const have = effortOrDefault(used, askedEffort)
-  const base: EffortLevel = target.effort ?? (used === asked ? have : effortOrDefault(used, null))
+  const base: EffortLevel = target.effort ?? (used === wants ? have : effortOrDefault(used, null))
   // A home pane's subagent is raised no higher than the pane's own conversation runs at: struggling
   // never makes it think harder than the terminal does. Not raised at all while that is unknown (a main
   // on a model the router does not route).
@@ -400,6 +436,8 @@ export function noteRefused(terminal: string | null, family: ModelFamily | null,
   if (effort) refusedEffort.add(terminal)
   if (!isRouteFamily(family)) return
   refused.add(`${terminal}:${family}`)
+  // A refused pick is let go: the session runs on the model it asks for (main hears of it from the result).
+  if (picks.get(terminal) === family) picks.delete(terminal)
   const r = routes.get(terminal)
   // A refused step down (MODELHOME) runs on home as the session asked: its effort was the step's, not home's.
   if (r?.family === family) routes.set(terminal, { family: null, effort: r.down ? null : r.effort })

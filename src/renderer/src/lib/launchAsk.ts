@@ -9,6 +9,7 @@ import type { AccountAgent, AccountRowView } from '../../../shared/agentAccounts
 import { isAccountLimited, limitTargets, untilText } from '../../../shared/accountLimits'
 import { useTerminalStore } from '../store/terminalStore'
 import { launchAccountFor } from './accountLaunch'
+import { signInNeeded } from './accountMenu'
 import type { AccountsBridge } from './accountLaunch'
 
 /** What the sheet is asked: the account the launch would go on, when it is back, and the ways out. */
@@ -46,6 +47,31 @@ export function _resetLaunchAskForTest(): void {
   pending = null
 }
 
+/**
+ * The sign-in sheet for a launch: true once the account signed in, false when the sheet was closed without it, or
+ * was taken over by another. A sign-in already on screen is left alone (false): the launch never takes it over.
+ */
+export function signInInApp(row: AccountRowView): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = useTerminalStore.getState()
+    if (s.signInSheet) { resolve(false); return }
+    let settled = false
+    let unsub = (): void => {}
+    const settle = (v: boolean): void => {
+      if (settled) return
+      settled = true
+      unsub()
+      resolve(v)
+    }
+    const then = (): void => settle(true)
+    s.openSignInSheet(row.id, then, { doneLabel: `Launch on ${row.label}`, cancelled: () => settle(false) })
+    // The sheet closes before it calls `then`: a close is read as a cancel only once that call had its chance.
+    unsub = useTerminalStore.subscribe((st) => {
+      if (st.signInSheet?.then !== then) queueMicrotask(() => settle(false))
+    })
+  })
+}
+
 /** The account a fresh launch of `command` goes on, and whether the user cancelled it. */
 export type LaunchAccount = { cancelled: true } | { cancelled: false; accountId: string | undefined }
 
@@ -60,11 +86,20 @@ export async function launchAccountAsked(
   api?: AccountsBridge | null,
   ask: (ctx: LaunchAskContext) => Promise<LaunchChoice> = askInApp,
   now: number = Date.now(),
+  signIn: (row: AccountRowView) => Promise<boolean> = signInInApp,
 ): Promise<LaunchAccount> {
   const accountId = await launchAccountFor(command, requested, api)
-  if (requested || !accountId) return { cancelled: false, accountId }
+  if (!accountId) return { cancelled: false, accountId }
   const view = useTerminalStore.getState().accountsView
   const row: AccountRowView | undefined = view?.accounts.find((r) => r.id === accountId)
+  // Guard: never open an agent on an account whose sign-in ran out or whose profile holds another account's
+  // login. It would land on the CLI's sign-in screen, or worse run as the other account. Its sign-in comes first,
+  // and the launch goes on once it signed in (closed without signing in, the launch is cancelled).
+  if (row && signInNeeded(row)) {
+    if (!(await signIn(row))) return { cancelled: true }
+    return { cancelled: false, accountId }
+  }
+  if (requested) return { cancelled: false, accountId }
   if (!view || !row || !isAccountLimited(row, now)) return { cancelled: false, accountId }
   // Not one known to be signed out: the agent would open on its sign-in screen inside the terminal, which the
   // account UI never asks of the user (its sign-in has a sheet of its own).

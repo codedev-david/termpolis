@@ -3,7 +3,7 @@
 // picked, what picking one does (switch, wait for the turn, sign in first, agy's switch-all), the
 // work account's second confirmation (D14, R17), and the menu's keyboard moves.
 import { describe, it, expect } from 'vitest'
-import { actionWords, confirmFor, fitMenu, isSignedIn, maybeOnUnoffered, menuRows, moveIndex, submenuSide, typeAhead } from '../../src/renderer/src/lib/accountMenu'
+import { actionWords, confirmFor, fitMenu, isSignedIn, maybeOnUnoffered, menuRows, moveIndex, signInNeeded, submenuSide, typeAhead } from '../../src/renderer/src/lib/accountMenu'
 import type { AccountRowView, AccountsView } from '../../src/shared/agentAccounts'
 
 function row(over: Partial<AccountRowView>): AccountRowView {
@@ -293,5 +293,20 @@ describe('typeAhead', () => {
   it('finds nothing for what no label starts with', () => {
     expect(typeAhead(labels, 'z', 0)).toBe(-1)
     expect(typeAhead([], 'a', 0)).toBe(-1)
+  })
+})
+
+describe('signInNeeded (1.64.7 guard)', () => {
+  it('names why a launch would not run as the account, from positive evidence only', () => {
+    expect(signInNeeded(row({ ...B, identity: { email: null, signedIn: false, checkedAt: 1, source: 'sign-in-screen' } }))).toBe('sign-in expired')
+    expect(signInNeeded(row({ ...B, lastEmail: 'a@example.test' }))).toBe('signed in as a@example.test')
+    expect(signInNeeded(row({ ...B, identity: { email: null, signedIn: false, checkedAt: 1, source: 'auth-status' } }))).toBe('signed out')
+    // Nothing known against it: a never-checked account, one with no email set, the same login in another case.
+    expect(signInNeeded(B)).toBeNull()
+    expect(signInNeeded(row({ ...B, email: undefined, lastEmail: 'x@example.test' }))).toBeNull()
+    expect(signInNeeded(row({ ...B, lastEmail: 'B@Example.test' }))).toBeNull()
+    expect(signInNeeded(row({ ...B, lastEmail: null }))).toBeNull()
+    // Agents with no profile slots are never blocked here.
+    expect(signInNeeded(row({ ...B, agent: 'agy', lastEmail: 'a@example.test' }))).toBeNull()
   })
 })

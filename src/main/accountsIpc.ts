@@ -26,7 +26,7 @@ import type { LiveStart } from './limitLook'
 import type { LimitLook } from '../shared/accountLimits'
 import {
   ACCOUNTS_IPC, ACCOUNT_AGENTS, ACCOUNT_AGENT_LABEL, PROFILE_AGENTS, PROFILE_VARIABLE, SHAREABLE_FOLDERS, accountEnv, accountLine,
-  cleanLabel, familyOf, isPlainEmail, isProfileAgent, signInArgs, slugOf, tildifyPath,
+  cleanLabel, familyOf, isPlainEmail, isProfileAgent, sameEmail, signInArgs, slugOf, tildifyPath,
 } from '../shared/agentAccounts'
 import type {
   AccountAgent, AccountIdentity, AccountRowView, AccountsAdvice, AccountsView, AddAccountResult, AgentAccount,
@@ -41,7 +41,7 @@ import { copySources, createProfile, recopyProfile } from './accountProfiles'
 import {
   AccountsRefusal, accountProfileTargets, accountsShDrift, accountsShLines, activeLimit, checkProfileFolder, limitEndsAt,
   claudeJsonOf, cleanLimit, comparisonKey, cooldownFor, defaultProfileDir, discoverShares, findAccount, isAccountConnected,
-  lastSignedInAs, limitedMarker, liveProfileDir, liveProfileDirAsync, loadAccounts, loadAccountsAsync, newAccountId, previewAccountsSh, profileDirOf, reslotClaudeAccounts,
+  identityIsStale, lastSignedInAs, limitedMarker, liveProfileDir, liveProfileDirAsync, loadAccounts, loadAccountsAsync, newAccountId, previewAccountsSh, profileDirOf, reslotClaudeAccounts,
   readAccountsSh, updateAccounts,
 } from './agentAccounts'
 import type { AccountsDoc, ProfileTarget } from './agentAccounts'
@@ -849,7 +849,9 @@ function rowView(doc: AccountsDoc, a: AgentAccount, home: string, now: number, u
   if (a.color) row.color = a.color
   if (a.importedAs) row.importedAs = a.importedAs
   const identity = doc.file.identity[a.id]
-  if (identity) row.identity = identity
+  const claudeJson = claudeJsonOf(a, home)
+  const fileChangedAt = claudeJson ? fsx.stat(claudeJson)?.mtimeMs ?? null : null
+  if (identity && !identityIsStale(identity, row.lastEmail, fileChangedAt)) row.identity = identity
   const limit = activeLimit(doc, a, now)
   if (limit) {
     row.limit = limit
@@ -859,7 +861,8 @@ function rowView(doc: AccountsDoc, a: AgentAccount, home: string, now: number, u
   // registered profile: the hook then names the wrong account.
   const marker = a.agent === 'claude' && unlisted === 0 ? limitedMarker(home, a.importedAs, fsx) : null
   const markerEnds = marker === null ? 0 : marker * 1000 + cooldownFor(doc, 'claude') * 1000
-  if (marker !== null && now < markerEnds) {
+  // A marker from the future (a clock set back, a hand-edited file) would hold the account "out of usage" for longer than its cooldown.
+  if (marker !== null && now < markerEnds && marker * 1000 <= now + 60_000) {
     row.limitedOutside = marker * 1000
     row.limitedOutsideEnds = markerEnds
   }
@@ -1430,6 +1433,11 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
           try {
             const { identity } = await checkNow(a, true)
             if (!identity.signedIn) return { signedOut: true }
+            // Guard: a sign-in for one account that the browser finished as another (work's sign-in done as
+            // personal, 12-08) is not this account. Saying "success" would run work on personal's login.
+            if (isPlainEmail(a.email) && isPlainEmail(identity.email) && !sameEmail(a.email, identity.email)) {
+              return { wrongAccount: { email: identity.email, expected: a.email } }
+            }
             return { email: identity.email, ...(identity.plan ? { plan: identity.plan } : {}) }
           } catch (e3) {
             return { error: message(e3) }
@@ -1531,6 +1539,9 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
       const limit = benched.ok ? benched.doc.file.limits[accountId] : undefined
       if (limit && limit.seenAt < (start.time ?? 0)) update((d) => { delete d.file.limits[accountId] })
     }
+    // 1.64.7: a sign-in that ran out during a turn. Once the user signs the same account in again, the
+    // agent is relaunched on it, resuming the conversation: a switch onto the account it is on, allowed for it.
+    if (seen.signIn && accountId) unsettled.add(terminalId)
     return { ...seen, accountId, byHand: byHand.has(terminalId) }
   })
 

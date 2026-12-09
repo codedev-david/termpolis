@@ -6,7 +6,7 @@ import { join, sep } from 'path'
 import {
   ACCOUNTS_FILE, AccountsRefusal, accountProfileTargets, accountsFilePath, accountsShDrift, accountsShLines,
   accountsShPath, checkProfileFolder, claudeJsonOf, comparisonKey, cooldownFor, defaultProfileDir, discoverShares,
-  emptyAccountsFile, findAccount, isAccountConnected, isReachable, lastSignedInAs, launchString, limitedMarker,
+  emptyAccountsFile, findAccount, identityIsStale, isAccountConnected, isReachable, lastSignedInAs, launchString, limitedMarker,
   liveProfileDir, loadAccounts, newAccountId, parseAccountsDoc, parseAccountsSh, previewAccountsSh, profileDirOf,
   readAccountsSh, reslotClaudeAccounts, saveAccounts, serializeAccountsDoc, updateAccounts,
 } from '../../src/main/agentAccounts'
@@ -588,6 +588,45 @@ describe('limitedMarker', () => {
     } finally {
       process.env.TERMPOLIS_TEST_AGENT_HOME = saved
     }
+  })
+})
+
+describe('limitedMarker reasons (1.64.7)', () => {
+  // The failover hook wrote a marker for a sign-in that ran out, and Termpolis showed work as "out of usage".
+  it('reads a usage limit with its reason, and drops a marker whose reason is no usage limit', () => {
+    writeAccountsSh()
+    const put = (k: string, text: string) => writeFileSync(join(home, '.claude', `.limited-${k}`), text)
+    put('a', '1792347851 rate_limit\n'); expect(limitedMarker(home, 'a')).toBe(1792347851)
+    put('b', '1792347851 billing_error'); expect(limitedMarker(home, 'b')).toBe(1792347851)
+    put('c', '1792347851 RATE_LIMIT'); expect(limitedMarker(home, 'c')).toBe(1792347851)
+    put('d', '1792347851 usage_limit'); expect(limitedMarker(home, 'd')).toBe(1792347851)
+    put('e', '1792347851 authentication_failed'); expect(limitedMarker(home, 'e')).toBeNull()
+    put('f', '1792347851 oops'); expect(limitedMarker(home, 'f')).toBeNull()
+    put('g', '  1792347851  \n'); expect(limitedMarker(home, 'g')).toBe(1792347851)
+    put('h', ''); expect(limitedMarker(home, 'h')).toBeNull()
+    put('i', '-5 rate_limit'); expect(limitedMarker(home, 'i')).toBeNull()
+    put('j', '1.5'); expect(limitedMarker(home, 'j')).toBeNull()
+  })
+})
+
+describe('identityIsStale (1.64.7)', () => {
+  const id = (email: string | null, checkedAt = 1000, signedIn = true) => ({ email, signedIn, checkedAt, source: 'auth-status' as const })
+  it('is stale only when the profile has since been signed in to another email', () => {
+    // The work slot was rewritten with the personal login after work's last check: that check no longer holds.
+    expect(identityIsStale(id('work@x.test'), 'me@home.test', 2000)).toBe(true)
+    expect(identityIsStale(id('work@x.test'), 'ME@home.test', 2000)).toBe(true)
+  })
+  it('is not stale when nothing says so', () => {
+    expect(identityIsStale(id('work@x.test'), 'work@x.test', 2000)).toBe(false) // same login
+    expect(identityIsStale(id('work@x.test'), 'WORK@x.test ', 2000)).toBe(false) // same, other case
+    expect(identityIsStale(id('work@x.test'), 'me@home.test', 1000)).toBe(false) // file not newer
+    expect(identityIsStale(id('work@x.test'), 'me@home.test', 500)).toBe(false)
+    expect(identityIsStale(id('work@x.test'), 'me@home.test', null)).toBe(false) // no file time
+    expect(identityIsStale(id('work@x.test'), null, 2000)).toBe(false) // no file email
+    expect(identityIsStale(id('work@x.test'), 'not an email', 2000)).toBe(false)
+    expect(identityIsStale(id(null), 'me@home.test', 2000)).toBe(false) // nothing claimed
+    expect(identityIsStale(id('work@x.test', 1000, false), 'me@home.test', 2000)).toBe(false) // already signed out
+    expect(identityIsStale(undefined, 'me@home.test', 2000)).toBe(false)
   })
 })
 

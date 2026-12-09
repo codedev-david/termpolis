@@ -5,7 +5,7 @@
 // (item 8): a worker's stop goes to the conductor as in v1.54.0.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
-  _resetLimitWatchForTest, bannerText, decideLimit, isTerminalVisible, noteLook,
+  _resetLimitWatchForTest, bannerText, decideLimit, isTerminalVisible, noteLook, noteSignIn,
   noteSwarmStop, osNotify, pruneBanners, pruneChooser, pruneStops, sameGroup, setSwarmStopOffer, showLimit, UNSETTLED_LOOKS, watchTerminal,
 } from '../../src/renderer/src/lib/limitWatch'
 import type { DecideEnv, LimitBanner, LimitContext, LimitNote, ShowStore } from '../../src/renderer/src/lib/limitWatch'
@@ -567,5 +567,66 @@ describe('pruneBanners: a banner goes when what it is about is over', () => {
     pruneStops(new Set())
     pruneBanners(s)
     expect(s.calls).toEqual(['dismiss m1'])
+  })
+})
+
+describe('noteSignIn: a sign-in that ran out during a turn, offered once per time (1.64.7)', () => {
+  const EXPIRED = { status: 'blocked' as const, summary: 'Session expired — re-authenticate required' }
+  const signInLook = (over: Partial<LimitLook> = {}): LimitLook => look({ status: EXPIRED, words: null, signIn: true, ...over })
+
+  it('offers it once, and again only after the agent was seen at work or enough looks showed none', () => {
+    expect(noteSignIn('t1', signInLook())).toBe(true)
+    expect(noteSignIn('t1', signInLook())).toBe(false)
+    expect(noteSignIn('t1', look({ status: WORKING, words: null }))).toBe(false)
+    expect(noteSignIn('t1', signInLook())).toBe(true)
+    for (let i = 0; i < 5; i++) noteSignIn('t1', look({ status: IDLE, words: null }))
+    expect(noteSignIn('t1', signInLook())).toBe(true)
+  })
+
+  it('a look with no sign-in between two that show it does not end the offer: one quiet look is no change', () => {
+    expect(noteSignIn('t1', signInLook())).toBe(true)
+    expect(noteSignIn('t1', look({ status: IDLE, words: null }))).toBe(false)
+    expect(noteSignIn('t1', signInLook())).toBe(false)
+  })
+
+  it('never for an agent gone, a terminal on no account, or one whose account was changed by hand', () => {
+    expect(noteSignIn('t1', signInLook({ live: false }))).toBe(false)
+    expect(noteSignIn('t2', signInLook({ accountId: null }))).toBe(false)
+    expect(noteSignIn('t3', signInLook({ byHand: true }))).toBe(false)
+    expect(noteSignIn('t4', look({ status: EXPIRED, words: null }))).toBe(false)
+  })
+
+  it('forgets a closed terminal, so a new one there is offered again', () => {
+    expect(noteSignIn('t1', signInLook())).toBe(true)
+    pruneStops(new Set())
+    expect(noteSignIn('t1', signInLook())).toBe(true)
+  })
+
+  it('watchTerminal hands the account on once, and not for a look of another agent', async () => {
+    const accounts = { limitLook: vi.fn(async () => ({ success: true, data: signInLook() }) as any), noteLimit: vi.fn(async () => ({ success: true })) }
+    const onSignIn = vi.fn()
+    await watchTerminal('t1', 'claude', view([A, B]), { accounts, now: () => 1, onLimit: vi.fn(), onSignIn })
+    await watchTerminal('t1', 'claude', view([A, B]), { accounts, now: () => 1, onLimit: vi.fn(), onSignIn })
+    expect(onSignIn).toHaveBeenCalledTimes(1)
+    expect(onSignIn).toHaveBeenCalledWith('t1', 'acc_a')
+    const other = { limitLook: vi.fn(async () => ({ success: true, data: signInLook({ agent: 'codex' }) }) as any), noteLimit: vi.fn() }
+    await watchTerminal('t9', 'claude', view([A, B]), { accounts: other, now: () => 1, onLimit: vi.fn(), onSignIn })
+    expect(onSignIn).toHaveBeenCalledTimes(1)
+    expect(accounts.noteLimit).not.toHaveBeenCalled()
+  })
+
+  it('an offer that could not be made (another sheet open) is asked again on the next look of the same screen', async () => {
+    const accounts = { limitLook: vi.fn(async () => ({ success: true, data: signInLook() }) as any), noteLimit: vi.fn(async () => ({ success: true })) }
+    const onSignIn = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    // Not settled: the loop judges the still screen again instead of passing it by.
+    await expect(watchTerminal('t1', 'claude', view([A, B]), { accounts, now: () => 1, onLimit: vi.fn(), onSignIn })).resolves.toBe(false)
+    await watchTerminal('t1', 'claude', view([A, B]), { accounts, now: () => 1, onLimit: vi.fn(), onSignIn })
+    await watchTerminal('t1', 'claude', view([A, B]), { accounts, now: () => 1, onLimit: vi.fn(), onSignIn })
+    expect(onSignIn).toHaveBeenCalledTimes(2)
+  })
+
+  it('watchTerminal without onSignIn still judges the look', async () => {
+    const accounts = { limitLook: vi.fn(async () => ({ success: true, data: signInLook() }) as any), noteLimit: vi.fn() }
+    await expect(watchTerminal('t1', 'claude', view([A, B]), { accounts, now: () => 1, onLimit: vi.fn() })).resolves.toBeTypeOf('boolean')
   })
 })

@@ -14,7 +14,7 @@
 // An exit hint, a footer or a closing rule not drawn yet, a quiet screen are never an exit (HOLD-C).
 // In a terminal that shows none of these, an agent typed later is recorded over the one before,
 // never seen ended, with its options unknown (noteEnteredLine, HOLD-C R1).
-import { boxAtFoot, detectAgentStatus, inputBoxRow, inputBoxRows, limitWords, stopKind } from '../shared/agentStatusDetector'
+import { aboveTurnEnd, boxAtFoot, detectAgentStatus, inputBoxRow, inputBoxRows, limitWords, stopKind } from '../shared/agentStatusDetector'
 import { ACCOUNT_AGENT_LABEL } from '../shared/agentAccounts'
 import type { AccountAgent } from '../shared/agentAccounts'
 import type { LimitLook } from '../shared/accountLimits'
@@ -74,6 +74,79 @@ const bareText = (s: string): string => s.replace(/[^\p{L}\p{N}]/gu, '')
 function printedSince(io: SwitchIO, id: string, from: number, words: string): boolean {
   const head = bareText(words).slice(0, 40)
   return head.length > 0 && bareText(plain(io.outputFrom(id, from))).includes(head)
+}
+
+/** How many of the screen's last lines Claude Code's footer is looked for in, under its input box. */
+export const SIGN_IN_FOOT_LINES = 12
+
+/** Claude Code's footer under its box once its sign-in ran out: "Not logged in · run /login" (the CLI draws "run" in lower
+ *  case, beside its other hints), or "Login expired · Run /login to sign in again, …". */
+const CLAUDE_SIGNED_OUT_FOOTER = /Not logged in .{1,3}run \/login|Login expired .{1,3}run \/login/i
+
+/** The head of a block of Claude Code's output: its error under an answer that failed (⎿), or a reply (●). */
+const BLOCK_HEAD = /^\s*[⎿●]/
+
+/** A row of no content between a block and the input box under it: blank, or the box's rule. */
+const NOTHING_ROW = /^\s*(?:[─━]{3,}\s*)?$/
+
+/** The last block of output above the input box (row `box`, or the screen's end with none): its rows, top to bottom, or
+ *  null for none. A block is the rows down to a blank one; a CLI's error is the last thing it printed, right above the box,
+ *  so an older one that a newer reply sits under is no sign-in asked for now (SWITCH 1.64.7 review V4). */
+function lastBlock(lines: readonly string[], box: number): readonly string[] | null {
+  let end = (box < 0 ? lines.length : box) - 1
+  while (end >= 0 && NOTHING_ROW.test(lines[end])) end--
+  // Past Claude Code's line at every turn's end, a failed one's too: "✻ Crunched for 0s · done 1:21 AM" (review R1).
+  end = aboveTurnEnd(lines, end)
+  if (end < 0) return null
+  let head = end
+  while (head > 0 && lines[head - 1].trim() !== '') head--
+  return lines.slice(head, end + 1)
+}
+
+/** Claude Code's error for a sign-in that ran out: "<what failed> · Please run /login", ending a block that a ⎿ or ● heads,
+ *  the CLI's own separator before it. Claude Code wraps a long error (a 401's JSON) at the terminal's width, so the block
+ *  is read whole, its rows joined: "Please run" and "/login" may stand on two rows. Returns the block's text, or null. */
+function claudeAsksLogin(block: readonly string[]): string | null {
+  // A ● reply over a ⎿ error is two heads in one block: the error is the last one's.
+  let head = block.length - 1
+  while (head > 0 && !BLOCK_HEAD.test(block[head])) head--
+  if (!BLOCK_HEAD.test(block[head])) return null
+  const text = block.slice(head).map((l) => l.trim()).join(' ').replace(/\s+/g, ' ')
+  return /\S ?[·•-] ?Please run \/login$/.test(text) ? text : null
+}
+
+/** Codex's words for a sign-in that ran out mid-session (codex-rs auth): "Your access token could not be refreshed …" or
+ *  "Your authentication session could not be refreshed automatically …", ending "… sign in again." It shows them as an
+ *  error in its history, with its composer back under them. Read on the block's bare text. */
+const CODEX_REFRESH_FAILED = /^\W*Your(?:access|authentication)\w*couldnotberefreshed.*signinagain/i
+
+/** Did the CLI ask for a sign-in during a turn (1.64.7)? Its error for a sign-in that ran out, printed since the turn began:
+ *  one before it is the old one of a resumed conversation (SWITCH-R1 H). agy signs in through its own sheet, so only Claude
+ *  Code and Codex count. The agent must be no longer at work, and the words stand where the CLI puts them: Claude Code's
+ *  footer under its box, or the CLI's error as the last block above it, that very block printed since the turn began. A
+ *  reply, a diff or a file that quotes them is no sign-in the CLI asks for. Neither CLI opens its sign-in screen by itself
+ *  mid-session: that screen is a /login the user ran (by hand, by the CLI's completion or from its history), never read
+ *  here, so the sheet never opens over the user's own sign-in. */
+function signInSince(io: SwitchIO, id: string, start: LiveStart, lines: readonly string[], working: boolean): boolean {
+  if (start.agent !== 'claude' && start.agent !== 'codex') return false
+  const turnedAt = start.turnedAt
+  if (start.turned !== true || turnedAt === undefined || working) return false
+  const since = (words: string): boolean => printedSince(io, id, turnedAt, words)
+  const box = inputBoxRow(lines)
+  const block = lastBlock(lines, box)
+  if (start.agent === 'claude') {
+    if (box >= 0) {
+      for (let row = Math.max(box + 1, lines.length - SIGN_IN_FOOT_LINES); row < lines.length; row++) {
+        const footer = CLAUDE_SIGNED_OUT_FOOTER.exec(lines[row])
+        if (footer && since(footer[0])) return true
+      }
+    }
+    const error = block && claudeAsksLogin(block)
+    return !!error && since(error)
+  }
+  if (!block) return false
+  const text = block.map((l) => l.trim()).join(' ')
+  return CODEX_REFRESH_FAILED.test(bareText(text)) && since(text)
 }
 
 /** How long after its start a shell still in the PTY's foreground is no sign of an exit: the moment
@@ -143,12 +216,22 @@ export function lookForLimit(io: SwitchIO, id: string, start: LiveStart | undefi
     startAt: start.at,
     status,
     words,
+    ...(live && signInSince(io, id, start, l.lines, status.status === 'working') ? { signIn: true } : {}),
   }
 }
 
 /** Whether the screen's last row that holds anything shows the end of `line` (its echo, where a long one wraps). */
 function footShows(l: Look, line: string): boolean {
   return l.lines.filter((row) => row.trim() !== '').slice(-1).join('').includes(line.trim().slice(-16))
+}
+
+/** A /login or /logout the user ran: typed out, or cut short for the CLI's own completion to finish (`/lo` and Enter, `/log`
+ *  and Tab). Like completesSwitchAccount (SW3-3): a name of at least three characters that one of them begins with. One
+ *  recalled with Up is a line the keys do not spell out, and no empty line reaches here (accountsIpc.ts noteLine): its
+ *  screen is the CLI's sign-in screen, which signInSince never reads. */
+export function signsInByHand(line: string): boolean {
+  const word = line.trim().split(/\s+/)[0].toLowerCase()
+  return word.length >= 3 && ('/login'.startsWith(word) || '/logout'.startsWith(word) || /^\/log(?:in|out)$/.test(word))
 }
 
 /**
@@ -165,6 +248,13 @@ export function noteEnteredLine(
   const launched = agentOfLaunch(line)
   // /resume and /continue put another conversation on screen: like a relaunch, it may end in an old
   // limit, drawn again, and that is no stop of this agent until it takes a turn on it (R4).
+  // A /login (Claude Code) or /logout (Codex) typed by hand is the user's own sign-in: the screen it brings up is no
+  // sign-in a turn ran into, and the sheet is not opened over it (1.64.7). The turn before it is over.
+  if (!launched && start && !start.ended && signsInByHand(line)) {
+    start.turned = false
+    start.turnedAt = undefined
+    return null
+  }
   if (!launched && start && !start.ended && /^\/(?:resume|continue)\b/.test(line)) {
     start.turned = false
     start.turnedAt = undefined

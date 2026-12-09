@@ -40,6 +40,20 @@ export function isSignedIn(r: AccountRowView): boolean {
   return r.identity && r.identity.signedIn !== null ? r.identity.signedIn : !!r.lastEmail
 }
 
+/**
+ * Why a launch or switch onto this account would not run as this account, or null when nothing says so:
+ * its sign-in ran out, it is known to be signed out, or its profile holds another account's login (work's
+ * slot signed in as personal). Only positive evidence counts: an account never checked is not blocked.
+ */
+export function signInNeeded(r: AccountRowView): string | null {
+  if (!isProfileAgent(r.agent)) return null
+  if (r.identity?.source === 'sign-in-screen' && r.identity.signedIn === false) return 'sign-in expired'
+  const elsewhere = signedInElsewhere(r)
+  if (elsewhere) return `signed in as ${elsewhere}`
+  if (r.identity?.signedIn === false) return 'signed out'
+  return null
+}
+
 function statusOf(r: AccountRowView, now: number): { status: string; tone: MenuTone } {
   if (!isProfileAgent(r.agent)) return { status: r.autoOffer ? 'Google account' : 'Not offered automatically', tone: 'muted' }
   if (r.identity?.source === 'sign-in-screen' && r.identity.signedIn === false) return { status: 'Sign-in expired', tone: 'bad' }
@@ -65,7 +79,8 @@ export function menuRows(view: AccountsView, agent: AccountAgent, currentId: str
     const waiting = opts.switching && !current ? `Switching to ${opts.switching}…` : null
     const disabled = !current && profile && !r.folderExists ? 'Its profile folder is missing' : waiting ?? (blocker ? WORKER_BLOCKED[blocker] : null)
     const { status, tone } = statusOf(r, now)
-    const signIn = profile && (status === 'Sign-in expired' || !isSignedIn(r))
+    // Expired, signed out, or the profile holds another account's login: never switch onto it as it stands.
+    const signIn = profile && (status === 'Sign-in expired' || !isSignedIn(r) || !!signedInElsewhere(r))
     const action: MenuAction = current || disabled ? 'none' : !profile ? 'agy' : signIn ? 'sign-in-and-switch' : opts.busy ? 'queue' : 'switch'
     return {
       account: r,

@@ -533,3 +533,8 @@ export function tildifyPath(p: string, home: string): string {
   if (fold(p) === fold(h)) return '~'
   return fold(p).startsWith(fold(h + sep)) ? `~${sep}${p.slice(h.length + 1)}` : p
 }
+
+/** The same email address, whatever its case. */
+export function sameEmail(a: string | null | undefined, b: string | null | undefined): boolean {
+  return !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase()
+}

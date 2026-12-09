@@ -3,7 +3,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { withRouteHeader, CUSTOM_HEADERS_ENV } from '../../src/main/headroom/shapingEnv'
 import {
-  setProxySpawner, startProxy, stopProxy, setProxyRoute, setProxyAgentRoute, onProxyAgentTask, setProxyThinkingCap, setProxyDecay, _resetProxyForTest,
+  setProxySpawner, startProxy, stopProxy, setProxyRoute, setProxyAgentRoute, setProxyPick, onProxyAgentTask, setProxyThinkingCap, setProxyDecay, _resetProxyForTest,
   type ProxyTransport,
 } from '../../src/main/headroomProxy/proxySupervisor'
 import { executeTool } from '../../src/main/mcpServer'
@@ -47,7 +47,7 @@ describe('the supervisor keeps the routes', () => {
     children.push(child)
     return {
       postMessage: (m: unknown) => {
-        if (failPost && ['route', 'agent-route'].includes(String((m as { kind?: string }).kind))) throw new Error('post failed')
+        if (failPost && ['route', 'agent-route', 'pick'].includes(String((m as { kind?: string }).kind))) throw new Error('post failed')
         child.posted.push(m as Record<string, unknown>)
         if ((m as { kind?: string })?.kind === 'init') onMsg({ kind: 'ready', port: (m as { port: number }).port })
       },
@@ -66,6 +66,27 @@ describe('the supervisor keeps the routes', () => {
     setProxySpawner(spawner)
   })
   afterEach(() => { stopProxy(); _resetProxyForTest(); vi.useRealTimers() })
+
+  it('a model picked by hand is posted, replayed to a respawned child, and let go (v1.64.6)', async () => {
+    const picksOf = (c: FakeChild) => c.posted.filter((m) => m.kind === 'pick')
+    setProxyPick('early', 'opus') // before any child: kept for its init
+    startProxy({ port: 7504 })
+    setProxyPick('m1', 'haiku')
+    expect(picksOf(children[0])).toEqual([
+      { kind: 'pick', terminal: 'early', family: 'opus' }, { kind: 'pick', terminal: 'm1', family: 'haiku' },
+    ])
+    setProxyPick('early', null)
+    expect(picksOf(children[0]).at(-1)).toEqual({ kind: 'pick', terminal: 'early', family: null })
+    failPost = true
+    setProxyPick('m2', 'sonnet') // a failed post is kept for the next child
+    failPost = false
+    children[0].exit()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(children.length).toBeGreaterThan(1)
+    expect(picksOf(children[children.length - 1])).toEqual([
+      { kind: 'pick', terminal: 'm1', family: 'haiku' }, { kind: 'pick', terminal: 'm2', family: 'sonnet' },
+    ])
+  })
 
   it('posts a route to the child and replays the table to a respawned one', async () => {
     setProxyRoute('early', 'opus') // before any child: kept for its init

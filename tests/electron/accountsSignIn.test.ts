@@ -189,10 +189,10 @@ describe('signInCli: the CLI it runs', () => {
 
 describe('accounts:sign-in-start and sign-in-input', () => {
   it('starts the CLI\'s login in the account\'s profile, in Termpolis\'s own folder, and relays a code', async () => {
-    const r = await addClaude('codedev', 'me@example.test')
+    const r = await addClaude('codedev', 'Person@example.test')
     const { sessionId } = await ok<{ sessionId: string }>(ACCOUNTS_IPC.signInStart, { accountId: r.account.id, method: 'console' })
     expect(spawned).toHaveLength(1)
-    expect(spawned[0].args).toEqual(['auth', 'login', '--console', '--email', 'me@example.test'])
+    expect(spawned[0].args).toEqual(['auth', 'login', '--console', '--email', 'Person@example.test'])
     expect(spawned[0].env.CLAUDE_CONFIG_DIR).toBe(r.account.profile)
     expect(spawned[0].cwd).toBe(cwd)
     const b = await until('browser') as Extract<SignInPhase, { kind: 'browser' }>
@@ -448,7 +448,7 @@ describe('the hidden sign-in session is invisible to terminal tools and pollers 
   })
 
   it('runs a whole session (start, a pasted code, success, cancel of another) without the terminal manager being touched', async () => {
-    const r = await addClaude('codedev', 'me@example.test')
+    const r = await addClaude('codedev', 'person@example.test')
     const { sessionId } = await ok<{ sessionId: string }>(ACCOUNTS_IPC.signInStart, { accountId: r.account.id, method: 'console' })
     await until('browser')
     await ok(ACCOUNTS_IPC.signInInput, { sessionId, kind: 'code', value: 'good-code' })

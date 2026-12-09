@@ -1377,6 +1377,22 @@ describe('preload: accounts (Settings ▸ Accounts)', () => {
     expect(mockIpcRenderer.removeListener.mock.calls).toEqual([['relay:context', handler]])
   })
 
+  it('a Model menu pick goes to main, and a refusal of it reaches the subscriber until it unsubscribes (v1.64.6)', async () => {
+    mockIpcRenderer.invoke.mockClear()
+    await exposed.termpolis.routerPickModel!({ terminalId: 't1', model: 'sonnet' })
+    expect(mockIpcRenderer.invoke.mock.calls).toEqual([['router:pick-model', { terminalId: 't1', model: 'sonnet' }]])
+    const cb = vi.fn()
+    mockIpcRenderer.on.mockClear()
+    mockIpcRenderer.removeListener.mockClear()
+    const off = exposed.termpolis.onRouterPinRefused!(cb)
+    const [channel, handler] = mockIpcRenderer.on.mock.calls[0]
+    expect(channel).toBe('router:pin-refused')
+    handler({}, { terminalId: 't1', model: 'sonnet' })
+    expect(cb.mock.calls).toEqual([[{ terminalId: 't1', model: 'sonnet' }]])
+    off()
+    expect(mockIpcRenderer.removeListener.mock.calls).toEqual([['router:pin-refused', handler]])
+  })
+
   it("passes a switch's progress to the subscriber, and unsubscribes", async () => {
     const { ACCOUNTS_IPC } = await import('../../src/shared/agentAccounts')
     const cb = vi.fn()

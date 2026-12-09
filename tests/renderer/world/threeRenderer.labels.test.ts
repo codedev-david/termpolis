@@ -516,6 +516,76 @@ describe('threeRenderer labels', () => {
     r.dispose()
   })
 
+  // e2e-full 5, world-responsive's answer at 3840x2160: drawn in software, the answer's card opened just after a frame,
+  // while the GPU was still drawing it. The labels were placed only as a frame was drawn, and the next one waited for
+  // the GPU (up to SOFTWARE_FENCE_MAX_MS), so the names that frame had placed stayed under the card all that while.
+  it('a panel that opens, grows or moves while the next frame waits for the GPU (in software) has the names off it at once', () => {
+    let fire: (changed?: Array<{ target: Element }>) => void = () => undefined
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: (changed?: Array<{ target: Element }>) => void) { fire = cb }
+      observe(): void { /* fired by hand */ }
+      unobserve(): void { /* fired by hand */ }
+      disconnect(): void { /* fired by hand */ }
+    })
+    gpu.gpuName = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)'
+    gpu.fences.on = true
+    sized(300)
+    const r = drawn(twoDistricts(), withSubtitles)
+    h.frames.run(60)
+    expect(r.drawnCounts().software).toBe(true)
+    const names = (): Array<THREE.Object3D & { element: HTMLElement }> => labelsOf(world(), 'district')
+    const onScreen = (): boolean[] => names().map((l) => l.visible && l.element.style.display !== 'none')
+    expect(onScreen()).toEqual([true, true])
+    // From here the GPU never finishes a frame: the frame a hidden panel's arrival wakes is the last drawn for now.
+    gpu.fences.signalAfter = null
+    const cover = (): DOMRect => panelAt([0, 0, 800, 600]).getBoundingClientRect()
+    const none = (): DOMRect => panelAt([0, 0, 0, 0]).getBoundingClientRect()
+    const card = panelAt([0, 0, 0, 0])
+    r.setPanels([card])
+    h.frames.run(5)
+    expect(onScreen()).toEqual([true, true])
+    const frames = r.drawnCounts().frames
+    // The card opens over the view (the ResizeObserver reports its new size): no name has room, from now.
+    card.getBoundingClientRect = cover
+    fire([{ target: card }])
+    expect(onScreen()).toEqual([false, false])
+    h.frames.run(5)
+    expect(onScreen()).toEqual([false, false])
+    // It moves off the view without changing size (handed over again): the names come back at once.
+    card.getBoundingClientRect = none
+    r.setPanels([card])
+    expect(onScreen()).toEqual([true, true])
+    // A new panel over the view: no name has room, at once.
+    const dialog = panelAt([0, 0, 800, 600])
+    r.setPanels([card, dialog])
+    expect(onScreen()).toEqual([false, false])
+    h.frames.run(5)
+    expect(r.drawnCounts().frames).toBe(frames) // all the while, no frame was drawn
+    r.setPanels([card])
+    // The same boxes handed over again place nothing anew.
+    const seen = names().map((l) => l.element.style.cssText)
+    r.setPanels([card])
+    expect(names().map((l) => l.element.style.cssText)).toEqual(seen)
+    // Disposed, a panel's change places nothing.
+    const kept = names()
+    r.dispose()
+    card.getBoundingClientRect = cover
+    fire([{ target: card }])
+    expect(kept.map((l) => l.visible)).toEqual([true, true])
+  })
+
+  it('a panel handed over before the first frame places nothing yet; the first frame places the names off it', () => {
+    sized(300)
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(twoDistricts(), withSubtitles, false)
+    r.setPanels([panelAt([0, 0, 800, 600])])
+    expect(r.drawnCounts().frames).toBe(0)
+    h.frames.run(3)
+    expect(labelsOf(world(), 'district').map((l) => l.visible)).toEqual([false, false])
+    r.dispose()
+  })
+
   it('watches the panels for size changes beside the view, measures them again on a resize, and stops watching old ones', () => {
     let fire: (changed?: Array<{ target: Element }>) => void = () => undefined
     const watched = new Set<Element>()

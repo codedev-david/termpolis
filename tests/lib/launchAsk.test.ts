@@ -2,7 +2,7 @@
 // launch paths §6.3, ask mode): who is asked, what, and what each answer does to the launch. A user with
 // no account, or none out of usage, is asked nothing (D13).
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { _resetLaunchAskForTest, answerLaunchAsk, askInApp, launchAccountAsked, launchAskHeadline } from '../../src/renderer/src/lib/launchAsk'
+import { _resetLaunchAskForTest, answerLaunchAsk, askInApp, launchAccountAsked, launchAskHeadline, signInInApp } from '../../src/renderer/src/lib/launchAsk'
 import type { LaunchAskContext, LaunchChoice } from '../../src/renderer/src/lib/launchAsk'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
 import { isAccountLimited } from '../../src/shared/accountLimits'
@@ -51,6 +51,77 @@ describe('isAccountLimited: out of usage as Termpolis knows it now', () => {
     expect(isAccountLimited({ limit: limit({ resetsAt: NOW - 1 }) }, NOW)).toBe(false)
     expect(isAccountLimited({ limit: limit({ scope: 'model' }) }, NOW)).toBe(false)
     expect(isAccountLimited({}, NOW)).toBe(false)
+  })
+})
+
+describe('launchAccountAsked: never on an expired or wrong login (1.64.7 guard)', () => {
+  const ask = asks({ kind: 'cancel' })
+  const expired = { ...CODEDEV, identity: { email: null, signedIn: false, checkedAt: 1, source: 'sign-in-screen' as const } }
+  it('opens the sign-in instead of a terminal, for the account picked or the preferred one; closed unsigned, no launch', async () => {
+    const wrong = { ...WORK, email: 'w@corp.test', lastEmail: 'a@example.test' }
+    useTerminalStore.setState({ accountsView: view([PERSONAL, expired, SPARE, wrong]) })
+    const signIn = vi.fn(async () => false)
+    expect(await launchAccountAsked('claude', 'acc_b', bridge(null), ask, NOW, signIn)).toEqual({ cancelled: true })
+    expect(signIn).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'acc_b' }))
+    expect(await launchAccountAsked('claude', undefined, bridge('acc_w'), ask, NOW, signIn)).toEqual({ cancelled: true })
+    expect(signIn).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'acc_w' }))
+    expect(await launchAccountAsked('claude', 'acc_c', bridge(null), ask, NOW, signIn)).toEqual({ cancelled: false, accountId: 'acc_c' })
+    expect(signIn).toHaveBeenCalledTimes(2)
+    expect(ask).not.toHaveBeenCalled()
+  })
+
+  it('signed in, the launch goes on, on that same account', async () => {
+    useTerminalStore.setState({ accountsView: view([PERSONAL, expired, SPARE]) })
+    const signIn = vi.fn(async () => true)
+    expect(await launchAccountAsked('claude', 'acc_b', bridge(null), ask, NOW, signIn)).toEqual({ cancelled: false, accountId: 'acc_b' })
+    expect(await launchAccountAsked('claude', undefined, bridge('acc_b'), ask, NOW, signIn)).toEqual({ cancelled: false, accountId: 'acc_b' })
+  })
+
+  it("by default the store's sign-in sheet: signing in launches, Cancel does not", async () => {
+    useTerminalStore.setState({ signInSheet: null, accountsView: view([PERSONAL, expired]) })
+    const signedIn = launchAccountAsked('claude', 'acc_b', bridge(null), ask, NOW)
+    await vi.waitFor(() => expect(useTerminalStore.getState().signInSheet).not.toBeNull())
+    const sheet = useTerminalStore.getState().signInSheet!
+    expect(sheet).toMatchObject({ accountId: 'acc_b', doneLabel: 'Launch on codedev' })
+    // As SignInSheet's done does it: the sheet closes, then its `then` runs.
+    useTerminalStore.getState().closeSignInSheet()
+    sheet.then!()
+    expect(await signedIn).toEqual({ cancelled: false, accountId: 'acc_b' })
+
+    const cancelled = launchAccountAsked('claude', 'acc_b', bridge(null), ask, NOW)
+    await vi.waitFor(() => expect(useTerminalStore.getState().signInSheet).not.toBeNull())
+    const again = useTerminalStore.getState().signInSheet!
+    useTerminalStore.getState().closeSignInSheet()
+    again.cancelled!()
+    expect(await cancelled).toEqual({ cancelled: true })
+  })
+})
+
+describe('signInInApp', () => {
+  beforeEach(() => { useTerminalStore.setState({ signInSheet: null }) })
+
+  it('a sheet closed with no word, or replaced by another, is no sign-in', async () => {
+    const closed = signInInApp(CODEDEV)
+    useTerminalStore.getState().closeSignInSheet()
+    expect(await closed).toBe(false)
+    const replaced = signInInApp(CODEDEV)
+    useTerminalStore.getState().openSignInSheet('acc_c')
+    expect(await replaced).toBe(false)
+  })
+
+  it('never takes over a sign-in already on screen', async () => {
+    const other = vi.fn()
+    useTerminalStore.getState().openSignInSheet('acc_c', other)
+    expect(await signInInApp(CODEDEV)).toBe(false)
+    expect(useTerminalStore.getState().signInSheet).toMatchObject({ accountId: 'acc_c', then: other })
+  })
+
+  it('answers once: a late cancel after the sign-in changes nothing', async () => {
+    const p = signInInApp(CODEDEV)
+    const sheet = useTerminalStore.getState().signInSheet!
+    sheet.then!()
+    sheet.cancelled!()
+    expect(await p).toBe(true)
   })
 })
 

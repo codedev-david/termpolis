@@ -473,6 +473,13 @@ vi.mock('../../src/main/agentCommandSanitizer', () => ({
 }))
 vi.mock('../../src/main/agentPaths', () => ({
   getAgentExtraPaths: vi.fn(() => ['/opt/agent-bin']),
+  // 1.64.7: agents:detect reads the disk first (no process). The real lookup, over the mocked folder lists.
+  agentSearchDirs: vi.fn(() => ['/opt/agent-bin']),
+  findCommandInDirs: async (cmd: string, dirs: string[], opts: object = {}) => {
+    const realFs = (await vi.importActual('fs')) as typeof import('fs')
+    const isFile = async (p: string): Promise<boolean> => realFs.statSync(p, { throwIfNoEntry: false })?.isFile() ?? false
+    return ((await vi.importActual('../../src/main/agentPaths')) as any).findCommandInDirs(cmd, dirs, { ...opts, isFile })
+  },
   getAgentExtraPathsAsync: vi.fn(async () => ['/opt/agent-bin']),
   getExtendedPath: vi.fn(() => '/usr/bin:/opt/agent-bin'),
   getInteractiveShellPath: vi.fn(() => ''),

@@ -9,6 +9,7 @@ import { AUTO_MODEL, getAgentModelDefaults } from '../../lib/agentModelDefaults'
 import { TASK_ARG_MAX } from '../../../../shared/taskRouter'
 import { AGENT_COLOR, agentOfCommand } from '../../lib/accountsView'
 import { isAccountLimited, untilText } from '../../../../shared/accountLimits'
+import { signInNeeded } from '../../lib/accountMenu'
 
 interface AddProfileModalProps {
   availableShells: ShellInfo[]
@@ -139,6 +140,17 @@ export function AIProfiles({ availableShells }: AIProfilesProps) {
     }).catch(() => setDetectingAgents(false))
   }, [])
 
+  /** An agent marked not installed is asked about again before "Install …" is shown: the startup answer can
+   *  be wrong (1.64.6: a held `where` said Claude Code was missing), and installing it since counts too. */
+  const whenInstalled = (profile: AIProfile, go: () => void): void => {
+    if (!(!detectingAgents && installedAgents[profile.id] === false)) return go()
+    void window.termpolis.detectAgents().then((res) => {
+      if (res.success && res.data) setInstalledAgents(res.data)
+      if (res.success && res.data && res.data[profile.id] !== false) return go()
+      setInstallHint({ id: profile.id, name: profile.name })
+    }).catch(() => setInstallHint({ id: profile.id, name: profile.name }))
+  }
+
   const allProfiles = [...DEFAULT_AI_PROFILES, ...aiProfiles]
 
   // v1.55.0 Auto: an optional task, shown while the Claude default is Auto. A Claude launch takes it
@@ -211,7 +223,6 @@ export function AIProfiles({ availableShells }: AIProfilesProps) {
           {allProfiles.map(profile => {
             const isCustom = aiProfiles.some(p => p.id === profile.id)
             const accounts = accountsFor(profile)
-            const notInstalled = !detectingAgents && installedAgents[profile.id] === false
             return (
               <div
                 key={profile.id}
@@ -226,13 +237,7 @@ export function AIProfiles({ availableShells }: AIProfilesProps) {
                 <div className="flex items-center">
                   <button
                     className="flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-[#37373d] flex-1 text-left"
-                    onClick={() => {
-                      if (notInstalled) {
-                        setInstallHint({ id: profile.id, name: profile.name })
-                        return
-                      }
-                      handleLaunch(profile)
-                    }}
+                    onClick={() => whenInstalled(profile, () => handleLaunch(profile))}
                     title={`Launch ${profile.name}: ${profile.command}`}
                   >
                     {profile.iconImage ? (
@@ -248,7 +253,7 @@ export function AIProfiles({ availableShells }: AIProfilesProps) {
                         className="text-[#E57373] hover:text-red-300 text-[10px] px-1 shrink-0"
                         onClick={(e) => {
                           e.stopPropagation()
-                          setInstallHint({ id: profile.id, name: profile.name })
+                          whenInstalled(profile, () => handleLaunch(profile))
                         }}
                         title={`${profile.name} not installed — click for setup instructions`}
                       >
@@ -315,16 +320,24 @@ export function AIProfiles({ availableShells }: AIProfilesProps) {
                         className="flex items-center gap-2 px-2 py-1 rounded text-xs text-[#d4d4d4] hover:bg-[#37373d] text-left"
                         onClick={() => {
                           setLaunchOn(null)
-                          if (notInstalled) {
-                            setInstallHint({ id: profile.id, name: profile.name })
-                            return
-                          }
-                          handleLaunch(profile, r.id)
+                          whenInstalled(profile, () => {
+                            // Expired, or its profile holds another account's login: sign in first, then launch on it.
+                            if (signInNeeded(r)) {
+                              useTerminalStore.getState().openSignInSheet(r.id, () => handleLaunch(profile, r.id), { doneLabel: `Launch ${profile.name} on ${r.label}` })
+                              return
+                            }
+                            handleLaunch(profile, r.id)
+                          })
                         }}
                       >
                         <span className="inline-block w-2 h-2 rounded-full" style={{ backgroundColor: r.color ?? AGENT_COLOR[r.agent] }} />
                         {r.label}
-                        {isAccountLimited(r, Date.now()) && (
+                        {signInNeeded(r) && (
+                          <span className="text-[10px] text-[#E57373]" data-testid="launch-on-sign-in">
+                            {signInNeeded(r)} · sign in
+                          </span>
+                        )}
+                        {!signInNeeded(r) && isAccountLimited(r, Date.now()) && (
                           <span className="text-[10px] text-[#e5c07b]" data-testid="launch-on-limited">
                             out of usage{r.limit && untilText(r.limit.resetsAt, Date.now()) ? ` ${untilText(r.limit.resetsAt, Date.now())}` : ''}
                           </span>

@@ -17,6 +17,7 @@ import { _resetSwitchLocksForTest } from '../../src/main/accountSwitch'
 import { ACCOUNTS_IPC } from '../../src/shared/agentAccounts'
 import type { AddAccountResult } from '../../src/shared/agentAccounts'
 import type { SwitchOutcome } from '../../src/shared/accountSwitch'
+import type { LimitLook } from '../../src/shared/accountLimits'
 import { loadAccounts } from '../../src/main/agentAccounts'
 import { createSandbox, writeJson } from './_agentIntegrationManagerFixture'
 import type { Sandbox } from './_agentIntegrationManagerFixture'
@@ -840,6 +841,25 @@ describe('accounts:switch, after a relaunch that did not settle (round 1)', () =
   it('refuses a switch to the account it already runs on once the last one settled', async () => {
     const { b } = await ready(['box'])
     expect((await switchTo(b)).kind).toBe('switched')
+    expect(await fails(ACCOUNTS_IPC.switchAccount, { terminalId: 't1', targetId: b, shellType: 'gitbash' })).toBe('this terminal already runs on b')
+  })
+
+  it('lets the terminal relaunch on its own account once its sign-in ran out during a turn (1.64.7)', async () => {
+    const { b } = await ready(['box', 'box'])
+    expect((await switchTo(b)).kind).toBe('switched')
+    expect(await fails(ACCOUNTS_IPC.switchAccount, { terminalId: 't1', targetId: b, shellType: 'gitbash' })).toBe('this terminal already runs on b')
+    // A turn, then the CLI asks for a sign-in: the look says so, and a switch onto b (the sheet's continue) is allowed.
+    term.agentState = 'busy'
+    term.out += term.frame()
+    expect((await ok<LimitLook>(ACCOUNTS_IPC.limitLook, { terminalId: 't1' })).signIn).toBeUndefined()
+    term.agentState = 'idle'
+    // Drawn as Claude Code draws it: the turn's error, its line at the turn's end, then the box.
+    const rows = (term as unknown as { rows(): string[] }).rows()
+    rows.splice(rows.indexOf('● Done.'), 1, '❯ Build the page.', '  ⎿ API Error: 401 OAuth token has expired · Please run /login', '', '✻ Worked for 3s · done 1:21 AM')
+    term.out += '\x1b[H\x1b[2J' + rows.map((r, i) => `\x1b[${i + 1};1H${r}`).join('')
+    expect(await ok<LimitLook>(ACCOUNTS_IPC.limitLook, { terminalId: 't1' })).toMatchObject({ signIn: true, accountId: b })
+    expect((await switchTo(b)).kind).toBe('switched')
+    // Settled again: a third is refused as before.
     expect(await fails(ACCOUNTS_IPC.switchAccount, { terminalId: 't1', targetId: b, shellType: 'gitbash' })).toBe('this terminal already runs on b')
   })
 

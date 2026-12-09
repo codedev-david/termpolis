@@ -1165,6 +1165,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let restAt: number | null = null
   /** The last frame moved a name (showNames), for restHeld. */
   let namesMoved = false
+  /** A panel's change placed the names between frames (placeLabelsNow) and moved one: the next frame drawn counts it as its own. */
+  let namesPlaced = false
   // The frame-time sampler (look spec §6.1): each drawn frame's gap from the one before, counted only when the two were
   // drawn back to back. A wake from sleep (an idle city, a pause, a hidden pane, a lost context) breaks the chain, as a
   // resize or a new pixel ratio does (fitBuffer), and the five frames after each are not counted.
@@ -2786,8 +2788,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * A line's close-up (WP2 M-a). The search (lineSearch) runs once per line, framing and layout: a resize or a
    * panel change, which the rig answers by asking for the framing's shot again (resized, refit), only fits the kept
    * shot's distance to the new free area (reaim), with no search. After a panel's change, and once a resize's size has
-   * held (the buffer's settle), the re-aimed look is checked as the search accepts one (keptLookHolds); one that fails
-   * there searches again. A new framing, a new layout and an explode search again.
+   * held (the buffer's settle), the re-aimed look is checked as the search accepts one (keptLookFits); one that fails
+   * there searches again; a look that hid an end when it was found searches again at another size of view (keptSizeHeld).
+   * A new framing, a new layout and an explode search again.
    */
   const lineShots = createLineShotCache()
   let layoutVersion = 0
@@ -2813,6 +2816,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let recheck = false
   /** Set while a resize asks the rig for the framing's shot (resizeNow): a resize never starts a search (LR13-5). */
   let sizing = false
+  /** The view's width and height each kept close-up was searched at (lineShot: a look that hid an end, at another size). */
+  const keptSize = new WeakMap<CachedLineShot, readonly [number, number]>()
   /** The box a line end's probe points are measured in, for the ball round them (lineEnds). */
   const endBox = new THREE.Box3()
   /**
@@ -3014,10 +3019,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // A panel that changed size (the building card giving way to a taller line card), or a view resized, moves the
       // camera along the kept look, closer or further out, where a tower can stand in front of an end that showed from
       // the searched spot, or round the camera itself. After a panel's change, and once a resize's size has held, the
-      // look is checked there as the search accepts one (keptLookHolds): one that fails is dropped, and the search runs
-      // again for the new free area, going on to its next look. Each frame of a divider dragged is only re-aimed, as is
-      // a look that already hid an end when it was found.
-      if (sizing || !recheck || !kept.clear) return shot
+      // look is checked there as the search accepts one (keptLookFits): one that fails is dropped, and the search runs
+      // again for the new free area, going on to its next look. Each frame of a divider dragged is only re-aimed. A look
+      // that already hid an end when it was found is the best the search saw at the size it ran at: a panel's change
+      // only re-aims it, but once the view has held at another size it is checked there, and searched again (lineLook).
+      // A settle can fire while the divider is still moving (in software, frames and so pointer moves come further
+      // apart than BUFFER_SETTLE_MS), and a size the divider passed through (a pane nearly shut, a free area no look
+      // clears) must not decide the look at the size it comes to rest at (world-responsive: both ends after the drag).
+      if (sizing || !recheck || (!kept.clear && keptSizeHeld(kept))) return shot
     }
     // A resize never starts a search (LR13-5): the settle asks for the shot again once the size holds.
     if (sizing) return heading()
@@ -3058,8 +3067,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const dir: V3 = [off.x / dist, off.y / dist, off.z / dist]
     const target: V3 = [aim.x, aim.y, aim.z]
     const fitted = fitDistance(points, target, dir, fitFov(), fitAspect(), CLOSE_UP_MARGIN, CLOSE_UP_MIN)
-    lineShots.put(key, { dir, target, points, stretch: dist / fitted, clear })
+    const entry: CachedLineShot = { dir, target, points, stretch: dist / fitted, clear }
+    lineShots.put(key, entry)
+    keptSize.set(entry, [width, height])
     return { pos, target: aim }
+  }
+  /**
+   * Whether the view is at the size a kept close-up was searched at (keepLine): a look that hid an end holds there, where
+   * the search found nothing better, and at another size the search runs again (lineShot, lineLook).
+   */
+  function keptSizeHeld(kept: CachedLineShot): boolean {
+    const at = keptSize.get(kept) as readonly [number, number]
+    return at[0] === width && at[1] === height
   }
   /**
    * Whether a kept close-up's look, re-aimed to `shot`, passes the search's own test of a look where it now stands:
@@ -3071,16 +3090,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * pass keeps one that shows both ends), and testing it would search again, on every check, for a look the search
    * already found the best.
    */
-  function* keptLookHolds(e: EdgeRec, shot: Shot): Generator<void, boolean, void> {
+  function* keptLookFits(e: EdgeRec, shot: Shot): Generator<void, boolean, void> {
     const m = yield* measured()
     yield
     if (yield* insideAny(shot.pos)) return false
     if (!(yield* clearOf(m, shot.pos, shot.target, e))) return false
     return (yield* endsHidden(m, yield* lineEnds(e), shot.pos, shot.target, 1)) === 0
   }
-  /** A kept look's check (keptLookHolds), then, if it fails, the search (lineSearch): steps of one run, a slice's. */
+  /**
+   * A kept look's check (keptLookFits), then, if it fails, the search (lineSearch): steps of one run, a slice's. A look
+   * that hid an end comes here only once the view has held at another size than it was searched at (lineShot,
+   * keptSizeHeld): re-aimed there it is held only if it now passes the search's own test, and searched again otherwise.
+   */
   function* lineLook(kept: CachedLineShot, e: EdgeRec, shot: Shot, from: THREE.Vector3, state: { held: boolean }): LineSearch {
-    if (yield* keptLookHolds(e, shot)) return { ...shot, clear: true, points: kept.points, held: true }
+    if (yield* keptLookFits(e, shot)) return { ...shot, clear: true, points: kept.points, held: true }
     state.held = false
     return yield* lineSearch(e, from)
   }
@@ -3714,6 +3737,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     namesStale = true
     wake() // the labels keep off the panels' new boxes; a pane shown again (size 0 before) draws again
     if (!changed || changed.some((e) => e.target === host)) resize()
+    else placeLabelsNow() // a panel alone changed size: the names keep off its new box from now, not from the next frame
   })
   ro?.observe(host)
   undo.push(() => { ro?.disconnect() })
@@ -4223,6 +4247,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let wirePulse = 0.55 + 0.45 * Math.sin(0) // the ghost pulse's level, as the last frame set it
   /** The labels' places the last frame drew: a frame that moves one is not idle. */
   let lastShown: ReadonlyMap<string, Nudge> = new Map()
+  /**
+   * A panel over the view opened, moved or changed size: the labels are placed again at once, and the label layer
+   * drawn with them, not at the next frame. The labels are placed only as a frame is drawn, and drawn in software the
+   * next frame waits for the GPU to finish the last one (lastDrawn: up to SOFTWARE_FENCE_MAX_MS, seconds for a 4K
+   * city in SwiftShader). A panel that opened just after a frame had the names that frame placed left under it all
+   * that while, the page otherwise still (world-responsive: the answer's card at 3840x2160). The camera moves only in
+   * a frame, so the names are placed for the picture on screen. Nothing is placed before the first frame (no camera
+   * drawn yet) or after dispose.
+   */
+  function placeLabelsNow(): void {
+    if (disposed || frameNo === 0) return
+    if (showNames()) namesPlaced = true // the frame after it is not at rest: it shows the names where they went (restHeld 'names')
+    labelRenderer.render(scene, camera)
+  }
   /** A frame is being drawn: a wake from inside it (the controls' change event) is that frame's own, not a change. */
   let drawing = false
   /** A change woke the loop since the last frame: the next frame is drawn at once, whatever the renderer. */
@@ -4559,7 +4597,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // names read from the overview of any size of world (their fade starts past it); building names
     // read at the overview and fade a little with distance; the hovered or selected part's and its
     // neighbours' names read in full.
-    namesMoved = showNames()
+    namesMoved = showNames() || namesPlaced
+    namesPlaced = false
     if (namesMoved) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
     batchFrame()
     renderer.info.reset()
@@ -4635,6 +4674,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (was !== null && sameRects(was, blocked())) return false
       namesStale = true
       wake()
+      placeLabelsNow() // the names keep off the panels' new boxes from now, not from the next frame (it can wait)
       return true
     }
     panelBoxes = null
@@ -4643,6 +4683,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     for (const el of panels) ro?.unobserve(el)
     panels = [...els]
     for (const el of panels) ro?.observe(el)
+    placeLabelsNow()
     return true
   }
   function setLabelScale(v: number): boolean {

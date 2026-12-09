@@ -184,7 +184,7 @@ interface TerminalStore {
    *  signed in: a switch that needed the sign-in goes on. */
   /** `then`: what goes on once it signed in; `doneLabel` names it on the sheet's button; `cancelled` runs when the
    *  sheet is closed without signing in (a swarm offer's clock runs again). */
-  signInSheet: { accountId: string; then?: () => void; doneLabel?: string; cancelled?: () => void } | null
+  signInSheet: { accountId: string; then?: () => void; doneLabel?: string; cancelled?: () => void; replaced?: (next: { accountId: string; then?: () => void; cancelled?: () => void }) => void } | null
 
   addTerminal: (t: TerminalSession) => void
   removeTerminal: (id: string) => void
@@ -259,11 +259,12 @@ interface TerminalStore {
   /** Takes the terminal's relaunch lock: false when a relaunch already holds it. */
   beginRelaunch: (terminalId: string, kind: 'account' | 'model' | 'sign-in') => boolean
   endRelaunch: (terminalId: string) => void
-  openSignInSheet: (accountId: string, then?: () => void, opts?: { doneLabel?: string; cancelled?: () => void }) => void
+  /** A sheet open already gives way to this one: its `replaced` is called with the new one (review S-b), nothing else of it. */
+  openSignInSheet: (accountId: string, then?: () => void, opts?: { doneLabel?: string; cancelled?: () => void; replaced?: (next: { accountId: string; then?: () => void; cancelled?: () => void }) => void }) => void
   closeSignInSheet: () => void
 }
 
-export const useTerminalStore = create<TerminalStore>((set) => ({
+export const useTerminalStore = create<TerminalStore>((set, get) => ({
   terminals: [],
   workspaces: [],
   activeTerminalId: null,
@@ -600,9 +601,14 @@ export const useTerminalStore = create<TerminalStore>((set) => ({
     set(s => ({ relaunching: { ...s.relaunching, [terminalId]: kind } }))
     return true
   },
-  openSignInSheet: (accountId, then, opts) => set({
-    signInSheet: { accountId, ...(then ? { then } : {}), ...(opts?.doneLabel ? { doneLabel: opts.doneLabel } : {}), ...(opts?.cancelled ? { cancelled: opts.cancelled } : {}) },
-  }),
+  openSignInSheet: (accountId, then, opts) => {
+    const before = get().signInSheet
+    set({
+      signInSheet: { accountId, ...(then ? { then } : {}), ...(opts?.doneLabel ? { doneLabel: opts.doneLabel } : {}), ...(opts?.cancelled ? { cancelled: opts.cancelled } : {}), ...(opts?.replaced ? { replaced: opts.replaced } : {}) },
+    })
+    const next = get().signInSheet
+    if (next) before?.replaced?.(next)
+  },
   closeSignInSheet: () => set({ signInSheet: null }),
   endRelaunch: (terminalId) => set(s => {
     const next = { ...s.relaunching }

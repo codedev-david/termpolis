@@ -5,7 +5,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 // and the platform branches we want to exercise stay invisible. vi.hoisted
 // lets us declare the mock fns alongside the factory call without tripping
 // the hoist-order ReferenceError.
-const { mockExecSync, mockReaddirSync, mockHomedir, mockExecShellOffThread } = vi.hoisted(() => ({
+const { mockExecSync, mockReaddirSync, mockHomedir, mockExecShellOffThread, syncListed } = vi.hoisted(() => ({
+  syncListed: [] as string[],
   mockExecSync: vi.fn(),
   mockReaddirSync: vi.fn(),
   mockHomedir: vi.fn(() => '/home/test'),
@@ -18,8 +19,10 @@ vi.mock('child_process', () => ({
 }))
 // The async listing (getAgentExtraPathsAsync) answers from the same fake as the sync one, so a test can compare them.
 vi.mock('fs', () => {
+  // syncListed records each folder listed on the calling thread, so a test can tell the two apart.
   const promises = { readdir: async (dir: string) => mockReaddirSync(dir) }
-  return { readdirSync: mockReaddirSync, promises, default: { readdirSync: mockReaddirSync, promises } }
+  const readdirSync = (dir: string) => { syncListed.push(dir); return mockReaddirSync(dir) }
+  return { readdirSync, promises, default: { readdirSync, promises } }
 })
 vi.mock('os', () => ({
   homedir: mockHomedir,
@@ -30,6 +33,9 @@ vi.mock('../../src/main/procClient', () => ({
 }))
 
 import {
+  agentSearchDirs,
+  commandFileNames,
+  findCommandInDirs,
   getInteractiveShellPath,
   getAgentExtraPaths,
   getAgentExtraPathsAsync,
@@ -505,5 +511,101 @@ describe('getAgentExtraPathsAsync (opening a terminal lists NVM and fnm on the t
     const paths = await getAgentExtraPathsAsync()
     expect(paths).toEqual(getAgentExtraPaths())
     expect(mockReaddirSync).not.toHaveBeenCalled()
+  })
+})
+
+// 1.64.7: agents:detect reads the disk, never a process. On a managed laptop endpoint security held
+// `where claude` past its timeout at startup, and Claude Code showed a red x / "Install Claude Code".
+describe('findCommandInDirs (spawn-free agent lookup)', () => {
+  const files = (...present: string[]) => {
+    const set = new Set(present.map((p) => p.toLowerCase()))
+    const isFile = vi.fn(async (p: string) => set.has(p.toLowerCase()))
+    return isFile
+  }
+  const { join: pjoin } = require('path') as typeof import('path')
+
+  it("finds Claude Code's native claude.exe in ~/.local/bin on Windows", async () => {
+    const dir = pjoin('C:/Users/u', '.local', 'bin')
+    const isFile = files(pjoin(dir, 'claude.exe'))
+    const hit = await findCommandInDirs('claude', ['C:/Windows', dir], { platform: 'win32', pathext: '.COM;.EXE;.BAT;.CMD', isFile })
+    expect(hit).toBe(pjoin(dir, 'claude.exe'))
+  })
+
+  it('finds an npm .cmd shim even when PATHEXT leaves .cmd out', async () => {
+    expect(await findCommandInDirs('codex', ['N'], { platform: 'win32', pathext: '.EXE', isFile: files(pjoin('N', 'codex.cmd')) })).toBe(pjoin('N', 'codex.cmd'))
+  })
+
+  it("takes no PowerShell shim left alone for an install: npm's leftover once Claude Code moved to its native installer", async () => {
+    expect(await findCommandInDirs('claude', ['N'], { platform: 'win32', pathext: '.COM;.EXE;.BAT;.CMD', isFile: files(pjoin('N', 'claude.ps1')) })).toBeNull()
+    // Unless PATHEXT says a .ps1 runs as a command here.
+    expect(await findCommandInDirs('claude', ['N'], { platform: 'win32', pathext: '.EXE;.PS1', isFile: files(pjoin('N', 'claude.ps1')) })).toBe(pjoin('N', 'claude.ps1'))
+  })
+
+  it('never takes a bare extensionless file as a Windows command', async () => {
+    expect(await findCommandInDirs('claude', ['D'], { platform: 'win32', pathext: '.EXE', isFile: files(pjoin('D', 'claude')) })).toBeNull()
+  })
+
+  it('takes the bare name on Linux and macOS', async () => {
+    for (const platform of ['linux', 'darwin'] as const) {
+      expect(await findCommandInDirs('claude', ['/x', '/opt/b'], { platform, isFile: files(pjoin('/opt/b', 'claude')) })).toBe(pjoin('/opt/b', 'claude'))
+    }
+  })
+
+  it('says no for a command that is nowhere, rather than yes to everything', async () => {
+    expect(await findCommandInDirs('codex', ['/a', '/b'], { platform: 'linux', isFile: files(pjoin('/a', 'claude')) })).toBeNull()
+  })
+
+  it('skips empty and quoted PATH entries and checks a folder only once', async () => {
+    const isFile = files(pjoin('C:/P F/bin', 'claude.exe'))
+    const hit = await findCommandInDirs('claude', ['', '  ', '"C:/P F/bin"', 'c:/p f/BIN'], { platform: 'win32', pathext: '.EXE', isFile })
+    expect(hit).toBe(pjoin('C:/P F/bin', 'claude.exe'))
+    const dedup = files()
+    await findCommandInDirs('claude', ['C:/Z', 'c:/z'], { platform: 'win32', pathext: '.EXE', isFile: dedup })
+    expect(dedup.mock.calls.length).toBe(commandFileNames('claude', 'win32', '.EXE').length)
+  })
+
+  it('reads a missing or unreadable file as absent with the default check', async () => {
+    expect(await findCommandInDirs('claude', ['/no/such/dir'], { platform: 'linux' })).toBeNull()
+  })
+
+  it('never starts a process to look', async () => {
+    mockExecSync.mockClear(); mockExecShellOffThread.mockClear()
+    await findCommandInDirs('claude', ['/a'], { platform: 'linux', isFile: files() })
+    expect(mockExecSync).not.toHaveBeenCalled()
+    expect(mockExecShellOffThread).not.toHaveBeenCalled()
+  })
+})
+
+describe('commandFileNames', () => {
+  it('uses PATHEXT on Windows, lower-cased, with .exe/.cmd/.bat always tried', () => {
+    expect(commandFileNames('claude', 'win32', '.COM;.EXE')).toEqual(['claude.com', 'claude.exe', 'claude.cmd', 'claude.bat'])
+    expect(commandFileNames('claude', 'win32', '')).toEqual(['claude.com', 'claude.exe', 'claude.bat', 'claude.cmd'])
+    expect(commandFileNames('claude', 'win32', 'junk;;.EXE')).toEqual(['claude.exe', 'claude.cmd', 'claude.bat'])
+  })
+  it('is the bare name elsewhere', () => {
+    expect(commandFileNames('claude', 'linux')).toEqual(['claude'])
+  })
+})
+
+describe('agentSearchDirs', () => {
+  const origPlatform = process.platform
+  afterEach(() => { Object.defineProperty(process, 'platform', { value: origPlatform }) })
+  it("on Windows covers PATH and ~/.local/bin (Claude Code's native install)", async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    mockHomedir.mockReturnValue('C:/Users/u')
+    const dirs = await agentSearchDirs()
+    expect(dirs.some((d) => /\.local[\\/]bin$/.test(d))).toBe(true)
+    expect(dirs).not.toContain('')
+  })
+  it('elsewhere lists NVM and fnm on the thread pool, never with readdirSync on the main thread', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    __resetShellPathCacheForTests()
+    mockExecShellOffThread.mockResolvedValue({ stdout: '/shell/bin\n', stderr: '' })
+    process.env.NVM_DIR = '/nvm'
+    mockReaddirSync.mockImplementation((dir: string) => (/nvm/.test(dir) ? ['v20.1.0'] : []))
+    syncListed.length = 0
+    const dirs = await agentSearchDirs()
+    expect(dirs.some((d) => d.includes('v20.1.0'))).toBe(true)
+    expect(syncListed).toEqual([])
   })
 })

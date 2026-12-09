@@ -1049,7 +1049,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
    * close-up searched at that size, or (`late`) on the 400x600 canvas before the observer's first call, which then
    * reports the size as a drag begins (the size never holds before the divider moves on).
    */
-  const dragged = async (w: number, hgt: number, late = false, opts = DEFAULT_OPTS): Promise<{ r: ThreeRenderer; resized: (w: number, hgt: number) => void }> => {
+  const dragged = async (w: number, hgt: number, late = false, extra: Array<ReturnType<typeof bldg>> = [], opts = DEFAULT_OPTS): Promise<{ r: ThreeRenderer; resized: (w: number, hgt: number) => void }> => {
     const resized = observe()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const r = createThreeRenderer(h.host, opts)
@@ -1057,7 +1057,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     boxCanvas(r.canvas, late ? 400 : w, late ? 600 : hgt)
     r.draw({
       districts: [district('d1', [0, 0, 0], 120)],
-      buildings: [bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]), TOWER()],
+      buildings: [bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]), TOWER(), ...extra],
       conduits: [conduit('e', [-40, 0, 0], [40, 0, 0])],
       orbs: [],
     }, smallText(), false)
@@ -1494,6 +1494,71 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     }
   })
 
+  it('a size the divider passes through, where no look shows both ends, does not decide the look where it comes to rest (CI: world-responsive drag, software frames)', async () => {
+    // In software, frames (and so the divider's moves) come further apart than BUFFER_SETTLE_MS: the settle fires at
+    // sizes the drag only passes through. At 20 px wide no look shows an end inside the view, and the search falls
+    // back to the look from high above; from there, re-aimed to 440 px, the tower u stands in front of p. The size the
+    // view comes to rest at searches again: both ends show.
+    const n = searches()
+    const { r, resized } = await dragged(800, 600, false, [bldg('u', [-28, 0, 7], { floors: 10, height: 60 })])
+    try {
+      n.count()
+      resized(20, 600) // the pane nearly shut, held past the settle
+      settle()
+      vi.advanceTimersByTime(HELD_MS)
+      settle()
+      expect(n.count()).toBeGreaterThan(0)
+      resized(440, 600) // where the divider comes to rest
+      settle()
+      vi.advanceTimersByTime(HELD_MS)
+      settle()
+      expect(n.count()).toBeGreaterThan(0)
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
+      // A panel's change at that size only re-aims, as does the next settle at the same size.
+      r.setCardReserve(380, 140)
+      settle()
+      resized(440, 600)
+      vi.advanceTimersByTime(HELD_MS)
+      settle()
+      expect(n.count()).toBe(0)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('sliced, a size the divider passed through does not decide the look either: a look that hid an end searches again, a slice a frame, once the view has held at another size (A2.1 port of the drag fix)', async () => {
+    // The same drag as above with the search spread over frames (lookSliceMs 0): the look the 20 px wide view fell
+    // back to hid an end, and it is searched again at 440 px, not re-aimed there, nor checked as one that showed both.
+    // Each slice is a task of its own after a frame (cycle): frames and the fake clock are run until both are spent.
+    const sliced = (): void => { for (let i = 0; i < 400; i++) { h.frames.step(); vi.advanceTimersByTime(1) } }
+    const n = searches()
+    const { r, resized } = await dragged(800, 600, false, [bldg('u', [-28, 0, 7], { floors: 10, height: 60 })], SLICED)
+    try {
+      n.count()
+      resized(20, 600)
+      settle()
+      vi.advanceTimersByTime(HELD_MS)
+      sliced()
+      expect(n.count()).toBeGreaterThan(0)
+      resized(440, 600)
+      settle()
+      vi.advanceTimersByTime(HELD_MS)
+      sliced()
+      expect(n.count()).toBeGreaterThan(0)
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600, sliced`).not.toBeNull()
+      r.setCardReserve(380, 140)
+      settle()
+      resized(440, 600)
+      vi.advanceTimersByTime(HELD_MS)
+      sliced()
+      expect(n.count()).toBe(0)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('the reaimed shot matches a fresh search within 2% distance and 3 degrees direction at the original aspect', async () => {
     const { r, resized } = await open()
     settle()
@@ -1717,7 +1782,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   })
 
   it('a resize while a search is under way pauses it: the settle goes on with it once the size holds (the pose unchanged, begun again at the size that held: Round 14), and it lands', async () => {
-    const { r, resized } = await dragged(800, 600, false, SLICED)
+    const { r, resized } = await dragged(800, 600, false, [], SLICED)
     try {
       const s = slices()
       const n = searches()
@@ -1739,7 +1804,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   })
 
   it('a host hidden by visibility while a search is under way pauses it at its next slice and owes it to the settle: shown again, the search goes on', async () => {
-    const { r } = await dragged(800, 600, false, SLICED)
+    const { r } = await dragged(800, 600, false, [], SLICED)
     try {
       const s = slices()
       const n = searches()

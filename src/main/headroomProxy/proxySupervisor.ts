@@ -105,6 +105,9 @@ let codexTurnCb: ((q: ProxyCodexTurnMsg) => void) | null = null
 // respawned child gets them all back with its init instead of quietly sending every session as it asks.
 type RouteFrame = { kind: 'route'; terminal: string; family: string | null; effort: string | null; on: boolean; down?: true }
 const routes = new Map<string, RouteFrame>()
+// v1.64.6: each terminal's Model menu pick the child runs with no restart (modelRoute.setPick), kept for a respawn too.
+type PickFrame = { kind: 'pick'; terminal: string; family: string }
+const picks = new Map<string, PickFrame>()
 
 export function setProxySpawner(fn: Spawner | null): void { spawner = fn }
 export function onProxyResult(cb: ((r: ProxyResultMsg) => void) | null): void { resultCb = cb }
@@ -127,6 +130,13 @@ export function setProxyRoute(terminal: string, family: string | null, effort: s
   if (family || effort || on) routes.set(terminal, frame)
   else routes.delete(terminal)
   try { transport?.postMessage(frame) } catch { /* best effort: the session runs on its own model */ }
+}
+
+/** v1.64.6: run this terminal's session on `family`, picked in its Model menu (modelRoute.setPick); null lets it go. */
+export function setProxyPick(terminal: string, family: string | null): void {
+  if (family) picks.set(terminal, { kind: 'pick', terminal, family })
+  else picks.delete(terminal)
+  try { transport?.postMessage({ kind: 'pick', terminal, family }) } catch { /* best effort: kept above, so a respawned child gets it */ }
 }
 
 /** Main's answer for one subagent (modelRoute.setAgentRoute); `on` false leaves it alone. Not kept for a
@@ -326,6 +336,7 @@ function spawnOnce(): void {
     // The child freezes what its first init carries, so from here this is the policy for the run.
     firstSightResolved = true
     for (const frame of routes.values()) t.postMessage(frame)
+    for (const frame of picks.values()) t.postMessage(frame)
   } catch { healthy = false }
 }
 
@@ -415,5 +426,5 @@ export function _resetProxyForTest(): void {
   disposeCooldown()
   transport = null; healthy = false; port = 0; restartTimes = []; stopped = false; shutDown = false; resultCb = null; stashCb = null; agentTaskCb = null; codexTurnCb = null; spawner = null; upstream = 'api.anthropic.com'; proxyMode = 'aggressive'; proxyEnabled = true; started = false
   proxyFirstSight = 'legacy'; firstSightResolved = false
-  routes.clear()
+  routes.clear(); picks.clear()
 }

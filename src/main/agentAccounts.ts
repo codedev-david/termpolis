@@ -11,7 +11,7 @@ import { randomBytes } from 'crypto'
 import { basename, isAbsolute, join, parse as parsePath, resolve, sep } from 'path'
 import {
   ACCOUNT_AGENTS, DEFAULT_PROFILE_FOLDER, DEFAULT_COOLDOWN_SEC, cleanLabel, hasControlChars, isPlainEmail,
-  isProfileAgent,
+  isProfileAgent, sameEmail,
 } from '../shared/agentAccounts'
 import type {
   AccountAgent, AccountIdentity, AccountLimit, AccountLink, AccountsFile, AgentAccount, ImportPreview,
@@ -583,6 +583,19 @@ export function accountsShLines(home: string, label: string, email: string | und
   ]
 }
 
+/** The StopFailure reasons that mean "out of usage"; any other written reason is not a limit. */
+const LIMIT_REASONS = /^(rate_limit|billing_error|usage_limit|limit)$/i
+
+/** A checked identity that the profile's own `.claude.json` has moved on from: it names another email and
+ *  was written after the check (the slot was signed in again elsewhere, e.g. `/login` in a terminal). Such
+ *  an identity would make a slot that now holds personal's login look like work's, and a launch "on work"
+ *  would run on personal. */
+export function identityIsStale(identity: AccountIdentity | undefined, fileEmail: string | null, fileChangedAt: number | null): boolean {
+  if (!identity || identity.signedIn !== true || !isPlainEmail(identity.email) || !isPlainEmail(fileEmail)) return false
+  if (sameEmail(identity.email, fileEmail)) return false
+  return fileChangedAt !== null && fileChangedAt > identity.checkedAt
+}
+
 /** When the ~/.claude StopFailure hook last marked an imported account limited (epoch seconds):
  *  `~/.claude/.limited-<key>`, which Termpolis only ever reads. */
 export function limitedMarker(home: string, key: string | undefined, fsx: AccountFs = accountFs): number | null {
@@ -591,7 +604,12 @@ export function limitedMarker(home: string, key: string | undefined, fsx: Accoun
   if (!isReachable(file)) return null
   try {
     const text = fsx.readText(file, 64)
-    const n = text === null ? NaN : Number(text.trim())
+    // "<epoch>" or "<epoch> <reason>". A sign-in that ran out (authentication_failed: "Login reached its
+    // time limit") is no usage limit: the account wants signing in again, and reading it as "out of usage"
+    // showed work as out of usage when it was not (12-08).
+    const [first, reason] = (text ?? '').trim().split(/\s+/)
+    if (reason && !LIMIT_REASONS.test(reason)) return null
+    const n = Number(first)
     return Number.isInteger(n) && n > 0 ? n : null
   } catch {
     return null

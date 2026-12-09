@@ -25,9 +25,12 @@ import { installForceShed } from './shedTestHook'
 // initialization" and disconnected nothing (tests/electron/mainDisconnectAgentsExit.test.ts).
 import { homedir, release } from 'os'
 import { startShutdownTrace, describeInflight } from './shutdownTrace'
+import { installE2eLoadGate, loadWhenE2eReleased } from './e2eLoadGate'
 
 // e2e: remember where every in-flight request came from, so a quit that stalls on one can say so.
 if (process.env.NODE_ENV === 'test') startShutdownTrace()
+// e2e: a spec can hold the window's page until its init scripts are in (e2eLoadGate.ts). Off unless asked for.
+installE2eLoadGate()
 
 // Force a stable app name. When launched via `electron out/main/index.js`
 // (dev, E2E tests) Electron defaults to "Electron" for app.getName() and
@@ -236,11 +239,11 @@ import { describeWireTier } from './headroom/wireTier'
 import { setCcrDir, ccrPut } from './headroom/ccrStore'
 import { summarizeUnifiedSavings } from './headroom/unifiedReceipt'
 import { summarizeElisionHealth } from './headroom/elisionHealth'
-import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setProxySpawner, createProxyTransport, pickFreePort, setProxyMode, setProxyThinkingCap, setProxyDecay, setProxyEnabled, isProxyEnabled, isProxyStarted, isProxyHealthy, userRoutingVar, getProxyMode, setAgentEnvReader, setProxyFirstSight, getProxyFirstSight, setProxyRoute, setProxyAgentRoute, onProxyAgentTask, onProxyCodexTurn, setProxyCodexRoute, forgetProxyCodexTerminal, codexProxyBaseUrl } from './headroomProxy/proxySupervisor'
+import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setProxySpawner, createProxyTransport, pickFreePort, setProxyMode, setProxyThinkingCap, setProxyDecay, setProxyEnabled, isProxyEnabled, isProxyStarted, isProxyHealthy, userRoutingVar, getProxyMode, setAgentEnvReader, setProxyFirstSight, getProxyFirstSight, setProxyRoute, setProxyAgentRoute, setProxyPick, onProxyAgentTask, onProxyCodexTurn, setProxyCodexRoute, forgetProxyCodexTerminal, codexProxyBaseUrl } from './headroomProxy/proxySupervisor'
 import { codexHomeRoutes } from './codexLaunch'
 import { readJsonObject } from './agentConfigIO'
 import { claudeLaunchEnv as buildClaudeLaunchEnv, withAutoSubagent, withRouteHeader } from './headroom/shapingEnv'
-import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode, routeLogLine } from './messageRouter'
+import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, pickModel, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode, routeLogLine } from './messageRouter'
 import { isSeedLabel } from '../shared/routerSeeds'
 import type { RouterTuning } from '../shared/taskRouter'
 import { readClaudeWindowSettings } from './headroom/shapingEnvReader'
@@ -747,7 +750,7 @@ const terminalDisplayName = createTerminalNameLookup({
 const MAX_MCP_TERMINALS = 8 // Cap concurrent swarm agent terminals to limit memory
 
 import { isAgentBinary, sanitizeAgentCommand } from './agentCommandSanitizer'
-import { getAgentExtraPaths, getAgentExtraPathsAsync, getExtendedPath, primeInteractiveShellPath } from './agentPaths'
+import { agentSearchDirs, findCommandInDirs, getAgentExtraPathsAsync, getExtendedPath, primeInteractiveShellPath } from './agentPaths'
 import { safeGitAsync, isValidGitRef, parseSafeCommand, runSafeCommandAsync } from './gitCommand'
 import { setProcSpawner, startProcAskHost, execShellOffThread, execCaptureOffThread, shutdownProcHost, endProcHostGroupsNow } from './procClient'
 import { createTerminalTreeKiller, setTerminalTreeKiller } from './terminalTreeKill'
@@ -943,11 +946,15 @@ function createWindow() {
     if (isWebUrl(url)) shell.openExternal(url).catch(() => { /* no browser to hand it to */ })
   })
 
-  if (process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  } else {
-    mainWindow.loadFile(rendererIndexFile())
-  }
+  // At once, except in an e2e launch that holds the page until its init scripts are in (e2eLoadGate.ts).
+  const win = mainWindow
+  loadWhenE2eReleased(win, () => {
+    if (process.env['ELECTRON_RENDERER_URL']) {
+      win.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    } else {
+      win.loadFile(rendererIndexFile())
+    }
+  })
 
   // Confirm close when AI agents are running. Skipped in test mode, and skipped
   // when the user already chose Restart for an update — the agents-running
@@ -1065,6 +1072,12 @@ configureRouter({
   // v1.58.0: a Codex turn's effort (codexRoute.ts in the proxy waits briefly for it).
   setCodexRoute: (terminal, key, effort) => setProxyCodexRoute(terminal, key, effort),
   forgetCodex: (terminal) => forgetProxyCodexTerminal(terminal),
+  // v1.64.6: a Model menu pick the proxy runs with no restart (modelRoute.setPick).
+  setPick: (terminal, family) => setProxyPick(terminal, family),
+  pinRefused: (terminalId, model) => {
+    console.warn(`[termpolis][router] ${terminalId.slice(0, 8)} picked model refused: ${model}`)
+    mainWindow?.webContents.send('router:pin-refused', { terminalId, model })
+  },
   notify: (e) => { console.log(routeLogLine(e)); mainWindow?.webContents.send('router:message', e) },
   tuning: () => routerTuning,
 })
@@ -1081,6 +1094,10 @@ ipcMain.handle('router:home', (_, opts: { terminalId?: unknown; model?: unknown 
   setTerminalHome(opts?.terminalId, opts?.model)
   return ok()
 })
+// v1.64.6: the user picked this pane's model in its Model menu. true = the proxy runs its next messages on it, with
+// no restart; false = it cannot (messageRouter.pickModel), and the pane restarts the agent on the model instead.
+ipcMain.handle('router:pick-model', (_, opts: { terminalId?: unknown; model?: unknown } = {}) =>
+  ok(pickModel(opts?.terminalId, opts?.model, isProxyEnabled() && isProxyHealthy())))
 // The user moved a message to another model: the classifier keeps its vector (never its text) as an example.
 ipcMain.handle('router:learn', async (_, opts: { prompt?: unknown; label?: unknown } = {}) => {
   const label = opts?.label
@@ -4141,48 +4158,24 @@ ipcMain.handle('terminal:status', async (_, { terminalId, fallbackCwd }) => {
 // tested with Object.defineProperty(process,'platform',...) without
 // dragging the whole Electron main module through resetModules.
 
-// Check if a command exists — tries `where`/`which` against the *extended*
-// PATH (covers NVM/asdf/volta and macOS GUI-launch PATH gaps from issue #8),
-// then scans known install dirs as a belt-and-braces fallback.
+// Is a command installed? Read from the disk first -- the extended PATH plus the known install folders
+// (Claude Code's native ~/.local/bin among them) -- with no process of its own: where endpoint security
+// vets every new process, a `where claude` at startup timed out and Claude Code showed as not installed
+// (1.64.6). `where`/`which` stays as the last resort, for a PATH entry the file check can't read.
 async function findAgentInstalled(command: string): Promise<boolean> {
+  const dirs = await agentSearchDirs()
+  if (await findCommandInDirs(command, dirs)) return true
   try {
     // `where`/`which` is a SPAWN, and a spawn on the main thread is a frozen PTY (procHost.ts).
-    // Half a dozen of these run back to back on every agents:detect, which is every window open.
     await execShellOffThread(process.platform === 'win32' ? `where ${command}` : `which ${command}`, {
       timeout: 3000,
-      env: { ...process.env, PATH: getExtendedPath() },
+      // The folders already listed off the main thread: no second, synchronous listing of NVM's and fnm's here.
+      env: { ...process.env, PATH: dirs.join(process.platform === 'win32' ? ';' : ':') },
     })
     return true
-  } catch {}
-
-  // Fallback: check known install locations directly (works even if
-  // `which`/`where` is missing from PATH, or the binary is non-executable
-  // but present).
-  const { existsSync } = require('fs')
-  const home = homedir()
-  const ext = process.platform === 'win32' ? '.cmd' : ''
-  const candidates = process.platform === 'win32'
-    ? [
-        join(home, 'AppData', 'Roaming', 'npm', `${command}${ext}`),
-        join(home, 'AppData', 'Roaming', 'npm', `${command}.exe`),
-        join(home, 'AppData', 'Local', 'pnpm', `${command}${ext}`),
-        join(home, 'AppData', 'Local', 'pnpm', `${command}.exe`),
-        join(home, 'AppData', 'Local', 'Google', 'Cloud SDK', 'bin', `${command}${ext}`),
-        join(home, 'AppData', 'Local', 'Google', 'Cloud SDK', 'bin', `${command}.exe`),
-        join(home, 'AppData', 'Local', 'Programs', command, `${command}.exe`),
-        // Antigravity's installer drops `agy` here. getExtendedPath() already
-        // covers it for the `where` probe above, but this fallback list is
-        // hand-rolled rather than derived from getAgentExtraPaths(), so it has
-        // to be named again or a `where`-less box reports an installed agy as
-        // missing — a red x on an agent that is actually there.
-        join(home, 'AppData', 'Local', 'agy', 'bin', `${command}.exe`),
-        join(home, 'AppData', 'Local', 'agy', 'bin', `${command}${ext}`),
-      ]
-    : getAgentExtraPaths().map((dir) => join(dir, command))
-  for (const p of candidates) {
-    if (existsSync(p)) return true
+  } catch {
+    return false
   }
-  return false
 }
 
 /** Which agents are installed here, by the id each is launched under. `agents:detect` answers

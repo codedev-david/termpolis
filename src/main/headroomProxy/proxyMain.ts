@@ -7,7 +7,7 @@ import { compressImage } from './imageCodec'
 import type { StashEntry } from '../headroom/elisionMeta'
 import type { ProxyResultMsg, ProxyStashMsg } from './proxySupervisor'
 import { codexTarget, decodeRequest, encodeRequest, planCodexRequest, noteCodexRefused, setCodexAsker, setCodexRoute, forgetCodexTerminal, UPGRADE_REFUSAL, type CodexTarget } from './codexRoute'
-import { planRequest, noteRefused, isRefusal, asksHourCache, setRoute, setAgentRoute, setAgentAsker, waitAgentRoute, readConversation, ROUTE_HEADER, type RoutePlan, type ConvInfo } from './modelRoute'
+import { planRequest, noteRefused, isRefusal, asksHourCache, setRoute, setAgentRoute, setPick, setAgentAsker, waitAgentRoute, readConversation, ROUTE_HEADER, type RoutePlan, type ConvInfo } from './modelRoute'
 
 /**
  * Prefix decay, opt-in. Module scope rather than a closure because the HTTP server is built once
@@ -326,6 +326,7 @@ export function applyRouteFrame(msg: unknown): boolean {
   const r = msg as { kind?: unknown; terminal?: unknown; key?: unknown; family?: unknown; effort?: unknown; on?: unknown; down?: unknown; home?: unknown } | null
   if (r?.kind === 'route') { setRoute(r.terminal, r.family, r.effort, r.on, r.down); return true } // v1.56.0 per-message routing
   if (r?.kind === 'agent-route') { setAgentRoute(r.terminal, r.key, r.family, r.effort, r.on, r.home); return true } // v1.57.0 subagents
+  if (r?.kind === 'pick') { setPick(r.terminal, r.family); return true } // v1.64.6 a Model menu pick, no restart
   return false
 }
 
@@ -345,7 +346,7 @@ if (parentPort) {
     const msg = e && (e.data as { kind?: string; port?: number; upstreamHost?: string })
     if (!msg) return
     if (msg.kind === 'config') { applyProxyConfig(msg); return } // live mode/cap change (Settings → supervisor)
-    if (applyRouteFrame(msg)) return // route and agent-route
+    if (applyRouteFrame(msg)) return // route, agent-route and pick
     if (msg.kind === 'codex-route') { const r = msg as { terminal?: unknown; key?: unknown; effort?: unknown }; setCodexRoute(r.terminal, r.key, r.effort); return } // v1.58.0 Codex effort
     if (msg.kind === 'codex-forget') { forgetCodexTerminal((msg as { terminal?: unknown }).terminal); return }
     if (msg.kind !== 'init' || server) return
