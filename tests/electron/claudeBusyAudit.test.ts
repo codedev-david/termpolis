@@ -3,7 +3,7 @@
 //     ended one. A5: only a real carrier closes work: a notification quoted in a tool's result (a session reading its own
 //     transcript or task output) is not one. (A11 is relayMain's: relayMain.test.ts.)
 import { describe, it, expect } from 'vitest'
-import { ClaudeBusyTracker, TranscriptProbe } from '../../src/main/claudeBusy'
+import { ClaudeBusyTracker, TranscriptProbe, SEEN_BLOCKS_KEPT } from '../../src/main/claudeBusy'
 
 const ID = 'a0ae12dcb7938c8d1'
 const T0 = Date.parse('2026-12-09T15:49:30.000Z')
@@ -51,5 +51,22 @@ describe('RELAYFIX A4: the agents Claude Code stopped are counted', () => {
     const file = [...launch(), { isSidechain: false, type: 'system', subtype: 'agents_killed' }].map((l) => JSON.stringify(l)).join('\n') + '\n'
     const p = new TranscriptProbe(async (_f, from, max) => Buffer.from(file).subarray(from, from + max), async () => undefined)
     expect((await p.probe('x.jsonl', T0)).agentsKilled).toBe(1)
+  })
+})
+
+describe('RELAYFIX A5: the notifications remembered are bounded', () => {
+  const asUser = (text: string): object => ({ isSidechain: false, type: 'user', message: { role: 'user', content: text } })
+
+  it('past SEEN_BLOCKS_KEPT the oldest one is forgotten: read again when it comes again, never before', () => {
+    const t = feed(...launch(), asUser(FINISHED))
+    expect(t.live(T0)).toEqual([])
+    // The same notification again while it is remembered changes nothing.
+    for (const l of launch()) t.feedLine(JSON.stringify(l))
+    t.feedLine(JSON.stringify(asUser(FINISHED)))
+    expect(t.live(T0)).toEqual([{ id: ID, kind: 'agent' }])
+    // SEEN_BLOCKS_KEPT others come after it: it is the oldest, so it goes.
+    for (let i = 0; i < SEEN_BLOCKS_KEPT; i++) t.feedLine(JSON.stringify(asUser(FINISHED.replace(ID, `b${i}`))))
+    t.feedLine(JSON.stringify(asUser(FINISHED)))
+    expect(t.live(T0)).toEqual([])
   })
 })

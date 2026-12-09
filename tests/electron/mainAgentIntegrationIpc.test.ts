@@ -45,6 +45,7 @@
 // the two files the block runs under both environments.
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type MockInstance } from 'vitest'
+import { abandonProxyStart } from '../../src/main/headroomProxy/proxySupervisor'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { AGENT_INTEGRATION_IPC as IPC } from '../../src/shared/agentIntegration'
@@ -843,6 +844,10 @@ describe('terminal:create with codexRoute', () => {
     invoke('terminal:create', { id: 't-cx', shellType: 'powershell', cwd: '/scratch/home', codexRoute: true, ...extra })
 
   beforeEach(() => {
+    // A terminal opened before the proxy's first answer waits for it, up to 15 s (awaitProxyFirstAnswer); this file
+    // never starts the proxy, so that answer came only from a real-time port lookup racing the test, and two creates in
+    // one test sat at the 30 s limit. Settle it here: the wait is not what these tests are about.
+    abandonProxyStart()
     mockDetectAvailableShells.mockResolvedValue([{ type: 'powershell', executable: 'powershell.exe' }])
     H.resolveAgentIntegrationPaths.mockReturnValue(H.agentPaths)
     H.codexHomeFor.mockReturnValue({})
@@ -1218,6 +1223,11 @@ describe('Settings ▸ Accounts wiring', () => {
     expect(await call('relay:receipt', 't-relay', 'f'.repeat(32))).toEqual({ state: 'unknown' })
     expect(await call('relay:keep', 't-relay', 'f'.repeat(32))).toBe(false)
     expect(await H.mcpHandlers!.relayHandoff('t-relay', 'f'.repeat(32), null, null)).toBeNull()
+    // RELAYFIX (1.65.2): the first prompt's second chance, and the delete that keeps the content hash.
+    expect(await H.mcpHandlers!.relayLate!('t-relay', 'f'.repeat(32), 'sid-1')).toBeNull()
+    const memoryClient = await import('../../src/main/memoryClient')
+    await RELAY.deps.deleteNote('mem-1764790000000-3-abcdef')
+    expect(memoryClient.memoryDelete).toHaveBeenCalledWith('mem-1764790000000-3-abcdef', { keepContentHash: true })
     RELAY.notes.length = 0
     expect((H.mcpHandlers!.noteTranscript as (...a: unknown[]) => unknown)('t-relay', 'sid-1', 'not-absolute.jsonl', true)).toBeUndefined()
     // GOBACKRACE: whether the delivery was a session's start reaches main's relay as given.

@@ -1692,3 +1692,22 @@ describe('RELAYFIX A6: a fresh session that is already working is never quit', (
     expect(last(r.views)).toEqual({ phase: 'failed', reason: expect.stringMatching(/next message there brings it in.*Go back resumes the old session/), resume: kept, from: 'relay' })
   })
 })
+
+describe('RELAYFIX A4 and B5: the marks and the stop notes, in the shapes a probe can have', () => {
+  it('sessionMark: no probe, no session id, no call time and no calls at all each give a stable mark', () => {
+    expect(sessionMark(null)).toBe('')
+    expect(sessionMark({ ...CLEAN, sessionId: null, lastCalls: [{ context: 1, input: 2, cacheRead: 0, cacheWrite: 0, output: 3 } as never] })).toBe('|:3:2')
+    expect(sessionMark({ ...CLEAN, lastCalls: undefined as never })).toBe(`${OLD}|`)
+  })
+
+  it('Retry over a saved note whose Ctrl+C stopped an agent: stops at once and keeps the note for the next Retry', async () => {
+    const { r, io, deps } = rig()
+    io.shellAlone = async () => false
+    r.probe = { ...CLEAN, agentsKilled: 0 }
+    r.onWrite = (d) => { if (d === '\x03') r.probe = { ...CLEAN, agentsKilled: 1 } }
+    const resume: RelayResume = { id: ID, oldSessionId: OLD, askedAt: T0 - 5_000, nonce: NONCE }
+    expect(await runAutoRelay(deps({ countdown: false, resume }))).toBe('failed')
+    expect(r.api.relayCancel).toHaveBeenCalledWith('t1', 'agent-stopped')
+    expect(last(r.views)).toEqual({ phase: 'failed', reason: AGENT_STOPPED_TEXT, resume: expect.objectContaining({ id: ID, oldSessionId: OLD }), from: 'relay' })
+  })
+})

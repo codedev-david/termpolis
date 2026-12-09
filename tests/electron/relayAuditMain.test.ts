@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, appendFileSync, readFileSync, readdirSync, existsSync, utimesSync, symlinkSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { createRelayMain, CONTEXT_FIRED_SAVED } from '../../src/main/relayMain'
+import { createRelayMain, CONTEXT_FIRED_SAVED, CONTEXT_FIRED_KEPT, PANES_KEPT } from '../../src/main/relayMain'
 
 const NOTE = 'Goal: ship. Next step: run the tests.'
 let dir: string
@@ -371,5 +371,203 @@ describe('A12: notes a crash left behind are swept at start', () => {
     expect(readFileSync(victim, 'utf8')).toBe('keep me')
     expect(existsSync(join(pend(), folder, `term-9.${HEX3}.json`))).toBe(true)
     expect(names()).toContain(folder)
+  })
+})
+
+describe('RELAYFIX coverage: the bounded lists, the second note, the late note and the save that fails', () => {
+  const SID = 'sid-w'
+  const OUT = (note: string): string => JSON.stringify({ type: 'result', result: note })
+  const line = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`
+  const idOf = (i: number): string => `mem-1764790000000-${i}-abcdef`
+  const AT = { input_tokens: 1, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 19_999, output_tokens: 50 }
+  const long = (id: string): unknown => ({ type: 'assistant', message: { id, model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: AT } })
+  let deleted: string[]
+  const deleteNote = vi.fn(async (id: string) => { deleted.push(id) })
+  beforeEach(() => { deleted = []; deleteNote.mockClear() })
+
+  /** The transcript a pane writes from: 130k tokens, so a handoff is worth writing. */
+  function writable(): string {
+    const f = join(dir, `${SID}.jsonl`)
+    if (!existsSync(f)) {
+      writeFileSync(f, line({ type: 'user', sessionId: SID, entrypoint: 'cli', cwd: 'C:\\proj', message: { content: 'go' } })
+        + line({ type: 'assistant', sessionId: SID, entrypoint: 'cli', cwd: 'C:\\proj', message: { id: 'm1', model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: 130_000, output_tokens: 1 } } }))
+    }
+    return f
+  }
+  /** A session whose last turn left 120k tokens of context: a context trigger. */
+  function longSession(m: ReturnType<typeof mk>, id: string): void {
+    const f = join(dir, `${id}.jsonl`)
+    if (!existsSync(f)) writeFileSync(f, jl(user('go'), long(`m-${id}`)))
+    m.noteTranscript('term-1', id, f)
+  }
+
+  it('past PANES_KEPT panes the oldest one is forgotten: its note is no longer this relay\'s to remove, the newest one still is', async () => {
+    let n = 0
+    const m = mk({ fork: async () => OUT('Goal: ship. Next: tag.'), writeNote: async () => idOf(++n), deleteNote })
+    const f = writable()
+    for (let i = 0; i <= PANES_KEPT; i++) {
+      m.noteTranscript(`term-${i}`, SID, f)
+      expect(await m.write(`term-${i}`, SID, 1_000)).toMatchObject({ ok: true })
+    }
+    await m.cancel('term-0', 'not-now')
+    expect(deleted).toEqual([])
+    await m.cancel(`term-${PANES_KEPT}`, 'not-now')
+    expect(deleted).toEqual([idOf(PANES_KEPT + 1)])
+  }, 120_000)
+
+  it('past PANES_KEPT claims the oldest claimed id is forgotten: it can be taken for a note this relay wrote, the newest cannot', async () => {
+    let next = 0
+    const ids: string[] = []
+    const m = mk({ fork: async () => OUT('Goal: ship. Next: tag.'), writeNote: async () => ids.shift() as string, deleteNote })
+    for (let i = 1; i <= PANES_KEPT + 1; i++) {
+      const p = await m.prepare(`claim-${i}`, idOf(i), null, 1_000)
+      if (!p.ok) throw new Error('prepare')
+      expect(await m.claim(`claim-${i}`, p.nonce, 'sid-new', null)).toContain(NOTE)
+      next = i
+    }
+    const f = writable()
+    // The newest claimed id, written again by a relay: still never taken for a note this one may remove.
+    ids.push(idOf(next))
+    m.noteTranscript('writer-a', SID, f)
+    expect(await m.write('writer-a', SID, 1_000)).toMatchObject({ ok: true })
+    await m.cancel('writer-a', 'not-now')
+    expect(deleted).toEqual([])
+    // The oldest was dropped from the list: the same id is this relay's again.
+    ids.push(idOf(1))
+    m.noteTranscript('writer-b', SID, f)
+    expect(await m.write('writer-b', SID, 1_000)).toMatchObject({ ok: true })
+    await m.cancel('writer-b', 'not-now')
+    expect(deleted).toEqual([idOf(1)])
+  }, 120_000)
+
+  it('the shorter note that memory then fails to save: unavailable, or cancelled when the user pressed Not now meanwhile', async () => {
+    const big = 'x'.repeat(7_900)
+    const stored = new Map<string, string>()
+    let k = 0
+    const grows = (c: string): string => { stored.set(idOf(++k), c.length > 7_000 ? c + 'y'.repeat(500) : c); return idOf(k) }
+    const noteById2 = async (id: string): Promise<{ content: string; ts: number } | null> => (stored.has(id) ? { content: stored.get(id)!, ts: 2_000 } : null)
+    let calls = 0
+    const m = mk({ fork: async () => OUT(big), noteById: noteById2, deleteNote, writeNote: async (c: string) => { calls += 1; if (calls === 2) throw new Error('locked'); return grows(c) } })
+    m.noteTranscript('term-1', SID, writable())
+    expect(await m.write('term-1', SID, 1_000)).toEqual({ ok: false, reason: 'memory-unavailable' })
+    calls = 0
+    const c = mk({ fork: async () => OUT(big), noteById: noteById2, deleteNote, writeNote: async (t: string) => { calls += 1; if (calls === 2) { await c.cancel('term-1', 'not-now'); throw new Error('locked') } return grows(t) } })
+    c.noteTranscript('term-1', SID, writable())
+    expect(await c.write('term-1', SID, 1_000)).toEqual({ ok: false, reason: 'cancelled' })
+  })
+
+  it('a cancel that lands while the shorter note is being saved removes it, and reports cancelled', async () => {
+    const big = 'x'.repeat(7_900)
+    const stored = new Map<string, string>()
+    let k = 0
+    let calls = 0
+    const m = mk({
+      fork: async () => OUT(big),
+      noteById: async (id: string) => (stored.has(id) ? { content: stored.get(id)!, ts: 2_000 } : null),
+      deleteNote,
+      writeNote: async (c: string) => {
+        calls += 1
+        if (calls === 2) await m.cancel('term-1', 'not-now')
+        stored.set(idOf(++k), c.length > 7_000 ? c + 'y'.repeat(500) : c)
+        return idOf(k)
+      },
+    })
+    m.noteTranscript('term-1', SID, writable())
+    expect(await m.write('term-1', SID, 1_000)).toEqual({ ok: false, reason: 'cancelled' })
+    expect(deleted).toContain(idOf(2))
+  })
+
+  it('a cancel that lands while the pane\'s note is being logged as prepared leaves nothing pending, and reports cancelled', async () => {
+    const m: ReturnType<typeof mk> = mk({
+      fork: async () => OUT('Goal: ship. Next: tag.'),
+      writeNote: async () => idOf(1),
+      deleteNote,
+      appendLog: async (file: string, text: string) => {
+        if (text.includes('"prepared"')) await m.cancel('term-1', 'busy')
+        appendFileSync(file, text)
+      },
+    })
+    m.noteTranscript('term-1', SID, writable())
+    expect(await m.write('term-1', SID, 1_000)).toEqual({ ok: false, reason: 'cancelled' })
+  })
+
+  it('the first prompt\'s second chance: the claimed note again, once logged per delivery; nothing for another nonce or a terminal that is not a name', async () => {
+    const m = mk()
+    const p = await m.prepare('term-1', idOf(1), null, 1_000)
+    if (!p.ok) throw new Error('prepare')
+    const text = await m.claim('term-1', p.nonce, 'sid-new', null)
+    expect(text).toContain(NOTE)
+    expect(await m.late('term-1', 'd'.repeat(32), 'sid-new')).toBeNull()
+    expect(await m.late(123 as unknown as string, p.nonce, 'sid-new')).toBeNull()
+    expect(await m.late('term-1', p.nonce, 'sid-new')).toBe(text)
+    const logFile = join(dir, 'relay-log.jsonl')
+    expect(await until(() => readFileSync(logFile, 'utf8').includes('late-delivery'))).toBe(true)
+    expect(readFileSync(logFile, 'utf8').match(/late-delivery/g)).toHaveLength(1)
+  })
+
+  it('a fired file longer than CONTEXT_FIRED_KEPT keeps the newest ids: the older ones may start a relay again', async () => {
+    const ff = join(dir, 'fired-big.json')
+    writeFileSync(ff, JSON.stringify({ fired: Array.from({ length: CONTEXT_FIRED_KEPT + 100 }, (_, i) => `sid-${i}`) }))
+    const m = mk({ firedFile: ff })
+    longSession(m, 'sid-100')
+    expect(await m.contextTick()).toEqual([])
+    longSession(m, `sid-${CONTEXT_FIRED_KEPT + 99}`)
+    expect(await m.contextTick()).toEqual([])
+    longSession(m, 'sid-99')
+    expect(await m.contextTick()).toHaveLength(1)
+  })
+
+  it('a save of the fired sessions that cannot be written leaves no file, is swallowed, and the next check still runs', async () => {
+    const ff = join(dir, 'fired-blocked.json')
+    // The folder where the temp file goes is occupied by a full one: writing it fails, and so does removing it.
+    mkdirSync(join(`${ff}.tmp-${process.pid}`, 'x'), { recursive: true })
+    const m = mk({ firedFile: ff })
+    longSession(m, 'sid-1')
+    expect(await m.contextTick()).toHaveLength(1)
+    await m.settled()
+    expect(existsSync(ff)).toBe(false)
+    longSession(m, 'sid-2')
+    expect(await m.contextTick()).toHaveLength(1)
+    await m.settled()
+  })
+
+  it('past CONTEXT_FIRED_KEPT sessions the oldest compaction is forgotten and counts again; a newer one does not', async () => {
+    const turn = (id: string): unknown => ({ type: 'assistant', message: { id, model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: 1, cache_read_input_tokens: 59_999, cache_creation_input_tokens: 0, output_tokens: 5 } } })
+    const boundary = { type: 'system', subtype: 'compact_boundary', timestamp: new Date(6_000).toISOString(), compactMetadata: { trigger: 'manual', preTokens: 140_000, postTokens: 9_000 } }
+    const summary = { type: 'user', isCompactSummary: true, message: { content: 'This session is being continued from a previous conversation.' } }
+    const m = mk()
+    const compacted = (id: string): void => {
+      const f = join(dir, `${id}.jsonl`)
+      if (!existsSync(f)) writeFileSync(f, jl(user('go'), turn(`m-${id}`), boundary, summary))
+      m.noteTranscript('term-1', id, f)
+    }
+    for (let i = 0; i <= CONTEXT_FIRED_KEPT; i++) {
+      compacted(`sid-${i}`)
+      expect(await m.contextTick()).toHaveLength(1)
+    }
+    compacted('sid-0')
+    expect(await m.contextTick()).toHaveLength(1)
+    compacted(`sid-${CONTEXT_FIRED_KEPT}`)
+    expect(await m.contextTick()).toEqual([])
+  }, 120_000)
+})
+
+describe('RELAYFIX coverage: a fired file that is not a list, and a start-up sweep that fails', () => {
+  it('a fired file whose "fired" is not a list starts empty', async () => {
+    const ff = join(dir, 'fired-odd.json')
+    writeFileSync(ff, JSON.stringify({ fired: 'sid-1' }))
+    const m = mk({ firedFile: ff })
+    const f = join(dir, 'sid-1.jsonl')
+    writeFileSync(f, jl(user('go'), { type: 'assistant', message: { id: 'm-odd', model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: 1, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 19_999, output_tokens: 50 } } }))
+    m.noteTranscript('term-1', 'sid-1', f)
+    expect(await m.contextTick()).toHaveLength(1)
+  })
+
+  it('register swallows a sweep that rejects', async () => {
+    const m = mk()
+    const sweep = vi.spyOn(m, 'sweepStale').mockRejectedValueOnce(new Error('folder gone'))
+    expect(() => m.register(fakeIpc)).not.toThrow()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(sweep).toHaveBeenCalledTimes(1)
   })
 })
