@@ -103,6 +103,19 @@ export interface RendererOptions {
    */
   onBufferShrunk?: () => void
   /**
+   * The shaders of a world built off the scene were compiled before it was ready (prepare): with compileAsync (`async`,
+   * the ms of its synchronous part) or with compile where there is none (`sync`, its ms). Raw, for the DIAG trace.
+   */
+  stageCompiled?: (how: 'async' | 'sync', ms: number) => void
+  /** Test only (never set in use): the units of work a slice of a world built off the scene may spend (STAGE_UNITS when unset). */
+  stageUnits?: number
+  /** Test only (never set in use): how many ms of the thread a slice of that build takes at most (STAGE_SLICE_MS when unset). */
+  stageSliceMs?: number
+  /** Test only: each slice of a world built off the scene, with the units it spent. */
+  stageSlice?: (units: number) => void
+  /** Test only: the group of each world prepare starts to build off the scene. */
+  stageWorld?: (world: THREE.Group) => void
+  /**
    * Test only (the e2e harness, through WorldView under the worldProbe test flag; never set in use): how many times
    * its real length the first frame is made to take, read when it is drawn. Above 1, the frame waits out the rest
    * before firstFrameMs is timed, so a first-frame regression can be staged to prove the e2e guard catches it.
@@ -321,6 +334,13 @@ export interface ThreeRenderer {
   perfBegin(): void
   /** Ends the window perfBegin started, and gives its frame times (no frames when none was started). */
   perfEnd(): FrameStats
+  /**
+   * Builds `next` off the scene, a slice at a time, while the world shown stays drawn and picked (DRAG-RESID option C),
+   * compiles its shaders, then calls `ready`: the draw() of the same world after it swaps the built world in whole and
+   * frees the old one. A newer prepare, prepare(null) and dispose drop a build under way (its ready never comes), a
+   * theme change starts it over; the same world asked for again keeps it (ready at once when it is built).
+   */
+  prepare(next: { model: SceneModel; text: SceneText; allEdgeLabels: boolean } | null, ready?: () => void): void
   dispose(): void
 }
 
@@ -619,6 +639,18 @@ function ensureStyle(): void {
   el.textContent = CSS
   document.head.appendChild(el)
 }
+
+/**
+ * A world built off the scene (prepare, DRAG-RESID option C) is built a slice at a time, each within STAGE_SLICE_MS of
+ * the thread and STAGE_UNITS units of work, its next slice in a task of its own. A unit: the fit, a district, an orb, the
+ * slabs, the last step, or a building's block (and one more for each floor); a line is STAGE_CONDUIT_UNITS (its tube is
+ * the build's dearest part: 593 of 916 ms in the DIAG trace). A slice always takes one step, however big.
+ */
+const STAGE_SLICE_MS = LOOK_SLICE_MS
+const STAGE_UNITS = 200
+const STAGE_CONDUIT_UNITS = 4
+/** How long a built world waits for its shaders (compileAsync) before it is ready all the same (a lost context never settles). */
+const STAGE_COMPILE_WAIT_MS = 2000
 
 function trackBase<M extends THREE.Material>(m: M): M {
   m.userData.base = m.opacity
@@ -1181,7 +1213,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const shared = new Set<THREE.BufferGeometry>([...Object.values(GEO), UNIT_BOX, UNIT_EDGES, UNIT_HEX, UNIT_HEX_EDGES])
 
   // ---------------- state ----------------
-  const world = new THREE.Group()
+  let world = new THREE.Group()
   scene.add(world)
   // Removed buildings fade out here, outside `world`, so clearWorld() never frees them mid-fade.
   const changeLayer = new THREE.Group()
@@ -1442,6 +1474,365 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   const hueColor = (hue: number | null): THREE.Color =>
     hue === null ? new THREE.Color(theme.glow) : new THREE.Color().setHSL(hue / 360, 0.75, 0.62)
+
+  // ---------------- a world built off the scene (prepare, DRAG-RESID option C) ----------------
+  /**
+   * A world's own state: what the build fills and clearWorld frees. The world shown holds it in the variables above; a
+   * world built off the scene keeps its own here between its slices, and each slice works on it in their place (withBank).
+   */
+  type Bank = {
+    world: THREE.Group; nodes: Map<string, NodeRec>; edges: Map<string, EdgeRec>; pickables: THREE.Object3D[]; parts: BatchPart[]
+    labels: LabelRec[]; ghostMats: THREE.Material[]; fadeMats: THREE.Material[]; seals: THREE.Mesh[]; fogSprites: THREE.Sprite[]
+    shellCount: number; slabMeshes: THREE.InstancedMesh[]; slabLines: THREE.LineSegments[]; slabLooks: SlabSignals[]
+    plates: Plates | null; plateSpecs: typeof plateSpecs
+    slabHeight: Map<string, number>; districtOf: Map<string, string>; farPickables: THREE.Object3D[]; ranked: NodeRec[]
+    pulseBalls: THREE.Mesh[]; selRing: THREE.Mesh | null; scale: number; busy: number; tubeOpacity: number
+    turned: boolean; portrait: boolean; platformLights: number
+    // Kept in maps of their own: the ones above keep their identity, their contents copied in and out.
+    districtRecs: Map<string, LabelRec>; platformSides: Map<string, number>; ringOf: Map<string, THREE.Mesh>; veilOf: Map<string, THREE.Sprite[]>
+  }
+  function stash(): Bank {
+    return {
+      world, nodes, edges, pickables, parts, labels, ghostMats, fadeMats, seals, fogSprites, shellCount, slabMeshes, slabLines, slabLooks,
+      plates, plateSpecs, slabHeight, districtOf, farPickables, ranked, pulseBalls, selRing, scale, busy, tubeOpacity, turned, portrait, platformLights,
+      districtRecs: new Map(districtRecs), platformSides: new Map(platformSides), ringOf: new Map(ringOf), veilOf: new Map(veilOf),
+    }
+  }
+  const copyInto = <K, V>(to: Map<K, V>, from: ReadonlyMap<K, V>): void => {
+    to.clear()
+    from.forEach((v, k) => to.set(k, v))
+  }
+  /**
+   * Puts the world `b` in the shown one's variables, a write of the pick geometry (movePose): `moves` says whether the
+   * shown pose moves by it, false for a round trip that puts the shown world back before anything reads it (withBank).
+   */
+  function install(b: Bank, moves: boolean): void {
+    movePose(() => {
+      world = b.world; nodes = b.nodes; edges = b.edges; pickables = b.pickables; parts = b.parts; labels = b.labels
+      ghostMats = b.ghostMats; fadeMats = b.fadeMats; seals = b.seals; fogSprites = b.fogSprites; shellCount = b.shellCount
+      slabMeshes = b.slabMeshes; slabLines = b.slabLines; slabLooks = b.slabLooks; plates = b.plates; plateSpecs = b.plateSpecs; slabHeight = b.slabHeight; districtOf = b.districtOf
+      farPickables = b.farPickables; ranked = b.ranked; pulseBalls = b.pulseBalls; selRing = b.selRing
+      scale = b.scale; busy = b.busy; tubeOpacity = b.tubeOpacity; turned = b.turned; portrait = b.portrait; platformLights = b.platformLights
+      copyInto(districtRecs, b.districtRecs)
+      copyInto(platformSides, b.platformSides)
+      copyInto(ringOf, b.ringOf)
+      copyInto(veilOf, b.veilOf)
+      return moves
+    })
+  }
+  /**
+   * Runs `fn` on the world `b` in the shown one's place: the shown world's state is put back after, whatever happens, and
+   * in the same task (no frame, pick or search step sees `b`), so the shown pose has not moved.
+   */
+  function withBank<T>(b: Bank, fn: () => T): T {
+    const live = stash()
+    install(b, false)
+    try {
+      return fn()
+    } finally {
+      Object.assign(b, stash())
+      install(live, false)
+    }
+  }
+  /** A world with nothing in it yet, turned as the shown one is (the fit turns it again). */
+  function emptyBank(): Bank {
+    return {
+      world: new THREE.Group(), nodes: new Map(), edges: new Map(), pickables: [], parts: [], labels: [], ghostMats: [], fadeMats: [],
+      seals: [], fogSprites: [], shellCount: 0, slabMeshes: [], slabLines: [], slabLooks: [], plates: null, plateSpecs: [], slabHeight: new Map(), districtOf: new Map(),
+      farPickables: [], ranked: [], pulseBalls: [], selRing: null, scale: 1, busy: 1, tubeOpacity: 0.38, turned, portrait, platformLights: 0,
+      districtRecs: new Map(), platformSides: new Map(), ringOf: new Map(), veilOf: new Map(),
+    }
+  }
+  /** Frees a world never shown (a build dropped): the shown world's hover, pick boxes, batches and tier stay as they are. */
+  function freeBank(b: Bank): void {
+    movePose(() => {
+      const kept = { hoverLabels, boxFrame, regroup, appliedTier }
+      withBank(b, clearWorld)
+      hoverLabels = kept.hoverLabels
+      boxFrame = kept.boxFrame
+      regroup = kept.regroup
+      appliedTier = kept.appliedTier
+      return false // the shown world's pose is as it was
+    })
+  }
+
+  /** A world being built off the scene, or built for a draw: its steps, in drawWorld's order, and where it has got to. */
+  type Stage = {
+    model: SceneModel; text: SceneText; all: boolean; ready?: () => void
+    /** The theme and motion it is built in: a build of another is stale (fresh). */
+    theme: Theme; extras: typeof extras; reduced: boolean
+    bank: Bank; steps: Array<{ units: number; run: () => void }>; at: number
+    /** The overview's distance at the first fit (the grid's size) and the points it fitted (overviewBase), for the draw. */
+    dist1: number; base: typeof overviewBase
+    timer: ReturnType<typeof setTimeout> | undefined
+    /** Its shaders' compile under way (compileAsync): three reads its materials until it settles. */
+    compiling: Promise<unknown> | null
+    done: boolean
+  }
+  let stage: Stage | null = null
+  const fresh = (s: Stage): boolean => s.theme === theme && s.extras === extras && s.reduced === reduced
+  /** Set while a world built off the scene is fitted (fitAside): the fit measures it and writes nothing else. */
+  let fittingAside = false
+  /**
+   * The overview fitted to `model` as drawWorld's first fit, the one in use left as it is: the fit stops before the
+   * controls' reach, the stars and the cameras' planes (fitOverviewFrom), and its distance, target and points are put
+   * back. Gives the distance and the points fitted.
+   */
+  function fitAside(model: SceneModel): { dist: number; base: typeof overviewBase } {
+    const was = { dist: overviewDist, base: overviewBase, target: overviewTarget.clone(), pos: overviewPos.clone() }
+    fittingAside = true
+    try {
+      fitOverview(model)
+      return { dist: overviewDist, base: overviewBase }
+    } finally {
+      fittingAside = false
+      overviewDist = was.dist
+      overviewBase = was.base
+      overviewTarget.copy(was.target)
+      overviewPos.copy(was.pos)
+    }
+  }
+  /** drawWorld's build of `s`, in steps: the first fit, the districts, buildings and orbs, the slabs, the lines, the rest. */
+  function stepsOf(s: Stage): Stage['steps'] {
+    const { model, text } = s
+    const steps: Stage['steps'] = [{
+      units: 1,
+      run: () => {
+        // First: the world's scale sizes the lines, packets and fog below.
+        const fit = fitAside(model)
+        s.dist1 = fit.dist
+        s.base = fit.base
+        scale = Math.max(1, Math.sqrt(s.dist1 / PROTO_OVERVIEW))
+        busy = busyness(model.conduits.length)
+        tubeOpacity = clamp(0.38 * busy, MIN_TUBE_OPACITY, 0.38)
+      },
+    }]
+    for (const d of model.districts) steps.push({ units: 1, run: () => buildDistrict(d, text) })
+    // The districts' hex plates, one instanced quad made from the specs the districts above gave.
+    steps.push({
+      units: 1,
+      run: () => {
+        if (plateSpecs.length === 0) return
+        plates = createPlates(plateSpecs.filter((p) => !hiddenDistricts.has(p.id)), look, { heat: HEAT_COLOR, ghost: hex(extras.ghost), fogTint: hex(extras.fogTint) })
+        world.add(plates.mesh)
+      },
+    })
+    // Each step writes the build's own world (it runs in withBank), never the shown one's pose: movePose is told so
+    // (false). A draw that builds counts its new world once, in its own movePose.
+    for (const b of model.buildings) {
+      steps.push({ units: 1 + b.floors, run: () => movePose(() => { buildBuilding(b, hueColor(hueAt(model, b.pos)), text); return false }) })
+    }
+    for (const o of model.orbs) steps.push({ units: 1, run: () => movePose(() => { buildOrb(o, text); return false }) })
+    const heightAt = new Map<string, number>()
+    const idAt = new Map<string, string>()
+    steps.push({
+      units: 1,
+      run: () => {
+        districtOf = districtsOf(model.buildings, model.districts)
+        buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)
+        // What each plate shows of its district from far away (applyTier's uFar): the slab signals.
+        sendPlateSignals()
+        for (const b of model.buildings) { heightAt.set(posKey(b.pos), b.height); idAt.set(posKey(b.pos), b.id) }
+        for (const o of model.orbs) heightAt.set(posKey(o.pos), ORB_R * 2)
+      },
+    })
+    for (const c of model.conduits) {
+      steps.push({ units: STAGE_CONDUIT_UNITS, run: () => movePose(() => { buildConduit(c, heightAt, idAt, text); return false }) })
+    }
+    steps.push({
+      units: 1,
+      run: () => {
+        // At the districts tier a pick sees the slabs, not the buildings hidden under them: only the orbs and
+        // the buildings on no district (ownTier) stand on their own.
+        farPickables = pickables.filter((o) => {
+          const id = o.userData.nodeId
+          return typeof id !== 'string' || nodes.get(id)?.orb === true || !districtOf.has(id)
+        })
+        farPickables.push(...slabMeshes)
+        const lines = (n: NodeRec): number => text.importance[n.id] ?? 0
+        ranked = [...nodes.values()].sort((a, b) => lines(b) - lines(a) || b.height - a.height || (a.id < b.id ? -1 : 1))
+        for (let k = 0; k < 10; k++) {
+          const p = new THREE.Mesh(new THREE.SphereGeometry(0.75 * scale * (1 - k / 12), 16, 12), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1 - k / 10 }))
+          p.visible = false
+          world.add(p)
+          pulseBalls.push(p)
+        }
+        // The selection: a bright ring in the theme's glow colour, which the bloom picks up.
+        selRing = new THREE.Mesh(new THREE.TorusGeometry(4.8, 0.2, 10, 64), new THREE.MeshBasicMaterial({ color: new THREE.Color(theme.glow).multiplyScalar(1.6) }))
+        selRing.rotation.x = Math.PI / 2
+        selRing.visible = false
+        world.add(selRing)
+      },
+    })
+    return steps
+  }
+  function newStage(model: SceneModel, text: SceneText, all: boolean, ready?: () => void): Stage {
+    const s: Stage = { model, text, all, ready, theme, extras, reduced, bank: emptyBank(), steps: [], at: 0, dist1: overviewDist, base: null, timer: undefined, compiling: null, done: false }
+    s.steps = stepsOf(s)
+    return s
+  }
+  /** Starts building `model` off the scene: its first slice in a task of its own. */
+  function startStage(model: SceneModel, text: SceneText, all: boolean, ready?: () => void): void {
+    const s = newStage(model, text, all, ready)
+    stage = s
+    opts.stageWorld?.(s.bank.world)
+    s.timer = setTimeout(() => slice(s), 0)
+  }
+  /** A slice of the build: steps while they fit in its units and its ms (one at least), then the next slice, or the compile. */
+  function slice(s: Stage): void {
+    s.timer = undefined
+    if (stage !== s) return
+    if (!fresh(s)) {
+      // The theme changed under it: started over in the new one.
+      stage = null
+      release(s)
+      startStage(s.model, s.text, s.all, s.ready)
+      return
+    }
+    const cap = opts.stageUnits ?? STAGE_UNITS
+    const most = opts.stageSliceMs ?? STAGE_SLICE_MS
+    const t0 = performance.now()
+    let used = 0
+    try {
+      withBank(s.bank, () => {
+        do {
+          const step = s.steps[s.at++]
+          step.run()
+          used += step.units
+        } while (s.at < s.steps.length && used + s.steps[s.at].units <= cap && performance.now() - t0 < most)
+      })
+    } catch {
+      // A build that fails is dropped and said ready: the draw that follows builds the world itself, and fails as it did.
+      dropStage()
+      s.ready?.()
+      return
+    }
+    opts.stageSlice?.(used)
+    if (s.at < s.steps.length) s.timer = setTimeout(() => slice(s), 0)
+    else compileStage(s)
+  }
+  /**
+   * Compiles the built world's shaders before it is ready, lit and fogged as the scene it joins, with the shown world
+   * hidden (its lamps are not the new one's) and into the target the frame draws the scene to: compileAsync, waited for
+   * at most STAGE_COMPILE_WAIT_MS, or a compile where there is none. Its cost is reported raw (stageCompiled).
+   */
+  function compileStage(s: Stage): void {
+    const finish = (): void => {
+      if (stage !== s || s.done) return
+      clearTimeout(s.timer)
+      s.timer = undefined
+      s.done = true
+      s.ready?.()
+    }
+    const gl = renderer as unknown as {
+      compileAsync?: (o: THREE.Object3D, c: THREE.Camera, t: THREE.Scene) => Promise<unknown>
+      compile?: (o: THREE.Object3D, c: THREE.Camera, t: THREE.Scene) => unknown
+    }
+    const how = typeof gl.compileAsync === 'function' ? 'async' : typeof gl.compile === 'function' ? 'sync' : null
+    if (how === null) { finish(); return }
+    const shown = world.visible
+    const into = composer?.readBuffer ?? null
+    const was = into ? renderer.getRenderTarget() : null
+    let wait: Promise<unknown> | null = null
+    const t0 = performance.now()
+    world.visible = false
+    if (into) renderer.setRenderTarget(into)
+    try {
+      if (how === 'async') wait = (gl.compileAsync as NonNullable<typeof gl.compileAsync>)(s.bank.world, camera, scene)
+      else (gl.compile as NonNullable<typeof gl.compile>)(s.bank.world, camera, scene)
+    } catch {
+      wait = null // left to the first frame, as before
+    } finally {
+      world.visible = shown
+      if (into) renderer.setRenderTarget(was)
+    }
+    opts.stageCompiled?.(how, performance.now() - t0)
+    if (wait === null) { finish(); return }
+    const settled = (): void => {
+      s.compiling = null
+      finish()
+    }
+    s.compiling = wait
+    wait.then(settled, settled)
+    s.timer = setTimeout(finish, STAGE_COMPILE_WAIT_MS)
+  }
+  /**
+   * Frees a build: at once, or, while its shaders compile, once the compile settles (three reads each material's program
+   * until then, and freeing takes it away), or after STAGE_COMPILE_WAIT_MS if it never does.
+   */
+  function release(s: Stage): void {
+    const b = s.bank
+    if (s.compiling === null) { freeBank(b); return }
+    let freed = false
+    const free = (): void => {
+      if (freed) return
+      freed = true
+      freeBank(b)
+    }
+    s.compiling.then(free, free)
+    setTimeout(free, STAGE_COMPILE_WAIT_MS)
+  }
+  function dropStage(): void {
+    const s = stage
+    if (s === null) return
+    stage = null
+    clearTimeout(s.timer)
+    s.timer = undefined
+    release(s)
+  }
+  function prepare(next: { model: SceneModel; text: SceneText; allEdgeLabels: boolean } | null, ready?: () => void): void {
+    if (next === null) { dropStage(); return }
+    const s = stage
+    if (s !== null && s.all === next.allEdgeLabels && fresh(s) && deepEqual(s.model, next.model) && deepEqual(s.text, next.text)) {
+      // The same world asked for again: the build under way, or built, is kept.
+      s.ready = ready
+      if (s.done) ready?.()
+      return
+    }
+    dropStage()
+    startStage(next.model, next.text, next.allEdgeLabels, ready)
+  }
+  /**
+   * The world built off the scene for this draw, finished here if it is not yet; null when there is none (a build of
+   * another world is left for its own draw, a stale one is freed).
+   */
+  function takeStage(model: SceneModel, text: SceneText, all: boolean): Stage | null {
+    const s = stage
+    if (s === null || s.all !== all || !deepEqual(s.model, model) || !deepEqual(s.text, text)) return null
+    stage = null
+    clearTimeout(s.timer)
+    s.timer = undefined
+    if (!fresh(s)) { release(s); return null }
+    if (s.at < s.steps.length) withBank(s.bank, () => { while (s.at < s.steps.length) s.steps[s.at++].run() })
+    return s
+  }
+  /** Builds the world for a draw now, off the scene all the same: the draw swaps it in as it does one built by prepare. */
+  function buildNow(model: SceneModel, text: SceneText, all: boolean): Stage {
+    const s = newStage(model, text, all)
+    try {
+      withBank(s.bank, () => { while (s.at < s.steps.length) s.steps[s.at++].run() })
+    } catch (e) {
+      freeBank(s.bank)
+      throw e
+    }
+    return s
+  }
+  /** Puts the built world `b` in the shown one's place in the scene, and frees the shown one with all it held. */
+  function swapWorld(b: Bank): void {
+    movePose(() => {
+      const old = stash()
+      install(b, false) // counted here, once
+      const at = scene.children.indexOf(old.world)
+      scene.remove(old.world)
+      scene.add(world)
+      if (at >= 0) {
+        scene.children.pop()
+        scene.children.splice(at, 0, world)
+      }
+      withBank(old, clearWorld) // and the hover, pick boxes, batches and tier with it, as clearWorld always did
+      return true
+    })
+  }
 
   function buildDistrict(d: SceneDistrict, text: SceneText): void {
     const g = new THREE.Group()
@@ -1842,6 +2233,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     overviewDist = fit.dist
     overviewTarget.set(fit.target[0], fit.target[1], fit.target[2])
     overviewPos.set(overviewTarget.x + dir[0] * overviewDist, overviewTarget.y + dir[1] * overviewDist, overviewTarget.z + dir[2] * overviewDist)
+    if (fittingAside) return // a world built off the scene is only measured (fitAside): the reach, stars and planes are the shown one's
     // Room to step back from the overview of even a very big world.
     controls.maxDistance = Math.max(420, overviewDist * 1.6)
     // The stars and the far plane go out with the overview. In a very tall, narrow view (a pane 480
@@ -1890,18 +2282,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lastText = text
     allLabels = allEdgeLabels
     changes.settle() // the objects rising or pulsing are about to be freed
-    clearWorld()
+    // The world built off the scene for this draw (prepare), or built now the same way, swapped in whole at the shown
+    // world's place, which is freed (DRAG-RESID option C): the scene is the same either way.
+    const built = takeStage(model, text, allEdgeLabels) ?? buildNow(model, text, allEdgeLabels)
+    swapWorld(built.bank)
     solids = null
-    fitOverview(model) // first: the world's scale sizes the lines, packets and fog below
-    scale = Math.max(1, Math.sqrt(overviewDist / PROTO_OVERVIEW))
-    busy = busyness(model.conduits.length)
-    tubeOpacity = clamp(0.38 * busy, MIN_TUBE_OPACITY, 0.38)
     scene.background = new THREE.Color(theme.background)
     fog.color.set(theme.background)
     bloomStrength = extras.bloom * Math.max(MIN_BLOOM, busy) // a busy city glows less
     if (bloom) bloom.strength = bloomStrength
     if (grid) { scene.remove(grid); grid.geometry.dispose(); ([] as THREE.Material[]).concat(grid.material).forEach((m) => m.dispose()) }
-    const gridSize = Math.max(700, Math.ceil((overviewDist * 4) / 100) * 100)
+    const gridSize = Math.max(700, Math.ceil((built.dist1 * 4) / 100) * 100)
     grid = new THREE.GridHelper(gridSize, gridSize / 5, extras.grid, extras.grid)
     grid.position.y = -1.3
     const gm = grid.material as THREE.Material
@@ -1910,46 +2301,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     grid.renderOrder = BACKDROP_ORDER // shows through the platforms above it
     scene.add(grid)
 
-    for (const d of model.districts) buildDistrict(d, text)
-    if (plateSpecs.length > 0) {
-      plates = createPlates(plateSpecs.filter((p) => !hiddenDistricts.has(p.id)), look, { heat: HEAT_COLOR, ghost: hex(extras.ghost), fogTint: hex(extras.fogTint) })
-      world.add(plates.mesh)
-    }
-    // Again, now the district names are in the page: the fit keeps their measured widths clear.
+    // Again, now the district names are in the page: the fit keeps their measured widths clear (from the points the
+    // build's first fit made of this same world).
+    if (built.base) overviewBase = { ...built.base, model }
     fitOverview(model)
-    for (const b of model.buildings) buildBuilding(b, hueColor(hueAt(model, b.pos)), text)
-    for (const o of model.orbs) buildOrb(o, text)
-    districtOf = districtsOf(model.buildings, model.districts)
-    buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)
-    // What each plate shows of its district from far away (applyTier's uFar): the slab signals.
-    sendPlateSignals()
-    const heightAt = new Map<string, number>()
-    const idAt = new Map<string, string>()
-    for (const b of model.buildings) { heightAt.set(posKey(b.pos), b.height); idAt.set(posKey(b.pos), b.id) }
-    for (const o of model.orbs) heightAt.set(posKey(o.pos), ORB_R * 2)
-    for (const c of model.conduits) buildConduit(c, heightAt, idAt, text)
-    // At the districts tier a pick sees the slabs, not the buildings hidden under them: only the orbs and
-    // the buildings on no district (ownTier) stand on their own.
-    farPickables = pickables.filter((o) => {
-      const id = o.userData.nodeId
-      return typeof id !== 'string' || nodes.get(id)?.orb === true || !districtOf.has(id)
-    })
-    farPickables.push(...slabMeshes)
-    const lines = (n: NodeRec): number => text.importance[n.id] ?? 0
-    ranked = [...nodes.values()].sort((a, b) => lines(b) - lines(a) || b.height - a.height || (a.id < b.id ? -1 : 1))
     placed = new Map()
-
-    for (let k = 0; k < 10; k++) {
-      const s = new THREE.Mesh(new THREE.SphereGeometry(0.75 * scale * (1 - k / 12), 16, 12), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1 - k / 10 }))
-      s.visible = false
-      world.add(s)
-      pulseBalls.push(s)
-    }
-    // The selection: a bright ring in the theme's glow colour, which the bloom picks up.
-    selRing = new THREE.Mesh(new THREE.TorusGeometry(4.8, 0.2, 10, 64), new THREE.MeshBasicMaterial({ color: new THREE.Color(theme.glow).multiplyScalar(1.6) }))
-    selRing.rotation.x = Math.PI / 2
-    selRing.visible = false
-    world.add(selRing)
     if (explodedId !== null && (nodes.get(explodedId)?.orb ?? true)) explodedId = null
     for (const n of nodes.values()) n.exploded = n.id === explodedId && !n.orb
     // After the open building is settled: a building gone from the new world no longer thickens it.
@@ -5075,6 +5431,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     isShown: (id) => { const n = nodes.get(id); return n !== undefined && (n.group.visible || districtOf.has(id)) },
     screenPoint,
     linePoints,
+    prepare,
     drawnCounts: () => {
       // The changes run on the wall clock: one whose time is up is counted done now, not when the next frame
       // comes (a starved frame rate, a 5K view drawn in software, must not hold a finished change open).
@@ -5220,6 +5577,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       controls.removeEventListener('change', onControlChange)
       controls.removeEventListener('end', onControlEnd)
       controls.dispose()
+      dropStage()
       rig.stop()
       stopPulses()
       movePose(clearWorld)
