@@ -38,6 +38,37 @@ describe('e2eLoadGate', () => {
     expect(load).toHaveBeenCalledTimes(1)
   })
 
+  it('shows about:blank while held, so Playwright can finish the page, and the page replaces it on release', async () => {
+    const host: Record<string, unknown> = {}
+    installE2eLoadGate(ON, host, vi.fn())
+    const calls: string[] = []
+    const loadURL = vi.fn((url: string) => { calls.push(url); return Promise.resolve() })
+    loadWhenE2eReleased({ loadURL }, () => calls.push('page'))
+    expect(calls).toEqual(['about:blank'])
+    ;(host[E2E_LOAD_GLOBAL] as () => boolean)()
+    await flush()
+    expect(calls).toEqual(['about:blank', 'page'])
+  })
+
+  it('swallows the blank load the page cuts short', async () => {
+    const host: Record<string, unknown> = {}
+    installE2eLoadGate(ON, host, vi.fn())
+    const load = vi.fn()
+    loadWhenE2eReleased({ loadURL: () => Promise.reject(new Error('ERR_ABORTED')) }, load)
+    ;(host[E2E_LOAD_GLOBAL] as () => boolean)()
+    await flush()
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('never loads about:blank when the switch is off', () => {
+    installE2eLoadGate({ NODE_ENV: 'test' }, {}, vi.fn())
+    const loadURL = vi.fn(() => Promise.resolve())
+    const load = vi.fn()
+    loadWhenE2eReleased({ loadURL }, load)
+    expect(loadURL).not.toHaveBeenCalled()
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
   it('a release sent before the window exists still lets its load through at once', async () => {
     const host: Record<string, unknown> = {}
     installE2eLoadGate(ON, host, vi.fn())

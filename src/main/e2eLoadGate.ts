@@ -8,6 +8,10 @@
  * runner). The spec instead waits for the initialized page, adds the scripts to it, and only then
  * lets it load (e2e/helpers/launch.ts firstWindowWithInitScripts).
  *
+ * The held window shows about:blank meanwhile. Playwright finishes a page only once its window has a
+ * document: a window that has loaded nothing never reaches the spec (firstWindow waited for the
+ * fallback below), and its scripts then came too late again.
+ *
  * So under NODE_ENV=test with TERMPOLIS_E2E_HOLD_LOAD=1, and only then, the window's page loads once
  * the spec calls `globalThis.__termpolisE2eLoad()` in the main process (`app.evaluate`), or
  * E2E_HOLD_FALLBACK_MS after the latch is installed, so a spec that never releases it fails on what
@@ -20,7 +24,7 @@ export const E2E_HOLD_FALLBACK_MS = 30_000
 
 type Host = Record<string, unknown>
 type Timer = (fn: () => void, ms: number) => unknown
-interface Loadable { isDestroyed?: () => boolean }
+interface Loadable { isDestroyed?: () => boolean; loadURL?: (url: string) => Promise<unknown> }
 
 let gate: Promise<void> | null = null
 
@@ -38,9 +42,14 @@ export function installE2eLoadGate(env: NodeJS.ProcessEnv = process.env, host: H
   })
 }
 
-/** Loads the page at once, or, while the latch is installed, once it is released (never into a closed window). */
+/**
+ * Loads the page at once, or, while the latch is installed, about:blank now and the page once it is
+ * released (never into a closed window).
+ */
 export function loadWhenE2eReleased(win: Loadable, load: () => void): void {
   if (!gate) { load(); return }
+  // The page's own load replaces it, so a blank load cut short is expected.
+  win.loadURL?.('about:blank')?.catch?.(() => { /* replaced by the page */ })
   void gate.then(() => { if (!win.isDestroyed?.()) load() })
 }
 
