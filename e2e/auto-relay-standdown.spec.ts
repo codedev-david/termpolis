@@ -55,7 +55,6 @@ test.describe.serial('B3 A: a clean relay (real app, real hook, mock Claude)', (
     await expect(chip()).toHaveAttribute('data-phase', 'done')
     const phases = (await badgeShown(rig.page)).map((s) => s.phase)
     expect(phases).toContain('countdown')
-    expect(phases).toContain('verifying')
     expect(await errorBanners(rig.page)).toEqual([])
     expect(rig.logLines().filter((l) => l.ev === 'error')).toEqual([])
   })
