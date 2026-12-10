@@ -1299,7 +1299,18 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     }, fixtures.find((f) => f.label === 'motion')!.dir)
     // Drawn in software the looping motions are drawn up to SOFTWARE_LOOP_MAX_MS (500 ms) apart: wait for the next one.
     // (This small city costs the GPU about 50 ms a frame, far under SOFTWARE_LOOP_HOLD_MS: its motions are never held.)
-    await expect.poll(async () => (await visual()).ringAngle, { timeout: 5000, message: `no ring turns: ${statuses}` }).toBeGreaterThan(a)
+    // On a fail, what held it: the software pace's hold (loopsHeld) and the frames drawn (G1 48648434158: 2 of 3 red).
+    const pace = async (): Promise<string> => JSON.stringify(await page.evaluate(() => {
+      const d = (window as unknown as { __termpolis_world?: { drawn(): { frames: number; perf: { tier: string }; visual: { loopsHeld: boolean } } } }).__termpolis_world?.drawn()
+      return d ? { frames: d.frames, tier: d.perf.tier, loopsHeld: d.visual.loopsHeld } : null
+    }))
+    const before = await pace()
+    try {
+      await expect.poll(async () => (await visual()).ringAngle, { timeout: 5000, message: `no ring turns: ${statuses}; pace before the poll ${before}` }).toBeGreaterThan(a)
+    } catch (e) {
+      if (e instanceof Error) e.message += `\npace after the poll: ${await pace()}`
+      throw e
+    }
   })
 
   test('bloom, starfield and dust are on', async () => {

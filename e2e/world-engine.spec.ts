@@ -186,13 +186,17 @@ async function motionTwice(): Promise<[Visual, Visual]> {
 
 /**
  * The whole of `drawn().visual` but its rest bookkeeping (framedAt, restAt and restHeld: frame numbers, which every frame
- * drawn moves on by design, not anything the picture shows).
+ * drawn moves on by design, not anything the picture shows) and loopsHeld: the software pace's hold, which follows what
+ * each frame costs the GPU (softwareLoopPace: held past 125 ms twice, free again under 100 ms), not anything the picture
+ * shows (reduced motion stands every looping motion still either way). G1 (48648434158, 48648426124) read it flip on a
+ * runner whose frames crossed those costs between two reads.
  */
 const readVisual = (): Promise<Record<string, unknown>> => page.evaluate(() => {
   const v = { ...((window as unknown as HarnessWindow).__worldTest.drawn().visual as unknown as Record<string, unknown>) }
   delete v.framedAt
   delete v.restAt
   delete v.restHeld
+  delete v.loopsHeld
   return v
 })
 
@@ -772,7 +776,7 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
 // The arrival (look spec §3.8, LOOK-E Task 17): the harness asks for it with ?arrive=1 (as WorldView does on a session's
 // first open), at High (?quality=high: Auto in software starts at Flat, which draws none) with motion allowed (?motion=1).
 // ?arrive=hold stands it 0.8 s in until a click or a key finishes it, so a spec sees it running however slowly software draws.
-type ArrivalWindow = { __worldTest: { drawn(): { arrival: 'running' | 'done'; presented: number; contextLost: boolean }; screenPoint(id: string): { x: number; y: number } | null; setQuality(q: 'high' | 'flat'): void } }
+type ArrivalWindow = { __worldTest: { drawn(): { arrival: 'running' | 'done'; presented: number; contextLost: boolean }; screenPoint(id: string): { x: number; y: number } | null; setQuality(q: 'high' | 'flat'): void; project(id: string): Promise<{ x: number; y: number }> } }
 const arrivalNow = (): Promise<'running' | 'done'> => page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.drawn().arrival)
 /** Opens the harness with `query` and waits for its first presented frame. */
 async function openArriving(query: string): Promise<void> {
@@ -780,16 +784,32 @@ async function openArriving(query: string): Promise<void> {
   await page.waitForSelector('body[data-ready="1"]', { timeout: 30_000 })
   await expect.poll(() => page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.drawn().presented), { timeout: 30_000 }).toBeGreaterThan(0)
 }
-/** The first canvas context's WEBGL_lose_context, the one the renderer draws with. */
+/**
+ * The first canvas context's WEBGL_lose_context, the one the renderer draws with. It is got before the loss and kept for
+ * the restore: a lost context's getExtension answers null (WebGL 1.0 §5.14.14), which G1 read as a restore refused.
+ */
 const loseContext = (lose: boolean): Promise<boolean> => page.evaluate((l) => {
-  const c = document.querySelector('#view canvas') as HTMLCanvasElement
-  const gl = (c.getContext('webgl2') ?? c.getContext('webgl')) as WebGLRenderingContext | null
-  const ext = gl?.getExtension('WEBGL_lose_context')
+  const w = window as unknown as { __arrivalLose?: WEBGL_lose_context | null }
+  if (l) {
+    const c = document.querySelector('#view canvas') as HTMLCanvasElement
+    const gl = (c.getContext('webgl2') ?? c.getContext('webgl')) as WebGLRenderingContext | null
+    w.__arrivalLose = gl?.getExtension('WEBGL_lose_context') ?? null
+  }
+  const ext = w.__arrivalLose
   if (!ext) return false
   if (l) ext.loseContext()
   else ext.restoreContext()
   return true
 }, lose)
+/**
+ * Frames building b1 (the harness's project: a focus, a flight with motion on) and its point that a click picks. The
+ * home view is the districts tier, where a click picks the district the building stands in (G1: screenPoint('b1') was
+ * null there in every copy), so the building is framed first, as every spec that clicks one does.
+ */
+async function b1Point(): Promise<{ x: number; y: number } | null> {
+  await page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.project('b1'))
+  return page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.screenPoint('b1'))
+}
 
 test.describe('the arrival', () => {
   test('the arrival ends by 1.6 s and every layer reaches 1', async () => {
@@ -816,15 +836,16 @@ test.describe('the arrival', () => {
     expect(took.ran, 'the arrival ran').toBe(true)
     expect(took.ms, 'done within 1.6 s of its clock starting, and one software frame').toBeLessThanOrEqual(1600 + 1000)
     // Every layer at 1: drawn whole, the world draws as one never arrived. A pick of the fixture's building works.
-    const pt = await page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.screenPoint('b1'))
-    expect(pt).not.toBeNull()
+    expect(await b1Point()).not.toBeNull()
   })
 
   test('a click during the arrival opens the card and finishes the arrival', async () => {
     await openArriving('motion=1&quality=high&arrive=hold')
     expect(await arrivalNow()).toBe('running')
     // Everything stands at its place from the first frame (only uniforms move): the building is where a click finds it.
-    const pt = await page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.screenPoint('b1'))
+    // Framing it does not finish the arrival (only a click, a key, reduced motion, Flat or a lost context does).
+    const pt = await b1Point()
+    expect(await arrivalNow(), 'a framing leaves the arrival running').toBe('running')
     expect(pt, 'b1 is on screen during the arrival').not.toBeNull()
     await page.mouse.click((pt as { x: number }).x, (pt as { y: number }).y)
     await expect(page.locator('#card')).toBeVisible()
