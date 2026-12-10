@@ -298,6 +298,33 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     await page.locator('.xterm').last().click()
     await expect.poll(() => page.evaluate(() => !!document.activeElement?.classList.contains('xterm-helper-textarea')), { message: 'the terminal to have focus' }).toBe(true)
     const marker = '~#~'
+    type Hooks = { __termpolis_cursor_line?: () => string; __termpolis_terminal_text?: () => string; __termpolis_terminal_size?: () => { cols: number } | null }
+    const until = async (what: string, check: () => Promise<boolean>): Promise<void> => {
+      await expect.poll(check, { message: what, timeout: 10_000 }).toBe(true)
+    }
+    let prompt = ''
+    const settledPrompt = (): Promise<void> => until('a settled prompt', async () => {
+      const now = (await page.evaluate(() => (window as unknown as Hooks).__termpolis_cursor_line?.() ?? '')).trim()
+      const settled = now !== '' && now === prompt
+      prompt = now
+      if (!settled) await page.waitForTimeout(250)
+      return settled
+    })
+    await settledPrompt()
+    const cols = await page.evaluate(() => (window as unknown as Hooks).__termpolis_terminal_size?.()?.cols ?? 0)
+    const room = (): number => Math.min(LINE_KEYS, cols - ((prompt.length + 1) % cols) - marker.length - MARGIN_COLS)
+    // The macOS runner's prompt is its 64-letter host name, the folder and 'runner$' (M1b: 99 of 115 columns): a short
+    // one there, set before the keys are watched (bash reads PS1, zsh PROMPT), so a line holds LINE_KEYS keys.
+    if (room() < WARMUP_KEYS && process.platform !== 'win32') {
+      extra.promptWas = prompt
+      await page.keyboard.type("PS1='$ '; PROMPT='$ '", { delay: 20 })
+      await page.keyboard.press('Enter')
+      prompt = ''
+      await settledPrompt()
+      await until('the short prompt', async () => { await settledPrompt(); return prompt === '$' })
+    }
+    const lineKeys = room()
+    expect(lineKeys, `too little room on the shell line: ${JSON.stringify({ cols, prompt })}`).toBeGreaterThanOrEqual(WARMUP_KEYS)
     // world-view.spec.ts test 5's measure: a capture-phase keydown stamps each letter, a 1 ms poll of the cursor line
     // (or the terminal's text without its newlines) stamps its echo after the marker.
     await page.evaluate((marker) => {
@@ -332,10 +359,6 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
       }
       poll()
     }, marker)
-    type Hooks = { __termpolis_cursor_line?: () => string; __termpolis_terminal_text?: () => string; __termpolis_terminal_size?: () => { cols: number } | null }
-    const until = async (what: string, check: () => Promise<boolean>): Promise<void> => {
-      await expect.poll(check, { message: what, timeout: 10_000 }).toBe(true)
-    }
     const allEchoed = (): Promise<boolean> => page.evaluate(() => (window as unknown as { __echo: { echo: number[] } }).__echo.echo.every((t) => t > 0))
     const markerShown = (): Promise<boolean> => page.evaluate((m) => (window as unknown as { __echoText: () => string }).__echoText().includes(m), marker)
     const clearLine = (): Promise<void> => page.keyboard.press(process.platform === 'win32' ? 'Escape' : 'Control+u')
@@ -347,17 +370,6 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
       await page.keyboard.type(marker, { delay: KEY_GAP_MS })
       await until('the marker', markerShown)
     }
-    let prompt = ''
-    await until('a settled prompt', async () => {
-      const now = (await page.evaluate(() => (window as unknown as Hooks).__termpolis_cursor_line?.() ?? '')).trim()
-      const settled = now !== '' && now === prompt
-      prompt = now
-      if (!settled) await page.waitForTimeout(250)
-      return settled
-    })
-    const cols = await page.evaluate(() => (window as unknown as Hooks).__termpolis_terminal_size?.()?.cols ?? 0)
-    const lineKeys = Math.min(LINE_KEYS, cols - ((prompt.length + 1) % cols) - marker.length - MARGIN_COLS)
-    expect(lineKeys, `too little room on the shell line: ${JSON.stringify({ cols, prompt })}`).toBeGreaterThanOrEqual(WARMUP_KEYS)
     const letters = 'abcdefghijklmnoprstuvwxy'
     let typed = 0
     const typeKeys = async (n: number): Promise<void> => {
