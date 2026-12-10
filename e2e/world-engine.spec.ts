@@ -810,21 +810,106 @@ async function b1Point(): Promise<{ x: number; y: number } | null> {
   await page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.project('b1'))
   return page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.screenPoint('b1'))
 }
+/**
+ * A read of the arrival in the page: when (performance.now, taken before drawn() is called), where (just before a frame
+ * callback runs, just after it returned, or a read between frames), what drawn() said, and the frame callback's number.
+ * `cbAt` is the time the callback itself began (after the read before it).
+ */
+type ArrivalRead = { t: number; at: 'before' | 'after' | 'read'; presented: number; arrival: 'running' | 'done'; cb: number; cbAt?: number }
+/**
+ * Installed before the harness loads (page.addInitScript), and only on a load with ?arrivalclock=1, so every other load
+ * of the page is untouched: each requestAnimationFrame callback is read (drawn()) just before it runs and just after it
+ * returns, into window.__arrivalReads. The renderer draws its frames from these callbacks, so the reads place each
+ * presented frame, and the arrival's start and end, on the page's clock.
+ */
+function arrivalClockProbe(): void {
+  if (new URLSearchParams(location.search).get('arrivalclock') !== '1') return
+  type Reads = { __arrivalReads: ArrivalRead[]; __worldTest?: { drawn(): { presented: number; arrival: 'running' | 'done' } } }
+  const w = window as unknown as Reads
+  const reads: ArrivalRead[] = []
+  w.__arrivalReads = reads
+  const raf = window.requestAnimationFrame.bind(window)
+  let n = 0
+  const look = (at: ArrivalRead['at'], cb: number): ArrivalRead | null => {
+    const t = performance.now()
+    const test = w.__worldTest
+    if (!test || reads.length >= 20_000) return null
+    const d = test.drawn()
+    const r: ArrivalRead = { t, at, presented: d.presented, arrival: d.arrival, cb }
+    reads.push(r)
+    return r
+  }
+  window.requestAnimationFrame = (f: FrameRequestCallback): number => raf((ts) => {
+    const cb = ++n
+    const before = look('before', cb)
+    if (before) before.cbAt = performance.now()
+    try {
+      f(ts)
+    } finally {
+      look('after', cb)
+    }
+  })
+}
+/**
+ * The arrival on its own clock, from the reads. Its clock starts (stepArrival) inside the second frame that draws it,
+ * before that frame's render: no earlier than the callback began (`fromLow`) and no later than it returned (`from`).
+ * drawn() ends an arrival whose time is up (drawnCounts), so every read that says running was taken before from + 1.6 s:
+ * the last one is `lastRunning`, the first read after it that says done is `firstDone`. Measured from `from` (the latest
+ * the clock can have started, so a correct arrival never reads over the bar), the end is `endClockMs` and the gap since
+ * the read before it is `periodBeforeMs`: endClockMs <= 1600 + periodBeforeMs holds exactly when lastRunning - from <= 1.6 s.
+ * `outside`: presented frames seen between callbacks before the clock started, which would misplace the second frame.
+ */
+function arrivalClock(reads: ArrivalRead[]): { found: boolean; fromLow: number; from: number; frame2RenderMs: number; endClockMs: number; periodBeforeMs: number; outside: number; reads: number } {
+  const byCb = new Map<number, { before?: ArrivalRead; after?: ArrivalRead }>()
+  for (const r of reads) {
+    if (r.at === 'read') continue
+    const e = byCb.get(r.cb) ?? {}
+    e[r.at] = r
+    byCb.set(r.cb, e)
+  }
+  // The frames that drew the arrival: callbacks that presented a frame with the arrival running before them.
+  const arriving = [...byCb.values()].filter((e) => e.before && e.after && e.before.arrival === 'running' && e.after.presented > e.before.presented)
+  const none = { found: false, fromLow: 0, from: 0, frame2RenderMs: 0, endClockMs: 0, periodBeforeMs: 0, outside: 0, reads: reads.length }
+  const second = arriving[1]
+  if (!second?.before || !second.after) return none
+  const fromLow = second.before.cbAt ?? second.before.t
+  const from = second.after.t
+  let outside = 0
+  for (let i = 1; i < reads.length && reads[i].t <= from; i++) {
+    const a = reads[i - 1]
+    const b = reads[i]
+    if (b.presented > a.presented && !(a.at === 'before' && b.at === 'after' && a.cb === b.cb)) outside++
+  }
+  const at = reads.findIndex((r) => r === second.after)
+  const doneAt = reads.findIndex((r, i) => i > at && r.arrival === 'done')
+  if (doneAt < 0) return { ...none, fromLow, from, outside }
+  let last = doneAt - 1
+  while (last > at && reads[last].arrival !== 'running') last--
+  if (reads[last].arrival !== 'running') return { ...none, fromLow, from, outside }
+  const firstDone = reads[doneAt].t
+  return { found: true, fromLow, from, frame2RenderMs: from - fromLow, endClockMs: firstDone - from, periodBeforeMs: firstDone - reads[last].t, outside, reads: reads.length }
+}
 
 test.describe('the arrival', () => {
   test('the arrival ends by 1.6 s and every layer reaches 1', async () => {
-    await openArriving('motion=1&quality=high&arrive=1')
+    // Every frame callback is read just before and after it runs (arrivalClockProbe), on this load only.
+    await page.addInitScript(arrivalClockProbe)
+    await openArriving('motion=1&quality=high&arrive=1&arrivalclock=1')
     // Its clock starts on the frame after the first (that one compiles the shaders); from the second frame presented it
     // takes ARRIVAL.end (1.6 s) of wall-clock time, and is read done at once after (drawnCounts ends it on the clock).
-    // Read in the page every 20 ms: when the second frame is presented, and when the arrival is first read done. A read
-    // waits behind a frame drawn in software (one long task), so the bar allows one such frame (1 s) past the 1.6 s.
+    // Read in the page every 20 ms as well: when the second frame is presented, and when the arrival is first read done.
+    // That wall-clock span is recorded, not checked: a read waits behind frames drawn in software (one long task each),
+    // and two of them can sit in it (macOS G1 76cbcb65d: 2775.9 ms). The bar is on the arrival's own clock (below).
     const took = await page.evaluate(() => new Promise<{ ran: boolean; ms: number }>((resolve, reject) => {
-      const t = (window as unknown as ArrivalWindow).__worldTest
+      const w = window as unknown as ArrivalWindow & { __arrivalReads?: ArrivalRead[] }
+      const t = w.__worldTest
       let from: number | null = null
       let ran = false
       const giveUp = performance.now() + 30_000
       const read = (): void => {
+        const at = performance.now()
         const d = t.drawn()
+        w.__arrivalReads?.push({ t: at, at: 'read', presented: d.presented, arrival: d.arrival, cb: 0 })
         if (from === null && d.presented > 1) from = performance.now()
         if (d.arrival === 'running') ran = true
         if (from !== null && d.arrival === 'done') { resolve({ ran, ms: performance.now() - from }); return }
@@ -833,8 +918,12 @@ test.describe('the arrival', () => {
       }
       read()
     }))
+    const clock = arrivalClock(await page.evaluate(() => (window as unknown as { __arrivalReads?: ArrivalRead[] }).__arrivalReads ?? []))
+    console.log('[arrival-clock]', JSON.stringify({ wallClockMs: took.ms, ...clock }))
     expect(took.ran, 'the arrival ran').toBe(true)
-    expect(took.ms, 'done within 1.6 s of its clock starting, and one software frame').toBeLessThanOrEqual(1600 + 1000)
+    expect(clock.outside, 'every frame presented before the clock started came from a frame callback').toBe(0)
+    expect(clock.found, 'the reads place the second frame and the end').toBe(true)
+    expect(clock.endClockMs, 'done on its own clock by 1.6 s and the period of the frame before').toBeLessThanOrEqual(1600 + clock.periodBeforeMs)
     // Every layer at 1: drawn whole, the world draws as one never arrived. A pick of the fixture's building works.
     expect(await b1Point()).not.toBeNull()
   })

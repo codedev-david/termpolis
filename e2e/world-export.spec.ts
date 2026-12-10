@@ -412,6 +412,9 @@ test.describe.serial('Lumopolis export in the real app', () => {
     await page.locator('[data-testid="world-export"]').click()
     await page.locator('[data-testid="world-export-world"]').click()
     await expect(dialog).toBeVisible()
+    // Measured once it shows its info: it opens on 'Reading the world…' and grows when the info lands (macOS G1
+    // 76cbcb65d: spots picked below the short box lay inside the whole one on the second open), as the second open is.
+    await expect(dialog.locator('[data-testid="world-export-size"]')).toBeVisible()
     const box = await dialog.evaluate((d) => {
       const r = d.getBoundingClientRect()
       return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
@@ -443,6 +446,7 @@ test.describe.serial('Lumopolis export in the real app', () => {
     await page.locator('[data-testid="world-export"]').click()
     await page.locator('[data-testid="world-export-world"]').click()
     await expect(dialog).toBeVisible()
+    await expect(dialog.locator('[data-testid="world-export-size"]')).toBeVisible()
     await expect.soft(page.locator('[data-testid="world-pane-scrim"]'), 'a scrim covers the pane').toBeVisible()
     await expect.poll(() => dialog.evaluate((d) => d.contains(document.activeElement)), 'Export took the focus').toBe(true)
     // Real clicks at spots of the pane the dialog leaves uncovered (a part of the 2D map, the Re-layout control or the
