@@ -26,8 +26,13 @@
  * Each run also logs every key as one KEYS line (keyDump below), so a slow key can be read from a CI log: when it was
  * sent, taken and echoed, when Split View was clicked, and the page's long tasks. It only reads clocks the test
  * already handles and a passive long-task observer: no frame loop, no extra timer, and the keys go out as before.
+ *
+ * Before the app quits, the spec prints the app's launch warm-up line (OF-25: the models load once the launch has settled
+ * and typing pauses, src/main/launchWarmup.ts) from the app log in its profile, waiting for it at most WARMUP_WAIT_MS
+ * from launch, so a CI log shows when the warm-up finished on that runner. It asserts nothing about it.
  */
 import fs from 'fs'
+import path from 'path'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
@@ -65,13 +70,34 @@ test.beforeAll(async () => {
   ensureE2eBuild()
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
+  launchedAt = Date.now()
   const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
 })
 
+/** How long after launch the spec waits for the warm-up line: its cap (WARM_MAX_WAIT_MS, 60 s) plus the steps' run. */
+const WARMUP_WAIT_MS = 90_000
+const WARMUP_LINE = 'launch warm-up done'
+let launchedAt = 0
+
+/** The app log's launch warm-up line, waited for until WARMUP_WAIT_MS after launch; printed, never asserted. */
+async function printWarmupLine(): Promise<void> {
+  const file = path.join(userDataDir, 'app.log')
+  const read = (): string | undefined => {
+    try { return fs.readFileSync(file, 'utf8').split(/\r?\n/).find((l) => l.includes(WARMUP_LINE)) } catch { return undefined }
+  }
+  let line = read()
+  while (!line && Date.now() - launchedAt < WARMUP_WAIT_MS) {
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    line = read()
+  }
+  console.log(`[OF-25 warm-up] ${line ?? `no "${WARMUP_LINE}" line in ${file} within ${WARMUP_WAIT_MS} ms of launch`}`)
+}
+
 test.afterAll(async () => {
+  if (app && userDataDir) await printWarmupLine().catch(() => {})
   await quitApp(app)
   removeDirs([userDataDir, project, home])
 })
