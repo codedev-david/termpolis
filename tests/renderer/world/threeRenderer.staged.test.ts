@@ -393,6 +393,15 @@ const wide = (): SceneModel => ({
 })
 const IDS = ['a', 'b', 'c', 'x', 'e1', 'e2']
 /** A fingerprint of plain data, numbers to four places. */
+/**
+ * A scenario's fingerprint as fb7ec511d could draw it: without the arrival's per-vertex start (aArrive, look spec §3.8,
+ * LOOK-E T17), the one attribute added since. Everything else is pinned as it was; the comparison of a staged build with
+ * one made at once (toEqual above) still covers aArrive, and arrival.test.ts its values.
+ */
+const asBefore = (all: { scene: unknown; seen: unknown }): unknown => {
+  const scene = all.scene as { objs: Array<{ geo: { attrs: Array<[string, unknown]> } | null }> }
+  return { ...all, scene: { ...scene, objs: scene.objs.map((o) => (o.geo ? { ...o, geo: { ...o.geo, attrs: o.geo.attrs.filter(([k]) => k !== 'aArrive') } } : o)) } }
+}
 const digestOf = (v: unknown): string => createHash('sha1').update(JSON.stringify(v, (_k, x) => (typeof x === 'number' ? Math.round(x * 1e4) / 1e4 : x))).digest('hex')
 /** What a viewer can ask of the drawn world (picks, visible ids, screen and line points) at the overview and at the districts tier, and the camera's planes and the stars. */
 function observed(r: ThreeRenderer, w: number, hgt: number): unknown {
@@ -409,7 +418,7 @@ function observed(r: ThreeRenderer, w: number, hgt: number): unknown {
   return { overview, far, cam: [cam.far, cam.near, cam.aspect, cam.position.toArray()], stars: stars ? stars.scale.toArray() : null }
 }
 /** `model` drawn once the view has been resized through `sizes`, built off the scene first (the resizes come after it is ready) or at the draw. */
-function scenario(model: () => SceneModel, sizes: Array<[number, number]>, staged: boolean, stageWorld?: (g: THREE.Group) => void): { all: unknown; r: ThreeRenderer } {
+function scenario(model: () => SceneModel, sizes: Array<[number, number]>, staged: boolean, stageWorld?: (g: THREE.Group) => void): { all: { scene: unknown; seen: unknown }; r: ThreeRenderer } {
   const again = seeded()
   const r = made({ stageUnits: 3, stageWorld })
   again()
@@ -557,8 +566,8 @@ describe('the scene a staged build gives is the one the draw gave before it', ()
         const staged = scenario(model, size, true)
         staged.r.dispose()
         expect(staged.all, name).toEqual(once.all)
-        expect(digestOf(once.all), `${name}, drawn at once, as before`).toBe(IN_PLACE[name])
-        expect(digestOf(staged.all), `${name}, built off the scene`).toBe(IN_PLACE[name])
+        expect(digestOf(asBefore(once.all)), `${name}, drawn at once, as before`).toBe(IN_PLACE[name])
+        expect(digestOf(asBefore(staged.all)), `${name}, built off the scene`).toBe(IN_PLACE[name])
       }
     } finally {
       vi.useRealTimers()
