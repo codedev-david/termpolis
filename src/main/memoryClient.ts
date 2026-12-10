@@ -714,6 +714,7 @@ async function spawnAndInit(opts: SpawnOptions = {}): Promise<void> {
         return
       }
       if (msg?.kind === 'drained') { if (draining?.from === t) draining.end('drained'); return }
+      if ((msg as { kind?: string })?.kind === 'of25') { of25Reply?.(msg); of25Reply = null; return }
       onChildMessage(msg)
     })
     t.onExit((code) => {
@@ -972,6 +973,16 @@ async function call<T>(fn: string, args: unknown[] = [], route: CallRoute = {}):
 
 /** @internal test-only: send any host fn through the client's call path (the change boundary included). */
 export const _callForTests = (fn: string, args: unknown[] = []): Promise<unknown> => call(fn, args)
+
+/** OF25-DIAG (never lands): the host's own record (memoryHost of25), asked for by the gpu-stuck spec; null after 3 s. */
+let of25Reply: ((m: unknown) => void) | null = null
+;(globalThis as unknown as { __of25hostDump?: () => Promise<unknown> }).__of25hostDump = () => new Promise((resolve) => {
+  const t = transport
+  if (!t || mode !== 'host') { resolve(null); return }
+  of25Reply = resolve
+  setTimeout(() => resolve(null), 3000)
+  try { t.postMessage({ kind: 'of25dump' } as unknown as HostRequest) } catch { resolve(null) }
+})
 
 /** OF25-DIAG (never lands): every memory call's name, start and end (epoch ms), the last 4000, for the gpu-stuck spec. */
 async function callRaw<T>(fn: string, args: unknown[] = [], route: CallRoute = {}): Promise<T> {

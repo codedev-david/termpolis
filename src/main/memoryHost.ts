@@ -58,6 +58,8 @@ import { createRerankWorkerTransport } from './rerankWorker'
 import { setWorkerSpawner, runAsBackgroundEmbeds } from './localEmbedder'
 import { createWorkerTransport } from './embedWorker'
 import { offMainFiles } from './offMainFiles'
+import { of25Wrap, of25Now, of25Stamps } from './of25Stamp'
+import { performance as nodePerf } from 'perf_hooks'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
 // Discriminated on `kind` rather than "the first message is init, the rest are calls" — an ordering
@@ -428,6 +430,7 @@ export async function handleCall(msg: HostCallMsg): Promise<HostResponse> {
     // and main logs its late outcome by name and fires the change boundary again for a changing call (memoryClient).
     if (msg.lane === 'interactive') release = await lane.enter('interactive')
     else if (msg.lane === 'background' || !LANE_FREE_CALLS.has(msg.fn)) release = await lane.enter('background', ctl?.signal)
+    of25.entered.set(msg.id, of25Now())
     if (ctl?.signal.aborted) throw abortError()
     const args = argsWithSignal(msg.fn, Array.isArray(msg.args) ? msg.args : [], ctl?.signal)
     const run = async (): Promise<unknown> => await (handler as (...a: unknown[]) => unknown)(...args)
@@ -459,7 +462,9 @@ export function handleInit(msg: HostInitMsg): HostResponse {
     // right: the client then falls back to in-process rather than serving an "empty" store that is
     // really a fully populated ENCRYPTED one we simply cannot read.
     const encKey = msg.encKeyB64 ? Buffer.from(msg.encKeyB64, 'base64') : null
+    of25Wrap('init:initSwarmMemory', () => {
     initSwarmMemory(msg.userDataPath, { syncDir: msg.syncDir ?? null, encKey, readKeys: readKeysOf(msg.readKeysB64), keyProblem: msg.keyProblem })
+    })
     // Main minted this key on THIS launch, so the shard on disk is still plaintext: initSwarmMemory
     // read it fine (plaintext and ciphertext lines coexist) but maybeAutoEncrypt() early-returned
     // with a key already set, so nothing rewrote it. Do that one-time rewrite now — it is precisely
@@ -470,12 +475,16 @@ export function handleInit(msg: HostInitMsg): HostResponse {
     // brain onto the main thread over a rewrite that is safe to skip. A LOCKED store refuses it too —
     // its log isn't the plaintext this was meant for.
     if (encKey && msg.encKeyMinted) {
+      of25Wrap('init:adoptEncryptionKey', () => {
       try { adoptEncryptionKey(encKey) } catch { /* a failed rewrite is recorded by the store; see above */ }
+      })
     }
     initialised = true
     // After the store is up. The model itself is not loaded here: the app's launch warm-up (or, for a respawn,
     // memoryClient's warmLateHost) calls warmRerank once typing is quiet (OF-25).
+    of25Wrap('init:setRerankSearch', () => {
     setRerankSearch(msg.rerank === true, false)
+    })
     return { kind: 'ready', pid: process.pid, entries: memoryCount() }
   } catch (err) {
     initialised = false
@@ -484,8 +493,33 @@ export function handleInit(msg: HostInitMsg): HostResponse {
 }
 
 /** Route one inbound message. Exported so the unit suite can drive the child half without a fork. */
+/** OF25-DIAG (never lands): every message the host took (kind, fn, lane, received, lane entered, answered; epoch ms), the
+ *  host's CPU (all threads, % of one core) and its main thread's event-loop use every 100 ms for its first 20 s, with the
+ *  fns running at each sample, and the named spans (of25Stamp). Main asks for it with { kind: 'of25dump' }. */
+const of25 = {
+  msgs: [] as [string, string, string, number, number, number][],
+  cpu: [] as [number, number, number, string][],
+  entered: new Map<number, number>(),
+  live: new Map<number, string>(),
+}
+
 export async function handleMessage(msg: HostRequest): Promise<HostResponse | null> {
   if (!msg || typeof msg !== 'object') return null
+  if ((msg as { kind: string }).kind === 'of25dump') {
+    return { kind: 'of25', t0: performance.timeOrigin, msgs: of25.msgs.slice(), cpu: of25.cpu.slice(), stamps: of25Stamps() } as unknown as HostResponse
+  }
+  const recv = of25Now()
+  const id = msg.kind === 'call' ? msg.id : -1
+  if (id >= 0) of25.live.set(id, (msg as HostCallMsg).fn)
+  try { return await handleMessageOf25(msg) } finally {
+    of25.live.delete(id)
+    if (of25.msgs.length >= 4000) of25.msgs.shift()
+    of25.msgs.push([msg.kind, msg.kind === 'call' ? String(msg.fn) : '', msg.kind === 'call' ? String(msg.lane ?? '') : '', recv, of25.entered.get(id) ?? recv, of25Now()])
+    of25.entered.delete(id)
+  }
+}
+
+async function handleMessageOf25(msg: HostRequest): Promise<HostResponse | null> {
   if (msg.kind === 'init') return handleInit(msg)
   if (msg.kind === 'call') {
     const call = handleCall(msg)
@@ -569,6 +603,22 @@ if (parentPort) {
     console.error('[memory host] unhandled rejection:', reason)
     process.exit(1)
   })
+  {
+    // OF25-DIAG (never lands): the host's own CPU and event-loop use, 100 ms apart, for its first 20 s.
+    let lastCpu = process.cpuUsage()
+    let lastElu = nodePerf.eventLoopUtilization()
+    let lastT = of25Now()
+    const born = lastT
+    const timer = setInterval(() => {
+      const t = of25Now()
+      const c = process.cpuUsage(lastCpu)
+      const e = nodePerf.eventLoopUtilization(lastElu)
+      of25.cpu.push([t, Math.round(((c.user + c.system) / 10) / (t - lastT)), Math.round(e.utilization * 100), [...of25.live.values()].join('|')])
+      lastCpu = process.cpuUsage(); lastElu = nodePerf.eventLoopUtilization(); lastT = t
+      if (t - born > 20_000) clearInterval(timer)
+    }, 100)
+    timer.unref?.()
+  }
   parentPort.on('message', (e) => {
     void (async () => {
       try {

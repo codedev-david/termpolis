@@ -32,6 +32,7 @@ import { abortError } from './hostLane'
 import { offMainFiles } from './offMainFiles'
 import type { CodeRef } from './codeGraph'
 import type { WeaveEntry, WeaveNeighbour } from './mnemeWeave'
+import { of25Wrap } from './of25Stamp'
 
 // Shared swarm memory — a lightweight RAG layer so agents can write facts,
 // decisions, and hand-offs once and have other agents retrieve them later
@@ -589,7 +590,9 @@ function ownLogKeyMismatch(ownFiles: string[], seen: Map<string, { enc: number; 
 // Rebuild the hot window from a set of shard files: union of adds, minus
 // tombstones (deleted ids + clear epoch), deduped by id and content-hash,
 // newest-maxEntries kept. Order-independent → safe to merge any device set.
-function reloadFrom(paths: string[]): void {
+/** OF25-DIAG (never lands): timed wrapper. */
+function reloadFrom(...a: Parameters<typeof reloadFrom__of25>): ReturnType<typeof reloadFrom__of25> { return of25Wrap('reloadFrom', () => reloadFrom__of25(...a)) }
+function reloadFrom__of25(paths: string[]): void {
   reloadFromImpl(paths) // 464 MB read + 108k decrypts, all synchronous
 }
 
@@ -1900,7 +1903,9 @@ export async function memoryBackfillVectors(max = 200): Promise<number> {
 //              cut its memory 4.8x and its build time by ~0). It now builds in the BACKGROUND,
 //              yielding to the event loop, so the main thread keeps echoing keystrokes while it
 //              runs. Searches that need it await it; nothing else does.
-function rebuildVectorIndex(): void {
+/** OF25-DIAG (never lands): timed wrapper. */
+function rebuildVectorIndex(...a: Parameters<typeof rebuildVectorIndex__of25>): ReturnType<typeof rebuildVectorIndex__of25> { return of25Wrap('rebuildVectorIndex', () => rebuildVectorIndex__of25(...a)) }
+function rebuildVectorIndex__of25(): void {
   buildGen++ // F34: invalidate any in-flight HNSW build — the store rows it indexes are about to change
   vectorStore = newVectorStore()
   rowToEntry.clear()
@@ -1945,7 +1950,9 @@ export function _vectorStoreSizeForTests(): number { return vectorStore.size }
 // fallback until `hnsw` is set. The build yields on a frame budget so it never
 // freezes the UI, and only ONE build runs at a time. Small stores (tests) finish
 // the build synchronously before the first yield, so callers see the graph at once.
-async function ensureHnsw(): Promise<void> {
+/** OF25-DIAG (never lands): timed wrapper. */
+function ensureHnsw(...a: Parameters<typeof ensureHnsw__of25>): ReturnType<typeof ensureHnsw__of25> { return of25Wrap('ensureHnsw', () => ensureHnsw__of25(...a)) }
+async function ensureHnsw__of25(): Promise<void> {
   if (vectorStore.size < hnswThreshold) { hnsw = null; hnswStale = false; return }
   if (hnsw && !hnswStale) return
   if (hnswBuilding) return // a build is already in flight → search uses brute-force meanwhile
@@ -1998,7 +2005,9 @@ function entriesFingerprint(): string {
   return h.digest('hex')
 }
 
-function loadPersistedHnsw(): HnswIndex | null {
+/** OF25-DIAG (never lands): timed wrapper. */
+function loadPersistedHnsw(...a: Parameters<typeof loadPersistedHnsw__of25>): ReturnType<typeof loadPersistedHnsw__of25> { return of25Wrap('loadPersistedHnsw', () => loadPersistedHnsw__of25(...a)) }
+function loadPersistedHnsw__of25(): HnswIndex | null {
   const p = hnswFile()
   if (!p) return null
   try {
@@ -2016,7 +2025,9 @@ function loadPersistedHnsw(): HnswIndex | null {
 // Runs on the background indexer's timer — i.e. on a CADENCE, against a live app. A multi-MB
 // JSON.stringify of the whole graph plus a sha1 over every entry id, all in one synchronous
 // statement, is exactly the shape of a freeze that shows up "randomly" every couple of minutes.
-function savePersistedHnsw(): void {
+/** OF25-DIAG (never lands): timed wrapper. */
+function savePersistedHnsw(...a: Parameters<typeof savePersistedHnsw__of25>): ReturnType<typeof savePersistedHnsw__of25> { return of25Wrap('savePersistedHnsw', () => savePersistedHnsw__of25(...a)) }
+function savePersistedHnsw__of25(): void {
   const p = hnswFile()
   // LOCKED: the graph over a hot window missing everything we can't decrypt must not replace the
   // persisted one built over the whole brain.
@@ -3404,7 +3415,9 @@ export async function warmProbeEmbeddings(): Promise<boolean> {
 }
 
 /** Re-read all shards to pick up entries synced from other devices. No-op when local-only. */
-export function reloadMemoryFromSync(): void {
+/** OF25-DIAG (never lands): timed wrapper. */
+export function reloadMemoryFromSync(...a: Parameters<typeof reloadMemoryFromSync__of25>): ReturnType<typeof reloadMemoryFromSync__of25> { return of25Wrap('reloadMemoryFromSync', () => reloadMemoryFromSync__of25(...a)) }
+function reloadMemoryFromSync__of25(): void {
   if (!syncDir) return
   reloadFrom(shardFiles())
 }

@@ -328,7 +328,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       d.stop()
       return { origin: performance.timeOrigin, loaf: d.loaf, evt: d.evt, cores: navigator.hardwareConcurrency }
     })
-    const md = await app.evaluate(({ app: eapp }) => {
+    const md = await app.evaluate(async ({ app: eapp }) => {
       const s = (globalThis as unknown as { __of25: { writes: number[]; out: [number, number][]; cpu: [number, string][]; stop: () => void } }).__of25
       s.stop()
       // The model folder as the app's own process sees it (cwd/resources/models, where localEmbedder and
@@ -344,7 +344,11 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       const calls = ((globalThis as unknown as { __of25calls?: [string, number, number, string][] }).__of25calls ?? []).slice()
       // OF25-DIAG: which pid is which app process, so the runner sampler's pids get the app's own names.
       const pids = eapp.getAppMetrics().map((m) => [m.pid, `${m.type}${m.name ? ':' + m.name : ''}`] as [number, string])
-      return { writes: s.writes, out: s.out, cpu: s.cpu, models, calls, pids }
+      // OF25-DIAG: the memory host's own record (its messages, CPU every 100 ms, named spans), asked for after the burst.
+      type HostDump = { t0: number; msgs: [string, string, string, number, number, number][]; cpu: [number, number, number, string][]; stamps: [string, number, number][] } | null
+      const dumpFn = (globalThis as unknown as { __of25hostDump?: () => Promise<HostDump> }).__of25hostDump
+      const host: HostDump = dumpFn ? await dumpFn() : null
+      return { writes: s.writes, out: s.out, cpu: s.cpu, models, calls, pids, host }
     })
     const rel = (t: number): number => Math.round((t - pd.origin) * 10) / 10
     const r1 = (x: number): number => Math.round(x * 10) / 10
@@ -359,6 +363,12 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       // OF25-DIAG: every memory call main made since launch (name, start, end in page ms, outcome:mode).
       calls: md.calls.map(([fn, a, b, how]) => [fn, rel(a), rel(b), how]),
       pids: md.pids,
+      host: md.host && {
+        t0: rel(md.host.t0),
+        msgs: md.host.msgs.map(([k, fn, lane, a, b, c]) => [k, fn, lane, rel(a), rel(b), rel(c)]),
+        cpu: md.host.cpu.map(([t, c, e, live]) => [rel(t), c, e, live]),
+        stamps: md.host.stamps.map(([n, a, b]) => [n, rel(a), rel(b)]),
+      },
     })}`)
     if (runner) {
       for (const [k, v] of [['PS0', runner.ps0], ['PS1', runner.ps1]] as const) console.log(`[typing while the probe is pending] OF25RUNNER ${k} ${JSON.stringify(v)}`)
