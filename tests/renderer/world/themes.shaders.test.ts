@@ -294,7 +294,7 @@ describe('themes, section 4: Shaders', () => {
     expect(SLAB_FRAG).toContain('mix(1.0, uWire, wire)')
     expect(SLAB_FRAG).toContain('mix(1.0, uFade, fading)')
     // No per-slab flicker (look spec §7): the scan lines and the sweep run on world height and time alone.
-    expect(SLAB_FRAG).toContain('sin(vY * 6.5 - uTime * 2.2)')
+    expect(SLAB_FRAG).toContain(`sin(vY * 6.5 - uTime * HOLO_TAU * ${glf(MOTION_HZ.slabScan)})`)
     expect(SLAB_FRAG).not.toMatch(/fract\(sin|hash|rand/)
   })
 
