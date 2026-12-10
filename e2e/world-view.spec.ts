@@ -77,6 +77,129 @@ test.afterEach(async ({}, testInfo) => {
   console.log(`[typing while compiling, echo] status=${testInfo.status} ${out}`)
 })
 
+/**
+ * OF24-PS (diagnostic, macOS CI runners only): which processes use the runner's CPU while test 5 runs. Over 195
+ * macOS executions the red ones had the whole machine busier during the compiles (median 278% of 300% against 247%)
+ * while Electron's own share was not higher, so the extra load is outside the app. A `ps` every 250 ms (cumulative
+ * CPU time per process, differenced) names it. Printed on every run, after the timed window, never throwing.
+ */
+type PsRow = { ppid: number; comm: string; cpu: number }
+type PsSample = { t: number; took: number; rows: Map<number, PsRow>; idle: number; total: number }
+let psSampler: { samples: PsSample[]; start: string; stop: () => Promise<string> } | null = null
+const psRun = (args: string[]): Promise<string> =>
+  new Promise((resolve) => {
+    ;(require('child_process') as typeof import('child_process')).execFile('ps', args, { encoding: 'utf8', timeout: 2_000, maxBuffer: 8 << 20 }, (e, out) => resolve(e ? `ps error ${String(e).split('\n')[0]}` : out))
+  })
+const psCpuSeconds = (s: string): number => s.split(':').reduce((a, x) => a * 60 + Number(x), 0)
+const psParse = (out: string): Map<number, PsRow> => {
+  const m = new Map<number, PsRow>()
+  for (const line of out.split('\n')) {
+    const x = /^\s*(\d+)\s+(\d+)\s+([\d:.]+)\s+(.*)$/.exec(line)
+    if (x) m.set(Number(x[1]), { ppid: Number(x[2]), cpu: psCpuSeconds(x[3]), comm: x[4].trim().split('/').pop()!.slice(0, 40) })
+  }
+  return m
+}
+const machineTicks = (): [number, number] =>
+  (require('os') as typeof import('os')).cpus().reduce<[number, number]>((a, c) => { const t = c.times; return [a[0] + t.idle, a[1] + t.user + t.nice + t.sys + t.idle + t.irq] }, [0, 0])
+// eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+test.beforeEach(async ({}, testInfo) => {
+  psSampler = null
+  if (!testInfo.title.startsWith(TYPING_TEST) || process.platform !== 'darwin' || process.env.GITHUB_ACTIONS !== 'true') return
+  const samples: PsSample[] = []
+  const start = await psRun(['-A', '-r', '-o', 'pid,ppid,pcpu,rss,comm'])
+  let busy = false
+  let stopped = false
+  const take = async (): Promise<void> => {
+    if (busy || stopped) return
+    busy = true
+    const t0 = performance.timeOrigin + performance.now()
+    const out = await psRun(['-A', '-o', 'pid=,ppid=,time=,comm='])
+    const t1 = performance.timeOrigin + performance.now()
+    const [idle, total] = machineTicks()
+    if (!out.startsWith('ps error')) samples.push({ t: (t0 + t1) / 2, took: t1 - t0, rows: psParse(out), idle, total })
+    busy = false
+  }
+  await take()
+  const tick = setInterval(() => { void take() }, 250)
+  tick.unref()
+  psSampler = {
+    samples,
+    start,
+    stop: async () => { stopped = true; clearInterval(tick); return psRun(['-A', '-r', '-o', 'pid,ppid,pcpu,rss,comm']) },
+  }
+})
+// eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+test.afterEach(async ({}, testInfo) => {
+  if (!testInfo.title.startsWith(TYPING_TEST) || !psSampler) return
+  const sampler = psSampler
+  psSampler = null
+  try {
+    const end = await sampler.stop()
+    const head = (s: string): string => s.split('\n').slice(0, 13).map((l) => l.trim().replace(/\s+/g, ' ')).join(' | ')
+    // The compile windows as epoch ms (the page's timeOrigin + its runs), bounded to 5 s; none if the page is gone.
+    const read = page
+      .evaluate(() => {
+        const s = (window as unknown as { __echo?: { runs: { start: number; end: number }[] } }).__echo
+        return { origin: performance.timeOrigin, runs: s ? s.runs : [] }
+      })
+      .catch(() => ({ origin: 0, runs: [] as { start: number; end: number }[] }))
+    const got = await Promise.race([read, new Promise<{ origin: number; runs: { start: number; end: number }[] }>((resolve) => setTimeout(() => resolve({ origin: 0, runs: [] }), 5_000))])
+    const runs = got.runs.map((r) => [got.origin + r.start, got.origin + (r.end || r.start)] as [number, number])
+    let appPid = -1
+    try { appPid = app?.process()?.pid ?? -1 } catch { appPid = -1 }
+    const cores = (require('os') as typeof import('os')).cpus().length
+    const s = sampler.samples
+    // The app's process tree (by ppid, from every sample) and this Playwright worker.
+    const parent = new Map<number, number>()
+    for (const x of s) for (const [pid, r] of x.rows) parent.set(pid, r.ppid)
+    const inTree = (pid: number): boolean => { for (let p = pid, n = 0; p > 1 && n < 50; p = parent.get(p) ?? 0, n++) if (p === appPid) return true; return false }
+    const group = (pid: number): string => (pid === process.pid ? 'worker' : inTree(pid) ? 'app' : 'other')
+    type Agg = { wall: number; machine: number; byPid: Map<number, number>; comm: Map<number, string>; took: number[] }
+    const agg = (): Agg => ({ wall: 0, machine: 0, byPid: new Map(), comm: new Map(), took: [] })
+    const during = agg()
+    const outside = agg()
+    const windows: { t: number; dt: number; top: [number, number][] }[] = []
+    for (let i = 1; i < s.length; i++) {
+      const a = s[i - 1]
+      const b = s[i]
+      const dt = (b.t - a.t) / 1000
+      if (dt <= 0) continue
+      const mid = (a.t + b.t) / 2
+      const g = runs.some(([x, y]) => mid >= x && mid < y) ? during : outside
+      g.wall += dt
+      g.took.push(b.took)
+      const dTotal = b.total - a.total
+      g.machine += dTotal > 0 ? (1 - (b.idle - a.idle) / dTotal) * cores * dt : 0
+      const top: [number, number][] = []
+      for (const [pid, r] of b.rows) {
+        const d = r.cpu - (a.rows.get(pid)?.cpu ?? (a.rows.size ? 0 : r.cpu))
+        if (d <= 0) continue
+        g.byPid.set(pid, (g.byPid.get(pid) ?? 0) + d)
+        g.comm.set(pid, r.comm)
+        if (group(pid) === 'other') top.push([pid, d / dt])
+      }
+      if (g === during) windows.push({ t: mid, dt, top: top.sort((p, q) => q[1] - p[1]).slice(0, 4) })
+    }
+    const pct = (sec: number, wall: number): string => `${wall > 0 ? Math.round((100 * sec) / wall) : 0}%`
+    const name = (g: Agg, pid: number): string => `${g.comm.get(pid) ?? '?'}(${pid})`
+    const report = (g: Agg): string => {
+      const sums: Record<string, number> = { app: 0, worker: 0, other: 0 }
+      for (const [pid, sec] of g.byPid) sums[group(pid)] += sec
+      const others = [...g.byPid].filter(([pid]) => group(pid) === 'other').sort((p, q) => q[1] - p[1]).slice(0, 10)
+      const tk = g.took.slice().sort((p, q) => p - q)
+      const seen = sums.app + sums.worker + sums.other
+      return `${g.took.length} intervals over ${g.wall.toFixed(1)} s (ps took p50 ${tk.length ? tk[Math.floor(tk.length / 2)].toFixed(0) : '-'} ms): machine ${pct(g.machine, g.wall)} of ${cores * 100}%, app tree ${pct(sums.app, g.wall)}, Playwright worker ${pct(sums.worker, g.wall)}, others ${pct(sums.other, g.wall)}, not seen by ps ${pct(Math.max(0, g.machine - seen), g.wall)}; top others: ${others.map(([pid, sec]) => `${name(g, pid)} ${pct(sec, g.wall)}`).join(', ') || 'none'}`
+    }
+    const busiest = windows.map((w) => ({ ...w, sum: w.top.reduce((a, x) => a + x[1], 0) })).sort((p, q) => q.sum - p.sum).slice(0, 4)
+    console.log(`[typing while compiling, ps] status=${testInfo.status} app pid ${appPid}, worker pid ${process.pid}, ${s.length} samples, ${runs.length} compiles; during compiles ${report(during)}; with none running ${report(outside)}`)
+    console.log(`[typing while compiling, ps] busiest others during compiles: ${busiest.map((w) => `t${runs.length ? `+${((w.t - runs[0][0]) / 1000).toFixed(2)}s` : ''} ${w.top.map(([pid, c]) => `${during.comm.get(pid) ?? '?'}(${pid}) ${Math.round(100 * c)}%`).join(' ')}`).join(' || ') || 'none'}`)
+    console.log(`[typing while compiling, ps] at start: ${head(sampler.start)}`)
+    console.log(`[typing while compiling, ps] at end: ${head(end)}`)
+  } catch (e) {
+    console.log(`[typing while compiling, ps] report failed: ${String(e).split('\n')[0]}`)
+  }
+})
+
 let app: ElectronApplication
 let page: Page
 let userDataDir: string
