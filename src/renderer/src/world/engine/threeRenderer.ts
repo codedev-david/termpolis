@@ -2008,7 +2008,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const r = thick ? 4 : 5
       s.position.set(Math.cos(a) * r, h * 0.5 + Math.random() * 3, Math.sin(a) * r)
       s.scale.setScalar((thick ? 7 : 5) + Math.random() * (thick ? 4 : 2))
-      s.userData = { a, r, y: s.position.y, sp: 0.1 + Math.random() * 0.15 }
+      s.userData = { a, r, y: s.position.y, sp: Math.PI * 2 * MOTION_HZ.fogTurn * (1 + Math.random() * 1.5) }
       n.group.add(s)
       fogSprites.push(s)
       made.push(s)
@@ -2280,7 +2280,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const t = reduced ? (i + 0.5) / count : Math.random()
       s.position.copy(curve.getPoint(t))
       world.add(s)
-      rec.packets.push({ s, t, sp: (c.dashed ? 0.06 : 0.11) * (0.75 + Math.random() * 0.5) })
+      rec.packets.push({ s, t, sp: (c.dashed ? MOTION_HZ.packetLapDashed : MOTION_HZ.packetLap) * (0.75 + Math.random() * 0.5) })
     }
     const el = document.createElement('div')
     el.className = 'lw-edge'
@@ -5311,7 +5311,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         for (const d of n.flow.dots) {
           d.visible = on
           if (on) {
-            d.userData.t = (d.userData.t + mdt * 0.35) % 1
+            d.userData.t = (d.userData.t + mdt * MOTION_HZ.flowDots) % 1
             d.position.y = n.flow.y0 + (n.flow.y1 - n.flow.y0) * d.userData.t
           }
         }
@@ -5322,14 +5322,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // it draws them at the pace softwareLoopPace sets: see animate).
     // The stage's dust, its arcs, shafts and beams where the tier's marks move them, and its sweep while the world works.
     const looping = flowing || (!still && (seals.length > 0 || edges.size > 0 || fogSprites.length > 0 || ghostMats.length > 0 || fadeMats.length > 0 || selRing?.visible === true || holo.looping(working)))
-    for (const s of seals) s.rotation.z += mdt * 0.8
+    for (const s of seals) s.rotation.z += mdt * Math.PI * 2 * MOTION_HZ.sealTurn
     if (!still) {
       for (const e of edges.values()) {
         for (const p of e.packets) {
           p.t = (p.t + p.sp * dt) % 1
           p.s.position.copy(e.curve.getPoint(p.t))
-          p.s.rotation.x += dt
-          p.s.rotation.y += dt * 1.3
+          p.s.rotation.x += dt * Math.PI * 2 * MOTION_HZ.packetSpinX
+          p.s.rotation.y += dt * Math.PI * 2 * MOTION_HZ.packetSpinY
         }
       }
     }
@@ -5338,9 +5338,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       u.a += u.sp * mdt
       s.position.x = Math.cos(u.a) * u.r
       s.position.z = Math.sin(u.a) * u.r
-      s.position.y = u.y + Math.sin(t + u.a) * 0.6
+      s.position.y = u.y + Math.sin(t * Math.PI * 2 * MOTION_HZ.fogBob + u.a) * 0.6
     }
-    const gp = 0.55 + 0.45 * Math.sin(t * 2.2)
+    const gp = 0.55 + 0.45 * Math.sin(t * Math.PI * 2 * MOTION_HZ.wirePulse)
     wirePulse = gp
     for (const m of ghostMats) m.opacity = Math.min(1, m.userData.base * gp * m.userData.f) // every one went through trackBase
     // The ribbons: the drawing buffer's size and pixel ratio (a line's width is in its pixels); the dashed one pulses as the ghosts do.
@@ -5350,7 +5350,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     if (ribbons.length > 0) ribbons[1].u.uGain.value = DASHED_GAIN * gp
     // A part the proposal takes away pulses between FADE_MIN and FADE_MAX at 0.5 Hz; reduced motion holds it at the middle.
-    const fade = reduced ? FADE_MID : FADE_MID + FADE_AMP * Math.sin(t * Math.PI)
+    const fade = reduced ? FADE_MID : FADE_MID + FADE_AMP * Math.sin(t * Math.PI * 2 * MOTION_HZ.fadePulse)
     for (const m of fadeMats) m.opacity = fade * m.userData.f
     // The slabs' and the plates' share of it: the wireframe's pulse and the fading look's (its peak 1), and the scan
     // lines' time where the tier's move (look spec §5), held at 0 at Flat and under reduced motion.
@@ -5362,7 +5362,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (plates.tick(dt, reduced)) moving = true
     }
     if (selRing && selRing.visible) {
-      selRing.rotation.z += mdt * 0.5
+      selRing.rotation.z += mdt * Math.PI * 2 * MOTION_HZ.selRingTurn
       selRing.scale.setScalar(selectPulse(t)) // t is 0 under reduced motion: the ring rests at its own size
     }
     if (pulseAnim) {
