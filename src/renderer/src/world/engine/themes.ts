@@ -344,6 +344,32 @@ export const MOTION_HZ = {
   orbGrid: 0.02,
   /** The selection mark's base ring, pulsing its scale (look spec §7: 0.5 Hz at 4%). */
   selectPulse: 0.5,
+  // The slabs' light (SLAB_FRAG) and the renderer's loop (threeRenderer's animate), each at the rate it always had,
+  // named here so the 3 Hz check reads every periodic motion of the map (plan Task 18, flashRate.test.ts).
+  /** The scan lines running down a slab (2.2 rad/s). */
+  slabScan: 2.2 / (2 * Math.PI),
+  /** The bright band climbing the slabs, 80 high, crossed in 20 s. */
+  slabBand: 0.05,
+  /** The seals' rings (0.8 rad/s). */
+  sealTurn: 0.8 / (2 * Math.PI),
+  /** A packet's lap of its line, solid and dashed: each packet's own is this x 0.75 to 1.25. */
+  packetLap: 0.11,
+  packetLapDashed: 0.06,
+  /** A packet's tumble about its x and y axes (1 and 1.3 rad/s). */
+  packetSpinX: 1 / (2 * Math.PI),
+  packetSpinY: 1.3 / (2 * Math.PI),
+  /** The fog's drift round its building (0.1 rad/s): each sprite's own is this x 1 to 2.5. */
+  fogTurn: 0.1 / (2 * Math.PI),
+  /** The fog's bob up and down (1 rad/s). */
+  fogBob: 1 / (2 * Math.PI),
+  /** The wireframes' and the dashed lines' pulse (2.2 rad/s). */
+  wirePulse: 2.2 / (2 * Math.PI),
+  /** A part the proposal takes away, pulsing its opacity. */
+  fadePulse: 0.5,
+  /** The selection mark's turn (0.5 rad/s). */
+  selRingTurn: 0.5 / (2 * Math.PI),
+  /** The flow dots running up an opened building. */
+  flowDots: 0.35,
 } as const
 
 /** A number as a GLSL float literal. */
@@ -963,8 +989,8 @@ ${LOOK_TEST}void main() {
   // Squares written out: pow's base must not be negative in GLSL ES (undefined, NaN on some drivers, which bloom spreads).
   float rim1 = max(1.0 - abs(dot(normalize(vN), normalize(vView))), 0.0);
   float fres = rim1 * rim1;
-  float scan = 0.5 + 0.5 * sin(vY * 6.5 - uTime * 2.2);
-  float bandY = vY - mod(uTime * 4.0, 80.0) + 10.0;
+  float scan = 0.5 + 0.5 * sin(vY * 6.5 - uTime * HOLO_TAU * ${glf(MOTION_HZ.slabScan)});
+  float bandY = vY - mod(uTime * ${glf(MOTION_HZ.slabBand * 80)}, 80.0) + 10.0;
   float band = exp(-bandY * bandY * 0.08);
   float roof = step(0.5, vBoxN.y);
   float fill = (0.25 + 0.45 * fres + 0.1 * scan + 0.2 * band + 0.3 * roof) * uFill / (1.0 + ${glf(STACK_FALL)} * vStack);

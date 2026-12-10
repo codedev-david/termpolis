@@ -184,6 +184,18 @@ async function motionTwice(): Promise<[Visual, Visual]> {
   return [first, await readMotion()]
 }
 
+/**
+ * The whole of `drawn().visual` but its rest bookkeeping (framedAt, restAt and restHeld: frame numbers, which every frame
+ * drawn moves on by design, not anything the picture shows).
+ */
+const readVisual = (): Promise<Record<string, unknown>> => page.evaluate(() => {
+  const v = { ...((window as unknown as HarnessWindow).__worldTest.drawn().visual as unknown as Record<string, unknown>) }
+  delete v.framedAt
+  delete v.restAt
+  delete v.restHeld
+  return v
+})
+
 /** Frames presented so far (drawn().presented), each read asking for one more. */
 const presentedNow = (): Promise<number> => page.evaluate(() => {
   const t = (window as unknown as HarnessWindow).__worldTest
@@ -191,7 +203,7 @@ const presentedNow = (): Promise<number> => page.evaluate(() => {
   return t.drawn().presented
 })
 
-test('reduced motion freezes the ring, fog drift, wireframe pulse and selection ring', async () => {
+test('reduced motion freezes the ring, fog drift, wireframe pulse and selection ring, and every key of visual', async () => {
   const base = page.url().split('?')[0]
   await page.goto(base) // reduced motion: the harness default
   const [a] = await motionTwice()
@@ -216,7 +228,11 @@ test('reduced motion freezes the ring, fog drift, wireframe pulse and selection 
   await page.goto(base)
   await smallView() // the same view as the motion half below, so the two compare like with like
   await stageAtHighWorking()
+  // Every key of `visual` (plan Task 18), from a framing at rest (the first framing and the names placed), so what
+  // differs 800 ms on is motion and nothing else.
+  await expect.poll(() => page.evaluate(() => ((window as unknown as HarnessWindow).__worldTest.drawn().visual as unknown as { framedAt: number | null }).framedAt), { message: 'the framing comes to rest', timeout: 30_000 }).not.toBeNull()
   const s1 = await readMotion()
+  const all1 = await readVisual()
   const framesBefore = await page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().frames)
   await page.waitForTimeout(800)
   await page.evaluate(() => { (window as unknown as HarnessWindow).__worldTest.requestFrame() })
@@ -225,6 +241,7 @@ test('reduced motion freezes the ring, fog drift, wireframe pulse and selection 
   const AT_REST = { discAngle: 0, sweep: 0, dustDrift: 0 }
   expect({ discAngle: s1.discAngle, sweep: s1.sweep, dustDrift: s1.dustDrift }).toEqual(AT_REST)
   expect({ discAngle: s2.discAngle, sweep: s2.sweep, dustDrift: s2.dustDrift }).toEqual(AT_REST)
+  expect(await readVisual(), 'with reduced motion, every key of visual is the same 800 ms and a frame later').toEqual(all1)
   await page.goto(base + '?motion=1')
   await smallView()
   await stageAtHighWorking()
