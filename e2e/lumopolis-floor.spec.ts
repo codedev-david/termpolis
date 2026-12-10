@@ -18,7 +18,12 @@
  *      only those moving then draws nothing but one probe frame each SOFTWARE_LOOP_PROBE_MS (threeRenderer's animate:
  *      held, asleep, armProbe), which is what a user on such a machine gets, so the fog alone can leave the window with
  *      no frame at all (T20-FIX2 windows, 0 frames). A pulse head is a motion the pace never holds (drawFrame: pulseAnim moves), and an
- *      Ask answer arriving while the user types is a state the user reaches.
+ *      Ask answer arriving while the user types is a state the user reaches. Drawn in software the world yields to the
+ *      keys (threeRenderer's holdForKeys, LEAD 2026-12-10T23:43Z): it draws no frame but a change's own until
+ *      TYPING_YIELD_MS after the last key, so this window counts no frame by design, and asserts instead that it drew
+ *      none but a change's (the frames drawn, less the wake notes of a change in it: a change not noted counts against it);
+ *   7. after typing: from the last key to AFTER_TYPING_MS after it, the world goes on: its first frame comes within
+ *      TYPING_YIELD_MS and one frame (ONE_FRAME_MS) of the last key, and the Ask pulse's head has moved (no freeze).
  * For each: the frame times (the renderer's counted frames: p50, p95, p99 and the worst) and the tier at its start and
  * end; and the tier as it changed through the whole run (polled every TIER_POLL_MS, timed from the first frame).
  *
@@ -26,13 +31,16 @@
  * whether the software pace held the looping motions at its start and end (loopsHeld), and the page's long animation
  * frames in it (LoAF, LOAF_MIN_MS or longer, the longest LOAF_KEEP with their scripts): a worst gap with no long
  * animation frame of its size was not the page's main thread (LEAD 2026-12-10, the settle's restMs gaps). Recorded only. A scenario window with no
- * counted frame fails test 7 on every OS (LEAD 2026-12-10, T20-FIX2): its frame bars would pass on nothing. The bars
+ * counted frame fails test 7 on every OS (LEAD 2026-12-10, T20-FIX2): its frame bars would pass on nothing. The typing
+ * window alone is let off that (it yields), and the after-typing pulse that does not move fails it on every OS too. The bars
  * (LEAD ruling 2026-12-10T21:12Z, from the measure runs M1, M1b and M1c) are checked last, together, so every scenario
  * is measured even when one misses a bar (test 7). They bind on windows-latest and ubuntu-24.04; macOS records them
  * only (its runners are GPU-less VMs, no real Mac draws in software, and its times vary 2.5x between runs):
  *   B1 the tier reaches Flat by itself within B1_FLAT_MS of the first frame, and never changes after;
  *   B2 no counted frame over B2_WORST_MS in any scenario after the settle (UNCHANGED from the spec's 250 ms);
- *   B3 typing p95 (keydown to echo) within B3_TYPING_P95_MS;
+ *   B3 typing p95 (keydown to echo) within B3_TYPING_P95_MS, and no frame drawn in the typing window but a change's
+ *      (LEAD 2026-12-10T23:43Z: proves the yield); after the keys, the first frame within TYPING_YIELD_MS + ONE_FRAME_MS
+ *      of the last key (B2 and B4 bind over the after-typing window as over every scenario after the settle);
  *   B4 frame p95 within B4_P95_MS in every scenario after the settle;
  *   B5 the first frame within B5_FIRST_FRAME_MS;
  *   B6 the arrival plays and ends within B6_ARRIVAL_MS of its first frame.
@@ -46,6 +54,7 @@ import fs from 'fs'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { TYPING_YIELD_MS } from '../src/renderer/src/world/engine/viewMath'
 
 attachRendererLogOnFailure()
 
@@ -80,6 +89,10 @@ const LINE_KEYS = 20
 const MARGIN_COLS = 10
 const WARMUP_KEYS = 10
 const KEYS = 80
+/** The after-typing window: from the last key to this long after it (the yield, then 2.5 s of the world going on). */
+const AFTER_TYPING_MS = 3_000
+/** The 'one frame' of the after-typing bar (LEAD 2026-12-10T23:43Z: within 500 ms + one frame): a frame at B4's bar. */
+const ONE_FRAME_MS = B4_P95_MS
 /** The lines the Ask pulse runs: an answer's walk is a few lines, and the head runs them one after another. */
 const PULSE_LINES = 6
 /** The lines the pulse under the typing runs: at about 1.9 s apiece, longer than the keys take. */
@@ -94,9 +107,11 @@ interface FirstUse { frame: number; renderMs: number; programs: string[]; textur
 interface Stats { frames: number; p50: number; p95: number; p99: number; worst: number; firstUses: FirstUse[]; releases: Array<{ frame: number; programs: string[] }>; worstFrame: number | null; worstParts: { frameMs: number; renderMs: number; freeMs: number; callsMs: number; restMs: number } | null }
 type Tier = 'high' | 'low' | 'flat'
 interface Perf { tier: Tier; auto: boolean; drops: number; firstFrameMs: number | null }
-interface Drawn { software: boolean; arrival: 'running' | 'done'; perf: Perf; visual: { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null; loopsHeld: boolean } }
+interface Drawn { software: boolean; arrival: 'running' | 'done'; frames: number; perf: Perf; visual: { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null; loopsHeld: boolean } }
 type Act = { type: 'flow'; edgeIds: string[] } | { type: 'fog'; ids: string[] }
-interface Probe { drawn(): Drawn; cameraRegion(): string[]; apply(a: Act): Promise<void> }
+/** A call that could wake the loop (threeRenderer's WakeNote): what, the frame it returned at, whether it changed the picture, whether it ended a rest. */
+interface WakeNote { what: string; frame: number; changed: boolean; ended: boolean }
+interface Probe { drawn(): Drawn; cameraRegion(): string[]; apply(a: Act): Promise<void>; wakes(): WakeNote[] }
 interface PerfProbe { begin(): void; end(): Stats }
 /** A long animation frame (its start from the window's begin, its length, its render and style/layout parts, its scripts). */
 interface Loaf { at: number; ms: number; blockingMs: number; renderMs: number; layoutMs: number; scripts: Array<[string, number]> }
@@ -362,7 +377,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     expect(s.frames, 'the fog orbit counted no frames').toBeGreaterThan(0)
   })
 
-  test('6. typing beside the pane while an Ask pulse runs over the fog (keydown to echo)', async () => {
+  test('6. typing beside the pane while an Ask pulse runs over the fog (keydown to echo), and the world after the keys', async () => {
     test.setTimeout(180_000)
     // The terminal beside the pane: a click lands on it (world-view.spec.ts test 6).
     await page.locator('.xterm').last().click()
@@ -466,10 +481,59 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
       }
       await until('every key to echo', allEchoed)
     }
+    // Every keydown's time, whatever the key (the renderer's yield runs from the last of any key outside the view).
+    await page.evaluate(() => {
+      const w = window as unknown as { __keyLog: number[] }
+      w.__keyLog = []
+      window.addEventListener('keydown', () => { w.__keyLog.push(performance.now()) }, true)
+    })
+    const keyLog = (): Promise<number[]> => page.evaluate(() => (window as unknown as { __keyLog: number[] }).__keyLog.slice())
     // Warm-up keys, not counted.
     await typeKeys(WARMUP_KEYS)
     const base = await page.evaluate(() => (window as unknown as { __echo: { down: number[] } }).__echo.down.length)
+    const keysBefore = (await keyLog()).length
+    const framesBefore = (await drawn()).frames
     const s = await measure('typing', () => typeKeys(KEYS))
+    const framesAfter = (await drawn()).frames
+    // The yield (LEAD 2026-12-10T23:43Z): every frame drawn in the window, counted or not, less the wake notes of a
+    // change in it (a change's own frame is drawn at once). A change not noted counts against the yield.
+    const changes = await page.evaluate(({ from, to }) => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.wakes()
+      .filter((n) => n.frame >= from && n.frame <= to && (n.changed || n.ended)), { from: framesBefore, to: framesAfter })
+    const keys = (await keyLog()).slice(keysBefore)
+    const lastKey = keys[keys.length - 1]
+    const keyGaps = keys.slice(1).map((t, i) => t - keys[i])
+    extra.typingYield = {
+      framesDrawn: framesAfter - framesBefore, changes: changes.length, nonChange: Math.max(0, framesAfter - framesBefore - changes.length),
+      notes: changes.slice(0, 20), keys: keys.length, longestKeyGapMs: Math.round(Math.max(0, ...keyGaps)), yieldMs: TYPING_YIELD_MS,
+    }
+    console.log(`world-floor typing yield ${JSON.stringify(extra.typingYield)}`)
+    // After the keys: from the last key to AFTER_TYPING_MS after it. The first frame drawn after the typing window (the
+    // page's frames read each animation frame; one already drawn when the read starts is timed at the read, the later),
+    // and the Ask pulse's head at the window's start (held under the keys) and at its end.
+    const headStart = (await drawn()).visual.pulseHead
+    const beganMs = (await pageNow()) - lastKey
+    let firstAt: number | null = null
+    await measure('after typing', async () => {
+      firstAt = await page.evaluate(({ base, last, timeout }) => new Promise<number | null>((resolve) => {
+        const w = window as unknown as { __termpolis_world: Probe }
+        const look = (): void => {
+          const now = performance.now()
+          if (w.__termpolis_world.drawn().frames > base) resolve(now)
+          else if (now - last > timeout) resolve(null)
+          else requestAnimationFrame(look)
+        }
+        look()
+      }), { base: framesAfter, last: lastKey, timeout: AFTER_TYPING_MS })
+      const rest = lastKey + AFTER_TYPING_MS - (await pageNow())
+      if (rest > 0) await page.waitForTimeout(rest)
+    })
+    const headEnd = (await drawn()).visual.pulseHead
+    const first = firstAt as number | null
+    extra.afterTyping = {
+      beganMs: Math.round(beganMs), firstFrameMs: first === null ? null : Math.round(first - lastKey), bound: TYPING_YIELD_MS + ONE_FRAME_MS,
+      headStart, headEnd, moved: headStart !== null && (headEnd === null || headEnd.edge !== headStart.edge || headEnd.t !== headStart.t),
+    }
+    console.log(`world-floor after typing ${JSON.stringify(extra.afterTyping)}`)
     await clearLine()
     const r = await page.evaluate((b) => {
       const e = (window as unknown as { __echo: { down: number[]; echo: number[]; done: boolean } }).__echo
@@ -483,7 +547,6 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     console.log(`world-floor typing ${JSON.stringify(typing)} (world frames ${JSON.stringify({ p50: s.p50, p95: s.p95, worst: s.worst, tier: s.tierEnd })})`)
     extra.typingPulse = { lines: pulseLines.length, runs: await page.evaluate(() => (window as unknown as { __typingPulse: { runs: number } }).__typingPulse.runs), runningAtEnd: (await drawn()).visual.pulseHead !== null }
     expect(n, 'keys that echoed').toBe(KEYS)
-    expect(s.frames, 'the typing window counted no frames (the world did not draw under the keys)').toBeGreaterThan(0)
   })
 
   test(`7. the bars (${BARRED ? 'binding' : 'recorded only'} on ${OS_NAME})`, async () => {
@@ -493,11 +556,15 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     const after = scenarios.filter((x) => !['arrival', 'settle'].includes(x.scenario))
     const arrival = scenarios.find((x) => x.scenario === 'arrival')
     const typing = extra.typing as { p95: number } | undefined
+    const yielded = extra.typingYield as { nonChange: number } | undefined
+    const afterKeys = extra.afterTyping as { firstFrameMs: number | null; bound: number; moved: boolean } | undefined
     const bars = [
       { bar: 'B1 Flat by itself in time', ok: flatAt >= 0 && log.seen[flatAt].at - first <= B1_FLAT_MS, got: flatAt >= 0 ? Math.round(log.seen[flatAt].at - first) : null, max: B1_FLAT_MS },
       { bar: 'B1 no tier change after Flat', ok: flatAt >= 0 && flatAt === log.seen.length - 1, got: flatAt >= 0 ? log.seen.length - 1 - flatAt : null, max: 0 },
       ...after.map((x) => ({ bar: `B2 worst frame, ${x.scenario}`, ok: x.worst <= B2_WORST_MS, got: x.worst, max: B2_WORST_MS })),
       { bar: 'B3 typing p95', ok: typing !== undefined && typing.p95 <= B3_TYPING_P95_MS, got: typing?.p95 ?? null, max: B3_TYPING_P95_MS },
+      { bar: 'B3 typing: no frame drawn but a change\'s', ok: yielded !== undefined && yielded.nonChange === 0, got: yielded?.nonChange ?? null, max: 0 },
+      { bar: 'after typing: the first frame within the yield and one frame', ok: afterKeys !== undefined && afterKeys.firstFrameMs !== null && afterKeys.firstFrameMs <= afterKeys.bound, got: afterKeys?.firstFrameMs ?? null, max: TYPING_YIELD_MS + ONE_FRAME_MS },
       ...after.map((x) => ({ bar: `B4 frame p95, ${x.scenario}`, ok: x.p95 <= B4_P95_MS, got: x.p95, max: B4_P95_MS })),
       { bar: 'B5 first frame', ok: typeof extra.firstFrameMs === 'number' && extra.firstFrameMs <= B5_FIRST_FRAME_MS, got: (extra.firstFrameMs as number | null) ?? null, max: B5_FIRST_FRAME_MS },
       { bar: 'B6 the arrival played and ended in time', ok: extra.arrivalRan === true && arrival !== undefined && arrival.wallMs <= B6_ARRIVAL_MS, got: arrival?.wallMs ?? null, max: B6_ARRIVAL_MS },
@@ -505,9 +572,11 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     extra.bars = { binding: BARRED, verdicts: bars }
     console.log(`world-floor bars (${BARRED ? 'binding' : 'recorded only'}): ${JSON.stringify(bars)}`)
     // Every scenario after the settle was measured: a bar is never passed by a scenario that did not run.
-    expect(after.map((x) => x.scenario)).toEqual([...Array.from({ length: ORBITS }, (_, i) => `orbit ${i + 1}`), 'ask pulse', 'fog', 'typing'])
-    // A window with no counted frame measured nothing (T20-FIX2 windows typing): it fails on every OS, not as a bar.
-    for (const x of scenarios) expect.soft(x.frames, `the ${x.scenario} window counted no frames (loopsHeld ${x.heldStart} -> ${x.heldEnd})`).toBeGreaterThan(0)
+    expect(after.map((x) => x.scenario)).toEqual([...Array.from({ length: ORBITS }, (_, i) => `orbit ${i + 1}`), 'ask pulse', 'fog', 'typing', 'after typing'])
+    // A window with no counted frame measured nothing (T20-FIX2 windows typing): it fails on every OS, not as a bar. The
+    // typing window yields to the keys (its bar above), and the world after them must go on: the pulse's head moved.
+    for (const x of scenarios.filter((x) => x.scenario !== 'typing')) expect.soft(x.frames, `the ${x.scenario} window counted no frames (loopsHeld ${x.heldStart} -> ${x.heldEnd})`).toBeGreaterThan(0)
+    expect.soft(afterKeys?.moved, `the Ask pulse's head did not move after the keys (${JSON.stringify(extra.afterTyping ?? null)})`).toBe(true)
     if (!BARRED) return
     for (const b of bars) expect.soft(b.ok, `${b.bar}: ${b.got} (bar ${b.max})`).toBe(true)
   })
