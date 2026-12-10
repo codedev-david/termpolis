@@ -5,8 +5,12 @@
 // person opening another world stops a pass at its next slice. The compile and the solver are stand-ins here: the
 // compile returns a chosen stage cache, the solver yields a few slices and returns chosen moves, and every slice waits
 // for the test to let it go.
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GraphSnapshot } from '../../src/main/codeGraph'
+import { createAnnotationStore } from '../../src/main/world/annotations'
 import type { StagedInput } from '../../src/main/world/compile'
 import type { CapInput, CapMove, CapResult } from '../../src/main/world/refine'
 import { STAGE_CACHE_VERSION, type StageCache } from '../../src/main/world/stageCache'
@@ -108,6 +112,8 @@ function gate() {
  * `world.solved` what the solver returns after `world.slices` slices, and `world.yields` the slices solvers ran. `events`
  * records each compile (with ` moves` for one given capMoves) and each solve's first slice, in order.
  */
+const notesDirs: string[] = []
+
 function setup(extra: Partial<WorldHostDeps> = {}) {
   const store = stagedStore()
   const g = gate()
@@ -138,8 +144,12 @@ function setup(extra: Partial<WorldHostDeps> = {}) {
     return { moves: world.solved } as unknown as CapResult
   })
   const out: WorldHostResponse[] = []
+  const notesDir = mkdtempSync(join(tmpdir(), 'tp-refine-notes-'))
+  notesDirs.push(notesDir)
   const deps: WorldHostDeps = {
     createStore: () => store,
+    // A host asks main for its notes (DSN D6-1a); with no main here, it keeps them itself.
+    createAnnotations: () => createAnnotationStore(notesDir),
     runsTimeoutMs: 5,
     compileStaged: compileStaged as unknown as WorldHostDeps['compileStaged'],
     refineSteps: refineSteps as unknown as WorldHostDeps['refineSteps'],
@@ -160,6 +170,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.restoreAllMocks()
+  for (const d of notesDirs.splice(0)) rmSync(d, { recursive: true, force: true })
 })
 
 describe('the building-cap post-pass (ls11)', () => {
@@ -314,9 +325,10 @@ describe('the building-cap post-pass (ls11)', () => {
     await s.g.settle()
     expect(s.events.slice(0, 4)).toEqual(['compile k1', 'solve k1', 'compile k1 moves', 'asked null'])
     expect(s.updated('k1')[1]).toEqual({ kind: 'updated', projectKey: 'k1', regrouped: true })
-    // The labelled run compiles the regrouped world again, after it was saved.
+    // The labelled run compiles the regrouped world again, after it was saved. A project world is saved as a copy with its
+    // compiled claims only (DSN R10, D10-2), so the run's previous world is the one saved, not the same object.
     expect(s.events[4]).toBe('compile k1')
-    expect(s.compiles[2].previous).toBe(s.store.saves[1])
+    expect(s.compiles[2].previous).toStrictEqual(s.store.saves[1])
   })
 
   it('a world opened whose stage cache cannot be read answers all the same, and starts no pass', async () => {

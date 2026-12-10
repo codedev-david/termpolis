@@ -85,6 +85,9 @@ export interface WorldDoc {
   runtimeNames: Record<string, string[]>             // §5.11 hook
   /** Ids of the parts whose service names a person set by hand (they replace the detected ones). Absent when none. */
   runtimeHandSet?: string[]
+  /** DSN R6 (D6-3), a design's only: the op ids of the notes its last save added, which makes them final in the annotation
+   *  store (a note added pending shows only once its design records its op id). Absent when that save added none. */
+  annotationOps?: string[]
   layers: { plan: Proposal[]; live?: unknown }       // plan authoring arrives in 2.x; live in §5.11
   /** Estimated tokens the last labelling run spent on model calls (cached replies cost none). Absent on older worlds. */
   labelTokens?: number
@@ -148,7 +151,13 @@ export interface WorldUpdatedEvent {
    * the camera, the open building or the selection.
    */
   regrouped?: true
+  /** DSN R12 (Opus R12 nit 1): words for the pane's status line about this world (NOTES_NOT_MOVED_MESSAGE); the map shown
+   *  stays as it is. */
+  notice?: string
 }
+/** DSN R12 (Opus R12 nit 1), approved by the lead: what the pane says when a new map was not saved because the world's
+ *  notes from an earlier version could not be moved into the notes store yet (the map on disk keeps them). */
+export const NOTES_NOT_MOVED_MESSAGE = "Your notes from an earlier version couldn't be moved yet, so the new map wasn't saved, to keep them safe. Lumopolis will try again the next time this world changes."
 /** PENDING SIGN-OFF (WP4b F-R6): what a mapping the person stopped (world:compile-cancel) answers. */
 export const COMPILE_STOPPED_MESSAGE = 'Lumopolis stopped mapping this project.'
 
@@ -184,8 +193,13 @@ export type AskResult =
 // ---- Lumopolis design (renderer <-> main): a planned system drafted and refined by conversation ----
 /** A new design world, keyed design:<id>, and the agent's plain-language note about it. */
 export interface DesignDraftResult { key: string; doc: WorldDoc; text: string; tokens: number }
-/** The design after one refine: changes applied and skipped (malformed ones count as skipped), plus the running summary. */
-export interface DesignRefineResult { doc: WorldDoc; text: string; applied: number; skipped: number; summary: string; tokens: number }
+/** The design after one refine: changes applied and skipped (malformed ones count as skipped), plus the running summary.
+ *  `confirm`: the change would remove these districts with buildings in them, so nothing was saved and doc is the design
+ *  as it is and applied is 0; world:design-confirm with its id makes the change (DSN D3, Round 1 items 2 and 11). */
+export interface DesignRefineResult {
+  doc: WorldDoc; text: string; applied: number; skipped: number; summary: string; tokens: number
+  confirm?: { removals: import('./designPatch').DistrictRemoval[]; id: string }
+}
 
 // ---- Lumopolis sources (renderer <-> main): the worlds the user has opened, newest first ----
 /** Where a world comes from: this project, a folder, a cloned repository, or a design (keyed design:<id>). */
