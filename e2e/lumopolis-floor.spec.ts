@@ -76,7 +76,7 @@ const PULSE_LINES = 6
 /** A frame of the window that built a shader program or sent a texture (the renderer's FirstUse). */
 interface FirstUse { frame: number; renderMs: number; programs: string[]; textures: number }
 /** A window's frame times, its first uses and the frame its worst gap led into (the renderer's PerfWindow). */
-interface Stats { frames: number; p50: number; p95: number; p99: number; worst: number; firstUses: FirstUse[]; releases: Array<{ frame: number; programs: string[] }>; worstFrame: number | null }
+interface Stats { frames: number; p50: number; p95: number; p99: number; worst: number; firstUses: FirstUse[]; releases: Array<{ frame: number; programs: string[] }>; worstFrame: number | null; worstParts: { frameMs: number; renderMs: number; freeMs: number; callsMs: number; restMs: number } | null }
 type Tier = 'high' | 'low' | 'flat'
 interface Perf { tier: Tier; auto: boolean; drops: number; firstFrameMs: number | null }
 interface Drawn { software: boolean; arrival: 'running' | 'done'; perf: Perf; visual: { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null } }

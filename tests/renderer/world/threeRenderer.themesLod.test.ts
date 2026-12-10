@@ -246,6 +246,32 @@ describe('threeRenderer level of detail', () => {
     }
   })
 
+  it('a draw frees no material of the world it replaces (the stage, the grid, the world) before the next frame is drawn', () => {
+    // T20-FIX (ubuntu-24.04, 2a9ae3fc0): the fog's draw still freed the holo stage's shader materials and the grid's at
+    // once, and the next frame built their programs again (122 ms), under a new source id.
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    const city = (n: number): SceneModel => ({
+      districts: Array.from({ length: n }, (_, i) => district(`d${i}`, [i * 50, 0, 0], 15)),
+      buildings: Array.from({ length: n }, (_, i) => bldg(`b${i}`, [i * 50, 0, 0], {})),
+      conduits: [], orbs: [],
+    })
+    r.draw(city(2), emptyText(), false)
+    h.frames.step()
+    const mats = new Set<THREE.Material>()
+    sceneOf().traverse((o) => { const m = (o as THREE.Mesh).material; if (m) for (const x of ([] as THREE.Material[]).concat(m)) mats.add(x) })
+    const freed = new Set<THREE.Material>()
+    for (const m of mats) m.addEventListener('dispose', () => freed.add(m))
+    r.draw(city(3), emptyText(), false)
+    expect([...freed].map((m) => `${m.type} ${m.name}`), 'none freed before the next frame is drawn').toEqual([])
+    h.frames.step()
+    const still = new Set<THREE.Material>()
+    sceneOf().traverse((o) => { const m = (o as THREE.Mesh).material; if (m) for (const x of ([] as THREE.Material[]).concat(m)) still.add(x) })
+    const gone = [...mats].filter((m) => !still.has(m))
+    expect(gone.length, 'the stage, the grid and the world were drawn again').toBeGreaterThan(0)
+    expect(gone.filter((m) => !freed.has(m)), 'and what left the scene is freed after it').toEqual([])
+    r.dispose()
+  })
+
   it('a slab look changed builds the slabs again, and their old materials are freed only once the next frame is drawn', () => {
     // three.js frees a shader program (and a ShaderMaterial's shader source) with the last material using it: freed
     // before the new slabs were drawn, the first fog on the map built the slab and line programs again, under a new

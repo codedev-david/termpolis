@@ -9,7 +9,7 @@ import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_SHARE, softwareL
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { bldg, boxCanvas, DEFAULT_OPTS, district, gpu, makeHost, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
+import { bldg, boxCanvas, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, makeHost, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
 import * as THREE from 'three'
 import { PLATE_FOCUS } from '../../../src/renderer/src/world/engine/themes'
 
@@ -1926,12 +1926,12 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     boxCanvas(r.canvas, 800, 600)
     r.draw(smallCity(), smallText(), false)
     h.frames.run(20)
-    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null })
+    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null, worstParts: null })
     r.perfBegin()
     h.frames.run(9)
     h.frames.step(30)
     // The 30 ms gap leads into the frame just drawn: the worst frame.
-    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30, firstUses: [], releases: [], worstFrame: r.drawnCounts().frames })
+    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30, firstUses: [], releases: [], worstFrame: r.drawnCounts().frames, worstParts: expect.any(Object) })
     // perf() is drawnCounts().perf, read alone.
     expect(r.perf()).toEqual(r.drawnCounts().perf)
     expect(r.perf().tier).toBe('high')
@@ -1939,6 +1939,40 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     h.frames.run(5)
     expect(r.perfEnd().frames).toBe(0)
     r.dispose()
+  })
+
+  it('perfEnd says what the worst gap was spent on: the frame before (its render, its freeing), the renderer\'s calls between, the rest', () => {
+    gpu.gpuName = GEFORCE
+    const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
+    try {
+      const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(smallCity(), smallText(), false)
+      h.frames.run(20)
+      r.perfBegin()
+      h.frames.run(3)
+      gpu.onRender = () => { h.frames.advance(40) } // a 40 ms render
+      h.frames.step()
+      gpu.onRender = null
+      proto.getRenderTarget = vi.fn(() => null)
+      proto.setRenderTarget = vi.fn()
+      proto.compile = vi.fn(() => { h.frames.advance(25) }) // and a draw of 25 ms (its compile) before the next frame
+      r.draw(smallCity(), smallText(), false)
+      delete proto.compile
+      h.frames.step(16)
+      const slow = r.drawnCounts().frames
+      h.frames.run(3)
+      const w = r.perfEnd()
+      expect(w.worstFrame).toBe(slow)
+      expect(w.worst).toBe(16 + 40 + 25)
+      expect(w.worstParts).toEqual({ frameMs: 40, renderMs: 40, freeMs: 0, callsMs: 25, restMs: 16 })
+      r.dispose()
+    } finally {
+      delete proto.compile
+      delete proto.getRenderTarget
+      delete proto.setRenderTarget
+      gpu.onRender = null
+    }
   })
 
   it('perfEnd lists the frames of the window that built a shader program or sent a texture, and what each built', () => {
