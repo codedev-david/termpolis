@@ -328,7 +328,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       d.stop()
       return { origin: performance.timeOrigin, loaf: d.loaf, evt: d.evt, cores: navigator.hardwareConcurrency }
     })
-    const md = await app.evaluate(() => {
+    const md = await app.evaluate(({ app: eapp }) => {
       const s = (globalThis as unknown as { __of25: { writes: number[]; out: [number, number][]; cpu: [number, string][]; stop: () => void } }).__of25
       s.stop()
       // The model folder as the app's own process sees it (cwd/resources/models, where localEmbedder and
@@ -341,7 +341,10 @@ test('a terminal pane mounted while the probe is pending takes typing within the
         const files = fs ? fs.readdirSync(dir, { recursive: true }).filter((f) => fs.statSync(`${dir}/${f}`).isFile()) : []
         models = { dir, files, bytes: files.reduce((a, f) => a + fs!.statSync(`${dir}/${f}`).size, 0) }
       } catch (e) { models = `error ${String(e)}` }
-      return { writes: s.writes, out: s.out, cpu: s.cpu, models }
+      const calls = ((globalThis as unknown as { __of25calls?: [string, number, number, string][] }).__of25calls ?? []).slice()
+      // OF25-DIAG: which pid is which app process, so the runner sampler's pids get the app's own names.
+      const pids = eapp.getAppMetrics().map((m) => [m.pid, `${m.type}${m.name ? ':' + m.name : ''}`] as [number, string])
+      return { writes: s.writes, out: s.out, cpu: s.cpu, models, calls, pids }
     })
     const rel = (t: number): number => Math.round((t - pd.origin) * 10) / 10
     const r1 = (x: number): number => Math.round(x * 10) / 10
@@ -353,6 +356,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       cpu: md.cpu.map(([t, v]) => [rel(t), v]),
       loaf: pd.loaf.map((x) => x.map(r1)),
       evt: pd.evt.map((x) => x.map(r1)),
+      // OF25-DIAG: every memory call main made since launch (name, start, end in page ms, outcome:mode).
+      calls: md.calls.map(([fn, a, b, how]) => [fn, rel(a), rel(b), how]),
+      pids: md.pids,
     })}`)
     if (runner) {
       for (const [k, v] of [['PS0', runner.ps0], ['PS1', runner.ps1]] as const) console.log(`[typing while the probe is pending] OF25RUNNER ${k} ${JSON.stringify(v)}`)
@@ -413,7 +419,24 @@ test('a terminal pane mounted while the probe is pending takes typing within the
  */
 function startRunnerSampler(): (() => { ps0: string; ps1: string; samples: [number, string][]; tick: number }) | null {
   if (process.platform !== 'linux' || process.env.GITHUB_ACTIONS !== 'true') return null
-  const ps = (): string => { try { return (require('child_process') as typeof import('child_process')).execFileSync('ps', ['-eo', 'pid,ppid,pcpu,rss,comm', '--sort=-pcpu'], { encoding: 'utf8', timeout: 2000 }) } catch (e) { return `ps error ${String(e)}` } }
+  const ps = (): string => { try { return (process.getBuiltinModule('child_process') as typeof import('child_process')).execFileSync('ps', ['-eo', 'pid,ppid,pcpu,rss,comm', '--sort=-pcpu'], { encoding: 'utf8', timeout: 2000 }) } catch (e) { return `ps error ${String(e)}` } }
+  // A Chromium child's comm is always 'electron': name it by its --type (and utility sub-type) from its command line, once.
+  const roles = new Map<string, string>()
+  const roleOf = (pid: string, comm: string): string => {
+    let r = roles.get(pid)
+    if (r === undefined) {
+      r = comm
+      try {
+        const cl = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')
+        const type = cl.find((x) => x.startsWith('--type='))?.slice(7)
+        const sub = cl.find((x) => x.startsWith('--utility-sub-type='))?.slice(19)
+        const name = cl.find((x) => x.startsWith('--service-sandbox-type=') || x.startsWith('--renderer-client-id='))
+        if (comm === 'electron') r = `electron[${type ?? 'browser'}${sub ? ':' + sub : ''}${type === 'renderer' && name ? ':' + name.split('=')[1] : ''}]`
+      } catch { /* gone */ }
+      roles.set(pid, r)
+    }
+    return r
+  }
   const read = (): Map<string, [string, number]> => {
     const m = new Map<string, [string, number]>()
     for (const pid of fs.readdirSync('/proc')) {
@@ -422,7 +445,7 @@ function startRunnerSampler(): (() => { ps0: string; ps1: string; samples: [numb
         const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
         const close = st.lastIndexOf(')')
         const f = st.slice(close + 2).split(' ')
-        m.set(pid, [st.slice(st.indexOf('(') + 1, close), Number(f[11]) + Number(f[12])])
+        m.set(pid, [roleOf(pid, st.slice(st.indexOf('(') + 1, close)), Number(f[11]) + Number(f[12])])
       } catch { /* gone */ }
     }
     return m

@@ -973,7 +973,19 @@ async function call<T>(fn: string, args: unknown[] = [], route: CallRoute = {}):
 /** @internal test-only: send any host fn through the client's call path (the change boundary included). */
 export const _callForTests = (fn: string, args: unknown[] = []): Promise<unknown> => call(fn, args)
 
+/** OF25-DIAG (never lands): every memory call's name, start and end (epoch ms), the last 4000, for the gpu-stuck spec. */
 async function callRaw<T>(fn: string, args: unknown[] = [], route: CallRoute = {}): Promise<T> {
+  const g = globalThis as unknown as { __of25calls?: [string, number, number, string][] }
+  const log = (g.__of25calls ??= [])
+  const start = performance.timeOrigin + performance.now()
+  let how = 'ok'
+  try { return await callRawTraced<T>(fn, args, route) } catch (e) { how = 'threw'; throw e } finally {
+    if (log.length >= 4000) log.shift()
+    log.push([fn, start, performance.timeOrigin + performance.now(), `${how}:${mode}`])
+  }
+}
+
+async function callRawTraced<T>(fn: string, args: unknown[] = [], route: CallRoute = {}): Promise<T> {
   const { signal } = route
   // Await the handshake FIRST, then judge the mode.
   //
