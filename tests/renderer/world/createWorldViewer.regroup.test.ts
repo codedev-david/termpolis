@@ -7,6 +7,9 @@ import type { RenderPick, ThreeRenderer } from '../../../src/renderer/src/world/
 import type { WorldDoc } from '../../../src/shared/world/types'
 import { createWorldViewer, forgetWebGL, regroupFollow, type WorldSelection } from '../../../src/renderer/src/world/engine/createWorldViewer'
 import { building, rich } from './helpers'
+import { createElement } from 'react'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { WorldPaneDivider } from '../../../src/renderer/src/components/World/WorldPaneDivider'
 
 const { createThreeRenderer } = vi.hoisted(() => ({ createThreeRenderer: vi.fn() }))
 vi.mock('../../../src/renderer/src/world/engine/threeRenderer', () => ({ createThreeRenderer }))
@@ -317,5 +320,96 @@ describe('load with regrouped, on the 2D list (no WebGL)', () => {
     expect(viewer.getSelection()).toEqual([])
     expect(sels).toEqual([null])
     expect(cards[cards.length - 1]).toBeNull()
+  })
+})
+
+// DRAG-RESID: a regroup drawn while the pane divider is dragged rebuilt every conduit (about 900 ms) in the middle of
+// the drag. It waits for the drag to end, as it does for a button down on the map, however the drag ends.
+describe('load with regrouped, while the pane divider is dragged', () => {
+  /** The real divider, its drag started: what lets it go is up to the test. */
+  const dragDivider = () => {
+    const view = render(createElement(WorldPaneDivider, { onDrag: vi.fn(), width: 500, min: 360, max: 700 }))
+    fireEvent.mouseDown(screen.getByRole('separator'), { clientX: 500 })
+    return view
+  }
+  const waiting = () => {
+    const a = before()
+    const s = setup(a)
+    const view = dragDivider()
+    for (const f of [s.r.draw, ...moving(s.r)]) f.mockClear()
+    s.viewer.load(regrouped(a), { animateFrom: a, regrouped: true })
+    expect(s.r.draw).not.toHaveBeenCalled() // it waits for the drag to end
+    return { ...s, a, view }
+  }
+
+  it('waits while the divider is dragged, and is drawn once when it is let go', () => {
+    const { r } = waiting()
+    fireEvent.mouseMove(window, { clientX: 450 })
+    expect(r.draw).not.toHaveBeenCalled()
+    fireEvent.mouseUp(window)
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    for (const f of moving(r)) expect(f).not.toHaveBeenCalled()
+    fireEvent.mouseUp(window)
+    fireEvent.mouseMove(window, { clientX: 400 })
+    expect(r.draw).toHaveBeenCalledTimes(1)
+  })
+
+  it('a drag the system cancels lets go too: the waiting world is drawn', () => {
+    const { r } = waiting()
+    fireEvent(window, new Event('pointercancel'))
+    expect(r.draw).toHaveBeenCalledTimes(1)
+  })
+
+  it('the window losing focus mid-drag lets go too: the waiting world is drawn', () => {
+    const { r } = waiting()
+    fireEvent.blur(window)
+    expect(r.draw).toHaveBeenCalledTimes(1)
+  })
+
+  it('the divider unmounting mid-drag (the pane closed) lets go too: the waiting world is drawn', () => {
+    const { r, view } = waiting()
+    view.unmount()
+    expect(r.draw).toHaveBeenCalledTimes(1)
+  })
+
+  it('only the latest regrouped world waits', () => {
+    const { viewer, r, a } = waiting()
+    viewer.load({ ...regrouped(a), generatedAt: a.generatedAt + 2 }, { animateFrom: a, regrouped: true })
+    expect(r.draw).not.toHaveBeenCalled()
+    fireEvent.mouseUp(window)
+    expect(r.draw).toHaveBeenCalledTimes(1)
+  })
+
+  it('a world that is not a regroup is drawn at once, as with no drag, and nothing more is drawn when the drag ends', () => {
+    const a = before()
+    const { viewer, r } = setup(a)
+    dragDivider()
+    r.draw.mockClear()
+    viewer.load(regrouped(a), { animateFrom: a })
+    expect(r.draw).toHaveBeenCalled()
+    const drawn = r.draw.mock.calls.length
+    fireEvent.mouseUp(window)
+    expect(r.draw).toHaveBeenCalledTimes(drawn)
+  })
+
+  it('a drag that ends while a button is still down on the map leaves the world waiting until the button is let go', () => {
+    const a = before()
+    const s = setup(a)
+    s.at('pointerdown')
+    dragDivider()
+    for (const f of [s.r.draw, ...moving(s.r)]) f.mockClear()
+    s.viewer.load(regrouped(a), { animateFrom: a, regrouped: true })
+    fireEvent.mouseUp(window) // the divider let go
+    expect(s.r.draw, 'the button on the map still holds it').not.toHaveBeenCalled()
+    s.at('pointerup')
+    expect(s.r.draw).toHaveBeenCalledTimes(1)
+  })
+
+  it('a map closed mid-drag draws nothing when the drag ends', () => {
+    const { viewer, r } = waiting()
+    viewer.dispose()
+    r.draw.mockClear()
+    fireEvent.mouseUp(window)
+    expect(r.draw).not.toHaveBeenCalled()
   })
 })
