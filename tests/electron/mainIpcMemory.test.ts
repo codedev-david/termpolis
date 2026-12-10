@@ -1458,14 +1458,14 @@ describe('startup:painted', () => {
   const win = process.platform === 'win32'
 
   it('shows the busy bar on Windows from the creation of the window, and nowhere else', () => {
-    expect(pageOnce.map((c) => c[0])).toEqual(expect.arrayContaining(['did-finish-load', 'did-fail-load', 'render-process-gone']))
+    expect(pageOnce.map((c) => c[0])).toEqual(expect.arrayContaining(['did-stop-loading', 'did-fail-load', 'render-process-gone']))
     expect(busyAtStart).toEqual(win ? [[2, { mode: 'indeterminate' }]] : [])
   })
 
-  it('takes the busy bar down at the first paint, once the page loaded, when it fails to load, or when its process goes', () => {
+  it('takes the busy bar down at the first paint, once the page stopped loading, when it fails to load, or when its process goes', () => {
     for (const end of [
       () => onStartupPainted!({}, { script: 300, paint: 500 }),
-      () => onWebContents('did-finish-load')!(),
+      () => onWebContents('did-stop-loading')!(),
       () => onWebContents('did-fail-load')!(),
       () => onWebContents('render-process-gone')!(),
     ]) {

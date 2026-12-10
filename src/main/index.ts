@@ -1094,7 +1094,9 @@ function createWindow() {
     clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
     log: (line) => logToApp('info', 'main', [line]),
   })
-  mainWindow.webContents?.once?.('did-finish-load', () => showLaunchBusy(false))
+  // did-stop-loading, not did-finish-load: the ask host's start owns that one (SHELLFLAKE P5 counts it), and the busy
+  // bar only needs to know the page is no longer loading, whichever way it ended.
+  mainWindow.webContents?.once?.('did-stop-loading', () => showLaunchBusy(false))
   mainWindow.webContents?.once?.('did-fail-load', () => { showLaunchBusy(false); launchNotice?.closed() })
   mainWindow.webContents?.once?.('render-process-gone', () => { showLaunchBusy(false); launchNotice?.closed() })
   // The helper processes start once the page is up (dom-ready: the splash is on screen by then), or it painted, or it
