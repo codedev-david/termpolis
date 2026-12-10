@@ -154,6 +154,15 @@ function runWorldAnswer(args, at) {
     if (!process.env.MOCK_CLAUDE_PID_DIR) return;
     try { require('fs').appendFileSync(require('path').join(process.env.MOCK_CLAUDE_PID_DIR, 'trace.log'), `${Date.now()} pid=${process.pid} ${m}\n`); } catch { /* best effort */ }
   };
+  // DIAG-W5 (never lands): a slow start, as a loaded CI box gives (node starting takes seconds): the delay in ms is read from
+  // <pid dir>/start-delay-ms (a spec writes it for one ask), else TERMPOLIS_MOCK_START_DELAY_MS. Blocks, like a slow node start.
+  try {
+    let ms = 0;
+    const dir = process.env.MOCK_CLAUDE_PID_DIR;
+    if (dir) { try { ms = Number(require('fs').readFileSync(require('path').join(dir, 'start-delay-ms'), 'utf8').trim()) || 0; } catch { /* no file */ } }
+    if (!ms) ms = Number(process.env.TERMPOLIS_MOCK_START_DELAY_MS) || 0;
+    if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch { /* best effort */ }
   dw('spawned');
   if (process.env.MOCK_CLAUDE_PID_DIR) {
     try { require('fs').writeFileSync(require('path').join(process.env.MOCK_CLAUDE_PID_DIR, `${process.pid}.pid`), String(process.pid)); } catch { /* best effort */ }

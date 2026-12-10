@@ -49,6 +49,9 @@ let shims: Record<string, string>
 let pidDir: string
 const consoleErrors: string[] = []
 const SLOW_MS = 4000
+// DIAG-W5 (never lands): the walked() poll's own samples, kept in memory, dumped on a red; and the forced slow mock start.
+const pollLog: string[] = []
+const W5_DELAY_MS = Number(process.env.TERMPOLIS_MOCK_START_DELAY_MS ?? '6000')
 
 /** Writes `files` under a new temp folder and makes it a git repository with every file staged. */
 function makeRepo(label: string, files: Record<string, string>): string {
@@ -451,7 +454,21 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     // The line the answer's head runs on, caught while it runs; then the head settles.
     const walked = async (redraw?: () => Promise<void>): Promise<string | undefined> => {
       const seen: { head: Motion['pulseHead'] } = { head: null }
-      await expect.poll(async () => { const m = await motion(); if (m?.pulseHead) seen.head = m.pulseHead; return seen.head !== null }, { timeout: 15_000, intervals: [50] }).toBe(true)
+      await expect.poll(async () => {
+        // DIAG-W5: the wall-clock start and end of this evaluate, whether the probe existed, the head, the ribbons' head count, the frame counters.
+        const a = Date.now()
+        const r = await page.evaluate(() => {
+          const w = (window as unknown as { __termpolis_world?: { drawn(): { visual: Motion; frames?: number; presented?: number } } }).__termpolis_world
+          if (!w) return { ex: false as const, pn: performance.now(), vis: document.visibilityState }
+          const d = w.drawn()
+          return { ex: true as const, pn: performance.now(), vis: document.visibilityState, ph: d.visual?.pulseHead ?? null, nh: d.visual?.heads?.length ?? -1, fr: d.frames ?? -1, pr: d.presented ?? -1 }
+        }).catch((err) => ({ ex: false as const, pn: -1, vis: `err ${String(err).slice(0, 60)}` }))
+        const b = Date.now()
+        const ph = 'ph' in r ? r.ph : null
+        pollLog.push(`${a} +${b - a}ms ex=${r.ex} vis=${r.vis} pn=${r.pn.toFixed(0)} head=${ph ? `${ph.edge}@${ph.t.toFixed(2)}` : 'null'}${'nh' in r ? ` heads=${r.nh} frames=${r.fr} presented=${r.pr}` : ''}`)
+        if (ph) seen.head = ph
+        return seen.head !== null
+      }, { timeout: 15_000, intervals: [50] }).toBe(true)
       if (redraw) {
         // The world is drawn again while the head runs (a fog redraws in place). The head must go on as DRAWN, not only as
         // the renderer's own record of it: the new world's ribbon shows it (a slot of 0 or more on one ribbon) and it moves.
@@ -498,15 +515,24 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     await expect(card()).toBeVisible({ timeout: 15_000 })
     // DIAG-W3 (never lands): no listener, no sampler, no added wait, no mock change. Three timestamps always; on a red path only, one dump before the throw.
     const tEnter = Date.now()
+    // DIAG-W5: the page's rAF rate and visibility before the ask (300 ms), and the forced slow start of the mock for THIS ask.
+    const rafInfo = await page.evaluate(() => new Promise<string>((resolve) => { let n = 0; const t0 = performance.now(); const tick = (): void => { n++; if (performance.now() - t0 < 300) requestAnimationFrame(tick); else resolve(`raf=${n} in ${(performance.now() - t0).toFixed(0)}ms vis=${document.visibilityState} focus=${document.hasFocus()}`) }; requestAnimationFrame(tick) })).catch((err) => `raf-probe failed ${String(err).slice(0, 60)}`)
+    console.log(`DIAGW5-RAF ${rafInfo} delay=${W5_DELAY_MS}`)
+    pollLog.length = 0
+    if (W5_DELAY_MS > 0) fs.writeFileSync(path.join(pidDir, 'start-delay-ms'), String(W5_DELAY_MS))
     let tAnswer = 0
     try {
       await ask('Show me the flow')
       await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
       tAnswer = Date.now()
+      try { fs.rmSync(path.join(pidDir, 'start-delay-ms'), { force: true }) } catch { /* best effort */ }
       const got = await walked()
+      console.log(`DIAGW5-POLL ok n=${pollLog.length} maxEval=${Math.max(...pollLog.map((l) => Number(/\+(\d+)ms/.exec(l)?.[1] ?? 0)))}ms firstHead=${pollLog.findIndex((l) => !l.includes('head=null'))}`)
       console.log(`DIAGW3-TIMES enter=${tEnter} answerText=+${tAnswer - tEnter}ms walked=+${Date.now() - tEnter}ms`)
       expect(got).toBe(line)
     } catch (e) {
+      try { fs.rmSync(path.join(pidDir, 'start-delay-ms'), { force: true }) } catch { /* best effort */ }
+      console.log(`DIAGW5-POLL red n=${pollLog.length}`)
       const safe = async <T>(f: () => Promise<T>): Promise<T | string> => { try { return await f() } catch (err) { return `(unreadable: ${String(err).slice(0, 80)})` } }
       const drawnAll = await safe(() => page.evaluate(() => {
         const w = (window as unknown as { __termpolis_world?: { drawn(): Record<string, unknown>; cameraRegion(): string[] } }).__termpolis_world
@@ -524,6 +550,8 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
         drawn: drawnAll,
         steps,
         mockPidFilesMtimeFromEnter: pids,
+        pollLog: pollLog.slice(),
+        rafInfo,
         answerPanel: await safe(async () => ((await answer().count()) > 0 ? (await answer().textContent())?.slice(0, 300) ?? null : null)),
         answerPanelHtml: await safe(async () => ((await answer().count()) > 0 ? (await answer().evaluate((el) => (el.closest('[data-testid]')?.parentElement ?? el).outerHTML)).slice(0, 1500) : null)),
         cardVisible: await safe(() => card().isVisible()),
