@@ -117,7 +117,7 @@ export class FakeWebGLRenderer {
     render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 },
     memory: { geometries: 0, textures: 0 },
     /** As three.js's, the programs built and not yet freed (gpu.onRender adds to them as a frame would). */
-    programs: [] as Array<{ type: string; cacheKey: string }>,
+    programs: [] as Array<{ type: string; name: string; cacheKey: string }>,
     reset: (): void => { this.info.render.calls = 0 },
   }
   toneMapping = 0

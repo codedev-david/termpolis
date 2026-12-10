@@ -1948,7 +1948,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     r.draw(smallCity(), smallText(), false)
     const fake = rendererOf()
     // Built before the window: not listed.
-    fake.info.programs.push({ type: 'MeshStandardMaterial', cacheKey: 'standard,x' })
+    fake.info.programs.push({ type: 'MeshStandardMaterial', name: '', cacheKey: 'standard,x' })
     h.frames.run(20)
     r.perfBegin()
     h.frames.run(3)
@@ -1956,7 +1956,11 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     gpu.onRender = (g) => {
       if (!once) return
       once = false
-      g.info.programs.push({ type: 'SpriteMaterial', cacheKey: 'sprite,highp,1' }, { type: 'ShaderMaterial', cacheKey: '7,8,highp' })
+      g.info.programs.push(
+        { type: 'SpriteMaterial', name: '', cacheKey: 'sprite,highp,1,onBeforeCompile(){}' },
+        { type: 'ShaderMaterial', name: '', cacheKey: '7,8,highp,lw-slab-box' },
+        { type: 'LineBasicMaterial', name: 'slab lines', cacheKey: 'basic,highp' },
+      )
       g.info.memory.textures++
     }
     h.frames.step()
@@ -1967,11 +1971,11 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     h.frames.run(3)
     const w = r.perfEnd()
     expect(w.firstUses).toEqual([
-      { frame: built, renderMs: expect.any(Number), programs: ['SpriteMaterial:sprite', 'ShaderMaterial:7'], textures: 1 },
+      { frame: built, renderMs: expect.any(Number), programs: ['SpriteMaterial:sprite', 'ShaderMaterial:7:lw-slab-box', 'LineBasicMaterial:basic/slab lines'], textures: 1 },
       { frame: built + 1, renderMs: expect.any(Number), programs: [], textures: 1 },
     ])
     // A frame drawn with no window open lists nothing, and the next window starts empty.
-    gpu.onRender = (g) => { g.info.programs.push({ type: 'LineBasicMaterial', cacheKey: 'basic' }) }
+    gpu.onRender = (g) => { g.info.programs.push({ type: 'LineBasicMaterial', name: '', cacheKey: 'basic' }) }
     h.frames.step()
     gpu.onRender = null
     r.perfBegin()

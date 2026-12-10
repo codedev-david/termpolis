@@ -652,7 +652,8 @@ const SAMPLER_SKIP_FRAMES = 5
 /**
  * A frame of a perf window that used something for the first time (perfEnd): a shader program three built for it, or a
  * texture it sent to the GPU. Each is work the frame did on top of drawing, and drawn in software a program costs from
- * 100 ms to over a second. `programs` names each built one by its material's type and the head of three's key for it.
+ * 100 ms to over a second. `programs` names each built one by its material's type and the head of three's key for it
+ * (the shader's own id for a ShaderMaterial, whose look key, the tail, follows), and its material's name when it has one.
  */
 export interface FirstUse { frame: number; renderMs: number; programs: string[]; textures: number }
 /** A perf window's frame times, its first uses, and the frame its worst gap led into (null with no frames). */
@@ -5446,14 +5447,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (namesMoved) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
     batchFrame()
     renderer.info.reset()
-    const progs = (renderer.info as unknown as { programs: Array<{ type: string; cacheKey: string }> }).programs
+    const progs = (renderer.info as unknown as { programs: Array<{ type: string; name: string; cacheKey: string }> }).programs
     const hadProgs = progs.length
     const hadTex = renderer.info.memory.textures
     const renderAt = performance.now()
     if (composer) composer.render()
     else renderer.render(scene, camera)
     if (bench && (progs.length > hadProgs || renderer.info.memory.textures > hadTex)) {
-      const built = progs.slice(hadProgs).map((p) => `${p.type}:${p.cacheKey.split(',')[0]}`)
+      const built = progs.slice(hadProgs).map((p) => {
+        const key = p.cacheKey.split(',')
+        const own = p.type === 'ShaderMaterial' ? `:${key[key.length - 1]}` : ''
+        return `${p.type}:${key[0]}${own}${p.name ? `/${p.name}` : ''}`
+      })
       firstUses.push({ frame: frameNo, renderMs: performance.now() - renderAt, programs: built, textures: renderer.info.memory.textures - hadTex })
     }
     freeRetired()
