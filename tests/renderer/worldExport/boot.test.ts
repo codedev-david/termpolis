@@ -161,6 +161,10 @@ describe('boot', () => {
     await boot()
     expect(await window.__worldExport.ready).toBe('keyword')
     expect(window.__worldExport.view()).toEqual({ software: false, tier: 'high', auto: true, shaderErrors: 0, frames: 3 })
+    // what the city reports now, read each time: its tier stepped down, chosen by hand, a frame later
+    const viewer = createWorldViewer.mock.results[0].value as ReturnType<typeof fakeViewer>
+    viewer.drawn.mockReturnValue({ software: true, frames: 9, shaderErrors: 1, perf: { tier: 'low', auto: false } })
+    expect(window.__worldExport.view()).toEqual({ software: true, tier: 'low', auto: false, shaderErrors: 1, frames: 9 })
     document.body.innerHTML = ''
     writePage()
     hasWebGL.mockReturnValue(false)

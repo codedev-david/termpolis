@@ -1791,6 +1791,17 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(text.edges.e1).toBe(d.edges[0].label)
   })
 
+  it("gives each floor's caption the number of files on it, floor by floor", () => {
+    const { r, viewer } = setup3d()
+    const d = rich()
+    d.buildings[0].floors = [{ name: 'top', tech: [], members: ['a.ts', 'b.ts', 'c.ts'] }, { name: 'empty', tech: [], members: [] }, { name: 'one', tech: [], members: ['d.ts'] }]
+    viewer.load(d)
+    const text = r.draw.mock.calls[r.draw.mock.calls.length - 1][1] as { floors: Record<string, string[]>; floorFiles: Record<string, number[]> }
+    expect(text.floors[d.buildings[0].id]).toEqual(['top', 'empty', 'one'])
+    expect(text.floorFiles[d.buildings[0].id]).toEqual([3, 0, 1])
+    for (const b of d.buildings) expect(text.floorFiles[b.id]).toEqual(b.floors.map((f) => f.members.length))
+  })
+
   it('counts the built lines at each part, once for a line to itself, for the semantic zoom', () => {
     const { r, viewer } = setup3d()
     const d = rich()

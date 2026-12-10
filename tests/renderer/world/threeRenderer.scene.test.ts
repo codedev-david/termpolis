@@ -10,7 +10,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import {
   DISC_MIN_RADIUS, DISC_SCALE, holoMarks, layoutExtent, TRACK_SEGMENTS, memberGain, PALETTES, plateColor, DISC_GAIN,
   DISC_Y, GRADE_FRAG, HEX_SIDES, linearRgb, LOOK_CODE, PLATE_FOCUS, PLATE_FOOT, PLATE_FRAG, SLAB_FRAG, SLAB_GAIN,
-  SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES, DEFAULT_THEME, PLATE_REACH, ORB_DIM, ORB_GAIN, ORB_SELECTED, orbGeometry, SELECT_COLUMN_ALPHA,
+  SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES, DEFAULT_THEME, PLATE_REACH, ORB_DIM, ORB_GAIN, ORB_SELECTED, orbGeometry, writeOrbStates, SELECT_COLUMN_ALPHA,
   SELECT_COLUMN_FRAG, SELECT_COLUMN_OVER, SELECT_RING,
 } from '../../../src/renderer/src/world/engine/themes'
 import { atRatio, bldg, boxBatches, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, emptyText, gpu, installFrames, labelsOf, makeHost, orb, rendererOf, sceneOf, smallCity, smallText, stageOf, stagePart, withData, type Frames } from './threeHarness'
@@ -1087,6 +1087,54 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     r.dispose()
   })
 
+  it("a line's ribbon light is its cargo's colour, a dashed one the ghost colour that pulses, and from far away both ride on the slabs", () => {
+    const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12)]
+    // Each line runs between two short buildings, so its course on the slabs (as tall as each district's tallest) is not its course on the roofs.
+    const buildings = [bldg('x', [0, 0, 0], { floors: 6, height: 18 }), bldg('z', [8, 0, 4], { floors: 1, height: 3 }), bldg('y', [70, 0, 10], { floors: 6, height: 18 }), bldg('w', [74, 0, 14], { floors: 1, height: 3 })]
+    const conduits = [conduit('s', [8, 0, 4], [74, 0, 14], { color: '#ff0000' }), conduit('g', [74, 0, 14], [8, 0, 4], { dashed: true, color: '#ff0000' })]
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw({ districts, buildings, conduits, orbs: [] }, emptyText(), false)
+    frames.step()
+    const [solid, dashed] = worldOf(sceneOf()).children.filter((c) => c.userData.ribbon !== undefined) as Array<THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>>
+    expect([solid.userData.ribbon, dashed.userData.ribbon]).toEqual(['solid', 'dashed'])
+    // Every vertex of a ribbon carries its line's light: the solid one its cargo's red, the dashed one the theme's ghost.
+    const colours = (m: THREE.Mesh): string[] => [...new Set(Array.from({ length: m.geometry.getAttribute('aColor').count }, (_, k) => [0, 1, 2].map((c) => m.geometry.getAttribute('aColor').getComponent(k, c).toFixed(4)).join(',')))]
+    const want = (c: THREE.Color): string[] => [c.toArray().map((n) => n.toFixed(4)).join(',')]
+    expect(colours(solid)).toEqual(want(new THREE.Color('#ff0000')))
+    expect(colours(dashed)).toEqual(want(new THREE.Color(EXTRAS[DEFAULT_THEME].ghost)))
+    // The dashed ribbon pulses as the ghosts do: its gain moves from frame to frame, never past its resting gain.
+    const gains: number[] = []
+    for (let i = 0; i < 12; i++) {
+      frames.step(130)
+      gains.push(dashed.material.uniforms.uGain.value as number)
+    }
+    expect(new Set(gains.map((g) => g.toFixed(4))).size).toBeGreaterThan(3)
+    expect(Math.max(...gains)).toBeLessThanOrEqual(0.85 + 1e-9)
+    expect(Math.min(...gains)).toBeGreaterThanOrEqual(0.85 * 0.1 - 1e-9)
+    // From far away (the districts tier) each ribbon draws its course on the slabs, and nearer in its course on the roofs again.
+    atRatio(r, frames, 0.5)
+    frames.run(2)
+    expect(r.drawnCounts().tier).not.toBe('districts')
+    const near = { solid: solid.geometry, dashed: dashed.geometry }
+    atRatio(r, frames, 3)
+    frames.run(3)
+    expect(r.drawnCounts().tier).toBe('districts')
+    for (const m of [solid, dashed]) {
+      const tall = m === solid ? near.solid : near.dashed
+      expect(m.geometry).not.toBe(tall)
+      expect(Array.from(m.geometry.getAttribute('position').array)).not.toEqual(Array.from(tall.getAttribute('position').array))
+      // the same line, so the same light in the same slots
+      expect(Array.from(m.geometry.getAttribute('aColor').array)).toEqual(Array.from(tall.getAttribute('aColor').array))
+    }
+    atRatio(r, frames, 0.5)
+    frames.run(2)
+    expect(r.drawnCounts().tier).not.toBe('districts')
+    expect(solid.geometry).toBe(near.solid)
+    expect(dashed.geometry).toBe(near.dashed)
+    r.dispose()
+  })
+
   it('the Flat slabs keep the brightest layer where the GPU has MAX blending, and add on the cut gain where it has not', () => {
     const reported: unknown[] = []
     const flatSlabs = (): THREE.ShaderMaterial[] => {
@@ -1440,6 +1488,22 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     })
   })
 
+  it("writing the orbs' light again with nothing changed reports no change, the dimmed and selected ones included (single precision)", () => {
+    const ids = ['in', 'out', 'sel', 'both']
+    const focus = new Set(['in', 'sel'])
+    const out = new Float32Array(ids.length)
+    expect(writeOrbStates(ids, focus, 'sel', out)).toBe(true)
+    expect(Array.from(out)).toEqual([1, Math.fround(ORB_DIM), Math.fround(ORB_SELECTED), Math.fround(ORB_DIM)])
+    // ORB_DIM and ORB_SELECTED have no exact single-precision form, so an unrounded compare would upload every frame.
+    expect(Math.fround(ORB_DIM)).not.toBe(ORB_DIM)
+    expect(writeOrbStates(ids, focus, 'sel', out)).toBe(false)
+    expect(writeOrbStates(ids, focus, 'both', out)).toBe(true)
+    expect(out[3]).toBe(Math.fround(ORB_DIM * ORB_SELECTED))
+    expect(writeOrbStates(ids, focus, 'both', out)).toBe(false)
+    expect(writeOrbStates(ids, null, null, out)).toBe(true)
+    expect(writeOrbStates(ids, null, null, out)).toBe(false)
+  })
+
   it('agent and service orbs draw different glyphs from one instanced pool each', () => {
     const r = createThreeRenderer(host, DEFAULT_OPTS)
     boxCanvas(r.canvas, 800, 600)
@@ -1457,6 +1521,8 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(agent.geometry.getAttribute('position').count).not.toBe(service.geometry.getAttribute('position').count)
     expect([agent.material.uniforms.uGrid.value, service.material.uniforms.uGrid.value]).toEqual([0, 1])
     expect(agent.material.uniforms.uGain.value).toBe(ORB_GAIN.bloomed)
+    // its front faces only: a sphere's back would add its light twice
+    expect([agent.material.side, service.material.side]).toEqual([THREE.FrontSide, THREE.FrontSide])
     expect(agent.material.customProgramCacheKey()).not.toBe(service.material.customProgramCacheKey())
     // heat and fog per instance; each orb's centre stands ORB_R over its place
     expect(Array.from(service.geometry.getAttribute('aHeat').array)).toEqual([0, 1])
