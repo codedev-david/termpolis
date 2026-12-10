@@ -11,12 +11,20 @@
  *      does: the camera frames the lines, then a head runs each in turn, about 1.9 s apiece), over PULSE_LINES lines,
  *      timed until its last head is gone;
  *   5. fog: the fog action an unsupported answer runs, on every building in view, during one orbit;
- *   6. typing: keys typed into the terminal beside the pane while the fog drifts (the loop drawing all the while),
- *      each key's keydown to its echo on the shell line, as world-view.spec.ts test 5 times it.
+ *   6. typing: keys typed into the terminal beside the pane while an Ask answer's flow pulse runs (TYPING_PULSE_LINES
+ *      lines, started again should it end first) over the fogged city, each key's keydown to its echo on the shell
+ *      line, as world-view.spec.ts test 5 times it. A pulse, not the fog alone: drawn in software, frames dearer than
+ *      SOFTWARE_LOOP_HOLD_MS hold the looping motions (softwareLoopPace), the fog's drift among them, and a city with
+ *      only those moving then draws nothing (threeRenderer's animate: `if (!busy && loopsAlone && pace.held) return`),
+ *      which is what a user on such a machine gets, so the fog alone can leave the window with no frame at all
+ *      (T20-FIX2 windows, 0 frames). A pulse head is a motion the pace never holds (drawFrame: pulseAnim moves), and an
+ *      Ask answer arriving while the user types is a state the user reaches.
  * For each: the frame times (the renderer's counted frames: p50, p95, p99 and the worst) and the tier at its start and
  * end; and the tier as it changed through the whole run (polled every TIER_POLL_MS, timed from the first frame).
  *
- * Each scenario asserts that it ran (frames counted, the arrival played, the pulse ran, enough keys echoed). The bars
+ * Each scenario asserts that it ran (frames counted, the arrival played, the pulse ran, enough keys echoed), and records
+ * whether the software pace held the looping motions at its start and end (loopsHeld). A scenario window with no
+ * counted frame fails test 7 on every OS (LEAD 2026-12-10, T20-FIX2): its frame bars would pass on nothing. The bars
  * (LEAD ruling 2026-12-10T21:12Z, from the measure runs M1, M1b and M1c) are checked last, together, so every scenario
  * is measured even when one misses a bar (test 7). They bind on windows-latest and ubuntu-24.04; macOS records them
  * only (its runners are GPU-less VMs, no real Mac draws in software, and its times vary 2.5x between runs):
@@ -72,6 +80,8 @@ const WARMUP_KEYS = 10
 const KEYS = 80
 /** The lines the Ask pulse runs: an answer's walk is a few lines, and the head runs them one after another. */
 const PULSE_LINES = 6
+/** The lines the pulse under the typing runs: at about 1.9 s apiece, longer than the keys take. */
+const TYPING_PULSE_LINES = 12
 
 /** A frame of the window that built a shader program or sent a texture (the renderer's FirstUse). */
 interface FirstUse { frame: number; renderMs: number; programs: string[]; textures: number }
@@ -79,11 +89,11 @@ interface FirstUse { frame: number; renderMs: number; programs: string[]; textur
 interface Stats { frames: number; p50: number; p95: number; p99: number; worst: number; firstUses: FirstUse[]; releases: Array<{ frame: number; programs: string[] }>; worstFrame: number | null; worstParts: { frameMs: number; renderMs: number; freeMs: number; callsMs: number; restMs: number } | null }
 type Tier = 'high' | 'low' | 'flat'
 interface Perf { tier: Tier; auto: boolean; drops: number; firstFrameMs: number | null }
-interface Drawn { software: boolean; arrival: 'running' | 'done'; perf: Perf; visual: { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null } }
+interface Drawn { software: boolean; arrival: 'running' | 'done'; perf: Perf; visual: { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null; loopsHeld: boolean } }
 type Act = { type: 'flow'; edgeIds: string[] } | { type: 'fog'; ids: string[] }
 interface Probe { drawn(): Drawn; cameraRegion(): string[]; apply(a: Act): Promise<void> }
 interface PerfProbe { begin(): void; end(): Stats }
-interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; wallMs: number; at: number; note?: string }
+interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; heldStart: boolean; heldEnd: boolean; wallMs: number; at: number; note?: string }
 interface FloorLog { first: number | null; seen: Array<{ at: number; tier: Tier }>; arrival: { begun: number | null; done: number | null; ran: boolean | null; stats: Stats | null; shown: number[] } }
 
 let app: ElectronApplication
@@ -144,13 +154,15 @@ async function orbit(): Promise<void> {
 
 /** Times `body` as one scenario: the counted frames between begin and end, and the tier at each end. */
 async function measure(name: string, body: () => Promise<string | void>): Promise<Scenario> {
-  const tierStart = (await drawn()).perf.tier
+  const before = await drawn()
+  const tierStart = before.perf.tier
   const at = await sinceFirst()
   const t0 = Date.now()
   await perfBegin()
   const note = await body()
   const stats = await perfEnd()
-  const s: Scenario = { scenario: name, ...stats, tierStart, tierEnd: (await drawn()).perf.tier, wallMs: Date.now() - t0, at: Math.round(at), ...(note ? { note } : {}) }
+  const after = await drawn()
+  const s: Scenario = { scenario: name, ...stats, tierStart, tierEnd: after.perf.tier, heldStart: before.visual.loopsHeld, heldEnd: after.visual.loopsHeld, wallMs: Date.now() - t0, at: Math.round(at), ...(note ? { note } : {}) }
   scenarios.push(s)
   console.log(`world-floor ${JSON.stringify(s)}`)
   return s
@@ -243,7 +255,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     const shown = [...log.arrival.shown].sort((a, b) => a - b)
     const pick = (q: number): number => shown[Math.min(shown.length - 1, Math.max(0, Math.ceil(shown.length * q) - 1))]
     const s: Scenario = {
-      scenario: 'arrival', ...st, tierStart: log.seen[0].tier, tierEnd: (await drawn()).perf.tier,
+      scenario: 'arrival', ...st, tierStart: log.seen[0].tier, tierEnd: (await drawn()).perf.tier, heldStart: false, heldEnd: (await drawn()).visual.loopsHeld,
       wallMs: Math.round((log.arrival.done as number) - (log.arrival.begun as number)), at: Math.round((log.arrival.begun as number) - first),
       note: `shown ${JSON.stringify({ frames: shown.length, p50: pick(0.5), p95: pick(0.95), worst: shown[shown.length - 1] })} (counted frames leave out a wake's first ones)`,
     }
@@ -311,7 +323,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     expect(s.frames, 'the fog orbit counted no frames').toBeGreaterThan(0)
   })
 
-  test('6. typing beside the pane while the fog drifts (keydown to echo)', async () => {
+  test('6. typing beside the pane while an Ask pulse runs over the fog (keydown to echo)', async () => {
     test.setTimeout(180_000)
     // The terminal beside the pane: a click lands on it (world-view.spec.ts test 6).
     await page.locator('.xterm').last().click()
@@ -342,6 +354,21 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
       await settledPrompt()
       await until('the short prompt', async () => { await settledPrompt(); return prompt === '$' })
     }
+    // The pulse under the keys: started now, and again at a new line should it have ended (a flight frames its lines first).
+    const v = (await drawn()).visual
+    const pulseLines = [...new Set([...v.ribbons.solid, ...v.ribbons.dashed])].sort().slice(0, TYPING_PULSE_LINES)
+    const pulseOn = (): Promise<number> => page.evaluate((edgeIds) => {
+      const w = window as unknown as { __termpolis_world: Probe; __typingPulse?: { running: boolean; runs: number } }
+      const p = w.__typingPulse ?? (w.__typingPulse = { running: false, runs: 0 })
+      if (!p.running) {
+        p.running = true
+        p.runs++
+        void w.__termpolis_world.apply({ type: 'flow', edgeIds }).finally(() => { p.running = false })
+      }
+      return p.runs
+    }, pulseLines)
+    await pulseOn()
+    await expect.poll(async () => (await drawn()).visual.pulseHead !== null, { message: 'the pulse under the keys', timeout: 15_000, intervals: [50] }).toBe(true)
     const lineKeys = room()
     expect(lineKeys, `too little room on the shell line: ${JSON.stringify({ cols, prompt })}`).toBeGreaterThanOrEqual(WARMUP_KEYS)
     // world-view.spec.ts test 5's measure: a capture-phase keydown stamps each letter, a 1 ms poll of the cursor line
@@ -383,6 +410,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     const clearLine = (): Promise<void> => page.keyboard.press(process.platform === 'win32' ? 'Escape' : 'Control+u')
     const newLine = async (): Promise<void> => {
       await until('every key to echo', allEchoed)
+      await pulseOn()
       await clearLine()
       await until('the cleared line', async () => !(await markerShown()))
       await page.evaluate(() => (window as unknown as { __echoLine: () => void }).__echoLine())
@@ -414,7 +442,9 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     const typing = { keys: KEYS, samples: n, p50: lat[Math.floor(n / 2)], p95: lat[Math.min(n - 1, Math.ceil(n * 0.95) - 1)], max: lat[n - 1] }
     extra.typing = typing
     console.log(`world-floor typing ${JSON.stringify(typing)} (world frames ${JSON.stringify({ p50: s.p50, p95: s.p95, worst: s.worst, tier: s.tierEnd })})`)
+    extra.typingPulse = { lines: pulseLines.length, runs: await page.evaluate(() => (window as unknown as { __typingPulse: { runs: number } }).__typingPulse.runs), runningAtEnd: (await drawn()).visual.pulseHead !== null }
     expect(n, 'keys that echoed').toBe(KEYS)
+    expect(s.frames, 'the typing window counted no frames (the world did not draw under the keys)').toBeGreaterThan(0)
   })
 
   test(`7. the bars (${BARRED ? 'binding' : 'recorded only'} on ${OS_NAME})`, async () => {
@@ -437,6 +467,8 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     console.log(`world-floor bars (${BARRED ? 'binding' : 'recorded only'}): ${JSON.stringify(bars)}`)
     // Every scenario after the settle was measured: a bar is never passed by a scenario that did not run.
     expect(after.map((x) => x.scenario)).toEqual([...Array.from({ length: ORBITS }, (_, i) => `orbit ${i + 1}`), 'ask pulse', 'fog', 'typing'])
+    // A window with no counted frame measured nothing (T20-FIX2 windows typing): it fails on every OS, not as a bar.
+    for (const x of scenarios) expect.soft(x.frames, `the ${x.scenario} window counted no frames (loopsHeld ${x.heldStart} -> ${x.heldEnd})`).toBeGreaterThan(0)
     if (!BARRED) return
     for (const b of bars) expect.soft(b.ok, `${b.bar}: ${b.got} (bar ${b.max})`).toBe(true)
   })
