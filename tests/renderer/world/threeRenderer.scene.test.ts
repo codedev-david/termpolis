@@ -5,12 +5,13 @@ import * as THREE from 'three'
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import { createThreeRenderer, EXTRAS, OUTLINE_SCALE } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { batchCapacity, LINE_ORDER, PLATFORM_ORDER, programOf, slabsFor } from '../../../src/renderer/src/world/engine/batching'
+import { batchCapacity, LINE_ORDER, PLATFORM_ORDER, programOf, SELECT_ORDER, slabsFor } from '../../../src/renderer/src/world/engine/batching'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import {
   DISC_MIN_RADIUS, DISC_SCALE, holoMarks, layoutExtent, TRACK_SEGMENTS, memberGain, PALETTES, plateColor, DISC_GAIN,
   DISC_Y, GRADE_FRAG, HEX_SIDES, linearRgb, LOOK_CODE, PLATE_FOCUS, PLATE_FOOT, PLATE_FRAG, SLAB_FRAG, SLAB_GAIN,
-  SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES, DEFAULT_THEME, PLATE_REACH,
+  SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES, DEFAULT_THEME, PLATE_REACH, ORB_DIM, ORB_GAIN, ORB_SELECTED, orbGeometry, writeOrbStates, SELECT_COLUMN_ALPHA,
+  SELECT_COLUMN_FRAG, SELECT_COLUMN_OVER, SELECT_RING,
 } from '../../../src/renderer/src/world/engine/themes'
 import { atRatio, bldg, boxBatches, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, emptyText, gpu, installFrames, labelsOf, makeHost, orb, rendererOf, sceneOf, smallCity, smallText, stageOf, stagePart, withData, type Frames } from './threeHarness'
 
@@ -42,7 +43,7 @@ const meshesWith = (root: THREE.Object3D, key: string): THREE.Object3D[] => {
 
 const labelTexts = (root: THREE.Object3D, kind: string): string[] => {
   const out: string[] = []
-  root.traverse((o) => { if (o instanceof CSS2DObject && o.element.className === 'lw-' + kind) out.push(o.element.textContent ?? '') })
+  root.traverse((o) => { if (o instanceof CSS2DObject && o.element.classList.contains('lw-' + kind)) out.push(o.element.textContent ?? '') })
   return out
 }
 
@@ -125,7 +126,7 @@ describe('threeRenderer scene build', () => {
     expect(new Set(edgeIds)).toEqual(new Set(['e1', 'e2']))
     // labels: buildings, floors, districts, lines
     expect(labelTexts(world, 'bldg').sort()).toEqual(['Alpha', 'Beta', 'External', 'Gamma'])
-    expect(labelTexts(world, 'floor')).toEqual(['a0', 'a1', 'a2', 'b0', 'b1'])
+    expect(labelTexts(world, 'floor')).toEqual(['01 a0 4', '02 a1 12', '03 a2 1', '01 b0 2', '02 b1 3'])
     expect(labelTexts(world, 'district')).toEqual(['D1first', 'D2second'])
     expect(labelTexts(world, 'edge')).toEqual(['calls', 'reads'])
     r.dispose()
@@ -173,10 +174,12 @@ describe('threeRenderer scene build', () => {
     expect(scene.children.length).toBe(withWorld)
     r.draw({ districts: [], buildings: [], conduits: [], orbs: [] }, emptyText(), false)
     frames.step()
-    // nothing of the city is left: only the ten (hidden) pulse balls and the selection ring
+    // nothing of the city is left: only the two (now empty) ribbons and the hidden selection mark
     expect(meshesWith(worldOf(scene), 'nodeId')).toHaveLength(0)
     expect(worldOf(scene).children.filter((c) => c.visible)).toHaveLength(0)
-    expect(worldOf(scene).children).toHaveLength(11)
+    const left = worldOf(scene).children
+    expect(left).toHaveLength(3)
+    expect(left.filter((c) => c.userData.ribbon !== undefined).map((c) => c.userData.ribbon)).toEqual(['solid', 'dashed'])
     expect(scene.children.length).toBeGreaterThanOrEqual(baseline)
     r.dispose()
   })
@@ -205,8 +208,9 @@ describe('threeRenderer scene build', () => {
       expect(im.count).toBeLessThanOrEqual(im.instanceMatrix.count)
       expect(im.instanceMatrix.count).toBe(batchCapacity(im.count, 0))
     }
-    expect(tenFloors.calls).toBeLessThan(150)
-    expect(tenFloors.calls).toBeGreaterThanOrEqual(40)
+    // The 40 lines are the two ribbons' calls now, not one call each: the whole city is a dozen or so (12 measured).
+    expect(tenFloors.calls).toBeLessThanOrEqual(40)
+    expect(tenFloors.calls).toBeGreaterThanOrEqual(10)
     const twoFloors = run(2)
     expect(twoFloors.batches.length).toBe(tenFloors.batches.length)
   })
@@ -259,6 +263,22 @@ describe('threeRenderer scene build', () => {
     for (const im of grown) expect(im.instanceMatrix.count).toBe(batchCapacity(im.count, 16))
     expect(freed.length).toBeGreaterThan(0)
     for (const im of freed) expect(after).not.toContain(im)
+    r.dispose()
+  })
+
+  it('a redraw frees the orb pools\' instance buffers with the pools (three frees an InstancedMesh\'s matrix only on its dispose)', () => {
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    r.draw({ ...smallCity(), orbs: [orb('x', [30, 0, 40]), orb('y', [0, 0, -90])] }, smallText(), false)
+    const pools: THREE.InstancedMesh[] = []
+    sceneOf().traverse((o) => { if (o instanceof THREE.InstancedMesh && o.userData.orbs !== undefined) pools.push(o) })
+    expect(pools.length).toBeGreaterThan(0)
+    const freed = new Set<THREE.InstancedMesh>()
+    for (const p of pools) p.addEventListener('dispose', () => freed.add(p))
+    r.draw({ ...smallCity(), orbs: [orb('x', [30, 0, 40])] }, smallText(), false)
+    expect([...freed]).toEqual(pools)
+    const now: THREE.InstancedMesh[] = []
+    sceneOf().traverse((o) => { if (o instanceof THREE.InstancedMesh && o.userData.orbs !== undefined) now.push(o) })
+    for (const p of now) expect(pools).not.toContain(p)
     r.dispose()
   })
 
@@ -699,7 +719,8 @@ describe('threeRenderer hologram slabs and plates', () => {
     expect([(p.material as THREE.ShaderMaterial).fragmentShader, p.renderOrder]).toEqual([PLATE_FRAG, PLATFORM_ORDER])
     // No platform cylinder is left, and no rim of one.
     const cylinders: THREE.Object3D[] = []
-    world.traverse((o) => { if ((o as THREE.Mesh).geometry instanceof THREE.CylinderGeometry && !(o instanceof THREE.InstancedMesh)) cylinders.push(o) })
+    // (the selection mark's column is a cylinder of its own, not a platform)
+    world.traverse((o) => { if ((o as THREE.Mesh).geometry instanceof THREE.CylinderGeometry && !(o instanceof THREE.InstancedMesh) && o.userData.select === undefined) cylinders.push(o) })
     expect(cylinders).toHaveLength(0)
     expect(r.motionState().platformSides).toEqual({ d1: HEX_SIDES, d2: HEX_SIDES })
     expect(r.motionState().platformLights).toBe(2)
@@ -843,11 +864,9 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     }
   })
 
-  // KNOWN FAILURE until plan Task 13 (docs/superpowers/plans/2026-11-24-wp-look-holotable.md, Task 13,
-  // "Required acceptance (coordinator ruling 2026-11-27)"): every line is its own draw call (here 400 of
-  // them) until Task 13 merges the conduits into two light ribbons. This flips to passing when the ribbons
-  // land, and Task 13 is not done until it is a plain `it` that passes.
-  it.fails('the overview of a city of 400 lines stays within 80, 55 and 40 draw calls at High, Low and Flat', () => {
+  // Plan Task 13's required acceptance (coordinator ruling 2026-11-27): the lines are two merged light ribbons, so
+  // their number no longer adds draw calls.
+  it('the overview of a city of 400 lines stays within 80, 55 and 40 draw calls at High, Low and Flat', () => {
     const BUDGET = { high: 80, low: 55, flat: 40 }
     for (const q of TIERS) expect(drawsAt(q, 1, 400).total).toBeLessThanOrEqual(BUDGET[q])
   })
@@ -951,9 +970,10 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
         slabs: byDistrict(world, 'slabIds'),
         // Every slab built, drawn or not: what a ray from far away can meet (all of them drawn).
         slabsBuilt: byDistrict(world, 'slabIds', false),
-        // The line's course (the drawn line and its pick tube), its ends on the slabs' tops. Only a conduit's drawn
-        // line (a tube, or a Line when dashed) sits at LINE_ORDER on its own; the packets' batches there are instanced.
-        lines: world.children.filter((c) => c.renderOrder === LINE_ORDER && (c as THREE.InstancedMesh).isInstancedMesh !== true).map((c) => Array.from((c as THREE.Mesh).geometry.attributes.position.array)),
+        // The line's course (the drawn line and its pick tube), its ends on the slabs' tops. Only the conduits' ribbons
+        // (one mesh for the solid lines, one for the dashed, each hidden while it has no line) sit at LINE_ORDER on their
+        // own; the packets' batches there are instanced.
+        lines: world.children.filter((c) => c.renderOrder === LINE_ORDER && c.visible && (c as THREE.InstancedMesh).isInstancedMesh !== true).map((c) => Array.from((c as THREE.Mesh).geometry.attributes.position.array)),
         pickTubes: meshesWith(world, 'edgeId').map((o) => [o.userData.edgeId, Array.from((o as THREE.Mesh).geometry.attributes.position.array)]),
         // The labels: each one's words, its place and how it is shown (the layout keeps them off the slabs' boxes).
         labels: ['district', 'bldg', 'floor', 'edge'].flatMap((k) => labelsOf(sceneOf(), k).map((o) => [k, o.element.textContent, o.position.toArray(), o.visible, o.element.style.cssText])),
@@ -989,7 +1009,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(all.far.slabsDrawn).toBe(2)
     expect(all.far.rings).toBe(1)
     // The readers below see something to compare: a line, its pick tube, the labels, slabs a click meets, a framing per view.
-    // Exactly the one conduit's drawn line and its one pick tube, so a stray mesh at that order shows up.
+    // Exactly the one solid ribbon (the one conduit's) and its one pick tube, so a stray mesh at that order shows up.
     expect(all.far.lines.length).toBe(1)
     expect(all.far.pickTubes.map((t) => t[0])).toEqual(['e1'])
     expect(all.far.labels.filter((l) => l[0] === 'district').map((l) => l[1]).sort()).toEqual(['AAlpha', 'BBeta'])
@@ -1036,6 +1056,99 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(all.floors.boxes.length).toBe(6 + 3)
     expect(hid.near).toEqual(all.near)
     expect(hid.floors).toEqual(all.floors)
+  })
+
+  it('637 conduits draw in two calls: the solid ribbon and the dashed one', () => {
+    for (const q of TIERS) {
+      const many = drawsAt(q, 1, 637)
+      expect(many.total).toBe(drawsAt(q, 1, 30).total) // more lines, no more draw calls
+      const r = createThreeRenderer(host, { ...DEFAULT_OPTS, quality: q })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(wired(637), emptyText(), false)
+      frames.step()
+      const ribbons = worldOf(lastScene()).children.filter((c) => c.userData.ribbon !== undefined) as THREE.Mesh[]
+      expect(ribbons.map((m) => m.userData.ribbon)).toEqual(['solid', 'dashed'])
+      expect(ribbons.every((m) => m.visible && m.renderOrder === LINE_ORDER)).toBe(true)
+      const before = r.drawnCounts().drawCalls
+      expect(r.motionState().ribbonDraws).toBe(2)
+      for (const m of ribbons) m.visible = false
+      r.requestFrame()
+      frames.step()
+      expect(before - r.drawnCounts().drawCalls).toBe(2)
+      expect(r.motionState().ribbonDraws).toBe(0)
+      // every line is in one of them, the dashed ones (every third here) in the dashed one
+      const ms = r.motionState()
+      expect(ms.ribbons.solid.length + ms.ribbons.dashed.length).toBe(637)
+      expect(ms.ribbons.dashed).toEqual(Array.from({ length: 637 }, (_, i) => `e${i}`).filter((_, i) => i % 3 === 0))
+      r.dispose()
+    }
+  })
+
+  it('an empty ribbon is not drawn, and a city without lines adds no ribbon draw call', () => {
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    const solidOnly = wired(0)
+    solidOnly.conduits = [conduit('s', [-6, 9, 0], [6, 6, 4])]
+    r.draw(solidOnly, emptyText(), false)
+    frames.step()
+    const ribbonsOf = (): THREE.Mesh[] => worldOf(lastScene()).children.filter((c) => c.userData.ribbon !== undefined) as THREE.Mesh[]
+    expect(ribbonsOf().map((m) => [m.userData.ribbon, m.visible])).toEqual([['solid', true], ['dashed', false]])
+    expect(r.motionState().ribbons).toEqual({ solid: ['s'], dashed: [] })
+    expect(r.motionState().ribbonDraws).toBe(1)
+    r.draw(wired(0), emptyText(), false)
+    frames.step()
+    expect(ribbonsOf().map((m) => m.visible)).toEqual([false, false])
+    expect(r.motionState().ribbons).toEqual({ solid: [], dashed: [] })
+    expect(r.motionState().ribbonDraws).toBe(0)
+    r.dispose()
+  })
+
+  it("a line's ribbon light is its cargo's colour, a dashed one the ghost colour that pulses, and from far away both ride on the slabs", () => {
+    const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12)]
+    // Each line runs between two short buildings, so its course on the slabs (as tall as each district's tallest) is not its course on the roofs.
+    const buildings = [bldg('x', [0, 0, 0], { floors: 6, height: 18 }), bldg('z', [8, 0, 4], { floors: 1, height: 3 }), bldg('y', [70, 0, 10], { floors: 6, height: 18 }), bldg('w', [74, 0, 14], { floors: 1, height: 3 })]
+    const conduits = [conduit('s', [8, 0, 4], [74, 0, 14], { color: '#ff0000' }), conduit('g', [74, 0, 14], [8, 0, 4], { dashed: true, color: '#ff0000' })]
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw({ districts, buildings, conduits, orbs: [] }, emptyText(), false)
+    frames.step()
+    const [solid, dashed] = worldOf(sceneOf()).children.filter((c) => c.userData.ribbon !== undefined) as Array<THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>>
+    expect([solid.userData.ribbon, dashed.userData.ribbon]).toEqual(['solid', 'dashed'])
+    // Every vertex of a ribbon carries its line's light: the solid one its cargo's red, the dashed one the theme's ghost.
+    const colours = (m: THREE.Mesh): string[] => [...new Set(Array.from({ length: m.geometry.getAttribute('aColor').count }, (_, k) => [0, 1, 2].map((c) => m.geometry.getAttribute('aColor').getComponent(k, c).toFixed(4)).join(',')))]
+    const want = (c: THREE.Color): string[] => [c.toArray().map((n) => n.toFixed(4)).join(',')]
+    expect(colours(solid)).toEqual(want(new THREE.Color('#ff0000')))
+    expect(colours(dashed)).toEqual(want(new THREE.Color(EXTRAS[DEFAULT_THEME].ghost)))
+    // The dashed ribbon pulses as the ghosts do: its gain moves from frame to frame, never past its resting gain.
+    const gains: number[] = []
+    for (let i = 0; i < 12; i++) {
+      frames.step(130)
+      gains.push(dashed.material.uniforms.uGain.value as number)
+    }
+    expect(new Set(gains.map((g) => g.toFixed(4))).size).toBeGreaterThan(3)
+    expect(Math.max(...gains)).toBeLessThanOrEqual(0.85 + 1e-9)
+    expect(Math.min(...gains)).toBeGreaterThanOrEqual(0.85 * 0.1 - 1e-9)
+    // From far away (the districts tier) each ribbon draws its course on the slabs, and nearer in its course on the roofs again.
+    atRatio(r, frames, 0.5)
+    frames.run(2)
+    expect(r.drawnCounts().tier).not.toBe('districts')
+    const near = { solid: solid.geometry, dashed: dashed.geometry }
+    atRatio(r, frames, 3)
+    frames.run(3)
+    expect(r.drawnCounts().tier).toBe('districts')
+    for (const m of [solid, dashed]) {
+      const tall = m === solid ? near.solid : near.dashed
+      expect(m.geometry).not.toBe(tall)
+      expect(Array.from(m.geometry.getAttribute('position').array)).not.toEqual(Array.from(tall.getAttribute('position').array))
+      // the same line, so the same light in the same slots
+      expect(Array.from(m.geometry.getAttribute('aColor').array)).toEqual(Array.from(tall.getAttribute('aColor').array))
+    }
+    atRatio(r, frames, 0.5)
+    frames.run(2)
+    expect(r.drawnCounts().tier).not.toBe('districts')
+    expect(solid.geometry).toBe(near.solid)
+    expect(dashed.geometry).toBe(near.dashed)
+    r.dispose()
   })
 
   it('the Flat slabs keep the brightest layer where the GPU has MAX blending, and add on the cut gain where it has not', () => {
@@ -1393,5 +1506,136 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
       off: { updates: [4, 4, 4], copies: [0, 0, 0], shown: 'null' },
       on: { updates: [5, 5, 5], copies: [2, 2, 2], shown: 'kept' },
     })
+  })
+
+  it("writing the orbs' light again with nothing changed reports no change, the dimmed and selected ones included (single precision)", () => {
+    const ids = ['in', 'out', 'sel', 'both']
+    const focus = new Set(['in', 'sel'])
+    const out = new Float32Array(ids.length)
+    expect(writeOrbStates(ids, focus, 'sel', out)).toBe(true)
+    expect(Array.from(out)).toEqual([1, Math.fround(ORB_DIM), Math.fround(ORB_SELECTED), Math.fround(ORB_DIM)])
+    // ORB_DIM and ORB_SELECTED have no exact single-precision form, so an unrounded compare would upload every frame.
+    expect(Math.fround(ORB_DIM)).not.toBe(ORB_DIM)
+    expect(writeOrbStates(ids, focus, 'sel', out)).toBe(false)
+    expect(writeOrbStates(ids, focus, 'both', out)).toBe(true)
+    expect(out[3]).toBe(Math.fround(ORB_DIM * ORB_SELECTED))
+    expect(writeOrbStates(ids, focus, 'both', out)).toBe(false)
+    expect(writeOrbStates(ids, null, null, out)).toBe(true)
+    expect(writeOrbStates(ids, null, null, out)).toBe(false)
+  })
+
+  it('agent and service orbs draw different glyphs from one instanced pool each', () => {
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    const m = smallCity()
+    m.orbs = [orb('s1', [30, 0, 40]), orb('ag', [-30, 0, 40], false, 'agent', 0.5), orb('s2', [40, 0, -30], true, 'service', 1)]
+    r.draw(m, smallText(), false)
+    frames.step()
+    const world = worldOf(sceneOf())
+    const pools = world.children.filter((c) => c.userData.orbs !== undefined) as Array<THREE.InstancedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>>
+    expect(pools.map((p) => [p.userData.orbs, p.userData.orbIds, p.count])).toEqual([['agent', ['ag'], 1], ['service', ['s1', 's2'], 2]])
+    const [agent, service] = pools
+    // the glyphs: a service is the gridded sphere, an agent a smaller core in a ring (more vertices, no grid)
+    expect(service.geometry.getAttribute('position').count).toBe(orbGeometry('service', 2.2).getAttribute('position').count)
+    expect(agent.geometry.getAttribute('position').count).toBe(orbGeometry('agent', 2.2).getAttribute('position').count)
+    expect(agent.geometry.getAttribute('position').count).not.toBe(service.geometry.getAttribute('position').count)
+    expect([agent.material.uniforms.uGrid.value, service.material.uniforms.uGrid.value]).toEqual([0, 1])
+    expect(agent.material.uniforms.uGain.value).toBe(ORB_GAIN.bloomed)
+    // its front faces only: a sphere's back would add its light twice
+    expect([agent.material.side, service.material.side]).toEqual([THREE.FrontSide, THREE.FrontSide])
+    expect(agent.material.customProgramCacheKey()).not.toBe(service.material.customProgramCacheKey())
+    // heat and fog per instance; each orb's centre stands ORB_R over its place
+    expect(Array.from(service.geometry.getAttribute('aHeat').array)).toEqual([0, 1])
+    expect(Array.from(service.geometry.getAttribute('aFog').array)).toEqual([0, 1])
+    expect(Array.from(agent.geometry.getAttribute('aHeat').array)).toEqual([0.5])
+    const at = new THREE.Matrix4()
+    service.getMatrixAt(1, at)
+    // (the instance matrix is single precision: 2.2 comes back as 2.2000000476...)
+    expect(new THREE.Vector3().setFromMatrixPosition(at).toArray().map((v) => Math.round(v * 1e5) / 1e5)).toEqual([40, 2.2, -30])
+    // the old per-orb sphere is only the pick proxy now: it draws nothing
+    const proxy = meshesWith(world, 'nodeId').find((o) => o.userData.nodeId === 's1') as THREE.Mesh
+    expect((proxy.material as THREE.Material).visible).toBe(false)
+    // one draw call per pool, however many orbs
+    const before = r.drawnCounts().drawCalls
+    for (const p of pools) p.visible = false
+    r.requestFrame()
+    frames.step()
+    expect(before - r.drawnCounts().drawCalls).toBe(2)
+    for (const p of pools) p.visible = true
+    // the light: lit at rest, dimmed outside a focus, brighter when selected
+    const state = (p: THREE.InstancedMesh): number[] => Array.from(p.geometry.getAttribute('aState').array as Float32Array)
+    expect([...state(agent), ...state(service)]).toEqual([1, 1, 1])
+    const v0 = service.geometry.getAttribute('aState').version
+    r.setSelected('s2')
+    expect(state(service)).toEqual([1, Math.fround(ORB_SELECTED)])
+    expect(service.geometry.getAttribute('aState').version).toBeGreaterThan(v0) // a change goes to the GPU
+    r.setFocus({ ids: new Set(['s1', 'b']), edgeIds: new Set() })
+    expect(state(agent)).toEqual([Math.fround(ORB_DIM)])
+    expect(state(service)).toEqual([1, Math.fround(ORB_DIM * ORB_SELECTED)])
+    const v = service.geometry.getAttribute('aState').version
+    r.setFocus({ ids: new Set(['s1', 'b']), edgeIds: new Set() }) // nothing changed: no upload
+    expect(service.geometry.getAttribute('aState').version).toBe(v)
+    // a tier change takes the gain without a redraw
+    r.setTier('flat')
+    expect(service.material.uniforms.uGain.value).toBe(ORB_GAIN.flat)
+    // a rising orb rises: its instance starts flat with its group and follows it up, the frame it lands included
+    const scaleY = (): number => { const mm = new THREE.Matrix4(); service.getMatrixAt(0, mm); return new THREE.Vector3().setFromMatrixScale(mm).y }
+    r.animateChanges({ rise: ['s1'], pulse: [] })
+    expect(scaleY()).toBeLessThan(0.01)
+    frames.run(5, 100)
+    expect(scaleY()).toBeGreaterThan(0.01)
+    expect(scaleY()).toBeLessThan(1)
+    frames.run(6, 100)
+    expect(scaleY()).toBe(1)
+    r.animateChanges({ rise: ['s1'], pulse: [] })
+    r.stopChanges() // stopped, it stands at once
+    expect(scaleY()).toBe(1)
+    // a redraw with no agents builds only the service pool, and one with no orbs none
+    r.draw({ ...m, orbs: [orb('s1', [30, 0, 40])] }, smallText(), false)
+    expect(worldOf(sceneOf()).children.filter((c) => c.userData.orbs !== undefined).map((c) => c.userData.orbs)).toEqual(['service'])
+    r.draw({ ...m, orbs: [] }, smallText(), false)
+    expect(worldOf(sceneOf()).children.filter((c) => c.userData.orbs !== undefined)).toEqual([])
+    r.dispose()
+  })
+
+  it('the selection column alpha never exceeds 0.35', () => {
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    r.setSelected('a')
+    frames.step()
+    const parts: THREE.Mesh[] = []
+    worldOf(sceneOf()).traverse((o) => { if (o.userData.select !== undefined) parts.push(o as THREE.Mesh) })
+    expect(parts.map((p) => p.userData.select)).toEqual(['core', 'separator', 'core', 'separator', 'column'])
+    const column = parts[4] as THREE.Mesh<THREE.CylinderGeometry, THREE.ShaderMaterial>
+    expect(SELECT_COLUMN_ALPHA).toBe(0.35)
+    expect(column.material.uniforms.uAlpha.value).toBe(SELECT_COLUMN_ALPHA)
+    // the shader clamps it whatever the uniform is set to, and adds no more than that share of the colour
+    expect(SELECT_COLUMN_FRAG).toContain(`min(uAlpha, ${SELECT_COLUMN_ALPHA})`)
+    expect(SELECT_COLUMN_FRAG).toMatch(/min\(uColor \* a, vec3\(HOLO_MAX\)\)/)
+    expect(column.material.blending).toBe(THREE.AdditiveBlending)
+    expect(column.material.depthWrite).toBe(false)
+    // Review Focus 3: the light is the rim's alone (face on, over the part's own slabs, it adds nothing), on the front
+    // wall alone (the back wall's would add again through it)
+    expect(SELECT_COLUMN_FRAG).toMatch(/clamp\(1\.0 - vH, 0\.0, 1\.0\) \* edge;/)
+    expect(column.material.side).toBe(THREE.FrontSide)
+    expect(column.material.uniforms.uColor.value).toEqual(linearRgb(PALETTES.holotable.select))
+    // as tall as building a (9) and SELECT_COLUMN_OVER over it, standing up from the flat ring
+    expect(column.scale.toArray()).toEqual([3.75, 9 + SELECT_COLUMN_OVER, 3.75]) // three quarters of a floor's width
+    column.updateWorldMatrix(true, false)
+    const up = new THREE.Vector3(0, 1, 0).transformDirection(column.matrixWorld)
+    expect(up.y).toBeCloseTo(1, 6)
+    // draw order: the column, then the strokes, then the rings, all after the lines
+    expect(column.renderOrder).toBe(SELECT_ORDER.column)
+    expect(SELECT_ORDER.column).toBeGreaterThan(LINE_ORDER)
+    expect(SELECT_ORDER.separator).toBeGreaterThan(SELECT_ORDER.column)
+    expect(SELECT_ORDER.core).toBeGreaterThan(SELECT_ORDER.separator)
+    const tube = (p: THREE.Object3D): number => ((p as THREE.Mesh).geometry as THREE.TorusGeometry).parameters.tube
+    expect([tube(parts[0]), tube(parts[1]), tube(parts[2]), tube(parts[3])]).toEqual([SELECT_RING.tube, SELECT_RING.tube + SELECT_RING.stroke, SELECT_RING.hexTube, SELECT_RING.hexTube + SELECT_RING.stroke])
+    expect(((parts[2] as THREE.Mesh).geometry as THREE.TorusGeometry).parameters.tubularSegments).toBe(6) // the hex ring
+    // an orb's column is an orb's height and width
+    r.setSelected('x')
+    expect(column.scale.toArray()).toEqual([2.2 * 1.2, 4.4 + SELECT_COLUMN_OVER, 2.2 * 1.2])
+    r.dispose()
   })
 })

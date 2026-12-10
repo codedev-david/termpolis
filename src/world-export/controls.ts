@@ -3,8 +3,8 @@
 // no React. The page is read-only: there is no annotate, Build it, Re-layout, bookmark or editing control, the
 // cards are rendered with readOnly (no Confirm or Edit, evidence as plain text), and nothing is stored in the
 // browser. A technology chip (data-tech) only opens that term's glossary card, itself read-only.
-import { buildingCard, DEFAULT_LAYERS, DEFAULT_THEME, edgeCard, escapeHtml as esc, normalizeTheme, PALETTES, renderFallback, techCard, THEMES, usesTech, type WorldViewer } from '../renderer/src/world/engine'
-import type { ThemeName } from '../renderer/src/world/engine'
+import { buildingCard, DEFAULT_LAYERS, DEFAULT_THEME, edgeCard, escapeHtml as esc, focusRing, focusRingInset, normalizeTheme, PALETTES, PANEL_BLUR, PANEL_BORDER, PANEL_FILL, PANEL_SOLID, renderFallback, techCard, THEMES, usesTech, type WorldViewer } from '../renderer/src/world/engine'
+import type { ThemeName, TierName } from '../renderer/src/world/engine'
 import { tourCard, tourStopText, type TourStop } from '../renderer/src/world/engine/cards'
 import { freeArea } from '../renderer/src/world/engine/viewMath'
 import type { AskKind } from '../shared/world/askIndex'
@@ -44,6 +44,12 @@ const LEGEND_CHIP_ROOM = 48
 const LEGEND_MAX_CARGO = 10
 
 /**
+ * The focus ring's palette: the amber every palette shares, round the background of the theme picked (--world-bg),
+ * so one rule serves every theme (look spec §7).
+ */
+const RING = { ...PALETTES.holotable, background: 'var(--world-bg,#010409)' }
+
+/**
  * One stylesheet for the whole page (the CSP allows inline styles, never a stylesheet from elsewhere). Lengths are in
  * rem, so the page scales with its root (BASE_PX times uiScale, set as the window changes size); --wx-low (the
  * toolbar's strip) and --wx-top (where the Ask box ends) follow the panels as they change size. Nothing readable is
@@ -58,12 +64,15 @@ html{font-size:${BASE_PX}px}
 .wx-header a{color:#7dd3fc}
 .wx-stage{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;--wx-low:${r(56)};--wx-top:${r(CARD_INSET + 48)}}
 .wx-view{position:absolute;inset:0;z-index:0;background:var(--world-bg,#010409)}
-.wx-map2d{position:absolute;inset:0;box-sizing:border-box;overflow:auto;padding:${r(12)} ${r(16)};border-bottom:var(--wx-low) solid #0b1220;background:#0b1220}
+.wx-map2d{position:absolute;inset:0;box-sizing:border-box;overflow:auto;padding:${r(12)} ${r(16)};border-bottom:var(--wx-low) solid var(--world-bg,#010409);background:var(--world-bg,#010409)}
 .wx-map2d [data-kind]{cursor:pointer}
 .wx-map2d button[data-kind]{margin:0;padding:0;border:0;border-radius:${r(2)};background:none;color:inherit;font:inherit;text-align:left}
-.wx-page button:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}
+.wx-page :focus-visible:not([tabindex="-1"]){${focusRing(RING)}}
+.wx-page .wx-view:focus-visible:not([tabindex="-1"]){outline:none;box-shadow:none}
+.wx-page .wx-view:focus-visible:not([tabindex="-1"])::after{content:'';position:absolute;inset:0;z-index:2147483647;pointer-events:none;${focusRingInset(RING)}}
 .wx-map2d ul{padding-left:${r(18)}}
-.wx-panel{background:rgba(8,12,22,.82);backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,.18);border-radius:${r(12)};color:#e2e8f0}
+.wx-panel{background:${PANEL_FILL};border:1px solid ${PANEL_BORDER};backdrop-filter:${PANEL_BLUR};-webkit-backdrop-filter:${PANEL_BLUR};border-radius:${r(12)};color:#e2e8f0}
+.wx-page[data-solid] .wx-panel{background:${PANEL_SOLID};backdrop-filter:none;-webkit-backdrop-filter:none}
 .wx-card{position:absolute;top:${r(CARD_INSET)};left:${r(CARD_INSET)};width:${r(CARD_WIDTH)};max-width:calc(100% - ${r(CARD_INSET * 2)});max-height:calc(100% - var(--wx-low) - ${r(CARD_INSET)});display:flex;flex-direction:column;box-sizing:border-box;padding:${r(12)} ${r(6)} ${r(12)} ${r(14)};z-index:3}
 .wx-card-close{position:absolute;top:${r(8)};right:calc(${r(10)} + var(--wx-card-gutter, 0px));padding:${r(2)} ${r(7)};border:0;border-radius:${r(6)};background:transparent;color:#94a3b8;font:inherit;font-size:${r(16)};line-height:1.2;cursor:pointer}
 .wx-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
@@ -171,6 +180,11 @@ export interface Page {
   sayTourStop(stop: TourStop | null): void
   /** Wires the controls to the viewer; null without WebGL (the page then shows the 2D map only). */
   attach(viewer: WorldViewer | null): void
+  /**
+   * The tier the city is drawn at and whether in software (boot, from the viewer's onTier and drawn()): the panels
+   * are glass only over a city a GPU draws at High, as in the app (look spec §3.7).
+   */
+  setTier(tier: TierName, software: boolean): void
   /** Opens what an Ask result names: a part's card, a term's card, or a tour. */
   pick(id: string, kind: AskKind): void
   /** The Ask box (AskBox): its answer folds away while it would cover the open card or the part the card frames. */
@@ -473,6 +487,18 @@ export function buildPage(parent: HTMLElement, doc: WorldDoc, meta: PageMeta): P
   }
   document.addEventListener('keydown', onKey)
 
+  // What the city is drawn at (setTier): High on a GPU until the viewer says otherwise.
+  let tier: TierName = 'high'
+  let software = false
+  // Opaque with no blur over a city drawn in software, at Low or Flat, and with no city; a GPU user on the 2D map
+  // keeps the glass (WorldView's solid rule).
+  const paintPanels = (): void => { page.toggleAttribute('data-solid', viewer === null || software || (!flat && tier !== 'high')) }
+  const setTier = (t: TierName, sw: boolean): void => {
+    tier = t
+    software = sw
+    paintPanels()
+  }
+
   const setFlat = (on: boolean): void => {
     flat = on
     if (on && !mapDrawn) drawMap()
@@ -482,6 +508,7 @@ export function buildPage(parent: HTMLElement, doc: WorldDoc, meta: PageMeta): P
     if (on) viewer?.cancelActions()
     viewer?.setPaused(on)
     showCard(null)
+    paintPanels()
   }
 
   const attach = (v: WorldViewer | null): void => {
@@ -578,5 +605,5 @@ export function buildPage(parent: HTMLElement, doc: WorldDoc, meta: PageMeta): P
 
   const sayTourStop = (stop: TourStop | null): void => { said.textContent = stop === null ? '' : tourStopText(stop) }
 
-  return { askHost, viewHost, showCard, sayTourStop, attach, pick, setAsk: (a) => { ask = a; layout() }, dispose }
+  return { askHost, viewHost, showCard, sayTourStop, attach, setTier, pick, setAsk: (a) => { ask = a; layout() }, dispose }
 }

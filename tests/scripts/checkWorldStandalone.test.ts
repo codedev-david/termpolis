@@ -1,4 +1,5 @@
-// scripts/checkWorldStandalone.cjs: dist-world may hold only the three bundles, and the two ESM ones may not import.
+// scripts/checkWorldStandalone.cjs: dist-world may hold only the three bundles, and the two ESM ones may not import,
+// nor name a font or asset by an http(s) URL; the viewer carries the Holotable shaders (the HOLO_SLAB marker).
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -16,7 +17,7 @@ function dist(files: Record<string, string>): string {
   }
   return dir
 }
-const OK = { 'world-viewer.js': 'const a=1;export{a as createWorldViewer};', 'world-validate.js': 'export{a as validateWorld};', 'world-export.js': '(function(){})();' }
+const OK = { 'world-viewer.js': 'const h="#define HOLO_SLAB 1";const a=1;export{a as createWorldViewer};', 'world-validate.js': 'export{a as validateWorld};', 'world-export.js': '(function(){})();' }
 
 afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
@@ -45,6 +46,21 @@ describe('checkStandalone', () => {
     expect(checkStandalone(dist({ 'world-export.js': 'x' }))).toEqual(['world-viewer.js is missing', 'world-validate.js is missing'])
   })
   it('fails on a missing directory', () => expect(checkStandalone(path.join(os.tmpdir(), 'no-such-world-dir'))).toHaveLength(1))
+  it('fails when the viewer lacks the Holotable shaders (the HOLO_SLAB marker)', () => {
+    expect(checkStandalone(dist({ ...OK, 'world-viewer.js': 'const a=1;export{a as createWorldViewer};' }))).toEqual(['world-viewer.js lacks the HOLO_SLAB marker: the Holotable shaders are not in it'])
+  })
+  it.each([
+    ['world-viewer.js', 'const h="#define HOLO_SLAB 1";l.href="https://fonts.googleapis.com/css2?family=Inter";'],
+    ['world-viewer.js', 'const h="#define HOLO_SLAB 1";t="https://cdn.example.test/tex/floor.png";'],
+    ['world-validate.js', 's="@font-face{src:url(https://cdn.example.test/f.woff)}";'],
+  ])('fails on a font or asset URL in %s', (name, text) => {
+    const problems = checkStandalone(dist({ ...OK, [name]: text }))
+    expect(problems.length).toBeGreaterThan(0)
+    expect(problems.every((p: string) => p.startsWith(`${name} `))).toBe(true)
+  })
+  it('passes the namespace URLs Three.js carries', () => {
+    expect(checkStandalone(dist({ ...OK, 'world-viewer.js': `${OK['world-viewer.js']}n="http://www.w3.org/1999/xhtml";s="http://www.w3.org/2000/svg";` }))).toEqual([])
+  })
 })
 
 describe('main', () => {

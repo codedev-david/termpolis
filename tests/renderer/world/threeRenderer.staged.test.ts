@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer, type RendererOptions, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { THEMES, type Theme } from '../../../src/renderer/src/world/engine/themes'
+import { PALETTES, selectColors, type Theme } from '../../../src/renderer/src/world/engine/themes'
 import { atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, labelTexts, orb, resizeHost, sceneOf, smallCity, smallText, withHarness, worldOf } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
@@ -363,9 +363,9 @@ describe('a world built off the scene (prepare)', () => {
       expect(freed().every(Boolean)).toBe(true)
       r.draw(rich(), smallText(), false)
       expect(worldOf(sceneOf())).toBe(built[1])
-      // The selection ring is made in the named theme's glow (the districts' platforms are plates now, with no theme colour of their own; the theme object handed with the name is not read).
-      const ring = built[1].children.find((c) => (c as THREE.Mesh).geometry instanceof THREE.TorusGeometry) as THREE.Mesh
-      expect(((ring.material as THREE.MeshBasicMaterial).color).getHex()).toBe(new THREE.Color(THEMES.blueprint.glow).multiplyScalar(1.6).getHex())
+      // The selection mark's core ring is made in the named theme's palette (look spec §3.5: its ice-white select colour; the districts' platforms are plates now, with no theme colour of their own; the theme object handed with the name is not read).
+      const ring = built[1].children.find((c) => (c as THREE.Mesh).userData.select === 'core') as THREE.Mesh
+      expect(((ring.material as THREE.MeshBasicMaterial).color).getHex()).toBe(new THREE.Color(selectColors(PALETTES.blueprint).core).getHex())
 
       // Built, then the theme changes before the draw: the draw builds anew.
       const again = vi.fn()
@@ -430,8 +430,12 @@ function scenario(model: () => SceneModel, sizes: Array<[number, number]>, stage
   h.frames.step()
   return { all: { scene: snapshot(r), seen: observed(r, w, hgt) }, r }
 }
-/** The same scenario's fingerprint (immediate draw), as the code before the staged build drew it: from 2eaa79b87 (main with Holotable, the hex plates and the pane-divider hold), the last head without prepare. */
-const IN_PLACE = { rich: '468b00c9433e7702e6e8b2b953cefc5f499b2b38', wide: '024b014b18554139cace1c60c095bdc2b2e199d6' }
+/**
+ * The same scenario's fingerprint (immediate draw), as the code before the staged build drew it: from fb7ec511d (the look
+ * work, LOOK-C, on main with Holotable, the hex plates and the pane-divider hold), the last head without prepare. The
+ * first pins, from 2eaa79b87 (468b00c9, 024b014b), were the scene before the look work's ribbons, orb pools and selection mark.
+ */
+const IN_PLACE = { rich: '62397fde4add629e3fcdca330be7f5b4ca8500cc', wide: '568c9cf2d6bd73191ea44163897668345bc9aa50' }
 
 describe('a world built off the scene, swapped in at a view of another size', () => {
   it.each([
@@ -544,7 +548,7 @@ describe('a world built off the scene, swapped in at a view of another size', ()
 })
 
 describe('the scene a staged build gives is the one the draw gave before it', () => {
-  it('has the same picks, visible ids, screen and line points, planes and stars, built off the scene or at once, and as the in-place draw of 2eaa79b87', () => {
+  it('has the same picks, visible ids, screen and line points, planes and stars, built off the scene or at once, and as the in-place draw of fb7ec511d', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       for (const [name, model, size] of [['rich', rich, [[800, 600]]], ['wide', wide, [[400, 600]]]] as Array<[keyof typeof IN_PLACE, () => SceneModel, Array<[number, number]>]>) {

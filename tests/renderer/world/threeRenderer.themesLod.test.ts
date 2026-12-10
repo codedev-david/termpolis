@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { TIER_LOOK } from '../../../src/renderer/src/world/engine/tierBudget'
-import { THEMES, type ThemeName, memberGain, plateColor, LOOK_CODE } from '../../../src/renderer/src/world/engine/themes'
+import { THEMES, type ThemeName, memberGain, plateColor, LOOK_CODE, linearRgb, PALETTES } from '../../../src/renderer/src/world/engine/themes'
 import { heatMix, type SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import {
   atRatio, batchedBoxes, bldg, boxBatches, boxCanvas, conduit, DEFAULT_OPTS, district, emptyText, floorsOf, gpu, orb,
@@ -95,10 +95,15 @@ describe('threeRenderer themes', () => {
       plate.getColorAt(0, pc)
       expect(pc.getHex()).toBe(new THREE.Color(plateColor(120)).multiplyScalar(memberGain(1)).getHex())
       // the dashed line in the ghost colour; the fogged external in the fog tint
-      const dashed = world.getObjectsByProperty('type', 'Line').find((l) => (l as THREE.Line).material instanceof THREE.LineDashedMaterial) as THREE.Line
-      expect((dashed.material as THREE.LineDashedMaterial).color.getHex()).toBe(p.ghost)
-      const ext = withData(world, 'nodeId').find((m) => m.userData.nodeId === 'ext') as THREE.Mesh
-      expect((ext.material as THREE.MeshStandardMaterial).emissive.getHex()).toBe(p.fogTint)
+      const dashed = world.children.find((c) => c.userData.ribbon === 'dashed') as THREE.Mesh
+      const dc = dashed.geometry.getAttribute('aColor')
+      expect(new THREE.Color(dc.getX(0), dc.getY(0), dc.getZ(0)).getHex()).toBe(p.ghost)
+      // the fogged external: its instance marked fogged, its pool washing toward the fog tint
+      const orbs = world.children.find((c) => c.userData.orbs === 'service') as THREE.InstancedMesh
+      expect(orbs.userData.orbIds).toEqual(['ext'])
+      expect(orbs.geometry.getAttribute('aFog').getX(0)).toBe(1)
+      expect((orbs.material as THREE.ShaderMaterial).uniforms.uFogTint.value).toEqual(linearRgb('#' + new THREE.Color(p.fogTint).getHexString()))
+      expect((orbs.material as THREE.ShaderMaterial).uniforms.uColor.value).toEqual(linearRgb(PALETTES[name].orb))
       // the grid, and the bloom (a small city glows at full strength)
       const grid = scene.children.find((c) => c instanceof THREE.GridHelper) as THREE.GridHelper
       const gc = grid.geometry.getAttribute('color')

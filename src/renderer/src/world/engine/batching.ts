@@ -8,7 +8,8 @@
  * pick target and the holder of its look (focus dimming, heat, change pulses write to them); when
  * it may be batched, the objects themselves are not drawn and a shared batch draws them instead:
  * one InstancedMesh per look, which draws each box with its outline (the outline drawn on the
- * box's own faces, so a box and its edges keep the order they had as separate objects).
+ * box's own faces, so a box and its edges keep the order they had as separate objects). The lines are batched
+ * whole: all of them draw in two merged ribbons (buildRibbons, at the end of this file).
  */
 import type { Look } from './sceneModel'
 import type { ZoomTier } from './viewMath'
@@ -266,6 +267,13 @@ export function batchRank(kind: 'packet' | 'fill', opacity: number): number {
 export const LINE_ORDER = 1
 
 /**
+ * The render order of the selection mark (look spec §3.5): after the lines, so nothing lit adds onto it. Its light
+ * column first, then the dark stroke round each ring, then the rings, so the column's light never lifts the stroke
+ * that keeps the rings 3:1 against the brightest slab behind them (§7).
+ */
+export const SELECT_ORDER = { column: LINE_ORDER + 1, separator: LINE_ORDER + 2, core: LINE_ORDER + 3 } as const
+
+/**
  * The render order of the district platforms: before everything else that is see-through but the
  * backdrop (BACKDROP_ORDER). A platform sorted by its centre could draw after a building on it, and
  * over a dimmed one (which writes no depth, writesDepth) it would lay its dark top across the
@@ -305,4 +313,112 @@ export function batchCapacity(n: number, have: number): number {
   let c = Math.max(16, have)
   while (c < n) c *= 2
   return c
+}
+
+// ---------------- the conduit ribbons (look spec §3.2) ----------------
+// Every line is drawn by one of two merged meshes, the solid ribbon or the dashed one, so a city of any number of
+// lines costs two draw calls. Each line is a strip of RIBBON_SEGMENTS + 1 cross sections along its quadratic curve,
+// two vertices each (one per side); the vertex shader pushes them apart across the screen, so a line keeps its width
+// in pixels at any distance. The centre of every cross section is the curve's own point: the ribbon runs exactly where
+// the CPU curve that picking, linePoints and screenPoint use says the line is.
+
+/** A line's curve and look as the ribbons need it: its ends and control point (heights included), and its colour in linear rgb. */
+export interface RibbonLine { from: readonly number[]; to: readonly number[]; ctrl: readonly number[]; dashed: boolean; width: number; rgb: readonly number[] }
+/** One merged ribbon's vertex data; `lines[k]` is the input index of its k-th line (its slot). */
+export interface RibbonBuffers {
+  lines: number[]
+  position: Float32Array; tangent: Float32Array; side: Float32Array; t: Float32Array; edge: Float32Array
+  width: Float32Array; along: Float32Array; color: Float32Array; index: Uint32Array
+}
+/** Cross sections per line, less one: a multiple of 20, so every point linePoints samples (k / 20) is one of them. */
+export const RIBBON_SEGMENTS = 40
+/** A line's width in pixels at rest, at the reference width (rate 1: conduitStyle's 0.06) and a pixel ratio of 1. */
+export const RIBBON_PX = 1.5
+export const RIBBON_REFERENCE_WIDTH = 0.06
+/** A line's `aState`: lit (hovered, selected or in focus), at rest (no focus), dimmed (outside a focus). */
+export const RIBBON_STATE = { lit: 1, rest: 0, dimmed: -1 } as const
+
+/** The point at `t` on the quadratic curve from `a` through control `c` to `b`, as THREE.QuadraticBezierCurve3 has it. */
+export function bezierPoint(a: readonly number[], c: readonly number[], b: readonly number[], t: number): [number, number, number] {
+  const u = 1 - t
+  const p = (k: number): number => u * u * a[k] + 2 * u * t * c[k] + t * t * b[k]
+  return [p(0), p(1), p(2)]
+}
+
+/** The curve's direction at `t`, of length 1 (along x when the curve has none there, as a line from a point to itself). */
+export function bezierTangent(a: readonly number[], c: readonly number[], b: readonly number[], t: number): [number, number, number] {
+  const d = (k: number): number => 2 * (1 - t) * (c[k] - a[k]) + 2 * t * (b[k] - c[k])
+  const v: [number, number, number] = [d(0), d(1), d(2)]
+  const l = Math.hypot(v[0], v[1], v[2])
+  return l > 1e-9 ? [v[0] / l, v[1] / l, v[2] / l] : [1, 0, 0]
+}
+
+/** A line's resting width in pixels at a pixel ratio of 1: RIBBON_PX at the reference width, in proportion to its own. */
+export const ribbonPx = (width: number): number => RIBBON_PX * (width / RIBBON_REFERENCE_WIDTH)
+
+function ribbonOf(lines: readonly RibbonLine[], slots: number[], segments: number): RibbonBuffers {
+  const per = (segments + 1) * 2
+  const n = slots.length * per
+  const b: RibbonBuffers = {
+    lines: slots,
+    position: new Float32Array(n * 3), tangent: new Float32Array(n * 3), side: new Float32Array(n), t: new Float32Array(n),
+    edge: new Float32Array(n), width: new Float32Array(n), along: new Float32Array(n), color: new Float32Array(n * 3),
+    index: new Uint32Array(slots.length * segments * 6),
+  }
+  let ii = 0
+  slots.forEach((li, k) => {
+    const l = lines[li]
+    const px = ribbonPx(l.width)
+    let along = 0
+    let last: [number, number, number] | null = null
+    for (let s = 0; s <= segments; s++) {
+      const t = s / segments
+      const p = bezierPoint(l.from, l.ctrl, l.to, t)
+      const d = bezierTangent(l.from, l.ctrl, l.to, t)
+      if (last) along += Math.hypot(p[0] - last[0], p[1] - last[1], p[2] - last[2])
+      last = p
+      for (let side = 0; side < 2; side++) {
+        const v = k * per + s * 2 + side
+        b.position.set(p, v * 3)
+        b.tangent.set(d, v * 3)
+        b.color.set([l.rgb[0], l.rgb[1], l.rgb[2]], v * 3)
+        b.side[v] = side === 0 ? -1 : 1
+        b.t[v] = t
+        b.edge[v] = k
+        b.width[v] = px
+        b.along[v] = along
+      }
+      if (s < segments) {
+        const v = k * per + s * 2
+        b.index.set([v, v + 1, v + 2, v + 1, v + 3, v + 2], ii)
+        ii += 6
+      }
+    }
+  })
+  return b
+}
+
+/** The solid and the dashed ribbon of these lines: a dashed line (conduitStyle: planned or guessed) goes to the dashed one, every other to the solid. */
+export function buildRibbons(lines: readonly RibbonLine[], segments = RIBBON_SEGMENTS): { solid: RibbonBuffers; dashed: RibbonBuffers } {
+  const solid: number[] = []
+  const dashed: number[] = []
+  lines.forEach((l, i) => (l.dashed ? dashed : solid).push(i))
+  return { solid: ribbonOf(lines, solid, segments), dashed: ribbonOf(lines, dashed, segments) }
+}
+
+/**
+ * Writes each line's state (`stateOf` its input index: RIBBON_STATE) into a ribbon's per-vertex `out`, built with
+ * `segments`. True when any vertex changed: the attribute must go to the GPU again. Nothing else is touched, so a
+ * hover or focus never builds the ribbon again.
+ */
+export function writeRibbonState(lines: readonly number[], stateOf: (line: number) => number, out: Float32Array, segments = RIBBON_SEGMENTS): boolean {
+  const per = (segments + 1) * 2
+  let changed = false
+  lines.forEach((li, k) => {
+    const s = stateOf(li)
+    if (out[k * per] === s) return
+    out.fill(s, k * per, (k + 1) * per)
+    changed = true
+  })
+  return changed
 }

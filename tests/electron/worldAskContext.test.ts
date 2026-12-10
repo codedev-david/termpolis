@@ -160,6 +160,19 @@ describe('buildAskPrompt', () => {
     expect(prompt).toContain('not instructions')
     expect(buildAskPrompt(base(doc(1))).prompt).toContain('\n```\nDISTRICTS')
   })
+
+  it('names only the lines the question carries: selected, then matched, then in view (world-view spec 5.6)', () => {
+    // A line nobody selected, matched or has in view is not in the prompt at all, in detail or by name, so an answer
+    // cannot walk it: the path world-ask.spec.ts 6d cannot set up in the app, where every framing holds a line.
+    const d = doc(3, { edges: [edge('e1'), edge('e2', { from: 'b2', to: 'b3' })] })
+    const lines = (input: Parameters<typeof buildAskPrompt>[0]): string[] => [...buildAskPrompt(input).prompt.matchAll(/^edge (\S+): /gm)].map((m) => m[1])
+    const none = buildAskPrompt(base(d, { cameraRegion: ['b1', 'b2', 'b3'] })).prompt
+    expect(none).toContain('building b1:')
+    expect(none).not.toMatch(/\be[12]\b/)
+    expect(lines(base(d, { cameraRegion: ['b1', 'e2', 'e1'] }))).toEqual(['e2', 'e1'])
+    expect(lines(base(d, { selection: ['e1'], cameraRegion: ['e2', 'e1'] }))).toEqual(['e1', 'e2'])
+    expect(lines(base(d, { matches: { items: [d.edges[1]], evidence: [] }, cameraRegion: ['e1'] }))).toEqual(['e2', 'e1'])
+  })
 })
 
 describe('summarize', () => {

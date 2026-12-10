@@ -7,6 +7,7 @@ import * as THREE from 'three'
 import { BUFFER_SETTLE_MS, createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel, SceneText } from '../../../src/renderer/src/world/engine/sceneModel'
 import { turnGround } from '../../../src/renderer/src/world/engine/viewMath'
+import { DISPLAY_FONT, MONO_FONT, PALETTES, THEMES, type ThemeName } from '../../../src/renderer/src/world/engine/themes'
 import {
   atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, emptyText, gpu, labelsOf, makeHost, rendererOf, resizeHost, sceneOf, smallCity, smallText,
   withHarness, worldOf,
@@ -48,7 +49,7 @@ describe('threeRenderer labels', () => {
     expect(procs[0].style.color).toBe('rgb(244, 114, 182)')
     expect(procs[1].style.color).not.toBe(procs[0].style.color) // the theme's text colour
     expect(['calls', 'reads'].map(inLayer)).toEqual([true, true]) // shown (every line labelled): in the page
-    const dropped = ['Beta', 'b0', 'b1', 'reads', '⬡ gone'].map((t) => [...labelsOf(world(), 'bldg'), ...labelsOf(world(), 'floor'), ...labelsOf(world(), 'edge'), ...labelsOf(world(), 'proc')].find((l) => l.element.textContent === t))
+    const dropped = ['Beta', '01 b0 2', '02 b1 3', 'reads', '⬡ gone'].map((t) => [...labelsOf(world(), 'bldg'), ...labelsOf(world(), 'floor'), ...labelsOf(world(), 'edge'), ...labelsOf(world(), 'proc')].find((l) => l.element.textContent === t))
     expect(dropped.every((l) => l !== undefined)).toBe(true)
 
     const less = smallCity()
@@ -57,7 +58,7 @@ describe('threeRenderer labels', () => {
     r.draw(less, text, true)
     h.frames.step()
     expect(labelsOf(world(), 'bldg').map((l) => l.element.textContent).sort()).toEqual(['Alpha', 'External', 'Gamma'])
-    expect(labelsOf(world(), 'floor').map((l) => l.element.textContent)).toEqual(['a0', 'a1', 'a2'])
+    expect(labelsOf(world(), 'floor').map((l) => l.element.textContent)).toEqual(['01 a0 4', '02 a1 12', '03 a2 1'])
     expect(labelsOf(world(), 'edge').map((l) => l.element.textContent)).toEqual(['calls'])
     expect(dropped.map((l) => l?.element.isConnected)).toEqual([false, false, false, false, false])
     expect(inLayer('calls')).toBe(true)
@@ -157,7 +158,7 @@ describe('threeRenderer labels', () => {
     r.setExploded(null)
     r.setSelected('a')
     look([-6, 14, 12], [-6, 5, 0])
-    expect(shown('floor').sort()).toEqual(['a0', 'a1', 'a2'])
+    expect(shown('floor').sort()).toEqual(['01 a0 4', '02 a1 12', '03 a2 1'])
     r.dispose()
   })
 
@@ -184,6 +185,33 @@ describe('threeRenderer labels', () => {
     expect(direct).toBeLessThanOrEqual(9)
     expect(nearer).toBeGreaterThan(direct)
     expect(back).toBeGreaterThan(direct)
+    r.dispose()
+  })
+
+  it('a redraw gives a building name none of the standing its label\'s turn had in the last draw', () => {
+    // A building's label is named by its turn among the draw's labels, which a redrawn world may give to another
+    // building: only district names (named by their district) carry their place across a redraw.
+    const n = 20
+    const model: SceneModel = {
+      districts: [district('d1', [0, 0, 0], 70)],
+      buildings: Array.from({ length: n }, (_, i) => bldg(`n${i}`, [(i % 5) * 28 - 56, 0, Math.floor(i / 5) * 28 - 42])),
+      conduits: [],
+      orbs: [],
+    }
+    const text = emptyText({
+      labels: Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}`, `N${i}`])),
+      importance: Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}`, n - i])),
+    })
+    const r = drawn(model, text)
+    atRatio(r, h.frames, 0.74)
+    const direct = shown('bldg').length
+    atRatio(r, h.frames, 0.65)
+    atRatio(r, h.frames, 0.74) // back out: the names shown nearer stay a little past the budget
+    expect(shown('bldg').length).toBeGreaterThan(direct)
+    r.draw(model, text, false) // drawn again where it stands: the budget alone
+    expect(shown('bldg')).toHaveLength(direct)
+    h.frames.step()
+    expect(shown('bldg')).toHaveLength(direct)
     r.dispose()
   })
 
@@ -293,6 +321,78 @@ describe('threeRenderer labels', () => {
     expect(subtitles(40)).toEqual(['', 'none']) // the first fits beside the second name; then the second meets it
     expect(subtitles(30)).toEqual(['', '']) // both fit, a word apart
     short.remove()
+  })
+
+  it('a redraw puts its district names on the page before it returns, so a world drawn in place never paints a frame without them', () => {
+    // A regrouped world is drawn in place: the redraw takes every label off the page, and before, nothing put the
+    // names back until the next drawn frame, so the view showed no names in between.
+    sized(20, 20)
+    const r = drawn(twoDistricts(), emptyText())
+    const before = shown('district').sort()
+    expect(before).toHaveLength(2)
+    r.draw(twoDistricts(), emptyText(), false)
+    // No frame stepped: the layer holds what the page paints next.
+    expect([...layer().querySelectorAll('.lw-district')].map((el) => el.textContent ?? '').sort()).toEqual(before)
+    r.dispose()
+  })
+
+  it('a redraw keeps each district name where it stood, whatever order the redrawn world lists the districts in', () => {
+    // A regrouped world is drawn in place and may list its districts in another order. A name keeps its place by
+    // its district, not by its turn in the list: before, every name was placed afresh, so two that had shared a
+    // spot swapped it (and one that only had room on its old place could be dropped).
+    sized(60, 60)
+    const m: SceneModel = {
+      districts: [district('d1', [-3, 0, 0], 12), district('d2', [3, 0, 0], 12)],
+      buildings: [bldg('a', [-3, 0, 0]), bldg('b', [3, 0, 0])],
+      conduits: [],
+      orbs: [],
+    }
+    const where = (): Record<string, string> =>
+      Object.fromEntries(labelsOf(world(), 'district').map((l) => [l.element.textContent ?? '', `${l.visible} ${l.element.style.marginLeft} ${l.element.style.marginTop}`]))
+    const r = drawn(m, emptyText())
+    h.frames.step()
+    const before = where()
+    expect(Object.keys(before)).toHaveLength(2)
+    expect(new Set(Object.values(before)).size).toBe(2) // the two names stand apart
+    r.draw({ ...m, districts: [m.districts[1], m.districts[0]] }, emptyText(), false)
+    h.frames.step()
+    h.frames.step()
+    expect(where()).toEqual(before)
+    r.dispose()
+  })
+
+  it('a redraw places a district a regroup renamed afresh, and one under its old name where it stood', () => {
+    // A regroup can give a district a new name and keep its id (idMigration relabel): the new name is a new label and
+    // is placed as one drawn the first time, not where the old name had stepped aside to (off its neighbour's). The
+    // same name, its neighbour gone, keeps its place: nothing moves that need not.
+    sized(60, 60)
+    const m: SceneModel = {
+      districts: [district('d2', [3, 0, 0], 12), district('d1', [-3, 0, 0], 12)], // d1 second: its name steps aside
+      buildings: [bldg('a', [-3, 0, 0]), bldg('b', [3, 0, 0])],
+      conduits: [],
+      orbs: [],
+    }
+    const where = (): Record<string, string> =>
+      Object.fromEntries(labelsOf(world(), 'district').map((l) => [l.element.textContent ?? '', `${l.visible} ${l.element.style.marginLeft} ${l.element.style.marginTop}`]))
+    const alone = (label: string): SceneModel => ({ ...m, districts: [{ ...m.districts[1], label }], buildings: [m.buildings[0]] })
+    const r = drawn(m, emptyText())
+    h.frames.step()
+    const before = where()
+    r.draw(alone('D1'), emptyText(), false)
+    h.frames.step()
+    expect(where()).toEqual({ D1: before.D1 })
+    r.draw(m, emptyText(), false)
+    h.frames.step()
+    expect(where()).toEqual(before)
+    r.draw(alone('Renamed'), emptyText(), false)
+    h.frames.step()
+    const renamed = where()
+    r.dispose()
+    const first = drawn(alone('Renamed'), emptyText()) // the place the new name has drawn the first time
+    h.frames.step()
+    expect(renamed).toEqual(where())
+    expect(renamed.Renamed).not.toBe(before.D1) // not the old name's place
+    first.dispose()
   })
 
   it('a district name with no subtitle has no compact form, and a hidden subtitle is measured whole again', () => {
@@ -763,7 +863,7 @@ describe('threeRenderer labels', () => {
     const css = (document.getElementById('lumopolis-world-style') as HTMLStyleElement).textContent ?? ''
     expect(css).toMatch(/\.lw-labels\{[^}]*z-index:0/)
     for (const cls of ['lw-bldg', 'lw-floor', 'lw-edge', 'lw-proc']) expect(css.includes(`.${cls}{font:calc(12px * var(--lw-s))`), cls).toBe(true)
-    expect(css).toMatch(/\.lw-district\{font:700 calc\(15px \* var\(--lw-s\)\)/)
+    expect(css).toMatch(/\.lw-district\{font:300 calc\(15px \* var\(--lw-s\)\)/)
     r.dispose()
   })
 
@@ -785,5 +885,77 @@ describe('threeRenderer labels', () => {
     const r2 = drawn(wide)
     expect(labelsOf(world(), 'district')[0].position.toArray()).toEqual([0, 0.4, 22])
     r2.dispose()
+  })
+})
+
+// Look spec §3.6 (plan Task 15): the labels' classes, type and colours, and the exploded floors' tags.
+describe('threeRenderer labels: the Holotable look', () => {
+  const css = (): string => (document.getElementById('lumopolis-world-style') as HTMLStyleElement).textContent ?? ''
+  /** The declarations of the rule for `sel`, exactly that selector. */
+  const rule = (sel: string): string => {
+    const at = css().indexOf(`
+${sel}{`)
+    expect(at, sel).toBeGreaterThanOrEqual(0)
+    return css().slice(at + sel.length + 2, css().indexOf('}', at))
+  }
+
+  it('a floor tag reads "NN name count" from the floor data', () => {
+    const r = drawn()
+    const tags = labelsOf(world(), 'floor').map((l) => l.element)
+    expect(tags.map((el) => el.textContent)).toEqual(['01 a0 4', '02 a1 12', '03 a2 1', '01 b0 2', '02 b1 3'])
+    // The number in amber (b), the count muted (i); the name kept whole for the floor order.
+    expect(tags.map((el) => (el.querySelector('b') as HTMLElement).textContent)).toEqual(['01', '02', '03', '01', '02'])
+    expect(tags.map((el) => (el.querySelector('i') as HTMLElement).textContent)).toEqual(['4', '12', '1', '2', '3'])
+    expect(tags.map((el) => el.dataset.name)).toEqual(['a0', 'a1', 'a2', 'b0', 'b1'])
+    expect(r.motionState().floorOrder).toMatchObject({ a: ['a0', 'a1', 'a2'], b: ['b0', 'b1'] })
+    // A floor the text gives no count for says 0, never "undefined"; the tag takes no per-district colour.
+    r.draw(smallCity(), smallText({ floorFiles: { a: [7] } }), false)
+    h.frames.step()
+    const again = labelsOf(world(), 'floor').map((l) => l.element)
+    expect(again.map((el) => el.textContent)).toEqual(['01 a0 7', '02 a1 0', '03 a2 0', '01 b0 0', '02 b1 0'])
+    expect(again.every((el) => el.style.borderLeftColor === '')).toBe(true)
+    r.dispose()
+  })
+
+  it('label font stacks contain no web font and no url(', () => {
+    const r = drawn()
+    expect(DISPLAY_FONT).toBe('Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", system-ui, sans-serif')
+    expect(MONO_FONT).toBe('"Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace')
+    expect(css()).not.toMatch(/url\(|@font-face|@import/i)
+    // Display: district names, building names and line labels; mono: subtitles, floor tags, orbs and process shells.
+    for (const sel of ['.lw-district', '.lw-bldg', '.lw-edge']) expect(rule(sel), sel).toContain(DISPLAY_FONT)
+    for (const sel of ['.lw-district span', '.lw-floor', '.lw-proc']) expect(rule(sel), sel).toContain(MONO_FONT)
+    expect(rule('.lw-bldg.lw-orb')).toBe(`font-family:${MONO_FONT};background:none;border-left:0`)
+    // District: weight 300, uppercase, wide tracking, its own glow. Building: a 1px cyan left rule in ink. Floor tag:
+    // an opaque plate in the background with a 2px amber rule.
+    expect(rule('.lw-district')).toMatch(/^font:300 calc\(15px \* var\(--lw-s\)\) .*letter-spacing:\.38em;text-transform:uppercase;text-shadow:var\(--lw-halo\),0 0 \.8em currentColor/)
+    expect(rule('.lw-bldg')).toContain('color:var(--lw-ink)')
+    expect(rule('.lw-bldg')).toContain('border-left:1px solid var(--lw-rule)')
+    expect(rule('.lw-floor')).toContain('background:var(--lw-plate)')
+    expect(rule('.lw-floor')).toContain('border-left:2px solid var(--lw-attn)')
+    expect(rule('.lw-floor b')).toBe('font-weight:400;color:var(--lw-attn)')
+    expect(rule('.lw-floor i')).toBe('font-style:normal;opacity:.7')
+    expect(rule('.lw-edge')).toContain('background:linear-gradient(180deg,rgba(6,26,42,.92),rgba(2,10,18,.88))')
+    r.dispose()
+  })
+
+  it('an orb is named in mono; a building in display type', () => {
+    const r = drawn()
+    const names = labelsOf(world(), 'bldg').map((l) => l.element)
+    expect(names.filter((el) => el.classList.contains('lw-orb')).map((el) => el.textContent)).toEqual(['External'])
+    expect(names.filter((el) => !el.classList.contains('lw-orb')).map((el) => el.textContent).sort()).toEqual(['Alpha', 'Beta', 'Gamma'])
+    r.dispose()
+  })
+
+  it("the label layer takes each theme's ink, rule, amber and plate", () => {
+    const r = drawn()
+    const vars = (): string[] => ['--lw-ink', '--lw-rule', '--lw-attn', '--lw-plate'].map((v) => layer().style.getPropertyValue(v))
+    const want = (n: ThemeName): string[] => [PALETTES[n].ink, PALETTES[n].holo, PALETTES[n].attention, PALETTES[n].background]
+    expect(vars()).toEqual(want('holotable')) // from the start, before any theme is set
+    for (const n of ['blueprint', 'glass', 'holotable'] as ThemeName[]) {
+      r.setTheme(n, THEMES[n])
+      expect(vars(), n).toEqual(want(n))
+    }
+    r.dispose()
   })
 })

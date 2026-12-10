@@ -12,12 +12,11 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import { BACKDROP_ORDER, batchCapacity, batchRank, buildingNamesShown, districtsOf, endHeight, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, poolChanges, programOf, slabKey, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type PartKind, type Slab } from './batching'
+import { BACKDROP_ORDER, batchCapacity, batchRank, buildingNamesShown, districtsOf, endHeight, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, poolChanges, programOf, buildRibbons, RIBBON_STATE, SELECT_ORDER, writeRibbonState, type RibbonLine, slabKey, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type PartKind, type Slab } from './batching'
 import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSignals'
 import { deepEqual, restylable } from './restyleCheck'
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
-import { focusOpacity } from './interaction'
 import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
@@ -29,7 +28,10 @@ import {
   DEFAULT_THEME, normalizeTheme, THEMES, type Theme, type ThemeName, hexNumber, labelHalo, memberGain, PALETTES,
   plateColor, stageMarks, GRADE_FRAG, GRADE_VERT, gradeUniforms, HEX_SIDES, LOOK_CODE, MOTION_HZ, plateFocusTarget,
   slabState, addSlabAttributes, createPlates, createSlabLook, pulseOf, slabsWritten, writeSlab, PLATE_REACH, type Plates, type SlabBlend, type SlabInstance,
-  createHoloStage,
+  createHoloStage, ribbonMaterial, ribbonUniforms, type RibbonUniforms,
+  ORB_GLYPHS, orbGain, orbGeometry, orbMaterial, orbUniforms, writeOrbStates, type OrbUniforms,
+  SELECT_COLUMN_OVER, SELECT_RING, selectColors, selectColumnMaterial, selectColumnUniforms, selectPulse,
+  DISPLAY_FONT, MONO_FONT, floorNumber,
 } from './themes'
 import { screenRect } from './screenRect'
 import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SHOT_MS, LOOK_SLICE_MS, LOOK_UNITS, RESIZE_MEASURE } from './bufferFit'
@@ -41,6 +43,8 @@ export interface SceneText {
   labels: Record<string, string>
   /** Floor captions per building, bottom floor first. */
   floors: Record<string, string[]>
+  /** How many files each floor holds, per building, bottom floor first (a floor tag's count). */
+  floorFiles: Record<string, number[]>
   /** District subtitles. The district name comes from the scene model. */
   districts: Record<string, string>
   /** Edge captions. */
@@ -356,16 +360,25 @@ export const EXTRAS: Readonly<Record<ThemeName, Readonly<Extras>>> = {
 }
 
 const STYLE_ID = 'lumopolis-world-style'
+/**
+ * The labels' look (look spec §3.6), in the system fonts of DISPLAY_FONT and MONO_FONT. The theme's colours come in as
+ * custom properties on the label layer (paintLabels): --lw-ink the text, --lw-rule the cyan left rule, --lw-attn the
+ * amber of a floor tag, --lw-plate a floor tag's opaque plate, and --lw-halo the text halo every label carries. Type is
+ * 12 px at the least (15 px for a district), times the label scale --lw-s.
+ */
 const CSS = `
-.lw-labels{position:absolute;top:0;left:0;z-index:0;pointer-events:none;--lw-s:1;--lw-halo:0 0 1px #000,0 0 2px #010409}
-.lw-district{font:700 calc(15px * var(--lw-s)) system-ui,sans-serif;letter-spacing:.13em;text-transform:uppercase;text-shadow:var(--lw-halo),0 0 .8em currentColor;white-space:nowrap;text-align:center}
-.lw-district span{display:block;font-size:.8em;letter-spacing:.08em;font-weight:500;opacity:.8;text-shadow:var(--lw-halo)}
+.lw-labels{position:absolute;top:0;left:0;z-index:0;pointer-events:none;--lw-s:1;--lw-halo:0 0 1px #000,0 0 2px #010409;--lw-ink:#d6f3ff;--lw-rule:#3fd0ff;--lw-attn:#ffae42;--lw-plate:#010409}
+.lw-district{font:300 calc(15px * var(--lw-s)) ${DISPLAY_FONT};letter-spacing:.38em;text-transform:uppercase;text-shadow:var(--lw-halo),0 0 .8em currentColor;white-space:nowrap;text-align:center}
+.lw-district span{display:block;font:calc(12px * var(--lw-s)) ${MONO_FONT};letter-spacing:.04em;text-transform:none;opacity:.8;text-shadow:var(--lw-halo)}
 .lw-district.lw-on-solid{text-shadow:var(--lw-halo),0 0 2px rgba(0,0,0,.95),0 0 .3em rgba(0,0,0,.9),0 0 .7em rgba(0,0,0,.75),0 0 1.1em rgba(0,0,0,.5)}
-.lw-bldg{font:calc(12px * var(--lw-s)) system-ui,sans-serif;color:#e2e8f0;padding:.17em .67em;border-radius:.5em;background:rgba(3,7,18,.65);border:1px solid rgba(148,163,184,.25);white-space:nowrap;text-shadow:var(--lw-halo)}
-.lw-floor{font:calc(12px * var(--lw-s)) system-ui,sans-serif;color:#e2e8f0;padding:.08em .5em;border-radius:.33em;background:rgba(3,7,18,.82);border-left:2px solid #38bdf8;white-space:nowrap;opacity:0;text-shadow:var(--lw-halo)}
-.lw-edge{font:calc(12px * var(--lw-s)) system-ui,sans-serif;padding:.17em .58em;border-radius:99px;background:rgba(3,7,18,.85);border:1px solid;white-space:nowrap;pointer-events:auto;cursor:pointer;text-shadow:var(--lw-halo)}
+.lw-bldg{font:calc(12px * var(--lw-s)) ${DISPLAY_FONT};color:var(--lw-ink);padding:.17em .6em;background:rgba(3,7,18,.65);border-left:1px solid var(--lw-rule);white-space:nowrap;text-shadow:var(--lw-halo)}
+.lw-bldg.lw-orb{font-family:${MONO_FONT};background:none;border-left:0}
+.lw-floor{font:calc(12px * var(--lw-s)) ${MONO_FONT};color:var(--lw-ink);padding:.08em .5em;background:var(--lw-plate);border-left:2px solid var(--lw-attn);white-space:nowrap;opacity:0;text-shadow:var(--lw-halo)}
+.lw-floor b{font-weight:400;color:var(--lw-attn)}
+.lw-floor i{font-style:normal;opacity:.7}
+.lw-edge{font:calc(12px * var(--lw-s)) ${DISPLAY_FONT};padding:.17em .58em;border-radius:2px;background:linear-gradient(180deg,rgba(6,26,42,.92),rgba(2,10,18,.88));border:1px solid;white-space:nowrap;pointer-events:auto;cursor:pointer;text-shadow:var(--lw-halo)}
 .lw-edge:hover{background:rgba(30,41,59,.95)}
-.lw-proc{font:calc(12px * var(--lw-s)) system-ui,sans-serif;padding:.08em .58em;border-radius:.33em;background:rgba(3,7,18,.8);border:1px dashed;white-space:nowrap;text-shadow:var(--lw-halo)}
+.lw-proc{font:calc(12px * var(--lw-s)) ${MONO_FONT};padding:.08em .58em;border-radius:2px;background:rgba(3,7,18,.8);border:1px dashed;white-space:nowrap;text-shadow:var(--lw-halo)}
 `
 
 const FLOOR_W = 5
@@ -499,6 +512,9 @@ const NAME_ROOM_REFITS = 4
 const MAX_LINE_SCALE = 1.5
 /** The faintest a line gets in a very busy city, and the least of the theme's glow it keeps. */
 const MIN_TUBE_OPACITY = 0.07
+/** The dashed ribbon's resting gain (the dashed lines' old opacity), pulsed in animate; where the pulse head ends (its tail run out). */
+const DASHED_GAIN = 0.85
+const PULSE_END = 1.25
 const MIN_BLOOM = 0.5
 /** The bloom's radius and threshold (look spec §3.3): only the hologram's brightest lines and roofs bloom, tightly. */
 const BLOOM_RADIUS = 0.5
@@ -552,6 +568,13 @@ export interface MotionState {
   restAt: number | null
   /** How far the disc's cyan arcs have turned (radians), how far the working sweep has (turns), and how far the dust has risen. */
   discAngle: number; sweep: number; dustDrift: number
+  /** The lines each ribbon draws (look spec §3.2), and the pulse head's line and how far along it the head is (past 1, its tail runs out). */
+  ribbons: { solid: string[]; dashed: string[] }
+  /** How many ribbon meshes are drawn: one per ribbon that holds a line, so never more than two, however many lines. */
+  ribbonDraws: number
+  pulseHead: { edge: string; t: number } | null
+  /** What each ribbon (solid, then dashed) shows of the head: its slot there (-1 for none) and how far along: the head as it is drawn, which a pulse the world's last draw left on a dropped ribbon is not (a test hook). Empty before the first draw. */
+  heads: { slot: number; t: number }[]
 }
 export type RestHeld = 'flight' | 'looking' | 'settle' | 'changes' | 'names' | 'frame'
 /**
@@ -574,16 +597,24 @@ interface NodeRec {
   flow?: { line: THREE.Line; y0: number; y1: number; dots: THREE.Mesh[] }
 }
 interface Packet { s: THREE.Mesh; t: number; sp: number }
+/**
+ * One of the two merged ribbons every line is drawn by (look spec §3.2): its mesh, its geometry on the roofs and on
+ * the slabs (applyTier swaps them), its uniforms, the lines in its slots (their index in lineRecs) and the per-vertex
+ * state its two geometries share, written on a focus with nothing built again.
+ */
+interface RibbonRec { mesh: THREE.Mesh; tall: THREE.BufferGeometry; low: THREE.BufferGeometry; u: RibbonUniforms; lines: number[]; state: THREE.BufferAttribute }
 /** A part of a building that may be drawn in a batch: a floor's box and seams, or its block's box and outline. */
 interface BatchPart { mesh: THREE.Mesh; line: THREE.LineSegments; node: NodeRec; kind: PartKind; depth: number }
 /** What a floor or block carries for the slab shader (buildBuilding): its district's hue, heat, look, resting glow and the floors above it. */
 interface SlabData { hue: THREE.Color; heat: number; name: Look; look: number; glow: number; stack: number }
 /** A line's course for one set of end heights: on the roofs, or on the district slabs (the districts tier). */
-interface EdgeShape { curve: THREE.QuadraticBezierCurve3; path: THREE.Vector3[]; geo: THREE.BufferGeometry; pickGeo: THREE.BufferGeometry; label: THREE.Vector3 }
+interface EdgeShape { curve: THREE.QuadraticBezierCurve3; path: THREE.Vector3[]; pickGeo: THREE.BufferGeometry; label: THREE.Vector3 }
 interface EdgeRec {
-  id: string; curve: THREE.QuadraticBezierCurve3; tubeMats: THREE.Material[]; packetMats: THREE.Material[]
-  /** The drawn line, and its course on the roofs and on the slabs (applyTier swaps them). */
-  drawn: THREE.Mesh | THREE.Line; tall: EdgeShape; low: EdgeShape
+  id: string; curve: THREE.QuadraticBezierCurve3; packetMats: THREE.Material[]
+  /** Its course on the roofs and on the slabs (applyTier swaps them). */
+  tall: EdgeShape; low: EdgeShape
+  /** Whether the dashed ribbon draws it, its slot in its ribbon, and the state the ribbon draws it in (RIBBON_STATE). */
+  dashed: boolean; slot: number; state: number
   packets: Packet[]; pick: THREE.Mesh; label: CSS2DObject; focus: boolean
   /** The label's length in characters, for its size on screen (declutter). */
   chars: number
@@ -846,9 +877,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const labelRenderer = new CSS2DRenderer()
   labelRenderer.setSize(width, height)
   labelRenderer.domElement.className = 'lw-labels'
-  /** Every label's text halo (look spec §3.6): a 1px black edge, then 2px of the theme's background, so ink keeps 4.5:1 on a lit slab. */
-  const paintHalo = (name: ThemeName): void => { labelRenderer.domElement.style.setProperty('--lw-halo', labelHalo(PALETTES[name])) }
-  paintHalo(DEFAULT_THEME)
+  /**
+   * The theme's colours on the label layer (CSS): every label's text halo (look spec §3.6: a 1px black edge, then 2px
+   * of the background, so ink keeps 4.5:1 on a lit slab), the ink, the cyan rule, the amber and a floor tag's plate.
+   */
+  const paintLabels = (name: ThemeName): void => {
+    const p = PALETTES[name]
+    const style = labelRenderer.domElement.style
+    style.setProperty('--lw-halo', labelHalo(p))
+    style.setProperty('--lw-ink', p.ink)
+    style.setProperty('--lw-rule', p.holo)
+    style.setProperty('--lw-attn', p.attention)
+    style.setProperty('--lw-plate', p.background)
+  }
+  paintLabels(DEFAULT_THEME)
   undo.push(() => { labelRenderer.domElement.remove() })
   host.appendChild(labelRenderer.domElement)
 
@@ -1394,8 +1436,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** Each building's seal ring and fog veil, by id (a restyle takes them away or adds them). */
   const ringOf = new Map<string, THREE.Mesh>()
   const veilOf = new Map<string, THREE.Sprite[]>()
-  let pulseBalls: THREE.Mesh[] = []
+  /** The lines' courses for the ribbons, in the order they were built (lineRecs), and the two ribbons: solid, then dashed. */
+  let ribbonLines: { tall: RibbonLine[]; low: RibbonLine[] } = { tall: [], low: [] }
+  let lineRecs: EdgeRec[] = []
+  let ribbons: RibbonRec[] = []
   let selRing: THREE.Mesh | null = null
+  /** The outside orbs: one instanced pool per glyph (look spec §3.2), its orbs' ids in instance order. */
+  let orbPools: Array<{ mesh: THREE.InstancedMesh; ids: string[]; state: THREE.InstancedBufferAttribute; u: OrbUniforms }> = []
   let lastModel: SceneModel | null = null
   let lastText: SceneText | null = null
   let allLabels = false
@@ -1416,14 +1463,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** Each drawn platform's number of sides, and the district lamps (motionState). */
   const platformSides = new Map<string, number>()
   let platformLights = 0
-  function addLabel(parent: THREE.Object3D, kind: LabelKind, pos: [number, number, number], build: (el: HTMLDivElement) => void): LabelRec {
+  /**
+   * A label for `parent`. Its key names it to the placing (placeLabels, compactShown): a district's is its id and its
+   * name, so a redraw that keeps the district under the same name keeps the name's place (draw), and a district a regroup
+   * renamed (idMigration relabel keeps its id) is placed afresh; any other is its place among this draw's labels.
+   */
+  function addLabel(parent: THREE.Object3D, kind: LabelKind, pos: [number, number, number], build: (el: HTMLDivElement) => void, id?: string): LabelRec {
     const el = document.createElement('div')
     el.className = 'lw-' + kind
     build(el)
     const o = new CSS2DObject(el)
     o.position.set(pos[0], pos[1], pos[2])
     parent.add(o)
-    const rec: LabelRec = { o, kind, dim: 1, lit: false, key: `${kind}:${labels.length}` }
+    const rec: LabelRec = { o, kind, dim: 1, lit: false, key: id === undefined ? `${kind}:${labels.length}` : `${kind}#${id}` }
     labels.push(rec)
     return rec
   }
@@ -1433,7 +1485,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     parts = []
     regroup = true
     // A line's course not drawn now is in no object: freed here, with the one drawn.
-    for (const e of edges.values()) for (const g of [e.tall.geo, e.tall.pickGeo, e.low.geo, e.low.pickGeo]) g.dispose()
+    for (const e of edges.values()) for (const g of [e.tall.pickGeo, e.low.pickGeo]) g.dispose()
+    for (const r of ribbons) for (const g of [r.tall, r.low]) g.dispose()
+    // An InstancedMesh's matrix buffer is freed only by its own dispose (three's renderer listens for it), not by its geometry's.
+    for (const p of orbPools) p.mesh.dispose()
     for (const im of slabMeshes) im.dispose()
     slabMeshes = []
     plates?.dispose() // out of the world first, so the clear below frees none of it again
@@ -1453,11 +1508,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     })
     world.clear()
     hoverLabels = []
-    nodes = new Map(); edges = new Map(); pickables = []; boxFrame = -1; labels = []; districtRecs.clear(); ghostMats = []; fadeMats = []; seals = []; fogSprites = []; pulseBalls = []
+    nodes = new Map(); edges = new Map(); pickables = []; boxFrame = -1; labels = []; districtRecs.clear(); ghostMats = []; fadeMats = []; seals = []; fogSprites = []
+    ribbonLines = { tall: [], low: [] }; lineRecs = []; ribbons = []
     shellCount = 0
     ringOf.clear()
     veilOf.clear()
     selRing = null
+    orbPools = []
     platformSides.clear()
     platformLights = 0
   }
@@ -1486,15 +1543,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     shellCount: number; slabMeshes: THREE.InstancedMesh[]; slabLines: THREE.LineSegments[]; slabLooks: SlabSignals[]
     plates: Plates | null; plateSpecs: typeof plateSpecs
     slabHeight: Map<string, number>; districtOf: Map<string, string>; farPickables: THREE.Object3D[]; ranked: NodeRec[]
-    pulseBalls: THREE.Mesh[]; selRing: THREE.Mesh | null; scale: number; busy: number; tubeOpacity: number
+    selRing: THREE.Mesh | null; scale: number; busy: number; tubeOpacity: number
     turned: boolean; portrait: boolean; platformLights: number
+    // The lines' ribbons and the orbs' pools (look spec §3.2): the courses they are built from, and what they draw.
+    ribbonLines: typeof ribbonLines; lineRecs: EdgeRec[]; ribbons: RibbonRec[]; orbPools: typeof orbPools
     // Kept in maps of their own: the ones above keep their identity, their contents copied in and out.
     districtRecs: Map<string, LabelRec>; platformSides: Map<string, number>; ringOf: Map<string, THREE.Mesh>; veilOf: Map<string, THREE.Sprite[]>
   }
   function stash(): Bank {
     return {
       world, nodes, edges, pickables, parts, labels, ghostMats, fadeMats, seals, fogSprites, shellCount, slabMeshes, slabLines, slabLooks,
-      plates, plateSpecs, slabHeight, districtOf, farPickables, ranked, pulseBalls, selRing, scale, busy, tubeOpacity, turned, portrait, platformLights,
+      plates, plateSpecs, slabHeight, districtOf, farPickables, ranked, selRing, scale, busy, tubeOpacity, turned, portrait, platformLights,
+      ribbonLines, lineRecs, ribbons, orbPools,
       districtRecs: new Map(districtRecs), platformSides: new Map(platformSides), ringOf: new Map(ringOf), veilOf: new Map(veilOf),
     }
   }
@@ -1511,7 +1571,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       world = b.world; nodes = b.nodes; edges = b.edges; pickables = b.pickables; parts = b.parts; labels = b.labels
       ghostMats = b.ghostMats; fadeMats = b.fadeMats; seals = b.seals; fogSprites = b.fogSprites; shellCount = b.shellCount
       slabMeshes = b.slabMeshes; slabLines = b.slabLines; slabLooks = b.slabLooks; plates = b.plates; plateSpecs = b.plateSpecs; slabHeight = b.slabHeight; districtOf = b.districtOf
-      farPickables = b.farPickables; ranked = b.ranked; pulseBalls = b.pulseBalls; selRing = b.selRing
+      farPickables = b.farPickables; ranked = b.ranked; selRing = b.selRing
+      ribbonLines = b.ribbonLines; lineRecs = b.lineRecs; ribbons = b.ribbons; orbPools = b.orbPools
       scale = b.scale; busy = b.busy; tubeOpacity = b.tubeOpacity; turned = b.turned; portrait = b.portrait; platformLights = b.platformLights
       copyInto(districtRecs, b.districtRecs)
       copyInto(platformSides, b.platformSides)
@@ -1539,7 +1600,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return {
       world: new THREE.Group(), nodes: new Map(), edges: new Map(), pickables: [], parts: [], labels: [], ghostMats: [], fadeMats: [],
       seals: [], fogSprites: [], shellCount: 0, slabMeshes: [], slabLines: [], slabLooks: [], plates: null, plateSpecs: [], slabHeight: new Map(), districtOf: new Map(),
-      farPickables: [], ranked: [], pulseBalls: [], selRing: null, scale: 1, busy: 1, tubeOpacity: 0.38, turned, portrait, platformLights: 0,
+      farPickables: [], ranked: [], selRing: null, scale: 1, busy: 1, tubeOpacity: 0.38, turned, portrait, platformLights: 0,
+      ribbonLines: { tall: [], low: [] }, lineRecs: [], ribbons: [], orbPools: [],
       districtRecs: new Map(), platformSides: new Map(), ringOf: new Map(), veilOf: new Map(),
     }
   }
@@ -1652,6 +1714,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     steps.push({
       units: 1,
       run: () => {
+        // The orbs' instanced pools, one draw call a glyph, now every orb is placed.
+        buildOrbPools(model.orbs)
         districtOf = districtsOf(model.buildings, model.districts)
         buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)
         // What each plate shows of its district from far away (applyTier's uFar): the slab signals.
@@ -1666,6 +1730,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     steps.push({
       units: 1,
       run: () => {
+        // The two merged ribbons every line is drawn by, now every line's course is made.
+        buildRibbonMeshes()
         // At the districts tier a pick sees the slabs, not the buildings hidden under them: only the orbs and
         // the buildings on no district (ownTier) stand on their own.
         farPickables = pickables.filter((o) => {
@@ -1675,17 +1741,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         farPickables.push(...slabMeshes)
         const lines = (n: NodeRec): number => text.importance[n.id] ?? 0
         ranked = [...nodes.values()].sort((a, b) => lines(b) - lines(a) || b.height - a.height || (a.id < b.id ? -1 : 1))
-        for (let k = 0; k < 10; k++) {
-          const p = new THREE.Mesh(new THREE.SphereGeometry(0.75 * scale * (1 - k / 12), 16, 12), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1 - k / 10 }))
-          p.visible = false
-          world.add(p)
-          pulseBalls.push(p)
-        }
-        // The selection: a bright ring in the theme's glow colour, which the bloom picks up.
-        selRing = new THREE.Mesh(new THREE.TorusGeometry(4.8, 0.2, 10, 64), new THREE.MeshBasicMaterial({ color: new THREE.Color(theme.glow).multiplyScalar(1.6) }))
-        selRing.rotation.x = Math.PI / 2
-        selRing.visible = false
-        world.add(selRing)
+        buildSelectionMark()
       },
     })
     return steps
@@ -1904,7 +1960,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const sub = document.createElement('span')
       sub.textContent = text.districts[d.id] ?? ''
       el.appendChild(sub)
-    }))
+    }, JSON.stringify([d.id, d.label])))
   }
 
   /**
@@ -1948,7 +2004,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
 
   /** A building's seal ring over its roof, added to its group and its materials (buildBuilding, restyleBuilding). */
   function sealRing(n: NodeRec, height: number): THREE.Mesh {
-    const ringMat = trackBase(new THREE.MeshBasicMaterial({ color: extras.seal, transparent: true }))
+    const ringMat = trackBase(new THREE.MeshBasicMaterial({ color: palette.seal, transparent: true }))
     n.mats.push(ringMat)
     const ring = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.1, 8, 40), ringMat)
     ring.rotation.x = Math.PI / 2
@@ -1988,6 +2044,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const ghost = b.look === 'wire'
     const look = floorLook(b, col)
     const captions = text.floors[b.id] ?? []
+    const files = text.floorFiles[b.id] ?? []
     // What the slab shader reads of this building per instance (fillBoxes): its district's hue, its heat, its look's
     // code and its resting glow, over which a change's pulse brightens it.
     const slabOf = { hue: col, heat: Math.min(1, Math.max(0, b.heat)), name: b.look, look: LOOK_CODE[b.look], glow: look.glowAt }
@@ -2015,9 +2072,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fl.position.y = baseY
       fl.userData = { baseY, explodedY: fh * k * 2.4 + fh / 2 + 0.8 }
       const caption = captions[k]
+      // A floor tag (look spec §3.6): `NN name count`, the floor's number, its name and its files, on an opaque plate.
       n.floorLabels.push(caption === undefined ? null : addLabel(fl, 'floor', [FLOOR_W * 0.5 + 0.4, 0, FLOOR_W * 0.5 + 0.4], (el) => {
-        el.textContent = caption
-        el.style.borderLeftColor = hex(col.getHex())
+        el.dataset.name = caption
+        const num = document.createElement('b')
+        num.textContent = floorNumber(k)
+        const count = document.createElement('i')
+        count.textContent = String(files[k] ?? 0)
+        el.append(num, ` ${caption} `, count)
       }))
       g.add(fl)
       n.floors.push(fl)
@@ -2081,41 +2143,79 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const g = new THREE.Group()
     g.position.set(o.pos[0], o.pos[1], o.pos[2])
     world.add(g)
-    const col = new THREE.Color(o.fog ? extras.fogTint : theme.glow)
     const n: NodeRec = {
       id: o.id, group: g, floors: [], floorLabels: [], mats: [], labels: [], height: ORB_R * 2,
       anchor: new THREE.Vector3(o.pos[0], o.pos[1] + ORB_R * 2, o.pos[2]), orb: true, exploded: false,
     }
-    const mat = trackBase(new THREE.MeshStandardMaterial({
-      color: col.clone().multiplyScalar(0.35), emissive: col, emissiveIntensity: 0.12, metalness: 0.5, roughness: 0.3, transparent: true, opacity: 0.75,
-    }))
-    n.mats.push(mat)
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(ORB_R, 32, 16), mat)
+    // Its glyph's pool draws it (buildOrbPools): this sphere only catches the pick and the hover, as a line's tube does.
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(ORB_R, 16, 8), new THREE.MeshBasicMaterial({ visible: false }))
     mesh.position.y = ORB_R
     mesh.userData.nodeId = o.id
     pickables.push(mesh)
     g.add(mesh)
     if (o.fog) fogCloud(n, ORB_R * 2, true)
-    n.labels.push(addLabel(g, 'bldg', [0, ORB_R * 2 + 3, 0], (el) => { el.textContent = text.labels[o.id] ?? o.id }))
+    n.labels.push(addLabel(g, 'bldg', [0, ORB_R * 2 + 3, 0], (el) => { el.classList.add('lw-orb'); el.textContent = text.labels[o.id] ?? o.id }))
     nodes.set(o.id, n)
   }
 
   /**
+   * The outside orbs (look spec §3.2): one instanced pool per glyph, a draw call each, every orb's light, heat and fog
+   * in its instance's attributes. An orb's place follows its group (syncOrbs), so a rising orb rises.
+   */
+  function buildOrbPools(orbs: SceneOrb[]): void {
+    for (const glyph of ORB_GLYPHS) {
+      const mine = orbs.filter((o) => o.glyph === glyph)
+      if (mine.length === 0) continue
+      const geo = orbGeometry(glyph, ORB_R)
+      const state = new THREE.InstancedBufferAttribute(new Float32Array(mine.length), 1)
+      state.setUsage(THREE.DynamicDrawUsage)
+      geo.setAttribute('aState', state)
+      geo.setAttribute('aHeat', new THREE.InstancedBufferAttribute(Float32Array.from(mine, (o) => o.heat), 1))
+      geo.setAttribute('aFog', new THREE.InstancedBufferAttribute(Float32Array.from(mine, (o) => (o.fog ? 1 : 0)), 1))
+      const u = orbUniforms(glyph, look, { orb: palette.orb, heat: palette.heat, fogTint: hex(extras.fogTint) })
+      const mesh = new THREE.InstancedMesh(geo, orbMaterial(glyph, u), mine.length)
+      mesh.frustumCulled = false // its instances stand all round the table
+      mesh.userData.orbs = glyph
+      const ids = mine.map((o) => o.id)
+      mesh.userData.orbIds = ids
+      world.add(mesh)
+      orbPools.push({ mesh, ids, state, u })
+    }
+    syncOrbs()
+  }
+
+  const orbLift = new THREE.Matrix4().makeTranslation(0, ORB_R, 0)
+  /** Each orb's instance where its group stands: the orb's centre ORB_R over it, scaled with it (a change rising it). */
+  function syncOrbs(): void {
+    const m = new THREE.Matrix4()
+    for (const p of orbPools) {
+      p.ids.forEach((id, i) => {
+        const g = (nodes.get(id) as NodeRec).group
+        g.updateMatrix()
+        p.mesh.setMatrixAt(i, m.multiplyMatrices(g.matrix, orbLift))
+      })
+      p.mesh.instanceMatrix.needsUpdate = true
+    }
+  }
+
+  /** Each orb's light (orbState): dimmed outside the focus, brighter when selected; uploaded only when one changed. */
+  function lightOrbs(): void {
+    for (const p of orbPools) if (writeOrbStates(p.ids, focus ? focus.ids : null, selectedId, p.state.array as Float32Array)) p.state.needsUpdate = true
+  }
+
+  /**
    * A line's course with its ends `hf` and `ht` above their ground: on the roofs, or on the district
-   * slabs (the districts tier). Its drawn geometry (a tube, or a dashed line's points) and its fat
-   * invisible pick tube go with it.
+   * slabs (the districts tier), and its fat invisible pick tube. The ribbons draw it on this same
+   * curve (buildRibbonMeshes).
    */
   function edgeShape(c: SceneConduit, hf: number, ht: number): EdgeShape {
     const a = vec(c.from).setY(c.from[1] + hf)
     const b = vec(c.to).setY(c.to[1] + ht)
     const ctrl = vec(c.ctrl).setY(c.ctrl[1] + (hf + ht) / 2)
     const curve = new THREE.QuadraticBezierCurve3(a, ctrl, b)
-    const geo = c.dashed
-      ? new THREE.BufferGeometry().setFromPoints(curve.getPoints(90))
-      : new THREE.TubeGeometry(curve, 64, c.width * 0.55 * Math.min(scale, MAX_LINE_SCALE), 6)
     const label = curve.getPoint(0.5)
     label.y += 0.8
-    return { curve, path: curve.getPoints(48), geo, pickGeo: new THREE.TubeGeometry(curve, 24, 0.8 * scale, 5), label }
+    return { curve, path: curve.getPoints(48), pickGeo: new THREE.TubeGeometry(curve, 24, 0.8 * scale, 5), label }
   }
 
   function buildConduit(c: SceneConduit, heightAt: Map<string, number>, idAt: Map<string, string>, text: SceneText): void {
@@ -2125,26 +2225,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const low = edgeShape(c, endHeight(idAt.get(posKey(c.from)), hf, 'districts', districtOf, slabHeight), endHeight(idAt.get(posKey(c.to)), ht, 'districts', districtOf, slabHeight))
     const curve = tall.curve
     const col = new THREE.Color(c.color)
-    const rec: EdgeRec = { id: c.id, curve, tubeMats: [], packetMats: [], packets: [], pick: null as unknown as THREE.Mesh, label: null as unknown as CSS2DObject, focus: false, chars: 0, path: tall.path, reach: 0, drawn: null as unknown as THREE.Mesh, tall, low }
-    if (!c.dashed) {
-      const m = trackBase(new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: tubeOpacity }))
-      rec.tubeMats.push(m)
-      rec.drawn = new THREE.Mesh(tall.geo, m)
-      rec.reach = c.width * 0.55 * Math.min(scale, MAX_LINE_SCALE)
-    } else {
-      const m = trackBase(new THREE.LineDashedMaterial({ color: extras.ghost, dashSize: 1, gapSize: 0.7, transparent: true, opacity: 0.85 }))
-      rec.tubeMats.push(m)
-      ghostMats.push(m)
-      const line = new THREE.Line(low.geo, m)
-      line.computeLineDistances() // each course gets its own dash lengths
-      line.geometry = tall.geo
-      line.computeLineDistances()
-      rec.drawn = line
-    }
-    // After every batch of boxes (LINE_ORDER): a building behind a line is drawn before it and never
-    // cut by it (the batches all sort at one point, so a line sorted among them could come first).
-    rec.drawn.renderOrder = LINE_ORDER
-    world.add(rec.drawn)
+    const rec: EdgeRec = { id: c.id, curve, packetMats: [], packets: [], pick: null as unknown as THREE.Mesh, label: null as unknown as CSS2DObject, focus: false, chars: 0, path: tall.path, reach: c.dashed ? 0 : c.width * 0.55 * Math.min(scale, MAX_LINE_SCALE), tall, low, dashed: c.dashed, slot: -1, state: RIBBON_STATE.rest }
+    // Its light in the ribbons: the cargo's colour; a dashed line (a guess or a plan) the ghost colour. Linear light.
+    const rgb = (c.dashed ? new THREE.Color(extras.ghost) : col).toArray()
+    const course = (sh: EdgeShape): RibbonLine => ({ from: sh.curve.v0.toArray(), ctrl: sh.curve.v1.toArray(), to: sh.curve.v2.toArray(), dashed: c.dashed, width: c.width, rgb })
+    ribbonLines.tall.push(course(tall))
+    ribbonLines.low.push(course(low))
+    lineRecs.push(rec)
     // Fat invisible tube: a thin line is impossible to click. It does not hide a building behind it
     // (pick): there, only the drawn line itself takes the click.
     rec.reach = Math.max(rec.reach * LINE_REACH, MIN_LINE_REACH)
@@ -2183,6 +2270,43 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     rec.chars = words.length
     edges.set(c.id, rec)
   }
+
+  /**
+   * Every line drawn in two draw calls (look spec §3.2): the solid ribbon and the dashed one, each one merged mesh of
+   * all its lines on the roofs (tall) and another on the slabs (low, the districts tier), sharing one per-vertex state.
+   * After every batch of boxes (LINE_ORDER): a building behind a line is drawn before it and never cut by it. An
+   * empty ribbon is not drawn.
+   */
+  function buildRibbonMeshes(): void {
+    const tall = buildRibbons(ribbonLines.tall)
+    const low = buildRibbons(ribbonLines.low)
+    ribbons = (['solid', 'dashed'] as const).map((kind) => {
+      const state = new THREE.BufferAttribute(new Float32Array(tall[kind].side.length).fill(RIBBON_STATE.rest), 1)
+      state.setUsage(THREE.DynamicDrawUsage)
+      const geometryOf = (b: typeof tall.solid): THREE.BufferGeometry => {
+        const g = new THREE.BufferGeometry()
+        g.setAttribute('position', new THREE.BufferAttribute(b.position, 3))
+        g.setAttribute('aTangent', new THREE.BufferAttribute(b.tangent, 3))
+        g.setAttribute('aColor', new THREE.BufferAttribute(b.color, 3))
+        for (const [name, a] of [['aSide', b.side], ['aT', b.t], ['aEdge', b.edge], ['aWidth', b.width], ['aAlong', b.along]] as const) g.setAttribute(name, new THREE.BufferAttribute(a, 1))
+        g.setAttribute('aState', state)
+        g.setIndex(new THREE.BufferAttribute(b.index, 1))
+        return g
+      }
+      const u = ribbonUniforms(kind === 'dashed', kind === 'dashed' ? DASHED_GAIN : tubeOpacity, palette.attention)
+      const tallGeo = geometryOf(tall[kind])
+      const r: RibbonRec = { mesh: new THREE.Mesh(tallGeo, ribbonMaterial(u)), tall: tallGeo, low: geometryOf(low[kind]), u, lines: tall[kind].lines, state }
+      r.mesh.renderOrder = LINE_ORDER
+      r.mesh.frustumCulled = false // its vertices move apart on screen, past any bounds their curves have
+      r.mesh.visible = r.lines.length > 0
+      r.mesh.userData.ribbon = kind
+      r.lines.forEach((i, k) => { lineRecs[i].slot = k })
+      world.add(r.mesh)
+      return r
+    })
+  }
+  /** The ids of the lines ribbon `k` (0 solid, 1 dashed) draws, in its slots. */
+  const ribbonIds = (k: number): string[] => (ribbons[k]?.lines ?? []).map((i) => lineRecs[i].id)
 
   /** Whether the overview looks from the portrait direction, and whether it turns the city a quarter (overviewDir). */
   let portrait = false
@@ -2332,6 +2456,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // set after it: a build that throws leaves the renderer's state, and the world shown, as they were.
     const built = takeStage(model, text, allEdgeLabels) ?? buildNow(model, text, allEdgeLabels)
     swapWorld(built.bank)
+    rehomePulse() // a pulse under way goes on in the new world's ribbon
     newLayout() // a line close-up is searched again in the new city
     lastModel = model
     lastText = text
@@ -2356,7 +2481,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // build's first fit made of this same world).
     if (built.base) overviewBase = { ...built.base, model }
     fitOverview(model)
-    placed = new Map()
+    // A district drawn again under its name (a regroup redraws in place) keeps the name's place: a name on show stays on
+    // the keep gap rather than competing as new, where one could drop. A renamed one, and every other key (the last
+    // draw's labels by their turn), competes as new. Set after the swap, with what the draw records: a build that throws
+    // leaves the shown world's names where they were placed.
+    const names = new Set(labels.filter((l) => l.kind === 'district').map((l) => l.key))
+    placed = new Map([...placed].filter(([k]) => names.has(k)))
     if (explodedId !== null && (nodes.get(explodedId)?.orb ?? true)) explodedId = null
     for (const n of nodes.values()) n.exploded = n.id === explodedId && !n.orb
     // After the open building is settled: a building gone from the new world no longer thickens it.
@@ -2366,6 +2496,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     retier() // tiered at once for the new world's overview and the parts it still has asked for (world-hang :127)
     holo.build(stageMarks(model, palette, 'high'), model.districts.map((d) => d.radius), look)
     fitStage()
+    // The new labels placed and shown now: clearWorld took the last draw's out of the page, and the next frame may be
+    // a while (a software frame held for the GPU); a redraw never leaves the view without its names.
+    placeLabelsNow()
     wake()
   }
 
@@ -2626,11 +2759,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const sh = far ? e.low : e.tall
       e.curve = sh.curve
       e.path = sh.path
-      e.drawn.geometry = sh.geo
       e.pick.geometry = sh.pickGeo
       e.label.position.copy(sh.label)
       for (const pk of e.packets) pk.s.position.copy(sh.curve.getPoint(pk.t))
     }
+    for (const r of ribbons) r.mesh.geometry = far ? r.low : r.tall
     placeRing()
     boxFrame = -1 // the buildings' screen boxes
     regroup = true
@@ -2654,18 +2787,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       e.focus = !!f && on
       // A hovered building's labels gather over it: they must not catch the click meant for it.
       e.label.element.style.pointerEvents = e.focus && passive?.has(e.id) ? 'none' : ''
-      for (const m of e.tubeMats) {
-        const base = m.userData.base as number
-        const o = f ? focusOpacity(base, on) : base
-        m.userData.f = o / base // a line's base is never 0 (MIN_TUBE_OPACITY, a dashed line's 0.85)
-        if (!ghostMats.includes(m)) m.opacity = o
-        m.depthWrite = writesDepth(m.userData.depth !== false, f && !on ? 0 : 1, false)
-      }
+      e.state = !f ? RIBBON_STATE.rest : on ? RIBBON_STATE.lit : RIBBON_STATE.dimmed
       for (const m of e.packetMats) {
         const base = m.userData.base as number
         m.opacity = f ? (on ? Math.min(1, base * 1.9) : base * 0.06) : base
       }
     }
+    // The ribbons' state, written in place: a hover or a focus builds nothing again.
+    for (const r of ribbons) if (writeRibbonState(r.lines, (i) => lineRecs[i].state, r.state.array as Float32Array)) r.state.needsUpdate = true
+    lightOrbs()
     regroup = true // the slab states the batches carry
     aimPlates()
   }
@@ -2680,7 +2810,41 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     plates.setTargets((id) => plateFocusTarget(focus !== null, lit.has(id), sel === id))
   }
 
+  /**
+   * The selection mark (look spec §3.5): the base ring, which turns and pulses, and in it the hex ring round it and the
+   * light column up the part, in D1's ice-white. Each ring lies in a stroke of the theme's background, drawn before it
+   * and after the column (SELECT_ORDER), so the mark keeps 3:1 against the brightest lit slab behind it (§7).
+   */
+  function buildSelectionMark(): void {
+    const c = selectColors(palette)
+    const R = SELECT_RING
+    const ring = (radius: number, tube: number, radial: number, sides: number, role: 'core' | 'separator'): THREE.Mesh => {
+      const m = new THREE.Mesh(
+        new THREE.TorusGeometry(radius, tube, radial, sides),
+        // The stroke is the background as it is, not tone mapped; the core is tone mapped, so it never burns white.
+        // Neither fogs: the mark reads the same however far off the part stands.
+        new THREE.MeshBasicMaterial({ color: role === 'core' ? c.core : c.separator, transparent: true, depthWrite: false, fog: false, toneMapped: role === 'core' }),
+      )
+      m.renderOrder = SELECT_ORDER[role]
+      m.userData.select = role
+      return m
+    }
+    selRing = ring(R.radius, R.tube, 10, 64, 'core')
+    selRing.add(ring(R.radius, R.tube + R.stroke, 10, 64, 'separator'))
+    selRing.add(ring(R.hexRadius, R.hexTube, 4, 6, 'core'), ring(R.hexRadius, R.hexTube + R.stroke, 4, 6, 'separator'))
+    // The column stands up from the ring (which lies flat: rotation.x a quarter turn), its foot at 0 and its top at 1.
+    const column = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 32, 1, true).translate(0, 0.5, 0), selectColumnMaterial(selectColumnUniforms(c.core)))
+    column.rotation.x = -Math.PI / 2
+    column.renderOrder = SELECT_ORDER.column
+    column.userData.select = 'column'
+    selRing.add(column)
+    selRing.rotation.x = Math.PI / 2
+    selRing.visible = false
+    world.add(selRing)
+  }
+
   function placeRing(): void {
+    lightOrbs()
     if (!selRing) return
     const n = selectedId === null ? undefined : nodes.get(selectedId)
     // A building hidden under its district's slab (the districts tier) shows no ring.
@@ -2688,6 +2852,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (n) {
       selRing.position.copy(n.group.position)
       selRing.position.y += n.orb ? -0.2 : 0.15
+      // The column is as tall as the part and SELECT_COLUMN_OVER over it, as wide as an orb or a floor.
+      const w = n.orb ? ORB_R * 1.2 : FLOOR_W * 0.75
+      ;(selRing.children[3] as THREE.Mesh).scale.set(w, n.height + SELECT_COLUMN_OVER, w)
     }
   }
 
@@ -3791,14 +3958,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
 
   // ---------------- pulses ----------------
-  interface PulseAnim { curve: THREE.QuadraticBezierCurve3; t: number; color: THREE.Color; done: () => void }
+  /** The pulse head on its way along one line: its ribbon, its slot there, the line's id, and how far it has gone (past 1, its tail runs out). */
+  interface PulseAnim { ribbon: RibbonRec; slot: number; edge: string; t: number; done: () => void }
   let pulseAnim: PulseAnim | null = null
   let pulseToken = 0
   function stopPulses(): void {
     pulseToken++
     const p = pulseAnim
     pulseAnim = null
-    for (const s of pulseBalls) s.visible = false
+    headAt(null)
     p?.done()
     wake()
   }
@@ -3810,8 +3978,33 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (mine !== pulseToken) return
       const e = edges.get(id)
       if (!e) continue
-      const color = (e.packetMats[0] as THREE.MeshBasicMaterial).color.clone() // every line carries packets (buildConduit)
-      await new Promise<void>((resolve) => { pulseAnim = { curve: e.curve, t: 0, color, done: resolve }; wake() })
+      const ribbon = ribbons[e.dashed ? 1 : 0]
+      await new Promise<void>((resolve) => { pulseAnim = { ribbon, slot: e.slot, edge: e.id, t: 0, done: resolve }; headAt(pulseAnim); wake() })
+    }
+  }
+  /**
+   * A pulse under way when the world is drawn again: its ribbon and slot are the old world's, so it moves to its line's
+   * place in the new one (the head shows from where it was), or ends if the line is gone, as a pulse on a missing line does.
+   */
+  function rehomePulse(): void {
+    const p = pulseAnim
+    if (!p) return
+    const e = edges.get(p.edge)
+    if (!e) {
+      pulseAnim = null
+      headAt(null)
+      p.done()
+      return
+    }
+    p.ribbon = ribbons[e.dashed ? 1 : 0]
+    p.slot = e.slot
+    headAt(p)
+  }
+  /** Puts the pulse head where `p` has it, in its own ribbon only; null takes it off both. */
+  function headAt(p: PulseAnim | null): void {
+    for (const r of ribbons) {
+      r.u.uHeadEdge.value = p && p.ribbon === r ? p.slot : -1
+      r.u.uHeadT.value = p ? p.t : 0
     }
   }
 
@@ -4854,13 +5047,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * frame it lands included (solidBoxes is keyed on the camera; a stopped change is redrawn).
    */
   function tickChanges(): void {
-    if (changes.active() > 0) solids = null
+    const running = changes.active() > 0
+    if (running) solids = null
     // A part rising changes its height, which a look's rays meet (the frame it lands included).
     movePose(() => {
       const rose = changes.rising() > 0
       changes.tick(performance.now())
       return rose
     })
+    if (running) syncOrbs() // a rising orb rises with its group, the frame it lands included
   }
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
   function animate(): void {
@@ -5061,6 +5256,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const gp = 0.55 + 0.45 * Math.sin(t * 2.2)
     wirePulse = gp
     for (const m of ghostMats) m.opacity = Math.min(1, m.userData.base * gp * m.userData.f) // every one went through trackBase
+    // The ribbons: the drawing buffer's size and pixel ratio (a line's width is in its pixels); the dashed one pulses as the ghosts do.
+    for (const r of ribbons) {
+      r.u.uRes.value = [Math.max(1, renderer.domElement.width), Math.max(1, renderer.domElement.height)]
+      r.u.uRatio.value = renderer.getPixelRatio()
+    }
+    if (ribbons.length > 0) ribbons[1].u.uGain.value = DASHED_GAIN * gp
     // A part the proposal takes away pulses between FADE_MIN and FADE_MAX at 0.5 Hz; reduced motion holds it at the middle.
     const fade = reduced ? FADE_MID : FADE_MID + FADE_AMP * Math.sin(t * Math.PI)
     for (const m of fadeMats) m.opacity = fade * m.userData.f
@@ -5068,25 +5269,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // lines' time where the tier's move (look spec §5), held at 0 at Flat and under reduced motion.
     const fadeShare = fade / (FADE_MID + FADE_AMP)
     hologram.tick(TIER_LOOK[look].scanLinesMoving ? t : 0, gp, fadeShare)
+    for (const p of orbPools) p.u.uTime.value = TIER_LOOK[look].scanLinesMoving ? t : 0 // the orbs' grid scrolls as the scan lines do
     if (plates) {
       plates.pulse(gp, fadeShare)
       if (plates.tick(dt, reduced)) moving = true
     }
-    if (selRing && selRing.visible) selRing.rotation.z += mdt * 0.5
+    if (selRing && selRing.visible) {
+      selRing.rotation.z += mdt * 0.5
+      selRing.scale.setScalar(selectPulse(t)) // t is 0 under reduced motion: the ring rests at its own size
+    }
     if (pulseAnim) {
       const pa = pulseAnim
-      pa.t = Math.min(1.25, pa.t + dt * 0.65)
-      pulseBalls.forEach((s, k) => {
-        const tt = pa.t - k * 0.025
-        s.visible = tt >= 0 && tt <= 1
-        if (s.visible) {
-          s.position.copy(pa.curve.getPoint(tt))
-          ;(s.material as THREE.MeshBasicMaterial).color.copy(pa.color)
-        }
-      })
-      if (pa.t >= 1.25) {
-        for (const s of pulseBalls) s.visible = false
+      pa.t = Math.min(PULSE_END, pa.t + dt * 0.65)
+      headAt(pa)
+      if (pa.t >= PULSE_END) {
         pulseAnim = null
+        headAt(null)
         pa.done()
       }
       moving = true
@@ -5257,7 +5455,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     theme = { ...th }
     host.style.setProperty('--world-bg', th.background) // behind the canvas, painted before any frame is
     palette = PALETTES[known]
-    paintHalo(known)
+    paintLabels(known)
     extras = EXTRAS[themeName]
     fogTarget = fogFor()
     fog.density = fogTarget
@@ -5317,6 +5515,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       rig.land()
       stopPulses()
       movePose(() => changes.stop()) // a part rising stands at its full height
+      syncOrbs() // and so does an orb
       refill = true
       area = areaGoal
       project(area)
@@ -5329,6 +5528,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     look = t
     hologram.setTier(t)
     plates?.setTier(t)
+    for (const p of orbPools) p.u.uGain.value = orbGain(t)
     // A buffer waiting to be fitted is fitted here, once; a resize's settle still pending owes the look its check, so
     // it is put off again, never dropped (as onRatio), and fits nothing more unless the size changes before it.
     const owed = timers.settle !== null
@@ -5510,7 +5710,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const names = n.floors
           .map((fl, k) => ({ y: fl.userData.baseY as number, label: n.floorLabels[k] }))
           .sort((a, b) => a.y - b.y)
-          .map((f) => f.label?.o.element.textContent ?? null)
+          .map((f) => f.label?.o.element.dataset.name ?? null)
           .filter((t): t is string => t !== null)
         floorOrder[n.id] = names
       }
@@ -5544,6 +5744,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         discAngle: stageMotion.discAngle,
         sweep: stageMotion.sweep,
         dustDrift: stageMotion.dustDrift,
+        ribbons: { solid: ribbonIds(0), dashed: ribbonIds(1) },
+        ribbonDraws: ribbons.filter((rb) => rb.mesh.visible).length,
+        pulseHead: pulseAnim ? { edge: pulseAnim.edge, t: pulseAnim.t } : null,
+        heads: ribbons.map((rb) => ({ slot: rb.u.uHeadEdge.value as number, t: rb.u.uHeadT.value as number })),
       }
     },
     keepGhosts(ids) {
@@ -5573,6 +5777,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         }
         for (const id of pulse) mats.push(...(nodes.get(id)?.mats ?? []))
         movePose(() => changes.start(groups, mats, performance.now())) // each part to rise is flat now
+        syncOrbs() // a rising orb starts flat
         plates?.wave(rise.map((id) => districtOf.get(id) ?? id)) // the plates under what rises ripple
         refill = true
         wake()
@@ -5583,6 +5788,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       named('stopChanges', () => {
         const had = changes.active() > 0
         movePose(() => changes.stop())
+        syncOrbs()
         refill = true
         wake()
         return had

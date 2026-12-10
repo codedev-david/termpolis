@@ -279,6 +279,20 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     // The world-actions block opened the card of the building the agent named.
     await expect(card()).toBeVisible({ timeout: 15_000 })
     await expect(card().locator('h3').first()).not.toHaveText('')
+    // ASKFLAKE (look spec 3.7): the card blurs the map behind it only at High on a GPU; drawn in software, or at Low or
+    // Flat, it is the opaque gradient with no backdrop filter. Read off the drawn map and the card's computed style.
+    await expect.poll(() => page.evaluate(() => {
+      const d = (window as unknown as { __termpolis_world?: { drawn(): { software: boolean; perf: { tier: string } } } }).__termpolis_world?.drawn()
+      const el = document.querySelector('[data-testid="world-card"]') as HTMLElement | null
+      if (!d || !el) return 'no map or no card'
+      const c = getComputedStyle(el)
+      const glass = !d.software && d.perf.tier === 'high'
+      const want = glass ? 'blur(10px)' : 'none'
+      if (c.backdropFilter !== want) return `software ${d.software}, tier ${d.perf.tier}: backdrop ${c.backdropFilter}, want ${want}`
+      if (!/^linear-gradient\(/.test(c.backgroundImage)) return `background ${c.backgroundImage}`
+      if (!glass && /rgba/.test(c.backgroundImage)) return `an opaque card shows the map through: ${c.backgroundImage}`
+      return 'ok'
+    }), { timeout: 5000 }).toBe('ok')
     // No world-actions fence is left in the answer, and no evidence chip (the world has no claims).
     await expect(chip()).toHaveCount(0)
     await expect(answer()).not.toContainText('world-actions')
@@ -346,15 +360,24 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     const alive = (pid: number): boolean => {
       try { process.kill(pid, 0); return true } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM' }
     }
-    const pidsNow = (): number[] => fs.readdirSync(pidDir).filter((f) => f.endsWith('.pid')).map((f) => Number(f.slice(0, -4)))
-    const before = new Set(pidsNow())
+    // A pid file is new if its name was not there before the ask OR its mtime is not the one the snapshot recorded: Windows reuses a pid,
+    // and the mock then overwrites <pid>.pid, so a name-only snapshot misses it (W5B: two reds, 3200.pid and 8504.pid rewritten +339..+650 ms after the ask).
+    const stamp = (): Map<number, number> => {
+      const m = new Map<number, number>()
+      for (const f of fs.readdirSync(pidDir).filter((x) => x.endsWith('.pid'))) {
+        try { m.set(Number(f.slice(0, -4)), fs.statSync(path.join(pidDir, f)).mtimeMs) } catch { /* removed between the listing and the stat */ }
+      }
+      return m
+    }
+    const before = stamp()
+    const pidsNew = (): number[] => { const now = stamp(); return [...now.keys()].filter((p) => !before.has(p) || before.get(p) !== now.get(p)) }
     // "stalls": the mock holds its reply back two minutes, so only the cancel can end it.
     await ask('Where does it stalls?')
     // The pill shows it; the ask bar's one status region, there from the start, says it (M8).
     await expect(page.getByTestId('world-ask-thinking')).toBeVisible()
     await expect(page.getByRole('status').filter({ hasText: 'Thinking…' })).toHaveCount(1)
-    await expect.poll(() => pidsNow().filter((p) => !before.has(p)).length, { timeout: 30_000 }).toBeGreaterThan(0)
-    const pid = pidsNow().filter((p) => !before.has(p))[0]
+    await expect.poll(() => pidsNew().length, { timeout: 30_000 }).toBeGreaterThan(0)
+    const pid = pidsNew()[0]
     expect(alive(pid)).toBe(true)
     await askBox().press('Escape')
     await expect(page.getByTestId('world-ask-thinking')).toHaveCount(0)
@@ -380,6 +403,122 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     await (await toolbarControl(page, 'world-map2d')).click() // back to the 3D map
     await closeMore(page)
     await expect(canvas()).toBeVisible()
+  })
+
+  test('6d. a flow answer walks the first line its question carries: the first in view, then the selected one (look spec 3.2, world-view spec 5.6)', async () => {
+    type Motion = { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null; heads: { slot: number; t: number }[] }
+    const motion = (): Promise<Motion | null> => page.evaluate(
+      () => (window as unknown as { __termpolis_world?: { drawn(): { visual: Motion } } }).__termpolis_world?.drawn().visual ?? null
+    )
+    // The head travels only with motion on: reduced motion lights the lines at once and runs none.
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    if (await card().count() > 0) await card().getByRole('button', { name: 'Close details' }).click()
+    expect((await motion())?.pulseHead ?? null).toBeNull()
+    type Act = { type: 'focus'; ids: string[] } | { type: 'openCard'; id: string } | { type: 'fog'; ids: string[] }
+    type Probe = { cameraRegion(): string[]; apply(a: Act): Promise<void> }
+    const region = (): Promise<string[]> => page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.cameraRegion())
+    const apply = (a: Act): Promise<void> =>
+      page.evaluate((x) => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply(x), a)
+    // The line the answer's head runs on, caught while it runs; then the head settles.
+    const walked = async (redraw?: () => Promise<void>): Promise<string | undefined> => {
+      const seen: { head: Motion['pulseHead'] } = { head: null }
+      await expect.poll(async () => { const m = await motion(); if (m?.pulseHead) seen.head = m.pulseHead; return seen.head !== null }, { timeout: 15_000, intervals: [50] }).toBe(true)
+      if (redraw) {
+        // The world is drawn again while the head runs (a fog redraws in place). The head must go on as DRAWN, not only as
+        // the renderer's own record of it: the new world's ribbon shows it (a slot of 0 or more on one ribbon) and it moves.
+        // One read holds both, so no frame falls between them.
+        await redraw()
+        const drawn = (): Promise<{ head: Motion['pulseHead']; slots: number[]; t: number } | null> => motion().then((m) => m && ({ head: m.pulseHead, slots: m.heads.map((x) => x.slot), t: m.heads[0]?.t ?? -1 }))
+        const first = await drawn()
+        expect(first?.head?.edge, 'the pulse is still running after the redraw').toBe(seen.head?.edge)
+        expect(first?.slots.filter((x) => x >= 0), 'the head is shown on exactly one ribbon of the new world').toHaveLength(1)
+        await expect.poll(async () => { const n = await drawn(); return n?.head === null || (n?.t ?? -1) > (first?.t ?? 9) }, { timeout: 15_000, intervals: [50] }).toBe(true)
+      }
+      // The head runs on a line one of the two ribbons draws; no mesh of its own stands for it.
+      const m = (await motion())!
+      expect([...m.ribbons.solid, ...m.ribbons.dashed]).toContain(seen.head?.edge)
+      await expect.poll(async () => (await motion())?.pulseHead ?? null, { timeout: 15_000 }).toBeNull()
+      return seen.head?.edge
+    }
+    const before = (await motion())!
+    const lines = [...new Set([...before.ribbons.solid, ...before.ribbons.dashed])].sort()
+    expect(lines.length).toBeGreaterThan(1)
+    // A question carries the selection, the matches and the camera's region, in that order (world-view spec 5.6,
+    // askContext.ts), and the mock walks the first line its prompt names. A question with no line in it at all (nothing
+    // selected, none in view) cannot be set up here: this fixture's parts are all connected, so every framing of the
+    // world holds a line. That path is pinned in tests/electron/worldAskContext.test.ts ('names only the lines the
+    // question carries'): a line nobody selected, matched or has in view is not in the prompt at all.
+    // Nothing selected: closing the card deselected and sent the camera home. A focus selects nothing; on the first
+    // line by id it lands the camera there, and apply() resolves once it has, so the region read next is the one the
+    // question sends. "Show me the flow" matches no part (a question is matched as one whole phrase), so the first
+    // line the prompt names is the region's first.
+    await apply({ type: 'focus', ids: [lines[0]] })
+    const first = (await region()).find((id) => lines.includes(id))
+    expect(first).toBeTruthy()
+    await ask('Show me the flow')
+    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+    // A part the walked line does not join, so the line stays drawn through the redraw (a line's id is e-<from>--<to>).
+    const ends = first!.slice(2).split('--')
+    const foggable = (await region()).find((id) => id.startsWith('b-') && !ends.includes(id))
+    expect(foggable, 'a part off the walked line is in view').toBeTruthy()
+    expect(await walked(() => apply({ type: 'fog', ids: [foggable!] }))).toBe(first)
+    await apply({ type: 'fog', ids: [] })
+    // A line other than that one is selected, so it leads the question's detail and the answer walks it instead.
+    const line = lines.find((id) => id !== first) as string
+    await apply({ type: 'openCard', id: line })
+    await expect(card()).toBeVisible({ timeout: 15_000 })
+    // The final walk is watched from inside the page: a 16 ms timer there records the head the moment the renderer draws it, so the
+    // test no longer depends on WHEN Playwright's text check returns (W5B: in 2 of 2 reds it returned after the head had run and gone).
+    // The same timer records when the answer text first stood in the DOM, so a late DOM commit and a late check tell apart.
+    type Sampled = { first: { at: number; edge: string; t: number; ribbon: boolean } | null; textAt: number | null; ticks: number; missing: number; maxGap: number; heads: number; at0: number }
+    const sample = (): Promise<Sampled | null> => page.evaluate(() => (window as unknown as { __h8?: Sampled }).__h8 ?? null)
+    await page.evaluate(() => {
+      const w = window as unknown as { __h8?: Sampled & { timer: number }; __termpolis_world?: { drawn(): { visual: Motion } } }
+      if (w.__h8) clearInterval(w.__h8.timer)
+      const st: Sampled & { timer: number; absent: boolean } = { first: null, textAt: null, ticks: 0, missing: 0, maxGap: 0, heads: 0, at0: Date.now(), timer: 0, absent: false }
+      let last = st.at0
+      st.timer = window.setInterval(() => {
+        try {
+          const now = Date.now()
+          st.maxGap = Math.max(st.maxGap, now - last); last = now; st.ticks++
+          const el = document.querySelector('[data-testid="world-answer"]')
+          const has = !!el && (el.textContent ?? '').includes('Answer to: Show me the flow')
+          if (!has) st.absent = true
+          else if (st.absent && st.textAt === null) st.textAt = now
+          const v = w.__termpolis_world?.drawn().visual
+          if (!v) { st.missing++; return }
+          if (v.pulseHead) {
+            st.heads++
+            if (st.first === null) st.first = { at: now, edge: v.pulseHead.edge, t: v.pulseHead.t, ribbon: [...v.ribbons.solid, ...v.ribbons.dashed].includes(v.pulseHead.edge) }
+          }
+        } catch { st.missing++ }
+      }, 16)
+      w.__h8 = st
+    })
+    const tAskStart = Date.now()
+    let pwTextAt = 0
+    try {
+      await ask('Show me the flow')
+      await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+      pwTextAt = Date.now()
+      // The head, as the page's timer drew it: on the line the answer carries, and on a line a ribbon draws.
+      await expect.poll(async () => (await sample())?.first ?? null, { timeout: 15_000, intervals: [50] }).not.toBeNull()
+      const got = (await sample())!
+      const m = (await motion())!
+      expect([...m.ribbons.solid, ...m.ribbons.dashed]).toContain(got.first!.edge)
+      expect(got.first!.ribbon, 'a ribbon drew the head when it was first seen').toBe(true)
+      await expect.poll(async () => (await motion())?.pulseHead ?? null, { timeout: 15_000 }).toBeNull()
+      const ref = (() => { try { return Math.max(...fs.readdirSync(pidDir).filter((f) => f.endsWith('.pid')).map((f) => fs.statSync(path.join(pidDir, f)).mtimeMs)) } catch { return 0 } })()
+      console.log(`DIAGH8 ${JSON.stringify({ askToPwText: pwTextAt - tAskStart, domText: got.textAt === null ? null : got.textAt - tAskStart, mockStartToDomText: got.textAt === null ? null : Math.round(got.textAt - ref), mockStartToPwText: Math.round(pwTextAt - ref), firstHeadAfterPwText: got.first!.at - pwTextAt, ticks: got.ticks, maxGap: got.maxGap, heads: got.heads, missing: got.missing })}`)
+      expect(got.first!.edge).toBe(line)
+    } catch (e) {
+      const got = await sample().catch(() => null)
+      console.log(`DIAGH8-RED ${JSON.stringify({ error: String(e).slice(0, 240), askToPwText: pwTextAt === 0 ? null : pwTextAt - tAskStart, failedAt: Date.now() - tAskStart, sampler: got === null ? null : { ...got, first: got.first === null ? null : { ...got.first, at: got.first.at - tAskStart }, textAt: got.textAt === null ? null : got.textAt - tAskStart, at0: got.at0 - tAskStart }, drawn: await motion().catch(() => null) })}`)
+      throw e
+    } finally {
+      await page.evaluate(() => { const w = window as unknown as { __h8?: { timer: number } }; if (w.__h8) { clearInterval(w.__h8.timer); delete w.__h8 } }).catch(() => undefined)
+    }
+    await page.emulateMedia({ reducedMotion: null })
   })
 })
 

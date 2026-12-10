@@ -2,7 +2,7 @@
 //   1. Palette: each theme's colour tokens and the two folds a district's plate takes. Plain data and arithmetic.
 //   2. Themes: the theme records the renderer turns into materials, and the names a theme was renamed from.
 //   3. Marks: what the look draws, as data: data marks from the scene model, stage marks from the layout's extent.
-//   4. Shaders: the GLSL of the stage, the slabs and the plates, and the uniforms each is made with.
+//   4. Shaders: the GLSL of the stage, the slabs, the plates and the conduit ribbons, and the uniforms each is made with.
 //   5. Slabs and plates: the hologram slabs and the district plates as three.js objects.
 //   6. Stage: the projector disc, the track, the beams, the light shafts and the dust as three.js objects.
 // Sections 1 to 4 make no three.js object, read no clock and touch no window; threeRenderer wires 5 and 6.
@@ -11,7 +11,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { BACKDROP_ORDER, PLATFORM_ORDER } from './batching'
-import { HEAT_COLOR, type Look, type SceneModel, type Vec3 } from './sceneModel'
+import { HEAT_COLOR, type Look, type OrbGlyph, type SceneModel, type Vec3 } from './sceneModel'
 import { TIER_LOOK, type TierName } from './tierBudget'
 import { easeShare } from './viewMath'
 
@@ -84,6 +84,47 @@ export const hexNumber = (hex: string): number => parseInt(hex.slice(1), 16)
 
 /** A label's text halo (look spec §3.6): a 1px black edge, then 2px of the background, so text keeps 4.5:1 on a lit slab. */
 export const labelHalo = (p: HoloPalette): string => `0 0 1px #000, 0 0 2px ${p.background}`
+
+/**
+ * The look's two type stacks (look spec §3.6), system fonts only: no web font is loaded, and nothing is fetched. Display
+ * names districts, buildings and line labels; mono sets floor tags, orbs, subtitles and the chrome's overlines.
+ */
+export const DISPLAY_FONT = 'Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", system-ui, sans-serif'
+export const MONO_FONT = '"Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace'
+
+/** A floor tag's number (look spec §3.6): the floor's place from the bottom, from 01, two digits at least. */
+export const floorNumber = (k: number): string => String(k + 1).padStart(2, '0')
+
+/**
+ * The focus ring's declarations (look spec §7): `attention` amber, 2px, with 1px of the theme background inside it and
+ * outside it. Amber on the brightest lit slab is about 1.03:1, so the ring alone would vanish over the map; drawn over
+ * the canvas, the 2D map or the card, its outer colour is the background (3:1 or more on every slab) and amber is read
+ * against the background on both sides. The outline (1-3px out) paints over the box shadow, which fills 0-4px.
+ */
+export const focusRing = (p: HoloPalette): string =>
+  `outline:2px solid ${p.attention};outline-offset:1px;box-shadow:0 0 0 4px ${p.background}`
+/**
+ * The same ring drawn inside an element's edge, for one whose outside is clipped (the map's host fills the stage): as
+ * box shadows on a layer over the element's content, background 0-1px and 3-4px in, amber 1-3px.
+ */
+export const focusRingInset = (p: HoloPalette): string =>
+  `box-shadow:inset 0 0 0 1px ${p.background},inset 0 0 0 3px ${p.attention},inset 0 0 0 4px ${p.background}`
+
+/**
+ * A panel over the map (look spec §3.7), the app's pane and the exported page alike: a dark gradient the map shows
+ * through, blurred, only over a city a GPU draws at High (ASKFLAKE).
+ */
+export const PANEL_FILL = 'linear-gradient(180deg,rgba(6,26,42,.72),rgba(2,10,18,.6))'
+/** A panel's 1px edge, in the holo cyan. */
+export const PANEL_BORDER = 'rgba(80,200,255,.25)'
+export const PANEL_BLUR = 'blur(10px)'
+/**
+ * The fill of a panel over a map drawn in software, at Low or Flat, or with no city at all: the panel's gradient,
+ * opaque, with no backdrop blur. worldPane's SOLID_PANEL is the same string, kept equal by a test (that module
+ * imports nothing from the engine, so it stays in App's main chunk). In software the compositor draws the blur again
+ * on every frame in which anything on the page changes, and that blur alone kept a 4-core machine at 100%.
+ */
+export const PANEL_SOLID = 'linear-gradient(180deg,rgb(6,26,42),rgb(2,10,18))'
 
 // ======== 2. Themes =====================================================================================================
 // Lumopolis themes: plain colour data. The renderer turns these strings into materials. Holotable (look
@@ -299,6 +340,10 @@ export const MOTION_HZ = {
   beam: 0.95,
   /** How often the grain changes. */
   grain: 2.5,
+  /** A service orb's latitude/longitude grid, scrolling round it (a turn in 50 s). */
+  orbGrid: 0.02,
+  /** The selection mark's base ring, pulsing its scale (look spec §7: 0.5 Hz at 4%). */
+  selectPulse: 0.5,
 } as const
 
 /** A number as a GLSL float literal. */
@@ -415,6 +460,96 @@ void main() {
 }
 `
 
+/** A lit line's light over its resting light, and a dimmed one's (look spec §3.2). */
+export const RIBBON_LIT = 4
+export const RIBBON_DIM = 0.08
+/** A lit line's width over its resting width (1.5 px to 3.0 px at the reference width). */
+export const RIBBON_LIT_WIDTH = 2
+/** The dashed ribbon's pattern in world units along the line, as the dashed lines had it: a dash of 1, a gap of 0.7. */
+export const RIBBON_DASH = { dash: 1, gap: 0.7 } as const
+/** The pulse head's half-length and its tail's, as shares of the line (the head travels t from 0 to 1). */
+export const RIBBON_HEAD = { length: 0.035, tail: 0.14 } as const
+
+/**
+ * A conduit ribbon (look spec §3.2): each vertex sits on its line's curve and is pushed aWidth / 2 pixels to its side
+ * (aSide) across the line's direction on screen, so the line keeps its width in pixels at any distance. aState is the
+ * line's focus (RIBBON_STATE: 1 lit, 0 at rest, -1 dimmed); aEdge its slot, which the pulse head (uHeadEdge, at uHeadT
+ * along it; -1 for none) is matched against.
+ */
+export const RIBBON_VERT = `${HEAD}attribute vec3 aTangent;
+attribute float aSide;
+attribute float aT;
+attribute float aEdge;
+attribute float aWidth;
+attribute float aAlong;
+attribute float aState;
+attribute vec3 aColor;
+uniform vec2 uRes;
+uniform float uRatio;
+uniform float uHeadEdge;
+uniform float uHeadT;
+varying vec3 vColor;
+varying float vSide;
+varying float vK;
+varying float vAlong;
+varying float vT;
+varying float vHeadOn;
+void main() {
+  vec4 cp = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 cq = projectionMatrix * modelViewMatrix * vec4(position + aTangent * 0.5, 1.0);
+  vec2 dir = (cq.xy / cq.w - cp.xy / cp.w) * uRes;
+  float l = length(dir);
+  dir = l > 1e-6 ? dir / l : vec2(1.0, 0.0);
+  float lit = step(0.5, aState);
+  float dim = step(aState, -0.5);
+  vHeadOn = step(abs(aEdge - uHeadEdge), 0.5);
+  float dh = (aT - uHeadT) / ${glf(RIBBON_HEAD.length * 2)};
+  float w = aWidth * uRatio * (1.0 + lit * ${glf(RIBBON_LIT_WIDTH - 1)}) * (1.0 + vHeadOn * exp(-dh * dh));
+  cp.xy += vec2(-dir.y, dir.x) * aSide * w / uRes * cp.w;
+  vColor = aColor;
+  vSide = aSide;
+  vK = mix(mix(1.0, ${glf(RIBBON_LIT)}, lit), ${glf(RIBBON_DIM)}, dim);
+  vAlong = aAlong;
+  vT = aT;
+  gl_Position = cp;
+}
+`
+
+/** The ribbon's light: brightest along its middle, the line's colour times its state, dashed where uDashed is 1, and the amber head. */
+export const RIBBON_FRAG = `${HEAD}uniform float uGain;
+uniform float uDashed;
+uniform float uHeadT;
+uniform vec3 uHead;
+varying vec3 vColor;
+varying float vSide;
+varying float vK;
+varying float vAlong;
+varying float vT;
+varying float vHeadOn;
+void main() {
+  if (uDashed > 0.5 && mod(vAlong, ${glf(RIBBON_DASH.dash + RIBBON_DASH.gap)}) > ${glf(RIBBON_DASH.dash)}) discard;
+  float core = 1.0 - smoothstep(0.4, 1.0, abs(vSide));
+  float d = vT - uHeadT;
+  float dh = d / ${glf(RIBBON_HEAD.length)};
+  float head = vHeadOn * (d > 0.0 ? exp(-dh * dh) : exp(d / ${glf(RIBBON_HEAD.tail)}));
+  vec3 col = vColor * (core * vK * uGain) + uHead * (head * core);
+  gl_FragColor = vec4(min(col, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export interface RibbonUniforms {
+  uRes: Uniform<number[]>; uRatio: Uniform<number>; uGain: Uniform<number>; uDashed: Uniform<number>
+  uHeadEdge: Uniform<number>; uHeadT: Uniform<number>; uHead: Uniform<number[]>
+}
+
+/** A ribbon's uniforms: dashed or solid, its resting gain, and the pulse head's colour (`#rrggbb`: the palette's attention amber). */
+export function ribbonUniforms(dashed: boolean, gain: number, head: string): RibbonUniforms {
+  return {
+    uRes: { value: [1, 1] }, uRatio: { value: 1 }, uGain: { value: gain }, uDashed: { value: dashed ? 1 : 0 },
+    uHeadEdge: { value: -1 }, uHeadT: { value: 0 }, uHead: { value: linearRgb(head) },
+  }
+}
+
 /** A `#rrggbb` colour in linear light, as three.js keeps its own colours (sRGB decoded). */
 export function linearRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16)
@@ -471,6 +606,162 @@ export function shaftParts(r: number, count: number): Array<{ radius: number; he
 export function beamParts(to: ReadonlyArray<readonly [number, number]>, radii: readonly number[]): Array<{ x: number; z: number; radius: number; y0: number; y1: number }> {
   return to.map(([x, z], i) => ({ x, z, radius: radii[i] * BEAM_SHARE, y0: DISC_Y, y1: PLATE_FOOT }))
 }
+
+// ---------------- the outside orbs and the selection mark (look spec §3.2, §3.5) ----------------
+
+/** The selected orb's light over its resting light (look spec §3.2). */
+export const ORB_SELECTED = 2.2
+/** A dimmed orb's light, as a share of its lit light (a dimmed part's 0.12). */
+export const ORB_DIM = 0.12
+/** An orb's gain where bloom adds its glow (High and Low), and at Flat, where nothing does. */
+export const ORB_GAIN = { bloomed: 0.8, flat: 1.1 } as const
+/** How many longitude and latitude lines a service orb's grid draws. */
+export const ORB_GRID = { lon: 12, lat: 6 } as const
+/** The glyphs, one instanced pool each, in drawing order. */
+export const ORB_GLYPHS: readonly OrbGlyph[] = ['agent', 'service']
+
+/** An orb's light (its aState): dimmed outside a focus, ORB_SELECTED times brighter when it is the selection. */
+export const orbState = (inFocus: boolean, selected: boolean): number => (inFocus ? 1 : ORB_DIM) * (selected ? ORB_SELECTED : 1)
+
+/** An orb's gain at `tier`: lower where bloom adds its glow than at Flat. */
+export const orbGain = (tier: TierName): number => (TIER_LOOK[tier].bloom ? ORB_GAIN.bloomed : ORB_GAIN.flat)
+
+/**
+ * An outside orb (look spec §3.2), one instance of its glyph's pool: aState its light (orbState), aHeat its heat
+ * (0 to 1, toward uHeat) and aFog whether a guess placed it (washed toward uFogTint, and fainter).
+ */
+export const ORB_VERT = `${HEAD}attribute float aState;
+attribute float aHeat;
+attribute float aFog;
+varying vec3 vN;
+varying vec3 vView;
+varying vec2 vUv;
+varying float vState;
+varying float vHeat;
+varying float vFog;
+void main() {
+  mat4 inst = mat4(1.0);
+  #ifdef USE_INSTANCING
+  inst = instanceMatrix;
+  #endif
+  vec4 wp = modelMatrix * inst * vec4(position, 1.0);
+  vN = normalize(mat3(modelMatrix * inst) * normal);
+  vView = cameraPosition - wp.xyz;
+  vUv = uv;
+  vState = aState;
+  vHeat = aHeat;
+  vFog = aFog;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`
+
+/** The orb's light: a fresnel rim, the scrolling latitude/longitude grid where uGrid is 1 (a service), clamped to HOLO_MAX. */
+export const ORB_FRAG = `${HEAD}uniform float uTime;
+uniform float uGain;
+uniform float uGrid;
+uniform vec3 uColor;
+uniform vec3 uHeat;
+uniform vec3 uFogTint;
+varying vec3 vN;
+varying vec3 vView;
+varying vec2 vUv;
+varying float vState;
+varying float vHeat;
+varying float vFog;
+float gridLine(float x) {
+  float d = abs(fract(x - 0.5) - 0.5);
+  return 1.0 - smoothstep(0.0, fwidth(x) * 1.5, d);
+}
+void main() {
+  float rim = 1.0 - abs(dot(normalize(vN), normalize(vView)));
+  float fres = rim * rim;
+  float lon = gridLine(vUv.x * ${glf(ORB_GRID.lon)} + uTime * ${glf(MOTION_HZ.orbGrid * ORB_GRID.lon)});
+  float grid = uGrid * max(lon, gridLine(vUv.y * ${glf(ORB_GRID.lat)}));
+  vec3 base = mix(mix(uColor, uHeat, vHeat), uFogTint, vFog * 0.6);
+  float k = (0.14 + 0.8 * fres + 0.5 * grid) * vState * uGain * (1.0 - 0.45 * vFog);
+  gl_FragColor = vec4(min(base * k, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export interface OrbUniforms {
+  uTime: Uniform<number>; uGain: Uniform<number>; uGrid: Uniform<number>
+  uColor: Uniform<number[]>; uHeat: Uniform<number[]>; uFogTint: Uniform<number[]>
+}
+
+/** A glyph's pool uniforms at `tier`: only a service draws the grid. Colours are `#rrggbb`. */
+export function orbUniforms(glyph: OrbGlyph, tier: TierName, colors: { orb: string; heat: string; fogTint: string }): OrbUniforms {
+  return {
+    uTime: { value: 0 }, uGain: { value: orbGain(tier) }, uGrid: { value: glyph === 'service' ? 1 : 0 },
+    uColor: { value: linearRgb(colors.orb) }, uHeat: { value: linearRgb(colors.heat) }, uFogTint: { value: linearRgb(colors.fogTint) },
+  }
+}
+
+/** Writes each orb's light (orbState) into `out`; true when one changed, so the attribute uploads only then. */
+export function writeOrbStates(ids: readonly string[], focusIds: ReadonlySet<string> | null, selectedId: string | null, out: Float32Array): boolean {
+  let changed = false
+  ids.forEach((id, i) => {
+    const v = Math.fround(orbState(focusIds === null || focusIds.has(id), id === selectedId)) // as the Float32Array holds it, so an unchanged light compares equal
+    if (out[i] !== v) {
+      out[i] = v
+      changed = true
+    }
+  })
+  return changed
+}
+
+/** The selection column's light: never above this, so a selected tower never burns white (look spec §3.3). */
+export const SELECT_COLUMN_ALPHA = 0.35
+/**
+ * The selection mark's rings (look spec §3.5): the base ring, the hex ring round it, and the width of the stroke in the
+ * theme's background round each, which keeps the mark 3:1 against the brightest lit slab behind it (§7).
+ */
+export const SELECT_RING = { radius: 4.8, tube: 0.2, hexRadius: 6.2, hexTube: 0.14, stroke: 0.32 } as const
+/** How far the column rises over its part's top. */
+export const SELECT_COLUMN_OVER = 6
+/** How much the base ring's scale pulses (look spec §7: 4%). */
+export const SELECT_PULSE_SCALE = 0.04
+
+/** The base ring's scale at `t` seconds: 4% at 0.5 Hz; 1 at t = 0, where reduced motion holds it. */
+export const selectPulse = (t: number): number => 1 + SELECT_PULSE_SCALE * Math.sin(2 * Math.PI * MOTION_HZ.selectPulse * t)
+
+/** The selection mark's colours: its core (D1's ice-white) and the stroke round it (the theme's background). */
+export const selectColors = (p: HoloPalette): { core: string; separator: string } => ({ core: p.select, separator: p.background })
+
+/**
+ * The selection column: a light up the part (vH 0 at its foot, 1 at its top) at its rim only, fading upward. Face on, where
+ * the column stands in front of the part's own lit slabs, it adds nothing: a fill there piled the selected tower to white
+ * (Review Focus 3, the big project's close-up at 0.52% with a fill against 0.26% without the column).
+ */
+export const SELECT_COLUMN_VERT = `${HEAD}varying float vH;
+varying vec3 vN;
+varying vec3 vView;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vH = position.y;
+  vN = normalize(mat3(modelMatrix) * normal);
+  vView = cameraPosition - wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`
+
+/** Its light, at most SELECT_COLUMN_ALPHA of its colour whatever uAlpha is set to, and only where the wall turns away. */
+export const SELECT_COLUMN_FRAG = `${HEAD}uniform vec3 uColor;
+uniform float uAlpha;
+varying float vH;
+varying vec3 vN;
+varying vec3 vView;
+void main() {
+  float rim = 1.0 - abs(dot(normalize(vN), normalize(vView)));
+  float edge = rim * rim;
+  float a = min(uAlpha, ${glf(SELECT_COLUMN_ALPHA)}) * clamp(1.0 - vH, 0.0, 1.0) * edge;
+  gl_FragColor = vec4(min(uColor * a, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export interface SelectColumnUniforms { uColor: Uniform<number[]>; uAlpha: Uniform<number> }
+
+/** The column's uniforms in `color` (`#rrggbb`), at its full SELECT_COLUMN_ALPHA. */
+export const selectColumnUniforms = (color: string): SelectColumnUniforms => ({ uColor: { value: linearRgb(color) }, uAlpha: { value: SELECT_COLUMN_ALPHA } })
 
 // ---------------- the hologram slab and the district plate (look spec §3.2, §3.3) ----------------
 
@@ -781,6 +1072,34 @@ function holoMaterial(key: string, uniforms: Record<string, THREE.IUniform>, ver
   })
   m.extensions.derivatives = true // the edges and the hexagon's rim from fwidth
   m.customProgramCacheKey = () => key
+  return m
+}
+
+/** A conduit ribbon's material (look spec §3.2): RIBBON_VERT and RIBBON_FRAG over these uniforms, additive and writing no depth. */
+export function ribbonMaterial(u: RibbonUniforms): THREE.ShaderMaterial {
+  return holoMaterial('lw-ribbon', { ...u }, RIBBON_VERT, RIBBON_FRAG)
+}
+
+/** An orb pool's material (look spec §3.2): ORB_VERT and ORB_FRAG, additive, its front faces only (a sphere's back would add twice). */
+export function orbMaterial(glyph: OrbGlyph, u: OrbUniforms): THREE.ShaderMaterial {
+  const m = holoMaterial(`lw-orb-${glyph}`, { ...u }, ORB_VERT, ORB_FRAG)
+  m.side = THREE.FrontSide
+  return m
+}
+
+/** A glyph's shape at radius `r`: a service is the latitude/longitude sphere; an agent, a smaller core inside a ring round it. */
+export function orbGeometry(glyph: OrbGlyph, r: number): THREE.BufferGeometry {
+  if (glyph === 'service') return new THREE.SphereGeometry(r, 32, 16)
+  return mergeGeometries([new THREE.SphereGeometry(r * 0.55, 24, 12), new THREE.TorusGeometry(r, r * 0.08, 8, 48).rotateX(Math.PI / 2)])
+}
+
+/**
+ * The selection column's material: SELECT_COLUMN_VERT and SELECT_COLUMN_FRAG, additive and writing no depth. Its front
+ * wall only: the back one would add its light again through the front one, over the part's slabs.
+ */
+export function selectColumnMaterial(u: SelectColumnUniforms): THREE.ShaderMaterial {
+  const m = holoMaterial('lw-select-column', { ...u }, SELECT_COLUMN_VERT, SELECT_COLUMN_FRAG)
+  m.side = THREE.FrontSide
   return m
 }
 

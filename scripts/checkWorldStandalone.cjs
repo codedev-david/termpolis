@@ -5,10 +5,13 @@
 //   - dist-world holds any .js file other than world-viewer.js, world-validate.js and world-export.js (a shared
 //     chunk, however it got there, at any depth);
 //   - world-viewer.js or world-validate.js is missing, has an import statement (`import x from`, `import {`,
-//     `import "x"`, `export ... from`) or an import( call.
+//     `import "x"`, `export ... from`) or an import( call, or names a font or asset by an http(s) URL (the
+//     export check's assetProblems);
+//   - world-viewer.js lacks the Holotable shaders (the export check's MARKER, HOLO_SLAB).
 'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
+const { assetProblems, MARKER } = require('./checkWorldExportBundle.cjs')
 
 const ALLOWED = ['world-viewer.js', 'world-validate.js', 'world-export.js']
 const STANDALONE = ['world-viewer.js', 'world-validate.js']
@@ -36,6 +39,8 @@ function checkStandalone(dir) {
     if (!fs.existsSync(file)) { problems.push(`${name} is missing`); continue }
     const text = fs.readFileSync(file, 'utf8')
     for (const r of RULES) if (r.re.test(text)) problems.push(`${name} ${r.why}, so it is not standalone`)
+    if (name === 'world-viewer.js' && !text.includes(MARKER)) problems.push(`${name} lacks the ${MARKER} marker: the Holotable shaders are not in it`)
+    problems.push(...assetProblems(name, text))
   }
   return problems
 }

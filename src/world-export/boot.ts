@@ -4,15 +4,20 @@
 // The page makes no request of any kind: everything it shows is in the file (the CSP also forbids it).
 import type { WorldDoc } from '../shared/world/types'
 import { buildBm25 } from '../shared/world/askIndex'
-import { createWorldViewer, DEFAULT_THEME, hasWebGL, THEMES, validateWorld, type WorldViewer } from '../renderer/src/world/engine'
+import { createWorldViewer, DEFAULT_THEME, hasWebGL, PALETTES, PANEL_BORDER, PANEL_SOLID, THEMES, validateWorld, type TierName, type WorldViewer } from '../renderer/src/world/engine'
 import { mountAskBox, type AskState } from './askBox'
 import { readAskIndex, readBlock, readJsonBlock } from './blocks'
 import { isMeta, type PageMeta } from '../shared/world/exportMeta'
 import { buildPage, type Page } from './controls'
 import { startSmartAsk, type SmartAsk } from './smartAsk'
 
-/** What the page's own tests read (window.__worldExport): set as soon as the script runs, and read-only. */
-export interface WorldExportHandle { ready: Promise<AskState>; state(): AskState }
+/** What the city drew, for the page's tests: drawn in software, its tier and who picked it, failed shaders, frames. */
+export interface WorldExportView { software: boolean; tier: TierName; auto: boolean; shaderErrors: number; frames: number }
+/**
+ * What the page's own tests read (window.__worldExport): set as soon as the script runs, and read-only. view() is
+ * null with no city (the 2D map only).
+ */
+export interface WorldExportHandle { ready: Promise<AskState>; state(): AskState; view(): WorldExportView | null }
 declare global {
   interface Window { __worldExport: WorldExportHandle }
 }
@@ -35,6 +40,8 @@ const domReady = (): Promise<void> => new Promise((resolve) => {
 
 /** The Ask box's state, set once the box exists. */
 let current: () => AskState = () => 'loading'
+/** The city on the page, once it is mounted and has the world; null for the 2D map, or once a failed boot disposed it. */
+let mounted: WorldViewer | null = null
 
 /**
  * The 3D city, read-only, or null for the 2D map: without WebGL, and also when the viewer cannot be created or
@@ -44,10 +51,23 @@ let current: () => AskState = () => 'loading'
 function mountViewer(page: Page, doc: WorldDoc, meta: PageMeta): WorldViewer | null {
   let viewer: WorldViewer | null = null
   if (hasWebGL()) {
+    // The tier the engine reports (its first while the viewer is made), told to the page with whether the city is drawn
+    // in software, so the panels are glass only where the app's are.
+    let tier: TierName | null = null
+    const tell = (): void => { if (viewer && tier) page.setTier(tier, viewer.drawn().software) }
     try {
-      viewer = createWorldViewer(page.viewHost, { title: meta.project, readOnly: true, renderCard: (html) => page.showCard(html), onTourStop: (stop) => page.sayTourStop(stop) })
+      // quality 'auto': the engine's ladder and watchdog pick the tier, as in the app (look spec §5).
+      viewer = createWorldViewer(page.viewHost, {
+        title: meta.project, readOnly: true, quality: 'auto',
+        renderCard: (html) => page.showCard(html), onTourStop: (stop) => page.sayTourStop(stop),
+        onTier: (t) => { tier = t; tell() },
+      })
       viewer.load(doc)
       page.attach(viewer)
+      // A lost context restored in software leaves the tier as it was, so the graphics say so too.
+      viewer.on('graphics', tell)
+      tell()
+      mounted = viewer
       return viewer
     } catch {
       disposeQuietly(viewer)
@@ -66,12 +86,17 @@ function disposeQuietly(viewer: WorldViewer | null): void {
   }
 }
 
-/** The page's one message in place of the world (damaged data, too old a browser), on its own over an empty body. */
+/**
+ * The page's one message in place of the world (damaged data, too old a browser), on its own over an empty body: an
+ * opaque panel in the first theme's palette (look spec §3.7).
+ */
 function showMessage(text: string): 'failed' {
+  const style = document.createElement('style')
+  style.textContent = `.wx-broken{margin:32px auto;max-width:560px;padding:16px 20px;border-radius:10px;border:1px solid ${PANEL_BORDER};background:${PANEL_SOLID};color:${PALETTES[DEFAULT_THEME].ink};font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}`
+  document.head.appendChild(style)
   const p = document.createElement('p')
   p.className = 'wx-broken'
   p.textContent = text
-  p.style.cssText = 'margin:32px auto;max-width:560px;padding:16px 20px;border-radius:10px;background:#0f172a;color:#e2e8f0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif'
   document.body.appendChild(p)
   current = () => 'failed'
   return 'failed'
@@ -113,6 +138,7 @@ async function boot(): Promise<AskState> {
     // Never leave the message under the page: the page is fixed, full-window and opaque, so it goes.
     failed = true
     smart?.catch(() => undefined)
+    mounted = null
     disposeQuietly(viewer)
     page?.dispose()
     document.querySelector('.wx-page')?.remove()
@@ -120,5 +146,12 @@ async function boot(): Promise<AskState> {
   }
 }
 
-const handle: WorldExportHandle = Object.freeze({ ready: boot(), state: () => current() })
+/** What the city drew (drawn()), or null with no city. */
+function view(): WorldExportView | null {
+  if (!mounted) return null
+  const d = mounted.drawn()
+  return { software: d.software, tier: d.perf.tier, auto: d.perf.auto, shaderErrors: d.shaderErrors, frames: d.frames }
+}
+
+const handle: WorldExportHandle = Object.freeze({ ready: boot(), state: () => current(), view })
 Object.defineProperty(window, '__worldExport', { value: handle, writable: false, enumerable: false, configurable: true })

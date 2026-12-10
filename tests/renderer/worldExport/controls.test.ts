@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorldGraphics, WorldViewer } from '../../../src/renderer/src/world/engine'
 import { tourCard } from '../../../src/renderer/src/world/engine/cards'
-import { PALETTES } from '../../../src/renderer/src/world/engine/themes'
+import { focusRing, focusRingInset, PALETTES, PANEL_BLUR, PANEL_BORDER, PANEL_FILL, PANEL_SOLID } from '../../../src/renderer/src/world/engine/themes'
 import type { WorldDoc } from '../../../src/shared/world/types'
 import type { PageMeta } from '../../../src/shared/world/exportMeta'
 import { REMOVALS_ID } from '../../../src/shared/world/designPatch'
@@ -206,7 +206,45 @@ describe('buildPage: every screen size', () => {
     const rule = (PAGE_CSS.match(/\.wx-map2d\{[^}]*\}/) as RegExpMatchArray)[0]
     expect(rule).toContain('overflow:auto')
     expect(rule).toContain('box-sizing:border-box')
-    expect(rule).toContain('border-bottom:var(--wx-low) solid #0b1220')
+    expect(rule).toContain('border-bottom:var(--wx-low) solid var(--world-bg,#010409)')
+    // the theme's background, as behind the city: the map is in the same palette (look spec 5.3)
+    expect(rule).toContain('background:var(--world-bg,#010409)')
+    expect(rule).not.toContain('#0b1220')
+  })
+
+  it('draws its panels as the app does: glass over a city a GPU draws at High, opaque with no blur in software, at Low or Flat, and with no city (look spec 3.7)', () => {
+    expect(PAGE_CSS).toContain(`.wx-panel{background:${PANEL_FILL};border:1px solid ${PANEL_BORDER};backdrop-filter:${PANEL_BLUR};-webkit-backdrop-filter:${PANEL_BLUR};`)
+    expect(PAGE_CSS).toContain(`.wx-page[data-solid] .wx-panel{background:${PANEL_SOLID};backdrop-filter:none;-webkit-backdrop-filter:none}`)
+    expect(PANEL_SOLID).not.toMatch(/rgba/)
+    const { q, page, control } = setup()
+    const solid = (): boolean => q('.wx-page').hasAttribute('data-solid')
+    expect(solid()).toBe(false)
+    for (const t of ['low', 'flat'] as const) {
+      page.setTier(t, false)
+      expect(solid()).toBe(true)
+    }
+    page.setTier('high', false)
+    expect(solid()).toBe(false)
+    page.setTier('high', true)
+    expect(solid()).toBe(true)
+    // A GPU user on the 2D map keeps the glass, whatever tier the city last drew at; back on the city, its tier counts.
+    page.setTier('low', false)
+    control('map2d').click()
+    expect(solid()).toBe(false)
+    control('map2d').click()
+    expect(solid()).toBe(true)
+    document.body.innerHTML = ''
+    expect(setup({ viewer: false }).q('.wx-page').hasAttribute('data-solid')).toBe(true)
+  })
+
+  it('draws the amber focus ring with the theme background round it on every control the keyboard reaches, inside the edge of the city (look spec 7)', () => {
+    const ring = { ...PALETTES.holotable, background: 'var(--world-bg,#010409)' }
+    expect(PAGE_CSS).toContain(`.wx-page :focus-visible:not([tabindex="-1"]){${focusRing(ring)}}`)
+    expect(PAGE_CSS).toContain('.wx-page .wx-view:focus-visible:not([tabindex="-1"]){outline:none;box-shadow:none}')
+    expect(PAGE_CSS).toContain(`.wx-page .wx-view:focus-visible:not([tabindex="-1"])::after{content:'';position:absolute;inset:0;z-index:2147483647;pointer-events:none;${focusRingInset(ring)}}`)
+    expect(PAGE_CSS).not.toContain('outline:2px solid #7dd3fc')
+    // One amber in every palette, so the ring takes only the background from the theme picked.
+    for (const p of Object.values(PALETTES)) expect(p.attention).toBe(PALETTES.holotable.attention)
   })
 
   it('draws at laptop size up to 1080p, and bigger on a big screen: the root, the labels and the reserves', () => {
