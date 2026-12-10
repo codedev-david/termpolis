@@ -90,10 +90,10 @@ describe('the memory hook main(), run as Claude Code runs it', () => {
     expect(r.sent!.body.params.arguments).toEqual({ cwd: dir, limit: 12, source: 'session-start' })
   })
 
-  it('the first prompt names the pane and its transcript, and never the relay nonce', () => {
+  it('the first prompt names the pane and its transcript, and the relay nonce while that transcript lacks the note (RELAYFIX B2: main gives it only to the session that claimed it)', () => {
     const prompt = 'Refactor the parser module so the tests in the suite pass again cleanly'
     const r = runHook({ hook_event_name: 'UserPromptSubmit', prompt, session_id: 'sid-1', transcript_path: TRANSCRIPT }, RELAY_ENV)
-    expect(r.sent!.body.params.arguments).toEqual({ cwd: dir, query: prompt, limit: 6, source: 'prompt', sessionId: 'sid-1', terminalId: 'term-1', transcriptPath: TRANSCRIPT })
+    expect(r.sent!.body.params.arguments).toEqual({ cwd: dir, query: prompt, limit: 6, source: 'prompt', sessionId: 'sid-1', terminalId: 'term-1', transcriptPath: TRANSCRIPT, relayNonce: RELAY_ENV.TERMPOLIS_RELAY_NONCE })
     expect(r.stdout).toBe(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'PRIMER' } }))
   })
 })

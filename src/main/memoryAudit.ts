@@ -27,7 +27,7 @@
 // recall hook the user, just typed. The memory_audit tool hands agents the events WITHOUT the previews.
 import { appendFile, stat, rename, unlink } from 'fs/promises'
 import { existsSync, readFileSync, statSync, unlinkSync } from 'fs'
-import { offMainFiles } from './offMainFiles'
+import { offMainFiles, DEFAULT_MAX_APPEND_CHARS } from './offMainFiles'
 import { join, dirname } from 'path'
 import { forEachBufferLine } from './fileLines' // byte-safe JSONL reader (never a >512 MiB string; see fileLines.ts)
 import { scanText } from './aiSecurity'
@@ -60,6 +60,8 @@ let dir: string | null = null
 let role: MemoryAuditRole = 'host'
 let enabled = true // WP-E: default ON
 let liveBytes = -1 // in-process size of the live file; -1 = stat lazily on first append (O(1) per write)
+// Audit lines per file waiting for their batch to start on the thread pool (see auditMemory).
+const waiting = new Map<string, { lines: string[]; chars: number }>()
 
 export function initMemoryAudit(d: string, as: MemoryAuditRole = 'host'): void {
   // Point at the memory data dir (which the app/store already creates). We deliberately do NOT
@@ -131,23 +133,43 @@ export function auditMemory(ev: MemoryAuditEvent, now: number = Date.now()): voi
   const p = auditPath()
   if (!p) return
   const line = JSON.stringify({ ts: now, ...persistable(ev) }) + '\n'
+  // A line asked for before this file's last batch has started joins it: a quit waits for these lines within a 2 s bound
+  // (memoryClient MEMORY_HOST_DRAIN_MS), and one file operation per line outran it on a busy Windows runner. Bounded like
+  // offMainFiles.append: past DEFAULT_MAX_APPEND_CHARS waiting, the oldest lines go first.
+  const joining = waiting.get(p)
+  if (joining) {
+    joining.lines.push(line)
+    joining.chars += line.length
+    while (joining.chars > DEFAULT_MAX_APPEND_CHARS && joining.lines.length > 1) joining.chars -= (joining.lines.shift() as string).length
+    return
+  }
+  const batch = { lines: [line], chars: line.length }
+  waiting.set(p, batch)
+  const leave = (): void => { if (waiting.get(p) === batch) waiting.delete(p) }
   try {
     // On the thread pool, one operation at a time per file and in the order asked (offMainFiles): this is called for
     // every memory recall an agent makes and every commit, on the thread that echoes keystrokes, and each used to be
     // up to five synchronous file calls. The folder is not created here (see initMemoryAudit): a missing one makes the
     // append fail, which is swallowed.
     void offMainFiles.run(p, async () => {
+      leave()
       if (liveBytes < 0) { try { liveBytes = (await stat(p)).size } catch { liveBytes = 0 } }
-      if (liveBytes + line.length >= maxBytes) {
-        const prev = join(dirname(p), FILES[role].prev)
-        try { await unlink(prev) } catch { /* none to replace */ }
-        try { await rename(p, prev) } catch { /* none to keep */ } // keep one previous generation
-        liveBytes = 0
+      // Each line still rotates the file exactly where it did alone: what is gathered so far is written first.
+      let chunk = ''
+      for (const l of batch.lines) {
+        if (liveBytes + chunk.length + l.length >= maxBytes) {
+          if (chunk) { await appendFile(p, chunk); liveBytes += chunk.length; chunk = '' }
+          const prev = join(dirname(p), FILES[role].prev)
+          try { await unlink(prev) } catch { /* none to replace */ }
+          try { await rename(p, prev) } catch { /* none to keep */ } // keep one previous generation
+          liveBytes = 0
+        }
+        chunk += l
       }
-      await appendFile(p, line)
-      liveBytes += line.length
-    }).catch(() => { /* best-effort — auditing must never break a memory operation */ })
-  } catch { /* best-effort — auditing must never break a memory operation */ }
+      await appendFile(p, chunk)
+      liveBytes += chunk.length
+    }).catch(() => { leave() /* best-effort — auditing must never break a memory operation */ })
+  } catch { leave() /* best-effort — auditing must never break a memory operation */ }
 }
 
 /** Resolves once every event recorded so far has been written (they go to the thread pool): for a reader that must

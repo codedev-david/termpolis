@@ -377,7 +377,7 @@ describe('receiptFrom', () => {
     expect(receiptFrom(ctx(injected.slice(0, injected.indexOf('[termpolis-handoff-end'))), NA, marker).delivered).toBe(false)
     expect(receiptFrom(ctx(injected), NB, marker).delivered).toBe(false)
     expect(receiptFrom(ctx(injected), NA, endMarker('other')).delivered).toBe(false)
-    expect(receiptFrom(ctx(injected, 'UserPromptSubmit'), NA, marker).delivered).toBe(false)
+    expect(receiptFrom(ctx(injected, 'PostToolUse'), NA, marker).delivered).toBe(false)
     expect(receiptFrom(JSON.stringify({ type: 'user', attachment: { type: 'hook_additional_context', hookEvent: 'SessionStart', content: injected } }), NA, marker).delivered).toBe(false)
     expect(receiptFrom(JSON.stringify({ type: 'attachment', attachment: { type: 'hook_success', hookEvent: 'SessionStart', content: injected } }), NA, marker).delivered).toBe(false)
   })

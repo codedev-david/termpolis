@@ -518,6 +518,8 @@ export interface RelayProbe {
   busy: boolean
   firstCalls: RelayCall[]
   lastCalls: RelayCall[]
+  /** RELAYFIX A4: how many times Claude Code has stopped this session's background agents. */
+  agentsKilled?: number
   /** Main's clock (performance.now) when a SessionStart hook last pointed this pane at its transcript; null when none
    *  has. Go back compares it with `at` read just before it typed the resume line. */
   notedAt?: number | null

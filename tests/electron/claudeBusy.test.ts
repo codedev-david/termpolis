@@ -90,8 +90,10 @@ describe('background work is closed by Claude\'s own record of its end', () => {
     expect(ids(t)).toEqual(['b1', 'b2'])
   })
 
-  it('a task-notification in a tool_result\'s text and several in one message', () => {
-    const t = feed(open(), { type: 'user', message: { content: [{ type: 'tool_result', content: `${note('b1', 'completed')} ${note('b2', 'killed')}` }] } })
+  it('several task-notifications in one message; quoted in a tool_result\'s text they close nothing (RELAYFIX A5)', () => {
+    const quoted = feed(open(), { type: 'user', message: { content: [{ type: 'tool_result', content: `${note('b1', 'completed')} ${note('b2', 'killed')}` }] } })
+    expect(ids(quoted)).toEqual(['b1', 'b2'])
+    const t = feed(open(), { type: 'user', message: { content: `${note('b1', 'completed')} ${note('b2', 'killed')}` } })
     expect(t.busy(T0)).toBe(false)
   })
 
@@ -127,11 +129,15 @@ describe('background work is closed by Claude\'s own record of its end', () => {
     expect(ids(t)).toEqual(['b1', 'b2'])
   })
 
-  it('Claude starting again (SessionStart startup or resume) ends the old process\'s work and queue; compaction does not', () => {
-    for (const hookName of ['SessionStart:startup', 'SessionStart:resume']) {
-      const t = feed(open(), { type: 'queue-operation', operation: 'enqueue' }, { type: 'attachment', attachment: { type: 'hook_success', hookName } })
-      expect(t.busy(T0)).toBe(false)
-      expect(t.queued).toBe(0)
+  it('Claude starting again (SessionStart startup) ends the old process\'s work and queue; resume, clear and compaction do not', () => {
+    const t0 = feed(open(), { type: 'queue-operation', operation: 'enqueue' }, { type: 'attachment', attachment: { type: 'hook_success', hookName: 'SessionStart:startup' } })
+    expect(t0.busy(T0)).toBe(false)
+    expect(t0.queued).toBe(0)
+    // RELAYFIX A9: a resume or a /clear can run inside the process that still runs the work; doubt counts as busy.
+    for (const hookName of ['SessionStart:resume', 'SessionStart:clear']) {
+      const t = feed(open(), { type: 'attachment', attachment: { type: 'hook_success', hookName } })
+      expect(ids(t)).toEqual(['b1', 'b2'])
+      expect(t.busy(T0)).toBe(true)
     }
     const t = feed(open(), { type: 'attachment', attachment: { type: 'hook_success', hookName: 'SessionStart:compact' } }, { type: 'attachment', attachment: 'x' })
     expect(ids(t)).toEqual(['b1', 'b2'])
@@ -268,7 +274,7 @@ describe('TranscriptProbe', () => {
     writeFileSync(f, jl({ type: 'user', sessionId: 'sid-1', message: { content: 'go' } }, result('tu', { backgroundTaskId: 'b1' })))
     const read = vi.fn(readFrom)
     const p = new TranscriptProbe(read)
-    expect(await p.probe(f, T0)).toEqual({ known: true, sessionId: 'sid-1', context: 0, turnEnded: false, queued: 0, live: [{ id: 'b1', kind: 'bash' }], busy: true, pendingAgents: 0, foreign: false, cwd: null, model: null, firstCalls: [], lastCalls: [] })
+    expect(await p.probe(f, T0)).toEqual({ known: true, sessionId: 'sid-1', context: 0, turnEnded: false, queued: 0, live: [{ id: 'b1', kind: 'bash' }], busy: true, pendingAgents: 0, agentsKilled: 0, foreign: false, cwd: null, model: null, firstCalls: [], lastCalls: [] })
     const done = JSON.stringify({ type: 'user', message: { content: note('b1', 'completed') } })
     appendFileSync(f, done.slice(0, 20))
     expect((await p.probe(f, T0)).busy).toBe(true)
@@ -305,7 +311,7 @@ describe('TranscriptProbe', () => {
 
   it('a transcript it cannot read is unknown, and unknown is busy', async () => {
     const p = new TranscriptProbe(async () => null)
-    expect(await p.probe('/nowhere/x.jsonl', T0)).toEqual({ known: false, sessionId: null, context: 0, turnEnded: false, queued: 0, live: [], busy: true, pendingAgents: 0, foreign: false, cwd: null, model: null, firstCalls: [], lastCalls: [] })
+    expect(await p.probe('/nowhere/x.jsonl', T0)).toEqual({ known: false, sessionId: null, context: 0, turnEnded: false, queued: 0, live: [], busy: true, pendingAgents: 0, agentsKilled: 0, foreign: false, cwd: null, model: null, firstCalls: [], lastCalls: [] })
     expect(await new TranscriptProbe().probe(join(tmpdir(), 'no-such-dir-busy', 'x.jsonl'), T0)).toMatchObject({ known: false, busy: true })
   })
 

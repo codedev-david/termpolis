@@ -7,12 +7,21 @@
 //              Monitor / Workflow                  toolUseResult.taskId, ONLY when the tool_use was Monitor or Workflow.
 //                                                  (Bug 1 of the first count: TaskUpdate also returns a taskId, a todo
 //                                                  list id, which is not background work.)
-//   closed by  a <task-notification> block with a finished <status>, wherever Claude records it: a user message, a
-//              queue-operation's content, or a queued_command attachment's prompt. (Bug 2 of the first count: the last
-//              two were missed, so notifications that arrived while Claude was busy never closed their task.)
-//              a task_status attachment with a finished status
+//              an agent resumed with SendMessage                 toolUseResult.resumedAgentId or revivedAgentId
+//              (RELAYFIX 1.65.2: the resume was ignored, so the relay's Ctrl+C at the idle prompt killed an agent the
+//              user had sent back to work)
+//              an interim <task-notification> (below): the agent waits on its own background work and goes on
+//              a task_status attachment 'running', for a local_agent or local_bash task
+//   closed by  a <task-notification> block with a finished <status> that is not interim, wherever Claude records it: a
+//              user message, a queue-operation's content, or a queued_command attachment's prompt. (Bug 2 of the first
+//              count: the last two were missed, so notifications that arrived while Claude was busy never closed their
+//              task.) One notification is written there two or three times; a copy seen before is skipped, so a late
+//              copy can't undo a resume or a stop that came after the first.
+//              a task_status attachment with a finished status, unless the agent's last notification was interim:
+//              Claude Code 2.1.340 writes 'completed' after a compaction for an agent that is only waiting
 //              TaskStop / KillShell / KillBash naming the id
-//              the CLI starting again (SessionStart startup or resume), which ended the old process and its tasks
+//              the CLI starting again (SessionStart startup), which ended the old process and its tasks. RELAYFIX
+//              (1.65.2): not resume or clear, which can run inside the same process with its tasks still going.
 //              a Monitor that is not persistent, past its own deadline: Claude Code stops every monitor at its
 //              timeout_ms (default 300000, capped at 1800000) and we allow 60 s more. A persistent one has none.
 //              The deadline is an inference: if a monitor is in fact still alive, Claude shows its "Background work
@@ -40,6 +49,22 @@ const STOP_KEYS = ['task_id', 'shell_id', 'id', 'taskId'] as const
 /** An agent's first notification can be interim: the agent is waiting on its own background work and goes on running
  *  (Claude Code 2.1.33x writes status completed for it all the same). Only a later, final notification closes it. */
 const INTERIM = /may be interim|is waiting on its own background work/i
+/** How many notification blocks the tracker remembers, to skip the later copies of one. */
+export const SEEN_BLOCKS_KEPT = 1000
+
+/** A cheap 53-bit hash of a string (cyrb53), as text. */
+function hashOf(s: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 2654435761)
+    h2 = Math.imul(h2 ^ c, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return `${s.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`
+}
 
 /** From this Claude Code on, every turn ends with system/turn_duration, written after the Stop hooks: the end_turn line
  *  alone is not a clean point, because a Ctrl+C while the Stop hooks run interrupts the turn and kills its background
@@ -62,6 +87,14 @@ export function writesTurnDuration(v: unknown): boolean {
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+
+/** The text a notification can arrive in on a user line: the message itself, never a tool's result (RELAYFIX A5: a
+ *  session that reads its own transcript gets notification text back in a tool result). */
+function notificationText(c: unknown): string {
+  if (typeof c === 'string') return c
+  if (!Array.isArray(c)) return ''
+  return c.map((p) => (isObj(p) && p.type === 'text' ? str(p.text) : '')).join(' ')
+}
 
 function textOf(c: unknown): string {
   if (typeof c === 'string') return c
@@ -103,6 +136,8 @@ export class ClaudeBusyTracker {
   turnEnded = false
   /** Background agents Claude Code said were still running at the last turn's end (turn_duration's pendingBackgroundAgentCount). */
   pendingAgents = 0
+  /** How many times Claude Code stopped the session's background agents (system agents_killed). */
+  agentsKilled = 0
   /** The last main-chain line's entrypoint: 'cli' for the pane's interactive Claude; another one is a nested run's. */
   entrypoint: string | null = null
   /** The session's working folder and model, from its main chain: the background handoff runs there, on that model. */
@@ -125,12 +160,21 @@ export class ClaudeBusyTracker {
   private readonly toolNames = new Map<string, string>()
   private readonly toolBudget = new Map<string, number | null>()
   private readonly deadlines = new Map<string, number>()
+  /** Agents whose last notification was interim: waiting on their own background work, so still running. */
+  private readonly waiting = new Set<string>()
+  /** The notification blocks read so far (by a hash of their text), oldest first. */
+  private readonly seenBlocks = new Set<string>()
 
-  private closeBlocks(text: string): void {
+  private noteBlocks(text: string): void {
     for (const m of text.matchAll(BLOCK)) {
       const id = TASK_ID.exec(m[1])?.[1].trim()
       const status = STATUS.exec(m[1])?.[1].trim()
-      if (id && status && FINISHED.has(status) && !INTERIM.test(m[1])) this.close(id)
+      if (!id || !status || !FINISHED.has(status)) continue
+      const key = hashOf(m[1])
+      if (this.seenBlocks.has(key)) continue
+      this.seenBlocks.add(key)
+      if (this.seenBlocks.size > SEEN_BLOCKS_KEPT) this.seenBlocks.delete(this.seenBlocks.values().next().value as string)
+      if (INTERIM.test(m[1])) { this.open.set(id, 'agent'); this.waiting.add(id) } else this.close(id)
     }
   }
 
@@ -151,6 +195,7 @@ export class ClaudeBusyTracker {
   private close(id: string): void {
     this.open.delete(id)
     this.deadlines.delete(id)
+    this.waiting.delete(id)
   }
 
   /** Whether the last turn has ended at `now`: its turn_duration was read, or its end_turn has had END_TURN_FALLBACK_MS of quiet. */
@@ -180,18 +225,24 @@ export class ClaudeBusyTracker {
       if (op === 'enqueue') this.queued += 1
       else if (op === 'dequeue' || op === 'remove') this.queued = Math.max(this.queued - 1, 0)
       else if (op === 'popAll' || op === 'clear') this.queued = 0
-      this.closeBlocks(str(o.content))
+      this.noteBlocks(str(o.content))
       return
     }
     const att = isObj(o.attachment) ? o.attachment : {}
     const hookName = str(att.hookName)
-    if (hookName.startsWith('SessionStart:startup') || hookName.startsWith('SessionStart:resume')) {
+    if (hookName.startsWith('SessionStart:startup')) {
       for (const id of [...this.open.keys()]) this.close(id)
       this.queued = 0
       this.pendingAgents = 0
     }
-    if (att.type === 'queued_command') this.closeBlocks(str(att.prompt))
-    if (att.type === 'task_status' && att.taskId != null && att.taskId !== '' && FINISHED.has(str(att.status))) this.close(String(att.taskId))
+    if (att.type === 'queued_command') this.noteBlocks(str(att.prompt))
+    if (att.type === 'task_status' && att.taskId != null && att.taskId !== '') {
+      const id = String(att.taskId)
+      const status = str(att.status)
+      if (FINISHED.has(status)) { if (!this.waiting.has(id)) this.close(id) }
+      else if (status === 'running' && att.taskType === 'local_agent') this.open.set(id, 'agent')
+      else if (status === 'running' && att.taskType === 'local_bash') this.open.set(id, 'bash')
+    }
     const msg = isObj(o.message) ? o.message : {}
     const content = msg.content
     if (type === 'system' && !side && o.subtype === 'turn_duration') {
@@ -202,6 +253,7 @@ export class ClaudeBusyTracker {
       return
     }
     if (type === 'system' && !side && o.subtype === 'agents_killed') {
+      this.agentsKilled += 1
       for (const [id, kind] of [...this.open]) if (kind === 'agent') this.close(id)
       this.pendingAgents = 0
       return
@@ -253,7 +305,7 @@ export class ClaudeBusyTracker {
       if (!side) {
         if (!(this.afterManualCompact && compactCommandLine(o, text))) { this.turnEnded = false; this.endPending = false; this.afterManualCompact = false }
       }
-      this.closeBlocks(text)
+      this.noteBlocks(notificationText(content))
       const r = o.toolUseResult
       if (!isObj(r)) return
       let useId = ''
@@ -261,6 +313,10 @@ export class ClaudeBusyTracker {
       const tool = this.toolNames.get(useId)
       if (r.backgroundTaskId != null && r.backgroundTaskId !== '') this.open.set(String(r.backgroundTaskId), 'bash')
       if (r.status === 'async_launched' && r.agentId != null && r.agentId !== '') this.open.set(String(r.agentId), 'agent')
+      const resumed = str(r.resumedAgentId) || str(r.revivedAgentId)
+      // A revived agent runs again; like an interim one, only its own final notification, a kill or TaskStop closes it,
+      // never a task_status "completed" (Claude Code writes one for it after a compaction while it still runs).
+      if (resumed && r.success !== false) { this.open.set(resumed, 'agent'); this.waiting.add(resumed) }
       if (r.taskId != null && r.taskId !== '' && (r.backgroundTaskId == null || r.backgroundTaskId === '') && (tool === 'Monitor' || tool === 'Workflow')) {
         const id = String(r.taskId)
         this.open.set(id, tool === 'Monitor' ? 'monitor' : 'workflow')
@@ -305,6 +361,8 @@ export interface SessionProbe {
   busy: boolean
   /** Background agents still running at the last turn's end, by Claude Code's own count. */
   pendingAgents: number
+  /** RELAYFIX A4: how many times Claude Code stopped the session's background agents, so far. */
+  agentsKilled?: number
   /** The transcript's last line came from a nested run (not the pane's interactive Claude). */
   foreign: boolean
   cwd: string | null
@@ -362,7 +420,7 @@ export class TranscriptProbe {
     const t = this.tracker
     const buf = await this.read(file, this.offset, max)
     this.lastRead = buf?.length ?? 0
-    if (buf === null) return { known: false, sessionId: t.sessionId, context: t.context, turnEnded: false, queued: t.queued, live: t.live(now), busy: true, pendingAgents: t.pendingAgents, foreign: t.foreign, cwd: t.cwd, model: t.model, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
+    if (buf === null) return { known: false, sessionId: t.sessionId, context: t.context, turnEnded: false, queued: t.queued, live: t.live(now), busy: true, pendingAgents: t.pendingAgents, agentsKilled: t.agentsKilled, foreign: t.foreign, cwd: t.cwd, model: t.model, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
     const more = buf.length >= max
     // Only whole lines are fed; a line still being written (or a character cut at the read's end) waits for the next probe.
     const end = buf.lastIndexOf(0x0a)
@@ -375,7 +433,7 @@ export class TranscriptProbe {
       this.offset += end + 1
     }
     const live = t.live(now)
-    return { known: !more, sessionId: t.sessionId, context: t.context, turnEnded: t.ended(now) && !more, queued: t.queued, live, busy: more || t.busy(now), pendingAgents: t.pendingAgents, foreign: t.foreign, cwd: t.cwd, model: t.model, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
+    return { known: !more, sessionId: t.sessionId, context: t.context, turnEnded: t.ended(now) && !more, queued: t.queued, live, busy: more || t.busy(now), pendingAgents: t.pendingAgents, agentsKilled: t.agentsKilled, foreign: t.foreign, cwd: t.cwd, model: t.model, firstCalls: [...t.firstCalls], lastCalls: [...t.lastCalls] }
   }
 
   /** The whole lines in buf[from, to), at most PARSE_SLICE_BYTES per synchronous run; a longer line is parsed alone. */
