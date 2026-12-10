@@ -32,6 +32,7 @@ import type { WorldViewer } from '../../world/engine'
  * whose card is open and every part on the map, and opens the cards, lights the parts and steps the tour an answer
  * names (A11Y Y2).
  */
+const dwPush = (m: string): void => { const w = globalThis as { __dw2?: string[] }; (w.__dw2 ??= []).push(m) }
 export type AskPlayer = Pick<WorldViewer, 'apply' | 'play' | 'cancelActions' | 'getSelection' | 'cameraRegion'>
 import { lumopolisModel } from './worldAgentModel'
 
@@ -267,7 +268,7 @@ export function useWorldAsk(viewer: AskPlayer | null, root: string, onDesign?: (
           return fail(r.error)
         }
         current.current = null
-        console.log(`DIAGW2 ${Date.now()} answer arrived gen=${gen} now=${answerGen.current} sameViewer=${viewerRef.current === v}`)
+        dwPush(`${Date.now()} answer arrived gen=${gen} now=${answerGen.current} sameViewer=${viewerRef.current === v}`)
         summary.current = r.summary
         spend(r.tokens)
         setAnswer(r.answer)
@@ -279,12 +280,12 @@ export function useWorldAsk(viewer: AskPlayer | null, root: string, onDesign?: (
         if (ready) {
           // false: the pane moved on to another world (or closed) while it waited, which it knows before this box does.
           const go = await ready()
-          console.log(`DIAGW2 ${Date.now()} whenComplete=${String(go)} gen=${gen} now=${answerGen.current} sameViewer=${viewerRef.current === v}`)
+          dwPush(`${Date.now()} whenComplete=${String(go)} gen=${gen} now=${answerGen.current} sameViewer=${viewerRef.current === v}`)
           if (go === false || answerGen.current !== gen) return
         }
         // The viewer as it is now: an answer plays only on the viewer it was asked from; none (the 2D view), or a
         // viewer that went while the question was out (or while its tour waited), shows the answer whole with nothing played (U6, M2).
-        console.log(`DIAGW2 ${Date.now()} reveal=${viewerRef.current === v}`)
+        dwPush(`${Date.now()} reveal=${viewerRef.current === v}`)
         if (viewerRef.current === v) reveal(v, r.answer)
         else setRevealed(r.answer.sentences.length)
       } catch {

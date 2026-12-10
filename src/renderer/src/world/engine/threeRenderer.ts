@@ -3962,7 +3962,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   interface PulseAnim { ribbon: RibbonRec; slot: number; edge: string; t: number; done: () => void }
   let pulseAnim: PulseAnim | null = null
   let pulseToken = 0
-  const dw2 = (m: string): void => { console.log(`DIAGW2 ${Date.now()} ${m}`) }
+  const dwPush = (m: string): void => { const w = globalThis as { __dw2?: string[] }; (w.__dw2 ??= []).push(m) }
+  const dw2 = (m: string): void => { dwPush(`${Date.now()} ${m}`) }
   let dwFrames = 0
   let dwMaxDt = 0
   function stopPulses(): void {

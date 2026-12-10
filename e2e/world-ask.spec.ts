@@ -458,12 +458,7 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     const line = lines.find((id) => id !== first) as string
     await apply({ type: 'openCard', id: line })
     await expect(card()).toBeVisible({ timeout: 15_000 })
-    // DIAG-W2 (never lands): no sampler and no added wait. Three timestamps always; on a red path only, one dump before the throw.
-    const consoleSince: string[] = []
-    const onConsole = (m: { type(): string; text(): string }): void => { consoleSince.push(`${Date.now()} ${m.type()} ${m.text().slice(0, 240)}`) }
-    const onPageError = (e: Error): void => { consoleSince.push(`${Date.now()} pageerror ${e.message.slice(0, 240)}`) }
-    page.on('console', onConsole)
-    page.on('pageerror', onPageError)
+    // DIAG-W3 (never lands): no listener, no sampler, no added wait, no mock change. Three timestamps always; on a red path only, one dump before the throw.
     const tEnter = Date.now()
     let tAnswer = 0
     try {
@@ -471,7 +466,7 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
       await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
       tAnswer = Date.now()
       const got = await walked()
-      console.log(`DIAGW2-TIMES enter=${tEnter} answerText=+${tAnswer - tEnter}ms walked=+${Date.now() - tEnter}ms`)
+      console.log(`DIAGW3-TIMES enter=${tEnter} answerText=+${tAnswer - tEnter}ms walked=+${Date.now() - tEnter}ms`)
       expect(got).toBe(line)
     } catch (e) {
       const safe = async <T>(f: () => Promise<T>): Promise<T | string> => { try { return await f() } catch (err) { return `(unreadable: ${String(err).slice(0, 80)})` } }
@@ -482,24 +477,22 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
         const { visual, highlighted, fogged, hot, contextLost, software, frames, presented, shaderErrors, tier } = d as Record<string, unknown>
         return { visual, highlighted, fogged, hot, contextLost, software, frames, presented, shaderErrors, tier, region: w.cameraRegion() }
       }))
-      const mockTrace = (() => { try { return fs.readFileSync(path.join(pidDir, 'trace.log'), 'utf8').split('\n').filter(Boolean).slice(-12).map((l) => { const [ms, ...r] = l.split(' '); return `${Number(ms) - tEnter}ms ${r.join(' ')}` }) } catch { return ['(no trace)'] } })()
+      const steps = await safe(() => page.evaluate((t0) => ((globalThis as { __dw2?: string[] }).__dw2 ?? []).map((l) => { const [ms, ...r] = l.split(' '); return `${Number(ms) - t0}ms ${r.join(' ')}` }).slice(-60), tEnter))
+      const pids = (() => { try { return fs.readdirSync(pidDir).filter((f) => f.endsWith('.pid')).map((f) => `${f} at ${Math.round(fs.statSync(path.join(pidDir, f)).mtimeMs) - tEnter}ms`) } catch { return ['(no pid dir)'] } })()
       const dump = {
         error: String(e).slice(0, 300),
-        enter: tEnter, answerTextAt: tAnswer === 0 ? null : tAnswer - tEnter, failedAt: Date.now() - tEnter,
+        answerTextAt: tAnswer === 0 ? null : tAnswer - tEnter, failedAt: Date.now() - tEnter,
         line,
         drawn: drawnAll,
+        steps,
+        mockPidFilesMtimeFromEnter: pids,
         answerPanel: await safe(async () => ((await answer().count()) > 0 ? (await answer().textContent())?.slice(0, 300) ?? null : null)),
         answerPanelHtml: await safe(async () => ((await answer().count()) > 0 ? (await answer().evaluate((el) => (el.closest('[data-testid]')?.parentElement ?? el).outerHTML)).slice(0, 1500) : null)),
         cardVisible: await safe(() => card().isVisible()),
-        cardText: await safe(async () => ((await card().count()) > 0 ? (await card().textContent())?.slice(0, 200) ?? null : null)),
-        mockTrace,
-        console: consoleSince.map((l) => { const [ms, ...r] = l.split(' '); return `+${Number(ms) - tEnter}ms ${r.join(' ')}` }).slice(-60)
+        cardText: await safe(async () => ((await card().count()) > 0 ? (await card().textContent())?.slice(0, 200) ?? null : null))
       }
-      console.log(`DIAGW2-DUMP ${JSON.stringify(dump)}`)
+      console.log(`DIAGW3-DUMP ${JSON.stringify(dump)}`)
       throw e
-    } finally {
-      page.off('console', onConsole)
-      page.off('pageerror', onPageError)
     }
     await page.emulateMedia({ reducedMotion: null })
   })

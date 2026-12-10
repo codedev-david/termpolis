@@ -7,8 +7,9 @@ import { diffSummary, diffWorlds, riseIds, sameParts } from '../../../../shared/
 import { edgeSummary } from '../../../../shared/world/edgeText'
 import type { WorldAction, WorldDoc } from '../../../../shared/world/types'
 import { ACTION_GAP_MS, createActionQueue } from './actionQueue'
-// DIAG-W2 (never lands): one console line per step of an answer's flow, so a red run's console says where it stopped.
-const dw2 = (m: string): void => { console.log(`DIAGW2 ${Date.now()} ${m}`) }
+// DIAG-W3 (never lands): one console line per step of an answer's flow, so a red run's console says where it stopped.
+const dwPush = (m: string): void => { const w = globalThis as { __dw2?: string[] }; (w.__dw2 ??= []).push(m) }
+const dw2 = (m: string): void => { dwPush(`${Date.now()} ${m}`) }
 import { focusHolds } from './batching'
 import { layoutDragging, onLayoutDragEnd } from './layoutDrag'
 import { createChangeToast } from './changeToast'
