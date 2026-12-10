@@ -600,6 +600,83 @@ test.describe.serial('Lumopolis on this platform', () => {
     await expect(map).toHaveCount(0)
   })
 
+  test('7a. the 2D map keeps its keyboard order under the Holotable palette, and forced colours keep the chrome readable', async () => {
+    // Plan Task 18 (look spec §7). On WebGL the 2D map is the toolbar's switch; on the 2D run it is already shown.
+    if (mode === 'webgl') {
+      await (await toolbarControl(page, 'world-map2d')).click()
+      await closeMore(page)
+    }
+    await expect(fallback()).toBeVisible()
+    const doc = await worldDoc()
+    const buttons = fallback().locator('button[data-kind]')
+    const listed = await buttons.evaluateAll((bs) => bs.map((b) => `${(b as HTMLElement).dataset.kind}:${(b as HTMLElement).dataset.id}`))
+    // Each district, then its parts, in the world's order (fallback2d.ts, A11Y Y1): the order the theme never moves.
+    const route = doc.districts.flatMap((d) => [`district:${d.id}`, ...doc.buildings.filter((b) => b.districtId === d.id).map((b) => `building:${b.id}`)])
+    expect(listed.slice(0, route.length), 'the 2D list: each district, then its parts, in the world\'s order').toEqual(route)
+    // Tab walks the list's buttons in that order, one stop each, and nothing else inside the map takes a stop.
+    await buttons.first().focus()
+    const walked: string[] = []
+    const focused = (): Promise<string> => page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null
+      return el?.dataset.kind ? `${el.dataset.kind}:${el.dataset.id}` : `outside:${el?.tagName ?? 'none'}`
+    })
+    walked.push(await focused())
+    for (let i = 1; i < listed.length; i++) {
+      await page.keyboard.press('Tab')
+      walked.push(await focused())
+    }
+    expect(walked, 'Tab through the 2D list').toEqual(listed)
+    // Enter on a part reached by the keyboard opens its card.
+    const first = doc.buildings.find((b) => b.districtId === doc.districts[0].id) ?? doc.buildings[0]
+    await fallback().locator(`button[data-kind="building"][data-id="${first.id}"]`).focus()
+    await page.keyboard.press('Enter')
+    await expect(card()).toBeVisible()
+    await expect(card().locator('h3').first()).toHaveText(first.name)
+
+    // Forced colours (Windows High Contrast): the card's words and the project's name hold 4.5:1 over what is behind them.
+    await page.emulateMedia({ forcedColors: 'active' })
+    try {
+      const ratios = await page.evaluate(() => {
+        const rgb = (c: string): number[] => (c.match(/[\d.]+/g) ?? []).map(Number)
+        const lum = (c: string): number => {
+          const [r, g, b] = rgb(c).slice(0, 3).map((v) => {
+            const x = v / 255
+            return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
+          })
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        const behind = (el: Element | null): string => {
+          for (let e = el; e; e = e.parentElement) {
+            const bg = getComputedStyle(e).backgroundColor
+            const a = rgb(bg)
+            if (a.length === 3 || (a.length === 4 && a[3] === 1)) return bg
+          }
+          return getComputedStyle(document.documentElement).backgroundColor
+        }
+        const ratio = (sel: string): number | string => {
+          const el = document.querySelector(sel)
+          if (!el) return `${sel} is missing`
+          const [a, b] = [lum(getComputedStyle(el).color), lum(behind(el))]
+          return Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100
+        }
+        return { card: ratio('[data-testid="world-card"] h3'), project: ratio('[data-testid="world-project"]') }
+      })
+      note(`forced colours: the card's heading ${ratios.card}:1, the project's name ${ratios.project}:1`)
+      expect(typeof ratios.card === 'number' && ratios.card >= 4.5, `the card's heading in forced colours: ${ratios.card}`).toBe(true)
+      expect(typeof ratios.project === 'number' && ratios.project >= 4.5, `the project's name in forced colours: ${ratios.project}`).toBe(true)
+      await shot('08b-forced-colours')
+    } finally {
+      await page.emulateMedia({ forcedColors: 'none' })
+    }
+    await page.locator('[data-testid="world-card-close"]').click()
+    await expect(card()).toHaveCount(0)
+    if (mode === 'webgl') {
+      await (await toolbarControl(page, 'world-map2d')).click()
+      await closeMore(page)
+      await expect(fallback()).toHaveCount(0)
+    }
+  })
+
   test('8. the lumopolis command works in bash and zsh, with spaces in the folder', async () => {
     test.skip(process.platform === 'win32', 'lumopolis-openers.spec.ts covers PowerShell on Windows')
     test.skip(FORCED_2D, 'the WebGL run covers the shell command, which does not depend on the renderer')
