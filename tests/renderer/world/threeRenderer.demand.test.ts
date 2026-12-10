@@ -1926,12 +1926,12 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     boxCanvas(r.canvas, 800, 600)
     r.draw(smallCity(), smallText(), false)
     h.frames.run(20)
-    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], worstFrame: null })
+    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null })
     r.perfBegin()
     h.frames.run(9)
     h.frames.step(30)
     // The 30 ms gap leads into the frame just drawn: the worst frame.
-    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30, firstUses: [], worstFrame: r.drawnCounts().frames })
+    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30, firstUses: [], releases: [], worstFrame: r.drawnCounts().frames })
     // perf() is drawnCounts().perf, read alone.
     expect(r.perf()).toEqual(r.drawnCounts().perf)
     expect(r.perf().tier).toBe('high')
@@ -1981,6 +1981,31 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     r.perfBegin()
     h.frames.run(3)
     expect(r.perfEnd().firstUses).toEqual([])
+    r.dispose()
+  })
+
+  it('perfEnd lists the frames before which a shader program was freed, and which (built again later, it is a first use again)', () => {
+    gpu.gpuName = GEFORCE
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    const fake = rendererOf()
+    const slab = { type: 'ShaderMaterial', name: '', cacheKey: '7,8,highp,lw-slab-hex' }
+    const lines = { type: 'LineBasicMaterial', name: '', cacheKey: 'basic,highp' }
+    fake.info.programs.push(slab, lines)
+    // Freed before the window: not listed.
+    fake.info.programs.splice(fake.info.programs.indexOf(lines), 1)
+    h.frames.run(20)
+    r.perfBegin()
+    h.frames.run(3)
+    // Freed between two frames (a material disposed, three lets its program go): listed against the next frame drawn.
+    fake.info.programs.splice(fake.info.programs.indexOf(slab), 1)
+    h.frames.step()
+    const freed = r.drawnCounts().frames
+    h.frames.run(3)
+    const w = r.perfEnd()
+    expect(w.releases).toEqual([{ frame: freed, programs: ['ShaderMaterial:7:lw-slab-hex'] }])
+    expect(w.firstUses).toEqual([])
     r.dispose()
   })
 
