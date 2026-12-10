@@ -329,12 +329,23 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const md = await app.evaluate(() => {
       const s = (globalThis as unknown as { __of25: { writes: number[]; out: [number, number][]; cpu: [number, string][]; stop: () => void } }).__of25
       s.stop()
-      return { writes: s.writes, out: s.out, cpu: s.cpu }
+      // The model folder as the app's own process sees it (cwd/resources/models, where localEmbedder and
+      // crossEncoderRerank look outside a packaged build): file names and total bytes, for DIAG-AB's arm check.
+      type Fs = { readdirSync: (p: string, o: { recursive: true }) => string[]; statSync: (p: string) => { isFile: () => boolean; size: number } }
+      const fs = (process as unknown as { getBuiltinModule?: (m: string) => Fs | undefined }).getBuiltinModule?.('fs')
+      const dir = `${process.cwd()}/resources/models`
+      let models: { dir: string; files: string[]; bytes: number } | string = 'unread'
+      try {
+        const files = fs ? fs.readdirSync(dir, { recursive: true }).filter((f) => fs.statSync(`${dir}/${f}`).isFile()) : []
+        models = { dir, files, bytes: files.reduce((a, f) => a + fs!.statSync(`${dir}/${f}`).size, 0) }
+      } catch (e) { models = `error ${String(e)}` }
+      return { writes: s.writes, out: s.out, cpu: s.cpu, models }
     })
     const rel = (t: number): number => Math.round((t - pd.origin) * 10) / 10
     const r1 = (x: number): number => Math.round(x * 10) / 10
     console.log(`[typing while the probe is pending] OF25DIAG ${JSON.stringify({
       cores: pd.cores,
+      models: md.models,
       writes: md.writes.map(rel),
       out: md.out.map(([t, n]) => [rel(t), n]),
       cpu: md.cpu.map(([t, v]) => [rel(t), v]),
