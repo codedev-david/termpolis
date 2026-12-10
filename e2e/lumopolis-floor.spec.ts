@@ -65,7 +65,7 @@ type Act = { type: 'flow'; edgeIds: string[] } | { type: 'fog'; ids: string[] }
 interface Probe { drawn(): Drawn; cameraRegion(): string[]; apply(a: Act): Promise<void> }
 interface PerfProbe { begin(): void; end(): Stats }
 interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; wallMs: number; at: number; note?: string }
-interface FloorLog { first: number | null; seen: Array<{ at: number; tier: Tier }>; arrival: { begun: number | null; done: number | null; ran: boolean | null; stats: Stats | null } }
+interface FloorLog { first: number | null; seen: Array<{ at: number; tier: Tier }>; arrival: { begun: number | null; done: number | null; ran: boolean | null; stats: Stats | null; shown: number[] } }
 
 let app: ElectronApplication
 let page: Page
@@ -170,7 +170,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     await page.evaluate((every) => {
       type W = { __termpolis_world?: { drawn(): Drawn }; __worldPerf?: PerfProbe; __floorLog?: FloorLog; __worldStartTier?: string }
       const w = window as unknown as W
-      const log: FloorLog = { first: null, seen: [], arrival: { begun: null, done: null, ran: null, stats: null } }
+      const log: FloorLog = { first: null, seen: [], arrival: { begun: null, done: null, ran: null, stats: null, shown: [] } }
       w.__floorLog = log
       const read = (): void => {
         const d = w.__termpolis_world?.drawn()
@@ -179,7 +179,20 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
         if (log.first === null && d.perf.firstFrameMs !== null) {
           log.first = at
           log.arrival.ran = d.arrival === 'running'
-          if (log.arrival.ran && w.__worldPerf) { w.__worldPerf.begin(); log.arrival.begun = at }
+          if (log.arrival.ran && w.__worldPerf) {
+            w.__worldPerf.begin()
+            log.arrival.begun = at
+            // The arrival's frames as shown, every one: the counted window leaves out the first frames after a wake
+            // or a resize (SAMPLER_SKIP_FRAMES), which in software can be every frame of the 1.6 s arrival (macOS, M1).
+            let last = at
+            const frame = (t: number): void => {
+              if (log.arrival.done !== null) return
+              log.arrival.shown.push(t - last)
+              last = t
+              requestAnimationFrame(frame)
+            }
+            requestAnimationFrame(frame)
+          }
         }
         if (log.first !== null && log.arrival.done === null && d.arrival === 'done') {
           log.arrival.done = at
@@ -208,13 +221,17 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     expect(log.arrival.ran, 'the first world of the session did not arrive').toBe(true)
     expect(log.arrival.stats, 'the arrival\'s frame window was not begun at its first frame').not.toBeNull()
     const st = log.arrival.stats as Stats
+    const shown = [...log.arrival.shown].sort((a, b) => a - b)
+    const pick = (q: number): number => shown[Math.min(shown.length - 1, Math.max(0, Math.ceil(shown.length * q) - 1))]
     const s: Scenario = {
       scenario: 'arrival', ...st, tierStart: log.seen[0].tier, tierEnd: (await drawn()).perf.tier,
       wallMs: Math.round((log.arrival.done as number) - (log.arrival.begun as number)), at: Math.round((log.arrival.begun as number) - first),
+      note: `shown ${JSON.stringify({ frames: shown.length, p50: pick(0.5), p95: pick(0.95), worst: shown[shown.length - 1] })} (counted frames leave out a wake's first ones)`,
     }
     scenarios.push(s)
+    extra.arrivalShown = { frames: shown.length, p50: pick(0.5), p95: pick(0.95), worst: shown[shown.length - 1] }
     console.log(`world-floor ${JSON.stringify(s)}`)
-    expect(st.frames, 'the arrival counted no frames').toBeGreaterThan(0)
+    expect(shown.length, 'the arrival showed no frames').toBeGreaterThan(0)
   })
 
   test('2. kept drawing, the tier settles', async () => {
