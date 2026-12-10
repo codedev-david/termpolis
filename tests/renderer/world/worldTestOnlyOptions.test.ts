@@ -98,3 +98,23 @@ describe('the test-only recordShown option', () => {
     expect(linesWith(HARNESS, 'recordShown')).toEqual(['recordShown: true,'])
   })
 })
+
+describe('the test-only arrivalHold option', () => {
+  it('no app code sets it: only the renderer reads it, the viewer passes it on and the e2e harness gives it', () => {
+    const naming = textFiles(SRC).filter((f) => read(f).includes('arrivalHold'))
+    expect(naming.sort()).toEqual([VIEWER, RENDERER].sort())
+    expect(linesWith(VIEWER, 'arrivalHold')).toEqual([
+      '/** Test only: passed to the renderer (RendererOptions.arrivalHold). */',
+      'arrivalHold?: number',
+      '...(opts.arrivalHold !== undefined ? { arrivalHold: opts.arrivalHold } : {}),',
+    ])
+    // The renderer reads it in one place: the arrival's clock, which it stands still.
+    expect(linesWith(RENDERER, 'opts.arrivalHold')).toEqual([
+      'if (opts.arrivalHold !== undefined) return opts.arrivalHold',
+    ])
+    expect(read(RENDERER)).toMatch(/\/\*\*\s*\n\s*\* Test only \(the e2e harness\): the arrival stands at this many seconds in[^]*?\*\/\s*\n\s*arrivalHold\?: number/)
+    const fixtures = textFiles(path.join(ROOT, 'tests/e2e')).filter((f) => read(f).includes('arrivalHold'))
+    expect(fixtures).toEqual([HARNESS])
+    expect(linesWith(HARNESS, 'arrivalHold')).toEqual(["...(query.get('arrive') === 'hold' ? { arrivalHold: 0.8 } : {}),"])
+  })
+})

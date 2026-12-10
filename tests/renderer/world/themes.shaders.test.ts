@@ -119,10 +119,12 @@ describe('themes, section 4: Shaders', () => {
     expect(declared(SHAFT_FRAG)).toEqual(Object.keys(shaftUniforms('#3fd0ff')).sort())
     expect(declared(BEAM_FRAG)).toEqual(Object.keys(beamUniforms('#3fd0ff')).sort())
     expect(declared(GRADE_FRAG)).toEqual(Object.keys(gradeUniforms('high')).sort())
-    expect(declared(SLAB_FRAG)).toEqual(Object.keys(slabUniforms('high', '#ff8a3d', true)).sort())
+    // A slab's uniforms are split between its two stages (the arrival's clock is the vertex's): together they are its factory's.
+    expect([...new Set([...declared(SLAB_VERT), ...declared(SLAB_FRAG)])].sort()).toEqual(Object.keys(slabUniforms('high', '#ff8a3d', true)).sort())
+    expect(declared(SLAB_VERT)).toEqual(['uArrive'])
     expect(declared(PLATE_FRAG)).toEqual(Object.keys(plateUniforms('high', { heat: '#ff8a3d', ghost: '#88a0b8', fogTint: '#203040' })).sort())
-    for (const src of [SLAB_VERT, PLATE_VERT]) expect(declared(src)).toEqual([])
-    for (const a of ['aState', 'aHeat', 'aStack', 'aLook']) expect(SLAB_VERT).toMatch(new RegExp(`attribute float ${a};`))
+    expect(declared(PLATE_VERT)).toEqual([])
+    for (const a of ['aState', 'aHeat', 'aStack', 'aLook', 'aArrive']) expect(SLAB_VERT).toMatch(new RegExp(`attribute float ${a};`))
     for (const a of ['aFocus', 'aWave', 'aHeat', 'aLook', 'aOutline']) expect(PLATE_VERT).toMatch(new RegExp(`attribute float ${a};`))
     // three declares instanceMatrix and instanceColor itself, only when the mesh has them: each read stays behind its define.
     for (const src of [SLAB_VERT, PLATE_VERT]) {

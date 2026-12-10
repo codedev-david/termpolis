@@ -349,6 +349,52 @@ export const MOTION_HZ = {
 /** A number as a GLSL float literal. */
 export const glf = (n: number): string => (Number.isInteger(n) ? n.toFixed(1) : String(n))
 
+/**
+ * The arrival (look spec §3.8): on the first open in a session the world arrives in ARRIVAL.end seconds. The disc draws
+ * round (disc), the buildings grow up from the ground district by district (each district from its districtArrive, over
+ * `build`), the conduits draw along their length (conduits), and the orbs fade in (orbs). Only uniforms move: every
+ * object stands at its final place from the first frame, so a pick, screenPoint and the e2e checks work all through it.
+ * Each span is [from, to] in seconds.
+ */
+export const ARRIVAL = {
+  disc: [0, 0.4], buildFrom: 0.25, buildSpread: 0.45, build: 0.5, conduits: [0.9, 1.4], orbs: [1.2, 1.6], end: 1.6,
+} as const
+
+/** The arrival's ease, the smoothstep cubic (flat at both ends), on a share held to 0..1; holoGrow writes it in GLSL. */
+export const arrivalEase = (g: number): number => {
+  const x = Math.min(1, Math.max(0, g))
+  return x * x * (3 - 2 * x)
+}
+const spanAt = (t: number, [from, to]: readonly [number, number]): number => arrivalEase((t - from) / (to - from))
+
+/** When the buildings of district `i` of `count` start to grow (one out of range is held to the range). */
+export function districtArrive(i: number, count: number): number {
+  const k = count > 1 ? Math.min(count - 1, Math.max(0, i)) / (count - 1) : 0
+  return ARRIVAL.buildFrom + ARRIVAL.buildSpread * k
+}
+
+/** How far a building whose district starts at `delay` has grown at `t` seconds (holoGrow, in the slab shader). */
+export const arriveGrow = (t: number, delay: number): number => arrivalEase((t - delay) / ARRIVAL.build)
+
+/** How far each layer of the arrival has come at `t` seconds (0 to 1), for district `districtIndex` of `count`. */
+export interface ArrivalProgress { disc: number; buildings: number; conduits: number; orbs: number }
+
+export function arrivalAt(t: number, districtIndex: number, count: number): ArrivalProgress {
+  return {
+    disc: spanAt(t, ARRIVAL.disc),
+    buildings: arriveGrow(t, districtArrive(districtIndex, count)),
+    conduits: spanAt(t, ARRIVAL.conduits),
+    orbs: spanAt(t, ARRIVAL.orbs),
+  }
+}
+
+/** arriveGrow in GLSL: `now` the arrival's time (uArrive, ARRIVAL.end at rest), `delay` the district's start (aArrive). */
+const HOLO_GROW = `float holoGrow(float now, float delay) {
+  float g = clamp((now - delay) / ${glf(ARRIVAL.build)}, 0.0, 1.0);
+  return g * g * (3.0 - 2.0 * g);
+}
+`
+
 const HEAD = `#define ${HOLO_SLAB} 1\n#define HOLO_TAU 6.28318531\n#define HOLO_MAX ${glf(STAGE_MAX)}\n`
 /** Every lit fragment ends the way three.js's own materials do: tone mapped (on screen) and in the output's colour space. */
 const TAIL = '  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n'
@@ -367,6 +413,7 @@ uniform float uSweepOn;
 uniform vec3 uCyan;
 uniform vec3 uAmber;
 uniform float uGain;
+uniform float uDraw;
 varying vec3 vL;
 float ringL(float r, float at, float fr, float px) { return 1.0 - smoothstep(0.0, px * fr, abs(r - at)); }
 float band(float r, float a, float b, float fr) { return smoothstep(a - fr, a, r) * (1.0 - smoothstep(b, b + fr, r)); }
@@ -376,6 +423,7 @@ void main() {
   if (r > 1.12) discard;
   float fr = max(fwidth(r), 1e-5);
   float a = atan(vL.z, vL.x + 1e-4) / HOLO_TAU + 0.5;
+  if (a > uDraw) discard;
   float fa = min(max(fwidth(a), 1e-6), 0.002);
   float k = 0.09 * exp(-r * r * 2.6) + 0.035 * (1.0 - smoothstep(0.15, 1.0, r));
   k += ringL(r, 1.0, fr, 1.6) + 0.4 * ringL(r, 0.986, fr, 1.0) + 0.32 * ringL(r, 0.9, fr, 1.0) + 0.16 * ringL(r, 0.62, fr, 1.0) + 0.12 * ringL(r, 0.34, fr, 1.0);
@@ -517,6 +565,7 @@ void main() {
 
 /** The ribbon's light: brightest along its middle, the line's colour times its state, dashed where uDashed is 1, and the amber head. */
 export const RIBBON_FRAG = `${HEAD}uniform float uGain;
+uniform float uDraw;
 uniform float uDashed;
 uniform float uHeadT;
 uniform vec3 uHead;
@@ -527,6 +576,7 @@ varying float vAlong;
 varying float vT;
 varying float vHeadOn;
 void main() {
+  if (vT > uDraw) discard;
   if (uDashed > 0.5 && mod(vAlong, ${glf(RIBBON_DASH.dash + RIBBON_DASH.gap)}) > ${glf(RIBBON_DASH.dash)}) discard;
   float core = 1.0 - smoothstep(0.4, 1.0, abs(vSide));
   float d = vT - uHeadT;
@@ -540,13 +590,15 @@ ${TAIL}}
 export interface RibbonUniforms {
   uRes: Uniform<number[]>; uRatio: Uniform<number>; uGain: Uniform<number>; uDashed: Uniform<number>
   uHeadEdge: Uniform<number>; uHeadT: Uniform<number>; uHead: Uniform<number[]>
+  /** How far along its length each line is drawn (the arrival's conduits, 1 at rest). */
+  uDraw: Uniform<number>
 }
 
 /** A ribbon's uniforms: dashed or solid, its resting gain, and the pulse head's colour (`#rrggbb`: the palette's attention amber). */
 export function ribbonUniforms(dashed: boolean, gain: number, head: string): RibbonUniforms {
   return {
     uRes: { value: [1, 1] }, uRatio: { value: 1 }, uGain: { value: gain }, uDashed: { value: dashed ? 1 : 0 },
-    uHeadEdge: { value: -1 }, uHeadT: { value: 0 }, uHead: { value: linearRgb(head) },
+    uHeadEdge: { value: -1 }, uHeadT: { value: 0 }, uHead: { value: linearRgb(head) }, uDraw: { value: 1 },
   }
 }
 
@@ -564,6 +616,8 @@ interface Uniform<T> { value: T }
 export interface DiscUniforms {
   uR: Uniform<number>; uTime: Uniform<number>; uSweep: Uniform<number>; uSweepOn: Uniform<number>
   uCyan: Uniform<number[]>; uAmber: Uniform<number[]>; uGain: Uniform<number>
+  /** How much of the disc is drawn round from its start angle (the arrival's disc, 1 at rest). */
+  uDraw: Uniform<number>
 }
 export interface GradeUniforms { tDiffuse: Uniform<null>; uSeed: Uniform<number>; uGrain: Uniform<number>; uVignette: Uniform<number> }
 
@@ -580,6 +634,7 @@ export function discUniforms(disc: Extract<StageMark, { kind: 'disc' }>, tier: T
     uCyan: { value: linearRgb(disc.color) },
     uAmber: { value: linearRgb(disc.arcColor) },
     uGain: { value: discGain(tier) },
+    uDraw: { value: 1 },
   }
 }
 
@@ -658,6 +713,7 @@ void main() {
 /** The orb's light: a fresnel rim, the scrolling latitude/longitude grid where uGrid is 1 (a service), clamped to HOLO_MAX. */
 export const ORB_FRAG = `${HEAD}uniform float uTime;
 uniform float uGain;
+uniform float uShow;
 uniform float uGrid;
 uniform vec3 uColor;
 uniform vec3 uHeat;
@@ -678,7 +734,7 @@ void main() {
   float lon = gridLine(vUv.x * ${glf(ORB_GRID.lon)} + uTime * ${glf(MOTION_HZ.orbGrid * ORB_GRID.lon)});
   float grid = uGrid * max(lon, gridLine(vUv.y * ${glf(ORB_GRID.lat)}));
   vec3 base = mix(mix(uColor, uHeat, vHeat), uFogTint, vFog * 0.6);
-  float k = (0.14 + 0.8 * fres + 0.5 * grid) * vState * uGain * (1.0 - 0.45 * vFog);
+  float k = (0.14 + 0.8 * fres + 0.5 * grid) * vState * uGain * uShow * (1.0 - 0.45 * vFog);
   gl_FragColor = vec4(min(base * k, vec3(HOLO_MAX)), 1.0);
 ${TAIL}}
 `
@@ -686,6 +742,8 @@ ${TAIL}}
 export interface OrbUniforms {
   uTime: Uniform<number>; uGain: Uniform<number>; uGrid: Uniform<number>
   uColor: Uniform<number[]>; uHeat: Uniform<number[]>; uFogTint: Uniform<number[]>
+  /** How far the orbs have faded in (the arrival's orbs, 1 at rest). */
+  uShow: Uniform<number>
 }
 
 /** A glyph's pool uniforms at `tier`: only a service draws the grid. Colours are `#rrggbb`. */
@@ -693,6 +751,7 @@ export function orbUniforms(glyph: OrbGlyph, tier: TierName, colors: { orb: stri
   return {
     uTime: { value: 0 }, uGain: { value: orbGain(tier) }, uGrid: { value: glyph === 'service' ? 1 : 0 },
     uColor: { value: linearRgb(colors.orb) }, uHeat: { value: linearRgb(colors.heat) }, uFogTint: { value: linearRgb(colors.fogTint) },
+    uShow: { value: 1 },
   }
 }
 
@@ -817,7 +876,9 @@ export const SLAB_VERT = `${HEAD}attribute float aState;
 attribute float aHeat;
 attribute float aStack;
 attribute float aLook;
+attribute float aArrive;
 attribute vec3 lineColor;
+uniform float uArrive;
 varying vec3 vBox;
 varying vec3 vBoxN;
 varying vec3 vN;
@@ -829,12 +890,17 @@ varying float vState;
 varying float vHeat;
 varying float vStack;
 varying float vLook;
-void main() {
+varying float vGrow;
+${HOLO_GROW}void main() {
   mat4 inst = mat4(1.0);
   #ifdef USE_INSTANCING
   inst = instanceMatrix;
   #endif
-  vec4 wp = modelMatrix * inst * vec4(position, 1.0);
+  // The arrival grows the slab up from the ground (y = 0 of the world it stands in): only the drawing, never its place.
+  vGrow = holoGrow(uArrive, aArrive);
+  vec4 mp = inst * vec4(position, 1.0);
+  mp.y *= vGrow;
+  vec4 wp = modelMatrix * mp;
   vBox = position;
   vBoxN = normal;
   vN = normalize(mat3(modelMatrix * inst) * normal);
@@ -875,6 +941,7 @@ varying float vState;
 varying float vHeat;
 varying float vStack;
 varying float vLook;
+varying float vGrow;
 ${LOOK_TEST}void main() {
   float sel = step(1.5, vState);
   float hov = step(0.75, vState) * (1.0 - sel);
@@ -904,7 +971,7 @@ ${LOOK_TEST}void main() {
   fill *= (1.0 - wire) * mix(1.0, 0.6, fog);
   vec3 col = mix(vFill, uHeatColor, vHeat * 0.5) * fill + vLine * edge * mix(1.0, uWire, wire);
   col *= mix(1.0, uFade, fading);
-  gl_FragColor = vec4(min(col * gain * uGain, vec3(HOLO_MAX)), 1.0);
+  gl_FragColor = vec4(min(col * gain * uGain * vGrow, vec3(HOLO_MAX)), 1.0);
 ${TAIL}}
 `
 
@@ -1031,6 +1098,8 @@ ${TAIL}}
 export interface SlabUniforms {
   uTime: Uniform<number>; uGain: Uniform<number>; uFill: Uniform<number>; uWire: Uniform<number>; uFade: Uniform<number>
   uEdges: Uniform<number>; uHeatColor: Uniform<number[]>
+  /** The arrival's time in seconds (the vertex stage's, holoGrow): ARRIVAL.end at rest, every slab grown. */
+  uArrive: Uniform<number>
 }
 export interface PlateUniforms {
   uGain: Uniform<number>; uFar: Uniform<number>; uWire: Uniform<number>; uFade: Uniform<number>
@@ -1041,7 +1110,7 @@ export interface PlateUniforms {
 export function slabUniforms(tier: TierName, heat: string, edges: boolean, max = true): SlabUniforms {
   return {
     uTime: { value: 0 }, uGain: { value: slabTierGain(tier, max) }, uFill: { value: SLAB_FILL }, uWire: { value: 1 }, uFade: { value: 1 },
-    uEdges: { value: edges ? 1 : 0 }, uHeatColor: { value: linearRgb(heat) },
+    uEdges: { value: edges ? 1 : 0 }, uHeatColor: { value: linearRgb(heat) }, uArrive: { value: ARRIVAL.end },
   }
 }
 
@@ -1175,10 +1244,13 @@ export function createSlabLook(tier: TierName, heat: string, max = true, scale =
 }
 
 /** The per-instance attributes of a slab, in the order writeSlab fills them. */
-export const SLAB_ATTRS = ['aState', 'aHeat', 'aStack', 'aLook'] as const
+export const SLAB_ATTRS = ['aState', 'aHeat', 'aStack', 'aLook', 'aArrive'] as const
 
-/** One slab instance: its state (slabState), heat (0..1), the floors above it, its look's code, and its edge colour when it has edges. */
-export interface SlabInstance { state: number; heat: number; stack: number; look: number; line?: THREE.Color }
+/**
+ * One slab instance: its state (slabState), heat (0..1), the floors above it, its look's code, its edge colour when it
+ * has edges, and when its district starts to grow in the arrival (districtArrive; 0 when not given).
+ */
+export interface SlabInstance { state: number; heat: number; stack: number; look: number; line?: THREE.Color; arrive?: number }
 
 const dynamic = (cap: number, size: number): THREE.InstancedBufferAttribute =>
   new THREE.InstancedBufferAttribute(new Float32Array(cap * size), size).setUsage(THREE.DynamicDrawUsage)
@@ -1197,6 +1269,7 @@ export function writeSlab(g: THREE.BufferGeometry, k: number, s: SlabInstance): 
   ;(at.aHeat as THREE.BufferAttribute).setX(k, s.heat)
   ;(at.aStack as THREE.BufferAttribute).setX(k, s.stack)
   ;(at.aLook as THREE.BufferAttribute).setX(k, s.look)
+  ;(at.aArrive as THREE.BufferAttribute).setX(k, s.arrive ?? 0)
   if (s.line && at.lineColor) (at.lineColor as THREE.BufferAttribute).setXYZ(k, s.line.r, s.line.g, s.line.b)
 }
 
@@ -1209,6 +1282,26 @@ export function slabsWritten(g: THREE.BufferGeometry): void {
     const b = g.attributes[a] as THREE.BufferAttribute | undefined
     if (b) b.needsUpdate = true
   }
+}
+
+/** What a line material grown by the arrival adds to three's line shader (arrivingLines). */
+export const ARRIVE_LINES = `attribute float aArrive;
+uniform float uArrive;
+${HOLO_GROW}`
+
+/**
+ * Grows a line material's lines up from the ground in the arrival as the slabs grow (holoGrow on uArrive, `arrive`,
+ * shared with the slab look, and the per-vertex aArrive of its geometry: 0, grown at rest, where none is given).
+ */
+export function arrivingLines<M extends THREE.Material>(m: M, arrive: Uniform<number>): M {
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uArrive = arrive
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${ARRIVE_LINES}`)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed.y *= holoGrow(uArrive, aArrive);')
+  }
+  m.customProgramCacheKey = () => 'lw-arrive-lines'
+  return m
 }
 
 /** A district's plate: where it stands, its radius, its colour (`#rrggbb`) and the share of it lit (memberGain). */
@@ -1379,6 +1472,8 @@ export interface HoloStage {
   fit(marks: StageMark[], tier: TierName, grade: GradeLike | null): void
   /** Whether the stage keeps frames coming while motion is allowed: dust drawn, a disc whose arcs turn, or its sweep while working. */
   looping(working: boolean): boolean
+  /** The arrival's disc (arrivalAt): how much of the disc is drawn round, 0 to 1 (1 at rest), kept for a disc built later. */
+  arrive(disc: number): void
   /**
    * One frame of `dt` seconds: the clocks run where the tier's marks move and motion is allowed, and rest at t = 0 where not.
    * `held` (softwareLoopPace holds the looping motions on a frame that is not theirs): they stand where they are.
@@ -1396,6 +1491,8 @@ export function createHoloStage(dotTex: THREE.Texture, fullest: StageMark[]): Ho
   const group = new THREE.Group()
   group.name = 'holo-stage'
   let discMat: THREE.ShaderMaterial | null = null
+  /** How much of the disc the arrival has drawn (HoloStage.arrive). */
+  let discDrawn = 1
   let beams: THREE.Mesh | null = null
   let shafts: THREE.Mesh | null = null
   /** The index count that draws the first shaft, then both. */
@@ -1472,7 +1569,7 @@ export function createHoloStage(dotTex: THREE.Texture, fullest: StageMark[]): Ho
           at = mark.center
           radius = mark.radius
           // A square round the disc a little past its outer ring of dots (the shader discards past 1.12 radii).
-          discMat = material({ ...discUniforms(mark, tier) }, DISC_VERT, DISC_FRAG)
+          discMat = material({ ...discUniforms(mark, tier), uDraw: { value: discDrawn } }, DISC_VERT, DISC_FRAG)
           discMat.side = THREE.FrontSide
           discMat.extensions.derivatives = true // fwidth, for the rings' widths (WebGL 1)
           add(new THREE.Mesh(new THREE.PlaneGeometry(radius * 2.3, radius * 2.3).rotateX(-Math.PI / 2), discMat), 'disc', at)
@@ -1525,6 +1622,10 @@ export function createHoloStage(dotTex: THREE.Texture, fullest: StageMark[]): Ho
         grade.uniforms.uVignette.value = g.vignette
         grade.uniforms.uGrain.value = g.grain
       }
+    },
+    arrive: (disc) => {
+      discDrawn = disc
+      if (discMat) discMat.uniforms.uDraw.value = disc
     },
     looping: (working) => dustDrawn > 0 || (discMat !== null && (discMoving || (sweepMoving && working))),
     tick(frameDt, working, reduced, held = false) {
