@@ -146,7 +146,7 @@ describe('themes, section 5: Slabs and plates', () => {
     expect(look.gain()).toEqual([])
   })
 
-  it('a slab instance carries its state, heat, stack, look and edge colour', () => {
+  it('a slab instance carries its state, heat, stack, look, arrival delay and edge colour', () => {
     const g = addSlabAttributes(new THREE.BoxGeometry(1, 1, 1), 4, true)
     for (const a of SLAB_ATTRS) {
       const b = g.attributes[a] as THREE.InstancedBufferAttribute
@@ -154,21 +154,23 @@ describe('themes, section 5: Slabs and plates', () => {
       expect([b.count, b.itemSize, b.usage]).toEqual([4, 1, THREE.DynamicDrawUsage])
     }
     expect((g.attributes.lineColor as THREE.InstancedBufferAttribute).itemSize).toBe(3)
-    writeSlab(g, 2, { state: 1.5, heat: 0.4, stack: 3, look: 1, line: new THREE.Color(0.1, 0.2, 0.3) })
-    expect(SLAB_ATTRS.map((a) => g.attributes[a].getX(2))).toEqual([1.5, Math.fround(0.4), 3, 1])
+    writeSlab(g, 2, { state: 1.5, heat: 0.4, stack: 3, look: 1, arrive: 0.5, line: new THREE.Color(0.1, 0.2, 0.3) })
+    expect(SLAB_ATTRS.map((a) => g.attributes[a].getX(2))).toEqual([1.5, Math.fround(0.4), 3, 1, 0.5])
     expect([g.attributes.lineColor.getX(2), g.attributes.lineColor.getY(2), g.attributes.lineColor.getZ(2)]).toEqual([0.1, 0.2, 0.3].map(Math.fround))
     const sent = [...SLAB_ATTRS, 'lineColor']
     const v0 = sent.map((a) => (g.attributes[a] as THREE.BufferAttribute).version)
     slabsWritten(g)
     // Each slab attribute and the edge colour go to the GPU, once a call.
-    expect(sent.map((a, i) => (g.attributes[a] as THREE.BufferAttribute).version - v0[i])).toEqual([1, 1, 1, 1, 1])
+    expect(sent.map((a, i) => (g.attributes[a] as THREE.BufferAttribute).version - v0[i])).toEqual([1, 1, 1, 1, 1, 1])
     // A hexagonal slab has no edge colour (its edges are lines): none is asked for, and one given is ignored.
     const h = addSlabAttributes(new THREE.CylinderGeometry(1, 1, 1, 6), 2, false)
     expect(h.attributes.lineColor).toBeUndefined()
     writeSlab(h, 1, { state: -1, heat: 0, stack: 0, look: 4, line: new THREE.Color(1, 1, 1) })
-    writeSlab(h, 0, { state: 0, heat: 0, stack: 0, look: 3 })
+    writeSlab(h, 0, { state: 0, heat: 0, stack: 0, look: 3, arrive: 0.7 })
     slabsWritten(h)
     expect([h.attributes.aState.getX(1), h.attributes.aLook.getX(1), h.attributes.aLook.getX(0)]).toEqual([-1, 4, 3])
+    // A slab given no arrival delay stands at once (0): one drawn before or without the arrival is never held back.
+    expect([h.attributes.aArrive.getX(1), h.attributes.aArrive.getX(0)]).toEqual([0, Math.fround(0.7)])
   })
 
   const specs = [

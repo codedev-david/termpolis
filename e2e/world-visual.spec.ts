@@ -43,7 +43,7 @@ import { edgeSummary } from '../src/shared/world/edgeText'
 import type { WorldDoc } from '../src/shared/world/types'
 import { conduitStyle } from '../src/renderer/src/world/engine/sceneModel'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
-import { bigFiles, waitWebglAnswer } from './helpers/world'
+import { bigFiles, waitArrived, waitWebglAnswer } from './helpers/world'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
 
 attachRendererLogOnFailure()
@@ -237,6 +237,7 @@ async function settled(compileMs = 60_000): Promise<void> {
   await expect
     .poll(() => page.evaluate(() => (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.drawn().changing ?? -1), { timeout: 30_000 })
     .toBe(0)
+  await waitArrived(page) // the overview is measured with the world arrived (look spec §3.8)
   await page.waitForTimeout(2500)
 }
 

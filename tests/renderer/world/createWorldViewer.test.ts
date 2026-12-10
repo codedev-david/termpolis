@@ -537,7 +537,7 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
     expect(viewer.screenPoint('b1')).toBeNull()
     expect(viewer.linePoints('e1')).toEqual([])
     expect(viewer.pickAt(1, 2)).toBeNull()
-    expect(viewer.drawn()).toEqual({ layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, loopsHeld: false, framedAt: 0, restHeld: null, restAt: 0, discAngle: 0, sweep: 0, dustDrift: 0, ribbons: { solid: [], dashed: [] }, ribbonDraws: 0, pulseHead: null, heads: [] }, shaderErrors: 0, shown: null })
+    expect(viewer.drawn()).toEqual({ arrival: 'done', layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, loopsHeld: false, framedAt: 0, restHeld: null, restAt: 0, discAngle: 0, sweep: 0, dustDrift: 0, ribbons: { solid: [], dashed: [] }, ribbonDraws: 0, pulseHead: null, heads: [] }, shaderErrors: 0, shown: null })
   })
 
   it('has no frame times in 2D: perfBegin does nothing, and perfEnd gives no frames', () => {
@@ -1609,6 +1609,33 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(createThreeRenderer.mock.calls[0][1]).toMatchObject({ recordShown: true })
     expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('recordShown')
     expect(createThreeRenderer.mock.calls[2][1]).not.toHaveProperty('recordShown')
+  })
+
+  it('asks the renderer for the arrival once a page: the first viewer given arrival, not a later one nor one not given it', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    // No other test in this file gives arrival: the page's once is still to come.
+    createWorldViewer(host, {})
+    createWorldViewer(host, { arrival: false })
+    createWorldViewer(host, { arrival: true })
+    createWorldViewer(host, { arrival: true })
+    const asked = createThreeRenderer.mock.calls.map((c) => (c[1] as { arrival?: boolean }).arrival)
+    expect(asked).toEqual([undefined, undefined, true, undefined])
+  })
+
+  it('passes the arrival hold (test only) on to the renderer only when given', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host, { arrivalHold: 0.8 })
+    createWorldViewer(host, { arrivalHold: 0 })
+    createWorldViewer(host, {})
+    expect(createThreeRenderer.mock.calls[0][1]).toMatchObject({ arrivalHold: 0.8 })
+    expect(createThreeRenderer.mock.calls[1][1]).toMatchObject({ arrivalHold: 0 })
+    expect(createThreeRenderer.mock.calls[2][1]).not.toHaveProperty('arrivalHold')
   })
 
   it('passes the ask bar strip on to the renderer, at creation and when it changes, and not after dispose', () => {
