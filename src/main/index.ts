@@ -991,6 +991,12 @@ function putUpLaunchSplash(win: BrowserWindow): boolean {
   return launchSplash !== null
 }
 
+/** Windows' busy bar on the taskbar button, while the window waits for its first frame (1.64.7). */
+function showLaunchBusy(on: boolean): void {
+  if (process.platform !== 'win32') return
+  try { mainWindow?.setProgressBar?.(on ? 2 : -1, on ? { mode: 'indeterminate' } : undefined) } catch { /* a taskbar hint is never worth a failed launch */ }
+}
+
 function takeDownLaunchSplash(): void {
   launchSplash?.close()
   launchSplash = null
@@ -1064,6 +1070,11 @@ function createWindow() {
   })
 
   mainWindow.webContents?.once?.('did-start-loading', () => startupTimer.mark('navigation'))
+  // 1.64.7: until the page's first frame, the taskbar button shows Windows' busy bar. A managed computer's
+  // security software can hold the page's start for a minute, and a blank window with no sign of life reads as
+  // a broken app. It ends at the first paint, once the page has loaded (a renderer that threw as it started paints
+  // nothing), or when the page fails to load or its process goes.
+  showLaunchBusy(true)
   // 1.65.1: on a launch the computer's security software holds, the Termpolis splash is drawn natively over the empty
   // window until the page's first painted frame (launchNotice.ts, launchSplash.ts); LaunchIntro then shows as it always
   // does. Never in the end-to-end tests (TERMPOLIS_TEST_NO_SPLASH, e2e/global-setup.ts), so no spec meets it by chance.
@@ -1083,8 +1094,11 @@ function createWindow() {
     clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
     log: (line) => logToApp('info', 'main', [line]),
   })
-  mainWindow.webContents?.once?.('did-fail-load', () => { launchNotice?.closed() })
-  mainWindow.webContents?.once?.('render-process-gone', () => { launchNotice?.closed() })
+  // did-stop-loading, not did-finish-load: the ask host's start owns that one (SHELLFLAKE P5 counts it), and the busy
+  // bar only needs to know the page is no longer loading, whichever way it ended.
+  mainWindow.webContents?.once?.('did-stop-loading', () => showLaunchBusy(false))
+  mainWindow.webContents?.once?.('did-fail-load', () => { showLaunchBusy(false); launchNotice?.closed() })
+  mainWindow.webContents?.once?.('render-process-gone', () => { showLaunchBusy(false); launchNotice?.closed() })
   // The helper processes start once the page is up (dom-ready: the splash is on screen by then), or it painted, or it
   // can't (failed, its process went), or the fallback timer ran out: whichever is first, once per launch.
   mainWindow.webContents?.once?.('dom-ready', () => { deferredStart.trigger('dom-ready') })
@@ -3714,6 +3728,9 @@ const relayMain = createRelayMain({
     const e = await memoryWrite({ agentId: 'termpolis-relay', kind: 'note', content, tags: ['handoff', 'relay'], project })
     return e.id
   },
+  // RELAYFIX (1.65.2): a handoff note the relay wrote and dropped is deleted, with keepContentHash (as the memory tour
+  // does): a plain delete tombstones the text, and the same handoff written again later would be refused as deleted.
+  deleteNote: (id) => memoryDelete(id, { keepContentHash: true }),
 })
 relayMain.register(ipcMain)
 // The context trigger: every few seconds, each Claude pane's own transcript (async reads only).
@@ -4505,6 +4522,7 @@ ipcMain.handle('app-log:path', async () => ok(appLogFilePath()))
 // The renderer's first frame reached the screen: completes this launch's `[startup]` line (startupTiming.ts).
 ipcMain.on('startup:painted', (_e, report) => {
   startupTimer.painted(report)
+  showLaunchBusy(false)
   launchNotice?.painted()
   deferredStart.trigger('painted')
   // The persisted code graphs load now that the window is on screen, one file per turn (see initCodeGraph).
@@ -5261,6 +5279,7 @@ async function semanticPoolOptions(
       routePrompt: (opts) => routePrompt(opts),
       // AUTORELAY (1.63.6): the memory hook claims a pane's handoff note at SessionStart, and names its transcript.
       relayHandoff: (terminalId, nonce, sessionId, transcriptPath) => relayMain.claim(terminalId, nonce, sessionId, transcriptPath),
+      relayLate: (terminalId, nonce, sessionId) => relayMain.late(terminalId, nonce, sessionId),
       // LEANMODE (1.64.0): the rule while lean mode is on, read from the ledger at each session start.
       leanRule: async () => ((await isLeanModeOnAsync(agentIntegrationPaths())) ? LEAN_RULE : null),
       noteTranscript: (terminalId, sessionId, transcriptPath, started) => relayMain.noteTranscript(terminalId, sessionId, transcriptPath, started),

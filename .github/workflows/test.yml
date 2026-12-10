@@ -159,7 +159,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # Pinned (12-10): the ubuntu-latest (26.04) image 20261207 lists no Ubuntu archive in apt, so apt-get install finds no package.
+        os: [windows-latest, macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -193,7 +194,7 @@ jobs:
       # shellIntegrationSpawn.test.ts starts zsh and fish for real with Termpolis's integration, and FAILS on these
       # runners when either is missing (never a silent skip). macOS ships zsh; fish comes from Homebrew.
       - name: Install zsh and fish (Linux)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q zsh fish
@@ -328,7 +329,8 @@ jobs:
   # the adapter is not shipped, this fails the PR.
   package-verify:
     needs: [static, model]
-    runs-on: ubuntu-latest
+    # Pinned (12-10): the ubuntu-latest (26.04) image 20261207 lists no Ubuntu archive in apt, so apt-get install finds no package.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6

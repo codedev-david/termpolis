@@ -16,7 +16,7 @@ on:
         description: Branch, tag or full SHA to test
         required: true
       os:
-        description: Runner(s)
+        description: Runner(s) (ubuntu-latest runs on ubuntu-24.04, see the plan job)
         required: false
         default: ubuntu-latest
         type: choice
@@ -79,8 +79,10 @@ jobs:
           OS_IN: ${{ inputs.os }}
           SHARDS_IN: ${{ inputs.shards }}
         run: |
-          if [ "$OS_IN" = all ]; then echo 'os=["windows-latest","macos-latest","ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-          else echo "os=[\"$OS_IN\"]" >> "$GITHUB_OUTPUT"; fi
+          # ubuntu-latest is kept as the input name but runs on ubuntu-24.04: the 26.04 image 20261207 lists no Ubuntu
+          # archive in apt, so the zsh and fish install finds no package (12-10).
+          if [ "$OS_IN" = all ]; then echo 'os=["windows-latest","macos-latest","ubuntu-24.04"]' >> "$GITHUB_OUTPUT"
+          else echo "os=[\"${OS_IN/ubuntu-latest/ubuntu-24.04}\"]" >> "$GITHUB_OUTPUT"; fi
           n=$(( ${SHARDS_IN:-6} )); [ "$n" -lt 1 ] && n=1; [ "$n" -gt 20 ] && n=20
           echo "shards=$(seq -s, 0 $((n-1)) | sed 's/^/[/;s/$/]/')" >> "$GITHUB_OUTPUT"
 
@@ -143,7 +145,7 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
       - name: Install zsh and fish (Linux)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q zsh fish

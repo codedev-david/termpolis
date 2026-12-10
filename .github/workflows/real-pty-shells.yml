@@ -35,7 +35,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Pinned (12-10): the ubuntu-latest (26.04) image 20261207 lists no Ubuntu archive in apt, so apt-get install finds no package.
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -58,7 +59,7 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
       - name: Install zsh and fish (Linux)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q zsh fish

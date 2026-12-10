@@ -280,8 +280,16 @@ describe('quitting waits for the memory host to finish its writes', () => {
     const sent = (): number => host.posted.filter((m) => m.kind === 'call' && m.fn === 'memoryWrite').length
     await all // on the host's own dispatch of the last write, not a count of loop turns
     expect(sent()).toBe(N)
+    // This measures that the host's drained answer waits for every held line. The bound is a real 2000 ms timer, and a
+    // loaded runner (C-R6, Windows: 3633.8 ms for the same drain that took 1027.3 ms in C-R5) lets it win, which kills the
+    // host with the lines still unwritten: a different test (the one above, with fake timers). So only the bound's own
+    // timer is made to wait, for as long as the test does; every other timer is the real one.
+    const realSetTimeout = globalThis.setTimeout
+    const bound = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) =>
+      realSetTimeout(fn, ms === client.MEMORY_HOST_DRAIN_MS ? 2 ** 30 : ms, ...rest)) as typeof setTimeout)
     const t0 = performance.now()
     const going = client.stopMemoryHost()
+    bound.mockRestore()
     expect(going).not.toBeNull()
     releases.shift()!()
     await going

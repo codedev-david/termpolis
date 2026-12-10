@@ -22,11 +22,12 @@
 //              once it has made them.
 
 import { promises as fsp } from 'fs'
-import { basename, isAbsolute, join } from 'path'
+import { basename, dirname, isAbsolute, join } from 'path'
 import { TranscriptProbe, CALLS_KEPT, PROBE_READ_BYTES, type CallUsage, type SessionProbe } from './claudeBusy'
 import { createRelayService, type PrepareResult, type RelayReceiptState, type RelayServiceDeps } from './relayService'
 import { RELAY_CONTEXT_TOKENS } from '../shared/relayLaunch'
 import { writeHandoff, trimToBytes } from './relayWrite'
+import { sweepPending } from './relayHandoff'
 
 /** A re-written note's size when memory's scrubbing made the first one too long: well inside RELAY_NOTE_MAX_CHARS. */
 const SCRUB_ROOM_BYTES = 6_000
@@ -51,6 +52,11 @@ export interface RelayMainDeps extends RelayServiceDeps {
   fork?: (run: ForkRun) => Promise<string>
   /** Saves the handoff note to memory and resolves with its id. */
   writeNote?: (content: string, project: string) => Promise<string>
+  /** RELAYFIX (1.65.2): removes a handoff note that this relay wrote and then dropped, without tombstoning its text
+   *  (memoryDelete with keepContentHash), so the same words written again later are kept. None means notes stay. */
+  deleteNote?: (id: string) => Promise<void>
+  /** RELAYFIX (1.65.2): where the sessions that started a relay are remembered across restarts; by default beside the log. */
+  firedFile?: string
 }
 
 /** One hidden fork: the session, the transcript it is read from, the folder it runs in and the model it ran on. */
@@ -72,6 +78,12 @@ export const CONTEXT_POLL_MS = 3_000
 export const CONTEXT_TICK_BYTES = PROBE_READ_BYTES
 /** How many sessions that started a relay are remembered, so they don't start another. */
 export const CONTEXT_FIRED_KEPT = 500
+/** RELAYFIX (1.65.2): how many of them are kept on disk (the newest), and the biggest file that is read back. */
+export const CONTEXT_FIRED_SAVED = 200
+const FIRED_FILE_MAX_BYTES = 256 * 1024
+/** RELAYFIX (1.65.2): the reasons after which the renderer lets a note that was never claimed go for good. The others
+ *  (failed, refused, not-quit, receipt-*, typing) leave the banner's Retry, which prepares the same note by its id. */
+const NOTE_DROPPED = new Set(['not-now', 'expired', 'stale', 'not-clean', 'cancelled-while-preparing', 'moving', 'busy', 'agent-stopped'])
 const PANE_ID = /^[\w-]{1,128}$/
 const SESSION_ID = /^[\w-]{1,128}$/
 
@@ -95,6 +107,8 @@ interface Pane {
   /** Main's monotonic clock when a SessionStart delivery last named this transcript; null when none has. */
   notedAt: number | null
 }
+/** RELAYFIX (1.65.2): the note a pane's relay was prepared from, until a new session claims it. */
+interface PaneNote { id: string; nonce: string; claimed: boolean; fromWrite: boolean }
 interface Watch { nonce: string; newSessionId: string | null; afterLogged: boolean; begunLogged: boolean }
 
 const calls = (c: CallUsage[]): Array<Omit<CallUsage, 'id'>> =>
@@ -117,6 +131,55 @@ export function createRelayMain(deps: RelayMainDeps) {
   const watches = new Map<string, Watch>()
   const append = deps.appendLog ?? appendWithCap
   const fired = new Set<string>()
+  // RELAYFIX (1.65.2): fired is kept on disk, newest CONTEXT_FIRED_SAVED, so a restart does not start a relay again.
+  const firedFile = deps.firedFile ?? (deps.logFile ? join(dirname(deps.logFile), 'relay-fired.json') : null)
+  let saving: Promise<void> | null = null
+  let saveAgain = false
+  const firedLoaded: Promise<void> = (async () => {
+    if (!firedFile) return
+    try {
+      if ((await fsp.stat(firedFile)).size > FIRED_FILE_MAX_BYTES) return
+      const o = JSON.parse(await fsp.readFile(firedFile, 'utf8')) as { fired?: unknown }
+      for (const id of Array.isArray(o?.fired) ? o.fired : []) if (typeof id === 'string' && SESSION_ID.test(id)) fired.add(id)
+      while (fired.size > CONTEXT_FIRED_KEPT) fired.delete(fired.values().next().value as string)
+    } catch { /* none yet, or unreadable: start empty */ }
+  })()
+  /** One write at a time, to a temp file and renamed over, so a crash leaves the old file whole; a change that lands while
+   *  one runs is written by one more run after it, not one per change. */
+  function saveFired(): Promise<void> {
+    const file = firedFile
+    if (!file) return Promise.resolve()
+    if (saving) { saveAgain = true; return saving }
+    saving = (async () => {
+      do {
+        saveAgain = false
+        const tmp = `${file}.tmp-${process.pid}`
+        try {
+          await fsp.writeFile(tmp, JSON.stringify({ fired: [...fired].slice(-CONTEXT_FIRED_SAVED) }), 'utf8')
+          await fsp.rename(tmp, file)
+        } catch { await fsp.rm(tmp, { force: true }).catch(() => {}) }
+      } while (saveAgain)
+    })().finally(() => { saving = null })
+    return saving
+  }
+  /** RELAYFIX (1.65.2): the highest compaction count of a session that started a relay. One session, one start per
+   *  compaction: a second pane on the same transcript, or the pane named again, starts nothing for one already told. */
+  const compactFired = new Map<string, number>()
+  /** RELAYFIX (1.65.2): the note of each pane's relay; `written` are the ids this relay saved itself (only those are removed). */
+  const notes = new Map<string, PaneNote>()
+  const written = new Set<string>()
+  /** Notes a new session claimed. Memory keeps one entry for one text, so a note written again with the same words comes back
+   *  under the id of the claimed one: such an id is never taken for one this relay may remove. */
+  const claimedIds = new Set<string>()
+  function markWritten(id: string): void {
+    if (claimedIds.has(id)) return
+    written.add(id)
+    if (written.size > PANES_KEPT) written.delete(written.values().next().value as string)
+  }
+  async function discard(id: string): Promise<void> {
+    if (!deps.deleteNote || !written.delete(id)) return
+    try { await deps.deleteNote(id); await log({ event: 'note-removed', memoryId: id }) } catch { await log({ event: 'note-remove-failed', memoryId: id }) }
+  }
   /** The background handoff running for each pane; cancel aborts its fork. */
   const writes = new Map<string, AbortController>()
   /** The pane the last context check read last; the next check starts after it. */
@@ -152,6 +215,9 @@ export function createRelayMain(deps: RelayMainDeps) {
 
   const main = {
     service,
+
+    /** Resolves when the background save of the fired sessions has finished (a test removes the folder only after it). */
+    settled(): Promise<void> { return saving ?? Promise.resolve() },
 
     /** The memory hook named the transcript a pane's Claude writes. `started` (exactly true): a SessionStart delivery, so
      *  the session just started (or resumed) in the pane; main stamps when, on its own clock. */
@@ -191,6 +257,13 @@ export function createRelayMain(deps: RelayMainDeps) {
         return r
       }
       watches.set(terminalId, { nonce: r.nonce, newSessionId: null, afterLogged: false, begunLogged: false })
+      if (typeof memoryId === 'string') {
+        // RELAYFIX (1.65.2): the note of an earlier relay of this pane that nothing claimed is replaced by this one.
+        const old = notes.get(terminalId)
+        if (old && old.id !== memoryId && old.fromWrite && !old.claimed) await discard(old.id)
+        notes.set(terminalId, { id: memoryId, nonce: r.nonce, claimed: false, fromWrite: false })
+        if (notes.size > PANES_KEPT) notes.delete(notes.keys().next().value as string)
+      }
       const before = panes.has(terminalId) ? await probe(terminalId) : null
       await log({ event: 'prepared', terminalId, oldSessionId: typeof oldSessionId === 'string' ? oldSessionId : null, context: before?.context ?? null, calls: before ? calls(before.lastCalls) : [] })
       return r
@@ -202,10 +275,25 @@ export function createRelayMain(deps: RelayMainDeps) {
       if (text === null) return null
       const w = watches.get(terminalId)
       if (w && w.nonce === nonce) w.newSessionId = sessionId
+      // RELAYFIX (1.65.2): a claimed note is the new session's handoff (Retry reads it by id): never removed.
+      const n = notes.get(terminalId)
+      if (n && n.nonce === nonce) {
+        n.claimed = true
+        written.delete(n.id)
+        claimedIds.add(n.id)
+        if (claimedIds.size > PANES_KEPT) claimedIds.delete(claimedIds.values().next().value as string)
+      }
       // The pane now runs the new session: the old transcript no longer says anything about it.
       panes.delete(terminalId)
       main.noteTranscript(terminalId, sessionId, transcriptPath, true)
       await log({ event: 'claimed', terminalId, sessionId })
+      return text
+    },
+
+    /** RELAYFIX (1.65.2): the first prompt's second chance at a note the SessionStart hook lost. */
+    async late(terminalId: string, nonce: string, sessionId: string): Promise<string | null> {
+      const text = await service.late(terminalId, nonce, sessionId)
+      if (text !== null) await log({ event: 'late-delivery', terminalId, sessionId })
       return text
     },
 
@@ -262,10 +350,13 @@ export function createRelayMain(deps: RelayMainDeps) {
         }
         let memoryId: string
         try { memoryId = await writeNote(w.note, cwd) } catch {
+          // RELAYFIX (1.65.2): memory failing while the user pressed Not now is a cancel, not a memory fault.
+          if (!current()) { await log({ event: 'write-cancelled', terminalId }); return { ok: false, reason: 'cancelled' } }
           await log({ event: 'write-failed', terminalId, detail: 'memory' })
           return { ok: false, reason: 'memory-unavailable' }
         }
-        if (!current()) { await log({ event: 'write-cancelled', terminalId }); return { ok: false, reason: 'cancelled' } }
+        markWritten(memoryId)
+        if (!current()) { await discard(memoryId); await log({ event: 'write-cancelled', terminalId }); return { ok: false, reason: 'cancelled' } }
         await log({ event: 'written', terminalId, memoryId, bytes: Buffer.byteLength(w.note, 'utf8'), forks: w.forks, shortened: w.shortened, trimmed: w.trimmed, ms: Math.round(mono() - started) })
         let id = memoryId
         let r = await main.prepare(terminalId, id, oldSessionId, askedAt)
@@ -273,12 +364,22 @@ export function createRelayMain(deps: RelayMainDeps) {
         // that fit when it was written can be over the limit as stored: once more, cut well inside it.
         if (!r.ok && r.reason === 'too-long') {
           const shorter = trimToBytes(w.note, SCRUB_ROOM_BYTES)
+          // RELAYFIX (1.65.2): the first note is replaced by the shorter one: it goes.
+          await discard(memoryId)
           try { id = await writeNote(shorter, cwd) } catch {
+            if (!current()) { await log({ event: 'write-cancelled', terminalId }); return { ok: false, reason: 'cancelled' } }
             await log({ event: 'write-failed', terminalId, detail: 'memory' })
             return { ok: false, reason: 'memory-unavailable' }
           }
-          if (!current()) { await log({ event: 'write-cancelled', terminalId }); return { ok: false, reason: 'cancelled' } }
+          markWritten(id)
+          if (!current()) { await discard(id); await log({ event: 'write-cancelled', terminalId }); return { ok: false, reason: 'cancelled' } }
           r = await main.prepare(terminalId, id, oldSessionId, askedAt)
+        }
+        // RELAYFIX (1.65.2): a note no relay was made from is not kept; one made for it is this pane's note now.
+        if (!r.ok) await discard(id)
+        else {
+          const n = notes.get(terminalId)
+          if (n && n.id === id) n.fromWrite = true
         }
         // A cancel (or the user typing) that landed while the note was being prepared: the pending note it just made is dropped.
         if (r.ok && !current()) {
@@ -295,7 +396,12 @@ export function createRelayMain(deps: RelayMainDeps) {
       writes.get(terminalId)?.abort()
       writes.delete(terminalId)
       watches.delete(terminalId)
+      // RELAYFIX (1.65.2): the entry stays until the pending note is dropped, so a claim that was already taking it still marks it claimed.
+      const n = notes.get(terminalId)
       await service.cancel(terminalId)
+      if (n && notes.get(terminalId) === n) notes.delete(terminalId)
+      // A note this relay wrote, dropped by the renderer for good and never claimed, is not left in memory beside its replacement.
+      if (n && n.fromWrite && !n.claimed && typeof reason === 'string' && NOTE_DROPPED.has(reason)) await discard(n.id)
       await log({ event: 'cancelled', terminalId, reason: typeof reason === 'string' ? reason.slice(0, 80) : null })
     },
 
@@ -304,14 +410,21 @@ export function createRelayMain(deps: RelayMainDeps) {
      * last: the ones whose session just reached the trigger, told to the window and logged.
      */
     async contextTick(): Promise<RelayContextTrigger[]> {
+      await firedLoaded
       const out: RelayContextTrigger[] = []
+      let firedNew = false
       const list = [...panes]
       const i = list.findIndex(([id]) => id === cursor)
       let budget = CONTEXT_TICK_BYTES
       for (const [terminalId, pane] of [...list.slice(i + 1), ...list.slice(0, i + 1)]) {
         if (budget <= 0) break
+        const given = budget
         const got = await pane.probe.probe(pane.file, now(), budget)
         budget -= pane.probe.lastRead
+        // RELAYFIX A11: a pane the rest of the budget cut short starts the next check, with the whole budget. Named the
+        // cursor, it would come last again behind panes that write a lot, and a line longer than what is left for it
+        // would be read again and again and never passed.
+        if (!got.known && budget <= 0 && given < CONTEXT_TICK_BYTES) break
         cursor = terminalId
         // The pane moved to another session while it was read: what was read is not about it.
         if (panes.get(terminalId) !== pane) continue
@@ -323,21 +436,31 @@ export function createRelayMain(deps: RelayMainDeps) {
           pane.reported = pane.probe.compactions
           const at = pane.probe.lastCompactAt
           if (at !== null && at >= pane.since) {
-            const t: RelayContextTrigger = { terminalId, sessionId: pane.sessionId, context: got.context, compacted: true }
-            out.push(t)
-            try { deps.send?.('relay:context', t) } catch { /* the window is gone */ }
-            await log({ event: 'compacted', terminalId, sessionId: pane.sessionId, context: got.context })
+            // RELAYFIX (1.65.2): a session starts one relay per compaction. A manual /compact and every auto-compact count,
+            // but a second pane on the same transcript, or this one named again, does not start it a second time.
+            const count = pane.probe.compactions
+            if (count > (compactFired.get(pane.sessionId) ?? 0)) {
+              compactFired.set(pane.sessionId, count)
+              if (compactFired.size > CONTEXT_FIRED_KEPT) compactFired.delete(compactFired.keys().next().value as string)
+              const t: RelayContextTrigger = { terminalId, sessionId: pane.sessionId, context: got.context, compacted: true }
+              out.push(t)
+              try { deps.send?.('relay:context', t) } catch { /* the window is gone */ }
+              await log({ event: 'compacted', terminalId, sessionId: pane.sessionId, context: got.context })
+            }
             continue
           }
         }
         if (fired.has(pane.sessionId) || !contextTriggered(got)) continue
         fired.add(pane.sessionId)
+        firedNew = true
         if (fired.size > CONTEXT_FIRED_KEPT) fired.delete(fired.values().next().value as string)
         const t: RelayContextTrigger = { terminalId, sessionId: pane.sessionId, context: got.context }
         out.push(t)
         try { deps.send?.('relay:context', t) } catch { /* the window is gone */ }
         await log({ event: 'context', ...t })
       }
+      // RELAYFIX (1.65.2): written in the background, once per check however many sessions started a relay in it.
+      if (firedNew) void saveFired()
       return out
     },
 
@@ -353,8 +476,15 @@ export function createRelayMain(deps: RelayMainDeps) {
       return () => clearInterval(h)
     },
 
+    /** RELAYFIX (1.65.2): drops the pending notes, claims and half-written files a crash left, older than a note's life. */
+    sweepStale(): Promise<number> {
+      return sweepPending(deps.dir, now())
+    },
+
     /** The IPC the renderer's relay uses. */
     register(ipc: { handle: (channel: string, fn: (e: unknown, ...a: unknown[]) => unknown) => void }): void {
+      // Once, when main starts: nothing from before this run is waiting for a session any more.
+      void main.sweepStale().catch(() => { /* a sweep only */ })
       ipc.handle('relay:ready', (_e, accountId, terminalId) => main.ready(accountId, terminalId))
       ipc.handle('relay:busy', (_e, terminalId) => main.busy(String(terminalId)))
       ipc.handle('relay:write', (_e, terminalId, oldSessionId, askedAt) => main.write(String(terminalId), oldSessionId, Number(askedAt)))
