@@ -204,10 +204,13 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
       opts.appPath ?? path.resolve('out/main/index.js'),
       `--user-data-dir=${userDataDir}`,
       // Software GL (SwiftShader), so a runner with no GPU still gets a WebGL context; or, for noWebGL, no GPU
-      // and no software fallback, as on a machine without WebGL.
+      // and no software fallback, as on a machine without WebGL. The hardware proof (npm run perf:world, plan
+      // Task 20) sets TERMPOLIS_PERF_HW=1 to draw on the machine's own GPU: no switch at all.
       ...(opts.noWebGL
         ? ['--disable-gpu', '--disable-software-rasterizer']
-        : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']),
+        : process.env.TERMPOLIS_PERF_HW === '1'
+          ? []
+          : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']),
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
       ...(opts.extraArgs ?? []),
     ],
