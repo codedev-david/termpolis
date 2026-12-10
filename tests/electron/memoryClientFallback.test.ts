@@ -434,7 +434,7 @@ describe('unavailable — the client retries in the background on a capped expon
     expect(s.last().posted.some((m) => m.kind === 'call' && m.fn === 'memoryCount')).toBe(true)
     // It came up after the app's own warm-up, so the client warms it (RESP fix-1 F-2).
     const warmed = s.last().posted.flatMap((m) => (m.kind === 'call' ? [m.fn] : []))
-    expect(warmed).toEqual(expect.arrayContaining(['warmProbeEmbeddings', 'routerWarm']))
+    expect(warmed).toEqual(expect.arrayContaining(['warmProbeEmbeddings', 'routerWarm', 'warmRerank']))
 
     await vi.advanceTimersByTimeAsync(60 * 60_000) // an hour
     expect(s.attempts()).toBe(3)                   // the retry loop is over

@@ -403,6 +403,7 @@ const MEMC = vi.hoisted(() => ({
   memoryLessons: vi.fn(() => []),
   memoryPruneCodePath: vi.fn(),
   warmProbeEmbeddings: vi.fn(async () => true),
+  warmRerank: vi.fn(async () => true),
   compactSelfShard: vi.fn(async () => ({ compacted: false, before: 0, after: 0 })),
   setMemoryScrubber: vi.fn(),
   weaveCandidates: vi.fn(() => []),

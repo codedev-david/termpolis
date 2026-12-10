@@ -109,6 +109,7 @@ const M = vi.hoisted(() => ({
   memoryWrite: vi.fn(async (input: Record<string, unknown>) => ({ id: `mem-${String(input?.content ?? '').length}` })),
   memoryLink: vi.fn(async () => ({ ok: true })),
   warmProbeEmbeddings: vi.fn(async () => true),
+  warmRerank: vi.fn(async () => true),
   compactSelfShard: vi.fn(async () => ({ compacted: false, before: 0, after: 0 })),
   // swarm
   updateTask: vi.fn<(...a: unknown[]) => unknown>(() => undefined),
@@ -290,6 +291,7 @@ const MEMC = vi.hoisted(() => ({
   memoryLessons: vi.fn(() => []),
   memoryPruneCodePath: vi.fn(),
   warmProbeEmbeddings: M.warmProbeEmbeddings,
+  warmRerank: M.warmRerank,
   compactSelfShard: M.compactSelfShard,
   setMemoryScrubber: M.setMemoryScrubber,
   weaveCandidates: vi.fn(() => []),

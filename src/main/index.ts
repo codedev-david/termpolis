@@ -333,7 +333,7 @@ import {
   startMemoryHost, announceMemoryHostStart, setMemoryHostSpawner, createMemoryHostTransport, stopMemoryHost, memoryHostMode, memoryHostPid, onMemoryChanged,
   graphStats, graphRelationStats,
   memoryWrite, memorySearch, memoryRelated, memoryLink, memoryGraphQuery, memoryFeedback, memoryList, memoryCount, memoryClear, memoryKnownHashes, edgeKeysIncident, memoryStats, memoryDashboardStats, memoryGraphSample, memoryRecentActivity, embeddingsReady, memorySourceById, memoryDelete, consolidationCandidates, consolidationSimOf,
-  memoryPatchProjects, normalizeProjectSlug, memoryLessons, memoryPruneCodePath, warmProbeEmbeddings, compactSelfShard,
+  memoryPatchProjects, normalizeProjectSlug, memoryLessons, memoryPruneCodePath, warmProbeEmbeddings, warmRerank, compactSelfShard,
   entrySimMatrix,
   setMemoryScrubber,
   weaveCandidates, weaveNeighboursBatch, memorySupersedePass, memoryReleaseSupersedes, memoryActivity, backfillCodeRefs, symbolHistory, memoryArchive, searchArchive,
@@ -356,6 +356,7 @@ import { setSafeStorage } from './secureKeyStore'
 import { isInTranscriptRoot, runConversationIngest } from './conversationIngest'
 import { configureConversationIngest, getIngestRuntime, makeDrainRun, passResult } from './ingestRuntime'
 import { noteTyping, whenTypingQuiet } from './typingQuiet'
+import { runLaunchWarmup } from './launchWarmup' // OF-25: the models load once the launch settles and typing pauses
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
@@ -5766,8 +5767,6 @@ async function semanticPoolOptions(
     }).then((m) => {
       // Say which side is serving. An in-process fallback is a real regression in launch latency and
       // typing lag, so it must never be silent — this is the line that tells us the child died.
-      // Embed the router's examples now, so the first message's decision is as quick as the rest.
-      if (m === 'host' || m === 'inproc') void Promise.resolve(app.getPath('userData')).then((d) => routerWarm(d)).catch(() => false)
       if (m === 'host') console.log(`[termpolis][memory] brain is OFF the main thread (mode=${m})`)
       else if (m === 'unstarted') { /* the app quit before the host came up: nothing to report */ }
       else if (m === 'unavailable') console.warn(`[termpolis][memory] UNAVAILABLE — the brain could not start and its store is too large to load on the main thread; retrying in the background (mode=${m})`)
@@ -5792,11 +5791,18 @@ async function semanticPoolOptions(
       return scan
     })
     initCodeGraph(app.getPath('userData'), { rebuild: rebuildInBackground, defer: true }) // native code graph: lists the persisted graphs; they load after the first paint
-    // Warm the embedder shortly after startup so the FIRST recall isn't a cold model-load spike (was
-    // ~2.8 s in the field). Since v1.26.0 the embedder lives in the memory utilityProcess, so the load
-    // is OFF the main thread — it can no longer stall first keystrokes and needn't wait the old ~20 s;
-    // warming it early makes recall fast from the first query instead of paying the cold load then.
-    setTimeout(() => { warmProbeEmbeddings().catch(() => {}) }, 2500)
+    // Warm the models before their first use, so the first recall isn't a cold model-load spike (was ~2.8 s in the
+    // field), the first message's route is as quick as the rest, and the first search's re-read finds its model loaded.
+    // Off the main thread (the memory utilityProcess), but not free: one to two busy cores for a few seconds, which on a
+    // 4-core machine slowed the echo of the first keys typed after launch (OF-25). So it waits for the launch to settle
+    // and for a pause in typing (launchWarmup.ts); calls made before then load their model themselves. Calls queue on
+    // the host's handshake, so this does not wait for the host; one whose host is unavailable fails and is logged.
+    const launchedAt = Date.now()
+    void runLaunchWarmup([
+      { name: 'embedder', run: () => warmProbeEmbeddings() },
+      { name: 'router seeds', run: () => routerWarm(app.getPath('userData')) },
+      { name: 're-reader', run: () => warmRerank() },
+    ], launchedAt, { log: (line) => console.log(line) }) // console: the app log captures it, and an e2e run's output shows it
     // agy run homes a crash or a quit mid-run left in the temp folder. Async and late, off the startup path;
     // sweepStaleAgyHomes never throws.
     setTimeout(() => { void sweepStaleAgyHomes(AGY_HOME_STALE_MS) }, 30_000)

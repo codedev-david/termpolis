@@ -255,6 +255,7 @@ vi.mock('../../src/main/memoryClient', () => ({
   memoryLessons: vi.fn(async () => []),
   memoryPruneCodePath: vi.fn(async () => 0),
   warmProbeEmbeddings: vi.fn(async () => true),
+  warmRerank: vi.fn(async () => true),
   compactSelfShard: vi.fn(async () => ({ compacted: false, before: 0, after: 0 })),
   weaveCandidates: vi.fn(async () => []),
   weaveNeighbours: vi.fn(async () => []),
