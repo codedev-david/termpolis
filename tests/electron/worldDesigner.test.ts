@@ -227,14 +227,19 @@ describe('a draft never hangs before its agent runs (DSN-F1)', () => {
     expect(log.mock.calls.map((c) => String(c[0])).some((l) => /^\[lumopolis\] design draft draft:t2: the design folder ran out after \d+ ms \(limit 40 ms\)$/.test(l))).toBe(true)
   })
 
-  it('a cancel while the run environment hangs ends the draft at once', async () => {
-    const { designer, execFn } = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: never, prepTimeoutMs: 60_000 })
+  it('a cancel while the run environment hangs ends the draft at once, never logged as a run environment that failed', async () => {
+    const log = vi.fn()
+    const runEnv = vi.fn(() => never<{ env: Record<string, string> }>())
+    const { designer, execFn } = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv, prepTimeoutMs: 60_000, log })
     const p = failure(designer.draft('A shop', 'draft:t3'))
-    await vi.waitFor(() => expect(designer.cancel('draft:t3')).toBe(true))
+    // The cancel lands once the run environment is asked, not while the folder is made.
+    await vi.waitFor(() => expect(runEnv).toHaveBeenCalled())
+    expect(designer.cancel('draft:t3')).toBe(true)
     const began = Date.now()
     expect(await p).toBe(DESIGN_REPLACED)
     expect(Date.now() - began).toBeLessThan(5_000)
     expect(execFn).not.toHaveBeenCalled()
+    expect(log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('run environment failed'))).toEqual([])
   })
 
   it('a cancel while the design folder hangs ends the draft at once, before the run environment is asked', async () => {

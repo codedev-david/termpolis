@@ -803,6 +803,9 @@ describe('DesignStart', () => {
       mount()
       fireEvent.change(box(), { target: { value: 'A shop' } })
       fireEvent.click(screen.getByRole('button', { name: 'Design it' }))
+      // Cleared once the read answers, long before it would have run out.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(vi.getTimerCount()).toBe(0)
       await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_SETTINGS_WAIT_MS * 3) })
       // The agent's own run is main's to time: the dialog still drafts, with no error.
       expect(screen.getByRole('status').textContent).toBe('Drafting your design…')

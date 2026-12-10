@@ -4,7 +4,7 @@
 // an import's included (D12-3); a write that can replay takes an op id this session issued, and what the session tracks of
 // refusals and pending adds is bounded (D12-4); a compiled save refused to keep notes from before is told to the pane (N12-1).
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -12,7 +12,7 @@ import {
   answerAnnotationIntent, createAnnotationStore, nextAnnotationOp, trackedAnnotationOps, withAnnotations,
   type AnnotationStoreDeps
 } from '../../src/main/world/annotations'
-import { createWorldStore, type StoreTx, type WorldStore } from '../../src/main/world/worldStore'
+import { createWorldStore, worldFileName, type StoreTx, type WorldStore } from '../../src/main/world/worldStore'
 import { createWorldGatewayTransport, type WorldGatewayClient } from '../../src/main/world/worldGatewayTransport'
 import { createWorldHost } from '../../src/main/world/worldHost'
 import type { WorldHostResponse } from '../../src/main/world/worldHost'
@@ -179,6 +179,72 @@ describe('DSN R12 (D12-2, Codex R11 MED): a project save replaces only the snaps
     const loaded = (await store.load(doc.projectKey)) as WorldDoc
     await store.save(loaded)
     expect(await keptOf(dir, notes, doc.projectKey, id)).toEqual({ held: ['legacy'], file: [] })
+  }))
+
+  it('a save that finds such a snapshot moves its notes, saves again, and lands', () => sandbox(async (dir) => {
+    const doc = world()
+    const id = doc.buildings[0].id
+    await createWorldStore(dir).save(withNotes(doc, id, []))
+    const notes = createAnnotationStore(dir)
+    const store = withAnnotations(createWorldStore(dir), notes)
+    const loaded = (await store.load(doc.projectKey)) as WorldDoc
+    await createWorldStore(dir).save(withNotes(doc, id, [agent('late')]))
+    await store.save(loaded)
+    expect(await keptOf(dir, notes, doc.projectKey, id)).toEqual({ held: ['late'], file: [] })
+  }))
+
+  it('a snapshot of the size and modified time the load saw is still read before the save replaces it', () => sandbox(async (dir) => {
+    const doc = world()
+    const id = doc.buildings[0].id
+    const file = join(dir, 'world', worldFileName(doc.projectKey))
+    const at = new Date(1_700_000_000_000)
+    await createWorldStore(dir).save(withNotes(doc, id, [agent('legacy')]))
+    await utimes(file, at, at)
+    const before = await stat(file)
+    const notes = createAnnotationStore(dir)
+    const store = withAnnotations(createWorldStore(dir), notes)
+    const loaded = (await store.load(doc.projectKey)) as WorldDoc
+    // Another note of the same length, given the same modified time: the size and time this store saw, other notes.
+    await createWorldStore(dir).save(withNotes(doc, id, [agent('latest')]))
+    await utimes(file, at, at)
+    const after = await stat(file)
+    expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs])
+    await store.save(loaded)
+    const kept = await keptOf(dir, notes, doc.projectKey, id)
+    expect({ ...kept, held: [...kept.held].sort() }).toEqual({ held: ['latest', 'legacy'], file: [] })
+  }))
+
+  it('a move that adds nothing to a marked key writes nothing', () => sandbox(async (dir) => {
+    let writes = 0
+    const notes = createAnnotationStore(dir, { writeFileAtomic: async (file, text, write) => { writes++; await write(file, text) } })
+    await notes.addMissing('p1', { b1: [agent('legacy')] })
+    const marked = writes
+    expect(marked).toBeGreaterThan(0)
+    await notes.addMissing('p1', { b1: [agent('legacy')] })
+    await notes.addMissing('p1', {})
+    expect(writes).toBe(marked)
+    expect(await notes.listStrict('p1')).toMatchObject({ migrated: true, byItem: { b1: [{ text: 'legacy' }] } })
+  }))
+
+  it('remembers the notes of its newest 8 moved snapshots: an older one that comes back is moved again', () => sandbox(async (dir) => {
+    const doc = world()
+    const id = doc.buildings[0].id
+    const notes = createAnnotationStore(dir)
+    const asked: string[] = []
+    const counted = { ...notes, addMissing: async (key: string, byItem: Record<string, Claim[]>, tx?: StoreTx): Promise<void> => {
+      asked.push(...(texts(byItem[id]) ?? []))
+      await notes.addMissing(key, byItem, tx)
+    } }
+    const store = withAnnotations(createWorldStore(dir), counted)
+    const put = async (n: number): Promise<void> => {
+      await createWorldStore(dir).save(withNotes(doc, id, [agent(`note ${n}`)]))
+      await store.load(doc.projectKey)
+    }
+    for (let n = 0; n <= 8; n++) await put(n)
+    // Notes 1 to 8 are the newest 8: note 1 is not moved again, note 0 is.
+    await put(1)
+    await put(0)
+    expect(asked).toEqual(['note 0', 'note 1', 'note 2', 'note 3', 'note 4', 'note 5', 'note 6', 'note 7', 'note 8', 'note 0'])
   }))
 })
 

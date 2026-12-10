@@ -1,0 +1,528 @@
+[
+ {
+  "id": "d12-1-fold-back",
+  "file": "src/main/world/annotations.ts",
+  "find": "      return join(await realpath(at), ...rest)",
+  "replace": "      return (process.platform === 'win32' || process.platform === 'darwin' ? join(await realpath(at), ...rest).toLowerCase() : join(await realpath(at), ...rest))",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-1"
+  ]
+ },
+ {
+  "id": "d12-2-store-no-replaces-check",
+  "file": "src/main/world/worldStore.ts",
+  "find": "if (replaces !== undefined && !replaces(view ? upgradeSavedWords(view.doc) : null)) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-2"
+  ]
+ },
+ {
+  "id": "d12-2-store-no-throw",
+  "file": "src/main/world/worldStore.ts",
+  "find": "    if (changed) throw Object.assign(",
+  "replace": "    if (false) throw Object.assign(",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-2"
+  ]
+ },
+ {
+  "id": "d12-2-store-skip-read-unchanged",
+  "file": "src/main/world/worldStore.ts",
+  "find": "if (replaces === undefined && same(await look(file), seen.get(name))) return true",
+  "replace": "if (same(await look(file), seen.get(name))) return true",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-2"
+  ]
+ },
+ {
+  "id": "d12-2-save-replaces-anything",
+  "file": "src/main/world/annotations.ts",
+  "find": "const replaces = (onDisk: WorldDoc | null): boolean => onDisk === null || covered(key, snapshotNotes(onDisk))",
+  "replace": "const replaces = (onDisk: WorldDoc | null): boolean => true",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-2"
+  ]
+ },
+ {
+  "id": "d12-2-save-no-retry",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (codeOf(err) !== SNAPSHOT_CHANGED || tries === MAX_SAVE_TRIES) throw err",
+  "replace": "throw err",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-2"
+  ]
+ },
+ {
+  "id": "d12-2-addmissing-project-skips-marked",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (stored.migrated && design) return",
+  "replace": "if (stored.migrated) return",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-2"
+  ]
+ },
+ {
+  "id": "d12-2-addmissing-marked-writes-anyway",
+  "file": "src/main/world/annotations.ts",
+  "find": "        if (stored.migrated && !added) return\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts"
+  ],
+  "expect": "survived"
+ },
+ {
+  "id": "d12-2-moved-unbounded",
+  "file": "src/main/world/annotations.ts",
+  "find": "      if (set.size <= MAX_MOVED_SNAPSHOTS) break",
+  "replace": "      break",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts"
+  ]
+ },
+ {
+  "id": "d12-2-warn-every-time",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (!warned.has(key)) console.warn(",
+  "replace": "console.warn(",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "Opus R12 nit 1"
+  ]
+ },
+ {
+  "id": "d12-2-warn-never-reset",
+  "file": "src/main/world/annotations.ts",
+  "find": "      markMoved(key, legacy)\n      warned.delete(key)",
+  "replace": "      markMoved(key, legacy)",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "Opus R12 nit 1"
+  ]
+ },
+ {
+  "id": "d12-2-strict-raw-error",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (strict) throw Object.assign(new Error(NOTES_NOT_MOVED_MESSAGE), { code: 'NOTES_NOT_MOVED' })",
+  "replace": "if (strict) throw err",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "Opus R12 nit 1"
+  ]
+ },
+ {
+  "id": "d12-3-blank-is-note",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (clean === null || clean.text.trim() === '' || isCompiledClaim({ ...clean, text: clean.text.trim() })) return null",
+  "replace": "if (clean === null || isCompiledClaim({ ...clean, text: clean.text.trim() })) return null",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-3"
+  ]
+ },
+ {
+  "id": "d12-3-shape-untrimmed",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (clean === null || clean.text.trim() === '' || isCompiledClaim({ ...clean, text: clean.text.trim() })) return null",
+  "replace": "if (clean === null || clean.text.trim() === '' || isCompiledClaim(clean)) return null",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-3"
+  ]
+ },
+ {
+  "id": "d12-3-refusal-blank-words",
+  "file": "src/main/world/annotations.ts",
+  "find": "  return clean === null || clean.text.trim() === '' ? 'annotation needs text, a state and evidence' : COMPILED_NOTE_MESSAGE",
+  "replace": "  return clean === null ? 'annotation needs text, a state and evidence' : COMPILED_NOTE_MESSAGE",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-3"
+  ]
+ },
+ {
+  "id": "d12-3-addinto-cleanclaim",
+  "file": "src/main/world/annotations.ts",
+  "find": "for (const claim of list.map(cleanNote)) {",
+  "replace": "for (const claim of list.map(cleanClaim)) {",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-3"
+  ]
+ },
+ {
+  "id": "d12-3-import-not-refused",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (refused !== undefined) throw new Error(noteRefusal(refused))",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-3"
+  ]
+ },
+ {
+  "id": "d12-3-snapshot-takes-any",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (!isCompiledClaim(c) && cleanNote(c) !== null && !isPerson(c)",
+  "replace": "if (!isCompiledClaim(c) && !isPerson(c)",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-2"
+  ]
+ },
+ {
+  "id": "d12-3-ipc-no-validator",
+  "file": "src/main/world/ipc.ts",
+  "find": "const claim = typeof text === 'string' ? cleanNote({ text: text.trim(), state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }) : null",
+  "replace": "const claim = typeof text === 'string' ? ({ text: text.trim(), state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }) : null",
+  "tests": [
+   "tests/electron/worldIpc.test.ts",
+   "-t",
+   "blank or non-string text"
+  ]
+ },
+ {
+  "id": "d12-3-gateway-no-validator",
+  "file": "src/main/world/worldGatewayTransport.ts",
+  "find": "if (cleanNote(claim) === null) fail(noteRefusal(claim))",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-3"
+  ]
+ },
+ {
+  "id": "d12-4-no-session-open",
+  "file": "src/main/world/annotations.ts",
+  "find": "  return unsettledOps.has(op) ? 'open' : 'refused'",
+  "replace": "  return unsettledOps.has(op) || !/^[0-9a-f-]{36}:/.test(op) ? 'open' : 'refused'",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-4"
+  ]
+ },
+ {
+  "id": "d12-4-pending-unbounded",
+  "file": "src/main/world/annotations.ts",
+  "find": "    if (pendingOps.size <= MAX_PENDING_OPS) break",
+  "replace": "    break",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-4"
+  ]
+ },
+ {
+  "id": "d12-4-landed-no-cap",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (c.notes.pending.some((p) => p.op === c.asked)) holdPending(c.asked)",
+  "replace": "if (c.notes.pending.some((p) => p.op === c.asked)) pendingOps.add(c.asked)",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-4"
+  ]
+ },
+ {
+  "id": "d12-4-evicted-pending-stays-open",
+  "file": "src/main/world/annotations.ts",
+  "find": "    if (pendingOps.size <= MAX_PENDING_OPS) break\n    pendingOps.delete(old)\n    unsettledOps.delete(old)",
+  "replace": "    if (pendingOps.size <= MAX_PENDING_OPS) break\n    pendingOps.delete(old)",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "D12-4"
+  ]
+ },
+ {
+  "id": "d12-5-liststrict-off-chain",
+  "file": "src/main/world/annotations.ts",
+  "find": "const { stored, moved } = await (owner === undefined ? queued(read) : onChain(owner, read))",
+  "replace": "const { stored, moved } = await (owner === undefined ? queued(read) : read())",
+  "tests": [
+   "tests/electron/worldAnnotationsR9Static.test.ts"
+  ]
+ },
+ {
+  "id": "d12-5-reading-off-chain",
+  "file": "src/main/world/annotations.ts",
+  "find": "      return onChain(owner, () => within(owner.tx, work, owner, true))",
+  "replace": "      return within(owner.tx, work, owner, true)",
+  "tests": [
+   "tests/electron/worldAnnotationsR9Static.test.ts"
+  ]
+ },
+ {
+  "id": "d12-5-dedupe-ignores-lookup",
+  "file": "src/main/world/annotations.ts",
+  "find": "if (!wasMoved && before.visible().some((c) => claimKey(c) === mine)) {",
+  "replace": "if (!wasMoved && (before.visible().some((c) => claimKey(c) === mine), false)) {",
+  "tests": [
+   "tests/electron/worldAnnotationsR9Static.test.ts"
+  ]
+ },
+ {
+  "id": "d12-5-holds-ignored",
+  "file": "src/main/world/annotations.ts",
+  "find": "    const fresh = list.filter((c) => !have.holds(c))",
+  "replace": "    const fresh = list.filter((c) => (have.holds(c), true))",
+  "tests": [
+   "tests/electron/worldAnnotationsR9Static.test.ts"
+  ]
+ },
+ {
+  "id": "n12-1-host-no-notice",
+  "file": "src/main/world/worldHost.ts",
+  "find": "=== 'NOTES_NOT_MOVED' && e instanceof Error) post({ kind: 'updated', projectKey: key, notice: e.message })",
+  "replace": "=== 'NOTES_NOT_MOVED' && e instanceof Error) void 0",
+  "tests": [
+   "tests/electron/worldAnnotationsR12.test.ts",
+   "-t",
+   "told to the pane"
+  ]
+ },
+ {
+  "id": "n12-1-client-drops-notice",
+  "file": "src/main/world/worldClient.ts",
+  "find": "          ...(typeof m.notice === 'string' ? { notice: m.notice } : {})",
+  "replace": "          ...({})",
+  "tests": [
+   "tests/electron/worldClient.test.ts",
+   "-t",
+   "fix round 1, I2"
+  ]
+ },
+ {
+  "id": "n12-1-pane-ignores-notice",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "      if (typeof e.notice === 'string') {",
+  "replace": "      if (false) {",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "-t",
+   "carrying a notice"
+  ]
+ },
+ {
+  "id": "f1-no-deadline",
+  "file": "src/main/world/designer.ts",
+  "find": "const timer = setTimeout(() => finish({ kind: 'ran out' }), ms)",
+  "replace": "const timer = setTimeout(() => undefined, ms)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-no-cancel-listener",
+  "file": "src/main/world/designer.ts",
+  "find": "signal.addEventListener('abort', stop, { once: true })",
+  "replace": "void stop",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-no-precheck",
+  "file": "src/main/world/designer.ts",
+  "find": "if (signal.aborted) { resolve({ kind: 'stopped' }); return }",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-step-throw-sync",
+  "file": "src/main/world/designer.ts",
+  "find": "try { started = start() } catch (err) { started = Promise.reject(err) }",
+  "replace": "started = start()",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-folder-stopped",
+  "file": "src/main/world/designer.ts",
+  "find": "if (folder.kind === 'stopped') throw new DesignFailure(DESIGN_REPLACED)",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-folder-ranout-continues",
+  "file": "src/main/world/designer.ts",
+  "find": "if (folder.kind !== 'ok') throw new DesignFailure(DESIGN_SAVE_FAILED)",
+  "replace": "if (folder.kind === 'failed') throw new DesignFailure(DESIGN_SAVE_FAILED)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-folder-failed-continues",
+  "file": "src/main/world/designer.ts",
+  "find": "if (folder.kind !== 'ok') throw new DesignFailure(DESIGN_SAVE_FAILED)",
+  "replace": "if (folder.kind === 'ran out') throw new DesignFailure(DESIGN_SAVE_FAILED)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts"
+  ]
+ },
+ {
+  "id": "f1-env-stopped",
+  "file": "src/main/world/designer.ts",
+  "find": "if (env.kind === 'stopped') throw new DesignFailure(DESIGN_REPLACED)",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-env-ranout-direct",
+  "file": "src/main/world/designer.ts",
+  "find": "        say(`the run environment ran out after ${Date.now() - began} ms (limit ${prepMs} ms)`)\n        throw new DesignFailure(DESIGN_AGENT_FAILED)",
+  "replace": "        say(`the run environment ran out after ${Date.now() - began} ms (limit ${prepMs} ms)`)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-env-value-dropped",
+  "file": "src/main/world/designer.ts",
+  "find": "        route = env.value\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-prep-past-run",
+  "file": "src/shared/world/draftTimes.ts",
+  "find": "export const DEFAULT_DESIGN_PREP_TIMEOUT_MS = 15_000",
+  "replace": "export const DEFAULT_DESIGN_PREP_TIMEOUT_MS = 90_000",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "deadline well inside"
+  ]
+ },
+ {
+  "id": "f1-log-stderr",
+  "file": "src/main/world/designer.ts",
+  "find": "failed, code ${res.code}",
+  "replace": "${res.error}",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-log-description",
+  "file": "src/main/world/designer.ts",
+  "find": "say(`request in (${description.length} characters)`)",
+  "replace": "say(`request in (${description})`)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-log-failed",
+  "file": "src/main/world/designer.ts",
+  "find": "say(`failed: ${err instanceof DesignFailure ? err.message : 'an unexpected error'}`)",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-ui-no-deadline",
+  "file": "src/renderer/src/components/World/DesignStart.tsx",
+  "find": "timer = setTimeout(() => reject(new Error('the settings read ran out')), DRAFT_SETTINGS_WAIT_MS)",
+  "replace": "timer = undefined",
+  "tests": [
+   "tests/renderer/world/WorldHome.test.tsx",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-ui-timer-kept",
+  "file": "src/renderer/src/components/World/DesignStart.tsx",
+  "find": ".finally(() => clearTimeout(timer))",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldHome.test.tsx",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-ui-cancel-sent",
+  "file": "src/renderer/src/components/World/DesignStart.tsx",
+  "find": "(current.current === key ? window.termpolis.worldDesignDraft(description, key, model) : null)",
+  "replace": "window.termpolis.worldDesignDraft(description, key, model)",
+  "tests": [
+   "tests/renderer/world/WorldHome.test.tsx",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-ui-error-dropped",
+  "file": "src/renderer/src/components/World/DesignStart.tsx",
+  "find": "      () => done(DRAFT_UNREACHABLE),\n    )\n  }",
+  "replace": "      () => undefined,\n    )\n  }",
+  "tests": [
+   "tests/renderer/world/WorldHome.test.tsx",
+   "-t",
+   "DSN-F1"
+  ]
+ }
+]
