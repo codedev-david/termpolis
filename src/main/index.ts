@@ -5802,7 +5802,7 @@ async function semanticPoolOptions(
       { name: 'embedder', run: () => warmProbeEmbeddings() },
       { name: 'router seeds', run: () => routerWarm(app.getPath('userData')) },
       { name: 're-reader', run: () => warmRerank() },
-    ], launchedAt, { log: (line) => console.log(line) }) // console: the app log captures it, and an e2e run's output shows it
+    ], launchedAt, { log: (line) => console.log(`${line} (app up ${Math.round(process.uptime() * 1000)} ms)`) }) // to the app log (app.log in userData)
     // agy run homes a crash or a quit mid-run left in the temp folder. Async and late, off the startup path;
     // sweepStaleAgyHomes never throws.
     setTimeout(() => { void sweepStaleAgyHomes(AGY_HOME_STALE_MS) }, 30_000)
