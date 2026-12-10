@@ -349,7 +349,7 @@ export interface ThreeRenderer {
   /** Starts a frame-time window for the e2e harness (look spec §6.1): the counted gaps from now on. */
   perfBegin(): void
   /** Ends the window perfBegin started, and gives its frame times (no frames when none was started). */
-  perfEnd(): FrameStats
+  perfEnd(): PerfWindow
   /**
    * Builds `next` off the scene, a slice at a time, while the world shown stays drawn and picked (DRAG-RESID option C),
    * compiles its shaders, then calls `ready`: the draw() of the same world after it swaps the built world in whole and
@@ -649,6 +649,14 @@ export const DROPPED_FRAME_MS = 25
 /** Frames not counted after a wake, a resize, a tier change or a restore (look spec §5.1). */
 const SAMPLER_SKIP_FRAMES = 5
 /** The frame times drawnCounts reports (look spec §6.1); createWorldViewer adds whether the tier is chosen for you. */
+/**
+ * A frame of a perf window that used something for the first time (perfEnd): a shader program three built for it, or a
+ * texture it sent to the GPU. Each is work the frame did on top of drawing, and drawn in software a program costs from
+ * 100 ms to over a second. `programs` names each built one by its material's type and the head of three's key for it.
+ */
+export interface FirstUse { frame: number; renderMs: number; programs: string[]; textures: number }
+/** A perf window's frame times, its first uses, and the frame its worst gap led into (null with no frames). */
+export interface PerfWindow extends FrameStats { firstUses: FirstUse[]; worstFrame: number | null }
 export interface RendererPerf extends FrameStats {
   tier: TierName
   drops: number
@@ -1363,6 +1371,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const sampler = createFrameSampler()
   /** The counted gaps since perfBegin, or null with no window open. */
   let bench: number[] | null = null
+  /** The window's first uses, and the frame its worst gap so far led into (perfEnd). */
+  let firstUses: FirstUse[] = []
+  let worstFrame: number | null = null
+  let worstGap = 0
   let lastFrameAt = 0
   let chained = false
   /** Counted frames that missed a 60 Hz frame (a gap over DROPPED_FRAME_MS). */
@@ -5182,7 +5194,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const counted = sampler.add(gap, chained)
     if (counted) {
       if (gap > DROPPED_FRAME_MS) drops++
-      bench?.push(gap)
+      if (bench) {
+        // The gap is the frame before's time: it leads into the frame drawn next (frameNo + 1).
+        if (bench.length === 0 || gap > worstGap) {
+          worstGap = gap
+          worstFrame = frameNo + 1
+        }
+        bench.push(gap)
+      }
     }
     chained = true
     const woken = changed
@@ -5427,8 +5446,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (namesMoved) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
     batchFrame()
     renderer.info.reset()
+    const progs = (renderer.info as unknown as { programs: Array<{ type: string; cacheKey: string }> }).programs
+    const hadProgs = progs.length
+    const hadTex = renderer.info.memory.textures
+    const renderAt = performance.now()
     if (composer) composer.render()
     else renderer.render(scene, camera)
+    if (bench && (progs.length > hadProgs || renderer.info.memory.textures > hadTex)) {
+      const built = progs.slice(hadProgs).map((p) => `${p.type}:${p.cacheKey.split(',')[0]}`)
+      firstUses.push({ frame: frameNo, renderMs: performance.now() - renderAt, programs: built, textures: renderer.info.memory.textures - hadTex })
+    }
     freeRetired()
     presented++
     drawnPos.copy(camera.position)
@@ -5894,12 +5921,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     perf: () => perfNow(),
     perfBegin: () => {
       bench = []
+      firstUses = []
+      worstFrame = null
       resizeWorstMs = 0 // a window's resizes are its own: the longest since it began
       resizeCount = 0
     },
     perfEnd: () => {
-      const st = frameStats(bench ?? [])
+      const st = { ...frameStats(bench ?? []), firstUses, worstFrame }
       bench = null
+      firstUses = []
+      worstFrame = null
       return st
     },
     setPaused(p) { named('setPaused', () => setPaused(p)) },

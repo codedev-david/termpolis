@@ -1926,17 +1926,57 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     boxCanvas(r.canvas, 800, 600)
     r.draw(smallCity(), smallText(), false)
     h.frames.run(20)
-    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0 })
+    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], worstFrame: null })
     r.perfBegin()
     h.frames.run(9)
     h.frames.step(30)
-    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30 })
+    // The 30 ms gap leads into the frame just drawn: the worst frame.
+    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30, firstUses: [], worstFrame: r.drawnCounts().frames })
     // perf() is drawnCounts().perf, read alone.
     expect(r.perf()).toEqual(r.drawnCounts().perf)
     expect(r.perf().tier).toBe('high')
     expect(r.perf().frames).toBeGreaterThan(0)
     h.frames.run(5)
     expect(r.perfEnd().frames).toBe(0)
+    r.dispose()
+  })
+
+  it('perfEnd lists the frames of the window that built a shader program or sent a texture, and what each built', () => {
+    gpu.gpuName = GEFORCE
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    const fake = rendererOf()
+    // Built before the window: not listed.
+    fake.info.programs.push({ type: 'MeshStandardMaterial', cacheKey: 'standard,x' })
+    h.frames.run(20)
+    r.perfBegin()
+    h.frames.run(3)
+    let once = true
+    gpu.onRender = (g) => {
+      if (!once) return
+      once = false
+      g.info.programs.push({ type: 'SpriteMaterial', cacheKey: 'sprite,highp,1' }, { type: 'ShaderMaterial', cacheKey: '7,8,highp' })
+      g.info.memory.textures++
+    }
+    h.frames.step()
+    const built = r.drawnCounts().frames
+    gpu.onRender = (g) => { g.info.memory.textures++ } // a texture alone is a first use too
+    h.frames.step()
+    gpu.onRender = null
+    h.frames.run(3)
+    const w = r.perfEnd()
+    expect(w.firstUses).toEqual([
+      { frame: built, renderMs: expect.any(Number), programs: ['SpriteMaterial:sprite', 'ShaderMaterial:7'], textures: 1 },
+      { frame: built + 1, renderMs: expect.any(Number), programs: [], textures: 1 },
+    ])
+    // A frame drawn with no window open lists nothing, and the next window starts empty.
+    gpu.onRender = (g) => { g.info.programs.push({ type: 'LineBasicMaterial', cacheKey: 'basic' }) }
+    h.frames.step()
+    gpu.onRender = null
+    r.perfBegin()
+    h.frames.run(3)
+    expect(r.perfEnd().firstUses).toEqual([])
     r.dispose()
   })
 

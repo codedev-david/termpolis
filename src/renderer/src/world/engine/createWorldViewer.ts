@@ -15,8 +15,8 @@ import { renderFallback } from './fallback2d'
 import { neighbours } from './interaction'
 import { buildSceneModel, DEFAULT_LAYERS, type LayerState } from './sceneModel'
 import type { SlabSignals } from './slabSignals'
-import { createThreeRenderer, type MotionState, type PresentedFrame, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer, type WakeNote } from './threeRenderer'
-import { frameStats, type FrameStats } from './frameSampler'
+import { createThreeRenderer, type MotionState, type PerfWindow, type PresentedFrame, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer, type WakeNote } from './threeRenderer'
+import { frameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
 import { DEFAULT_THEME, normalizeTheme, THEMES, type ThemeName, type SlabBlend, PALETTES } from './themes'
@@ -124,7 +124,7 @@ export interface WorldViewer {
   /** Starts a frame-time window for the e2e harness (__worldPerf.begin, look spec §6.1). Nothing in 2D. */
   perfBegin(): void
   /** Ends the window perfBegin started and gives its frame times (none in 2D, or with no window started). */
-  perfEnd(): FrameStats
+  perfEnd(): PerfWindow
   /** The project's display name changed: the 2D map's heading and the 3D map's text alternative follow. */
   setTitle(title: string): void
   /** Removes every listener and frees the renderer. Later calls to load() are ignored. */
@@ -1463,7 +1463,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     perfBegin() {
       r3?.perfBegin()
     },
-    perfEnd: () => (r3 ? r3.perfEnd() : frameStats([])),
+    perfEnd: () => (r3 ? r3.perfEnd() : { ...frameStats([]), firstUses: [], worstFrame: null }),
     setTitle(t) {
       if (disposed || t === title) return
       title = t

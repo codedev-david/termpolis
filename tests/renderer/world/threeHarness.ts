@@ -63,6 +63,8 @@ export const gpu = {
   /** The renderer's context: WebGL 2 (capabilities.isWebGL2), and the WebGL extensions it has (extensions.has). */
   webgl2: true,
   glExtensions: new Set<string>(),
+  /** Called at each render (a program built, a texture sent: what a first use does in a frame). */
+  onRender: null as ((r: FakeWebGLRenderer) => void) | null,
   reset(): void {
     gpu.renderers.length = 0
     gpu.composers.length = 0
@@ -78,6 +80,7 @@ export const gpu = {
     gpu.fences = { on: false, signalAfter: 0, made: [], live: new Set() }
     gpu.webgl2 = true
     gpu.glExtensions = new Set()
+    gpu.onRender = null
   },
 }
 
@@ -113,6 +116,8 @@ export class FakeWebGLRenderer {
     autoReset: true,
     render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 },
     memory: { geometries: 0, textures: 0 },
+    /** As three.js's, the programs built and not yet freed (gpu.onRender adds to them as a frame would). */
+    programs: [] as Array<{ type: string; cacheKey: string }>,
     reset: (): void => { this.info.render.calls = 0 },
   }
   toneMapping = 0
@@ -161,6 +166,7 @@ export class FakeWebGLRenderer {
     const calls = drawables(scene)
     this.info.render.calls += calls
     this.renders.push({ scene, camera, calls })
+    gpu.onRender?.(this)
   }
   dispose(): void {
     this.disposed++
