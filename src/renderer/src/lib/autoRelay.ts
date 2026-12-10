@@ -94,8 +94,6 @@ export interface RelayResume { id: string; oldSessionId: string; askedAt: number
 export interface RelayApi {
   /** With a pane, also whether main follows that pane's Claude transcript ('not-watching' when not). */
   relayReady?: (accountId?: string, terminalId?: string) => Promise<RelayReady>
-  /** The pane's standing check (checkRelayWatch): the same answer as relayReady with a pane. */
-  relayWatch?: (accountId: string | undefined, terminalId: string) => Promise<RelayReady>
   relayBusy?: (terminalId: string) => Promise<RelayProbe>
   relayPrepare?: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => Promise<RelayPrepareResult>
   /** 1.64.1: the handoff note, written in the background (main's relayWrite.ts). */
@@ -148,12 +146,7 @@ const CONTROL = /[\x00-\x1f\x7f]/g
 const READY_TEXT: Record<string, string> = {
   'not-connected': "Claude Code isn't connected to Termpolis on this account, so a new session couldn't get the handoff note.",
   'no-hook': "Termpolis's memory hook isn't in this Claude profile, so a new session couldn't get the handoff note.",
-  'not-watching': "Termpolis can't see this Claude session's transcript, so it can't tell when Claude is at a clean point.",
 }
-
-/** When a Claude pane is first asked whether main follows its transcript, and how often after that (T4 run 6). */
-export const WATCH_FIRST_MS = 60_000
-export const WATCH_EVERY_MS = 30_000
 
 const PREPARE_TEXT: Record<string, string> = {
   'no-note': "Termpolis couldn't find the handoff note Claude wrote",
@@ -285,6 +278,9 @@ export async function runAutoRelay(d: AutoRelayDeps): Promise<AutoRelayOutcome> 
   // A new relay also needs main to follow this pane's transcript, or it could never tell a clean point (T4 run 6).
   // Retry after the quit and Go back's relaunch ask the profile only: the old session is gone, the new one not yet named.
   const ready = await safe(() => d.resume ? api.relayReady!(d.accountId) : api.relayReady!(d.accountId, d.terminalId))
+  // A pane main does not follow can never relay, and says nothing: that is no failure of the user's, and no
+  // message of ours helps them (David, 2026-12-10). The relay simply does not start there.
+  if (ready && !ready.ok && ready.reason === 'not-watching') return 'not-ready'
   if (!ready || !ready.ok) {
     d.view({ phase: 'not-ready', reason: (ready && READY_TEXT[ready.reason]) ?? "Termpolis couldn't check this Claude profile for its memory hook." })
     return 'not-ready'
@@ -605,9 +601,6 @@ const remote = new Map<string, number>()
 /** A relay that failed on an unanswered question, still watched for the late answer: one per terminal. */
 interface LateWatch { nonce: string; resume: RelayResume; stop: () => void; restart: () => void }
 const lateWatches = new Map<string, LateWatch>()
-/** The not-watching notice checkRelayWatch put on a terminal's badge, and the terminals whose notice the user closed. */
-const watchNotices = new Map<string, RelayView>()
-const watchDismissed = new Set<string>()
 
 function show(terminalId: string, v: RelayView | null): void {
   if (v) views.set(terminalId, v)
@@ -633,40 +626,8 @@ const FINAL_PHASES: ReadonlySet<RelayView['phase']> = new Set(['not-ready', 'don
 export function clearRelayView(terminalId: string): void {
   const v = views.get(terminalId)
   if (!running.has(terminalId) || (v && FINAL_PHASES.has(v.phase))) {
-    if (v && v === watchNotices.get(terminalId)) watchDismissed.add(terminalId)
     show(terminalId, null)
   }
-}
-
-/**
- * A Claude pane that main does not follow says so on its badge, before any relay is due: with the transcript unseen,
- * no relay can ever start there, and that must not look like all is well (T4 run 6). Only 'not-watching' is shown;
- * the profile's own reasons wait for a relay, as before. The notice never covers or clears another view, stays
- * closed once its x is pressed until the pane is followed again, and nothing is asked while a relay runs.
- */
-export async function checkRelayWatch(terminalId: string, accountId: string | undefined, api: RelayApi): Promise<void> {
-  if (!api.relayWatch || running.has(terminalId)) return
-  const r = await safe(() => api.relayWatch!(accountId, terminalId))
-  if (!r || running.has(terminalId)) return
-  const mine = watchNotices.get(terminalId)
-  if (r.ok) {
-    if (mine && views.get(terminalId) === mine) show(terminalId, null)
-    watchNotices.delete(terminalId)
-    watchDismissed.delete(terminalId)
-    return
-  }
-  if (r.reason !== 'not-watching' || views.has(terminalId) || watchDismissed.has(terminalId)) return
-  const v: RelayView = { phase: 'not-ready', reason: READY_TEXT['not-watching'] }
-  watchNotices.set(terminalId, v)
-  show(terminalId, v)
-}
-
-/** Claude left the pane: its not-watching notice, if still shown, goes with it, and a later Claude is asked afresh. */
-export function endRelayWatch(terminalId: string): void {
-  const mine = watchNotices.get(terminalId)
-  if (mine && views.get(terminalId) === mine) show(terminalId, null)
-  watchNotices.delete(terminalId)
-  watchDismissed.delete(terminalId)
 }
 
 export function relayRunning(terminalId: string): boolean {
@@ -856,5 +817,5 @@ export function relayWatchingLate(terminalId: string): boolean {
 /** Tests only. */
 export function resetAutoRelayForTests(): void {
   for (const w of [...lateWatches.values()]) w.stop()
-  views.clear(); listeners.clear(); running.clear(); cancels.clear(); keys.clear(); remote.clear(); lateWatches.clear(); watchNotices.clear(); watchDismissed.clear()
+  views.clear(); listeners.clear(); running.clear(); cancels.clear(); keys.clear(); remote.clear(); lateWatches.clear()
 }

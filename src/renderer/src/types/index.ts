@@ -748,8 +748,6 @@ export interface TermpolisAPI {
   memoryPreparePrimerFile: (query: string, cwd?: string, accountId?: string) => Promise<IpcResponse<{ file: string | null; count: number }>>
   /** AUTORELAY (1.63.6): the automatic fresh session. Optional: a test's stub may leave them out, and then no relay runs. */
   relayReady?: (accountId?: string, terminalId?: string) => Promise<RelayReady>
-  /** The pane's standing check behind its not-watching notice (lib/autoRelay.ts checkRelayWatch). */
-  relayWatch?: (accountId: string | undefined, terminalId: string) => Promise<RelayReady>
   relayBusy?: (terminalId: string) => Promise<RelayProbe>
   relayPrepare?: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => Promise<RelayPrepareResult>
   /** 1.64.1: writes the handoff note in the background and makes it pending; nothing is typed into the pane. */

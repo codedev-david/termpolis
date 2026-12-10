@@ -309,8 +309,6 @@ const api: TermpolisAPI = {
   // AUTORELAY (1.63.6): the automatic fresh session (main/relayMain.ts).
   // With a pane: also whether main follows that pane's Claude transcript (T4 run 6).
   relayReady: (accountId?: string, terminalId?: string) => terminalId === undefined ? ipcRenderer.invoke('relay:ready', accountId) : ipcRenderer.invoke('relay:ready', accountId, terminalId),
-  // The pane's standing check behind its not-watching notice: the same question, always for a pane.
-  relayWatch: (accountId: string | undefined, terminalId: string) => ipcRenderer.invoke('relay:ready', accountId, terminalId),
   relayBusy: (terminalId: string) => ipcRenderer.invoke('relay:busy', terminalId),
   relayPrepare: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => ipcRenderer.invoke('relay:prepare', terminalId, memoryId, oldSessionId, askedAt),
   relayWrite: (terminalId: string, oldSessionId: string, askedAt: number) => ipcRenderer.invoke('relay:write', terminalId, oldSessionId, askedAt),
