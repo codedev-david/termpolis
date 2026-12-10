@@ -165,6 +165,59 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   expect(await page.evaluate(() => typeof (window as unknown as EchoWin).__termpolis_cursor_prefix?.()),
     'the text up to the cursor can be read').toBe('string')
 
+  // OF25-DIAG (never lands): passive stamps around the burst. Main: each typed letter's terminal:write arrival, each
+  // terminal:data send to the page, every process's CPU (getAppMetrics) and the whole machine's busy share every 100 ms.
+  // Page: long animation frames and the keydowns' event timing. All times are epoch ms (timeOrigin + now()).
+  await app.evaluate(({ app: eapp, ipcMain, BrowserWindow }) => {
+    const clock = (): number => performance.timeOrigin + performance.now()
+    const s = { writes: [] as number[], out: [] as [number, number][], cpu: [] as [number, string][], stop: () => {} }
+    ;(globalThis as unknown as { __of25: typeof s }).__of25 = s
+    const onWrite = (_e: unknown, p: { data?: unknown }): void => { if (typeof p?.data === 'string' && /^[a-z]$/.test(p.data)) s.writes.push(clock()) }
+    ipcMain.on('terminal:write', onWrite)
+    const wc = BrowserWindow.getAllWindows()[0].webContents
+    const send = wc.send
+    wc.send = function (channel: string, ...args: unknown[]) {
+      if (channel === 'terminal:data' && typeof args[1] === 'string') s.out.push([clock(), (args[1] as string).length])
+      return send.call(this, channel, ...args)
+    }
+    type Cpu = { times: { user: number; nice: number; sys: number; idle: number; irq: number } }
+    const os = (process as unknown as { getBuiltinModule?: (m: string) => { cpus: () => Cpu[] } | undefined }).getBuiltinModule?.('os')
+    const ticks = (): [number, number] => (os ? os.cpus() : []).reduce<[number, number]>((a, c) => { const t = c.times; return [a[0] + t.idle, a[1] + t.user + t.nice + t.sys + t.idle + t.irq] }, [0, 0])
+    let prev = ticks()
+    eapp.getAppMetrics()
+    const timer = setInterval(() => {
+      const now = ticks()
+      const total = now[1] - prev[1]
+      const machine = os && total > 0 ? 100 * (1 - (now[0] - prev[0]) / total) * os.cpus().length : -1
+      prev = now
+      const per = eapp.getAppMetrics().map((m) => `${m.type}${m.name ? ':' + m.name : ''}=${m.cpu.percentCPUUsage.toFixed(0)}`).join(',')
+      s.cpu.push([clock(), `machine=${machine.toFixed(0)},${per}`])
+    }, 100)
+    s.stop = () => { clearInterval(timer); ipcMain.removeListener('terminal:write', onWrite); wc.send = send }
+  })
+  await page.evaluate(() => {
+    const d = { loaf: [] as number[][], evt: [] as number[][], stop: () => {} }
+    ;(window as unknown as { __of25: typeof d }).__of25 = d
+    const obs: PerformanceObserver[] = []
+    try {
+      const o = new PerformanceObserver((list) => {
+        for (const e of list.getEntries() as unknown as { startTime: number; duration: number; renderStart: number; blockingDuration?: number }[]) {
+          d.loaf.push([e.startTime, e.duration, e.renderStart ? e.startTime + e.duration - e.renderStart : 0, e.blockingDuration ?? -1])
+        }
+      })
+      o.observe({ type: 'long-animation-frame', buffered: false }); obs.push(o)
+    } catch { /* no LoAF here */ }
+    try {
+      const o = new PerformanceObserver((list) => {
+        for (const e of list.getEntries() as unknown as { name: string; startTime: number; processingStart: number; processingEnd: number; duration: number }[]) {
+          if (e.name === 'keydown') d.evt.push([e.startTime, e.processingStart - e.startTime, e.processingEnd - e.processingStart, e.duration])
+        }
+      })
+      o.observe({ type: 'event', durationThreshold: 16, buffered: false } as PerformanceObserverInit); obs.push(o)
+    } catch { /* no event timing here */ }
+    d.stop = () => { for (const o of obs) o.disconnect() }
+  })
+
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
   // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the text up to the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
@@ -240,6 +293,29 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
   await keyDump('done')
+  {
+    // OF25-DIAG: every time in the page's own ms (main's epoch stamps minus the page's timeOrigin), as the KEYS line.
+    const pd = await page.evaluate(() => {
+      const d = (window as unknown as { __of25: { loaf: number[][]; evt: number[][]; stop: () => void } }).__of25
+      d.stop()
+      return { origin: performance.timeOrigin, loaf: d.loaf, evt: d.evt, cores: navigator.hardwareConcurrency }
+    })
+    const md = await app.evaluate(() => {
+      const s = (globalThis as unknown as { __of25: { writes: number[]; out: [number, number][]; cpu: [number, string][]; stop: () => void } }).__of25
+      s.stop()
+      return { writes: s.writes, out: s.out, cpu: s.cpu }
+    })
+    const rel = (t: number): number => Math.round((t - pd.origin) * 10) / 10
+    const r1 = (x: number): number => Math.round(x * 10) / 10
+    console.log(`[typing while the probe is pending] OF25DIAG ${JSON.stringify({
+      cores: pd.cores,
+      writes: md.writes.map(rel),
+      out: md.out.map(([t, n]) => [rel(t), n]),
+      cpu: md.cpu.map(([t, v]) => [rel(t), v]),
+      loaf: pd.loaf.map((x) => x.map(r1)),
+      evt: pd.evt.map((x) => x.map(r1)),
+    })}`)
+  }
   await page.keyboard.press('Enter')
   if (home) {
     // The shell saves the line typed to the scratch history: the run used the seeded file, not the user's own.
