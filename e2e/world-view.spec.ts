@@ -31,6 +31,8 @@ import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure, rendererLog } from './helpers/rendererLog'
+import { execFile as psExecFile } from 'child_process'
+import psOs from 'os'
 
 attachRendererLogOnFailure()
 
@@ -88,7 +90,7 @@ type PsSample = { t: number; took: number; rows: Map<number, PsRow>; idle: numbe
 let psSampler: { samples: PsSample[]; start: string; stop: () => Promise<string> } | null = null
 const psRun = (args: string[]): Promise<string> =>
   new Promise((resolve) => {
-    ;(require('child_process') as typeof import('child_process')).execFile('ps', args, { encoding: 'utf8', timeout: 2_000, maxBuffer: 8 << 20 }, (e, out) => resolve(e ? `ps error ${String(e).split('\n')[0]}` : out))
+    psExecFile('ps', args, { encoding: 'utf8', timeout: 2_000, maxBuffer: 8 << 20 }, (e, out) => resolve(e ? `ps error ${String(e).split('\n')[0]}` : out))
   })
 const psCpuSeconds = (s: string): number => s.split(':').reduce((a, x) => a * 60 + Number(x), 0)
 const psParse = (out: string): Map<number, PsRow> => {
@@ -100,7 +102,7 @@ const psParse = (out: string): Map<number, PsRow> => {
   return m
 }
 const machineTicks = (): [number, number] =>
-  (require('os') as typeof import('os')).cpus().reduce<[number, number]>((a, c) => { const t = c.times; return [a[0] + t.idle, a[1] + t.user + t.nice + t.sys + t.idle + t.irq] }, [0, 0])
+  psOs.cpus().reduce<[number, number]>((a, c) => { const t = c.times; return [a[0] + t.idle, a[1] + t.user + t.nice + t.sys + t.idle + t.irq] }, [0, 0])
 // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
 test.beforeEach(async ({}, testInfo) => {
   psSampler = null
@@ -147,7 +149,7 @@ test.afterEach(async ({}, testInfo) => {
     const runs = got.runs.map((r) => [got.origin + r.start, got.origin + (r.end || r.start)] as [number, number])
     let appPid = -1
     try { appPid = app?.process()?.pid ?? -1 } catch { appPid = -1 }
-    const cores = (require('os') as typeof import('os')).cpus().length
+    const cores = psOs.cpus().length
     const s = sampler.samples
     // The app's process tree (by ppid, from every sample) and this Playwright worker.
     const parent = new Map<number, number>()
