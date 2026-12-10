@@ -1611,7 +1611,7 @@ describe('TerminalPane', () => {
     const OLD = 'a1b2c3d4-0000-4000-8000-000000000001'
     const NONCE = 'N0nce' + 'a'.repeat(27)
     const CLEAN = { known: true, sessionId: OLD, context: 150_000, turnEnded: true, queued: 0, live: [], busy: false, firstCalls: [], lastCalls: [] }
-    const RELAY_CALLS = ['relayReady', 'relayWatch', 'relayBusy', 'relayPrepare', 'relayWrite', 'relayReceipt', 'relayCancel', 'relayKeep'] as const
+    const RELAY_CALLS = ['relayReady', 'relayBusy', 'relayPrepare', 'relayWrite', 'relayReceipt', 'relayCancel', 'relayKeep'] as const
     function relayApi(over: Record<string, unknown> = {}) {
       const api = {
         relayReady: vi.fn(async (_accountId?: string) => ({ ok: true })),
@@ -2136,72 +2136,16 @@ describe('TerminalPane', () => {
       expect(mockWriteToTerminal).not.toHaveBeenCalled()
     })
 
-    // T4 run 6: a Claude pane whose transcript main does not follow could never relay. Its badge says so a minute in,
-    // and the pane goes on being asked every 30 s while Claude is in it, so the notice goes once main follows it.
-    const NOT_WATCHING = { ok: false, reason: 'not-watching' }
-    const WATCH_TEXT = "No automatic fresh session. Termpolis can't see this Claude session's transcript, so it can't tell when Claude is at a clean point."
-    it('a Claude pane main does not follow says so on its badge a minute in, asked for this pane, until main follows it', async () => {
+    // David, 2026-12-10: a Claude pane main does not follow says nothing. No standing check, no badge, no asking.
+    it('a Claude pane shows no relay notice and asks main nothing while it is only sitting there', async () => {
       vi.useFakeTimers()
-      let answer: unknown = NOT_WATCHING
-      const watch = vi.fn(async (_a: string | undefined, _t: string) => answer)
-      const api = relayApi({ relayWatch: watch })
+      const api = relayApi()
       withClaudeTerminal(`${FLAGS} --model opus`)
-      const view = render(<TerminalPane {...defaultProps} />)
-      await tick(59_999)
-      expect(watch).not.toHaveBeenCalled()
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      await tick(1)
-      expect(watch.mock.calls).toEqual([[undefined, 'term-1']])
-      expect(relayPhase()).toBe('not-ready')
-      expect(relayText()).toBe(WATCH_TEXT)
-      await tick(30_000)
-      expect(watch).toHaveBeenCalledTimes(2)
-      answer = { ok: true }
-      await tick(30_000)
-      expect(watch).toHaveBeenCalledTimes(3)
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      // Still asked while Claude is here; never once the pane is gone.
-      answer = NOT_WATCHING
-      await tick(30_000)
-      expect(relayText()).toBe(WATCH_TEXT)
-      view.unmount()
-      await tick(120_000)
-      expect(watch).toHaveBeenCalledTimes(4)
-      expect(api.relayReady).not.toHaveBeenCalled()
-      expect(mockWriteToTerminal).not.toHaveBeenCalled()
-    })
-
-    it.each([
-      ['a swarm pane', () => withClaudeTerminal(`${FLAGS} --model opus`, { terminals: [{ id: 'term-1', isSwarm: true, agentCommand: `${FLAGS} --model opus` }] })],
-      ['a conductor pane', () => withClaudeTerminal(`${FLAGS} --model opus`, { terminals: [{ id: 'term-1', isSwarm: false, isConductor: true, agentCommand: `${FLAGS} --model opus` }] })],
-      ['Automatic fresh session off', () => { setAutoRelayOn(false); withClaudeTerminal(`${FLAGS} --model opus`) }],
-      ['a pane not running Claude', () => withClaudeTerminal(undefined)],
-    ])('%s is never asked and shows no notice', async (_kind, setup) => {
-      vi.useFakeTimers()
-      const watch = vi.fn(async () => NOT_WATCHING)
-      relayApi({ relayWatch: watch })
-      setup()
       render(<TerminalPane {...defaultProps} />)
       await tick(150_000)
-      expect(watch).not.toHaveBeenCalled()
+      expect(api.relayReady).not.toHaveBeenCalled()
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-    })
-
-    it('a Claude typed by hand is asked about with no account named, whatever account the pane was launched on', async () => {
-      const { useAgentDetection } = await import('../../src/renderer/src/hooks/useAgentDetection')
-      vi.useFakeTimers()
-      const watch = vi.fn(async (_a: string | undefined, _t: string) => NOT_WATCHING)
-      relayApi({ relayWatch: watch })
-      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: { name: 'Claude Code', icon: 'fa-solid fa-robot', color: '#D97706' } })
-      try {
-        withClaudeTerminal(undefined, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: undefined, agentAccountId: 'work' }] })
-        render(<TerminalPane {...defaultProps} />)
-        typeLine(FLAGS)
-        await tick(60_000)
-        expect(watch.mock.calls).toEqual([[undefined, 'term-1']])
-      } finally {
-        ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
-      }
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
     })
 
     it('up click records a misroute and switches through the picker', async () => {
