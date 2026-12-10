@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, SOFTWARE_LOOP_HOLD_MS, SOFTWARE_LOOP_HOLD_FRAMES, SOFTWARE_LOOP_RESUME_MS, SOFTWARE_LOOP_PROBE_MS, softwareProbeGap, SOFTWARE_FENCE_MAX_MS, LOOP_PACE, softwareLoopPace, type LoopPace, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio, groundTurns, poseMoved, POSE_STILL, stillWatch, TURN_STILL, ZOOM_STILL } from '../../../src/renderer/src/world/engine/viewMath'
+import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, SOFTWARE_LOOP_HOLD_MS, SOFTWARE_LOOP_HOLD_FRAMES, SOFTWARE_LOOP_RESUME_MS, SOFTWARE_LOOP_PROBE_MS, softwareProbeGap, TYPING_YIELD_MS, SOFTWARE_FENCE_MAX_MS, LOOP_PACE, softwareLoopPace, type LoopPace, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio, groundTurns, poseMoved, POSE_STILL, stillWatch, TURN_STILL, ZOOM_STILL } from '../../../src/renderer/src/world/engine/viewMath'
 
 /** Where a point lands in the picture (-1..1 each way) for a camera at target + dir * dist. */
 function project(p: V3, target: V3, dir: V3, dist: number, fov: number, aspect: number): [number, number] {
@@ -848,6 +848,12 @@ describe('softwareRenderer', () => {
 
   /** The pace after these frames' costs, from LOOP_PACE. */
   const paceAfter = (costs: number[], from: LoopPace = LOOP_PACE): LoopPace => costs.reduce(softwareLoopPace, from)
+
+  it('yields to keys typed outside the view for TYPING_YIELD_MS: over five times the slowest echo measured, under a probe interval', () => {
+    expect(TYPING_YIELD_MS).toBe(500)
+    expect(TYPING_YIELD_MS).toBeGreaterThan(5 * 92.3) // FIX3 windows' slowest echo with the world drawing
+    expect(TYPING_YIELD_MS).toBeLessThan(SOFTWARE_LOOP_PROBE_MS)
+  })
 
   it('probes a held, idle view each SOFTWARE_LOOP_PROBE_MS, or further apart where its frame would take more than the share', () => {
     expect(SOFTWARE_LOOP_PROBE_MS).toBe(5000)

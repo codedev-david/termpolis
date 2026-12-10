@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
 import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_PROBE_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
+import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_PROBE_MS, SOFTWARE_LOOP_SHARE, TYPING_YIELD_MS, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
@@ -883,6 +883,85 @@ describe('threeRenderer drawn in software', () => {
       expect(settle(h.frames)).toBeLessThan(2000)
       expect(frames(r)).toBeGreaterThan(n)
       expect(vi.getTimerCount()).toBe(1)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // LEAD 2026-12-10 (T20-FIX3 windows: typing p95 65.5 ms over the 50 ms bar, the echo waiting on the world's frames):
+  // drawn in software, a key typed outside the view yields the GPU process to the page for TYPING_YIELD_MS.
+  it('drawn in software, keys typed outside the view hold every frame but a change\'s, and the loop goes on TYPING_YIELD_MS after the last key', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      gpu.gpuName = SWIFTSHADER
+      gpu.fences.on = true
+      gpu.fences.signalAfter = 40 // cheap: the looping motions run
+      const r = idle(DEFAULT_OPTS)
+      framesAndTimers(1000)
+      expect(r.motionState().loopsHeld).toBe(false)
+      expect(h.frames.pending()).toBe(1) // looping
+      const key = (): void => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true })) }
+      // Keys each 100 ms for a second: no frame is drawn, and the motions stand where they were.
+      key()
+      framesAndTimers(48) // the frame already asked for sees the key
+      const n = frames(r)
+      const ring = r.motionState().ringAngle
+      for (let k = 0; k < 10; k++) {
+        key()
+        framesAndTimers(100)
+      }
+      expect(frames(r)).toBe(n)
+      expect(r.motionState().ringAngle).toBe(ring)
+      // A change under the keys is drawn (once its fence is read), and the loop yields again after it.
+      key()
+      r.setHovered('a')
+      framesAndTimers(96)
+      const changed = frames(r)
+      expect(changed).toBeGreaterThan(n)
+      key()
+      framesAndTimers(200)
+      expect(frames(r)).toBe(changed)
+      // The keys stop: TYPING_YIELD_MS after the last one the motions move on from where they stood.
+      framesAndTimers(TYPING_YIELD_MS - 300)
+      expect(frames(r)).toBe(changed)
+      framesAndTimers(400)
+      expect(frames(r)).toBeGreaterThan(changed)
+      expect(r.motionState().ringAngle).toBeGreaterThan(ring)
+      expect(h.frames.pending()).toBe(1)
+      r.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keys typed in the view itself, or drawn on a GPU, yield nothing: the looping motions run on', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      gpu.gpuName = SWIFTSHADER
+      gpu.fences.on = true
+      gpu.fences.signalAfter = 40
+      let r = idle(DEFAULT_OPTS)
+      framesAndTimers(500)
+      let n = frames(r)
+      for (let k = 0; k < 5; k++) {
+        h.host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true })) // a key of the view's own
+        framesAndTimers(100)
+      }
+      expect(frames(r)).toBeGreaterThan(n)
+      r.dispose()
+      gpu.gpuName = GEFORCE
+      gpu.fences.on = false
+      h.host.remove()
+      h.host = makeHost(800, 600)
+      r = idle(DEFAULT_OPTS)
+      n = frames(r)
+      for (let k = 0; k < 5; k++) {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+        framesAndTimers(100)
+      }
+      expect(frames(r) - n).toBeGreaterThan(20) // every screen frame
       r.dispose()
     } finally {
       vi.useRealTimers()
