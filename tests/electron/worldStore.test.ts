@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorldDoc } from '../../src/shared/world/types'
-import { createWorldStore, LABEL_MAX_AGE_MS, pruneLabelCache, WORLD_READ_FAILED, WorldReadError, worldFileName } from '../../src/main/world/worldStore'
+import { createWorldStore, LABEL_MAX_AGE_MS, pruneLabelCache, WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError, WorldSavedByNewerError, worldFileName } from '../../src/main/world/worldStore'
 import { STAGE_CACHE_VERSION } from '../../src/main/world/stageCache'
 import { edgeId } from '../../src/main/world/group'
 
@@ -584,7 +584,7 @@ describe('worldStore and a world written by a newer Termpolis (C13)', () => {
     await writeFile(file(), text)
     const shown = await store.load('demo')
     expect([shown?.savedByNewer, shown?.buildings[0].techLabel, shown?.edges[0].tech]).toEqual([true, 'Message port', ['Message port']])
-    await store.save({ ...portWorld(), generatedAt: 5, savedByNewer: true })
+    await store.save({ ...portWorld(), generatedAt: 5, savedByNewer: true }, { compiled: true })
     const own = await store.load('demo')
     expect([own?.generatedAt, own?.savedByNewer, own?.buildings[0].techLabel, own?.edges[0].tech]).toEqual([5, true, 'Message port', ['Message port']])
     expect(await readFile(file(), 'utf8')).toBe(text)
@@ -599,7 +599,7 @@ describe('worldStore and a world written by a newer Termpolis (C13)', () => {
     expect(shown).toEqual({ ...doc(), futureField: { kept: true }, version: 1, savedByNewer: true })
     // what this version compiles is kept in memory only, and the doc handed back says so
     const compiled: WorldDoc = { ...doc(), generatedAt: 5, savedByNewer: true }
-    await store.save(compiled)
+    await store.save(compiled, { compiled: true })
     expect(compiled.savedByNewer).toBe(true)
     expect(await readFile(file(), 'utf8')).toBe(text)
     expect(await store.load('demo')).toEqual({ ...doc(), generatedAt: 5, savedByNewer: true })
@@ -609,13 +609,18 @@ describe('worldStore and a world written by a newer Termpolis (C13)', () => {
     expect(await readFile(file(), 'utf8')).toBe(text)
   })
 
+  it("a world a newer Termpolis saved is refused in the signed-off words, which the pane's note shares (copy row B7)", () => {
+    expect(WORLD_SAVED_BY_NEWER).toBe('This world was saved by a newer Termpolis, so this version shows a copy and leaves the saved one as it is. Update Termpolis to save changes to it.')
+    expect(new WorldSavedByNewerError().message).toBe(WORLD_SAVED_BY_NEWER)
+  })
+
   it('the copy in memory is not changed by what a caller does to a loaded or saved doc', async () => {
     const store = createWorldStore(dir)
     await mkdir(join(dir, 'world'), { recursive: true })
     await writeFile(file(), JSON.stringify(newer()))
     await store.load('demo')
     const saved: WorldDoc = { ...doc(), generatedAt: 6 }
-    await store.save(saved)
+    await store.save(saved, { compiled: true })
     saved.layout.positions = {}
     const first = await store.load('demo') as WorldDoc
     first.layout.positions = {}
@@ -628,7 +633,7 @@ describe('worldStore and a world written by a newer Termpolis (C13)', () => {
     const text = JSON.stringify({ version: 3, everything: 'different' })
     await writeFile(file(), text)
     expect(await store.load('demo')).toBeNull()
-    await store.save(doc())
+    await store.save(doc(), { compiled: true })
     expect(await readFile(file(), 'utf8')).toBe(text)
     expect(await store.load('demo')).toEqual({ ...doc(), savedByNewer: true })
     expect(await readdir(join(dir, 'world'))).toEqual(['demo.json'])
@@ -773,5 +778,416 @@ describe('worldStore stage cache', () => {
     const store = createWorldStore(dir)
     await expect(store.saveStages?.('demo', cache)).resolves.toBeUndefined()
     expect(await store.loadStages?.('demo')).toBeNull()
+  })
+})
+
+describe('a save looks at the file again just before it puts its copy in place (DSN Round 1, item 4)', () => {
+  const file = (): string => join(dir, 'world', 'demo.json')
+
+  it('a newer world written after the last load is not written over: the doc is marked and the temp file removed', async () => {
+    const store = createWorldStore(dir)
+    await store.save(doc())
+    const text = JSON.stringify({ ...doc(), version: 2, generatedAt: 9 })
+    await writeFile(file(), text)
+    const mine = { ...doc(), generatedAt: 3 }
+    await store.save(mine)
+    expect(mine.savedByNewer).toBe(true)
+    expect(await readFile(file(), 'utf8')).toBe(text)
+    expect(await readdir(join(dir, 'world'))).toEqual(['demo.json'])
+    // From then on the store knows: the file stays the newer one's, and it is what a load shows (DSN R2, F2: the refused
+    // copy is not kept in memory, so no change this version could not save turns up later in the session).
+    expect(await store.load('demo')).toMatchObject({ generatedAt: 9, savedByNewer: true })
+    await store.save({ ...doc(), generatedAt: 4 })
+    expect(await readFile(file(), 'utf8')).toBe(text)
+  })
+
+  it('a file that cannot be read just before the rename is not written over, and the save is refused', async () => {
+    let fail = false
+    const log = vi.fn()
+    const store = createWorldStore(dir, {
+      sleep: async () => undefined, log,
+      readFile: (async (f: string, enc: 'utf8') => { if (fail) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return readFile(f, enc) }) as never
+    })
+    await store.save(doc())
+    const before = await readFile(file(), 'utf8')
+    // Changed since the save (DSN R2, F4: an unchanged file is not read again).
+    const later = new Date(Date.now() + 60_000)
+    await utimes(file(), later, later)
+    fail = true
+    await expect(store.save({ ...doc(), generatedAt: 5 })).rejects.toBeInstanceOf(WorldReadError)
+    expect(await readFile(file(), 'utf8')).toBe(before)
+    expect(await readdir(join(dir, 'world'))).toEqual(['demo.json'])
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not be read before a save'))
+    // Refused, it forgets what the disk held: the next save loads first, and with the file readable again it writes.
+    fail = false
+    await store.save({ ...doc(), generatedAt: 6 })
+    expect(JSON.parse(await readFile(file(), 'utf8')).generatedAt).toBe(6)
+  })
+
+  it('a file removed since the last load is written again', async () => {
+    const store = createWorldStore(dir)
+    await store.save(doc())
+    await rm(file())
+    await store.save({ ...doc(), generatedAt: 7 })
+    expect(JSON.parse(await readFile(file(), 'utf8')).generatedAt).toBe(7)
+  })
+
+  describe('only a file changed since this store last read or wrote it is read again (DSN R2, F4)', () => {
+    /** Each read of the world file. */
+    const counting = (reads: string[]) => (async (f: string, enc: 'utf8') => { reads.push(f); return readFile(f, enc) }) as never
+    const newer = (): string => JSON.stringify({ ...doc(), version: 99 })
+
+    it('a recompile of a project world whose file is unchanged reads nothing', async () => {
+      const reads: string[] = []
+      const store = createWorldStore(dir, { readFile: counting(reads) })
+      await store.save(doc())
+      reads.length = 0
+      await store.save({ ...doc(), generatedAt: 2 })
+      await store.save({ ...doc(), generatedAt: 3 })
+      expect(reads.filter((f) => f === file())).toEqual([])
+      expect(JSON.parse(await readFile(file(), 'utf8')).generatedAt).toBe(3)
+      // Nor after a load: the load saw the file as it is.
+      expect(await store.load('demo')).toMatchObject({ generatedAt: 3 })
+      reads.length = 0
+      await store.save({ ...doc(), generatedAt: 4 })
+      expect(reads).toEqual([])
+      // A file another writer changed is what a load then sees: the save after that load reads nothing more either.
+      await writeFile(file(), JSON.stringify({ ...doc(), generatedAt: 12345 }))
+      expect(await store.load('demo')).toMatchObject({ generatedAt: 12345 })
+      reads.length = 0
+      await store.save({ ...doc(), generatedAt: 6 })
+      expect(reads).toEqual([])
+      expect(JSON.parse(await readFile(file(), 'utf8')).generatedAt).toBe(6)
+    })
+
+    it('a changed modified time is read, and a newer world there is kept', async () => {
+      // Every size the same, so only the time tells.
+      const store = createWorldStore(dir, { stat: (async (f: string) => ({ size: 0, mtimeMs: (await stat(f)).mtimeMs })) as never })
+      await store.save(doc())
+      await writeFile(file(), newer())
+      const later = new Date(Date.now() + 60_000)
+      await utimes(file(), later, later)
+      const mine = { ...doc(), generatedAt: 5 }
+      await store.save(mine)
+      expect(mine.savedByNewer).toBe(true)
+      expect(await readFile(file(), 'utf8')).toBe(newer())
+    })
+
+    it('a changed size is read though the modified time is the same, and a newer world there is kept', async () => {
+      const store = createWorldStore(dir, { stat: (async (f: string) => ({ size: (await stat(f)).size, mtimeMs: 0 })) as never })
+      await store.save(doc())
+      await writeFile(file(), newer())
+      const mine = { ...doc(), generatedAt: 5 }
+      await store.save(mine)
+      expect(mine.savedByNewer).toBe(true)
+      expect(await readFile(file(), 'utf8')).toBe(newer())
+    })
+
+    it('a file whose details cannot be looked up is read, and a newer world there is kept', async () => {
+      let fail = false
+      const store = createWorldStore(dir, { stat: (async (f: string) => { if (fail && f === file()) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); return stat(f) }) as never })
+      await store.save(doc())
+      fail = true
+      await writeFile(file(), newer())
+      const mine = { ...doc(), generatedAt: 5 }
+      await store.save(mine)
+      expect(mine.savedByNewer).toBe(true)
+      expect(await readFile(file(), 'utf8')).toBe(newer())
+    })
+
+    it('a temp copy whose details cannot be looked up leaves the next save to read the file', async () => {
+      const reads: string[] = []
+      const store = createWorldStore(dir, { readFile: counting(reads), stat: (async (f: string) => { if (f.endsWith('.tmp')) throw new Error('EPERM'); return stat(f) }) as never })
+      await store.save(doc())
+      reads.length = 0
+      await store.save({ ...doc(), generatedAt: 2 })
+      expect(reads).toEqual([file()])
+    })
+  })
+
+  describe('a load that finds a newer file while a save runs leaves the save to refuse (DSN R3-1)', () => {
+    const newer = (): string => JSON.stringify({ ...doc(), version: 99 })
+
+    it('a newer file written and loaded just before the save looks at it again is kept', async () => {
+      let store = null as unknown as ReturnType<typeof createWorldStore>
+      let armed = false
+      let shown = null as WorldDoc | null
+      // The save's look before its rename: a newer Termpolis writes the file and this one loads it, both inside that look.
+      store = createWorldStore(dir, {
+        stat: (async (f: string) => {
+          if (armed && f === file()) {
+            armed = false
+            await writeFile(file(), newer())
+            shown = await store.load('demo')
+          }
+          return stat(f)
+        }) as never
+      })
+      await store.save(doc())
+      armed = true
+      const mine = { ...doc(), generatedAt: 5 }
+      await store.save(mine)
+      expect(shown).toMatchObject({ savedByNewer: true })
+      expect(mine.savedByNewer).toBe(true)
+      expect(await readFile(file(), 'utf8')).toBe(newer())
+    })
+
+    it('a load that found a newer file is not taken as having read it: a later save reads the file again', async () => {
+      const reads: string[] = []
+      /** DSN R4 (Opus NIT 3): the store's own record of newer files, made to forget demo.json's for one save. */
+      class Forgetful extends Map<string, boolean> {
+        forget = false
+        override get(k: string): boolean | undefined {
+          const v = super.get(k)
+          return this.forget && k === 'demo.json' && v === true ? false : v
+        }
+      }
+      const known = new Forgetful()
+      const store = createWorldStore(dir, { newerOnDisk: known, readFile: (async (f: string, enc: 'utf8') => { reads.push(f); return readFile(f, enc) }) as never })
+      await store.save(doc())
+      await writeFile(file(), newer())
+      expect(await store.load('demo')).toMatchObject({ savedByNewer: true })
+      expect(known.get('demo.json')).toBe(true)
+      // Whatever this store remembers of that newer file, the save goes by the file: read here, it is kept.
+      known.forget = true
+      reads.length = 0
+      const mine = { ...doc(), generatedAt: 5 }
+      await store.save(mine)
+      known.forget = false
+      expect(reads).toEqual([file()])
+      expect(mine.savedByNewer).toBe(true)
+      expect(await readFile(file(), 'utf8')).toBe(newer())
+    })
+  })
+})
+
+describe('a save over a newer world never puts its copy in place unchecked, nor keeps a refused one (DSN R4)', () => {
+  const file = (): string => join(dir, 'world', 'demo.json')
+  const newer = (): string => JSON.stringify({ ...doc(), version: 99, generatedAt: 99, futureField: 'a later version' })
+  const busy = (): Error => Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+
+  it('a refused save is not kept in memory: the next load shows the newer file, as on disk (D4-2, Codex probe :26)', async () => {
+    const store = createWorldStore(dir)
+    await store.save(doc())
+    await writeFile(file(), newer())
+    expect(await store.load('demo')).toMatchObject({ generatedAt: 99, savedByNewer: true })
+    const mine = { ...doc(), generatedAt: 5 }
+    await store.save(mine)
+    expect(mine.savedByNewer).toBe(true)
+    expect(await store.load('demo')).toMatchObject({ generatedAt: 99, savedByNewer: true })
+    expect(await readFile(file(), 'utf8')).toBe(newer())
+  })
+
+  it("a compile's world over a newer world is kept in memory, and a refused save leaves it as it was (D4-2, DSN R5 T6; sign-off #16)", async () => {
+    const store = createWorldStore(dir)
+    await mkdir(join(dir, 'world'), { recursive: true })
+    await writeFile(file(), newer())
+    await store.load('demo')
+    const compiled = { ...doc(), generatedAt: 6 }
+    await store.save(compiled, { compiled: true })
+    expect(compiled.savedByNewer).toBe(true)
+    expect(await store.load('demo')).toMatchObject({ generatedAt: 6, savedByNewer: true })
+    const refused = { ...doc(), generatedAt: 7 }
+    await store.save(refused)
+    expect(refused.savedByNewer).toBe(true)
+    expect(await store.load('demo')).toMatchObject({ generatedAt: 6, savedByNewer: true })
+    expect(await readFile(file(), 'utf8')).toBe(newer())
+  })
+
+  it("a save refused just before its rename leaves the compile's copy in memory as it was too (DSN R5 T6; Codex R2 :81)", async () => {
+    const newerOnDisk = new Map<string, boolean>()
+    const store = createWorldStore(dir, { newerOnDisk })
+    await mkdir(join(dir, 'world'), { recursive: true })
+    await writeFile(file(), newer())
+    await store.load('demo')
+    await store.save({ ...doc(), generatedAt: 41 }, { compiled: true })
+    // The store's record says the file is its own again (a restart's first look, say), so the save goes as far as its rename,
+    // where it finds the newer file and is refused.
+    newerOnDisk.set('demo.json', false)
+    const refused = { ...doc(), generatedAt: 42 }
+    await store.save(refused)
+    expect(refused.savedByNewer).toBe(true)
+    expect(await readFile(file(), 'utf8')).toBe(newer())
+    expect(await store.load('demo')).toMatchObject({ generatedAt: 41, savedByNewer: true })
+  })
+
+  it('a load that finds a newer file while the save looks at its temp copy is not written over (D4-1, Codex probe :46)', async () => {
+    let store = null as unknown as ReturnType<typeof createWorldStore>
+    let armed = false
+    store = createWorldStore(dir, {
+      stat: (async (f: string) => {
+        if (armed && f.endsWith('.tmp')) {
+          armed = false
+          await writeFile(file(), newer())
+          await store.load('demo')
+        }
+        return stat(f)
+      }) as never
+    })
+    await store.save(doc())
+    armed = true
+    const mine = { ...doc(), generatedAt: 5 }
+    await store.save(mine)
+    expect(armed).toBe(false)
+    expect(mine.savedByNewer).toBe(true)
+    expect(await readFile(file(), 'utf8')).toBe(newer())
+    expect(await readdir(join(dir, 'world'))).toEqual(['demo.json'])
+  })
+
+  it('a newer file that lands while a rename waits out a held file is looked at again before the next try (D4-1, Codex probe :63)', async () => {
+    let held = false
+    const store = createWorldStore(dir, {
+      sleep: async () => undefined,
+      rename: (async (from: string, to: string) => {
+        if (held) {
+          held = false
+          await writeFile(file(), newer())
+          throw busy()
+        }
+        return rename(from, to)
+      }) as never
+    })
+    await store.save(doc())
+    held = true
+    const mine = { ...doc(), generatedAt: 5 }
+    await store.save(mine)
+    expect(held).toBe(false)
+    expect(mine.savedByNewer).toBe(true)
+    expect(await readFile(file(), 'utf8')).toBe(newer())
+    expect(await readdir(join(dir, 'world'))).toEqual(['demo.json'])
+  })
+
+  it('a load that finds a newer file while a rename waits out a held file stops the next try, though the file looks unchanged (D4-1)', async () => {
+    let store = null as unknown as ReturnType<typeof createWorldStore>
+    let held = false
+    let fixed = false
+    store = createWorldStore(dir, {
+      sleep: async () => undefined,
+      // The world file and its temp copies report one size and time, so the file looks unchanged: only the load can tell.
+      stat: (async (f: string) => (fixed && f.startsWith(file()) ? { size: 1, mtimeMs: 1 } : stat(f))) as never,
+      rename: (async (from: string, to: string) => {
+        if (held) {
+          held = false
+          await writeFile(file(), newer())
+          await store.load('demo')
+          throw busy()
+        }
+        return rename(from, to)
+      }) as never
+    })
+    fixed = true
+    await store.save(doc())
+    held = true
+    const mine = { ...doc(), generatedAt: 5 }
+    await store.save(mine)
+    expect(mine.savedByNewer).toBe(true)
+    expect(await readFile(file(), 'utf8')).toBe(newer())
+  })
+
+  it("the store's record of a newer file, set while the save looks, refuses the rename though the file looked unchanged (D4-1)", async () => {
+    // DSN R4 (Opus NIT 3 seam): what a load that found a newer file leaves in the record, set after the save's look at
+    // the world file said it was unchanged. Only the check asked with no wait before the rename can see it.
+    const known = new Map<string, boolean>()
+    let armed = false
+    const store = createWorldStore(dir, {
+      newerOnDisk: known,
+      stat: (async (f: string) => {
+        const seen = await stat(f)
+        if (armed && f === file()) {
+          armed = false
+          known.set('demo.json', true)
+        }
+        return seen
+      }) as never
+    })
+    await store.save(doc())
+    const before = await readFile(file(), 'utf8')
+    armed = true
+    const mine = { ...doc(), generatedAt: 5 }
+    await store.save(mine)
+    expect(armed).toBe(false)
+    expect(mine.savedByNewer).toBe(true)
+    expect(await readFile(file(), 'utf8')).toBe(before)
+    expect(await readdir(join(dir, 'world'))).toEqual(['demo.json'])
+  })
+
+  it('a held file that stays one of ours is looked at again and written on the next try', async () => {
+    let held = false
+    const looks: string[] = []
+    const store = createWorldStore(dir, {
+      sleep: async () => undefined,
+      stat: (async (f: string) => { looks.push(f); return stat(f) }) as never,
+      rename: (async (from: string, to: string) => {
+        if (held) {
+          held = false
+          throw busy()
+        }
+        return rename(from, to)
+      }) as never
+    })
+    await store.save(doc())
+    held = true
+    looks.length = 0
+    await store.save({ ...doc(), generatedAt: 5 })
+    expect(JSON.parse(await readFile(file(), 'utf8')).generatedAt).toBe(5)
+    // The world file is looked at before each of the two tries.
+    expect(looks.filter((f) => f === file())).toHaveLength(2)
+    expect(await readdir(join(dir, 'world'))).toEqual(['demo.json'])
+  })
+
+  it('the documented limit: a newer file of the same size and modified time, never loaded, is written over (D4-1, R3-4; Codex probe :37)', async () => {
+    // One Termpolis runs per profile (its single-instance lock), so only a later version could write such a file, and it
+    // would have to match both the size and the modified time this store last saw. The save then does not read it again.
+    const store = createWorldStore(dir, {
+      stat: (async (f: string) => (f.startsWith(file()) ? { size: 1, mtimeMs: 1 } : stat(f))) as never
+    })
+    await store.save(doc())
+    await writeFile(file(), newer())
+    await store.save({ ...doc(), generatedAt: 5 })
+    expect(JSON.parse(await readFile(file(), 'utf8'))).toMatchObject({ version: 1, generatedAt: 5 })
+  })
+})
+
+describe("a design's load only reads: a backup or a move-aside is a save's (DSN R5, T3 and T5)", () => {
+  const world = (): string => join(dir, 'world')
+  const designFile = (): string => join(world(), worldFileName('design:x'))
+  const at = Date.UTC(2026, 10, 28, 1, 2, 3, 4)
+
+  it('a design file that does not parse is reported, never moved aside, by a load; a save then moves it aside and writes (Codex R2 :93)', async () => {
+    const store = createWorldStore(dir, { now: () => at, log: () => undefined })
+    await mkdir(world(), { recursive: true })
+    await writeFile(designFile(), '{ not json')
+    for (let i = 0; i < 2; i++) {
+      const e = await store.load('design:x').then(() => null, (x: unknown) => x)
+      expect(e).toBeInstanceOf(WorldReadError)
+      expect((e as Error).message).toBe(WORLD_READ_FAILED)
+    }
+    expect(await readdir(world())).toEqual([worldFileName('design:x')])
+    expect(await readFile(designFile(), 'utf8')).toBe('{ not json')
+    await store.save(doc('design:x'))
+    expect((await readdir(world())).sort()).toEqual([worldFileName('design:x'), `${worldFileName('design:x')}.2026-11-28T01-02-03-004Z-1.bad`])
+    expect(JSON.parse(await readFile(designFile(), 'utf8'))).toMatchObject({ projectKey: 'design:x' })
+  })
+
+  it('a design file that parses but is not a world is reported by a load and left as it is', async () => {
+    const store = createWorldStore(dir, { log: () => undefined })
+    await mkdir(world(), { recursive: true })
+    await writeFile(designFile(), '{}')
+    await expect(store.load('design:x')).rejects.toBeInstanceOf(WorldReadError)
+    expect(await readFile(designFile(), 'utf8')).toBe('{}')
+  })
+
+  it('a design whose load leaves items out makes no backup on the load; the save that writes over it does', async () => {
+    const store = createWorldStore(dir, { now: () => at, log: () => undefined })
+    const bad = { text: 'kept in the backup', state: 'nonsense', evidence: [] }
+    const text = JSON.stringify({ ...doc('design:x'), buildings: [{ ...doc().buildings[0], why: [bad] }] })
+    await mkdir(world(), { recursive: true })
+    await writeFile(designFile(), text)
+    const loaded = (await store.load('design:x')) as WorldDoc
+    expect(loaded.buildings[0].why).toEqual([])
+    expect(await readdir(world())).toEqual([worldFileName('design:x')])
+    await store.save(loaded)
+    expect((await readdir(world())).sort()).toEqual([worldFileName('design:x'), `${worldFileName('design:x')}.2026-11-28T01-02-03-004Z-1.bad`])
+    expect(await readFile(join(world(), `${worldFileName('design:x')}.2026-11-28T01-02-03-004Z-1.bad`), 'utf8')).toBe(text)
   })
 })

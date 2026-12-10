@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GraphSnapshot } from '../../src/main/codeGraph'
 import type { StageCache } from '../../src/main/world/stageCache'
 import type { CompileDeps } from '../../src/main/world/compile'
+import { createAnnotationStore } from '../../src/main/world/annotations'
 import { COMPILE_STOPPED_MESSAGE, createWorldHost, stoppable, type Stop, type WorldHostDeps, type WorldHostRequest, type WorldHostResponse } from '../../src/main/world/worldHost'
 import type { WorldDoc } from '../../src/shared/world/types'
 
@@ -64,6 +65,8 @@ function setup(over: WorldHostDeps = {}) {
     glob,
     listFiles: async () => FILES,
     provisionalMinFiles: 3,
+    // A host asks main for its notes (DSN D6-1a); with no main here, it keeps them itself.
+    createAnnotations: (ud) => createAnnotationStore(ud),
     ...over
   })
   let id = 0

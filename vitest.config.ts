@@ -60,12 +60,12 @@ export default defineConfig({
     // suite. The real-bge benchmarks set their own, longer budget locally.
     testTimeout: 30_000,
     hookTimeout: 30_000,
-    // Two projects, one run: the main-process tests under tests/electron/ run in node, everything
+    // Projects in one run: the main-process tests under tests/electron/ run in node, everything
     // else in jsdom. This used to be `environmentMatchGlobs: [['tests/electron/**', 'node']]`, which
     // vitest 4 dropped without a word, so tests/electron quietly ran under jsdom with jsdom's
     // globals (window, document, a browser-ish URL/Blob) that the Electron main process never has.
     // A file can still pick its own environment with a `// @vitest-environment` pragma.
-    // Both projects extend this config, so setupFiles, timeouts, plugins and the coverage block
+    // Every project extends this config, so setupFiles, timeouts, plugins and the coverage block
     // below apply to the whole run exactly as before.
     projects: [
       {
@@ -84,8 +84,22 @@ export default defineConfig({
           // however vitest is started (Tests, the release gate, a hand run). A CLI --exclude did not: vitest does
           // not apply it to the projects below. If the file is ever collected without the opt-in on a hosted
           // Windows runner, its own refusal test fails the run (lockdownProofGate.ts).
-          exclude: process.env.TERMPOLIS_LOCKDOWN_PROOF === '1' ? [] : ['tests/electron/stuckProcessesLockdownProof.test.ts'],
+          // The real-process proofs (*.process.test.ts) are left out too: they run in the `process` project below.
+          exclude: [
+            '**/node_modules/**', '**/.worktrees/**', '**/*.process.test.{ts,tsx}',
+            ...(process.env.TERMPOLIS_LOCKDOWN_PROOF === '1' ? [] : ['tests/electron/stuckProcessesLockdownProof.test.ts'])
+          ],
         },
+      },
+      // The real-process proofs (*.process.test.ts): each forks or spawns real children (the notes kill test runs 200
+      // seeds of writers and hosts killed at random). They are out of `main` so the unit job never runs them under
+      // --retry (a retry doubles the load, and vitest's timeout does not stop a test body that keeps forking) or under
+      // coverage, and CI runs this project in its own job (.github/workflows/process-tests.yml): alone, no retry, no
+      // coverage, with its own time limit (DSN ruling D9-7). Every CI step that runs the suite names its projects, so a
+      // plain `npx vitest run` here still runs these too; `--project renderer --project main` leaves them out.
+      {
+        extends: true,
+        test: { name: 'process', environment: 'node', include: ['tests/electron/**/*.process.test.{ts,tsx}'] },
       },
     ],
     coverage: {

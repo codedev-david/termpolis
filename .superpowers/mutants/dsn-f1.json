@@ -1,0 +1,198 @@
+[
+ {
+  "id": "f1-no-deadline",
+  "file": "src/main/world/designer.ts",
+  "find": "const timer = setTimeout(() => finish({ kind: 'ran out' }), ms)",
+  "replace": "const timer = setTimeout(() => undefined, ms)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-no-cancel-listener",
+  "file": "src/main/world/designer.ts",
+  "find": "signal.addEventListener('abort', stop, { once: true })",
+  "replace": "void stop",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-no-precheck",
+  "file": "src/main/world/designer.ts",
+  "find": "if (signal.aborted) { resolve({ kind: 'stopped' }); return }",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-step-throw-sync",
+  "file": "src/main/world/designer.ts",
+  "find": "try { started = start() } catch (err) { started = Promise.reject(err) }",
+  "replace": "started = start()",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-folder-stopped",
+  "file": "src/main/world/designer.ts",
+  "find": "if (folder.kind === 'stopped') throw new DesignFailure(DESIGN_REPLACED)",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-folder-ranout-continues",
+  "file": "src/main/world/designer.ts",
+  "find": "if (folder.kind !== 'ok') throw new DesignFailure(DESIGN_SAVE_FAILED)",
+  "replace": "if (folder.kind === 'failed') throw new DesignFailure(DESIGN_SAVE_FAILED)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-folder-failed-continues",
+  "file": "src/main/world/designer.ts",
+  "find": "if (folder.kind !== 'ok') throw new DesignFailure(DESIGN_SAVE_FAILED)",
+  "replace": "if (folder.kind === 'ran out') throw new DesignFailure(DESIGN_SAVE_FAILED)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts"
+  ]
+ },
+ {
+  "id": "f1-env-stopped",
+  "file": "src/main/world/designer.ts",
+  "find": "if (env.kind === 'stopped') throw new DesignFailure(DESIGN_REPLACED)",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-env-ranout-direct",
+  "file": "src/main/world/designer.ts",
+  "find": "        say(`the run environment ran out after ${Date.now() - began} ms (limit ${prepMs} ms)`)\n        throw new DesignFailure(DESIGN_AGENT_FAILED)",
+  "replace": "        say(`the run environment ran out after ${Date.now() - began} ms (limit ${prepMs} ms)`)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-env-value-dropped",
+  "file": "src/main/world/designer.ts",
+  "find": "        route = env.value\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-prep-past-run",
+  "file": "src/shared/world/draftTimes.ts",
+  "find": "export const DEFAULT_DESIGN_PREP_TIMEOUT_MS = 15_000",
+  "replace": "export const DEFAULT_DESIGN_PREP_TIMEOUT_MS = 90_000",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "deadline well inside"
+  ]
+ },
+ {
+  "id": "f1-log-stderr",
+  "file": "src/main/world/designer.ts",
+  "find": "failed, code ${res.code}",
+  "replace": "${res.error}",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-log-description",
+  "file": "src/main/world/designer.ts",
+  "find": "say(`request in (${description.length} characters)`)",
+  "replace": "say(`request in (${description})`)",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-log-failed",
+  "file": "src/main/world/designer.ts",
+  "find": "say(`failed: ${err instanceof DesignFailure ? err.message : 'an unexpected error'}`)",
+  "replace": "",
+  "tests": [
+   "tests/electron/worldDesigner.test.ts",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-ui-no-deadline",
+  "file": "src/renderer/src/components/World/DesignStart.tsx",
+  "find": "timer = setTimeout(() => reject(new Error('the settings read ran out')), DRAFT_SETTINGS_WAIT_MS)",
+  "replace": "timer = undefined",
+  "tests": [
+   "tests/renderer/world/WorldHome.test.tsx",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-ui-timer-kept",
+  "file": "src/renderer/src/components/World/DesignStart.tsx",
+  "find": ".finally(() => clearTimeout(timer))",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldHome.test.tsx",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-ui-cancel-sent",
+  "file": "src/renderer/src/components/World/DesignStart.tsx",
+  "find": "(current.current === key ? window.termpolis.worldDesignDraft(description, key, model) : null)",
+  "replace": "window.termpolis.worldDesignDraft(description, key, model)",
+  "tests": [
+   "tests/renderer/world/WorldHome.test.tsx",
+   "-t",
+   "DSN-F1"
+  ]
+ },
+ {
+  "id": "f1-ui-error-dropped",
+  "file": "src/renderer/src/components/World/DesignStart.tsx",
+  "find": "      () => done(DRAFT_UNREACHABLE),\n    )\n  }",
+  "replace": "      () => undefined,\n    )\n  }",
+  "tests": [
+   "tests/renderer/world/WorldHome.test.tsx",
+   "-t",
+   "DSN-F1"
+  ]
+ }
+]
