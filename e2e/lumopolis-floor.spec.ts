@@ -1,0 +1,371 @@
+/**
+ * T20-FLOOR: the 3D map at its software floor (LEAD ruling 2026-12-10T20:23Z). No CI runner has a weak GPU, so the
+ * pipeline's stand-in for one is SwiftShader (e2e/helpers/world.ts), at 1920x1080, with the Quality on Auto and the map
+ * made to start at High (window.__worldStartTier), as Auto starts on a GPU: the governor (tierBudget.ts, look spec §5.1)
+ * must then step down by itself and settle. One world, the generated one of 168 files in 12 folders (world-perf's big
+ * world), opened once in a fresh session, so its real arrival plays. In order, each a scenario of its own:
+ *   1. arrival: from the first frame shown to the end of the arrival (look spec §3.8);
+ *   2. settle: orbits (world-perf's scripted 360° drag of 10 s) until the tier has not changed for SETTLE_QUIET_MS;
+ *   3. orbit: ORBITS counted orbits at the settled tier;
+ *   4. ask pulse: the flow action an Ask answer runs (WorldAction 'flow', through the probe's apply, as world-ask 6d
+ *      does: the camera frames the lines, then a head runs each in turn, about 1.9 s apiece), over PULSE_LINES lines,
+ *      timed until its last head is gone;
+ *   5. fog: the fog action an unsupported answer runs, on every building in view, during one orbit;
+ *   6. typing: keys typed into the terminal beside the pane while the fog drifts (the loop drawing all the while),
+ *      each key's keydown to its echo on the shell line, as world-view.spec.ts test 5 times it.
+ * For each: the frame times (the renderer's counted frames: p50, p95, p99 and the worst) and the tier at its start and
+ * end; and the tier as it changed through the whole run (polled every TIER_POLL_MS, timed from the first frame).
+ *
+ * The first run is a MEASURE: it asserts only that each scenario ran (frames counted, the arrival played, the pulse
+ * ran, enough keys echoed). The bars (at least: the tier steps down and settles, no frame over 250 ms after it settles,
+ * typing p95 within 50 ms) are proposed from that run and ruled by LEAD before they are added here.
+ *
+ * TERMPOLIS_PERF_HW=1 (the hardware proof, plan Task 20) draws on the machine's own GPU instead, and the map starts
+ * where Auto puts it. In playwright.config.ts's HEAVY_SPECS: CI runs it only when asked for (E2E soak, specs input).
+ */
+import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
+import path from 'path'
+import fs from 'fs'
+import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
+
+const VIEWPORT = { width: 1920, height: 1080 }
+const HW = process.env.TERMPOLIS_PERF_HW === '1'
+const OS_NAME = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux'
+const OUT = path.resolve('test-results/world-floor')
+/** How often the page reads the tier (and, before it starts the arrival's window, whether a frame is shown). */
+const TIER_POLL_MS = 100
+/**
+ * The tier has settled once it has not changed for this long while the map is kept drawing: past a rise's hold
+ * (RISE_HOLD_MS, 10 s) and two of the governor's windows (WINDOW_MS, 2 s each), so a step still due would have come.
+ */
+const SETTLE_QUIET_MS = 20_000
+/** The settle phase gives up after this long (the tier never settled: recorded, and the run goes on). */
+const SETTLE_MAX_MS = 180_000
+const ORBITS = 3
+const ORBIT_MS = 10_000
+const MOVE_EVERY_MS = 16
+/** The typing scenario: world-view.spec.ts test 5's steady typist, its line length and its right margin. */
+const KEY_GAP_MS = 50
+const LINE_KEYS = 20
+const MARGIN_COLS = 10
+const WARMUP_KEYS = 10
+const KEYS = 80
+/** The lines the Ask pulse runs: an answer's walk is a few lines, and the head runs them one after another. */
+const PULSE_LINES = 6
+
+interface Stats { frames: number; p50: number; p95: number; p99: number; worst: number }
+type Tier = 'high' | 'low' | 'flat'
+interface Perf { tier: Tier; auto: boolean; drops: number; firstFrameMs: number | null }
+interface Drawn { software: boolean; arrival: 'running' | 'done'; perf: Perf; visual: { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null } }
+type Act = { type: 'flow'; edgeIds: string[] } | { type: 'fog'; ids: string[] }
+interface Probe { drawn(): Drawn; cameraRegion(): string[]; apply(a: Act): Promise<void> }
+interface PerfProbe { begin(): void; end(): Stats }
+interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; wallMs: number; at: number; note?: string }
+interface FloorLog { first: number | null; seen: Array<{ at: number; tier: Tier }>; arrival: { begun: number | null; done: number | null; ran: boolean | null; stats: Stats | null } }
+
+let app: ElectronApplication
+let page: Page
+let userDataDir: string
+let bigDir: string
+let software = true
+let settledAt: number | null = null
+const scenarios: Scenario[] = []
+const extra: Record<string, unknown> = {}
+
+const drawn = (): Promise<Drawn> => page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.drawn())
+const apply = (a: Act): Promise<void> => page.evaluate((x) => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply(x), a)
+/** Starts an action without waiting for it (a flow's promise ends with its last pulse). */
+const start = (a: Act): Promise<void> => page.evaluate((x) => { void (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply(x) }, a)
+const perfBegin = (): Promise<void> => page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
+const perfEnd = (): Promise<Stats> => page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
+const floorLog = (): Promise<FloorLog> => page.evaluate(() => (window as unknown as { __floorLog: FloorLog }).__floorLog)
+/** Milliseconds since the first frame shown, on the page's clock. */
+const sinceFirst = (): Promise<number> =>
+  page.evaluate(() => { const l = (window as unknown as { __floorLog: FloorLog }).__floorLog; return l.first === null ? -1 : performance.now() - l.first })
+
+/** A point on the bare canvas in the left half of the canvas, at its middle height (world-perf's dragStart). */
+const dragStart = (): Promise<{ x: number; y: number; width: number; height: number }> =>
+  page.evaluate(() => {
+    const el = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement
+    const r = el.getBoundingClientRect()
+    for (let dy = 0; dy < r.height / 3; dy += 8) {
+      for (const y of [r.top + r.height / 2 + dy, r.top + r.height / 2 - dy]) {
+        for (let x = r.left + 40; x < r.left + r.width / 3; x += 8) {
+          if (document.elementFromPoint(x, y) === el) return { x, y, width: r.width, height: r.height }
+        }
+      }
+    }
+    throw new Error('no bare spot on the canvas to start the orbit from')
+  })
+
+/** world-perf's orbit: a drag of the canvas's height (2π in OrbitControls) over ORBIT_MS, in strokes. */
+async function orbit(): Promise<void> {
+  const start = await dragStart()
+  const stroke = Math.max(50, Math.min(start.width / 2, start.height))
+  const strokes = Math.ceil(start.height / stroke)
+  const each = start.height / strokes
+  const strokeMs = ORBIT_MS / strokes
+  for (let s = 0; s < strokes; s++) {
+    await page.mouse.move(start.x, start.y)
+    await page.mouse.down()
+    const t0 = Date.now()
+    for (let t = 0; t < strokeMs; t = Date.now() - t0) {
+      await page.mouse.move(start.x + (each * t) / strokeMs, start.y)
+      await page.waitForTimeout(MOVE_EVERY_MS)
+    }
+    await page.mouse.move(start.x + each, start.y)
+    await page.mouse.up()
+  }
+  await page.mouse.move(2, 400)
+}
+
+/** Times `body` as one scenario: the counted frames between begin and end, and the tier at each end. */
+async function measure(name: string, body: () => Promise<string | void>): Promise<Scenario> {
+  const tierStart = (await drawn()).perf.tier
+  const at = await sinceFirst()
+  const t0 = Date.now()
+  await perfBegin()
+  const note = await body()
+  const stats = await perfEnd()
+  const s: Scenario = { scenario: name, ...stats, tierStart, tierEnd: (await drawn()).perf.tier, wallMs: Date.now() - t0, at: Math.round(at), ...(note ? { note } : {}) }
+  scenarios.push(s)
+  console.log(`world-floor ${JSON.stringify(s)}`)
+  return s
+}
+
+test.beforeAll(async () => {
+  test.setTimeout(420_000)
+  ensureE2eBuild()
+  fs.mkdirSync(OUT, { recursive: true })
+  bigDir = makeRepo('floor-big', bigFiles(14))
+  ;({ app, page, userDataDir } = await launchWorldApp({ worldSettings: { quality: 'auto' } }))
+  await page.setViewportSize(VIEWPORT)
+  // Motion on, whatever this machine's setting: the arrival, the pulse and the fog's drift all need it.
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+})
+
+test.afterAll(async () => {
+  const log = page ? await floorLog().catch(() => null) : null
+  const result = {
+    os: OS_NAME, software, hardwareRun: HW, viewport: VIEWPORT, settleQuietMs: SETTLE_QUIET_MS,
+    settledAt, tiers: log?.seen.map((s) => ({ tier: s.tier, at: log.first === null ? null : Math.round(s.at - log.first) })) ?? null,
+    scenarios, ...extra,
+  }
+  fs.mkdirSync(OUT, { recursive: true })
+  fs.writeFileSync(path.join(OUT, `${OS_NAME}${HW ? '-hw' : ''}.json`), `${JSON.stringify(result, null, 2)}\n`)
+  console.log(`world-floor result ${JSON.stringify(result)}`)
+  await quitApp(app)
+  removeDirs([userDataDir, bigDir])
+})
+
+test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
+  test('1. the world arrives (frame times from the first frame to the end of the arrival)', async () => {
+    test.setTimeout(420_000)
+    // The page's own log, before the pane opens: the tier as it changes, and the arrival's frame window, begun at the
+    // first frame shown (a frame-time window begun before the renderer exists counts nothing) and ended with the arrival.
+    await page.evaluate((every) => {
+      type W = { __termpolis_world?: { drawn(): Drawn }; __worldPerf?: PerfProbe; __floorLog?: FloorLog; __worldStartTier?: string }
+      const w = window as unknown as W
+      const log: FloorLog = { first: null, seen: [], arrival: { begun: null, done: null, ran: null, stats: null } }
+      w.__floorLog = log
+      const read = (): void => {
+        const d = w.__termpolis_world?.drawn()
+        if (!d) return
+        const at = performance.now()
+        if (log.first === null && d.perf.firstFrameMs !== null) {
+          log.first = at
+          log.arrival.ran = d.arrival === 'running'
+          if (log.arrival.ran && w.__worldPerf) { w.__worldPerf.begin(); log.arrival.begun = at }
+        }
+        if (log.first !== null && log.arrival.done === null && d.arrival === 'done') {
+          log.arrival.done = at
+          if (log.arrival.begun !== null && w.__worldPerf) log.arrival.stats = w.__worldPerf.end()
+        }
+        if (!log.seen.length || log.seen[log.seen.length - 1].tier !== d.perf.tier) log.seen.push({ at, tier: d.perf.tier })
+      }
+      window.setInterval(read, every)
+    }, TIER_POLL_MS)
+    // As Auto starts on a GPU: at High (read when the viewer is made). On the hardware proof, where Auto puts it.
+    if (!HW) await page.evaluate(() => { (window as unknown as { __worldStartTier?: string }).__worldStartTier = 'high' })
+    await createTerminal(page, 'Floor', bigDir)
+    await paletteType(page, 'Open Lumopolis')
+    await page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ }).click()
+    await expectPaneOpens(page)
+    await expect(page.locator('[data-testid="world-canvas-host"] canvas')).toBeVisible({ timeout: 240_000 })
+    await expect.poll(async () => (await floorLog()).first !== null, { message: 'a first frame was shown', timeout: 240_000 }).toBe(true)
+    const d = await drawn()
+    software = d.software
+    await expect.poll(async () => { const l = await floorLog(); return l.arrival.ran === false || l.arrival.done !== null }, { message: 'the arrival ended', timeout: 60_000 }).toBe(true)
+    const log = await floorLog()
+    const first = log.first as number
+    extra.firstFrameMs = d.perf.firstFrameMs
+    extra.arrivalRan = log.arrival.ran
+    console.log(`world-floor first frame ${d.perf.firstFrameMs} ms (software ${d.software}), arrival ran ${log.arrival.ran}, tiers ${JSON.stringify(log.seen.map((s) => [s.tier, Math.round(s.at - first)]))}`)
+    expect(log.arrival.ran, 'the first world of the session did not arrive').toBe(true)
+    expect(log.arrival.stats, 'the arrival\'s frame window was not begun at its first frame').not.toBeNull()
+    const st = log.arrival.stats as Stats
+    const s: Scenario = {
+      scenario: 'arrival', ...st, tierStart: log.seen[0].tier, tierEnd: (await drawn()).perf.tier,
+      wallMs: Math.round((log.arrival.done as number) - (log.arrival.begun as number)), at: Math.round((log.arrival.begun as number) - first),
+    }
+    scenarios.push(s)
+    console.log(`world-floor ${JSON.stringify(s)}`)
+    expect(st.frames, 'the arrival counted no frames').toBeGreaterThan(0)
+  })
+
+  test('2. kept drawing, the tier settles', async () => {
+    test.setTimeout(SETTLE_MAX_MS + 120_000)
+    const t0 = Date.now()
+    const quietFor = async (): Promise<number> => {
+      const l = await floorLog()
+      return (await sinceFirst()) - (l.seen[l.seen.length - 1].at - (l.first as number))
+    }
+    const s = await measure('settle', async () => {
+      let n = 0
+      while (Date.now() - t0 < SETTLE_MAX_MS && (await quietFor()) < SETTLE_QUIET_MS) { await orbit(); n++ }
+      return `${n} orbits`
+    })
+    const l = await floorLog()
+    const quiet = await quietFor()
+    settledAt = quiet >= SETTLE_QUIET_MS ? Math.round(l.seen[l.seen.length - 1].at - (l.first as number)) : null
+    console.log(`world-floor settle: ${settledAt === null ? `NOT settled in ${SETTLE_MAX_MS} ms` : `settled at ${s.tierEnd} at ${settledAt} ms`} (tiers ${JSON.stringify(l.seen.map((x) => [x.tier, Math.round(x.at - (l.first as number))]))})`)
+    expect(s.frames, 'the settle orbits counted no frames').toBeGreaterThan(0)
+  })
+
+  test(`3. ${ORBITS} orbits at the settled tier`, async () => {
+    test.setTimeout(60_000 + ORBITS * 40_000)
+    for (let i = 0; i < ORBITS; i++) {
+      const s = await measure(`orbit ${i + 1}`, orbit)
+      expect(s.frames, `orbit ${i + 1} counted no frames`).toBeGreaterThan(0)
+      await page.waitForTimeout(500)
+    }
+  })
+
+  test('4. an Ask flow pulse over every line', async () => {
+    test.setTimeout(120_000)
+    const v = (await drawn()).visual
+    const lines = [...new Set([...v.ribbons.solid, ...v.ribbons.dashed])].sort().slice(0, PULSE_LINES)
+    expect(lines.length, 'the world draws lines').toBeGreaterThan(1)
+    extra.pulseLines = lines
+    const heads = new Set<string>()
+    const s = await measure('ask pulse', async () => {
+      await start({ type: 'flow', edgeIds: lines })
+      await expect.poll(async () => { const h = (await drawn()).visual.pulseHead; if (h) heads.add(h.edge); return heads.size > 0 }, { timeout: 15_000, intervals: [50] }).toBe(true)
+      await expect.poll(async () => { const h = (await drawn()).visual.pulseHead; if (h) heads.add(h.edge); return h }, { timeout: 90_000, intervals: [100] }).toBeNull()
+      return `heads seen on ${heads.size} of ${lines.length} lines`
+    })
+    extra.pulseHeadsSeen = heads.size
+    expect(heads.size, 'the pulse head never ran').toBeGreaterThan(0)
+    expect(s.frames, 'the pulse counted no frames').toBeGreaterThan(0)
+  })
+
+  test('5. fog on every building in view, during an orbit', async () => {
+    test.setTimeout(120_000)
+    const ids = (await page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.cameraRegion())).filter((id) => id.startsWith('b-'))
+    expect(ids.length, 'buildings in view').toBeGreaterThan(0)
+    extra.foggedBuildings = ids.length
+    const s = await measure('fog', async () => {
+      await apply({ type: 'fog', ids })
+      await orbit()
+    })
+    expect(s.frames, 'the fog orbit counted no frames').toBeGreaterThan(0)
+  })
+
+  test('6. typing beside the pane while the fog drifts (keydown to echo)', async () => {
+    test.setTimeout(180_000)
+    // The terminal beside the pane: a click lands on it (world-view.spec.ts test 6).
+    await page.locator('.xterm').last().click()
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.classList.contains('xterm-helper-textarea')), { message: 'the terminal to have focus' }).toBe(true)
+    const marker = '~#~'
+    // world-view.spec.ts test 5's measure: a capture-phase keydown stamps each letter, a 1 ms poll of the cursor line
+    // (or the terminal's text without its newlines) stamps its echo after the marker.
+    await page.evaluate((marker) => {
+      interface Echo { down: number[]; echo: number[]; lineBase: number; lineKeys: string; done: boolean }
+      const w = window as unknown as { __termpolis_cursor_line?: () => string; __termpolis_terminal_text?: () => string; __echo: Echo; __echoLine: () => void; __echoText: () => string }
+      const s: Echo = { down: [], echo: [], lineBase: 0, lineKeys: '', done: false }
+      w.__echo = s
+      w.__echoLine = () => { s.lineBase = s.down.length; s.lineKeys = '' }
+      w.__echoText = () => {
+        const line = w.__termpolis_cursor_line?.() ?? ''
+        return line.includes(marker) ? line : (w.__termpolis_terminal_text?.() ?? '').replace(/\r?\n/g, '')
+      }
+      window.addEventListener('keydown', (e) => {
+        if (!/^[a-z]$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return
+        s.down.push(performance.now())
+        s.echo.push(0)
+        s.lineKeys += e.key
+      }, true)
+      const poll = (): void => {
+        if (s.done) return
+        if (s.lineKeys) {
+          const line = w.__echoText()
+          const at = line.lastIndexOf(marker)
+          if (at >= 0) {
+            let n = 0
+            while (n < s.lineKeys.length && line[at + marker.length + n] === s.lineKeys[n]) n++
+            const now = performance.now()
+            for (let k = 0; k < n; k++) if (!s.echo[s.lineBase + k]) s.echo[s.lineBase + k] = now
+          }
+        }
+        setTimeout(poll, 1)
+      }
+      poll()
+    }, marker)
+    type Hooks = { __termpolis_cursor_line?: () => string; __termpolis_terminal_text?: () => string; __termpolis_terminal_size?: () => { cols: number } | null }
+    const until = async (what: string, check: () => Promise<boolean>): Promise<void> => {
+      await expect.poll(check, { message: what, timeout: 10_000 }).toBe(true)
+    }
+    const allEchoed = (): Promise<boolean> => page.evaluate(() => (window as unknown as { __echo: { echo: number[] } }).__echo.echo.every((t) => t > 0))
+    const markerShown = (): Promise<boolean> => page.evaluate((m) => (window as unknown as { __echoText: () => string }).__echoText().includes(m), marker)
+    const clearLine = (): Promise<void> => page.keyboard.press(process.platform === 'win32' ? 'Escape' : 'Control+u')
+    const newLine = async (): Promise<void> => {
+      await until('every key to echo', allEchoed)
+      await clearLine()
+      await until('the cleared line', async () => !(await markerShown()))
+      await page.evaluate(() => (window as unknown as { __echoLine: () => void }).__echoLine())
+      await page.keyboard.type(marker, { delay: KEY_GAP_MS })
+      await until('the marker', markerShown)
+    }
+    let prompt = ''
+    await until('a settled prompt', async () => {
+      const now = (await page.evaluate(() => (window as unknown as Hooks).__termpolis_cursor_line?.() ?? '')).trim()
+      const settled = now !== '' && now === prompt
+      prompt = now
+      if (!settled) await page.waitForTimeout(250)
+      return settled
+    })
+    const cols = await page.evaluate(() => (window as unknown as Hooks).__termpolis_terminal_size?.()?.cols ?? 0)
+    const lineKeys = Math.min(LINE_KEYS, cols - ((prompt.length + 1) % cols) - marker.length - MARGIN_COLS)
+    expect(lineKeys, `too little room on the shell line: ${JSON.stringify({ cols, prompt })}`).toBeGreaterThanOrEqual(WARMUP_KEYS)
+    const letters = 'abcdefghijklmnoprstuvwxy'
+    let typed = 0
+    const typeKeys = async (n: number): Promise<void> => {
+      for (let i = 0; i < n; i++) {
+        if (i % lineKeys === 0) await newLine()
+        await page.keyboard.press(letters[typed++ % letters.length])
+        await page.waitForTimeout(KEY_GAP_MS)
+      }
+      await until('every key to echo', allEchoed)
+    }
+    // Warm-up keys, not counted.
+    await typeKeys(WARMUP_KEYS)
+    const base = await page.evaluate(() => (window as unknown as { __echo: { down: number[] } }).__echo.down.length)
+    const s = await measure('typing', () => typeKeys(KEYS))
+    await clearLine()
+    const r = await page.evaluate((b) => {
+      const e = (window as unknown as { __echo: { down: number[]; echo: number[]; done: boolean } }).__echo
+      e.done = true
+      return { down: e.down.slice(b), echo: e.echo.slice(b) }
+    }, base)
+    const lat = r.down.map((d, i) => r.echo[i] - d).filter((x) => x > 0).sort((a, b) => a - b)
+    const n = lat.length
+    const typing = { keys: KEYS, samples: n, p50: lat[Math.floor(n / 2)], p95: lat[Math.min(n - 1, Math.ceil(n * 0.95) - 1)], max: lat[n - 1] }
+    extra.typing = typing
+    console.log(`world-floor typing ${JSON.stringify(typing)} (world frames ${JSON.stringify({ p50: s.p50, p95: s.p95, worst: s.worst, tier: s.tierEnd })})`)
+    expect(n, 'keys that echoed').toBe(KEYS)
+  })
+})
