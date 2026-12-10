@@ -124,12 +124,26 @@ export interface ClassifyResult {
   ms: number
 }
 
-/** The nearest examples' vote on one message. cls is null while the embedder is down. */
-export async function routerClassify(dir: string, text: string): Promise<ClassifyResult> {
+/** How long a vote waits for seeds it finds not loaded yet: a message sent before the launch warm-up got to them (it
+ *  waits for the launch to settle, launchWarmup.ts, OF-25). On a first launch ever they are 56 embeds, seconds on a slow
+ *  machine, and the wait would run into the host call's deadline (5 s, memoryClient). No caller uses a later vote
+ *  (messageRouter waits 350 ms for a message's, 1.5 s for a subagent's), so past this the call answers no vote, the
+ *  message runs where its session is, and the seeds go on loading for the next one. */
+export const COLD_SEEDS_WAIT_MS = 1_500
+
+function seedsWithin(d: string, ms: number): Promise<LabeledVec[] | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms) })
+  return Promise.race([loadSeeds(d), late]).finally(() => clearTimeout(timer))
+}
+
+/** The nearest examples' vote on one message. cls is null while the embedder is down, or while the seeds are still
+ *  loading after COLD_SEEDS_WAIT_MS. */
+export async function routerClassify(dir: string, text: string, coldWaitMs = COLD_SEEDS_WAIT_MS): Promise<ClassifyResult> {
   const started = Date.now()
   const d = String(dir ?? '')
   const t = String(text ?? '').slice(0, 2000)
-  const s = await loadSeeds(d)
+  const s = await seedsWithin(d, coldWaitMs)
   if (!s || !t.trim()) return { cls: null, ms: Date.now() - started }
   const q = unit(await embedText(t))
   if (!q) return { cls: null, ms: Date.now() - started }

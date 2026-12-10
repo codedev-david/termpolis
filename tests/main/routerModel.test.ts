@@ -10,22 +10,22 @@ function fakeVec(t: string): number[] {
   v[0] += 0.01
   return v
 }
-const emb = vi.hoisted(() => ({ down: false, batchCalls: 0 }))
+const emb = vi.hoisted(() => ({ down: false, batchCalls: 0, batchGate: null as Promise<void> | null }))
 vi.mock('../../src/main/localEmbedder', () => ({
-  embedBatch: vi.fn(async (texts: string[]) => { emb.batchCalls++; return texts.map((t) => (emb.down ? null : fakeVec(t))) }),
+  embedBatch: vi.fn(async (texts: string[]) => { emb.batchCalls++; if (emb.batchGate) await emb.batchGate; return texts.map((t) => (emb.down ? null : fakeVec(t))) }),
   embedText: vi.fn(async (t: string) => (emb.down || !t.trim() ? null : fakeVec(t))),
 }))
 
 import {
   _resetRouterModelForTests, seedHash, unit, parseItems, loadSeeds, routerWarm, routerClassify, routerLearn,
-  SEED_FILE, USER_FILE, MAX_USER_EXAMPLES,
+  SEED_FILE, USER_FILE, MAX_USER_EXAMPLES, COLD_SEEDS_WAIT_MS,
 } from '../../src/main/routerModel'
 import { flatSeeds } from '../../src/shared/routerSeeds'
 
 let dir: string
 beforeEach(() => {
   _resetRouterModelForTests()
-  emb.down = false; emb.batchCalls = 0
+  emb.down = false; emb.batchCalls = 0; emb.batchGate = null
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-model-'))
 })
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }) })
@@ -132,6 +132,25 @@ describe('routerClassify / routerLearn', () => {
     expect(r.cls).not.toBeNull()
     expect(r.cls!.topSim).toBeCloseTo(1, 3)
     expect(r.ms).toBeGreaterThanOrEqual(0)
+  })
+
+  it('seeds slower than the cold wait: no vote at once, the seeds go on loading, and the next message is voted on (OF-25)', async () => {
+    let open!: () => void
+    emb.batchGate = new Promise<void>((resolve) => { open = resolve })
+    const t0 = Date.now()
+    const r = await routerClassify(dir, 'what branch am I on', 30)
+    expect(r.cls).toBeNull()
+    expect(Date.now() - t0).toBeLessThan(1_000) // it did not wait for the seeds
+    expect(emb.batchCalls).toBe(1)
+    open()
+    expect(await routerWarm(dir)).toBe(true) // the same load, now finished
+    expect(emb.batchCalls).toBe(1)
+    expect((await routerClassify(dir, 'what branch am I on', 30)).cls).not.toBeNull()
+    expect(fs.existsSync(path.join(dir, SEED_FILE))).toBe(true)
+  })
+
+  it('the cold wait is below every deadline that matters: the host call\'s 5 s, and at least the 1.5 s a subagent\'s vote may take', () => {
+    expect(COLD_SEEDS_WAIT_MS).toBe(1_500)
   })
 
   it('returns no vote for blank text, a down embedder, or bad args', async () => {
