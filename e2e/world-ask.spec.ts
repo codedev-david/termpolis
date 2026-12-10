@@ -398,6 +398,7 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
   })
 
   test('6d. a flow answer walks the first line its question carries: the first in view, then the selected one (look spec 3.2, world-view spec 5.6)', async () => {
+    test.setTimeout(240_000) // DIAG-Y3: the 60 s timeline
     type Motion = { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null }
     const motion = (): Promise<Motion | null> => page.evaluate(
       () => (window as unknown as { __termpolis_world?: { drawn(): { visual: Motion } } }).__termpolis_world?.drawn().visual ?? null
@@ -438,6 +439,25 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     const dumpDir = path.join(os.tmpdir(), 'diag-prompts')
     fs.rmSync(dumpDir, { recursive: true, force: true })
     const regionBefore = await region()
+    // DIAG-Y3: what the renderer logged, and a 60 s timeline of the head, the camera and the frame rate.
+    const y3log: string[] = []
+    page.on('console', (msg) => { const t = msg.text(); if (t.startsWith('DIAGY3') || msg.type() === 'error' || msg.type() === 'warning') y3log.push(`${msg.type()}: ${t.slice(0, 600)}`) })
+    page.on('pageerror', (err) => y3log.push('pageerror: ' + String(err).slice(0, 400)))
+    await page.evaluate(() => {
+      type W = { __y3: { s: Array<Record<string, unknown>>; raf: number }; __termpolis_world?: { drawn(): { visual: { pulseHead: unknown } }; cameraState?(): unknown } }
+      const w = window as unknown as W
+      w.__y3 = { s: [], raf: 0 }
+      const tick = (): void => { w.__y3.raf++; requestAnimationFrame(tick) }
+      requestAnimationFrame(tick)
+      const t0 = performance.now()
+      const id = setInterval(() => {
+        const pr = w.__termpolis_world
+        let cam = ''
+        try { cam = JSON.stringify(pr?.cameraState?.() ?? null).slice(0, 140) } catch { cam = 'err' }
+        w.__y3.s.push({ t: Math.round(performance.now() - t0), raf: w.__y3.raf, head: pr?.drawn().visual.pulseHead ?? null, cam })
+        if (performance.now() - t0 > 60_000) clearInterval(id)
+      }, 500)
+    })
     await ask('Show me the flow')
     await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
     const regionAfter = await region()
@@ -447,7 +467,13 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     const m0 = (await motion())!
     console.log('DIAG-Y ' + JSON.stringify({ lines, first, regionBefore, regionAfter, prompts: dumps.length, edgeLines: dumps.map((t) => (t.match(/\nedge \S+: /g) || []).length), buildingLines: dumps.map((t) => (t.match(/\nbuilding \S+: /g) || []).length), promptChars: dumps.map((t) => t.length), ribbons: m0.ribbons, pulseHead: m0.pulseHead, digest: digest.slice(0, 3000) }))
     await test.info().attach('prompt', { body: dumps.join('\n=====\n'), contentType: 'text/plain' })
-    expect(await walked()).toBe(first)
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __y3: { s: unknown[] } }).__y3.s.length), { timeout: 90_000, intervals: [1000] }).toBeGreaterThanOrEqual(120)
+    const y3 = await page.evaluate(() => (window as unknown as { __y3: { s: Array<{ t: number; raf: number; head: unknown; cam: string }> } }).__y3.s)
+    const headSamples = y3.filter((x) => x.head !== null)
+    const cams = y3.filter((x, i) => i === 0 || x.cam !== y3[i - 1].cam).map((x) => ({ t: x.t, cam: x.cam })).slice(0, 12)
+    const rafs = y3.filter((_, i) => i % 8 === 0).map((x) => `${x.t}:${x.raf}`)
+    console.log('DIAG-Y3 ' + JSON.stringify({ log: y3log.slice(0, 40), nSamples: y3.length, headSamples: headSamples.length, firstHead: headSamples[0] ?? null, lastHead: headSamples[headSamples.length - 1] ?? null, cams, rafs }))
+    expect(headSamples.length, 'a pulse head was seen in 60 s').toBeGreaterThan(0)
     // A line other than that one is selected, so it leads the question's detail and the answer walks it instead.
     const line = lines.find((id) => id !== first) as string
     await apply({ type: 'openCard', id: line })

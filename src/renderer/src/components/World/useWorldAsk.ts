@@ -140,6 +140,7 @@ export function useWorldAsk(viewer: AskPlayer | null, root: string, onDesign?: (
     clearTimers()
     const gen = ++playGen.current
     const reduced = reducedMotion()
+    console.log('DIAGY3 reveal ' + JSON.stringify({ reduced, sentences: a.sentences, actions: a.actions }))
     /** The sentences' plays so far, one after another; null until a sentence has steps. */
     let chain: Promise<void> | null = null
     setRevealed(0)

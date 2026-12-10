@@ -3970,6 +3970,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   async function pulse(edgeIds: string[], instant: boolean): Promise<void> {
     stopPulses()
+    console.log('DIAGY3 pulse ' + JSON.stringify({ instant, reduced, paused, lost, known: edgeIds.map((i) => edges.has(i)), ids: edgeIds }))
     if (instant || reduced || paused || lost) return // no frame would carry it (paused, the context lost)
     const mine = pulseToken
     for (const id of edgeIds) {

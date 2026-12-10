@@ -1113,6 +1113,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   }
 
   async function exec(a: WorldAction, o: { reducedMotion: boolean }): Promise<void> {
+    console.log('DIAGY3 exec ' + JSON.stringify({ a, reduced: o.reducedMotion, doc: !!doc, disposed, r3: !!r3 }))
     if (!doc || disposed) return
     const instant = o.reducedMotion
     switch (a.type) {
@@ -1130,8 +1131,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         if (!r3) return
         endTour()
         setFocus(groupFocus(a.edgeIds))
+        console.log('DIAGY3 flow frame start')
         await r3.frame(a.edgeIds, instant)
+        console.log('DIAGY3 flow frame landed')
         await r3.pulse(a.edgeIds, instant)
+        console.log('DIAGY3 flow pulse resolved')
         return
       }
       case 'openCard': {
