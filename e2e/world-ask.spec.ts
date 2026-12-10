@@ -360,15 +360,24 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     const alive = (pid: number): boolean => {
       try { process.kill(pid, 0); return true } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM' }
     }
-    const pidsNow = (): number[] => fs.readdirSync(pidDir).filter((f) => f.endsWith('.pid')).map((f) => Number(f.slice(0, -4)))
-    const before = new Set(pidsNow())
+    // A pid file is new if its name was not there before the ask OR its mtime is not the one the snapshot recorded: Windows reuses a pid,
+    // and the mock then overwrites <pid>.pid, so a name-only snapshot misses it (W5B: two reds, 3200.pid and 8504.pid rewritten +339..+650 ms after the ask).
+    const stamp = (): Map<number, number> => {
+      const m = new Map<number, number>()
+      for (const f of fs.readdirSync(pidDir).filter((x) => x.endsWith('.pid'))) {
+        try { m.set(Number(f.slice(0, -4)), fs.statSync(path.join(pidDir, f)).mtimeMs) } catch { /* removed between the listing and the stat */ }
+      }
+      return m
+    }
+    const before = stamp()
+    const pidsNew = (): number[] => { const now = stamp(); return [...now.keys()].filter((p) => !before.has(p) || before.get(p) !== now.get(p)) }
     // "stalls": the mock holds its reply back two minutes, so only the cancel can end it.
     await ask('Where does it stalls?')
     // The pill shows it; the ask bar's one status region, there from the start, says it (M8).
     await expect(page.getByTestId('world-ask-thinking')).toBeVisible()
     await expect(page.getByRole('status').filter({ hasText: 'Thinking…' })).toHaveCount(1)
-    await expect.poll(() => pidsNow().filter((p) => !before.has(p)).length, { timeout: 30_000 }).toBeGreaterThan(0)
-    const pid = pidsNow().filter((p) => !before.has(p))[0]
+    await expect.poll(() => pidsNew().length, { timeout: 30_000 }).toBeGreaterThan(0)
+    const pid = pidsNew()[0]
     expect(alive(pid)).toBe(true)
     await askBox().press('Escape')
     await expect(page.getByTestId('world-ask-thinking')).toHaveCount(0)
@@ -458,9 +467,57 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     const line = lines.find((id) => id !== first) as string
     await apply({ type: 'openCard', id: line })
     await expect(card()).toBeVisible({ timeout: 15_000 })
-    await ask('Show me the flow')
-    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
-    expect(await walked()).toBe(line)
+    // The final walk is watched from inside the page: a 16 ms timer there records the head the moment the renderer draws it, so the
+    // test no longer depends on WHEN Playwright's text check returns (W5B: in 2 of 2 reds it returned after the head had run and gone).
+    // The same timer records when the answer text first stood in the DOM, so a late DOM commit and a late check tell apart.
+    type Sampled = { first: { at: number; edge: string; t: number; ribbon: boolean } | null; textAt: number | null; ticks: number; missing: number; maxGap: number; heads: number; at0: number }
+    const sample = (): Promise<Sampled | null> => page.evaluate(() => (window as unknown as { __h8?: Sampled }).__h8 ?? null)
+    await page.evaluate(() => {
+      const w = window as unknown as { __h8?: Sampled & { timer: number }; __termpolis_world?: { drawn(): { visual: Motion } } }
+      if (w.__h8) clearInterval(w.__h8.timer)
+      const st: Sampled & { timer: number; absent: boolean } = { first: null, textAt: null, ticks: 0, missing: 0, maxGap: 0, heads: 0, at0: Date.now(), timer: 0, absent: false }
+      let last = st.at0
+      st.timer = window.setInterval(() => {
+        try {
+          const now = Date.now()
+          st.maxGap = Math.max(st.maxGap, now - last); last = now; st.ticks++
+          const el = document.querySelector('[data-testid="world-answer"]')
+          const has = !!el && (el.textContent ?? '').includes('Answer to: Show me the flow')
+          if (!has) st.absent = true
+          else if (st.absent && st.textAt === null) st.textAt = now
+          const v = w.__termpolis_world?.drawn().visual
+          if (!v) { st.missing++; return }
+          if (v.pulseHead) {
+            st.heads++
+            if (st.first === null) st.first = { at: now, edge: v.pulseHead.edge, t: v.pulseHead.t, ribbon: [...v.ribbons.solid, ...v.ribbons.dashed].includes(v.pulseHead.edge) }
+          }
+        } catch { st.missing++ }
+      }, 16)
+      w.__h8 = st
+    })
+    const tAskStart = Date.now()
+    let pwTextAt = 0
+    try {
+      await ask('Show me the flow')
+      await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+      pwTextAt = Date.now()
+      // The head, as the page's timer drew it: on the line the answer carries, and on a line a ribbon draws.
+      await expect.poll(async () => (await sample())?.first ?? null, { timeout: 15_000, intervals: [50] }).not.toBeNull()
+      const got = (await sample())!
+      const m = (await motion())!
+      expect([...m.ribbons.solid, ...m.ribbons.dashed]).toContain(got.first!.edge)
+      expect(got.first!.ribbon, 'a ribbon drew the head when it was first seen').toBe(true)
+      await expect.poll(async () => (await motion())?.pulseHead ?? null, { timeout: 15_000 }).toBeNull()
+      const ref = (() => { try { return Math.max(...fs.readdirSync(pidDir).filter((f) => f.endsWith('.pid')).map((f) => fs.statSync(path.join(pidDir, f)).mtimeMs)) } catch { return 0 } })()
+      console.log(`DIAGH8 ${JSON.stringify({ askToPwText: pwTextAt - tAskStart, domText: got.textAt === null ? null : got.textAt - tAskStart, mockStartToDomText: got.textAt === null ? null : Math.round(got.textAt - ref), mockStartToPwText: Math.round(pwTextAt - ref), firstHeadAfterPwText: got.first!.at - pwTextAt, ticks: got.ticks, maxGap: got.maxGap, heads: got.heads, missing: got.missing })}`)
+      expect(got.first!.edge).toBe(line)
+    } catch (e) {
+      const got = await sample().catch(() => null)
+      console.log(`DIAGH8-RED ${JSON.stringify({ error: String(e).slice(0, 240), askToPwText: pwTextAt === 0 ? null : pwTextAt - tAskStart, failedAt: Date.now() - tAskStart, sampler: got === null ? null : { ...got, first: got.first === null ? null : { ...got.first, at: got.first.at - tAskStart }, textAt: got.textAt === null ? null : got.textAt - tAskStart, at0: got.at0 - tAskStart }, drawn: await motion().catch(() => null) })}`)
+      throw e
+    } finally {
+      await page.evaluate(() => { const w = window as unknown as { __h8?: { timer: number } }; if (w.__h8) { clearInterval(w.__h8.timer); delete w.__h8 } }).catch(() => undefined)
+    }
     await page.emulateMedia({ reducedMotion: null })
   })
 })
