@@ -458,9 +458,46 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     const line = lines.find((id) => id !== first) as string
     await apply({ type: 'openCard', id: line })
     await expect(card()).toBeVisible({ timeout: 15_000 })
-    await ask('Show me the flow')
-    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
-    expect(await walked()).toBe(line)
+    // DIAG-W (never lands): timestamps from the second ask, the answer text before and after, the mock's own trace, the head samples.
+    const t0 = Date.now()
+    const tr = (m: string): void => console.log(`DIAGW +${Date.now() - t0}ms ${m}`)
+    const traceFile = path.join(pidDir, 'trace.log')
+    const mockLines = (): string => {
+      try {
+        return fs.readFileSync(traceFile, 'utf8').split('\n').filter(Boolean).map((l) => { const [ms, ...r] = l.split(' '); return `${Number(ms) - t0}ms ${r.join(' ')}` }).join(' | ')
+      } catch { return '(no trace)' }
+    }
+    const ansText = async (): Promise<string> => JSON.stringify(((await answer().count()) > 0 ? await answer().textContent() : null)?.slice(0, 120) ?? null)
+    const onConsole = (m: { type(): string; text(): string }): void => tr(`console ${m.type()} ${m.text().slice(0, 200)}`)
+    const onPageError = (e: Error): void => tr(`pageerror ${e.message.slice(0, 200)}`)
+    page.on('console', onConsole)
+    page.on('pageerror', onPageError)
+    tr(`before the second ask: answer ${await ansText()}; mock ${mockLines()}`)
+    let sampling = true
+    const sampler = (async () => {
+      let lastKey = '~'
+      let lastBeat = 0
+      while (sampling) {
+        const m = await motion().catch(() => null)
+        const key = m?.pulseHead ? `edge ${m.pulseHead.edge}` : m ? 'none' : 'no-probe'
+        if (key !== lastKey || Date.now() - lastBeat > 3000) { tr(`head ${key} t=${m?.pulseHead?.t ?? '-'}`); lastKey = key; lastBeat = Date.now() }
+        await new Promise((r) => setTimeout(r, 100))
+      }
+    })()
+    try {
+      await ask('Show me the flow')
+      tr(`asked; answer ${await ansText()}`)
+      await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+      tr(`toContainText passed; answer ${await ansText()}; mock ${mockLines()}`)
+      expect(await walked()).toBe(line)
+      tr('walked passed')
+    } finally {
+      tr(`end; answer ${await ansText()}; mock ${mockLines()}`)
+      sampling = false
+      await sampler
+      page.off('console', onConsole)
+      page.off('pageerror', onPageError)
+    }
     await page.emulateMedia({ reducedMotion: null })
   })
 })
