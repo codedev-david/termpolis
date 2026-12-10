@@ -191,6 +191,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   expect(await page.evaluate(() => typeof (window as unknown as EchoWin).__termpolis_cursor_prefix?.()),
     'the text up to the cursor can be read').toBe('string')
 
+  const stopRunner = startRunnerSampler()
   // OF25-DIAG (never lands): passive stamps around the burst. Main: each typed letter's terminal:write arrival, each
   // terminal:data send to the page, every process's CPU (getAppMetrics) and the whole machine's busy share every 100 ms.
   // Page: long animation frames and the keydowns' event timing. All times are epoch ms (timeOrigin + now()).
@@ -319,6 +320,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
   await keyDump('done')
+  const runner = stopRunner?.() ?? null
   {
     // OF25-DIAG: every time in the page's own ms (main's epoch stamps minus the page's timeOrigin), as the KEYS line.
     const pd = await page.evaluate(() => {
@@ -352,6 +354,10 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       loaf: pd.loaf.map((x) => x.map(r1)),
       evt: pd.evt.map((x) => x.map(r1)),
     })}`)
+    if (runner) {
+      for (const [k, v] of [['PS0', runner.ps0], ['PS1', runner.ps1]] as const) console.log(`[typing while the probe is pending] OF25RUNNER ${k} ${JSON.stringify(v)}`)
+      console.log(`[typing while the probe is pending] OF25RUNNER SAMPLES ${JSON.stringify(runner.samples.map(([t, v]) => [Math.round((t - pd.origin) * 10) / 10, v]))}`)
+    }
   }
   await page.keyboard.press('Enter')
   if (home) {
@@ -397,3 +403,42 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   expect(n, `too few keys reached the terminal: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
   expect(p95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
 })
+
+/**
+ * OF25-DIAG (never lands): the whole runner's process table during the burst, on a Linux GitHub Actions runner ONLY
+ * (never on a developer machine). Once at the start and end: `ps -eo pid,ppid,pcpu,rss,comm` (ps's pcpu is a
+ * lifetime average, so it names the processes but cannot say who was busy at a given 100 ms). Every 100 ms: each
+ * process's utime+stime from /proc/<pid>/stat, so a sample's delta is that process's CPU in that window, in % of one
+ * core (100 ticks/s). Each sample keeps only the processes that used CPU in it.
+ */
+function startRunnerSampler(): (() => { ps0: string; ps1: string; samples: [number, string][]; tick: number }) | null {
+  if (process.platform !== 'linux' || process.env.GITHUB_ACTIONS !== 'true') return null
+  const ps = (): string => { try { return (require('child_process') as typeof import('child_process')).execFileSync('ps', ['-eo', 'pid,ppid,pcpu,rss,comm', '--sort=-pcpu'], { encoding: 'utf8', timeout: 2000 }) } catch (e) { return `ps error ${String(e)}` } }
+  const read = (): Map<string, [string, number]> => {
+    const m = new Map<string, [string, number]>()
+    for (const pid of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(pid)) continue
+      try {
+        const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
+        const close = st.lastIndexOf(')')
+        const f = st.slice(close + 2).split(' ')
+        m.set(pid, [st.slice(st.indexOf('(') + 1, close), Number(f[11]) + Number(f[12])])
+      } catch { /* gone */ }
+    }
+    return m
+  }
+  const ps0 = ps()
+  const samples: [number, string][] = []
+  let prev = read(); let prevT = Date.now()
+  const tick = setInterval(() => {
+    const now = read(); const t = Date.now(); const dt = (t - prevT) / 1000
+    const busy: string[] = []
+    for (const [pid, [comm, ticks]] of now) {
+      const d = ticks - (prev.get(pid)?.[1] ?? ticks)
+      if (d > 0) busy.push(`${pid}:${comm}=${Math.round(d / dt)}`)
+    }
+    samples.push([t, busy.join(',')]); prev = now; prevT = t
+  }, 100)
+  tick.unref() // a test that fails before the burst ends must not be held open by the sampler
+  return () => { clearInterval(tick); return { ps0, ps1: ps(), samples, tick: 100 } }
+}
