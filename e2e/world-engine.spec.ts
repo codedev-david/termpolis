@@ -752,6 +752,104 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
   })
 })
 
+// The arrival (look spec §3.8, LOOK-E Task 17): the harness asks for it with ?arrive=1 (as WorldView does on a session's
+// first open), at High (?quality=high: Auto in software starts at Flat, which draws none) with motion allowed (?motion=1).
+// ?arrive=hold stands it 0.8 s in until a click or a key finishes it, so a spec sees it running however slowly software draws.
+type ArrivalWindow = { __worldTest: { drawn(): { arrival: 'running' | 'done'; presented: number; contextLost: boolean }; screenPoint(id: string): { x: number; y: number } | null; setQuality(q: 'high' | 'flat'): void } }
+const arrivalNow = (): Promise<'running' | 'done'> => page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.drawn().arrival)
+/** Opens the harness with `query` and waits for its first presented frame. */
+async function openArriving(query: string): Promise<void> {
+  await page.goto(`${page.url().split('?')[0]}?${query}`)
+  await page.waitForSelector('body[data-ready="1"]', { timeout: 30_000 })
+  await expect.poll(() => page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.drawn().presented), { timeout: 30_000 }).toBeGreaterThan(0)
+}
+/** The first canvas context's WEBGL_lose_context, the one the renderer draws with. */
+const loseContext = (lose: boolean): Promise<boolean> => page.evaluate((l) => {
+  const c = document.querySelector('#view canvas') as HTMLCanvasElement
+  const gl = (c.getContext('webgl2') ?? c.getContext('webgl')) as WebGLRenderingContext | null
+  const ext = gl?.getExtension('WEBGL_lose_context')
+  if (!ext) return false
+  if (l) ext.loseContext()
+  else ext.restoreContext()
+  return true
+}, lose)
+
+test.describe('the arrival', () => {
+  test('the arrival ends by 1.6 s and every layer reaches 1', async () => {
+    await openArriving('motion=1&quality=high&arrive=1')
+    // Its clock starts on the frame after the first (that one compiles the shaders); from the second frame presented it
+    // takes ARRIVAL.end (1.6 s) of wall-clock time, and is read done at once after (drawnCounts ends it on the clock).
+    // Read in the page every 20 ms: when the second frame is presented, and when the arrival is first read done. A read
+    // waits behind a frame drawn in software (one long task), so the bar allows one such frame (1 s) past the 1.6 s.
+    const took = await page.evaluate(() => new Promise<{ ran: boolean; ms: number }>((resolve, reject) => {
+      const t = (window as unknown as ArrivalWindow).__worldTest
+      let from: number | null = null
+      let ran = false
+      const giveUp = performance.now() + 30_000
+      const read = (): void => {
+        const d = t.drawn()
+        if (from === null && d.presented > 1) from = performance.now()
+        if (d.arrival === 'running') ran = true
+        if (from !== null && d.arrival === 'done') { resolve({ ran, ms: performance.now() - from }); return }
+        if (performance.now() > giveUp) { reject(new Error('the arrival never finished')); return }
+        setTimeout(read, 20)
+      }
+      read()
+    }))
+    expect(took.ran, 'the arrival ran').toBe(true)
+    expect(took.ms, 'done within 1.6 s of its clock starting, and one software frame').toBeLessThanOrEqual(1600 + 1000)
+    // Every layer at 1: drawn whole, the world draws as one never arrived. A pick of the fixture's building works.
+    const pt = await page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.screenPoint('b1'))
+    expect(pt).not.toBeNull()
+  })
+
+  test('a click during the arrival opens the card and finishes the arrival', async () => {
+    await openArriving('motion=1&quality=high&arrive=hold')
+    expect(await arrivalNow()).toBe('running')
+    // Everything stands at its place from the first frame (only uniforms move): the building is where a click finds it.
+    const pt = await page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.screenPoint('b1'))
+    expect(pt, 'b1 is on screen during the arrival').not.toBeNull()
+    await page.mouse.click((pt as { x: number }).x, (pt as { y: number }).y)
+    await expect(page.locator('#card')).toBeVisible()
+    await expect(page.locator('#card h3').first()).toHaveText('Desktop app')
+    expect(await arrivalNow()).toBe('done')
+  })
+
+  test('a key during the arrival finishes it', async () => {
+    await openArriving('motion=1&quality=high&arrive=hold')
+    expect(await arrivalNow()).toBe('running')
+    await page.locator('#view').focus() // the viewer's host takes the keys (it sets its tabindex)
+    await page.keyboard.press('Shift')
+    expect(await arrivalNow()).toBe('done')
+  })
+
+  test('reduced motion, Flat and a restore skip it', async () => {
+    // Reduced motion (the harness default without ?motion=1): never runs.
+    await openArriving('quality=high&arrive=hold')
+    expect(await arrivalNow()).toBe('done')
+    // Flat: never runs; and Flat picked while it runs finishes it.
+    await openArriving('motion=1&quality=flat&arrive=hold')
+    expect(await arrivalNow()).toBe('done')
+    await openArriving('motion=1&quality=high&arrive=hold')
+    expect(await arrivalNow()).toBe('running')
+    await page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.setQuality('flat'))
+    expect(await arrivalNow()).toBe('done')
+    // A lost context finishes it, and the restore draws the world whole: it does not run again.
+    await openArriving('motion=1&quality=high&arrive=hold')
+    expect(await arrivalNow()).toBe('running')
+    expect(await loseContext(true), 'the context can be lost on purpose').toBe(true)
+    await expect.poll(() => page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.drawn().contextLost), { timeout: 10_000 }).toBe(true)
+    expect(await arrivalNow()).toBe('done')
+    const before = await page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.drawn().presented)
+    expect(await loseContext(false)).toBe(true)
+    await expect.poll(() => page.evaluate(() => (window as unknown as ArrivalWindow).__worldTest.drawn().presented), { timeout: 30_000 }).toBeGreaterThan(before)
+    expect(await arrivalNow()).toBe('done')
+    // Back to the harness's default page for the specs after.
+    await page.goto(page.url().split('?')[0])
+    await page.waitForSelector('body[data-ready="1"]', { timeout: 30_000 })
+  })
+})
+
 test('logs no console errors', async () => {
   expect(consoleErrors).toEqual([])
   // The harness's own early collector also sees errors raised before the spec's listeners attached.

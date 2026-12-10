@@ -155,6 +155,17 @@ export interface WorldAppOptions {
 }
 
 /**
+ * Waits until the world has arrived (look spec §3.8): up to 1.6 s on the first open in a session, none under reduced
+ * motion or at Flat, finished by a click or a key. A check that measures the overview waits for it first, so it never
+ * measures a world half drawn.
+ */
+export async function waitArrived(page: Page): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __termpolis_world?: { drawn(): { arrival: string } } }).__termpolis_world?.drawn().arrival ?? null), { message: 'the world has arrived', timeout: 30_000 })
+    .toBe('done')
+}
+
+/**
  * Waits up to 60 s for the page's WebGL answer (the probe worker's, asked at app launch): window.__termpolis_webgl_answer,
  * under the World probe flag. It waits for an answer, yes or no, and asserts neither, so no-WebGL and forced-2D runs
  * work the same. OF-8 holds a yes that comes after a world showed on the 2D map, so a world opened before the answer
