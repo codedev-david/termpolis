@@ -1463,7 +1463,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     perfBegin() {
       r3?.perfBegin()
     },
-    perfEnd: () => (r3 ? r3.perfEnd() : { ...frameStats([]), firstUses: [], releases: [], worstFrame: null }),
+    perfEnd: () => (r3 ? r3.perfEnd() : { ...frameStats([]), firstUses: [], releases: [], worstFrame: null, worstParts: null }),
     setTitle(t) {
       if (disposed || t === title) return
       title = t

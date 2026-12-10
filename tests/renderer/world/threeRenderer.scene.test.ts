@@ -407,11 +407,14 @@ describe('threeRenderer Holotable stage', () => {
     expect(discU(scene).uCyan.value).toEqual(linearRgb(PALETTES.holotable.holo))
     expect(discU(scene).uAmber.value).toEqual(linearRgb(PALETTES.holotable.attention))
     expect(discU(scene).uGain.value).toBe(DISC_GAIN.bloomed)
-    // A world twice as wide: a disc twice the size, and the old one freed.
+    // A world twice as wide: a disc twice the size, and the old one freed: its geometry at once, its material once the
+    // next frame is drawn (so the new disc takes its program, T20-FIX).
     const freed: string[] = []
     disc.geometry.addEventListener('dispose', () => { freed.push('geo') })
     mat.addEventListener('dispose', () => { freed.push('mat') })
     r.draw({ ...m, districts: [district('a', [0, 0, 0], 40), district('b', [80, 0, 0], 20)] }, emptyText(), false)
+    expect(freed).toEqual(['geo'])
+    frames.step()
     expect(freed).toEqual(['geo', 'mat'])
     expect(discU(scene).uR.value).toBeCloseTo(70 * DISC_SCALE, 10)
     expect(stagePart(scene, 'disc')!.position.x).toBe(30)

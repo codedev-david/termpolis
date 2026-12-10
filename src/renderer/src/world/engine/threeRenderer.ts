@@ -669,8 +669,14 @@ function programName(p: HeldProgram): string {
   const own = p.type === 'ShaderMaterial' ? `:${key[key.length - 1]}` : ''
   return `${p.type}:${key[0]}${own}${p.name ? `/${p.name}` : ''}`
 }
+/**
+ * What the worst gap of a perf window was spent on: the frame before it (drawFrame), of that its render and the
+ * materials freed after it (retiredMats); the renderer's own calls between the two frames (draw, restyle and the rest,
+ * by `named`); and the rest (the page's other work, a staged build's slices, the wait for the next frame).
+ */
+export interface WorstParts { frameMs: number; renderMs: number; freeMs: number; callsMs: number; restMs: number }
 /** A perf window's frame times, its first uses and program releases, and the frame its worst gap led into (null with no frames). */
-export interface PerfWindow extends FrameStats { firstUses: FirstUse[]; releases: ProgramRelease[]; worstFrame: number | null }
+export interface PerfWindow extends FrameStats { firstUses: FirstUse[]; releases: ProgramRelease[]; worstFrame: number | null; worstParts: WorstParts | null }
 export interface RendererPerf extends FrameStats {
   tier: TierName
   drops: number
@@ -1256,7 +1262,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let palette = PALETTES[DEFAULT_THEME]
   // The Holotable stage (themes.ts, its stage section): its dust goes up here, with the backdrop; the disc, the track, the beams and the
   // shafts go up after the batch layer. Its marks read only the plates and the orbs of the world drawn (none yet).
-  const holo = createHoloStage(dotTex, stageMarks(NO_TABLE, palette, 'high'))
+  // A new world's stage leaves the last one's materials to retiredMats (freed once the next frame is drawn).
+  const holo = createHoloStage(dotTex, stageMarks(NO_TABLE, palette, 'high'), (m) => retiredMats.push(m))
   scene.add(holo.dust)
   /**
    * The tier's share of the stage, from the tier's own stage marks (with the grade's vignette and grain). What a tier
@@ -1344,11 +1351,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (noting !== null) { act(); return }
     const before = restAt
     noting = what
+    // Timed only in a perf window (WorstParts): outside one the call reads no clock of its own.
+    const calledAt = bench ? performance.now() : 0
     let did: boolean
     try {
       did = act()
     } finally {
       noting = null
+      if (bench) callsMs += performance.now() - calledAt
     }
     note({ what, frame: frameNo, changed: did, ended: before !== null && restAt === null })
   }
@@ -1391,7 +1401,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The programs three held after the last frame of the perf window was drawn (null with no window open). */
   let heldProgs: unknown[] | null = null
   let worstFrame: number | null = null
+  let worstParts: WorstParts | null = null
   let worstGap = 0
+  /** The last frame's drawFrame, its render and its freeing, and the renderer's calls since (ms; WorstParts). */
+  let lastDrawMs = 0
+  let lastRenderMs = 0
+  let lastFreeMs = 0
+  let callsMs = 0
   let lastFrameAt = 0
   let chained = false
   /** Counted frames that missed a 60 Hz frame (a gap over DROPPED_FRAME_MS). */
@@ -2536,7 +2552,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fog.color.set(theme.background)
     bloomStrength = extras.bloom * Math.max(MIN_BLOOM, busy) // a busy city glows less
     if (bloom) bloom.strength = bloomStrength
-    if (grid) { scene.remove(grid); grid.geometry.dispose(); ([] as THREE.Material[]).concat(grid.material).forEach((m) => m.dispose()) }
+    // Its material freed once the next frame is drawn (retiredMats): the new grid takes its program.
+    if (grid) { scene.remove(grid); grid.geometry.dispose(); retiredMats.push(...([] as THREE.Material[]).concat(grid.material)) }
     const gridSize = Math.max(700, Math.ceil((built.dist1 * 4) / 100) * 100)
     grid = new THREE.GridHelper(gridSize, gridSize / 5, extras.grid, extras.grid)
     grid.position.y = -1.3
@@ -5258,6 +5275,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     const gap = now - lastFrameAt
     lastFrameAt = now
+    const calls = callsMs
+    callsMs = 0
     const counted = sampler.add(gap, chained)
     if (counted) {
       if (gap > DROPPED_FRAME_MS) drops++
@@ -5266,6 +5285,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         if (bench.length === 0 || gap > worstGap) {
           worstGap = gap
           worstFrame = frameNo + 1
+          worstParts = { frameMs: lastDrawMs, renderMs: lastRenderMs, freeMs: lastFreeMs, callsMs: calls, restMs: Math.max(0, gap - lastDrawMs - calls) }
         }
         bench.push(gap)
       }
@@ -5276,9 +5296,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (counted) countWindow(gap)
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
     drawing = true
+    const frameAt = bench ? performance.now() : 0
     try {
       motion = drawFrame()
     } finally {
+      lastDrawMs = bench ? performance.now() - frameAt : 0
       drawing = false
       loopOnly = motion === 'looping'
       if (settleLeft > 0) settleLeft--
@@ -5523,10 +5545,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const renderAt = performance.now()
     if (composer) composer.render()
     else renderer.render(scene, camera)
+    lastRenderMs = bench ? performance.now() - renderAt : 0
     if (bench && (progs.length > hadProgs || renderer.info.memory.textures > hadTex)) {
       firstUses.push({ frame: frameNo, renderMs: performance.now() - renderAt, programs: progs.slice(hadProgs).map(programName), textures: renderer.info.memory.textures - hadTex })
     }
+    const freeAt = bench ? performance.now() : 0
     freeRetired()
+    lastFreeMs = bench ? performance.now() - freeAt : 0
     if (heldProgs) heldProgs = programsHeld().slice()
     presented++
     drawnPos.copy(camera.position)
@@ -5996,16 +6021,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       releases = []
       heldProgs = programsHeld().slice()
       worstFrame = null
+      worstParts = null
       resizeWorstMs = 0 // a window's resizes are its own: the longest since it began
       resizeCount = 0
     },
     perfEnd: () => {
-      const st = { ...frameStats(bench ?? []), firstUses, releases, worstFrame }
+      const st = { ...frameStats(bench ?? []), firstUses, releases, worstFrame, worstParts }
       bench = null
       firstUses = []
       releases = []
       heldProgs = null
       worstFrame = null
+      worstParts = null
       return st
     },
     setPaused(p) { named('setPaused', () => setPaused(p)) },

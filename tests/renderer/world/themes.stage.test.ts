@@ -39,6 +39,27 @@ describe('themes, section 6: Stage', () => {
     s.dispose()
   })
 
+  it('a stage built again hands the last one\'s materials to `retire` (freed by the renderer after its next frame); free() frees at once', () => {
+    const retired: THREE.Material[] = []
+    const s = createHoloStage(dot, stageMarks(TABLE, P, 'high'), (m) => retired.push(m))
+    const matsOf = (): THREE.Material[] => s.group.children.map((o) => (o as THREE.Mesh).material as THREE.Material)
+    s.build(stageMarks(TABLE, P, 'high'), [20], 'high')
+    const first = matsOf()
+    expect(first.length).toBeGreaterThan(0)
+    const freed = new Set<THREE.Material>()
+    const watch = (ms: THREE.Material[]): void => { for (const m of ms) m.addEventListener('dispose', () => freed.add(m)) }
+    watch(first)
+    s.build(stageMarks(TABLE, P, 'high'), [20], 'high')
+    expect(retired).toEqual(first)
+    expect(freed.size, 'none freed by the stage itself').toBe(0)
+    const second = matsOf()
+    watch(second)
+    s.free()
+    expect(second.every((m) => freed.has(m)), 'free() (the view closing) frees at once').toBe(true)
+    expect(retired).toHaveLength(first.length)
+    s.dispose()
+  })
+
   it('the arrival draws the disc round: asked before the disc is built, the disc is built that far drawn (look spec §3.8)', () => {
     const s = createHoloStage(dot, stageMarks(TABLE, P, 'high'))
     s.arrive(0.25) // no disc yet

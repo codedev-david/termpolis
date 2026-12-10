@@ -1517,8 +1517,12 @@ export interface HoloStage {
   dispose(): void
 }
 
-/** The stage, its dust drawn with `dotTex` and as many points as the `fullest` marks' dust. */
-export function createHoloStage(dotTex: THREE.Texture, fullest: StageMark[]): HoloStage {
+/**
+ * The stage, its dust drawn with `dotTex` and as many points as the `fullest` marks' dust. `retire`: what build() does
+ * with the last stage's materials instead of freeing them (the renderer frees them once its next frame is drawn, so the
+ * new stage takes their programs).
+ */
+export function createHoloStage(dotTex: THREE.Texture, fullest: StageMark[], retire?: (m: THREE.Material) => void): HoloStage {
   const group = new THREE.Group()
   group.name = 'holo-stage'
   let discMat: THREE.ShaderMaterial | null = null
@@ -1568,11 +1572,12 @@ export function createHoloStage(dotTex: THREE.Texture, fullest: StageMark[]): Ho
     if (at) o.position.set(at[0], DISC_Y, at[1])
     group.add(o)
   }
-  const free = (): void => {
+  const free = (keep?: (m: THREE.Material) => void): void => {
     for (const o of group.children) {
       const m = o as THREE.Mesh
       m.geometry.dispose()
-      ;(m.material as THREE.Material).dispose()
+      if (keep) keep(m.material as THREE.Material)
+      else (m.material as THREE.Material).dispose()
     }
     group.clear()
     discMat = null
@@ -1592,7 +1597,7 @@ export function createHoloStage(dotTex: THREE.Texture, fullest: StageMark[]): Ho
     group,
     dust,
     build(marks, plateRadii, tier) {
-      free()
+      free(retire)
       let at: [number, number] = [0, 0]
       let radius = 0
       for (const mark of marks) {
@@ -1678,7 +1683,7 @@ export function createHoloStage(dotTex: THREE.Texture, fullest: StageMark[]): Ho
       }
     },
     motion: () => ({ dust: dustDrawn, discAngle: stageT * MOTION_HZ.arcA * Math.PI * 2, sweep: sweepT * MOTION_HZ.sweep, dustDrift }),
-    free,
+    free: () => free(),
     dispose() {
       free()
       dustGeo.dispose()
