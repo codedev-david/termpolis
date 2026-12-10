@@ -548,7 +548,7 @@ describe('a world built off the scene, swapped in at a view of another size', ()
 })
 
 describe('the scene a staged build gives is the one the draw gave before it', () => {
-  it('has the same picks, visible ids, screen and line points, planes and stars, built off the scene or at once, and as the in-place draw of 2eaa79b87', () => {
+  it('has the same picks, visible ids, screen and line points, planes and stars, built off the scene or at once, and as the in-place draw of fb7ec511d', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       for (const [name, model, size] of [['rich', rich, [[800, 600]]], ['wide', wide, [[400, 600]]]] as Array<[keyof typeof IN_PLACE, () => SceneModel, Array<[number, number]>]>) {

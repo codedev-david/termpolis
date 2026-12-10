@@ -125,6 +125,45 @@ describe('threeRenderer motion', () => {
     r.dispose()
   })
 
+  it('a pulse under way when the world is drawn again goes on in the new world\'s ribbon, and ends if its line is gone', async () => {
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    r.draw(smallCity(), smallText(), false)
+    r.setFocus({ ids: new Set(['a']), edgeIds: new Set() })
+    h.frames.step()
+    let done = false
+    const p = r.pulse(['e1'], false).then(() => { done = true })
+    await Promise.resolve()
+    h.frames.run(5, 50)
+    const before = r.motionState().pulseHead
+    expect(before?.edge).toBe('e1')
+    // Drawn again (a regroup redraws in place): the ribbons are the new world's, and the head is seen on them, from where it was.
+    r.draw(smallCity(), smallText(), false)
+    r.setFocus({ ids: new Set(['a']), edgeIds: new Set() })
+    const world = worldOf(sceneOf())
+    h.frames.step(50)
+    const after = r.motionState().pulseHead
+    expect(after?.edge).toBe('e1')
+    expect(after?.t).toBeGreaterThan(before?.t ?? 2)
+    expect(heads(world)).toMatchObject({ solid: 0, dashed: -1 })
+    expect(heads(world).t).toBeCloseTo(after?.t ?? -1)
+    for (let i = 0; i < 120 && !done; i++) { h.frames.step(50); await Promise.resolve() }
+    await p
+    expect(done).toBe(true)
+    expect(heads(world)).toEqual({ solid: -1, dashed: -1, t: 0 })
+    // Its line gone from the new world: the pulse ends there, its promise settles, and no head is left on any ribbon.
+    let gone = false
+    const q = r.pulse(['e1'], false).then(() => { gone = true })
+    await Promise.resolve()
+    h.frames.run(3, 50)
+    expect(r.motionState().pulseHead?.edge).toBe('e1')
+    r.draw({ ...smallCity(), conduits: [] }, smallText(), false)
+    await q
+    expect(gone).toBe(true)
+    expect(r.motionState().pulseHead).toBeNull()
+    expect(heads(worldOf(sceneOf()))).toEqual({ solid: -1, dashed: -1, t: 0 })
+    r.dispose()
+  })
+
   it('the pulse head is the palette attention colour, in the shader: no mesh of its own is drawn for it', async () => {
     const r = createThreeRenderer(h.host, DEFAULT_OPTS)
     r.draw(smallCity(), smallText(), false)

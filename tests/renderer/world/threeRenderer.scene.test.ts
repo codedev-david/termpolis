@@ -266,6 +266,22 @@ describe('threeRenderer scene build', () => {
     r.dispose()
   })
 
+  it('a redraw frees the orb pools\' instance buffers with the pools (three frees an InstancedMesh\'s matrix only on its dispose)', () => {
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    r.draw({ ...smallCity(), orbs: [orb('x', [30, 0, 40]), orb('y', [0, 0, -90])] }, smallText(), false)
+    const pools: THREE.InstancedMesh[] = []
+    sceneOf().traverse((o) => { if (o instanceof THREE.InstancedMesh && o.userData.orbs !== undefined) pools.push(o) })
+    expect(pools.length).toBeGreaterThan(0)
+    const freed = new Set<THREE.InstancedMesh>()
+    for (const p of pools) p.addEventListener('dispose', () => freed.add(p))
+    r.draw({ ...smallCity(), orbs: [orb('x', [30, 0, 40])] }, smallText(), false)
+    expect([...freed]).toEqual(pools)
+    const now: THREE.InstancedMesh[] = []
+    sceneOf().traverse((o) => { if (o instanceof THREE.InstancedMesh && o.userData.orbs !== undefined) now.push(o) })
+    for (const p of now) expect(pools).not.toContain(p)
+    r.dispose()
+  })
+
   it('an outgrown batch hands its material to the bigger one, so its program is not built again', () => {
     // three.js frees a shader program with the last material using it: freed with the old batch, the bigger one
     // compiled the same program again (100 to 250 ms in software, inside one frame of a divider drag).

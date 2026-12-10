@@ -1485,6 +1485,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // A line's course not drawn now is in no object: freed here, with the one drawn.
     for (const e of edges.values()) for (const g of [e.tall.pickGeo, e.low.pickGeo]) g.dispose()
     for (const r of ribbons) for (const g of [r.tall, r.low]) g.dispose()
+    // An InstancedMesh's matrix buffer is freed only by its own dispose (three's renderer listens for it), not by its geometry's.
+    for (const p of orbPools) p.mesh.dispose()
     for (const im of slabMeshes) im.dispose()
     slabMeshes = []
     plates?.dispose() // out of the world first, so the clear below frees none of it again
@@ -2452,6 +2454,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // set after it: a build that throws leaves the renderer's state, and the world shown, as they were.
     const built = takeStage(model, text, allEdgeLabels) ?? buildNow(model, text, allEdgeLabels)
     swapWorld(built.bank)
+    rehomePulse() // a pulse under way goes on in the new world's ribbon
     newLayout() // a line close-up is searched again in the new city
     lastModel = model
     lastText = text
@@ -3976,6 +3979,24 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const ribbon = ribbons[e.dashed ? 1 : 0]
       await new Promise<void>((resolve) => { pulseAnim = { ribbon, slot: e.slot, edge: e.id, t: 0, done: resolve }; headAt(pulseAnim); wake() })
     }
+  }
+  /**
+   * A pulse under way when the world is drawn again: its ribbon and slot are the old world's, so it moves to its line's
+   * place in the new one (the head shows from where it was), or ends if the line is gone, as a pulse on a missing line does.
+   */
+  function rehomePulse(): void {
+    const p = pulseAnim
+    if (!p) return
+    const e = edges.get(p.edge)
+    if (!e) {
+      pulseAnim = null
+      headAt(null)
+      p.done()
+      return
+    }
+    p.ribbon = ribbons[e.dashed ? 1 : 0]
+    p.slot = e.slot
+    headAt(p)
   }
   /** Puts the pulse head where `p` has it, in its own ribbon only; null takes it off both. */
   function headAt(p: PulseAnim | null): void {
