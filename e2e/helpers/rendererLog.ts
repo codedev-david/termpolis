@@ -10,6 +10,7 @@
  * are kept the same way and attached as `main-log.txt` (DSN-F1).
  */
 import { test, type ElectronApplication, type Page } from '@playwright/test'
+import * as fs from 'node:fs'
 
 const lines: string[] = []
 /** Where the current spec file's launch began in `lines` (one worker runs one file at a time), and that file. */
@@ -107,5 +108,10 @@ export function attachRendererLogOnFailure(): void {
       ...mainLines.slice(mainTestStart),
     ]
     await testInfo.attach('main-log.txt', { body: main.join('\n'), contentType: 'text/plain' })
+    // The list reporter cuts an attachment to a few lines, and a body attachment is not in test-results/: also keep both as files there (a failure only).
+    try {
+      fs.writeFileSync(testInfo.outputPath('main-log.txt'), main.join('\n'))
+      fs.writeFileSync(testInfo.outputPath('renderer-log.txt'), body.join('\n'))
+    } catch { /* best effort */ }
   })
 }
