@@ -185,6 +185,10 @@ describe('a world built off the scene (prepare)', () => {
       expect(scene.children.indexOf(next)).toBe(at)
       expect(scene.children.includes(old)).toBe(false)
       expect(old.children).toHaveLength(0)
+      // Freed once the new world's first frame is drawn, which takes their programs (T20-RC2: freed before it, the
+      // programs were built again in that frame).
+      expect(oldFreed().some(Boolean), 'the old world\'s materials kept until the next frame is drawn').toBe(false)
+      h.frames.step()
       expect(oldFreed().every(Boolean), 'every material of the old world freed').toBe(true)
       expect(nextFreed().some(Boolean), 'none of the new one').toBe(false)
       expect(labelTexts(scene, 'bldg')).toContain('Alpha')
@@ -587,6 +591,7 @@ describe('the compile, where a composer draws the frame', () => {
       proto.setRenderTarget = vi.fn((t: unknown) => { current = t })
       proto.compile = vi.fn(() => { into.push(current) })
       const r = made({ quality: 'high' })
+      into.length = 0 // the draw's own compile (primeVariants) is the draw's: this is the prepare's
       const composer = gpu.composers[gpu.composers.length - 1] as unknown as { readBuffer?: unknown }
       expect(composer, 'High draws through a composer').toBeDefined()
       const read = { name: 'the read buffer' }

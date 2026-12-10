@@ -8,7 +8,7 @@ import { THEMES, type ThemeName, memberGain, plateColor, LOOK_CODE, linearRgb, P
 import { heatMix, type SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import {
   atRatio, batchedBoxes, bldg, boxBatches, boxCanvas, conduit, DEFAULT_OPTS, district, emptyText, floorsOf, gpu, orb,
-  packetBatches, sceneOf, smallCity, smallText, withHarness, withData, worldOf,
+  FakeWebGLRenderer, packetBatches, sceneOf, smallCity, smallText, withHarness, withData, worldOf,
 } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
@@ -195,6 +195,84 @@ describe('threeRenderer level of detail', () => {
     expect(batchedBoxes(scene)).toBe(6)
     for (const fl of floorsOf(world, 'a')) expect(fl.visible).toBe(false)
     for (const b of boxBatches(scene)) expect((b as THREE.InstancedMesh).count).toBeLessThanOrEqual((b as THREE.InstancedMesh).instanceMatrix.count)
+    r.dispose()
+  })
+
+  it('every draw compiles the programs a world switches to with no build (the fog veil, the box slab), with the fog texture, while it draws anyway', () => {
+    // Built on first use they were the worst frame after the settle (T20-RC2, ubuntu-24.04): the fog's sprite and its
+    // texture in a 344 ms frame, the pulse's box slab in a 55 ms one.
+    const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
+    const compiled: Array<{ root: THREE.Object3D; target: unknown; scene: unknown }> = []
+    const textures: THREE.Texture[] = []
+    let target: unknown = 'the frame\'s'
+    proto.compile = vi.fn((root: THREE.Object3D, _c: THREE.Camera, sc: THREE.Scene) => { compiled.push({ root, target, scene: sc }) })
+    proto.initTexture = vi.fn((t: THREE.Texture) => { textures.push(t) })
+    proto.getRenderTarget = vi.fn(() => target)
+    proto.setRenderTarget = vi.fn((t: unknown) => { target = t })
+    try {
+      const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+      const city = (fog: boolean): SceneModel => ({
+        districts: [district('f', [0, 0, 0], 15)], buildings: [bldg('f1', [0, 0, 0], fog ? { look: 'fog' } : {})], conduits: [], orbs: [],
+      })
+      r.draw(city(false), emptyText(), false)
+      expect(compiled.length, 'compiled once, for the screen (no composer target here)').toBe(1)
+      const { root, scene } = compiled[0]
+      expect(scene).toBe(sceneOf())
+      expect(compiled[0].target).toBeNull()
+      expect(target, 'the target the frame draws into, as it was').toBe('the frame\'s')
+      const sprite = root.children.find((o) => o instanceof THREE.Sprite) as THREE.Sprite
+      const box = root.children.find((o) => o instanceof THREE.InstancedMesh) as THREE.InstancedMesh
+      expect(box.instanceColor, 'coloured per instance, as a batch is').not.toBeNull()
+      expect((box.material as THREE.ShaderMaterial).customProgramCacheKey()).toBe('lw-slab-box')
+      expect(textures).toEqual([sprite.material.map])
+      expect(sprite.material.transparent && !sprite.material.depthWrite).toBe(true)
+      // The veil the fog draws later is the sprite compiled: its texture, see-through, writing no depth.
+      r.draw(city(true), emptyText(), false)
+      expect(compiled.length).toBe(2)
+      expect(compiled[1].root, 'the same materials, which keep the programs').toBe(root)
+      h.frames.step()
+      const veil = worldOf(sceneOf()).getObjectsByProperty('type', 'Sprite').filter((o) => o !== sprite) as THREE.Sprite[]
+      expect(veil.length).toBeGreaterThan(0)
+      for (const v of veil) expect([v.material.map, v.material.transparent, v.material.depthWrite]).toEqual([sprite.material.map, true, false])
+      const freed: THREE.Material[] = []
+      for (const m of [sprite.material, box.material as THREE.Material]) m.addEventListener('dispose', () => freed.push(m))
+      r.dispose()
+      expect(freed, 'freed with the renderer').toHaveLength(2)
+    } finally {
+      delete proto.compile
+      delete proto.initTexture
+      delete proto.getRenderTarget
+      delete proto.setRenderTarget
+    }
+  })
+
+  it('a slab look changed builds the slabs again, and their old materials are freed only once the next frame is drawn', () => {
+    // three.js frees a shader program (and a ShaderMaterial's shader source) with the last material using it: freed
+    // before the new slabs were drawn, the first fog on the map built the slab and line programs again, under a new
+    // source id (T20-RC1, Linux: 134 ms in one frame, the worst frame of the fog scenario).
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    const city = (look: 'fog' | undefined): SceneModel => ({
+      districts: [district('f', [0, 0, 0], 15), district('g', [50, 0, 0], 15)],
+      buildings: [bldg('f1', [0, 0, 0], look ? { look } : {}), bldg('g1', [50, 0, 0], {})],
+      conduits: [],
+      orbs: [],
+    })
+    r.draw(city(undefined), emptyText(), false)
+    h.frames.step()
+    const world = worldOf(sceneOf())
+    // the slabs and their outlines (the world's own lines: a building's are its group's)
+    const slabParts = (): THREE.Object3D[] => world.children.filter((c) => Array.isArray(c.userData.slabIds) || c instanceof THREE.LineSegments)
+    const matsOf = (os: THREE.Object3D[]): THREE.Material[] => os.map((c) => (c as THREE.Mesh).material as THREE.Material)
+    const oldMats = new Set(matsOf(slabParts()))
+    expect(oldMats.size).toBeGreaterThan(0)
+    const freed = new Set<THREE.Material>()
+    for (const m of oldMats) m.addEventListener('dispose', () => freed.add(m))
+    r.draw(city('fog'), emptyText(), false)
+    expect(r.drawnCounts().slabLooks.find((s) => s.id === 'f')?.fog).toBe(true)
+    expect(matsOf(slabParts()).some((m) => oldMats.has(m))).toBe(false) // built again, with materials of their own
+    expect([...freed], 'kept until a frame has drawn the new slabs (their programs taken)').toEqual([])
+    h.frames.step()
+    expect(freed.size, 'and freed after it').toBe(oldMats.size)
     r.dispose()
   })
 

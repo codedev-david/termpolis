@@ -1356,8 +1356,11 @@ export interface Plates {
   tick(dt: number, reduced: boolean): boolean
   focusOf(id: string): number | undefined
   waveOf(id: string): number | undefined
-  /** Frees the quad and its material, once, and takes the mesh out of the scene (whose clear then frees nothing of it). */
-  dispose(): void
+  /**
+   * Frees the quad and its material, once, and takes the mesh out of the scene (whose clear then frees nothing of it).
+   * `material`: what is done with the material instead (the renderer frees it after its next frame).
+   */
+  dispose(material?: (m: THREE.Material) => void): void
 }
 
 /** Where a wave starts: above 0, so the shader (which draws one while aWave > 0) draws it from the first frame. */
@@ -1449,10 +1452,12 @@ export function createPlates(specs: readonly PlateSpec[], tier: TierName, colors
     },
     focusOf: (id) => { const i = index.get(id); return i === undefined ? undefined : focus[i] },
     waveOf: (id) => { const i = index.get(id); return i === undefined ? undefined : waves[i] },
-    dispose() {
+    dispose(material) {
       mesh.removeFromParent()
       g.dispose()
-      ;(mesh.material as THREE.Material).dispose()
+      const m = mesh.material as THREE.Material
+      if (material) material(m)
+      else m.dispose()
       mesh.dispose()
     },
   }

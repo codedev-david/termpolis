@@ -1537,7 +1537,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return rec
   }
 
-  function clearWorld(): void {
+  /**
+   * Frees the world `world` holds. `retire`: a world drawn till now, which the next one replaces: its materials are freed
+   * once the next frame is drawn (retiredMats), so the new world takes their programs; a build never shown is freed now.
+   */
+  function clearWorld(retire = false): void {
     unbatch(parts)
     parts = []
     regroup = true
@@ -1548,7 +1552,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     for (const p of orbPools) p.mesh.dispose()
     for (const im of slabMeshes) im.dispose()
     slabMeshes = []
-    plates?.dispose() // out of the world first, so the clear below frees none of it again
+    plates?.dispose(retire ? (m) => retiredMats.push(m) : undefined) // out of the world first, so the clear below frees none of it again
     plates = null
     plateSpecs = []
     slabLines = []
@@ -1560,7 +1564,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     world.traverse((o) => {
       const mesh = o as THREE.Mesh
       if (mesh.geometry && !shared.has(mesh.geometry)) mesh.geometry.dispose()
-      if (mesh.material) ([] as THREE.Material[]).concat(mesh.material).forEach((m) => m.dispose())
+      if (mesh.material) for (const m of ([] as THREE.Material[]).concat(mesh.material)) if (retire) retiredMats.push(m); else m.dispose()
       if (o instanceof CSS2DObject) o.element.remove()
     })
     world.clear()
@@ -1993,7 +1997,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       scene.add(world)
       scene.children.pop()
       scene.children.splice(at, 0, world)
-      withBank(old, clearWorld) // and the hover, pick boxes, batches and tier with it, as clearWorld always did
+      withBank(old, () => clearWorld(true)) // and the hover, pick boxes, batches and tier with it, as clearWorld always did
       return true
     })
   }
@@ -2515,6 +2519,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // set after it: a build that throws leaves the renderer's state, and the world shown, as they were.
     const built = takeStage(model, text, allEdgeLabels) ?? buildNow(model, text, allEdgeLabels)
     swapWorld(built.bank)
+    primeVariants() // the old world's materials (retired) still hold the programs: none built again unless the lights changed
     rehomePulse() // a pulse under way goes on in the new world's ribbon
     // The first world drawn arrives, unless motion is reduced or the tier is Flat (look spec §3.8); never a later one.
     if (arrivalAsked && model.districts.length > 0) {
@@ -2634,7 +2639,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const m = ring.material as THREE.Material
         n.group.remove(ring)
         ring.geometry.dispose()
-        m.dispose()
+        retiredMats.push(m)
         n.mats = n.mats.filter((x) => x !== m)
         seals = seals.filter((x) => x !== ring)
         ringOf.delete(b.id)
@@ -2649,7 +2654,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const veil = veilOf.get(b.id) as THREE.Sprite[]
         for (const s of veil) {
           n.group.remove(s)
-          s.material.dispose() // its map is the shared fog texture
+          retiredMats.push(s.material) // its map is the shared fog texture
         }
         fogSprites = fogSprites.filter((x) => !veil.includes(x))
         veilOf.delete(b.id)
@@ -2671,7 +2676,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       world.remove(o)
       o.geometry.dispose() // a slab's own geometry (its hexagon cloned for its per-slab attributes, its outline built per draw): none of these is shared
       const m = o.material as THREE.Material
-      m.dispose()
+      retiredMats.push(m) // freed once the new slabs are drawn, which take its program (keepProgram)
       oldMats.add(m)
     }
     for (const im of slabMeshes) im.dispose()
@@ -4926,6 +4931,49 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function freeRetired(): void {
     for (const m of retiredMats.splice(0)) m.dispose()
   }
+  /**
+   * The programs a drawn world can switch to with no new build, never drawn by its first frames: a fog veil's sprite
+   * (fogCloud) and the box batches' slab (a pulse, an open building). Built on their first use, they made the worst
+   * frame after the settle (T20-RC2, ubuntu-24.04: the fog's sprite and its texture in a 344 ms frame; the pulse's box
+   * slab, 55 ms). So every draw compiles them (primeVariants), while the screen is busy with the new world anyway, for
+   * the target the frame draws into and for the screen (the tiers without a composer); these materials keep the
+   * programs, and three gives each later material of the same key the program built.
+   */
+  let primer: THREE.Group | null = null
+  function primerOf(): THREE.Group {
+    if (primer) return primer
+    const g = new THREE.Group()
+    g.add(new THREE.Sprite(new THREE.SpriteMaterial({ map: fogTex, transparent: true, depthWrite: false })))
+    const box = new THREE.InstancedMesh(addSlabAttributes(UNIT_BOX.clone(), 1, true), hologram.material(true), 1)
+    box.setColorAt(0, bc) // as a batch (instanced): its colours are part of three's key
+    g.add(box)
+    primer = g
+    return g
+  }
+  function primeVariants(): void {
+    const gl = renderer as unknown as {
+      compile?: (o: THREE.Object3D, c: THREE.Camera, t: THREE.Scene) => unknown
+      initTexture?: (t: THREE.Texture) => void
+      properties?: { get(m: THREE.Material): { programs?: Map<string, { getUniforms(): unknown }> } }
+    }
+    if (typeof gl.compile !== 'function') return
+    const g = primerOf()
+    const into = composer?.readBuffer ?? null
+    const was = renderer.getRenderTarget()
+    try {
+      gl.initTexture?.(fogTex)
+      for (const t of into ? [into, null] : [null]) {
+        renderer.setRenderTarget(t)
+        gl.compile(g, camera, scene)
+      }
+      // Linked now: a context that links in the background (ANGLE) would otherwise finish on the first frame using them.
+      for (const o of g.children) for (const p of gl.properties?.get((o as THREE.Mesh).material as THREE.Material).programs?.values() ?? []) p.getUniforms()
+    } catch {
+      // A compile that fails (a lost context) only leaves the cost to their first use, as before.
+    } finally {
+      renderer.setRenderTarget(was)
+    }
+  }
   /** Takes a batch out of the scene and frees its own geometry; its material is the caller's. */
   function dropBatch(im: THREE.InstancedMesh): THREE.Material {
     batchLayer.remove(im)
@@ -5996,6 +6044,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       retiredMats.push(...keepers.values())
       keepers.clear()
       freeRetired()
+      if (primer) for (const o of primer.children as THREE.Mesh[]) { if (o instanceof THREE.InstancedMesh) { o.geometry.dispose(); o.dispose() } ([] as THREE.Material[]).concat(o.material).forEach((m) => m.dispose()) }
       if (grid) { grid.geometry.dispose(); ([] as THREE.Material[]).concat(grid.material).forEach((m) => m.dispose()) }
       starGeo.dispose(); starMat.dispose()
       holo.dispose()
