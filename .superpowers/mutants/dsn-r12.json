@@ -84,7 +84,7 @@
   "tests": [
    "tests/electron/worldAnnotationsR12.test.ts"
   ],
-  "expect": "survived"
+  "expect": "survive"
  },
  {
   "id": "d12-2-moved-unbounded",
