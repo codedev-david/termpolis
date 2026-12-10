@@ -193,6 +193,10 @@ function runWorldAnswer(args, at) {
       process.exit(0);
     }
     const question = (/\nQUESTION\n([^\n]*)/.exec(prompt) || [])[1] || '';
+    // DIAG-Y: MOCK_CLAUDE_DUMP_DIR holds every world prompt this mock received, for the spec to read back.
+    if (process.env.MOCK_CLAUDE_DUMP_DIR) {
+      try { fs.mkdirSync(process.env.MOCK_CLAUDE_DUMP_DIR, { recursive: true }); fs.writeFileSync(path.join(process.env.MOCK_CLAUDE_DUMP_DIR, `prompt-${Date.now()}.txt`), prompt); } catch { /* diagnostic only */ }
+    }
     const building = (/\nbuilding (\S+):/.exec(prompt) || /\nOTHER\n([^\s:]+):/.exec(prompt) || [])[1];
     const hasEvidence = /\nE1: /.test(prompt);
     const lines = [`Answer to: ${question}`, `The first part is shown in the map${hasEvidence ? ' [E1]' : ''}.`];

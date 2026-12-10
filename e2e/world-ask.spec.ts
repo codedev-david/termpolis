@@ -159,6 +159,7 @@ async function launchApp(): Promise<void> {
       TERMPOLIS_SMOKE_SKIP_PICKERS: '1',
       TERMPOLIS_TEST_WORLD_PROBE: '1',
       MOCK_CLAUDE_WORLD_ANSWER: '1',
+      MOCK_CLAUDE_DUMP_DIR: path.join(os.tmpdir(), 'diag-prompts'),
       MOCK_CLAUDE_REPLY_DELAY_MS: '300',
       // A question with "first" in it gets its reply 4 s late: far later than the second one's.
       MOCK_CLAUDE_SLOW_MATCH: 'first',
@@ -434,8 +435,18 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     await apply({ type: 'focus', ids: [lines[0]] })
     const first = (await region()).find((id) => lines.includes(id))
     expect(first).toBeTruthy()
+    const dumpDir = path.join(os.tmpdir(), 'diag-prompts')
+    fs.rmSync(dumpDir, { recursive: true, force: true })
+    const regionBefore = await region()
     await ask('Show me the flow')
     await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+    const regionAfter = await region()
+    // DIAG-Y: what the mock was handed, and what the renderer then drew, so a red names its own cause.
+    const dumps = fs.existsSync(dumpDir) ? fs.readdirSync(dumpDir).sort().map((f) => fs.readFileSync(path.join(dumpDir, f), 'utf8')) : []
+    const digest = dumps.map((t) => t.split('\n').filter((l) => /^(building|edge|OTHER|QUESTION|DISTRICTS)\b|^[A-Za-z0-9_.:/-]+: /.test(l) || /^Show me/.test(l)).slice(0, 40).join(' // ')).join(' ||| ')
+    const m0 = (await motion())!
+    console.log('DIAG-Y ' + JSON.stringify({ lines, first, regionBefore, regionAfter, prompts: dumps.length, edgeLines: dumps.map((t) => (t.match(/\nedge \S+: /g) || []).length), buildingLines: dumps.map((t) => (t.match(/\nbuilding \S+: /g) || []).length), promptChars: dumps.map((t) => t.length), ribbons: m0.ribbons, pulseHead: m0.pulseHead, digest: digest.slice(0, 3000) }))
+    await test.info().attach('prompt', { body: dumps.join('\n=====\n'), contentType: 'text/plain' })
     expect(await walked()).toBe(first)
     // A line other than that one is selected, so it leads the question's detail and the answer walks it instead.
     const line = lines.find((id) => id !== first) as string
