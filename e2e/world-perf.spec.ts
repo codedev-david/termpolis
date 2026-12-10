@@ -161,6 +161,15 @@ const ORBITS = 3
 const ORBIT_MS = 10_000
 const MOVE_EVERY_MS = 16
 const VIEWPORT = { width: 1920, height: 1080 }
+/**
+ * The Quality the map is held at: High, as the bounds below were set there, unless the hardware proof (npm run
+ * perf:world, scripts/perfWorld.cjs) asks for Low or Flat through TERMPOLIS_PERF_TIER.
+ */
+const HELD_TIER = ((): 'high' | 'low' | 'flat' => {
+  const t = process.env.TERMPOLIS_PERF_TIER ?? 'high'
+  if (t !== 'high' && t !== 'low' && t !== 'flat') throw new Error(`TERMPOLIS_PERF_TIER=${t}: high, low or flat`)
+  return t
+})()
 const OUT = path.resolve('test-results/world-perf')
 const OS_NAME = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux'
 
@@ -209,7 +218,7 @@ test.beforeAll(async () => {
   bigDir = makeRepo('perf-big', bigFiles(14))
   warmDir = makeRepo('perf-warm', bigFiles(WARM_UP_FILES))
   // Held at High: the bounds below were set there (see the top of this file). The governor's test picks Auto.
-  ;({ app, page, userDataDir } = await launchWorldApp({ worldSettings: { quality: 'high' } }))
+  ;({ app, page, userDataDir } = await launchWorldApp({ worldSettings: { quality: HELD_TIER } }))
   await page.setViewportSize(VIEWPORT)
   // Motion on, whatever this machine's setting: the looping motions keep the loop drawing between pointer moves.
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -445,8 +454,8 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
         viewport: VIEWPORT,
       }
       orbits.set(fx.label, result)
-      // The tier must not change while a measure is taken: held at High, it never does.
-      expect.soft(d.perf.tier, `${fx.label}: drawn at another tier than the Quality held`).toBe('high')
+      // The tier must not change while a measure is taken: held, it never does.
+      expect.soft(d.perf.tier, `${fx.label}: drawn at another tier than the Quality held`).toBe(HELD_TIER)
       expect.soft(d.perf.auto, `${fx.label}: the Quality is not held`).toBe(false)
       fs.writeFileSync(path.join(OUT, `${OS_NAME}-${fx.label}-${d.perf.tier}.json`), `${JSON.stringify(result, null, 2)}\n`)
       console.log(`world-perf ${JSON.stringify(result)}`)
