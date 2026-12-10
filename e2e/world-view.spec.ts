@@ -58,6 +58,25 @@ test.afterEach(({}, testInfo) => {
   console.log(`[typing while compiling, webgl] status=${testInfo.status} verdict=${verdict} domFallback=${fallback ? 'yes' : 'no'} (${webgl.length} [webgl] lines since the file began): ${list || 'none'}`)
 })
 
+/**
+ * OF24-STALL: when test 5 ends in any state, print what its compile driver and echo stamps held, so a timed-out run
+ * (the 90 s stall at the pageDiag read) says whether worldCompile/worldRelayout ever settled. Read-only, after the
+ * timed window, bounded to 5 s and never throwing; `page` may already be closed.
+ */
+// eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+test.afterEach(async ({}, testInfo) => {
+  if (!testInfo.title.startsWith(TYPING_TEST)) return
+  const read = page
+    .evaluate(() => {
+      const s = (window as unknown as { __echo?: { runs: { start: number; end: number }[]; compileError?: string; compiling: boolean; down: number[]; echo: number[] } }).__echo
+      if (!s) return 'no __echo'
+      return JSON.stringify({ runs: s.runs, compileError: s.compileError ?? null, compiling: s.compiling, down: s.down.length, echo: s.echo.length, now: Math.round(performance.now()) })
+    })
+    .catch((e: unknown) => `evaluate failed: ${String(e).split('\n')[0]}`)
+  const out = await Promise.race([read, new Promise<string>((resolve) => setTimeout(() => resolve('evaluate gave no answer in 5000 ms'), 5_000))])
+  console.log(`[typing while compiling, echo] status=${testInfo.status} ${out}`)
+})
+
 let app: ElectronApplication
 let page: Page
 let userDataDir: string
