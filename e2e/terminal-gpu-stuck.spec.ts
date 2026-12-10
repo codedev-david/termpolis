@@ -223,13 +223,19 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     s.stop = () => { clearInterval(timer); ipcMain.removeListener('terminal:write', onWrite); wc.send = send }
   })
   await page.evaluate(() => {
-    const d = { loaf: [] as number[][], evt: [] as number[][], stop: () => {} }
+    type Script = { sourceURL?: string; sourceFunctionName?: string; invoker?: string; invokerType?: string; duration: number; startTime: number; forcedStyleAndLayoutDuration?: number }
+    const d = { loaf: [] as number[][], loafS: [] as unknown[], evt: [] as number[][], stop: () => {} }
     ;(window as unknown as { __of25: typeof d }).__of25 = d
     const obs: PerformanceObserver[] = []
     try {
       const o = new PerformanceObserver((list) => {
-        for (const e of list.getEntries() as unknown as { startTime: number; duration: number; renderStart: number; blockingDuration?: number }[]) {
+        for (const e of list.getEntries() as unknown as { startTime: number; duration: number; renderStart: number; styleAndLayoutStart?: number; blockingDuration?: number; scripts?: Script[] }[]) {
           d.loaf.push([e.startTime, e.duration, e.renderStart ? e.startTime + e.duration - e.renderStart : 0, e.blockingDuration ?? -1])
+          // OF25-DIAG W: who ran in a frame of 50 ms or more (the Windows 112 ms task): its scripts' attribution, longest first.
+          if (e.duration >= 50) {
+            d.loafS.push({ t: Math.round(e.startTime), dur: Math.round(e.duration), styleLayout: e.styleAndLayoutStart ? Math.round(e.startTime + e.duration - e.styleAndLayoutStart) : 0,
+              scripts: (e.scripts ?? []).slice().sort((a, b) => b.duration - a.duration).slice(0, 6).map((x) => ({ dur: Math.round(x.duration), at: Math.round(x.startTime), fn: x.sourceFunctionName, url: (x.sourceURL ?? '').slice(-80), inv: (x.invoker ?? '').slice(0, 80), type: x.invokerType, forced: Math.round(x.forcedStyleAndLayoutDuration ?? 0) })) })
+          }
         }
       })
       o.observe({ type: 'long-animation-frame', buffered: false }); obs.push(o)
@@ -324,9 +330,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   {
     // OF25-DIAG: every time in the page's own ms (main's epoch stamps minus the page's timeOrigin), as the KEYS line.
     const pd = await page.evaluate(() => {
-      const d = (window as unknown as { __of25: { loaf: number[][]; evt: number[][]; stop: () => void } }).__of25
+      const d = (window as unknown as { __of25: { loaf: number[][]; loafS: unknown[]; evt: number[][]; stop: () => void } }).__of25
       d.stop()
-      return { origin: performance.timeOrigin, loaf: d.loaf, evt: d.evt, cores: navigator.hardwareConcurrency }
+      return { origin: performance.timeOrigin, loaf: d.loaf, loafS: d.loafS, evt: d.evt, cores: navigator.hardwareConcurrency }
     })
     const md = await app.evaluate(() => {
       const s = (globalThis as unknown as { __of25: { writes: number[]; out: [number, number][]; cpu: [number, string][]; stop: () => void } }).__of25
@@ -353,6 +359,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       cpu: md.cpu.map(([t, v]) => [rel(t), v]),
       loaf: pd.loaf.map((x) => x.map(r1)),
       evt: pd.evt.map((x) => x.map(r1)),
+      loafS: pd.loafS,
     })}`)
     if (runner) {
       for (const [k, v] of [['PS0', runner.ps0], ['PS1', runner.ps1]] as const) console.log(`[typing while the probe is pending] OF25RUNNER ${k} ${JSON.stringify(v)}`)
