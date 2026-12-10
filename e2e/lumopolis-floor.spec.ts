@@ -23,7 +23,9 @@
  * end; and the tier as it changed through the whole run (polled every TIER_POLL_MS, timed from the first frame).
  *
  * Each scenario asserts that it ran (frames counted, the arrival played, the pulse ran, enough keys echoed), and records
- * whether the software pace held the looping motions at its start and end (loopsHeld). A scenario window with no
+ * whether the software pace held the looping motions at its start and end (loopsHeld), and the page's long animation
+ * frames in it (LoAF, LOAF_MIN_MS or longer, the longest LOAF_KEEP with their scripts): a worst gap with no long
+ * animation frame of its size was not the page's main thread (LEAD 2026-12-10, the settle's restMs gaps). Recorded only. A scenario window with no
  * counted frame fails test 7 on every OS (LEAD 2026-12-10, T20-FIX2): its frame bars would pass on nothing. The bars
  * (LEAD ruling 2026-12-10T21:12Z, from the measure runs M1, M1b and M1c) are checked last, together, so every scenario
  * is measured even when one misses a bar (test 7). They bind on windows-latest and ubuntu-24.04; macOS records them
@@ -82,6 +84,9 @@ const KEYS = 80
 const PULSE_LINES = 6
 /** The lines the pulse under the typing runs: at about 1.9 s apiece, longer than the keys take. */
 const TYPING_PULSE_LINES = 12
+/** The long animation frames a scenario records: those of this length or more, the longest LOAF_KEEP of them. */
+const LOAF_MIN_MS = 50
+const LOAF_KEEP = 5
 
 /** A frame of the window that built a shader program or sent a texture (the renderer's FirstUse). */
 interface FirstUse { frame: number; renderMs: number; programs: string[]; textures: number }
@@ -93,7 +98,10 @@ interface Drawn { software: boolean; arrival: 'running' | 'done'; perf: Perf; vi
 type Act = { type: 'flow'; edgeIds: string[] } | { type: 'fog'; ids: string[] }
 interface Probe { drawn(): Drawn; cameraRegion(): string[]; apply(a: Act): Promise<void> }
 interface PerfProbe { begin(): void; end(): Stats }
-interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; heldStart: boolean; heldEnd: boolean; wallMs: number; at: number; note?: string }
+/** A long animation frame (its start from the window's begin, its length, its render and style/layout parts, its scripts). */
+interface Loaf { at: number; ms: number; blockingMs: number; renderMs: number; layoutMs: number; scripts: Array<[string, number]> }
+interface Loafs { count: number; totalMs: number; longest: Loaf[] }
+interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; heldStart: boolean; heldEnd: boolean; loaf: Loafs | null; wallMs: number; at: number; note?: string }
 interface FloorLog { first: number | null; seen: Array<{ at: number; tier: Tier }>; arrival: { begun: number | null; done: number | null; ran: boolean | null; stats: Stats | null; shown: number[] } }
 
 let app: ElectronApplication
@@ -110,6 +118,17 @@ const apply = (a: Act): Promise<void> => page.evaluate((x) => (window as unknown
 /** Starts an action without waiting for it (a flow's promise ends with its last pulse). */
 const start = (a: Act): Promise<void> => page.evaluate((x) => { void (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply(x) }, a)
 const perfBegin = (): Promise<void> => page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
+/** Page time now, where the long animation frames are timed. */
+const pageNow = (): Promise<number> => page.evaluate(() => performance.now())
+/** The long animation frames that began between `from` and `to` (page times), or null where the page has no LoAF. */
+const loafsBetween = (from: number, to: number): Promise<Loafs | null> =>
+  page.evaluate(({ from, to, keep }) => {
+    const all = (window as unknown as { __floorLoaf?: Array<Omit<Loaf, 'at'> & { t: number }> }).__floorLoaf
+    if (!all) return null
+    const got = all.filter((e) => e.t >= from && e.t <= to)
+    const longest = got.slice().sort((a, b) => b.ms - a.ms).slice(0, keep).map(({ t, ...e }) => ({ at: Math.round(t - from), ...e }))
+    return { count: got.length, totalMs: Math.round(got.reduce((n, e) => n + e.ms, 0)), longest }
+  }, { from, to, keep: LOAF_KEEP })
 const perfEnd = (): Promise<Stats> => page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
 const floorLog = (): Promise<FloorLog> => page.evaluate(() => (window as unknown as { __floorLog: FloorLog }).__floorLog)
 /** Milliseconds since the first frame shown, on the page's clock. */
@@ -158,11 +177,13 @@ async function measure(name: string, body: () => Promise<string | void>): Promis
   const tierStart = before.perf.tier
   const at = await sinceFirst()
   const t0 = Date.now()
+  const from = await pageNow()
   await perfBegin()
   const note = await body()
   const stats = await perfEnd()
+  const loaf = await loafsBetween(from, await pageNow())
   const after = await drawn()
-  const s: Scenario = { scenario: name, ...stats, tierStart, tierEnd: after.perf.tier, heldStart: before.visual.loopsHeld, heldEnd: after.visual.loopsHeld, wallMs: Date.now() - t0, at: Math.round(at), ...(note ? { note } : {}) }
+  const s: Scenario = { scenario: name, ...stats, tierStart, tierEnd: after.perf.tier, heldStart: before.visual.loopsHeld, heldEnd: after.visual.loopsHeld, loaf, wallMs: Date.now() - t0, at: Math.round(at), ...(note ? { note } : {}) }
   scenarios.push(s)
   console.log(`world-floor ${JSON.stringify(s)}`)
   return s
@@ -198,9 +219,26 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     test.setTimeout(420_000)
     // The page's own log, before the pane opens: the tier as it changes, and the arrival's frame window, begun at the
     // first frame shown (a frame-time window begun before the renderer exists counts nothing) and ended with the arrival.
-    await page.evaluate((every) => {
-      type W = { __termpolis_world?: { drawn(): Drawn }; __worldPerf?: PerfProbe; __floorLog?: FloorLog; __worldStartTier?: string }
+    await page.evaluate(({ every, min }) => {
+      type W = { __termpolis_world?: { drawn(): Drawn }; __worldPerf?: PerfProbe; __floorLog?: FloorLog; __worldStartTier?: string; __floorLoaf?: unknown[] }
       const w = window as unknown as W
+      // The page's long animation frames (recorded only): a script, a style or layout pass or a render that held a frame.
+      try {
+        type Entry = PerformanceEntry & { blockingDuration?: number; renderStart?: number; styleAndLayoutStart?: number; scripts?: Array<{ invoker?: string; sourceURL?: string; duration: number }> }
+        const loafs: unknown[] = []
+        new PerformanceObserver((l) => {
+          for (const e of l.getEntries() as Entry[]) {
+            if (e.duration < min || loafs.length >= 5000) continue
+            const end = e.startTime + e.duration
+            loafs.push({
+              t: e.startTime, ms: Math.round(e.duration), blockingMs: Math.round(e.blockingDuration ?? -1),
+              renderMs: e.renderStart ? Math.round(end - e.renderStart) : 0, layoutMs: e.styleAndLayoutStart ? Math.round(end - e.styleAndLayoutStart) : 0,
+              scripts: (e.scripts ?? []).slice().sort((a, b) => b.duration - a.duration).slice(0, 3).map((x) => [`${x.invoker ?? '?'} ${(x.sourceURL ?? '').split('/').pop()}`, Math.round(x.duration)]),
+            })
+          }
+        }).observe({ type: 'long-animation-frame', buffered: false })
+        w.__floorLoaf = loafs
+      } catch { /* no LoAF here: the scenarios record loaf null */ }
       const log: FloorLog = { first: null, seen: [], arrival: { begun: null, done: null, ran: null, stats: null, shown: [] } }
       w.__floorLog = log
       const read = (): void => {
@@ -232,7 +270,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
         if (!log.seen.length || log.seen[log.seen.length - 1].tier !== d.perf.tier) log.seen.push({ at, tier: d.perf.tier })
       }
       window.setInterval(read, every)
-    }, TIER_POLL_MS)
+    }, { every: TIER_POLL_MS, min: LOAF_MIN_MS })
     // As Auto starts on a GPU: at High (read when the viewer is made). On the hardware proof, where Auto puts it.
     if (!HW) await page.evaluate(() => { (window as unknown as { __worldStartTier?: string }).__worldStartTier = 'high' })
     await createTerminal(page, 'Floor', bigDir)
@@ -256,6 +294,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     const pick = (q: number): number => shown[Math.min(shown.length - 1, Math.max(0, Math.ceil(shown.length * q) - 1))]
     const s: Scenario = {
       scenario: 'arrival', ...st, tierStart: log.seen[0].tier, tierEnd: (await drawn()).perf.tier, heldStart: false, heldEnd: (await drawn()).visual.loopsHeld,
+      loaf: log.arrival.begun === null || log.arrival.done === null ? null : await loafsBetween(log.arrival.begun, log.arrival.done),
       wallMs: Math.round((log.arrival.done as number) - (log.arrival.begun as number)), at: Math.round((log.arrival.begun as number) - first),
       note: `shown ${JSON.stringify({ frames: shown.length, p50: pick(0.5), p95: pick(0.95), worst: shown[shown.length - 1] })} (counted frames leave out a wake's first ones)`,
     }
