@@ -16,9 +16,16 @@
  * For each: the frame times (the renderer's counted frames: p50, p95, p99 and the worst) and the tier at its start and
  * end; and the tier as it changed through the whole run (polled every TIER_POLL_MS, timed from the first frame).
  *
- * The first run is a MEASURE: it asserts only that each scenario ran (frames counted, the arrival played, the pulse
- * ran, enough keys echoed). The bars (at least: the tier steps down and settles, no frame over 250 ms after it settles,
- * typing p95 within 50 ms) are proposed from that run and ruled by LEAD before they are added here.
+ * Each scenario asserts that it ran (frames counted, the arrival played, the pulse ran, enough keys echoed). The bars
+ * (LEAD ruling 2026-12-10T21:12Z, from the measure runs M1, M1b and M1c) are checked last, together, so every scenario
+ * is measured even when one misses a bar (test 7). They bind on windows-latest and ubuntu-24.04; macOS records them
+ * only (its runners are GPU-less VMs, no real Mac draws in software, and its times vary 2.5x between runs):
+ *   B1 the tier reaches Flat by itself within B1_FLAT_MS of the first frame, and never changes after;
+ *   B2 no counted frame over B2_WORST_MS in any scenario after the settle (UNCHANGED from the spec's 250 ms);
+ *   B3 typing p95 (keydown to echo) within B3_TYPING_P95_MS;
+ *   B4 frame p95 within B4_P95_MS in every scenario after the settle;
+ *   B5 the first frame within B5_FIRST_FRAME_MS;
+ *   B6 the arrival plays and ends within B6_ARRIVAL_MS of its first frame.
  *
  * TERMPOLIS_PERF_HW=1 (the hardware proof, plan Task 20) draws on the machine's own GPU instead, and the map starts
  * where Auto puts it. In playwright.config.ts's HEAVY_SPECS: CI runs it only when asked for (E2E soak, specs input).
@@ -50,6 +57,15 @@ const ORBIT_MS = 10_000
 const MOVE_EVERY_MS = 16
 /** The typing scenario: world-view.spec.ts test 5's steady typist, its line length and its right margin. */
 const KEY_GAP_MS = 50
+/** The bars (LEAD 2026-12-10T21:12Z): see the header. Never loosened to pass. */
+const B1_FLAT_MS = 20_000
+const B2_WORST_MS = 250
+const B3_TYPING_P95_MS = 50
+const B4_P95_MS = 100
+const B5_FIRST_FRAME_MS = 3_000
+const B6_ARRIVAL_MS = 3_500
+/** Where the bars bind: SwiftShader on the Windows and Linux runners. macOS, and the hardware proof, record them. */
+const BARRED = !HW && OS_NAME !== 'macos'
 const LINE_KEYS = 20
 const MARGIN_COLS = 10
 const WARMUP_KEYS = 10
@@ -399,5 +415,29 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     extra.typing = typing
     console.log(`world-floor typing ${JSON.stringify(typing)} (world frames ${JSON.stringify({ p50: s.p50, p95: s.p95, worst: s.worst, tier: s.tierEnd })})`)
     expect(n, 'keys that echoed').toBe(KEYS)
+  })
+
+  test(`7. the bars (${BARRED ? 'binding' : 'recorded only'} on ${OS_NAME})`, async () => {
+    const log = await floorLog()
+    const first = log.first as number
+    const flatAt = log.seen.findIndex((x) => x.tier === 'flat')
+    const after = scenarios.filter((x) => !['arrival', 'settle'].includes(x.scenario))
+    const arrival = scenarios.find((x) => x.scenario === 'arrival')
+    const typing = extra.typing as { p95: number } | undefined
+    const bars = [
+      { bar: 'B1 Flat by itself in time', ok: flatAt >= 0 && log.seen[flatAt].at - first <= B1_FLAT_MS, got: flatAt >= 0 ? Math.round(log.seen[flatAt].at - first) : null, max: B1_FLAT_MS },
+      { bar: 'B1 no tier change after Flat', ok: flatAt >= 0 && flatAt === log.seen.length - 1, got: flatAt >= 0 ? log.seen.length - 1 - flatAt : null, max: 0 },
+      ...after.map((x) => ({ bar: `B2 worst frame, ${x.scenario}`, ok: x.worst <= B2_WORST_MS, got: x.worst, max: B2_WORST_MS })),
+      { bar: 'B3 typing p95', ok: typing !== undefined && typing.p95 <= B3_TYPING_P95_MS, got: typing?.p95 ?? null, max: B3_TYPING_P95_MS },
+      ...after.map((x) => ({ bar: `B4 frame p95, ${x.scenario}`, ok: x.p95 <= B4_P95_MS, got: x.p95, max: B4_P95_MS })),
+      { bar: 'B5 first frame', ok: typeof extra.firstFrameMs === 'number' && extra.firstFrameMs <= B5_FIRST_FRAME_MS, got: (extra.firstFrameMs as number | null) ?? null, max: B5_FIRST_FRAME_MS },
+      { bar: 'B6 the arrival played and ended in time', ok: extra.arrivalRan === true && arrival !== undefined && arrival.wallMs <= B6_ARRIVAL_MS, got: arrival?.wallMs ?? null, max: B6_ARRIVAL_MS },
+    ]
+    extra.bars = { binding: BARRED, verdicts: bars }
+    console.log(`world-floor bars (${BARRED ? 'binding' : 'recorded only'}): ${JSON.stringify(bars)}`)
+    // Every scenario after the settle was measured: a bar is never passed by a scenario that did not run.
+    expect(after.map((x) => x.scenario)).toEqual([...Array.from({ length: ORBITS }, (_, i) => `orbit ${i + 1}`), 'ask pulse', 'fog', 'typing'])
+    if (!BARRED) return
+    for (const b of bars) expect.soft(b.ok, `${b.bar}: ${b.got} (bar ${b.max})`).toBe(true)
   })
 })
