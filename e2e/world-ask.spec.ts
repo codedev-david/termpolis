@@ -51,7 +51,7 @@ const consoleErrors: string[] = []
 const SLOW_MS = 4000
 // DIAG-W5 (never lands): the walked() poll's own samples, kept in memory, dumped on a red; and the forced slow mock start.
 const pollLog: string[] = []
-const W5_DELAY_MS = Number(process.env.TERMPOLIS_MOCK_START_DELAY_MS ?? '6000')
+const W5_DELAY_MS = Number(process.env.TERMPOLIS_MOCK_START_DELAY_MS ?? '0')
 
 /** Writes `files` under a new temp folder and makes it a git repository with every file staged. */
 function makeRepo(label: string, files: Record<string, string>): string {
@@ -408,7 +408,24 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     // The pill shows it; the ask bar's one status region, there from the start, says it (M8).
     await expect(page.getByTestId('world-ask-thinking')).toBeVisible()
     await expect(page.getByRole('status').filter({ hasText: 'Thinking…' })).toHaveCount(1)
-    await expect.poll(() => pidsNow().filter((p) => !before.has(p)).length, { timeout: 30_000 }).toBeGreaterThan(0)
+    // DIAG-W5: this poll's own samples (time since the ask, new pid files seen, every pid file now), kept in memory, dumped on a red.
+    const t6b = Date.now()
+    const log6b: string[] = []
+    try {
+      await expect.poll(() => {
+        let now: number[] = []
+        let err = ''
+        try { now = pidsNow() } catch (e) { err = ` readdir-failed ${String(e).slice(0, 60)}` }
+        const fresh = now.filter((p) => !before.has(p))
+        log6b.push(`+${Date.now() - t6b}ms new=[${fresh.join(',')}] all=${now.length}${err}`)
+        return fresh.length
+      }, { timeout: 30_000 }).toBeGreaterThan(0)
+    } catch (e) {
+      let dirNow = ''
+      try { dirNow = fs.readdirSync(pidDir).map((f) => `${f}@${Math.round(fs.statSync(path.join(pidDir, f)).mtimeMs) - t6b}ms`).join(' ') } catch { dirNow = '(unreadable)' }
+      console.log(`DIAGW5-6B ${JSON.stringify({ n: log6b.length, first: log6b.slice(0, 5), last: log6b.slice(-5), before: [...before], dirNow, thinking: await page.getByTestId('world-ask-thinking').count().catch(() => -1) })}`)
+      throw e
+    }
     const pid = pidsNow().filter((p) => !before.has(p))[0]
     expect(alive(pid)).toBe(true)
     await askBox().press('Escape')
