@@ -2456,7 +2456,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // set after it: a build that throws leaves the renderer's state, and the world shown, as they were.
     const built = takeStage(model, text, allEdgeLabels) ?? buildNow(model, text, allEdgeLabels)
     swapWorld(built.bank)
-    rehomePulse() // a pulse under way goes on in the new world's ribbon
     newLayout() // a line close-up is searched again in the new city
     lastModel = model
     lastText = text
