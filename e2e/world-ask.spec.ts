@@ -397,7 +397,7 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
   })
 
   test('6d. a flow answer walks the first line its question carries: the first in view, then the selected one (look spec 3.2, world-view spec 5.6)', async () => {
-    type Motion = { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null }
+    type Motion = { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null; heads: { slot: number; t: number }[] }
     const motion = (): Promise<Motion | null> => page.evaluate(
       () => (window as unknown as { __termpolis_world?: { drawn(): { visual: Motion } } }).__termpolis_world?.drawn().visual ?? null
     )
@@ -405,14 +405,26 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     if (await card().count() > 0) await card().getByRole('button', { name: 'Close details' }).click()
     expect((await motion())?.pulseHead ?? null).toBeNull()
-    type Probe = { cameraRegion(): string[]; apply(a: { type: 'focus'; ids: string[] } | { type: 'openCard'; id: string }): Promise<void> }
+    type Act = { type: 'focus'; ids: string[] } | { type: 'openCard'; id: string } | { type: 'fog'; ids: string[] }
+    type Probe = { cameraRegion(): string[]; apply(a: Act): Promise<void> }
     const region = (): Promise<string[]> => page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.cameraRegion())
-    const apply = (a: { type: 'focus'; ids: string[] } | { type: 'openCard'; id: string }): Promise<void> =>
+    const apply = (a: Act): Promise<void> =>
       page.evaluate((x) => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply(x), a)
     // The line the answer's head runs on, caught while it runs; then the head settles.
-    const walked = async (): Promise<string | undefined> => {
+    const walked = async (redraw?: () => Promise<void>): Promise<string | undefined> => {
       const seen: { head: Motion['pulseHead'] } = { head: null }
       await expect.poll(async () => { const m = await motion(); if (m?.pulseHead) seen.head = m.pulseHead; return seen.head !== null }, { timeout: 15_000, intervals: [50] }).toBe(true)
+      if (redraw) {
+        // The world is drawn again while the head runs (a fog redraws in place). The head must go on as DRAWN, not only as
+        // the renderer's own record of it: the new world's ribbon shows it (a slot of 0 or more on one ribbon) and it moves.
+        // One read holds both, so no frame falls between them.
+        await redraw()
+        const drawn = (): Promise<{ head: Motion['pulseHead']; slots: number[]; t: number } | null> => motion().then((m) => m && ({ head: m.pulseHead, slots: m.heads.map((x) => x.slot), t: m.heads[0]?.t ?? -1 }))
+        const first = await drawn()
+        expect(first?.head?.edge, 'the pulse is still running after the redraw').toBe(seen.head?.edge)
+        expect(first?.slots.filter((x) => x >= 0), 'the head is shown on exactly one ribbon of the new world').toHaveLength(1)
+        await expect.poll(async () => { const n = await drawn(); return n?.head === null || (n?.t ?? -1) > (first?.t ?? 9) }, { timeout: 15_000, intervals: [50] }).toBe(true)
+      }
       // The head runs on a line one of the two ribbons draws; no mesh of its own stands for it.
       const m = (await motion())!
       expect([...m.ribbons.solid, ...m.ribbons.dashed]).toContain(seen.head?.edge)
@@ -436,7 +448,12 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     expect(first).toBeTruthy()
     await ask('Show me the flow')
     await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
-    expect(await walked()).toBe(first)
+    // A part the walked line does not join, so the line stays drawn through the redraw (a line's id is e-<from>--<to>).
+    const ends = first!.slice(2).split('--')
+    const foggable = (await region()).find((id) => id.startsWith('b-') && !ends.includes(id))
+    expect(foggable, 'a part off the walked line is in view').toBeTruthy()
+    expect(await walked(() => apply({ type: 'fog', ids: [foggable!] }))).toBe(first)
+    await apply({ type: 'fog', ids: [] })
     // A line other than that one is selected, so it leads the question's detail and the answer walks it instead.
     const line = lines.find((id) => id !== first) as string
     await apply({ type: 'openCard', id: line })

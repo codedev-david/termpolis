@@ -146,10 +146,15 @@ describe('threeRenderer motion', () => {
     expect(after?.t).toBeGreaterThan(before?.t ?? 2)
     expect(heads(world)).toMatchObject({ solid: 0, dashed: -1 })
     expect(heads(world).t).toBeCloseTo(after?.t ?? -1)
+    // The probe reports the head as drawn, per ribbon (solid, dashed): the redraw kept it shown on the new solid ribbon.
+    const shown = r.motionState().heads
+    expect(shown.map((x) => x.slot)).toEqual([0, -1])
+    expect(shown[0].t).toBeCloseTo(after?.t ?? -1)
     for (let i = 0; i < 120 && !done; i++) { h.frames.step(50); await Promise.resolve() }
     await p
     expect(done).toBe(true)
     expect(heads(world)).toEqual({ solid: -1, dashed: -1, t: 0 })
+    expect(r.motionState().heads).toEqual([{ slot: -1, t: 0 }, { slot: -1, t: 0 }])
     // Its line gone from the new world: the pulse ends there, its promise settles, and no head is left on any ribbon.
     let gone = false
     const q = r.pulse(['e1'], false).then(() => { gone = true })
@@ -161,6 +166,14 @@ describe('threeRenderer motion', () => {
     expect(gone).toBe(true)
     expect(r.motionState().pulseHead).toBeNull()
     expect(heads(worldOf(sceneOf()))).toEqual({ solid: -1, dashed: -1, t: 0 })
+    r.dispose()
+  })
+
+  it('the probe shows no head before the first draw, and one per ribbon after it', () => {
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    expect(r.motionState().heads).toEqual([])
+    r.draw(smallCity(), smallText(), false)
+    expect(r.motionState().heads).toEqual([{ slot: -1, t: 0 }, { slot: -1, t: 0 }])
     r.dispose()
   })
 

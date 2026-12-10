@@ -573,6 +573,8 @@ export interface MotionState {
   /** How many ribbon meshes are drawn: one per ribbon that holds a line, so never more than two, however many lines. */
   ribbonDraws: number
   pulseHead: { edge: string; t: number } | null
+  /** What each ribbon (solid, then dashed) shows of the head: its slot there (-1 for none) and how far along: the head as it is drawn, which a pulse the world's last draw left on a dropped ribbon is not (a test hook). Empty before the first draw. */
+  heads: { slot: number; t: number }[]
 }
 export type RestHeld = 'flight' | 'looking' | 'settle' | 'changes' | 'names' | 'frame'
 /**
@@ -5745,6 +5747,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         ribbons: { solid: ribbonIds(0), dashed: ribbonIds(1) },
         ribbonDraws: ribbons.filter((rb) => rb.mesh.visible).length,
         pulseHead: pulseAnim ? { edge: pulseAnim.edge, t: pulseAnim.t } : null,
+        heads: ribbons.map((rb) => ({ slot: rb.u.uHeadEdge.value as number, t: rb.u.uHeadT.value as number })),
       }
     },
     keepGhosts(ids) {
