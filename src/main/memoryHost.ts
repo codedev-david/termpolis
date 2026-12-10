@@ -53,7 +53,7 @@ import type { WeaveNeighbour } from './mnemeWeave'
 // v1.56.0: the per-message model router's classifier runs beside the embedder it uses.
 import { routerClassify, routerLearn, routerWarm } from './routerModel'
 // v1.63: search reranking — the cross-encoder runs on a worker_thread this process spawns (rerankWorker.ts).
-import { setRerankEnabled, prewarmRerank, setRerankWorkerSpawner } from './crossEncoderRerank'
+import { setRerankEnabled, prewarmRerank, setRerankWorkerSpawner, rerankEnabled, getRerankBatchScorer } from './crossEncoderRerank'
 import { createRerankWorkerTransport } from './rerankWorker'
 import { setWorkerSpawner, runAsBackgroundEmbeds } from './localEmbedder'
 import { createWorkerTransport } from './embedWorker'
@@ -270,12 +270,20 @@ export function readKeysOf(readKeysB64: unknown): Buffer[] {
 }
 
 /** The "Re-read search results" switch. Only a literal true turns it on; on also starts the model loading (on its
- *  worker, in the forked host) so the next search does not wait for it. */
-export function setRerankSearch(on: unknown): boolean {
+ *  worker, in the forked host) so the next search does not wait for it, except at init: there the app's launch
+ *  warm-up loads it once typing is quiet (warmRerank, launchWarmup.ts, OF-25). */
+export function setRerankSearch(on: unknown, prewarm = true): boolean {
   const v = on === true
   setRerankEnabled(v)
-  if (v) prewarmRerank()
+  if (v && prewarm) prewarmRerank()
   return v
+}
+
+/** Load the re-reader's model now, when reranking is on (the launch warm-up's last step, and a respawned host's).
+ *  Resolves once it is loaded: true when it can score, false when reranking is off or the model cannot load. */
+export async function warmRerank(): Promise<boolean> {
+  if (!rerankEnabled()) return false
+  return (await getRerankBatchScorer()) !== null
 }
 
 /** Same wire rule: the new key and the retired keys that still unwrap cross as base64. */
@@ -299,7 +307,7 @@ export const HOST_HANDLERS: Record<string, HostHandler> = {
   // maintenance / lifecycle
   warmProbeEmbeddings, compactSelfShard, persistMemoryIndex, reloadMemoryFromSync,
   memoryBackfillVectors, setVectorQuantization, memorySupersedePass, memoryReleaseSupersedes, memoryActivity,
-  setRerankSearch,
+  setRerankSearch, warmRerank,
   // encryption + sync. NOTE: setSyncPassphrase / enableLocalEncryption need safeStorage to PERSIST
   // the key, which this process does not have — memoryClient wraps both and does the keychain half
   // in main. adoptEncryptionKeyB64 is the injection point it calls.
@@ -465,8 +473,9 @@ export function handleInit(msg: HostInitMsg): HostResponse {
       try { adoptEncryptionKey(encKey) } catch { /* a failed rewrite is recorded by the store; see above */ }
     }
     initialised = true
-    // After the store is up, so the model load (prewarm, when on) never sits in front of it.
-    setRerankSearch(msg.rerank === true)
+    // After the store is up. The model itself is not loaded here: the app's launch warm-up (or, for a respawn,
+    // memoryClient's warmLateHost) calls warmRerank once typing is quiet (OF-25).
+    setRerankSearch(msg.rerank === true, false)
     return { kind: 'ready', pid: process.pid, entries: memoryCount() }
   } catch (err) {
     initialised = false

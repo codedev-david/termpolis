@@ -110,6 +110,8 @@ const M = vi.hoisted(() => ({
   memoryWrite: vi.fn(async (input: Record<string, unknown>) => ({ id: `mem-${String(input?.content ?? '').length}` })),
   memoryLink: vi.fn(async () => ({ ok: true })),
   warmProbeEmbeddings: vi.fn(async () => true),
+  routerWarm: vi.fn(async () => true),
+  warmRerank: vi.fn(async () => true),
   compactSelfShard: vi.fn(async () => ({ compacted: false, before: 0, after: 0 })),
   // swarm
   updateTask: vi.fn<(...a: unknown[]) => unknown>(() => undefined),
@@ -308,6 +310,8 @@ const MEMC = vi.hoisted(() => ({
   memoryLessons: vi.fn(() => []),
   memoryPruneCodePath: vi.fn(),
   warmProbeEmbeddings: M.warmProbeEmbeddings,
+  routerWarm: M.routerWarm,
+  warmRerank: M.warmRerank,
   compactSelfShard: M.compactSelfShard,
   setMemoryScrubber: M.setMemoryScrubber,
   weaveCandidates: vi.fn(() => []),
@@ -1991,21 +1995,34 @@ describe('after the window is closed', () => {
 // fresh module registry, so they must be the LAST describes in the file.
 // ===========================================================================
 describe('startup keeps slow work OFF the launch path', () => {
-  it('defers the embedder warm-up 20s and compacts this device\'s shard every 30 min', async () => {
+  it('defers the model warm-up past the launch, and compacts this device\'s shard every 30 min', async () => {
     // This IS the typing-lag fix: loading the embedding model on the startup path pins the main
     // thread that also pumps PTY echo, so the first keystrokes after launch stutter. Warm-up must
-    // be scheduled, not awaited.
+    // be scheduled, not awaited. And since OF-25 none of the models (embedder, router seeds,
+    // re-reader) loads in the first 10 s, when the first keys are typed: off the main thread they
+    // still took the cores the echo needs on a 4-core machine.
     vi.useFakeTimers()
     try {
       M.warmProbeEmbeddings.mockClear()
+      M.routerWarm.mockClear()
+      M.warmRerank.mockClear()
       M.compactSelfShard.mockClear()
       vi.resetModules()
       await import('../../src/main/index')
       await vi.advanceTimersByTimeAsync(0) // let app.whenReady().then(...) flush
 
       expect(M.warmProbeEmbeddings).not.toHaveBeenCalled() // NOT on the launch path
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(M.warmProbeEmbeddings).not.toHaveBeenCalled() // nor in the first seconds after it
+      expect(M.routerWarm).not.toHaveBeenCalled()
+      expect(M.warmRerank).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(11_000)
       expect(M.warmProbeEmbeddings).toHaveBeenCalledTimes(1)
+      expect(M.routerWarm).toHaveBeenCalledTimes(1)
+      expect(M.warmRerank).toHaveBeenCalledTimes(1)
+      // one at a time, in this order
+      expect(M.warmProbeEmbeddings.mock.invocationCallOrder[0]).toBeLessThan(M.routerWarm.mock.invocationCallOrder[0])
+      expect(M.routerWarm.mock.invocationCallOrder[0]).toBeLessThan(M.warmRerank.mock.invocationCallOrder[0])
 
       expect(M.compactSelfShard).not.toHaveBeenCalled() // and compaction is not a startup cost
       await vi.advanceTimersByTimeAsync(30 * 60_000)

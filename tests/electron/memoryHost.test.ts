@@ -36,7 +36,7 @@ import {
   startMemoryHost, setMemoryHostSpawner, _resetMemoryClientForTests, memoryHostMode,
   provisionMemoryKey, setMemoryScrubber, memoryScrubStats,
   memoryWrite, memoryCount, memoryList, memorySearch, memoryDelete, getSyncStatus,
-  enableLocalEncryption, setSyncPassphrase, consolidationSimOf, memoryStats, applyRerankSearch,
+  enableLocalEncryption, setSyncPassphrase, consolidationSimOf, memoryStats, applyRerankSearch, warmRerank,
   type MemoryHostTransport,
 } from '../../src/main/memoryClient'
 import {
@@ -309,7 +309,7 @@ describe('memoryHost RPC — the child dies', () => {
     hosts[0].crash()
     await vi.waitFor(() => expect(hosts.length).toBe(2))
     await memoryCount()
-    await vi.waitFor(() => expect(calls(hosts[1])).toEqual(expect.arrayContaining(['warmProbeEmbeddings', 'routerWarm'])))
+    await vi.waitFor(() => expect(calls(hosts[1])).toEqual(expect.arrayContaining(['warmProbeEmbeddings', 'routerWarm', 'warmRerank'])))
     const warm = hosts[1].posted.find((m) => m.kind === 'call' && m.fn === 'routerWarm')
     expect(warm && warm.kind === 'call' ? warm.args : null).toEqual([tmp])
   })
@@ -1372,17 +1372,30 @@ describe('search reranking switch', () => {
   })
   afterEach(() => _resetRerankForTests())
 
-  it('a host started with the switch on turns reranking on and starts loading the model', async () => {
+  it('a host started with the switch on turns reranking on, and loads the model when the launch warm-up asks (OF-25)', async () => {
     const { hosts } = await startWithFake()
     expect((hosts[0].posted[0] as { rerank?: boolean }).rerank).toBe(false) // absent from the options: off
     expect(rerankEnabled()).toBe(false)
+    expect(spawns).toBe(0)
+    expect(await warmRerank()).toBe(false) // off: nothing to load
     expect(spawns).toBe(0)
 
     _resetMemoryClientForTests()
     setMemoryHostSpawner(() => makeFakeHost().transport)
     await startMemoryHost({ userDataPath: tmp, rerank: true })
     expect(rerankEnabled()).toBe(true)
-    await vi.waitFor(() => expect(spawns).toBe(1)) // prewarmed: the first search finds the model loaded
+    await memoryCount() // the host is up and serving
+    expect(spawns).toBe(0) // its init does not load the model: that would land on the first keystrokes after launch
+    expect(await warmRerank()).toBe(true) // the warm-up's step resolves once the model can score
+    expect(spawns).toBe(1)
+    expect(await warmRerank()).toBe(true) // and loads it once
+    expect(spawns).toBe(1)
+  })
+
+  it('a change from Settings still loads the model at once', async () => {
+    await startWithFake()
+    expect(await applyRerankSearch(true)).toBe(true)
+    await vi.waitFor(() => expect(spawns).toBe(1))
   })
 
   it('a change from Settings reaches the host, and a respawned host comes back with it', async () => {

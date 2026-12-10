@@ -387,7 +387,7 @@ function fallBackToInProcess(why: string): void {
     if (encKey && initParams.encKeyMinted) { try { inprocAdoptKey(encKey) } catch { /* the key is in force regardless */ } }
     if (scrubber) inprocSetScrubber(scrubber)
     // As in the host, and after the store: the model loads on main's own rerank worker (index.ts wires the spawner).
-    inprocSetRerankSearch(initParams.rerank === true)
+    inprocSetRerankSearch(initParams.rerank === true, false) // its model loads with the launch warm-up (warmRerank, OF-25)
     logLoud(`in-process store loaded — main rss ${rssBefore} MB -> ${mainRssMb()} MB`)
   } catch (err) {
     logLoud(`in-process memory init FAILED too: ${(err as Error)?.message}`)
@@ -646,6 +646,8 @@ function onChildExit(code: number, from: MemoryHostTransport): void {
 function warmLateHost(): void {
   void callRaw('warmProbeEmbeddings', []).catch(() => false)
   void callRaw('routerWarm', [(initParams as HostInitMsg).userDataPath]).catch(() => false)
+  // Its init no longer loads the re-reader's model (OF-25: that is the launch warm-up's), so a respawn loads it here.
+  void callRaw('warmRerank', []).catch(() => false)
 }
 
 interface SpawnOptions {
@@ -1176,6 +1178,8 @@ export const memoryPruneCodePath = (filePath: string): Promise<number> => call('
 export const memoryForget = (opts: { now?: number; max?: number } = {}): Promise<number> => call('memoryForget', [opts])
 export const memoryBackfillVectors = (max = 200): Promise<number> => call('memoryBackfillVectors', [max])
 export const warmProbeEmbeddings = (): Promise<boolean> => call('warmProbeEmbeddings', [])
+/** Load the search re-reader's model where the store runs (the launch warm-up's last step, OF-25). */
+export const warmRerank = (): Promise<boolean> => call('warmRerank', [])
 export const compactSelfShard = (opts?: { force?: boolean }): Promise<{ compacted: boolean; before: number; after: number }> => call('compactSelfShard', [opts])
 export const persistMemoryIndex = (): Promise<void> => call('persistMemoryIndex', [])
 export const consolidationCandidates = (limit = 500): Promise<ConsolEntry[]> => call('consolidationCandidates', [limit])

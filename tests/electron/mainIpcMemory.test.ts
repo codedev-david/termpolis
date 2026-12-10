@@ -217,6 +217,7 @@ const mem = vi.hoisted(() => ({
   entrySimMatrix: vi.fn(async (_ids: string[]) => [] as number[]),
   memoryPruneCodePath: vi.fn(async () => 0),
   warmProbeEmbeddings: vi.fn(async () => true),
+  warmRerank: vi.fn(async () => true),
   compactSelfShard: vi.fn(async () => ({ compacted: false, before: 0, after: 0 })),
   setMemoryScrubber: vi.fn(),
   weaveCandidates: vi.fn(async () => [{ id: 'w1' }]),
