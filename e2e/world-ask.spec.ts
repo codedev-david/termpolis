@@ -164,6 +164,8 @@ async function launchApp(): Promise<void> {
       MOCK_CLAUDE_SLOW_MATCH: 'first',
       MOCK_CLAUDE_SLOW_MS: String(SLOW_MS),
       MOCK_CLAUDE_PID_DIR: pidDir,
+      // DIAG-W4 (never lands): main appends one line per step of an ask here (diagTrace.ts); unset, it does nothing.
+      TERMPOLIS_DIAG_TRACE: path.join(pidDir, 'main-trace.log'),
       // A question with "stalls" in it is never answered while the spec runs: only a cancel ends that agent.
       MOCK_CLAUDE_HANG_MATCH: 'stalls',
     },
@@ -190,6 +192,42 @@ async function launchApp(): Promise<void> {
   // OF-8: worlds open after the page's WebGL answer, so each opens on the 3D map at once (helpers/world.ts).
   await waitWebglAnswer(page)
 }
+
+// DIAG-W4 (never lands): after every test, one DIAGW4-STEPS line with the main trace, the mock's trace.log and the renderer's
+// __dw2 entries as offsets (ms) from the test's first main line; on a failed test (any test) the three are also attached and kept as files.
+const sizeOf = (f: string): number => { try { return fs.statSync(f).size } catch { return 0 } }
+const tail = (f: string, from: number): string => { try { return fs.readFileSync(f).subarray(from).toString('utf8') } catch { return '' } }
+let traceFrom = { main: 0, mock: 0 }
+test.beforeEach(() => {
+  traceFrom = { main: sizeOf(path.join(pidDir, 'main-trace.log')), mock: sizeOf(path.join(pidDir, 'trace.log')) }
+})
+// eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+test.afterEach(async ({}, testInfo) => {
+  const mainTxt = tail(path.join(pidDir, 'main-trace.log'), traceFrom.main)
+  const mockTxt = tail(path.join(pidDir, 'trace.log'), traceFrom.mock)
+  let dw2: string[] = []
+  try { dw2 = await page.evaluate(() => (globalThis as { __dw2?: string[] }).__dw2 ?? []) } catch { /* the page may be gone */ }
+  const epochOf = (l: string): number => Number(l.split(' ')[0])
+  const mainLines = mainTxt.split('\n').filter((l) => l !== '')
+  const mockLines = mockTxt.split('\n').filter((l) => l !== '')
+  const t0 = mainLines.length > 0 ? epochOf(mainLines[0]) : mockLines.length > 0 ? epochOf(mockLines[0]) : 0
+  const steps = [
+    ...mainLines.map((l) => { const [ms, , ...r] = l.split(' '); return { at: Number(ms) - t0, text: `main ${r.join(' ').replace(/^(ask runner|ipc|deliver): /, '$1 ')}` } }),
+    ...mockLines.map((l) => { const [ms, , ...r] = l.split(' '); return { at: Number(ms) - t0, text: `mock ${r.join(' ').slice(0, 50)}` } }),
+    ...dw2.filter((l) => epochOf(l) >= t0 - 1000 && t0 > 0).map((l) => { const [ms, ...r] = l.split(' '); return { at: Number(ms) - t0, text: `rend ${r.join(' ').slice(0, 70)}` } }),
+  ].sort((x, y) => x.at - y.at)
+  console.log(`DIAGW4-STEPS ${JSON.stringify({ test: testInfo.title.slice(0, 30), status: testInfo.status, t0, steps: steps.map((x) => `${x.at} ${x.text}`) })}`)
+  if (testInfo.status === testInfo.expectedStatus) return
+  const kept: Array<[string, string]> = [
+    ['main-trace.txt', mainTxt],
+    ['mock-trace.txt', mockTxt],
+    ['renderer-dw2.txt', dw2.map((l) => `${epochOf(l) - t0}ms ${l}`).join('\n')],
+  ]
+  for (const [name, body] of kept) {
+    await testInfo.attach(name, { body, contentType: 'text/plain' })
+    try { fs.writeFileSync(testInfo.outputPath(name), body) } catch { /* best effort */ }
+  }
+})
 
 test.afterAll(async () => {
   await quitApp(app)
@@ -458,9 +496,42 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     const line = lines.find((id) => id !== first) as string
     await apply({ type: 'openCard', id: line })
     await expect(card()).toBeVisible({ timeout: 15_000 })
-    await ask('Show me the flow')
-    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
-    expect(await walked()).toBe(line)
+    // DIAG-W3 (never lands): no listener, no sampler, no added wait, no mock change. Three timestamps always; on a red path only, one dump before the throw.
+    const tEnter = Date.now()
+    let tAnswer = 0
+    try {
+      await ask('Show me the flow')
+      await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+      tAnswer = Date.now()
+      const got = await walked()
+      console.log(`DIAGW3-TIMES enter=${tEnter} answerText=+${tAnswer - tEnter}ms walked=+${Date.now() - tEnter}ms`)
+      expect(got).toBe(line)
+    } catch (e) {
+      const safe = async <T>(f: () => Promise<T>): Promise<T | string> => { try { return await f() } catch (err) { return `(unreadable: ${String(err).slice(0, 80)})` } }
+      const drawnAll = await safe(() => page.evaluate(() => {
+        const w = (window as unknown as { __termpolis_world?: { drawn(): Record<string, unknown>; cameraRegion(): string[] } }).__termpolis_world
+        if (!w) return null
+        const d = w.drawn()
+        const { visual, highlighted, fogged, hot, contextLost, software, frames, presented, shaderErrors, tier } = d as Record<string, unknown>
+        return { visual, highlighted, fogged, hot, contextLost, software, frames, presented, shaderErrors, tier, region: w.cameraRegion() }
+      }))
+      const steps = await safe(() => page.evaluate((t0) => ((globalThis as { __dw2?: string[] }).__dw2 ?? []).map((l) => { const [ms, ...r] = l.split(' '); return `${Number(ms) - t0}ms ${r.join(' ')}` }).slice(-60), tEnter))
+      const pids = (() => { try { return fs.readdirSync(pidDir).filter((f) => f.endsWith('.pid')).map((f) => `${f} at ${Math.round(fs.statSync(path.join(pidDir, f)).mtimeMs) - tEnter}ms`) } catch { return ['(no pid dir)'] } })()
+      const dump = {
+        error: String(e).slice(0, 300),
+        answerTextAt: tAnswer === 0 ? null : tAnswer - tEnter, failedAt: Date.now() - tEnter,
+        line,
+        drawn: drawnAll,
+        steps,
+        mockPidFilesMtimeFromEnter: pids,
+        answerPanel: await safe(async () => ((await answer().count()) > 0 ? (await answer().textContent())?.slice(0, 300) ?? null : null)),
+        answerPanelHtml: await safe(async () => ((await answer().count()) > 0 ? (await answer().evaluate((el) => (el.closest('[data-testid]')?.parentElement ?? el).outerHTML)).slice(0, 1500) : null)),
+        cardVisible: await safe(() => card().isVisible()),
+        cardText: await safe(async () => ((await card().count()) > 0 ? (await card().textContent())?.slice(0, 200) ?? null : null))
+      }
+      console.log(`DIAGW3-DUMP ${JSON.stringify(dump)}`)
+      throw e
+    }
     await page.emulateMedia({ reducedMotion: null })
   })
 })

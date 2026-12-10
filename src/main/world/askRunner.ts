@@ -10,6 +10,7 @@ import { ISOLATION_SETUP_FAILED } from '../readOnlyIsolation'
 import { LUMOPOLIS_RUN } from './agentProfile'
 import { buildAskPrompt, summarize } from './askContext'
 import type { WorldClient } from './worldClient'
+import { dtrace } from './diagTrace'
 
 export interface AskRunnerDeps {
   exec: (req: ExecRequest, deps: ExecDeps) => Promise<ExecResult>
@@ -120,6 +121,7 @@ export function createAskRunner(deps: AskRunnerDeps): AskRunner {
 
   const ask = async (req: AskRequest): Promise<AskResult> => {
     const { askId, root } = req
+    dtrace(`ask runner: ask received askId=${askId}`)
     // An id already running is refused (ipc shows ASK_FAILED): taking over its entry would leave that run with no Cancel.
     if (byAsk.has(askId)) throw new Error('askId already running')
     const prior = byRoot.get(root)
@@ -150,6 +152,7 @@ export function createAskRunner(deps: AskRunnerDeps): AskRunner {
         if (why !== 'stopped' && why !== RAN_OUT) log(`[world] ask: loading the map failed: ${why}`)
         return { askId, ok: false, error: MAP_FAILED }
       }
+      dtrace(`ask runner: map load done doc=${doc ? 'yes' : 'no'} aborted=${ctl.signal.aborted}`)
       if (ctl.signal.aborted) return cancelled()
       if (!doc) return { askId, ok: false, error: NOT_MAPPED }
       let matches: WorldReadResult
@@ -158,6 +161,7 @@ export function createAskRunner(deps: AskRunnerDeps): AskRunner {
       } catch {
         matches = { items: [], evidence: [] }
       }
+      dtrace(`ask runner: match read done aborted=${ctl.signal.aborted}`)
       if (ctl.signal.aborted) return cancelled()
       // An id that is not in the world (a stale or invented one) sends no proposal.
       const proposal = req.proposalId === undefined ? undefined : doc.layers.plan.find((p) => p.id === req.proposalId)
@@ -172,11 +176,13 @@ export function createAskRunner(deps: AskRunnerDeps): AskRunner {
       } catch {
         // A broken or slow proxy must not block a question: the run goes direct.
       }
+      dtrace(`ask runner: run environment done aborted=${ctl.signal.aborted}`)
       if (ctl.signal.aborted) return cancelled()
       let res: ExecResult
       // Set when the run asked for its primer and got none because the memory could not be used (not when it had no notes).
       let noMemory: AskNoMemory | undefined
       try {
+        dtrace('ask runner: exec called')
         res = await deps.exec(
           {
             task: prompt, agent, cwd: root, ...LUMOPOLIS_RUN, timeoutMs: deps.timeoutMs ?? 90_000, signal: ctl.signal,
@@ -188,8 +194,12 @@ export function createAskRunner(deps: AskRunnerDeps): AskRunner {
             ...deps.execDeps,
             primer: async (cwd) => {
               try {
-                return await bounded((signal) => deps.primer(cwd, signal), prepMs, ctl.signal, 'the memory primer', log)
+                dtrace('ask runner: memory primer begin')
+                const got = await bounded((signal) => deps.primer(cwd, signal), prepMs, ctl.signal, 'the memory primer', log)
+                dtrace('ask runner: memory primer done')
+                return got
               } catch (err) {
+                dtrace(`ask runner: memory primer failed ${err instanceof Error ? err.message.slice(0, 60) : ''}`)
                 if (!ctl.signal.aborted) noMemory = noMemoryOf(err)
                 return null
               }
@@ -200,6 +210,7 @@ export function createAskRunner(deps: AskRunnerDeps): AskRunner {
         if (ctl.signal.aborted) return cancelled()
         res = { ok: false, error: e instanceof Error ? e.message : String(e) } as ExecResult
       }
+      dtrace(`ask runner: exec returned ok=${res.ok} aborted=${ctl.signal.aborted}`)
       if (ctl.signal.aborted) return cancelled()
       if (!res.ok && isMissingCli(res.error)) return { askId, ok: false, error: agentMissingMessage(agent) }
       // A run that couldn't be made safe says so in its own fixed sentence, never inside "couldn't reach".

@@ -16,6 +16,7 @@
 
 import { spawn, type SpawnOptions } from 'child_process'
 import { unlinkSync, writeFileSync } from 'fs'
+import { dtrace } from './world/diagTrace'
 import { join } from 'path'
 import { killProcessTree, type KillTreeOptions } from './processTree'
 // Import ONLY secondOpinionSpawnPlan (and types) from here. The index.ts test harness mocks
@@ -100,6 +101,7 @@ export function createSecondOpinionDeliver(deps: SecondOpinionDeliverDeps): Seco
       tmp = join(deps.tempDir(), `termpolis-so-${Date.now()}-${Math.floor(Math.random() * 1e6)}.txt`)
       try { writeFile(tmp, prompt) } catch { resolve({ stdout: '', code: 1 }); return }
       env.TP_SO_FILE = tmp
+      dtrace('deliver: prompt file written')
     }
     let stdout = ''
     let stderr = ''
@@ -165,12 +167,15 @@ export function createSecondOpinionDeliver(deps: SecondOpinionDeliverDeps): Seco
       //  - No spawn `timeout`: that ends only the direct child. The deadline below stops the tree.
       //  - `cwd` only when the run has one. Windows searches it before PATH, which is why the
       //    plan names PowerShell by absolute path.
+      dtrace('deliver: spawn called')
       child = spawnAgent(cmd, cmdArgs, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: !isWin, ...(cwd ? { cwd } : {}) })
-      child.stdout?.on('data', (d) => { stdout += d.toString() })
+      dtrace(`deliver: spawn returned pid=${child.pid}`)
+      let firstOut = true
+      child.stdout?.on('data', (d) => { if (firstOut) { firstOut = false; dtrace('deliver: first stdout') }; stdout += d.toString() })
       child.stderr?.on('data', (d) => { stderr += d.toString() })
       child.on('error', (e) => finish({ stdout: '', stderr: e.message, code: 1 }))
       child.on('exit', () => { exited = true })
-      child.on('close', (code) => finish(stopReason === null ? { stdout, stderr, code: code ?? 1 } : stopped(stopReason)))
+      child.on('close', (code) => { dtrace(`deliver: close code=${code}`); finish(stopReason === null ? { stdout, stderr, code: code ?? 1 } : stopped(stopReason)) })
     } catch (e) {
       finish({ stdout: '', stderr: (e as Error)?.message, code: 1 })
       return

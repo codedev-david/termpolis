@@ -149,6 +149,12 @@ if (pIdx !== -1 && process.env.MOCK_CLAUDE_WORLD_ANSWER === '1') {
 // A district-labelling prompt gets a labels reply instead, at once.
 // MOCK_CLAUDE_PID_DIR: an answer run writes its own pid there (<pid>.pid), so a spec can check a cancelled ask ended it.
 function runWorldAnswer(args, at) {
+  // DIAG-W (never lands): a timestamped trace of this run beside the pid file.
+  const dw = (m) => {
+    if (!process.env.MOCK_CLAUDE_PID_DIR) return;
+    try { require('fs').appendFileSync(require('path').join(process.env.MOCK_CLAUDE_PID_DIR, 'trace.log'), `${Date.now()} pid=${process.pid} ${m}\n`); } catch { /* best effort */ }
+  };
+  dw('spawned');
   if (process.env.MOCK_CLAUDE_PID_DIR) {
     try { require('fs').writeFileSync(require('path').join(process.env.MOCK_CLAUDE_PID_DIR, `${process.pid}.pid`), String(process.pid)); } catch { /* best effort */ }
   }
@@ -198,6 +204,7 @@ function runWorldAnswer(args, at) {
       process.exit(0);
     }
     const question = (/\nQUESTION\n([^\n]*)/.exec(prompt) || [])[1] || '';
+    dw(`prompt read; question=${question}`);
     const building = (/\nbuilding (\S+):/.exec(prompt) || /\nOTHER\n([^\s:]+):/.exec(prompt) || [])[1];
     const hasEvidence = /\nE1: /.test(prompt);
     const lines = [`Answer to: ${question}`, `The first part is shown in the map${hasEvidence ? ' [E1]' : ''}.`];
@@ -228,7 +235,7 @@ function runWorldAnswer(args, at) {
       ? Number(process.env.MOCK_CLAUDE_SLOW_MS) || 0 : 0;
     // MOCK_CLAUDE_HANG_MATCH: a question containing this word is not answered for two minutes (a run only a cancel ends).
     const hang = process.env.MOCK_CLAUDE_HANG_MATCH && question.includes(process.env.MOCK_CLAUDE_HANG_MATCH) ? 120000 : 0;
-    setTimeout(() => { console.log(lines.join('\n')); process.exit(0); }, hang || slow || delay);
+    setTimeout(() => { dw('answering'); console.log(lines.join('\n')); process.exit(0); }, hang || slow || delay);
   });
 }
 

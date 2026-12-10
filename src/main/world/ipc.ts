@@ -48,6 +48,7 @@ import { err, ok } from '../ipcResult'
 import { cleanNote, NO_PART } from './annotations'
 import { WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError } from './worldStore'
 import { isExecAgent } from '../headlessExec'
+import { dtrace } from './diagTrace'
 import { isSafeModelId } from '../modelCatalog'
 import type { AskRequest, AskResult, BuildItResult, Claim, DesignDraftResult, DesignRefineResult, WorldDoc } from '../../shared/world/types'
 import { BAD_REF_MESSAGE, BAD_URL_MESSAGE, validateGitUrl, validGitRef } from '../../shared/world/gitUrl'
@@ -380,11 +381,15 @@ export function registerWorldIpc(
 
   if (asker) {
     ipc.handle('world:ask', async (_event: unknown, args?: unknown) => {
+      dtrace('ipc: world:ask received')
       const req = askRequestOf(args)
       if (typeof req === 'string') return err(req)
       try {
-        return ok(await asker.ask(req))
+        const answered = await asker.ask(req)
+        dtrace(`ipc: world:ask answer delivered ok=${answered.ok}`)
+        return ok(answered)
       } catch {
+        dtrace('ipc: world:ask threw')
         // The runner frames its own failures; anything that still escapes it is never shown raw.
         return err(ASK_FAILED)
       }

@@ -3962,7 +3962,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   interface PulseAnim { ribbon: RibbonRec; slot: number; edge: string; t: number; done: () => void }
   let pulseAnim: PulseAnim | null = null
   let pulseToken = 0
+  const dwPush = (m: string): void => { const w = globalThis as { __dw2?: string[] }; (w.__dw2 ??= []).push(m) }
+  const dw2 = (m: string): void => { dwPush(`${Date.now()} ${m}`) }
+  let dwFrames = 0
+  let dwMaxDt = 0
   function stopPulses(): void {
+    if (pulseAnim) dw2(`stopPulses while running t=${pulseAnim.t.toFixed(2)} frames=${dwFrames} maxdt=${dwMaxDt.toFixed(2)} from ${(new Error().stack ?? '').split('\n').slice(2, 5).map((l) => l.trim().slice(0, 90)).join(' < ')}`)
     pulseToken++
     const p = pulseAnim
     pulseAnim = null
@@ -3972,12 +3977,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   async function pulse(edgeIds: string[], instant: boolean): Promise<void> {
     stopPulses()
+    dw2(`pulse call edges=${edgeIds.length} instant=${instant} reduced=${reduced} paused=${paused} lost=${lost} software=${software}`)
     if (instant || reduced || paused || lost) return // no frame would carry it (paused, the context lost)
     const mine = pulseToken
+    dwFrames = 0
+    dwMaxDt = 0
     for (const id of edgeIds) {
       if (mine !== pulseToken) return
       const e = edges.get(id)
-      if (!e) continue
+      if (!e) { dw2(`pulse edge ${id} not in the drawn world`); continue }
       const ribbon = ribbons[e.dashed ? 1 : 0]
       await new Promise<void>((resolve) => { pulseAnim = { ribbon, slot: e.slot, edge: e.id, t: 0, done: resolve }; headAt(pulseAnim); wake() })
     }
@@ -5281,8 +5289,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (pulseAnim) {
       const pa = pulseAnim
       pa.t = Math.min(PULSE_END, pa.t + dt * 0.65)
+      dwFrames++
+      if (dt > dwMaxDt) dwMaxDt = dt
       headAt(pa)
       if (pa.t >= PULSE_END) {
+        dw2(`pulse done frames=${dwFrames} maxdt=${dwMaxDt.toFixed(2)} software=${software}`)
         pulseAnim = null
         headAt(null)
         pa.done()
