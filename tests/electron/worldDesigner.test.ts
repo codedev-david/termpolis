@@ -266,6 +266,25 @@ describe('a draft never hangs before its agent runs (DSN-F1)', () => {
     expect(execFn).not.toHaveBeenCalled()
   })
 
+  it('a cancel that lands as the run environment is logged ready ends the draft before the agent is started', async () => {
+    let cancel = (): void => undefined
+    const log = vi.fn((line: string) => { if (line.includes('run environment ready')) cancel() })
+    const { designer, execFn } = setup(async () => okRes(reply('', DRAFT_OPS)), { prepTimeoutMs: 60_000, log })
+    cancel = () => { designer.cancel('draft:t8') }
+    expect(await failure(designer.draft('A shop', 'draft:t8'))).toBe(DESIGN_REPLACED)
+    expect(execFn).not.toHaveBeenCalled()
+    expect(log.mock.calls.map((c) => String(c[0])).some((l) => l.endsWith(`failed: ${DESIGN_REPLACED}`))).toBe(true)
+  })
+
+  it('an error that is no design failure is logged as an unexpected one, never with its words', async () => {
+    const log = vi.fn()
+    const { designer } = setup(async () => okRes(reply('', DRAFT_OPS)), { agent: () => { throw new Error('secret path C:/x') }, log })
+    await expect(designer.draft('A shop', 'draft:t9')).rejects.toThrow('secret path')
+    const lines = log.mock.calls.map((c) => String(c[0]))
+    expect(lines).toContain('[lumopolis] design draft draft:t9: failed: an unexpected error')
+    expect(lines.every((l) => !l.includes('secret path'))).toBe(true)
+  })
+
   it('a run environment that answers in time is used, and one that fails in time still goes direct', async () => {
     const ok1 = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: async () => ({ env: { A: '1' } }), prepTimeoutMs: 5_000 })
     await ok1.designer.draft('A shop')

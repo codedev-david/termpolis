@@ -193,6 +193,35 @@ describe('DSN R12 (D12-2, Codex R11 MED): a project save replaces only the snaps
     expect(await keptOf(dir, notes, doc.projectKey, id)).toEqual({ held: ['late'], file: [] })
   }))
 
+  it('a save inside a transaction finds such a snapshot too: it reads it in that transaction, moves its notes, and lands', () => sandbox(async (dir) => {
+    const doc = world()
+    const id = doc.buildings[0].id
+    await createWorldStore(dir).save(withNotes(doc, id, []))
+    const notes = createAnnotationStore(dir)
+    const store = withAnnotations(createWorldStore(dir), notes)
+    const loaded = (await store.load(doc.projectKey)) as WorldDoc
+    await createWorldStore(dir).save(withNotes(doc, id, [agent('late')]))
+    await store.transact!(doc.projectKey, (tx) => store.save(loaded, { tx }))
+    expect(await keptOf(dir, notes, doc.projectKey, id)).toEqual({ held: ['late'], file: [] })
+  }))
+
+  it('a save whose snapshot is gone when it looks again saves again with nothing to move, and lands', () => sandbox(async (dir) => {
+    const doc = world()
+    const real = createWorldStore(dir)
+    let changed = false
+    const inner: WorldStore = {
+      ...real,
+      save: async (d, o) => {
+        if (!changed) { changed = true; throw Object.assign(new Error('changed'), { code: 'SNAPSHOT_CHANGED' }) }
+        return real.save(d, o)
+      },
+      load: async () => null
+    }
+    await withAnnotations(inner, createAnnotationStore(dir)).save(doc)
+    expect(changed).toBe(true)
+    expect((await real.load(doc.projectKey))?.projectKey).toBe(doc.projectKey)
+  }))
+
   it('a snapshot of the size and modified time the load saw is still read before the save replaces it', () => sandbox(async (dir) => {
     const doc = world()
     const id = doc.buildings[0].id
