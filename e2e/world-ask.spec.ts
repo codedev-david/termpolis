@@ -458,9 +458,49 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     const line = lines.find((id) => id !== first) as string
     await apply({ type: 'openCard', id: line })
     await expect(card()).toBeVisible({ timeout: 15_000 })
-    await ask('Show me the flow')
-    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
-    expect(await walked()).toBe(line)
+    // DIAG-W2 (never lands): no sampler and no added wait. Three timestamps always; on a red path only, one dump before the throw.
+    const consoleSince: string[] = []
+    const onConsole = (m: { type(): string; text(): string }): void => { consoleSince.push(`${Date.now()} ${m.type()} ${m.text().slice(0, 240)}`) }
+    const onPageError = (e: Error): void => { consoleSince.push(`${Date.now()} pageerror ${e.message.slice(0, 240)}`) }
+    page.on('console', onConsole)
+    page.on('pageerror', onPageError)
+    const tEnter = Date.now()
+    let tAnswer = 0
+    try {
+      await ask('Show me the flow')
+      await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+      tAnswer = Date.now()
+      const got = await walked()
+      console.log(`DIAGW2-TIMES enter=${tEnter} answerText=+${tAnswer - tEnter}ms walked=+${Date.now() - tEnter}ms`)
+      expect(got).toBe(line)
+    } catch (e) {
+      const safe = async <T>(f: () => Promise<T>): Promise<T | string> => { try { return await f() } catch (err) { return `(unreadable: ${String(err).slice(0, 80)})` } }
+      const drawnAll = await safe(() => page.evaluate(() => {
+        const w = (window as unknown as { __termpolis_world?: { drawn(): Record<string, unknown>; cameraRegion(): string[] } }).__termpolis_world
+        if (!w) return null
+        const d = w.drawn()
+        const { visual, highlighted, fogged, hot, contextLost, software, frames, presented, shaderErrors, tier } = d as Record<string, unknown>
+        return { visual, highlighted, fogged, hot, contextLost, software, frames, presented, shaderErrors, tier, region: w.cameraRegion() }
+      }))
+      const mockTrace = (() => { try { return fs.readFileSync(path.join(pidDir, 'trace.log'), 'utf8').split('\n').filter(Boolean).slice(-12).map((l) => { const [ms, ...r] = l.split(' '); return `${Number(ms) - tEnter}ms ${r.join(' ')}` }) } catch { return ['(no trace)'] } })()
+      const dump = {
+        error: String(e).slice(0, 300),
+        enter: tEnter, answerTextAt: tAnswer === 0 ? null : tAnswer - tEnter, failedAt: Date.now() - tEnter,
+        line,
+        drawn: drawnAll,
+        answerPanel: await safe(async () => ((await answer().count()) > 0 ? (await answer().textContent())?.slice(0, 300) ?? null : null)),
+        answerPanelHtml: await safe(async () => ((await answer().count()) > 0 ? (await answer().evaluate((el) => (el.closest('[data-testid]')?.parentElement ?? el).outerHTML)).slice(0, 1500) : null)),
+        cardVisible: await safe(() => card().isVisible()),
+        cardText: await safe(async () => ((await card().count()) > 0 ? (await card().textContent())?.slice(0, 200) ?? null : null)),
+        mockTrace,
+        console: consoleSince.map((l) => { const [ms, ...r] = l.split(' '); return `+${Number(ms) - tEnter}ms ${r.join(' ')}` }).slice(-60)
+      }
+      console.log(`DIAGW2-DUMP ${JSON.stringify(dump)}`)
+      throw e
+    } finally {
+      page.off('console', onConsole)
+      page.off('pageerror', onPageError)
+    }
     await page.emulateMedia({ reducedMotion: null })
   })
 })

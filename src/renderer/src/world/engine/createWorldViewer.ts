@@ -7,6 +7,8 @@ import { diffSummary, diffWorlds, riseIds, sameParts } from '../../../../shared/
 import { edgeSummary } from '../../../../shared/world/edgeText'
 import type { WorldAction, WorldDoc } from '../../../../shared/world/types'
 import { ACTION_GAP_MS, createActionQueue } from './actionQueue'
+// DIAG-W2 (never lands): one console line per step of an answer's flow, so a red run's console says where it stopped.
+const dw2 = (m: string): void => { console.log(`DIAGW2 ${Date.now()} ${m}`) }
 import { focusHolds } from './batching'
 import { layoutDragging, onLayoutDragEnd } from './layoutDrag'
 import { createChangeToast } from './changeToast'
@@ -1130,8 +1132,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         if (!r3) return
         endTour()
         setFocus(groupFocus(a.edgeIds))
+        dw2(`flow begin edges=${a.edgeIds.join(',')} instant=${instant}`)
         await r3.frame(a.edgeIds, instant)
+        dw2('flow framed')
         await r3.pulse(a.edgeIds, instant)
+        dw2('flow pulse resolved')
         return
       }
       case 'openCard': {
@@ -1221,6 +1226,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
    * way, which stops where it is (its promise settles).
    */
   function cancelActions(): void {
+    dw2(`cancelActions from ${(new Error().stack ?? '').split('\n').slice(2, 5).map((l) => l.trim().slice(0, 90)).join(' < ')}`)
     queue.cancel()
     endTour()
     r3?.stopPulses()
