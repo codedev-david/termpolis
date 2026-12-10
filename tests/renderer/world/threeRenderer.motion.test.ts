@@ -164,6 +164,33 @@ describe('threeRenderer motion', () => {
     r.dispose()
   })
 
+  it('a pulse on a dashed line under way when the world is drawn again goes on in the new world\'s dashed ribbon', async () => {
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    r.draw(smallCity(), smallText(), false)
+    r.setFocus({ ids: new Set(['a']), edgeIds: new Set() })
+    h.frames.step()
+    let done = false
+    const p = r.pulse(['e2'], false).then(() => { done = true })
+    await Promise.resolve()
+    h.frames.run(5, 50)
+    expect(r.motionState().pulseHead?.edge).toBe('e2')
+    expect(heads(worldOf(sceneOf()))).toMatchObject({ solid: -1, dashed: 0 })
+    r.draw(smallCity(), smallText(), false)
+    r.setFocus({ ids: new Set(['a']), edgeIds: new Set() })
+    const world = worldOf(sceneOf())
+    h.frames.step(50)
+    const after = r.motionState().pulseHead
+    expect(after?.edge).toBe('e2')
+    // The dashed ribbon of the new world carries it; the solid one shows none.
+    expect(heads(world)).toMatchObject({ solid: -1, dashed: 0 })
+    expect(heads(world).t).toBeCloseTo(after?.t ?? -1)
+    for (let i = 0; i < 120 && !done; i++) { h.frames.step(50); await Promise.resolve() }
+    await p
+    expect(done).toBe(true)
+    expect(heads(world)).toEqual({ solid: -1, dashed: -1, t: 0 })
+    r.dispose()
+  })
+
   it('the pulse head is the palette attention colour, in the shader: no mesh of its own is drawn for it', async () => {
     const r = createThreeRenderer(h.host, DEFAULT_OPTS)
     r.draw(smallCity(), smallText(), false)
