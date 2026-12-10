@@ -213,6 +213,7 @@ function runWorldAnswer(args, at) {
     } else if (/flow/i.test(question) && /\nedge (\S+): /.test(prompt)) {
       // A flow question: one flow step along the first line the prompt carries (world-ask.spec.ts 6d).
       const edge = /\nedge (\S+): /.exec(prompt)[1];
+      lines[0] += ' [A1]'; // the pane plays only a step a sentence pins: without it the flow never runs
       lines.push('', '```world-actions', JSON.stringify([{ type: 'flow', edgeIds: [edge] }]), '```');
     } else if (building) {
       // [A1] and [A2] pin the steps to the two sentences: the pane plays each as its sentence appears.
