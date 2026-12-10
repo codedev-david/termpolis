@@ -656,8 +656,21 @@ const SAMPLER_SKIP_FRAMES = 5
  * (the shader's own id for a ShaderMaterial, whose look key, the tail, follows), and its material's name when it has one.
  */
 export interface FirstUse { frame: number; renderMs: number; programs: string[]; textures: number }
-/** A perf window's frame times, its first uses, and the frame its worst gap led into (null with no frames). */
-export interface PerfWindow extends FrameStats { firstUses: FirstUse[]; worstFrame: number | null }
+/**
+ * Shader programs three let go between two frames of a perf window (its last material using them disposed), listed
+ * against the frame drawn next, named as FirstUse names them: one drawn again later is built again, a first use again.
+ */
+export interface ProgramRelease { frame: number; programs: string[] }
+/** A shader program three holds (renderer.info.programs). */
+interface HeldProgram { type: string; name: string; cacheKey: string }
+/** A held program's name in a perf window: its material's type, the head of three's key, a ShaderMaterial's look key, the material's name. */
+function programName(p: HeldProgram): string {
+  const key = p.cacheKey.split(',')
+  const own = p.type === 'ShaderMaterial' ? `:${key[key.length - 1]}` : ''
+  return `${p.type}:${key[0]}${own}${p.name ? `/${p.name}` : ''}`
+}
+/** A perf window's frame times, its first uses and program releases, and the frame its worst gap led into (null with no frames). */
+export interface PerfWindow extends FrameStats { firstUses: FirstUse[]; releases: ProgramRelease[]; worstFrame: number | null }
 export interface RendererPerf extends FrameStats {
   tier: TierName
   drops: number
@@ -1374,6 +1387,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let bench: number[] | null = null
   /** The window's first uses, and the frame its worst gap so far led into (perfEnd). */
   let firstUses: FirstUse[] = []
+  let releases: ProgramRelease[] = []
+  /** The programs three held after the last frame of the perf window was drawn (null with no window open). */
+  let heldProgs: unknown[] | null = null
   let worstFrame: number | null = null
   let worstGap = 0
   let lastFrameAt = 0
@@ -4898,6 +4914,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * A material let go is freed once the frame is drawn (retiredMats), so a batch that took its program finds it.
    */
   const keepers = new Map<string, THREE.Material>()
+  /** The shader programs three holds now (renderer.info.programs: built, and not let go). */
+  const programsHeld = (): HeldProgram[] => (renderer.info as unknown as { programs: HeldProgram[] }).programs
   function keepProgram(m: THREE.Material): void {
     const k = programOf(m)
     const old = keepers.get(k)
@@ -5447,21 +5465,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (namesMoved) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
     batchFrame()
     renderer.info.reset()
-    const progs = (renderer.info as unknown as { programs: Array<{ type: string; name: string; cacheKey: string }> }).programs
+    const progs = programsHeld()
     const hadProgs = progs.length
     const hadTex = renderer.info.memory.textures
+    if (heldProgs) {
+      const gone = heldProgs.filter((p) => !progs.includes(p as HeldProgram)) as HeldProgram[]
+      if (gone.length > 0) releases.push({ frame: frameNo, programs: gone.map(programName) })
+    }
     const renderAt = performance.now()
     if (composer) composer.render()
     else renderer.render(scene, camera)
     if (bench && (progs.length > hadProgs || renderer.info.memory.textures > hadTex)) {
-      const built = progs.slice(hadProgs).map((p) => {
-        const key = p.cacheKey.split(',')
-        const own = p.type === 'ShaderMaterial' ? `:${key[key.length - 1]}` : ''
-        return `${p.type}:${key[0]}${own}${p.name ? `/${p.name}` : ''}`
-      })
-      firstUses.push({ frame: frameNo, renderMs: performance.now() - renderAt, programs: built, textures: renderer.info.memory.textures - hadTex })
+      firstUses.push({ frame: frameNo, renderMs: performance.now() - renderAt, programs: progs.slice(hadProgs).map(programName), textures: renderer.info.memory.textures - hadTex })
     }
     freeRetired()
+    if (heldProgs) heldProgs = programsHeld().slice()
     presented++
     drawnPos.copy(camera.position)
     drawnTarget.copy(controls.target)
@@ -5927,14 +5945,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     perfBegin: () => {
       bench = []
       firstUses = []
+      releases = []
+      heldProgs = programsHeld().slice()
       worstFrame = null
       resizeWorstMs = 0 // a window's resizes are its own: the longest since it began
       resizeCount = 0
     },
     perfEnd: () => {
-      const st = { ...frameStats(bench ?? []), firstUses, worstFrame }
+      const st = { ...frameStats(bench ?? []), firstUses, releases, worstFrame }
       bench = null
       firstUses = []
+      releases = []
+      heldProgs = null
       worstFrame = null
       return st
     },
