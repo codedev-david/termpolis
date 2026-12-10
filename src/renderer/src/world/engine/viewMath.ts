@@ -566,6 +566,19 @@ export function softwareProbeGap(costMs: number): number {
 }
 
 /**
+ * Drawn in software, a key typed anywhere outside the view (a terminal beside it, a field) makes the view yield the GPU
+ * process for this long after it (LEAD 2026-12-10, T20-FIX3: typing p95 65.5 ms over a 50 ms bar, the echo waiting
+ * on the world's frames): no frame is drawn but a change's (the looping motions, a probe, a flow's pulse and a change's
+ * settling frames wait), and the view goes on where it stood this long after the last key. 500 ms: more than five
+ * times the slowest echo measured with the world drawing (92.3 ms, FIX3 windows), so no world frame starts between a
+ * key and its echo; and over the gap between a typist's keys inside a burst (a mean of 238 ms over 168,000 typists,
+ * Dhakal et al., CHI 2018; the floor types one each 50 ms), so none slips in between keys, where a frame drawn in
+ * software holds the GPU process 40-60 ms (the floor's world frames under the keys: p50 41.8, p95 52.6 ms). A view
+ * held still for half a second after the typing stops is not one that froze.
+ */
+export const TYPING_YIELD_MS = 500
+
+/**
  * Drawn in software, no frame (a change's or the looping motions') is drawn while the GPU is still drawing the last
  * one, its fence not yet signalled: a frame drawn then shows nothing sooner, it only waits behind the last in the GPU
  * process. Each frame drawn while one was still being drawn added to that wait: on the Linux runners (world-responsive)

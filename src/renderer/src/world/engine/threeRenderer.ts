@@ -17,7 +17,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { deepEqual, restylable } from './restyleCheck'
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
-import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
+import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -842,6 +842,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   let probeTimer: ReturnType<typeof setTimeout> | null = null
   let probe: 'none' | 'draw' | 'read' = 'none'
+  /**
+   * Drawn in software, the page's keys come first (LEAD 2026-12-10, T20-FIX3: the echo of keys typed in a terminal
+   * beside the view waited on the world's frames, typing p95 65.5 ms over a 50 ms bar): when the last key typed outside
+   * the view was (performance.now), whether a frame was held back for it (yielded), and the timer that lets the loop go
+   * on TYPING_YIELD_MS after the last key. A key in the view itself is the view's own, and yields nothing.
+   */
+  let typedAt = -Infinity
+  let yielded = false
+  let yieldTimer: ReturnType<typeof setTimeout> | null = null
+  const onTyped = (e: KeyboardEvent): void => {
+    if (!software || disposed) return
+    if (e.target instanceof Node && host.contains(e.target)) return
+    typedAt = performance.now()
+  }
+  window.addEventListener('keydown', onTyped, true)
+  undo.push(() => { window.removeEventListener('keydown', onTyped, true) })
   /** The context, with its WebGL 2 fences where it has them. */
   const fences = (): WebGL2RenderingContext => renderer.getContext() as WebGL2RenderingContext
   /** Forgets the fence (deleted while the context is there to delete it). */
@@ -5189,6 +5205,31 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (probeTimer !== null) clearTimeout(probeTimer)
     probeTimer = null
     probe = 'none'
+    if (yieldTimer !== null) clearTimeout(yieldTimer)
+    yieldTimer = null
+    yielded = false
+  }
+  /** A frame was held back for the keys: the loop goes on TYPING_YIELD_MS after the last (endYield). */
+  function holdForKeys(now: number): void {
+    yielded = true
+    probe = 'none' // a probe due under the keys waits too: held and idle again, the loop arms the next
+    if (yieldTimer === null) yieldTimer = setTimeout(endYield, Math.max(0, typedAt + TYPING_YIELD_MS - now))
+  }
+  function endYield(): void {
+    yieldTimer = null
+    if (!yielded || disposed || paused || lost || !started) return
+    const now = performance.now()
+    if (now - typedAt < TYPING_YIELD_MS) {
+      holdForKeys(now)
+      return
+    }
+    yielded = false
+    if (raf !== 0) return // a change woke it meanwhile
+    // As a wake after a sleep: the last fence timed the keys' wait, and the time held is not a frame.
+    breakChain()
+    fenceSlept = fence !== null
+    if (clock.running) clock.getDelta()
+    raf = requestAnimationFrame(animate)
   }
   function probeNow(): void {
     probeTimer = null
@@ -5294,6 +5335,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // settle frames (drawn held, at once): a hold never cuts a change short.
     const now = performance.now()
     if (software) {
+      // Keys are being typed outside the view: no frame but a change's (the looping motions, a probe, a pulse and a
+      // change's settling frames wait), so the page's echo never waits on the GPU process for one of the world's.
+      if (!changed && now - typedAt < TYPING_YIELD_MS) {
+        holdForKeys(now)
+        return
+      }
       const busy = !lastDrawn(now)
       if (probe === 'read' && !busy) {
         // The probe's fence is read: still held and nothing changed, the loop sleeps until the next probe.
@@ -6100,6 +6147,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       cancelAnimationFrame(raf)
       raf = 0
       dropProbe()
+      window.removeEventListener('keydown', onTyped, true)
       cancelAnimationFrame(startRaf) // not started yet: it never will be
       dropFence(true)
       ro?.disconnect()
