@@ -17,7 +17,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { deepEqual, restylable } from './restyleCheck'
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
-import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
+import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -832,6 +832,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let fencedAt = 0
   let fenceSlept = false
   let pace = LOOP_PACE
+  /** What the last frame whose fence was read took the GPU (ms): the held view's probes keep to its share (softwareProbeGap). */
+  let lastCost = 0
+  /**
+   * Held and idle, the probe (LEAD 2026-12-10: the hold was a latch): its timer, and where it is. 'draw': its frame is
+   * asked for, drawn although the motions are held and nothing changed; 'read': drawn, the next frame reads its fence,
+   * which sets the pace as any frame's does (SOFTWARE_LOOP_RESUME_MS or less lets the motions go). Still held, the loop
+   * sleeps again and the next probe is armed.
+   */
+  let probeTimer: ReturnType<typeof setTimeout> | null = null
+  let probe: 'none' | 'draw' | 'read' = 'none'
   /** The context, with its WebGL 2 fences where it has them. */
   const fences = (): WebGL2RenderingContext => renderer.getContext() as WebGL2RenderingContext
   /** Forgets the fence (deleted while the context is there to delete it). */
@@ -889,6 +899,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     dropFence(false) // its context is gone, and the fence with it
     cancelAnimationFrame(raf)
     raf = 0
+    dropProbe()
     rig.land()
     stopPulses()
     movePose(() => changes.stop()) // a part rising stands at its full height
@@ -5159,9 +5170,36 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const since = now - fencedAt
     const gl = fences()
     if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED && since < SOFTWARE_FENCE_MAX_MS) return false
-    if (!fenceSlept) setPace(softwareLoopPace(pace, since))
+    if (!fenceSlept) {
+      lastCost = since
+      setPace(softwareLoopPace(pace, since))
+    }
     dropFence(true)
     return true
+  }
+  /**
+   * The loop sleeps with the looping motions held: one probe frame is drawn softwareProbeGap after (not with reduced
+   * motion, which holds nothing; not paused, lost or disposed, each of which ends the timer or wakes the loop itself).
+   */
+  function armProbe(): void {
+    if (probeTimer !== null || !software || reduced || !pace.held || disposed || paused || lost) return
+    probeTimer = setTimeout(probeNow, softwareProbeGap(lastCost))
+  }
+  function dropProbe(): void {
+    if (probeTimer !== null) clearTimeout(probeTimer)
+    probeTimer = null
+    probe = 'none'
+  }
+  function probeNow(): void {
+    probeTimer = null
+    if (!pace.held || reduced || disposed || paused || lost || !started) return
+    if (raf !== 0) return // the loop is drawing (a change): it arms again when it sleeps
+    probe = 'draw'
+    // As a wake after a sleep: the last fence timed the sleep, and the time asleep is not a frame.
+    breakChain()
+    fenceSlept = fence !== null
+    if (clock.running) clock.getDelta()
+    raf = requestAnimationFrame(animate)
   }
   /**
    * Something changed: frames are drawn until it settles. Asks for a frame unless one is asked for already, or
@@ -5257,8 +5295,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const now = performance.now()
     if (software) {
       const busy = !lastDrawn(now)
-      const loopsAlone = loopOnly && !changed && !(pace.held && settleLeft > 0)
-      if (!busy && loopsAlone && pace.held) return
+      if (probe === 'read' && !busy) {
+        // The probe's fence is read: still held and nothing changed, the loop sleeps until the next probe.
+        probe = 'none'
+        if (pace.held && !changed) {
+          armProbe()
+          return
+        }
+      }
+      const loopsAlone = probe !== 'draw' && loopOnly && !changed && !(pace.held && settleLeft > 0)
+      if (!busy && loopsAlone && pace.held) {
+        armProbe()
+        return
+      }
       if (busy || (loopsAlone && now - drawnAt < pace.gap)) {
         // A wait for the GPU is part of the next frame's time; a frame held back to the pace's gap is not a slow one.
         if (!busy) chained = false
@@ -5307,7 +5356,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       drawnAt = performance.now()
       if (software) putFence()
       idleLeft = motion !== 'still' ? SETTLE_FRAMES : idleLeft - 1
-      if (raf === 0 && !disposed && !paused && !lost && idleLeft > 0) raf = requestAnimationFrame(animate)
+      // A probe's frame is followed by the one that reads its fence.
+      const probed = probe === 'draw'
+      if (probed) probe = 'read'
+      if (raf === 0 && !disposed && !paused && !lost && (idleLeft > 0 || probed)) raf = requestAnimationFrame(animate)
+      if (raf === 0) armProbe() // asleep: held, a probe comes
       const moved = motion === 'moving' || woken
       if (wasMoving && !moved) opts.onRest?.()
       wasMoving = moved
@@ -5768,6 +5821,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (p) {
       cancelAnimationFrame(raf)
       raf = 0
+      dropProbe()
       // No frame comes until the restart: a flight lands and a pulse ends, so a tour waiting on them goes on.
       rig.land()
       stopPulses()
@@ -6045,6 +6099,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       movePose(() => changes.stop())
       cancelAnimationFrame(raf)
       raf = 0
+      dropProbe()
       cancelAnimationFrame(startRaf) // not started yet: it never will be
       dropFence(true)
       ro?.disconnect()

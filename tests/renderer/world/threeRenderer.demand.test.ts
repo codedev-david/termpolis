@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
 import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
+import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_PROBE_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
@@ -788,6 +788,137 @@ describe('threeRenderer drawn in software', () => {
     expect(r.motionState().loopsHeld).toBe(true)
     expect(grade.uniforms.uSeed.value).toBe(seed)
     r.dispose()
+  })
+
+  /** Runs screen frames (16 ms) and the timers with them, for `ms`. */
+  const framesAndTimers = (ms: number): void => {
+    for (let t = 0; t < ms; t += 16) {
+      vi.advanceTimersByTime(16)
+      h.frames.step()
+    }
+  }
+
+  // LEAD 2026-12-10 (world-visual's ring at 65c317123, ubuntu: the ring never turned): the hold was a latch. Held and
+  // idle the loop drew nothing, so no cheap frame could ever let go: two dear frames from a one-off hitch froze an idle
+  // city until a hand touched it. Held and idle it now draws one probe frame each SOFTWARE_LOOP_PROBE_MS.
+  it('held and idle, one probe frame each SOFTWARE_LOOP_PROBE_MS: a dear one keeps the hold, a cheap one lets the motions go', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      gpu.gpuName = SWIFTSHADER
+      gpu.fences.on = true
+      gpu.fences.signalAfter = 600
+      const r = idle(DEFAULT_OPTS) // two dear frames: held, and the loop sleeps
+      expect(r.motionState().loopsHeld).toBe(true)
+      expect(h.frames.pending()).toBe(0)
+      const ring = r.motionState().ringAngle
+      // Still dear: one probe frame an interval (its fence read 600 ms later), and the motions stay where they stood.
+      let n = frames(r)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS - 100)
+      expect(frames(r)).toBe(n)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS * 2)
+      expect(frames(r) - n).toBe(2)
+      expect(r.motionState()).toMatchObject({ loopsHeld: true, ringAngle: ring })
+      // The hitch is over: within one interval the probe's own frame is cheap, and the motions move on from where they stood.
+      gpu.fences.signalAfter = 40
+      n = frames(r)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS + 700)
+      expect(r.motionState().loopsHeld).toBe(false)
+      expect(r.motionState().ringAngle).toBeGreaterThan(ring)
+      expect(frames(r) - n).toBeGreaterThan(2)
+      expect(h.frames.pending()).toBe(1) // looping again: they never sleep
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a probe due while a change is drawn waits for the loop to sleep again; a change asked for before its fence is read is drawn', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      gpu.gpuName = SWIFTSHADER
+      gpu.fences.on = true
+      gpu.fences.signalAfter = 600
+      const r = idle(DEFAULT_OPTS)
+      expect(r.motionState().loopsHeld).toBe(true)
+      // A change just before the probe is due: its frames are under way when the timer fires, which draws nothing of its own.
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS - 200)
+      let n = frames(r)
+      r.setHovered('a')
+      framesAndTimers(400)
+      expect(h.frames.pending()).toBe(1) // still settling the change
+      expect(settle(h.frames)).toBeLessThan(2000)
+      const settled = frames(r)
+      expect(settled - n).toBeGreaterThan(0)
+      // Asleep again: the next probe comes a whole interval later, not at once.
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS - 100)
+      expect(frames(r)).toBe(settled)
+      framesAndTimers(200)
+      expect(frames(r)).toBe(settled + 1) // the probe
+      // A change before the probe's fence is read: drawn (still held), and the loop settles it.
+      n = frames(r)
+      r.setHovered('b')
+      expect(settle(h.frames)).toBeLessThan(2000)
+      expect(frames(r) - n).toBeGreaterThan(1)
+      expect(r.motionState().loopsHeld).toBe(true)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('paused while held, the probe is dropped: nothing is drawn until the pause ends', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      gpu.gpuName = SWIFTSHADER
+      gpu.fences.on = true
+      gpu.fences.signalAfter = 600
+      const r = idle(DEFAULT_OPTS)
+      expect(vi.getTimerCount()).toBe(1) // the probe's
+      r.setPaused(true)
+      expect(vi.getTimerCount()).toBe(0)
+      const n = frames(r)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS * 3)
+      expect(frames(r)).toBe(n)
+      r.setPaused(false) // a wake: drawn, and held and asleep again, a probe is armed
+      expect(settle(h.frames)).toBeLessThan(2000)
+      expect(frames(r)).toBeGreaterThan(n)
+      expect(vi.getTimerCount()).toBe(1)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reduced motion draws no probe frame: an idle city with nothing looping draws nothing however long it waits', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      gpu.gpuName = SWIFTSHADER
+      gpu.fences.on = true
+      gpu.fences.signalAfter = 600
+      const r = idle(REDUCED)
+      expect(h.frames.pending()).toBe(0)
+      const n = frames(r)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS * 4)
+      expect(frames(r)).toBe(n)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a renderer disposed while held arms no probe after it: no frame is drawn and no timer is left', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      gpu.gpuName = SWIFTSHADER
+      gpu.fences.on = true
+      gpu.fences.signalAfter = 600
+      const r = idle(DEFAULT_OPTS)
+      expect(r.motionState().loopsHeld).toBe(true)
+      r.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('held looping motions move on from where they stood after a frame of SOFTWARE_LOOP_RESUME_MS or less, and not before', () => {

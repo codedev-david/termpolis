@@ -547,6 +547,25 @@ export const SOFTWARE_LOOP_HOLD_FRAMES = 2
 export const SOFTWARE_LOOP_RESUME_MS = 100
 
 /**
+ * Held and idle, the looping motions draw nothing, so no frame's cost could ever let them go again: two dear frames
+ * from a one-off hitch (a shader build, a world swapped in) froze an idle city until a hand touched it (world-visual's
+ * ring at 65c317123 on ubuntu, LEAD 2026-12-10: a latch). Held and idle, one probe frame is drawn this long after the
+ * loop slept (softwareProbeGap), and its cost decides as any frame's does: SOFTWARE_LOOP_RESUME_MS or less lets the
+ * motions go. Five seconds: a city that is cheap again moves within a glance away and back, and a machine that stays
+ * slow pays one frame each interval (a 600 ms frame, 12% of the GPU process's time, under SOFTWARE_LOOP_SHARE).
+ */
+export const SOFTWARE_LOOP_PROBE_MS = 5000
+
+/**
+ * The time from a held, idle view's last frame (its cost `costMs`) to its next probe frame: SOFTWARE_LOOP_PROBE_MS, or
+ * the cost over SOFTWARE_LOOP_SHARE where that is longer, so the probes never take more of the GPU process's time than
+ * the looping motions may (a fence that never signals, SOFTWARE_FENCE_MAX_MS, probes each 40 s).
+ */
+export function softwareProbeGap(costMs: number): number {
+  return Math.max(SOFTWARE_LOOP_PROBE_MS, costMs / SOFTWARE_LOOP_SHARE)
+}
+
+/**
  * Drawn in software, no frame (a change's or the looping motions') is drawn while the GPU is still drawing the last
  * one, its fence not yet signalled: a frame drawn then shows nothing sooner, it only waits behind the last in the GPU
  * process. Each frame drawn while one was still being drawn added to that wait: on the Linux runners (world-responsive)

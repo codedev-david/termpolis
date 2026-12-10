@@ -15,9 +15,9 @@
  *      lines, started again should it end first) over the fogged city, each key's keydown to its echo on the shell
  *      line, as world-view.spec.ts test 5 times it. A pulse, not the fog alone: drawn in software, frames dearer than
  *      SOFTWARE_LOOP_HOLD_MS hold the looping motions (softwareLoopPace), the fog's drift among them, and a city with
- *      only those moving then draws nothing (threeRenderer's animate: `if (!busy && loopsAlone && pace.held) return`),
- *      which is what a user on such a machine gets, so the fog alone can leave the window with no frame at all
- *      (T20-FIX2 windows, 0 frames). A pulse head is a motion the pace never holds (drawFrame: pulseAnim moves), and an
+ *      only those moving then draws nothing but one probe frame each SOFTWARE_LOOP_PROBE_MS (threeRenderer's animate:
+ *      held, asleep, armProbe), which is what a user on such a machine gets, so the fog alone can leave the window with
+ *      no frame at all (T20-FIX2 windows, 0 frames). A pulse head is a motion the pace never holds (drawFrame: pulseAnim moves), and an
  *      Ask answer arriving while the user types is a state the user reaches.
  * For each: the frame times (the renderer's counted frames: p50, p95, p99 and the worst) and the tier at its start and
  * end; and the tier as it changed through the whole run (polled every TIER_POLL_MS, timed from the first frame).
