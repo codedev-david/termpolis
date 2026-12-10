@@ -59,6 +59,12 @@
       starSeed: 0x5eed,
       // The camera each presented frame was drawn with is recorded (drawn().shown), so a shot can be checked to be of it.
       recordShown: true,
+      // ?quality=high|medium|low|flat: the Quality menu's pick (Auto starts software at Flat, which draws no arrival).
+      ...(query.has('quality') ? { quality: query.get('quality') } : {}),
+      // ?arrive=1: the world arrives (look spec §3.8), as on the app's first open; ?arrive=hold: it stands 0.8 s in until a
+      // click or a key finishes it, so a spec sees it running however slowly software draws.
+      ...(query.has('arrive') ? { arrival: true } : {}),
+      ...(query.get('arrive') === 'hold' ? { arrivalHold: 0.8 } : {}),
       renderCard: (html) => {
         card.innerHTML = html === null ? '' : html
         card.hidden = html === null

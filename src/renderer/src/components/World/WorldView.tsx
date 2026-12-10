@@ -855,6 +855,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     if (!webgl) return
     const v = createWorldViewer(hostRef.current as HTMLDivElement, {
       rightReserve: legendReserveScaled(legendOpenRef.current, widthRef.current, scaleRef.current),
+      // The world arrives on its first open in a session (look spec §3.8); the viewer keeps it to once.
+      arrival: true,
       // Test only: under the e2e harness's worldProbe flag, window.__worldFirstFrameSlowdown stages a slower first frame,
       // and window.__worldStartTier the tier an Auto map starts at (so a run can watch software step down from High).
       ...(exposesWorldProbe() ? probeOptions() : {}),

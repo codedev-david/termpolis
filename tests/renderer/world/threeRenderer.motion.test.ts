@@ -9,7 +9,7 @@ import {
   bldg, boxCanvas, cameraOf, DEFAULT_OPTS, district, emptyText, floorsOf, makeHost, orb, packetBatches, rendererOf, sceneOf,
   smallCity, smallText, stagePart, withHarness, withData, worldOf,
 } from './threeHarness'
-import { linearRgb, MOTION_HZ, PALETTES, SELECT_PULSE_SCALE, selectPulse } from '../../../src/renderer/src/world/engine/themes'
+import { ARRIVAL, arrivalAt, linearRgb, MOTION_HZ, PALETTES, SELECT_PULSE_SCALE, selectPulse } from '../../../src/renderer/src/world/engine/themes'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -693,6 +693,122 @@ describe('threeRenderer Holotable stage motion', () => {
     r.setTier('low')
     h.frames.run(5)
     expect(h.frames.pending()).toBe(1)
+    r.dispose()
+  })
+})
+
+describe('threeRenderer arrival (look spec §3.8)', () => {
+  /** The first shader material in the scene that has `name` among its uniforms, and that uniform's value. */
+  const uniformOf = (name: string): number => {
+    let v: number | null = null
+    sceneOf().traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.ShaderMaterial | undefined
+      if (v === null && m && (m as THREE.ShaderMaterial).isShaderMaterial && m.uniforms[name]) v = m.uniforms[name].value as number
+    })
+    if (v === null) throw new Error(`no material has ${name}`)
+    return v
+  }
+  /** What each layer of the arrival draws now: the slabs' clock, the disc, the conduits, the orbs, and the packets shown. */
+  const layers = (): { clock: number; disc: number; conduits: number; orbs: number; packets: boolean } => ({
+    clock: uniformOf('uArrive'),
+    disc: (stagePart(sceneOf(), 'disc')!.material as THREE.ShaderMaterial).uniforms.uDraw.value as number,
+    conduits: ribbonsOf(worldOf(sceneOf())).solid.material.uniforms.uDraw.value as number,
+    orbs: uniformOf('uShow'),
+    packets: packetBatches(sceneOf()).some((b) => b.visible), // none batched (before a frame) or none shown: false
+  })
+  const WHOLE = { clock: ARRIVAL.end, disc: 1, conduits: 1, orbs: 1, packets: true }
+
+  it('runs with the first world, from the frame after the first, each layer on its timeline, and ends by ARRIVAL.end', () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true })
+    expect(r.drawnCounts().arrival).toBe('done') // nothing drawn yet: nothing runs
+    r.draw(smallCity(), smallText(), false)
+    expect(r.drawnCounts().arrival).toBe('running')
+    expect(layers()).toEqual({ clock: 0, disc: 0, conduits: 0, orbs: 0, packets: false })
+    h.frames.step(500) // the first frame (it compiles the shaders): the clock has not started
+    expect(layers()).toEqual({ clock: 0, disc: 0, conduits: 0, orbs: 0, packets: false })
+    h.frames.step(16) // the clock starts here
+    h.frames.step(600) // 0.6 s in
+    const at = arrivalAt(0.6, 0, 1)
+    expect(layers()).toEqual({ clock: 0.6, disc: at.disc, conduits: at.conduits, orbs: at.orbs, packets: false })
+    expect(at.disc).toBe(1)
+    expect(r.motionState().restHeld).toBe('arrival')
+    h.frames.step(600) // 1.2 s: the conduits drawn whole, their packets ride
+    expect(layers()).toMatchObject({ conduits: arrivalAt(1.2, 0, 1).conduits, packets: arrivalAt(1.2, 0, 1).conduits >= 1 })
+    h.frames.step(400) // 1.6 s: done
+    expect(r.drawnCounts().arrival).toBe('done')
+    expect(layers()).toEqual(WHOLE)
+    // A later world drawn does not run it again.
+    r.draw(smallCity(), smallText(), true)
+    h.frames.run(3)
+    expect(r.drawnCounts().arrival).toBe('done')
+    expect(layers()).toEqual(WHOLE)
+    r.dispose()
+  })
+
+  it('is read done once its time is up, before a frame draws it so', () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true })
+    r.draw(smallCity(), smallText(), false)
+    h.frames.run(2)
+    h.frames.advance(2000) // time passes with no frame (a slow software frame)
+    expect(r.drawnCounts().arrival).toBe('done')
+    expect(layers()).toEqual(WHOLE)
+    r.dispose()
+  })
+
+  it('a click or a key during the arrival finishes it at once', () => {
+    for (const finish of ['click', 'key'] as const) {
+      const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true })
+      r.draw(smallCity(), smallText(), false)
+      h.frames.run(3)
+      expect(r.drawnCounts().arrival).toBe('running')
+      r.canvas.setPointerCapture = vi.fn()
+      r.canvas.releasePointerCapture = vi.fn()
+      if (finish === 'click') r.canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, pointerType: 'mouse', clientX: 400, clientY: 300, bubbles: true }))
+      else h.host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }))
+      expect(r.drawnCounts().arrival, finish).toBe('done')
+      expect(layers(), finish).toEqual(WHOLE)
+      h.frames.run(3)
+      expect(layers(), finish).toEqual(WHOLE)
+      r.dispose()
+    }
+  })
+
+  it('reduced motion and Flat never run it, and either turned on mid-arrival finishes it; a lost context finishes it for good', () => {
+    const still = createThreeRenderer(h.host, { ...DEFAULT_OPTS, reducedMotion: true, arrival: true })
+    still.draw(smallCity(), smallText(), false)
+    expect(still.drawnCounts().arrival).toBe('done')
+    still.setReducedMotion(false)
+    still.draw(smallCity(), smallText(), true) // asked for once, with the first world: never later
+    expect(still.drawnCounts().arrival).toBe('done')
+    still.dispose()
+    const flat = createThreeRenderer(h.host, { ...DEFAULT_OPTS, quality: 'flat', arrival: true })
+    flat.draw(smallCity(), smallText(), false)
+    expect(flat.drawnCounts().arrival).toBe('done')
+    flat.dispose()
+    for (const turn of ['reduced', 'flat', 'lost'] as const) {
+      const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true })
+      r.draw(smallCity(), smallText(), false)
+      h.frames.run(3)
+      expect(r.drawnCounts().arrival, turn).toBe('running')
+      if (turn === 'reduced') r.setReducedMotion(true)
+      else if (turn === 'flat') r.setTier('flat')
+      else r.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+      expect(r.drawnCounts().arrival, turn).toBe('done')
+      expect(layers(), turn).toEqual(WHOLE)
+      r.dispose()
+    }
+  })
+
+  it('arrivalHold (test only) stands it still until a click or a key', () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true, arrivalHold: 0.8 })
+    r.draw(smallCity(), smallText(), false)
+    h.frames.run(5, 1000)
+    h.frames.advance(5000)
+    expect(r.drawnCounts().arrival).toBe('running')
+    expect(layers().clock).toBe(0.8)
+    h.host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }))
+    expect(r.drawnCounts().arrival).toBe('done')
+    expect(layers()).toEqual(WHOLE)
     r.dispose()
   })
 })

@@ -246,6 +246,8 @@ export interface WorldDrawn {
   districtBoxes: Array<{ id: string; box: Rect | null }>
   /** The camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first, in 2D, and in production: only the e2e harness asks for the record). */
   shown: PresentedFrame | null
+  /** The world's arrival (look spec §3.8): 'running' while it plays, 'done' once it has or when it never does ('done' in 2D). */
+  arrival: 'running' | 'done'
   /** Ids of the buildings drawn as wireframes: planned parts not built yet (always empty in 2D). */
   wireframes: string[]
   /** The wireframes on screen at the tier drawn: drawn themselves, or under a district slab that stands for them (always empty in 2D). */
@@ -314,6 +316,13 @@ export interface WorldViewerOptions {
   /** Test only: passed to the renderer (RendererOptions.recordShown). */
   recordShown?: boolean
   /**
+   * The world arrives (RendererOptions.arrival, look spec §3.8) when no viewer on this page has asked for it yet: on the
+   * first open in a session, never on a later one (a reopen, a remount after a lost context).
+   */
+  arrival?: boolean
+  /** Test only: passed to the renderer (RendererOptions.arrivalHold). */
+  arrivalHold?: number
+  /**
    * Contexts the viewer this one replaces lost ('stale'): with 1, the next loss shows the 2D map at once, as a second
    * loss of one viewer does, and a new viewer that cannot make a context at all shows it too ('flat').
    */
@@ -326,6 +335,9 @@ export interface WorldViewerOptions {
  * viewer). A renderer that still cannot be made, or a lost context, forgets it (forgetWebGL), so the next open probes again.
  */
 let webglFound = false
+
+/** A viewer on this page has asked for the arrival: the world arrives once a session (WorldViewerOptions.arrival). */
+let arrivalAsked = false
 
 /** True when this browser can create a WebGL context. */
 export function hasWebGL(): boolean {
@@ -490,6 +502,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     joinBudget()
     // The one context the page still makes on its main thread (OPENHANG, OF-3): a run reads its time from this line.
     const made = performance.now()
+    const arrives = opts.arrival === true && !arrivalAsked
+    if (arrives) arrivalAsked = true
     try {
       r3 = createThreeRenderer(container, {
         quality: quality === 'auto' && opts.startTier ? opts.startTier : quality,
@@ -542,6 +556,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         ...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),
         ...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),
         ...(opts.recordShown ? { recordShown: true } : {}),
+        ...(arrives ? { arrival: true } : {}),
+        ...(opts.arrivalHold !== undefined ? { arrivalHold: opts.arrivalHold } : {}),
       })
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })
@@ -1375,7 +1391,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     cameraState: () => (r3 ? r3.getCamera() : null),
     setCamera: (s, instant) => (r3 && !disposed ? r3.flyTo(s, instant || reduced) : Promise.resolve()),
     wakeNotes: () => (r3 ? r3.wakeNotes() : []),
-    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], perf: noPerf(), shaderErrors: 0, shown: null }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),
+    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], perf: noPerf(), shaderErrors: 0, shown: null, arrival: 'done' as const }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),
     resetView() {
       cancelActions()
       deselect()

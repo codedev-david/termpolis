@@ -28,7 +28,7 @@ import {
   DEFAULT_THEME, normalizeTheme, THEMES, type Theme, type ThemeName, hexNumber, labelHalo, memberGain, PALETTES,
   plateColor, stageMarks, GRADE_FRAG, GRADE_VERT, gradeUniforms, HEX_SIDES, LOOK_CODE, MOTION_HZ, plateFocusTarget,
   slabState, addSlabAttributes, createPlates, createSlabLook, pulseOf, slabsWritten, writeSlab, PLATE_REACH, type Plates, type SlabBlend, type SlabInstance,
-  createHoloStage, ribbonMaterial, ribbonUniforms, type RibbonUniforms,
+  createHoloStage, ribbonMaterial, ribbonUniforms, type RibbonUniforms, ARRIVAL, arrivalAt, arrivingLines, districtArrive,
   ORB_GLYPHS, orbGain, orbGeometry, orbMaterial, orbUniforms, writeOrbStates, type OrbUniforms,
   SELECT_COLUMN_OVER, SELECT_RING, selectColors, selectColumnMaterial, selectColumnUniforms, selectPulse,
   DISPLAY_FONT, MONO_FONT, floorNumber,
@@ -149,6 +149,18 @@ export interface RendererOptions {
    * Holotable shader compiles on the GPU it runs on.
    */
   countShaderErrors?: boolean
+  /**
+   * The world arrives (look spec §3.8) with the first world drawn: the disc draws round, the buildings grow district by
+   * district, the conduits draw along their length and the orbs fade in, over ARRIVAL.end seconds. Not under reduced
+   * motion nor at Flat, and never again in this renderer (a later draw, a context restored). A click, a key, reduced
+   * motion or Flat finishes it at once. The viewer asks for it on a world's first open in a session (createWorldViewer).
+   */
+  arrival?: boolean
+  /**
+   * Test only (the e2e harness): the arrival stands at this many seconds in until a click or a key finishes it, so a
+   * spec can see it running however slowly frames come (drawn in software). Production never sets it.
+   */
+  arrivalHold?: number
   /**
    * Test only (the e2e harness): scales the slab look's gain (createSlabLook's `scale`), so a spec can draw every slab
    * as dim as a dimmed one (SLAB_DIM) and check what the plate and outline alone show under it at Flat.
@@ -276,7 +288,7 @@ export interface ThreeRenderer {
    * camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first, and
    * always null unless RendererOptions.recordShown, test only, is set).
    */
-  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; slabGain: number[]; boxes: number; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; drawnCamera: { pos: [number, number, number]; target: [number, number, number] } | null; perf: RendererPerf; shaderErrors: number; shown: PresentedFrame | null }
+  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; slabGain: number[]; boxes: number; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; drawnCamera: { pos: [number, number, number]; target: [number, number, number] } | null; perf: RendererPerf; shaderErrors: number; shown: PresentedFrame | null; arrival: 'running' | 'done' }
   /**
    * Reduced motion was switched on or off while the view is open. On: the looping motions stand still at once, and
    * a flight, a pulse or a change under way ends where it was going; the next flights land at once. Off: they move again.
@@ -533,7 +545,8 @@ export interface MotionState {
   framedAt: number | null
   /**
    * While the framing is not at rest, what holds it off, first that applies: a flight (`flight`), a search or check
-   * (`looking`), a resize's settle still to come (`settle`), a change running (`changes`), the names still finding their
+   * (`looking`), a resize's settle still to come (`settle`), a change running (`changes`), the arrival running
+   * (`arrival`, RendererOptions.arrival), the names still finding their
    * places (`names`: the last frame moved them), or a frame still to come (`frame`: one is asked for, or the last was
    * moving for another reason, a glide or an ease). Null at rest. For tests only, as framedAt: a settle that never comes
    * names its cause.
@@ -554,7 +567,7 @@ export interface MotionState {
   ribbonDraws: number
   pulseHead: { edge: string; t: number } | null
 }
-export type RestHeld = 'flight' | 'looking' | 'settle' | 'changes' | 'names' | 'frame'
+export type RestHeld = 'flight' | 'looking' | 'settle' | 'changes' | 'arrival' | 'names' | 'frame'
 /**
  * One call that could wake the loop (ThreeRenderer.wakeNotes): its name (an API call; 'unnamed' for a rest ended by
  * anything else: a hand on the controls, a timer, a frame that moved), the frame number when it returned, whether it
@@ -817,6 +830,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     rig.land()
     stopPulses()
     movePose(() => changes.stop()) // a part rising stands at its full height
+    endArrival() // and the world stands arrived: the restore draws it whole
     opts.onContextLost?.()
   }
   /** The context came back with nothing on it: the last world drawn is built again (as a theme change builds it). */
@@ -1057,7 +1071,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * A held pointer that really moves takes the camera over and wakes the loop itself, then, as its change would have.
    */
   let handAt = { x: NaN, y: NaN }
-  const onHandDown = (e: PointerEvent): void => { handAt = { x: e.clientX, y: e.clientY } }
+  const onHandDown = (e: PointerEvent): void => {
+    handAt = { x: e.clientX, y: e.clientY }
+    endArrival() // a click during the arrival finishes it, and goes on to pick what it is on (it stands in place)
+  }
   const onHandMove = (e: PointerEvent): void => {
     if (!handHeld || (e.clientX === handAt.x && e.clientY === handAt.y)) return
     handAt = { x: e.clientX, y: e.clientY }
@@ -1409,6 +1426,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let selRing: THREE.Mesh | null = null
   /** The outside orbs: one instanced pool per glyph (look spec §3.2), its orbs' ids in instance order. */
   let orbPools: Array<{ mesh: THREE.InstancedMesh; ids: string[]; state: THREE.InstancedBufferAttribute; u: OrbUniforms }> = []
+  /**
+   * The arrival (RendererOptions.arrival, look spec §3.8) while it runs, null otherwise: `from` the time (performance.now)
+   * its clock started, null until the frame after the first it was drawn in (that first frame compiles the shaders, which
+   * would eat its start); `drawn` whether that first frame has come. `arrivalAsked`: it may still start, with the first world.
+   */
+  let arrival: { from: number | null; drawn: boolean } | null = null
+  let arrivalAsked = opts.arrival === true
+  /** When each district's buildings start to grow in the arrival (districtArrive), by district id. */
+  let arriveOf = new Map<string, number>()
+  /** The packets ride the conduits: hidden until the conduits are drawn whole. */
+  let packetsShown = true
   let lastModel: SceneModel | null = null
   let lastText: SceneText | null = null
   let allLabels = false
@@ -2005,6 +2033,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   function drawWorld(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void {
     if (drawAskedAt === null) drawAskedAt = performance.now()
+    arriveOf = new Map(model.districts.map((d, i) => [d.id, districtArrive(i, model.districts.length)]))
+    // The first world drawn arrives, unless motion is reduced or the tier is Flat (look spec §3.8); never a later one.
+    if (arrivalAsked && model.districts.length > 0) {
+      arrivalAsked = false
+      if (!reduced && look !== 'flat') arrival = { from: null, drawn: false }
+    }
     newLayout() // a line close-up is searched again in the new city
     lastModel = model
     overviewBase = null // a world drawn again may be the same one changed: its points are made again
@@ -2076,6 +2110,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     retier() // tiered at once for the new world's overview and the parts it still has asked for (world-hang :127)
     holo.build(stageMarks(model, palette, 'high'), model.districts.map((d) => d.radius), look)
     fitStage()
+    if (arrival) showArrival(arrivalTime(arrival)) // the new world's materials stand where the arrival is
     // The new labels placed and shown now: clearWorld took the last draw's out of the page, and the next frame may be
     // a while (a software frame held for the GPU); a redraw never leaves the view without its names.
     placeLabelsNow()
@@ -2223,6 +2258,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       byLook.set(k, [...(byLook.get(k) ?? []), i])
     })
     const rim = UNIT_HEX_EDGES.attributes.position as THREE.BufferAttribute
+    /** The arrival's start of each vertex of a slab's lines: its district's (arrivingLines grows them with the slab). */
+    const linesArrive = (counts: number[], of: Slab[]): THREE.BufferAttribute => {
+      const at = new Float32Array(counts.reduce((n, c) => n + c, 0))
+      let o = 0
+      counts.forEach((c, k) => { at.fill(arriveOf.get(of[k].id) as number, o, o + c); o += c }) // a slab is a district's (slabsFor)
+      return new THREE.BufferAttribute(at, 1)
+    }
     // A hidden district (test only) has its fill drawn and no outline, seams or ring.
     const outlined = (i: number): boolean => !hiddenDistricts.has(slabs[i].id)
     for (const [look, idx] of byLook) {
@@ -2244,7 +2286,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const col = hueColor(hue.get(sl.id) as number) // a slab is a district's (slabsFor): it has a hue
         // Its district's hue, warmed by its hottest building's heat in the shader, in its look.
         im.setColorAt(j, col)
-        writeSlab(sg, j, { state: 0, heat: slabLooks[i].heat, stack: 0, look: LOOK_CODE[look] })
+        writeSlab(sg, j, { state: 0, heat: slabLooks[i].heat, stack: 0, look: LOOK_CODE[look], arrive: arriveOf.get(sl.id) as number })
         if (!outlined(i)) return
         // A fogged district's outline washes toward the fog tint, as a fogged building's does.
         const line = look === 'fog' ? col.clone().lerp(new THREE.Color(extras.fogTint), 0.4) : col
@@ -2274,7 +2316,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const g = new THREE.BufferGeometry()
       g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
       g.setAttribute('color', new THREE.BufferAttribute(cols, 3))
-      const lm = trackBase(new THREE.LineBasicMaterial({ vertexColors: true, transparent: fading, depthWrite: !fading }))
+      g.setAttribute('aArrive', linesArrive(idx.map((i, j) => (outlined(i) ? rim.count + seams[j].length * 12 : 0)), idx.map((i) => slabs[i])))
+      const lm = arrivingLines(trackBase(new THREE.LineBasicMaterial({ vertexColors: true, transparent: fading, depthWrite: !fading })), hologram.uniforms.uArrive)
       const lines = new THREE.LineSegments(g, lm)
       lines.renderOrder = LINE_ORDER / 2
       if (fading) fadeMats.push(lm) // pulses out with the buildings it stands for (the slab with the look's uFade)
@@ -2290,10 +2333,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         bm.compose(bv.set(sl.x, sl.y, sl.z), bq, bsc.set(sl.radius * OUTLINE_SCALE, sl.height * OUTLINE_SCALE, sl.radius * OUTLINE_SCALE))
         for (let k = 0; k < rim.count; k++, o += 3) bv.fromBufferAttribute(rim, k).applyMatrix4(bm).toArray(pos, o)
       }
-      const om = trackBase(new THREE.LineBasicMaterial({ color: extras.ghost, transparent: true, opacity: 0.8 }))
+      const om = arrivingLines(trackBase(new THREE.LineBasicMaterial({ color: extras.ghost, transparent: true, opacity: 0.8 })), hologram.uniforms.uArrive)
       ghostMats.push(om) // pulses as a building's outline does
       const g = new THREE.BufferGeometry()
       g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+      g.setAttribute('aArrive', linesArrive(ringed.map(() => rim.count), ringed))
       const shell = new THREE.LineSegments(g, om)
       shell.renderOrder = LINE_ORDER / 2
       slabLines.push(shell)
@@ -3837,6 +3881,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // ---------------- keys (WASD/QE; only while the view has focus) ----------------
   const keys: Record<string, boolean> = {}
   const onKeyDown = (e: KeyboardEvent): void => {
+    endArrival() // any key finishes the arrival
     const k = e.key.toLowerCase()
     keys[k] = true
     if ('wasdqe'.includes(k) && k.length === 1) { endTurn(); rig.keys(); wake() }
@@ -4473,6 +4518,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // faint one most of all) would cut the faces of the building behind it out in its shape.
       const im = instanced(key, () => src.geometry, () => new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: sm.transparent, opacity: sm.opacity, depthWrite: false, fog: sm.fog }), idx.length, batchRank('packet', sm.opacity))
       im.renderOrder = LINE_ORDER
+      im.visible = packetsShown // none ride a conduit the arrival has not drawn whole
       const objs = idx.map((i) => packets[i].obj)
       objs.forEach((o, k) => im.setColorAt(k, (o.material as THREE.MeshBasicMaterial).color))
       ;(im.instanceColor as THREE.InstancedBufferAttribute).needsUpdate = true
@@ -4498,6 +4544,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         bslab.stack = sl.stack
         bslab.look = sl.look
         bslab.line = (p.line.material as THREE.LineBasicMaterial).color
+        bslab.arrive = arriveOf.get(districtOf.get(id) ?? '') ?? 0
         writeSlab(g, k, bslab)
       })
       b.im.instanceMatrix.needsUpdate = true
@@ -4509,6 +4556,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The packets where animate moved them. */
   function movePackets(): void {
     for (const b of packetBatches) {
+      b.im.visible = packetsShown
       b.objs.forEach((o, k) => {
         o.updateMatrix()
         b.im.setMatrixAt(k, bm.multiplyMatrices(world.matrixWorld, o.matrix))
@@ -4584,6 +4632,44 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * Something changed: frames are drawn until it settles. Asks for a frame unless one is asked for already, or
    * nothing may draw (paused, lost, disposed, still being built).
    */
+  /** The arrival's time in seconds: none before its clock starts, RendererOptions.arrivalHold where that holds it (test only). */
+  function arrivalTime(a: { from: number | null }): number {
+    if (opts.arrivalHold !== undefined) return opts.arrivalHold
+    return a.from === null ? 0 : (performance.now() - a.from) / 1000
+  }
+  /**
+   * Puts the world where the arrival is at `t` seconds: the disc drawn round, each district's buildings (and its slab's
+   * outline and seams) grown, the conduits drawn along their length (their packets once they are whole), the orbs faded in.
+   */
+  function showArrival(t: number): void {
+    const at = arrivalAt(t, 0, 1)
+    hologram.uniforms.uArrive.value = Math.min(t, ARRIVAL.end)
+    holo.arrive(at.disc)
+    for (const r of ribbons) r.u.uDraw.value = at.conduits
+    for (const o of orbPools) o.u.uShow.value = at.orbs
+    packetsShown = at.conduits >= 1
+    for (const b of packetBatches) b.im.visible = packetsShown
+  }
+  /** Finishes the arrival where it is (its end, or a click, a key, reduced motion, Flat or a lost context): all of it at once. */
+  function endArrival(): void {
+    arrivalAsked = false // asked for and not yet started (no world yet), it no longer comes
+    if (arrival === null) return
+    arrival = null
+    showArrival(ARRIVAL.end)
+    wake()
+  }
+  /** One frame of the arrival: whether it still runs (the frame is moving). */
+  function stepArrival(a: { from: number | null; drawn: boolean }): boolean {
+    if (a.from === null && a.drawn) a.from = performance.now()
+    a.drawn = true
+    const t = arrivalTime(a)
+    if (t >= ARRIVAL.end) {
+      endArrival()
+      return false
+    }
+    showArrival(t)
+    return true
+  }
   function wake(): void {
     idleLeft = SETTLE_FRAMES
     settleLeft = SETTLE_FRAMES
@@ -4858,6 +4944,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       moving = true
     }
     holo.tick(dt, working, reduced, pace.held) // held (softwareLoopPace), the stage's clocks stand where they are, as every looping motion does
+    if (arrival && stepArrival(arrival)) moving = true // the arrival runs on the wall clock, as a change does
     // The grain's pattern steps MOTION_HZ.grain times a second, never per frame, and holds still under reduced motion.
     // Held (softwareLoopPace) it stands at the seed it had, as every looping motion does.
     if (grade && !pace.held) grade.uniforms.uSeed.value = reduced ? 0 : Math.floor(clock.elapsedTime * MOTION_HZ.grain)
@@ -4952,6 +5039,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (rig.flying()) return 'flight'
     if (timers.settle !== null) return 'settle'
     if (changes.active() > 0) return 'changes'
+    if (arrival !== null) return 'arrival'
     if (restAt !== null) return null
     return namesMoved ? 'names' : 'frame'
   }
@@ -5073,6 +5161,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     reduced = r
     controls.autoRotate = !reduced && !turnEnded && !pace.held
     if (reduced) {
+      endArrival() // the world stands arrived
       // Followed at once: what is under way ends where it was going, as the next ones will.
       rig.land()
       stopPulses()
@@ -5088,6 +5177,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function setTier(t: TierName): boolean {
     if (disposed || t === look) return false
     look = t
+    if (t === 'flat') endArrival() // Flat draws no arrival (look spec §3.8)
     hologram.setTier(t)
     plates?.setTier(t)
     for (const p of orbPools) p.u.uGain.value = orbGain(t)
@@ -5248,10 +5338,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // The changes run on the wall clock: one whose time is up is counted done now, not when the next frame
       // comes (a starved frame rate, a 5K view drawn in software, must not hold a finished change open).
       tickChanges()
+      // So does the arrival: one whose time is up is done now.
+      if (arrival !== null && arrival.from !== null && arrivalTime(arrival) >= ARRIVAL.end) endArrival()
       return {
         processShells: shellCount, conduits: edges.size, changing: changes.active(), tier, drawCalls, triangles, frames: frameNo, software, presented, contextLost: renderer.getContext().isContextLost(),
         drawnCamera: cameraDrawn ? { pos: [drawnPos.x, drawnPos.y, drawnPos.z], target: [drawnTarget.x, drawnTarget.y, drawnTarget.z] } : null,
-        perf: perfNow(), shaderErrors, shown: shownFrame,
+        perf: perfNow(), shaderErrors, shown: shownFrame, arrival: arrival === null ? 'done' : 'running',
       buildings: [...nodes.values()].filter((n) => !n.orb).length,
       districts: lastModel ? lastModel.districts.length : 0,
         slabs: slabMeshes.reduce((n, im) => n + (im.visible ? im.count : 0), 0),

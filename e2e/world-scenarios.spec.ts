@@ -28,7 +28,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
-import { launchWorldApp, removeDirs, expectPaneOpens } from './helpers/world'
+import { launchWorldApp, removeDirs, expectPaneOpens, waitArrived } from './helpers/world'
 import { toolbarControl, closeMore } from './helpers/worldToolbar'
 import { makeScenario, UNTRACKED_VENDORED, type ScenarioName, type ScenarioOptions } from '../tests/e2e/fixtures/worldScenarios'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
@@ -440,6 +440,7 @@ test.describe.serial('Lumopolis over the scenario fixtures', () => {
     await expect(page.locator('[data-testid="world-canvas-host"] canvas')).toBeVisible({ timeout: 120_000 })
     await expect.poll(async () => (await drawnNow())?.buildings ?? 0, { message: 'the one-file world is drawn', timeout: 120_000 }).toBeGreaterThan(0)
     await expect.poll(async () => (await drawnNow())?.changing ?? -1, { message: 'its changes have run', timeout: 60_000 }).toBe(0)
+    await waitArrived(page) // and it has arrived (look spec §3.8): the frames counted after are the map's own
   }
 
   async function closePane(): Promise<void> {
