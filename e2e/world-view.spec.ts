@@ -32,6 +32,7 @@ import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal,
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure, rendererLog } from './helpers/rendererLog'
 import { of24PsWanted, startOf24Ps, type Of24Ps } from './helpers/of24ps'
+import { of24LoadWanted, startOf24Load, type Of24Load } from './helpers/of24load'
 
 attachRendererLogOnFailure()
 
@@ -83,18 +84,29 @@ test.afterEach(async ({}, testInfo) => {
  * lives in helpers/of24ps.ts; OF24_PS_FORCE=1 turns it on anywhere with a canned ps answer, for a local check.
  */
 let psSampler: Of24Ps | null = null
+let busyLoad: Of24Load | null = null
 // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
 test.beforeEach(async ({}, testInfo) => {
   psSampler = null
-  if (!testInfo.title.startsWith(TYPING_TEST) || !of24PsWanted()) return
+  busyLoad = null
+  if (!testInfo.title.startsWith(TYPING_TEST)) return
+  // OF24-LOAD: the outside load starts first, so the sampler sees it from its first sample.
+  if (of24LoadWanted()) busyLoad = startOf24Load(2)
+  if (!of24PsWanted()) return
   psSampler = await startOf24Ps(() => { try { return app?.process()?.pid ?? -1 } catch { return -1 } })
 })
 // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
 test.afterEach(async ({}, testInfo) => {
-  if (!testInfo.title.startsWith(TYPING_TEST) || !psSampler) return
+  if (!testInfo.title.startsWith(TYPING_TEST)) return
   const sampler = psSampler
+  const load = busyLoad
   psSampler = null
-  await sampler.report(String(testInfo.status), page)
+  busyLoad = null
+  try {
+    if (sampler) await sampler.report(String(testInfo.status), page)
+  } finally {
+    load?.stop()
+  }
 })
 
 let app: ElectronApplication
