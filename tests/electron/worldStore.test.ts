@@ -787,8 +787,13 @@ describe('a save looks at the file again just before it puts its copy in place (
   it('a newer world written after the last load is not written over: the doc is marked and the temp file removed', async () => {
     const store = createWorldStore(dir)
     await store.save(doc())
-    const text = JSON.stringify({ ...doc(), version: 2, generatedAt: 9 })
+    const savedSize = (await stat(file())).size
+    // A field this version does not know makes the newer file a different size, whatever its modified time: a write the
+    // save's own came right after can share that time on a coarse clock (Windows), and a file of the same size and time is
+    // the accepted gap (R3-4), not what this test is about. The size is what tells here, on every machine.
+    const text = JSON.stringify({ ...doc(), version: 2, generatedAt: 9, futureField: { kept: true } })
     await writeFile(file(), text)
+    expect((await stat(file())).size).not.toBe(savedSize)
     const mine = { ...doc(), generatedAt: 3 }
     await store.save(mine)
     expect(mine.savedByNewer).toBe(true)
