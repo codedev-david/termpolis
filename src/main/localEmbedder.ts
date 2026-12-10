@@ -24,6 +24,7 @@ import * as path from 'path'
 import { AsyncLocalStorage } from 'async_hooks'
 import { BertTokenizer } from './bertTokenizer'
 import { BGE_QUERY_PREFIX } from '../shared/world/askIndex'
+import { of25Wrap } from './of25Stamp'
 
 export const EMBED_DIM = 384
 
@@ -197,7 +198,9 @@ function meanPoolNormalize(
   return out
 }
 
-async function loadDefaultBackend(): Promise<EmbedBackend | null> {
+/** OF25-DIAG (never lands): timed wrapper. */
+function loadDefaultBackend(...a: Parameters<typeof loadDefaultBackend__of25>): ReturnType<typeof loadDefaultBackend__of25> { return of25Wrap('loadDefaultBackend', () => loadDefaultBackend__of25(...a)) }
+async function loadDefaultBackend__of25(): Promise<EmbedBackend | null> {
   try {
     const dir = (assetDirResolver ?? resolveAssetDir)()
     if (!dir) return markFailed()
@@ -321,7 +324,9 @@ function resetWorker(): void {
   workerTurn = Promise.resolve()
 }
 
-async function ensureWorker(): Promise<WorkerTransport | null> {
+/** OF25-DIAG (never lands): timed wrapper. */
+function ensureWorker(...a: Parameters<typeof ensureWorker__of25>): ReturnType<typeof ensureWorker__of25> { return of25Wrap('ensureWorker', () => ensureWorker__of25(...a)) }
+async function ensureWorker__of25(): Promise<WorkerTransport | null> {
   if (workerRetryAt > 0 && Date.now() >= workerRetryAt) { workerRetryAt = 0; workerTried = false } // rested: start a new one
   if (workerTried) return workerTransport
   workerTried = true
