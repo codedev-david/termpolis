@@ -383,7 +383,7 @@ export const glf = (n: number): string => (Number.isInteger(n) ? n.toFixed(1) : 
  * Each span is [from, to] in seconds.
  */
 export const ARRIVAL = {
-  disc: [0, 0.4], buildFrom: 0.25, buildSpread: 0.45, build: 0.5, conduits: [0.9, 1.4], orbs: [1.2, 1.6], end: 1.6,
+  disc: [0, 0.4], buildFrom: 0.25, buildSpread: 0.45, build: 0.5, conduits: [0.9, 1.4], orbs: [1.2, 1.6], end: 2.4,
 } as const
 
 /** The arrival's ease, the smoothstep cubic (flat at both ends), on a share held to 0..1; holoGrow writes it in GLSL. */
