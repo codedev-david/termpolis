@@ -366,6 +366,28 @@ export function cornerBackground(buf: Buffer, mask: Uint8Array, theme: readonly 
  * Every pixel of each `size` x `size` corner patch of a PNG shot (top left, top right, bottom left, bottom right), for
  * the patch checks that hold for each pixel: none saturated white, none the page's own backdrop showing through.
  */
+/**
+ * LEAD ruling 12-11 (P1): the backdrop put behind the canvas (the canvas host's and the canvas's own CSS background) for
+ * the painted shots. 'Showing through' is judged against it, never against the theme's background, which the scene can
+ * draw (macOS 48800056085: one drawn pixel exactly #010409). Pure magenta: no painted-shot artifact holds it (counted
+ * for the pre-registration).
+ */
+export const BACKDROP_SENTINEL = '#ff00ff'
+
+/** The pixels of a PNG shot exactly `rgb`: how many, and the first `max` at [x, y] in reading order. */
+export function pixelsOf(buf: Buffer, rgb: [number, number, number], max = 3): { count: number; at: Array<[number, number]> } {
+  const png = PNG.sync.read(buf)
+  const at: Array<[number, number]> = []
+  let count = 0
+  for (let p = 0; p < png.width * png.height; p++) {
+    const i = p * 4
+    if (png.data[i] !== rgb[0] || png.data[i + 1] !== rgb[1] || png.data[i + 2] !== rgb[2]) continue
+    count++
+    if (at.length < max) at.push([p % png.width, Math.floor(p / png.width)])
+  }
+  return { count, at }
+}
+
 export function cornerPatchPixels(buf: Buffer, size = 8): Array<Array<[number, number, number]>> {
   const png = PNG.sync.read(buf)
   const s = Math.min(size, png.width, png.height)
