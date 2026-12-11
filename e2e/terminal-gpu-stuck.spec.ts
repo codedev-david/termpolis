@@ -58,9 +58,9 @@
  * only when this build lists them; the TRACE line names what was recorded), to see inside the GPU main thread's long
  * raster and swap tasks while BeginFrames are held. Nothing else differs from D1g.
  *
- * OF41-FB (diag, never lands; P-FB): B with Chromium's own GPU fallback, the blocklist honoured: the launch keeps
- * --use-angle=swiftshader but drops --enable-unsafe-swiftshader and --ignore-gpu-blocklist (gpuArgs). GPUPATHS also
- * names the GPU switches main actually holds, so a copy can show the two are gone. Nothing else differs from B.
+ * OF41-FB (diag, never lands; P-FB, amended per LEAD): B launched as a real user is, Chromium's own GPU choice and
+ * blocklist: no GPU switch from the harness at all (gpuArgs: []), no TERMPOLIS_DISABLE_GPU. GPUPATHS also names the
+ * GPU switches main actually holds, so a copy can show none was set. Nothing else differs from B.
  */
 import fs from 'fs'
 import path from 'path'
@@ -104,7 +104,7 @@ test.beforeAll(async () => {
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
   launchedAt = Date.now()
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, gpuArgs: ['--use-angle=swiftshader'], ...(home ? { env: { USERPROFILE: home } } : {}) })
+  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, gpuArgs: [], ...(home ? { env: { USERPROFILE: home } } : {}) })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
