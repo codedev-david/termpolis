@@ -24,7 +24,7 @@ import {
   tokenizeCommand,
   unreadRowsWarning,
   windowsScanScript,
-  zombiePids,
+  procStates,
   AGENT_PGREP_PATTERN,
   BASIC_KILL_REFUSED,
   END_MARKER,
@@ -2545,26 +2545,28 @@ describe('killStuckProcesses', () => {
   it('reads a process that died but is not reaped yet (a zombie) as ended: no wait, no SIGKILL', async () => {
     const kill = vi.fn()
     const wait = vi.fn(async (_ms: number) => {})
-    const zombies = vi.fn(async (pids: number[]) => new Set(pids.filter((pid) => pid === 20)))
+    // Running at the read before the SIGTERM; a zombie at the next.
+    let n = 0
+    const states = vi.fn(async (pids: number[]) => new Map(pids.map((pid) => [pid, { zombie: ++n > 1, start: 'Thu Dec 10 09:00:02 2026' }])))
     const result = await killStuckProcesses([{ pid: 20, created: 5000 }], {
       classify: async () => killCls(),
       kill,
       wait,
       alive: () => true,
-      zombies,
+      states,
       platform: 'darwin',
     })
     expect(result).toEqual({ killed: [20], failed: [], skipped: [] })
-    expect(zombies).toHaveBeenCalledWith([20])
+    expect(states.mock.calls).toEqual([[[20]], [[20]]])
     expect(wait).not.toHaveBeenCalled()
     expect(kill.mock.calls).toEqual([
       [20, 'SIGTERM'],
       [20, 'SIGCONT'],
     ])
     // Nothing left to ask about once kill(pid, 0) finds nothing.
-    zombies.mockClear()
-    await killStuckProcesses([{ pid: 20, created: 5000 }], { classify: async () => killCls(), kill, wait, alive: () => false, zombies, platform: 'darwin' })
-    expect(zombies).not.toHaveBeenCalled()
+    states.mockClear()
+    await killStuckProcesses([{ pid: 20, created: 5000 }], { classify: async () => killCls(), kill, wait, alive: () => false, states, platform: 'darwin' })
+    expect(states.mock.calls).toEqual([[[20]]])
   })
 
   // The grace is 3 s: a target can end in it, be reaped, and its pid be given to another process, which kill(pid, 0)
@@ -2621,11 +2623,11 @@ describe('killStuckProcesses', () => {
     }
   })
 
-  it('asks the default zombie read (ps, through the scan runner) on macOS when no probe is handed in', async () => {
+  it('asks the default state read (ps, through the scan runner) on macOS when no probe is handed in', async () => {
     const calls: { bin: string; args: string[] }[] = []
     const runner: StuckRunner = async (bin, args) => {
       calls.push({ bin, args })
-      return { stdout: '   20 Z\n', stderr: '' }
+      return { stdout: `   20 ${calls.length > 1 ? 'Z' : 'S'}    Thu Dec 10 09:00:02 2026\n`, stderr: '' }
     }
     const wait = vi.fn(async (_ms: number) => {})
     const kill = vi.fn()
@@ -2638,7 +2640,8 @@ describe('killStuckProcesses', () => {
     } finally {
       process.kill = own
     }
-    expect(calls).toEqual([{ bin: '/bin/ps', args: ['-o', 'pid=,stat=', '-p', '20'] }])
+    const args = ['-o', 'pid=', '-o', 'stat=', '-o', 'lstart=', '-p', '20']
+    expect(calls).toEqual([{ bin: '/bin/ps', args }, { bin: '/bin/ps', args }])
     expect(wait).not.toHaveBeenCalled()
   })
 
@@ -2674,8 +2677,11 @@ describe('killStuckProcesses', () => {
       if (n === 5) throw sysErr('ESRCH')
       return true
     }) as typeof process.kill)
-    const result = await killStuckProcesses([{ pid: 20, created: 5000 }], { classify: async () => killCls(), platform: 'linux' })
+    // The start-time read goes through the scan's file reader: pid 20 is the same process at every read.
+    const readFile = vi.fn(async (_file: string) => '20 (node) S 1 20 20 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 4242 0 0')
+    const result = await killStuckProcesses([{ pid: 20, created: 5000 }], { classify: async () => killCls(), scan: { readFile }, platform: 'linux' })
     expect(result).toEqual({ killed: [20], failed: [], skipped: [] })
+    expect(readFile).toHaveBeenCalledWith('/proc/20/stat')
     expect(spy.mock.calls).toEqual([
       [20, 'SIGTERM'],
       [20, 'SIGCONT'],
@@ -3484,48 +3490,73 @@ describe('an incomplete process list (1.63.3 R4)', () => {
   })
 })
 
-describe('zombiePids', () => {
-  it('names nothing on Windows or for no pids, and asks nothing', async () => {
+describe('procStates', () => {
+  const at = (zombie: boolean, start: string) => ({ zombie, start })
+  it('reads nothing on Windows or for no pids, and asks nothing', async () => {
     const runner = vi.fn()
-    expect(await zombiePids([5], 'win32', { runner })).toEqual(new Set())
-    expect(await zombiePids([], 'darwin', { runner })).toEqual(new Set())
+    expect(await procStates([5], 'win32', { runner })).toEqual(new Map())
+    expect(await procStates([], 'darwin', { runner })).toEqual(new Map())
     expect(runner).not.toHaveBeenCalled()
-    expect(await zombiePids([])).toEqual(new Set())
+    expect(await procStates([])).toEqual(new Map())
   })
 
-  it('reads the real /proc by default on Linux; a pid with no entry is not named', async () => {
-    expect(await zombiePids([2 ** 30], 'linux')).toEqual(new Set())
+  it('reads the real /proc by default on Linux; a pid with no entry is left out', async () => {
+    expect(await procStates([2 ** 30], 'linux')).toEqual(new Map())
   })
 
-  it('reads /proc on Linux: Z after the name, whatever the name holds; a failed read names nothing', async () => {
+  it('reads /proc on Linux: the state after the name, whatever the name holds, and the start time (field 22)', async () => {
+    const tail = '1 5 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0'
     const stats: Record<string, string> = {
-      '/proc/5/stat': '5 (we) ird) Z 1 5 5 0',
-      '/proc/6/stat': '6 (node) S 1 6 6 0',
-      '/proc/7/stat': '7 (Z) R 1 7 7 0',
+      '/proc/5/stat': `5 (we) ird) Z ${tail} 111 0 0`,
+      '/proc/6/stat': `6 (node) S ${tail} 222 0 0`,
+      '/proc/7/stat': `7 (Z) R ${tail} 333 0 0`,
+      // Cut short: no start time to read, so left out.
+      '/proc/9/stat': '9 (node) S 1 9 9 0',
     }
     const read = async (file: string): Promise<string> => {
       if (!(file in stats)) throw new Error('ENOENT')
       return stats[file]
     }
-    expect(await zombiePids([5, 6, 7, 8], 'linux', { read })).toEqual(new Set([5]))
+    expect(await procStates([5, 6, 7, 8, 9], 'linux', { read })).toEqual(
+      new Map([
+        [5, at(true, '111')],
+        [6, at(false, '222')],
+        [7, at(false, '333')],
+      ]),
+    )
   })
 
-  it('asks ps once for every pid elsewhere, and takes only the listed pids in state Z', async () => {
-    const calls: { bin: string; args: string[] }[] = []
-    const runner: StuckRunner = async (bin, args) => {
-      calls.push({ bin, args })
-      return { stdout: '  5 Z\n  6 S+\n 99 Z\n  7 Zs\n', stderr: '', error: { message: 'exit 1' } }
+  it('asks ps once for every pid elsewhere, in the C locale with one -o per column, and takes only the listed pids', async () => {
+    const calls: { bin: string; args: string[]; env?: Record<string, string | undefined> }[] = []
+    const runner: StuckRunner = async (bin, args, opts) => {
+      calls.push({ bin, args, env: opts?.env })
+      return {
+        stdout: '  5 Z    Thu Dec 10 09:00:00 2026\n  6 S+   Thu Dec 10 09:00:01 2026\n 99 Z    Thu Dec 10 09:00:02 2026\n  7 Zs   Thu Dec 10 09:00:03 2026\nnot a row\n',
+        stderr: '',
+        error: { message: 'exit 1', code: 1 },
+      }
     }
-    expect(await zombiePids([5, 6, 7, 8], 'darwin', { runner })).toEqual(new Set([5, 7]))
-    expect(await zombiePids([5], 'freebsd', { runner })).toEqual(new Set([5]))
+    expect(await procStates([5, 6, 7, 8], 'darwin', { runner })).toEqual(
+      new Map([
+        [5, at(true, 'Thu Dec 10 09:00:00 2026')],
+        [6, at(false, 'Thu Dec 10 09:00:01 2026')],
+        [7, at(true, 'Thu Dec 10 09:00:03 2026')],
+      ]),
+    )
+    expect((await procStates([5], 'freebsd', { runner }))?.get(5)).toEqual(at(true, 'Thu Dec 10 09:00:00 2026'))
     expect(calls.map((c) => c.bin)).toEqual(['/bin/ps', 'ps'])
-    expect(calls[0].args).toEqual(['-o', 'pid=,stat=', '-p', '5,6,7,8'])
+    expect(calls[0].args).toEqual(['-o', 'pid=', '-o', 'stat=', '-o', 'lstart=', '-p', '5,6,7,8'])
+    expect(calls[0].env?.LC_ALL).toBe('C')
   })
 
-  it('names nothing when ps cannot be run', async () => {
-    const runner: StuckRunner = async () => {
+  it('answers null when ps cannot be run, times out or fails other than for a gone pid', async () => {
+    const thrown: StuckRunner = async () => {
       throw new Error('proc host gone')
     }
-    expect(await zombiePids([5], 'darwin', { runner })).toEqual(new Set())
+    expect(await procStates([5], 'darwin', { runner: thrown })).toBeNull()
+    const timedOut: StuckRunner = async () => ({ stdout: '', stderr: '', error: { message: 'timed out', code: 1, killed: true } })
+    expect(await procStates([5], 'darwin', { runner: timedOut })).toBeNull()
+    const other: StuckRunner = async () => ({ stdout: '', stderr: 'ps: illegal option', error: { message: 'exit 2', code: 2 } })
+    expect(await procStates([5], 'darwin', { runner: other })).toBeNull()
   })
 })

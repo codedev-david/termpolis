@@ -214,9 +214,9 @@ export interface StuckKillDeps {
   scan?: StuckScanDeps
   kill?: (pid: number, signal?: NodeJS.Signals) => void
   alive?: (pid: number) => boolean
-  /** Of the pids `alive` still answers for, the zombies (died, not reaped yet). Default zombiePids, unless `alive`
-   *  is given: a probe a caller hands in is then the whole answer. */
-  zombies?: (pids: number[]) => Promise<Set<number>>
+  /** The pids' states and start times, read in one go (procStates); null when the read failed. Default procStates,
+   *  unless `alive` is given: a probe a caller hands in is then the whole answer. */
+  states?: (pids: number[]) => Promise<Map<number, ProcState> | null>
   wait?: (ms: number) => Promise<void>
   platform?: NodeJS.Platform
 }
@@ -247,7 +247,7 @@ const POSIX_KILL_TOLERANCE_MS = 5_000
 const KILL_GRACE_MS = 3_000
 const KILL_POLL_MS = 250
 /** The one ps call per poll that reads Kill's pending targets' states (macOS and the other non-Linux POSIX systems). */
-const ZOMBIE_PS_TIMEOUT_MS = 1_000
+const STATE_PS_TIMEOUT_MS = 1_000
 const MAX_KILL_TARGETS = 1_000
 const MAX_COMMAND_CHARS = 1_000
 /** Longest command line read from the OS, so masking and matching stay cheap however long one gets. */
@@ -2022,42 +2022,56 @@ function defaultAlive(pid: number): boolean {
   }
 }
 
+export interface ProcState {
+  /** Died, not reaped yet: kill(pid, 0) still answers for it (macOS answers 0 on purpose, per POSIX). */
+  zombie: boolean
+  /** When it started, as the OS writes it: what tells this process from a later one given the same pid. */
+  start: string
+}
+
+export const SIGKILL_UNCONFIRMED = 'not force-ended: could not confirm it is still the same process'
+
 /**
- * Of `pids`, the ones that have died but are not reaped yet (zombies). kill(pid, 0) still answers for a zombie (macOS
- * answers 0 on purpose, per POSIX), so Kill reads this as well before it waits on a process or sends it SIGKILL.
- * Linux reads /proc; macOS and the other POSIX systems ask ps for the pids' states, once for all of them. A read that
- * fails names nothing, and the process is then waited on as before. Windows has no zombies.
+ * The states and start times of `pids`, read in one go: Linux reads /proc/<pid>/stat; macOS and the other POSIX
+ * systems ask ps once for all of them (separate -o flags: macOS's ps reads the header text after "=" up to the end
+ * of the argument, commas too; the C locale, so lstart reads one way). A pid left out of the map was not running at
+ * the read. null: the read itself failed, so nothing can be said. Windows has no zombies and is never asked.
  */
-export async function zombiePids(
+export async function procStates(
   pids: number[],
   platform: NodeJS.Platform = process.platform,
   io: { read?: (file: string) => Promise<string>; runner?: StuckRunner } = {},
-): Promise<Set<number>> {
-  const out = new Set<number>()
+): Promise<Map<number, ProcState> | null> {
+  const out = new Map<number, ProcState>()
   if (pids.length === 0 || platform === 'win32') return out
   if (platform === 'linux') {
     const read = io.read ?? ((file: string) => fsp.readFile(file, 'utf8'))
     await Promise.all(pids.map(async (pid) => {
       try {
         const stat = await read(`/proc/${pid}/stat`)
-        // The state follows the name, which sits in parentheses and may hold any character.
-        if (stat.charAt(stat.lastIndexOf(')') + 2) === 'Z') out.add(pid)
+        // The name sits in parentheses and may hold any character; after it: state (field 3) ... starttime (field 22).
+        const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+        if (rest.length > 19 && /^\d+$/.test(rest[19])) out.set(pid, { zombie: rest[0] === 'Z', start: rest[19] })
       } catch {
-        // Gone, or unreadable: not named.
+        // Gone.
       }
     }))
     return out
   }
   let r: ProcOutcome
   try {
-    // ps exits 1 when a listed pid is gone, and still prints the others.
-    r = await (io.runner ?? execCaptureOffThread)(platform === 'darwin' ? '/bin/ps' : 'ps', ['-o', 'pid=,stat=', '-p', pids.join(',')], { timeout: ZOMBIE_PS_TIMEOUT_MS })
+    r = await (io.runner ?? execCaptureOffThread)(platform === 'darwin' ? '/bin/ps' : 'ps', ['-o', 'pid=', '-o', 'stat=', '-o', 'lstart=', '-p', pids.join(',')], {
+      timeout: STATE_PS_TIMEOUT_MS,
+      env: { ...process.env, LC_ALL: 'C' },
+    })
   } catch {
-    return out
+    return null
   }
+  // ps exits 1 when a listed pid is gone, and still prints the others; anything else is a failed read.
+  if (r.error && !(r.error.code === 1 && !isTimeout(r))) return null
   for (const line of r.stdout.split(/\r?\n/)) {
-    const m = /^\s*(\d+)\s+(\S+)/.exec(line)
-    if (m && m[2].startsWith('Z') && pids.includes(Number(m[1]))) out.add(Number(m[1]))
+    const m = /^\s*(\d+)\s+(\S+)\s+(\S.*?)\s*$/.exec(line)
+    if (m && pids.includes(Number(m[1]))) out.set(Number(m[1]), { zombie: m[2].startsWith('Z'), start: m[3] })
   }
   return out
 }
@@ -2077,7 +2091,7 @@ export async function killStuckProcesses(
   const platform = deps.platform ?? process.platform
   const kill = deps.kill ?? ((pid: number, signal?: NodeJS.Signals) => void process.kill(pid, signal))
   const alive = deps.alive ?? defaultAlive
-  const zombies = deps.zombies ?? (deps.alive ? undefined : (pids: number[]) => zombiePids(pids, platform, { runner: deps.scan?.runner }))
+  const states = deps.states ?? (deps.alive ? undefined : (pids: number[]) => procStates(pids, platform, { runner: deps.scan?.runner, read: deps.scan?.readFile }))
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const tolerance = platform === 'win32' ? WINDOWS_KILL_TOLERANCE_MS : POSIX_KILL_TOLERANCE_MS
   // The fresh check could only get the basic list, or part of the list: nothing on it can be confirmed, so nothing is
@@ -2156,6 +2170,8 @@ export async function killStuckProcesses(
     return result
   }
 
+  // Who each target is (its start time), read before the SIGTERM; a SIGKILL goes only to that same process (OF-45).
+  const before = states ? await states(order) : null
   const signalled = order.filter((pid) => signal(pid, 'SIGTERM'))
   // A stopped process cannot act on SIGTERM until it runs again.
   for (const pid of signalled) {
@@ -2165,12 +2181,20 @@ export async function killStuckProcesses(
       // It exited between the two signals.
     }
   }
-  // A zombie has ended though kill(pid, 0) still answers for it: neither waited on nor sent SIGKILL.
+  // The last read, taken with the poll that decided what is still running: what a SIGKILL is checked against.
+  let last: Map<number, ProcState> | null = null
+  // Ended: not running, a zombie (kill(pid, 0) still answers for one), or its pid now held by a later process.
   const stillRunning = async (pids: number[]): Promise<number[]> => {
     const up = pids.filter(alive)
-    if (!zombies || up.length === 0) return up
-    const dead = await zombies(up)
-    return up.filter((pid) => !dead.has(pid))
+    if (!states || up.length === 0) return up
+    last = await states(up)
+    if (!last) return up
+    const now = last
+    return up.filter((pid) => {
+      const s = now.get(pid)
+      const was = before?.get(pid)
+      return !!s && !s.zombie && !(was && s.start !== was.start)
+    })
   }
   let pending = await stillRunning(signalled)
   for (let waited = 0; pending.length > 0 && waited < KILL_GRACE_MS; waited += KILL_POLL_MS) {
@@ -2178,6 +2202,13 @@ export async function killStuckProcesses(
     pending = await stillRunning(pending)
   }
   for (const pid of signalled) if (!pending.includes(pid)) result.killed.push(pid)
-  for (const pid of pending) if (signal(pid, 'SIGKILL')) result.killed.push(pid)
+  for (const pid of pending) {
+    // With the default probes, a SIGKILL needs both reads to have named this pid with the same start time.
+    if (states && !(before?.has(pid) && (last as Map<number, ProcState> | null)?.has(pid))) {
+      result.failed.push({ pid, error: SIGKILL_UNCONFIRMED })
+      continue
+    }
+    if (signal(pid, 'SIGKILL')) result.killed.push(pid)
+  }
   return result
 }
