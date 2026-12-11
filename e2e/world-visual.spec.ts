@@ -882,24 +882,89 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
       expect(opened, `${tag}: no line of ${w.edges.length} runs over open ground in view`).toBe(true)
       // From the overview a district is one slab: the pick there gives the district, and a click on
       // it focuses the district as choosing it in the tree does (no card; the camera frames its buildings).
-      await toOverview()
-      const slab = await page.evaluate(() => {
-        const probe = (window as unknown as { __termpolis_world: Probe }).__termpolis_world
-        const host = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement
-        const r = host.getBoundingClientRect()
-        for (let y = r.top + 8; y < r.bottom; y += 8) {
-          for (let x = r.left + 8; x < r.right; x += 8) {
-            const hit = probe.pickAt(x, y)
-            if (hit?.kind === 'district' && document.elementFromPoint(x, y) === host) return { x, y, id: hit.id }
+      // OF-27's record, kept for a failure only: from the reset to the poll's end a page-side sampler notes, every 50 ms and
+      // only when something moved, the world's generatedAt, the renderer's named calls since the last row (stopFlight; frame,
+      // the call frameOn makes) with the frame each came in and the frames drawn, the camera's pose and target, how far the
+      // target is from where it stood before the click (what the poll reads), the flight, framedAt and restHeld, plus the
+      // step's own marks. A pass reads nothing back; a failure attaches it as `<tag>-slab-frame.txt` and is rethrown.
+      await page.evaluate(() => {
+        type Note = { what: string; frame: number; changed: boolean; ended: boolean }
+        type Pr = { cameraState(): { pos: number[]; target: number[] } | null; drawn(): { frames: number; visual: { flight: { active: boolean; t: number; eased: number }; framedAt: number | null; restHeld: string | null } }; generatedAt(): number; selection?(): string[]; wakes?(): Note[] }
+        const w = window as unknown as { __termpolis_world?: Pr; __slabTrace?: { rows: string[]; id: number; before: number[] | null; mark(what: string): void } }
+        const t0 = performance.now()
+        const rows: string[] = []
+        const seen = new Set<string>()
+        // The wake log keeps its latest 500 notes: each is keyed by frame, name and its count in that frame, and shown once.
+        const fresh = (ns: Note[]): string => {
+          const at = new Map<string, number>()
+          const out: string[] = []
+          for (const n of ns) {
+            const k0 = `${n.frame}:${n.what}`
+            const i = (at.get(k0) ?? 0) + 1
+            at.set(k0, i)
+            if (seen.has(`${k0}:${i}`)) continue
+            seen.add(`${k0}:${i}`)
+            out.push(`${n.what}@${n.frame}${n.changed ? '' : '(nc)'}${n.ended ? '(end)' : ''}`)
           }
+          return out.join(',')
         }
-        return null
+        const v3 = (v: number[]): string => v.map((x) => x.toFixed(3)).join(',')
+        const push = (row: string): void => { if (rows.length < 4000) rows.push(`${Math.round(performance.now() - t0)}ms ${row}`) }
+        fresh(w.__termpolis_world?.wakes?.() ?? [])
+        let last = ''
+        const trace = { rows, id: 0, before: null as number[] | null, mark: (what: string) => push(`-- ${what}`) }
+        trace.id = window.setInterval(() => {
+          const pr = w.__termpolis_world
+          if (!pr) return
+          const c = pr.cameraState()
+          const d = pr.drawn()
+          const f = d.visual.flight
+          const off = c && trace.before ? Math.hypot(...c.target.map((x, k) => x - trace.before![k])).toFixed(3) : '-'
+          const state = `gen=${pr.generatedAt()} pos=${c ? v3(c.pos) : '-'} tgt=${c ? v3(c.target) : '-'} moved=${off} flight=${f.active ? `${f.t.toFixed(2)}/${f.eased.toFixed(2)}` : '-'} framedAt=${d.visual.framedAt} restHeld=${d.visual.restHeld} sel=${(pr.selection?.() ?? []).join('|') || '-'}`
+          const calls = fresh(pr.wakes?.() ?? [])
+          if (state === last && !calls) return
+          last = state
+          push(`${state} drawn=${d.frames}${calls ? ` calls=${calls}` : ''}`)
+        }, 50)
+        w.__slabTrace = trace
       })
-      expect(slab, `${tag}: no district slab has the bare canvas over it at the overview`).not.toBeNull()
-      const target = (): Promise<number[]> => page.evaluate(() => (window as unknown as { __termpolis_world: { cameraState(): { target: number[] } } }).__termpolis_world.cameraState().target)
-      const before = await target()
-      await page.mouse.click(slab!.x, slab!.y)
-      await expect.poll(async () => Math.hypot(...(await target()).map((v, k) => v - before[k])), { message: `${tag}: clicking the slab of ${slab!.id} did not frame the district`, timeout: 5000 }).toBeGreaterThan(0.5)
+      const mark = (what: string): Promise<void> => page.evaluate((m) => (window as unknown as { __slabTrace?: { mark(w: string): void } }).__slabTrace?.mark(m), what)
+      try {
+        await toOverview()
+        await mark('at the overview')
+        const slab = await page.evaluate(() => {
+          const probe = (window as unknown as { __termpolis_world: Probe }).__termpolis_world
+          const host = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement
+          const r = host.getBoundingClientRect()
+          for (let y = r.top + 8; y < r.bottom; y += 8) {
+            for (let x = r.left + 8; x < r.right; x += 8) {
+              const hit = probe.pickAt(x, y)
+              if (hit?.kind === 'district' && document.elementFromPoint(x, y) === host) return { x, y, id: hit.id }
+            }
+          }
+          return null
+        })
+        expect(slab, `${tag}: no district slab has the bare canvas over it at the overview`).not.toBeNull()
+        const target = (): Promise<number[]> => page.evaluate(() => (window as unknown as { __termpolis_world: { cameraState(): { target: number[] } } }).__termpolis_world.cameraState().target)
+        const before = await target()
+        const pick = await page.evaluate(({ s, b }) => {
+          const w = window as unknown as { __termpolis_world: Probe; __slabTrace?: { before: number[] | null } }
+          if (w.__slabTrace) w.__slabTrace.before = b
+          const h = w.__termpolis_world.pickAt(s.x, s.y)
+          return h ? `${h.kind}:${h.id}` : 'none'
+        }, { s: slab!, b: before })
+        await mark(`slab ${slab!.id} at ${slab!.x},${slab!.y}, picks ${pick}; target before ${before.map((x) => x.toFixed(3)).join(',')}`)
+        await page.mouse.click(slab!.x, slab!.y)
+        await mark('clicked')
+        await expect.poll(async () => Math.hypot(...(await target()).map((v, k) => v - before[k])), { message: `${tag}: clicking the slab of ${slab!.id} did not frame the district`, timeout: 5000 }).toBeGreaterThan(0.5)
+      } catch (e) {
+        await mark('failed').catch(() => undefined)
+        const rows = await page.evaluate(() => (window as unknown as { __slabTrace?: { rows: string[] } }).__slabTrace?.rows ?? ['(no record: the sampler never started)']).catch((err: unknown) => [`(no record: ${String(err)})`])
+        await test.info().attach(`${tag}-slab-frame.txt`, { body: rows.join('\n'), contentType: 'text/plain' })
+        throw e
+      } finally {
+        await page.evaluate(() => { const w = window as unknown as { __slabTrace?: { id: number } }; if (w.__slabTrace) window.clearInterval(w.__slabTrace.id); delete w.__slabTrace }).catch(() => undefined)
+      }
       await expect(card(), `${tag}: a district has no card`).toHaveCount(0)
     }
     await toOverview()
