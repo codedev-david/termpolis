@@ -10,6 +10,12 @@
  * sent (its event's timeStamp, which a frozen page does not move) to its echo on the terminal's line, and the p95
  * must stay within world-view.spec.ts's typing bound.
  *
+ * The echo in the buffer is timed by xterm's onWriteParsed, stamped in the handler (OF-41 B1, re-specified 2026-12-11):
+ * it fires synchronously at the end of each parse, so it says when the key's echo is in the buffer. A key with no such
+ * time fails. The earlier timer poll (setTimeout(poll, 1) reading the cursor) is kept and logged, never asserted: on
+ * macOS its timer was held for up to ~1.4 s while the keys were already parsed (INSTR, NR1 copies: poll minus event
+ * 619-1472 ms), so it measured the instrument's timer and not the app.
+ *
  * The echo is read as the text up to the cursor (__termpolis_cursor_prefix), which is what the person sees as their
  * own typing. The line's end is not: PowerShell's PSReadLine draws its inline prediction after the cursor, so the line
  * ended in the keys only when the prediction happened to be empty, and a key echoed at once read as hundreds of ms late
@@ -375,6 +381,12 @@ test('a terminal pane mounted while the probe is pending takes typing within the
           const s = (window as unknown as EchoWin).__typeEcho
           if (s) s.remountAt = performance.now()
           ;(window as unknown as { __nr0host?: Element | null }).__nr0host = document.querySelector('[data-terminal-host]')
+          // OF41-NR2 (probe only): the grid at the click, then no fit until the end, so the switch cannot resize it.
+          ;(window as unknown as { __nr2?: unknown }).__nr2 = {
+            atClick: (window as unknown as { __termpolis_terminal_size?: () => unknown }).__termpolis_terminal_size?.() ?? null,
+            held: typeof (window as unknown as { __termpolis_hold_fit?: unknown }).__termpolis_hold_fit === 'function',
+          }
+          ;(window as unknown as { __termpolis_hold_fit?: (on: boolean) => void }).__termpolis_hold_fit?.(true)
           document.querySelector<HTMLElement>('button[title="Split View"]')?.click()
         }, 0)
       })
@@ -405,11 +417,13 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const dataLoss = await traceDone
   await trace.detach().catch(() => {})
   const pk = paintedKeys(traced, marker, r.down.length)
+  let instrEv: Array<number | null> = []
   {
     // OF41-INSTR (diag only): per key, poll-timed echo vs event-timed parse, both from keydown (null if either is missing).
     const parsed = await page.evaluate(() => (window as unknown as { __of41r?: Array<number | null> }).__of41r ?? []).catch(() => [] as Array<number | null>)
     const r1 = (x: number): number => Math.round(x * 10) / 10
     const ev = r.down.map((d, i) => (parsed[i] == null ? null : r1((parsed[i] as number) - d)))
+    instrEv = r.down.map((d, i) => (parsed[i] == null ? null : (parsed[i] as number) - d))
     const poll = r.down.map((d, i) => (Number.isNaN(r.echo[i]) ? null : r1(r.echo[i] - d)))
     const diff = r.down.map((_, i) => (ev[i] == null || poll[i] == null ? null : r1((poll[i] as number) - (ev[i] as number))))
     console.log(`[typing while the probe is pending] INSTR ${JSON.stringify({ v: 1, event: ev, poll, diff, maxAbsDiff: Math.max(0, ...diff.filter((x): x is number => x !== null).map(Math.abs)), missing: ev.filter((x) => x === null).length })}`)
@@ -520,6 +534,14 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { same: was !== null && was === shown, inLayer: shown?.parentElement?.hasAttribute('data-terminal-parking') ?? false, host: r(shown), slot: r(slot), xterm: r(shown?.querySelector('.xterm') ?? null), hosts: hosts.length }
   }).catch((e: unknown) => ({ error: String(e) }))
   console.log(`[typing while the probe is pending] NR0 ${JSON.stringify(nr0)}`)
+  // OF41-NR2 (probe only): the grid at the click and now (equal = the switch did not resize the terminal); then fit again.
+  const nr2 = await page.evaluate(() => {
+    const w = window as unknown as { __nr2?: { atClick: unknown; held: boolean }; __termpolis_terminal_size?: () => unknown; __termpolis_hold_fit?: (on: boolean) => void }
+    const out = { ...(w.__nr2 ?? { atClick: null, held: false }), atEnd: w.__termpolis_terminal_size?.() ?? null }
+    w.__termpolis_hold_fit?.(false)
+    return out
+  }).catch((e: unknown) => ({ error: String(e) }))
+  console.log(`[typing while the probe is pending] NR2 ${JSON.stringify(nr2)}`)
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
@@ -531,9 +553,12 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return v.length ? v[Math.min(v.length - 1, Math.ceil(v.length * 0.95) - 1)] : Number.NaN
   }
   const sentP95 = p95Of(pk.submitted)
+  // B1: keydown to the parse that put the key's echo in the buffer (onWriteParsed); a key with no event time is never.
+  const bufP95 = p95Of(instrEv)
+  const bufMissing = instrEv.filter((x) => x === null).length
   const shownP95 = p95Of(pk.painted)
   const pred = r.pred0 ? `at ${r.pred0.at} cols=${r.pred0.cols} col=${r.pred0.col} ${JSON.stringify(r.pred0.text)}` : 'none'
-  const summary = `samples=${n} of ${KEYS.length} keys sent, p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}, key 0 prediction ${pred}; to the frame drawn: ${r.drawn.filter((t) => t !== null).length} of ${n} drawn, ${pk.named} traced, p95 to the frame sent=${sentP95.toFixed(1)} ms, presented=${shownP95.toFixed(1)} ms`
+  const summary = `samples=${n} of ${KEYS.length} keys sent, buffer (onWriteParsed) p95=${bufP95.toFixed(1)} ms, ${bufMissing} without an event; poll (logged, not asserted) p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}, key 0 prediction ${pred}; to the frame drawn: ${r.drawn.filter((t) => t !== null).length} of ${n} drawn, ${pk.named} traced, p95 to the frame sent=${sentP95.toFixed(1)} ms, presented=${shownP95.toFixed(1)} ms`
   console.log(`[typing while the probe is pending] ${summary}`)
   test.info().annotations.push({ type: 'typing-while-pending', description: summary })
   // At the end of the burst the text up to the cursor is the command typed: 'echo ' and then exactly the keys.
@@ -556,7 +581,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     expect(p.text, `the prediction is the rest of the line in the history, cut to the row's ${p.cols - p.col} cells left`).toBe(want)
   }
   expect(n, `too few keys reached the terminal: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
-  expect(p95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
+  expect(instrEv.length, `every key sent has a buffer time from onWriteParsed: ${summary}`).toBe(r.down.length)
+  expect(bufMissing, `every key's echo is parsed into the buffer (onWriteParsed): ${summary}`).toBe(0)
+  expect(bufP95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
   // On the screen: every key drawn in a frame, that frame found in a whole trace, and the p95 to it within the bound.
   expect(dataLoss, 'the trace of the burst lost no events').toBe(false)
   expect(r.drawn.filter((t) => t === null).length, `every key echoed is drawn while the pane is laid out: ${summary}`).toBe(0)

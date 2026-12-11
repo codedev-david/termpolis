@@ -366,6 +366,13 @@ function onTerminalRender(cb: (drawn: { id: string; start: number; end: number; 
   return () => sub.dispose()
 }
 
+/** OF41-NR2 (probe only, never lands): while set, no pane fits (resizes) its terminal, so a spec can hold the grid
+ *  across a layout switch and tell a remount's cost apart from a resize's. */
+let fitHeldForTest = false
+function holdFitForTest(on: boolean): void {
+  fitHeldForTest = on
+}
+
 /** OF41-INSTR (diag only): calls `cb` each time xterm has parsed a write (onWriteParsed fires synchronously at the end of
  *  the parse), so a spec can time a key's echo in the buffer by the event, not by a timer poll. */
 function onTerminalWriteParsed(cb: () => void, terminalId?: string): (() => void) | null {
@@ -400,6 +407,7 @@ if (typeof window !== 'undefined') {
   ;(window as unknown as { __termpolis_cursor_prefix?: typeof readCursorPrefix }).__termpolis_cursor_prefix = readCursorPrefix
   ;(window as unknown as { __termpolis_on_render?: typeof onTerminalRender }).__termpolis_on_render = onTerminalRender
   ;(window as unknown as { __termpolis_on_write_parsed?: typeof onTerminalWriteParsed }).__termpolis_on_write_parsed = onTerminalWriteParsed
+  ;(window as unknown as { __termpolis_hold_fit?: typeof holdFitForTest }).__termpolis_hold_fit = holdFitForTest
   // Read-only test inspection hook — used by e2e terminal tests.
   ;(window as unknown as { __termpolis_terminal_text?: typeof readTerminalText }).__termpolis_terminal_text =
     readTerminalText
@@ -1454,7 +1462,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // (With the resize order on, the fit that follows the replay does this, in stream order, and only
     // for a visible pane: a hidden one would otherwise be left with a grid its pty was never told about.)
     requestAnimationFrame(() => {
-      if (!disposed && !sizeHold.active && !ordered && !parkedRef.current) fitAddon.fit()
+      if (!disposed && !sizeHold.active && !ordered && !parkedRef.current && !fitHeldForTest) fitAddon.fit()
     })
 
     termRef.current = term
@@ -2118,7 +2126,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     const fitter = ordered
       ? createPaneFitter({
           isDisposed: () => disposed,
-          isHeld: () => sizeHold.active || parkedRef.current,
+          isHeld: () => sizeHold.active || parkedRef.current || fitHeldForTest,
           isVisible: () => isVisibleRef.current,
           isSelectionActive,
           onFit: () => echo.resize(),
@@ -2135,6 +2143,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     let resizeTimer: ReturnType<typeof setTimeout> | null = null
     const doFit = (): void => {
       if (parkedRef.current) return // fitted once when shown again (the visibility effect)
+      if (fitHeldForTest) return // OF41-NR2 probe
       if (fitter) { fitter.request(); return }
       if (disposed) return
       // A replay still being parsed at the pty's size refits when it is done (landReplay).
@@ -2290,6 +2299,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // A replay still being parsed at the pty's size refits once it has (landReplay).
     if (replaySizeHoldRef.current?.active) return
     if (parkedRef.current) return // fitted when shown again
+    if (fitHeldForTest) return // OF41-NR2 probe
     if (fitterRef.current) { fitterRef.current.request(); return }
     fitRef.current?.fit()
     window.termpolis.resizeTerminal(terminalId, termRef.current.cols, termRef.current.rows)
@@ -2302,6 +2312,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         if (typeof window === 'undefined' || !window.termpolis?.resizeTerminal) return
         if (replaySizeHoldRef.current?.active) return // the replay refits once it has parsed
         if (parkedRef.current) return
+        if (fitHeldForTest) return // OF41-NR2 probe
         if (fitterRef.current) { fitterRef.current.request(); return }
         fitRef.current.fit()
         window.termpolis.resizeTerminal(terminalId, termRef.current.cols, termRef.current.rows)
