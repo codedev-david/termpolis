@@ -466,6 +466,30 @@ describe('inputHolder on Unix: one ps for this terminal\'s tty alone', () => {
     expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).not.toHaveProperty('leader')
   })
 
+  // OF-46: an agent that has exited but that its shell has not reaped yet is a zombie (state Z) that ps still lists on the
+  // terminal, and the terminal's foreground group is still its group until the shell takes the terminal back. It holds
+  // nothing: never the named leader, nor in the group, nor a row a pid can be proved by.
+  it('never counts a process that has died but is not reaped yet (state Z) as holding the terminal', async () => {
+    PS(
+      `${SHELL} 1 ${SHELL} 250 Ss Sun Nov 29 09:00:00 2026 -zsh\n` +
+        `250 ${SHELL} 250 250 Z Sun Nov 29 10:04:05 2026 claude\n` +
+        `251 250 250 250 S+ Sun Nov 29 10:04:06 2026 node\n`,
+    )
+    const held = await inputHolder(SHELL, '/bin/zsh', 'ttys004', 'darwin')
+    expect(held).toEqual({
+      shell: false, group: [251], fg: 250,
+      rows: [
+        { pid: SHELL, ppid: 1, pgid: SHELL, tpgid: 250, start: 'Sun Nov 29 09:00:00 2026', comm: '-zsh' },
+        { pid: 251, ppid: 250, pgid: 250, tpgid: 250, start: 'Sun Nov 29 10:04:06 2026', comm: 'node' },
+      ],
+    })
+    expect(h.exec.mock.calls[0][1]).toEqual(['-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'stat=', '-o', 'lstart=', '-o', 'comm=', '-t', 'ttys004'])
+    // The whole group dead: a program, unnamed, with no one in it.
+    PS(`${SHELL} 1 ${SHELL} 250 Ss Sun Nov 29 09:00:00 2026 -zsh\n250 ${SHELL} 250 250 Z+ Sun Nov 29 10:04:05 2026 <defunct>\n`)
+    expect(await inputHolder(SHELL, '/bin/zsh', 'ttys004', 'darwin')).toMatchObject({ shell: false, group: [], fg: 250 })
+    expect(await inputHolder(SHELL, '/bin/zsh', 'ttys004', 'darwin')).not.toHaveProperty('leader')
+  })
+
   it.each([
     ['no row for the shell', `250 ${SHELL} 250 250 claude\n`],
     ['the terminal\'s process is another program now (exec)', `${SHELL} 1 ${SHELL} ${SHELL} claude\n`],
