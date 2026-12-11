@@ -125,6 +125,7 @@ initMainSentry()
   }
   if (gpu.disableHardwareAcceleration) app.disableHardwareAcceleration()
   if (gpu.disableGpuSwitch) app.commandLine.appendSwitch('disable-gpu')
+  if (process.platform === 'darwin') app.commandLine.appendSwitch('disable-features', 'DeferRendererTasksAfterInput') // OF41-AB d1
 }
 import { join, dirname, isAbsolute } from 'path'
 import { writeFileSync, readFileSync, mkdirSync, readdirSync, statSync, unlinkSync, existsSync, appendFileSync, rmSync, renameSync } from 'fs'
