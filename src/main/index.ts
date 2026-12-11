@@ -7,6 +7,7 @@ import { snapEnvCleanup } from './snapEnv'
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeImage, Notification, powerSaveBlocker, safeStorage, screen as electronScreen, shell, systemPreferences } from 'electron'
 import { initMainSentry } from './sentry'
 import { gpuPolicy } from './gpuPolicy'
+import { disabledChromiumFeatures } from './chromiumFeatures'
 import {
   initTelemetry,
   getConsentForRenderer,
@@ -113,16 +114,11 @@ initMainSentry()
 // works. The FULL GPU disable is the documented TERMPOLIS_DISABLE_GPU=1 escape hatch for genuinely
 // broken drivers. (Until now `--disable-gpu` was baked into the .deb launcher, forcing the slow DOM
 // renderer on every Linux user and leaving this hatch dead — the executableArgs no longer do that.)
-// Chromium 131 renamed the two features (Vaapi* -> Accelerated*) and ignores a name it doesn't know,
-// so both spellings go in: the old ones for today's Electron 30, the new ones from Electron 34 on.
+// The VAAPI names share the one --disable-features value with the typing-echo feature (OF-41); see
+// chromiumFeatures.ts.
 {
   const gpu = gpuPolicy(process.platform, process.env)
-  if (gpu.disableVaapi) {
-    app.commandLine.appendSwitch(
-      'disable-features',
-      'VaapiVideoDecoder,VaapiVideoEncoder,AcceleratedVideoDecoder,AcceleratedVideoEncoder',
-    )
-  }
+  app.commandLine.appendSwitch('disable-features', disabledChromiumFeatures(gpu))
   if (gpu.disableHardwareAcceleration) app.disableHardwareAcceleration()
   if (gpu.disableGpuSwitch) app.commandLine.appendSwitch('disable-gpu')
 }
