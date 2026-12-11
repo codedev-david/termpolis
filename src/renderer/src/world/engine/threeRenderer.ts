@@ -652,7 +652,8 @@ export type RestHeld = 'flight' | 'looking' | 'settle' | 'changes' | 'arrival' |
 /**
  * One call that could wake the loop (ThreeRenderer.wakeNotes): its name (an API call; 'unnamed' for a rest ended by
  * anything else: a hand on the controls, a timer, a frame that moved), the frame number when it returned, whether it
- * changed anything the picture shows, and whether it ended a rest (restAt set before it, null after).
+ * changed anything the picture shows, and whether it ended a rest (restAt set before it, null after). 'probe': a held
+ * loop's probe frame (probeNow), noted as it is drawn with that frame's own number, nothing changed and no rest ended.
  */
 export interface WakeNote { what: string; frame: number; changed: boolean; ended: boolean }
 /** How many wake notes are kept (the latest). */
@@ -5814,7 +5815,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       idleLeft = motion !== 'still' ? SETTLE_FRAMES : idleLeft - 1
       // A probe's frame is followed by the one that reads its fence.
       const probed = probe === 'draw'
-      if (probed) probe = 'read'
+      if (probed) {
+        probe = 'read'
+        note({ what: 'probe', frame: frameNo, changed: false, ended: false }) // LEAD 12-11: no frame goes unnoted
+      }
       if (raf === 0 && !disposed && !paused && !lost && (idleLeft > 0 || probed)) raf = requestAnimationFrame(animate)
       if (raf === 0) armProbe() // asleep: held, a probe comes
       const moved = motion === 'moving' || woken

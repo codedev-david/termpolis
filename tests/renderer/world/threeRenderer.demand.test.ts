@@ -838,6 +838,47 @@ describe('threeRenderer drawn in software', () => {
     }
   })
 
+  // LEAD 2026-12-11 (OF-35 r4 (2), option C): a probe frame woke the loop with no wake note, so the e2e painted check
+  // could not tell it from a frame nothing explains. Each probe frame is now noted, as it is drawn: 'probe', the probe
+  // frame's own number, nothing changed, no rest ended. The probe's timing and draw are as they were; a GPU has none.
+  it('each probe frame is noted as drawn (probe, its own frame, nothing changed, no rest ended); a change is not; a GPU notes none', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      gpu.gpuName = SWIFTSHADER
+      gpu.fences.on = true
+      gpu.fences.signalAfter = 600
+      const r = idle(DEFAULT_OPTS)
+      expect(r.motionState().loopsHeld).toBe(true)
+      const probes = (from: number): string[] => r.wakeNotes().filter((w) => w.frame > from && w.what === 'probe').map((w) => JSON.stringify(w))
+      const n = frames(r)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS - 100)
+      expect(frames(r)).toBe(n)
+      expect(probes(n)).toEqual([])
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS * 2)
+      expect(frames(r)).toBe(n + 2)
+      expect(probes(n)).toEqual([n + 1, n + 2].map((frame) => JSON.stringify({ what: 'probe', frame, changed: false, ended: false })))
+      // A change's frames are its call's, never a probe's.
+      const m = frames(r)
+      r.setHovered('a')
+      expect(settle(h.frames)).toBeLessThan(2000)
+      expect(frames(r)).toBeGreaterThan(m)
+      expect(probes(m)).toEqual([])
+      r.dispose()
+      // A GPU: the looping motions draw on, and no probe is ever drawn or noted.
+      gpu.gpuName = null
+      gpu.fences.on = false
+      const g = createThreeRenderer(h.host, DEFAULT_OPTS)
+      boxCanvas(g.canvas, 800, 600)
+      g.draw(smallCity(), smallText(), false)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS * 3)
+      expect(frames(g)).toBeGreaterThan(10)
+      expect(g.wakeNotes().filter((w) => w.what === 'probe')).toEqual([])
+      g.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a probe due while a change is drawn waits for the loop to sleep again; a change asked for before its fence is read is drawn', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

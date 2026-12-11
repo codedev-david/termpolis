@@ -39,6 +39,7 @@ import { waitWebglAnswer } from './helpers/world'
 import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
 import { uiScale } from '../src/shared/world/uiScale'
 import { BUFFER_FIT_MEASURE, RESIZE_MEASURE } from '../src/renderer/src/world/engine/bufferFit'
+import { SOFTWARE_LOOP_PROBE_MS } from '../src/renderer/src/world/engine/viewMath'
 import { DRAG_TRACE, dragVerdict, fitsNamed, pageMeasure, widestGap, type OwnTime, type TraceEvent } from './helpers/dragTrace'
 import { cornerBackground, cornerPatchPixels, cornerVerdict, COVER_DILATE_PX, coverageBuffer, coverageMask, drawnBackground, hexRgb, maskPng, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics, WHITE_MIN, type Coverage } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
@@ -1544,9 +1545,20 @@ test.describe.serial('Lumopolis at every screen size', () => {
         await drawnThenQuiet(since, `bloom off at ${v.name}`)
         shots.push(await shoot(2, await atHeld(2)))
         // What shot 2's frame draws on, read exactly (the frame drawn again as shot 2 has it: no frame counted).
+        const coverFrom = Date.now()
         since = await framesNow()
         cover = await probe((p) => p.coverage())
-        expect(await framesNow(), `the coverage read at ${v.name} counts no frame`).toBe(since)
+        const coverTo = await framesNow()
+        const coverMs = Date.now() - coverFrom
+        // LEAD ruling 12-11 r4 (2), option C: held and idle in software, the loop draws a probe frame each
+        // softwareProbeGap (SOFTWARE_LOOP_PROBE_MS or more), noted 'probe' as it is drawn. Around the read no frame is
+        // drawn that no note explains; the probe frames are reported, and are at most one a SOFTWARE_LOOP_PROBE_MS.
+        const probed = await page.evaluate(({ from, to }) => ((window as unknown as { __termpolis_world: Probe }).__termpolis_world.wakes?.() ?? [])
+          .filter((n) => n.what === 'probe' && n.frame > from && n.frame <= to).map((n) => n.frame), { from: since, to: coverTo })
+        const unnoted = Array.from({ length: Math.max(0, coverTo - since) }, (_, k) => since + 1 + k).filter((f) => !probed.includes(f))
+        console.log(`[world-responsive] painted coverage read ${v.name}: frames ${since} -> ${coverTo} in ${coverMs} ms, probe-noted ${JSON.stringify(probed)}, unnoted ${JSON.stringify(unnoted)}`)
+        expect(unnoted, `the coverage read at ${v.name} counts no frame but a noted probe's (frames ${since} -> ${coverTo})`).toEqual([])
+        expect(probed.length, `the probe frames around the coverage read at ${v.name}: at most one a ${SOFTWARE_LOOP_PROBE_MS} ms in ${coverMs} ms`).toBeLessThanOrEqual(Math.floor(coverMs / SOFTWARE_LOOP_PROBE_MS) + 1)
         await ask('setBloom', true)
         await drawnThenQuiet(since, `bloom back on at ${v.name}`)
         shots.push(await shoot(3, await atHeld(3)))
