@@ -57,6 +57,10 @@
  * OF41-B (diag, never lands): D1g plus the toplevel, gpu.service and disabled-by-default-gpu.service categories (each
  * only when this build lists them; the TRACE line names what was recorded), to see inside the GPU main thread's long
  * raster and swap tasks while BeginFrames are held. Nothing else differs from D1g.
+ *
+ * OF41-FB (diag, never lands; P-FB): B with Chromium's own GPU fallback, the blocklist honoured: the launch keeps
+ * --use-angle=swiftshader but drops --enable-unsafe-swiftshader and --ignore-gpu-blocklist (gpuArgs). GPUPATHS also
+ * names the GPU switches main actually holds, so a copy can show the two are gone. Nothing else differs from B.
  */
 import fs from 'fs'
 import path from 'path'
@@ -100,7 +104,7 @@ test.beforeAll(async () => {
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
   launchedAt = Date.now()
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, gpuArgs: ['--use-angle=swiftshader'], ...(home ? { env: { USERPROFILE: home } } : {}) })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
@@ -550,7 +554,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       }
       const info = await a.getGPUInfo('complete')
       walk(info, '', 0)
-      return { status: a.getGPUFeatureStatus(), hits }
+      const sw = (n: string): string | boolean => (a.commandLine.hasSwitch(n) ? a.commandLine.getSwitchValue(n) || true : false)
+      const switches = Object.fromEntries(['use-angle', 'use-gl', 'enable-unsafe-swiftshader', 'ignore-gpu-blocklist', 'disable-gpu', 'disable-software-rasterizer', 'disable-skia-graphite'].map((n) => [n, sw(n)]))
+      return { status: a.getGPUFeatureStatus(), hits, switches, disableGpuEnv: process.env.TERMPOLIS_DISABLE_GPU ?? null }
     }),
     new Promise((resolve) => setTimeout(() => resolve({ error: 'getGPUInfo did not answer in 10 s' }), 10_000)),
   ]).catch((e: unknown) => ({ error: String(e) }))
