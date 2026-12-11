@@ -1024,7 +1024,7 @@ function keepPrevious(st: GraphState, prior: GraphState | undefined, file: strin
   if (!prior || prior.stale || st.idsByFile.has(file) || st.fileImports.has(file)) return
   for (const id of prior.idsByFile.get(file) ?? []) {
     const s = prior.symbolsById.get(id)
-    /* v8 ignore next -- defensive: addSymbolRec and removeFile keep idsByFile and symbolsById in step, so a listed id has its record */
+    /* v8 ignore next -- defensive: addSymbolRec and removeFile update idsByFile and symbolsById together, so a listed id has its record (tested: _codeGraphMapGapsForTests) */
     if (s) addSymbolRec(st, s)
   }
   const imps = prior.fileImports.get(file)
@@ -1546,6 +1546,18 @@ export function activateAfter(root: string): () => Promise<void> {
     if (claim !== true && !(await claim)) return
     if (userSeq === mine) activeKey = key
   }
+}
+
+/** Tests only: where a project's two symbol maps disagree, the invariant keepPrevious relies on (addSymbolRec and
+ *  removeFile update both together): ids listed under a file with no record, and records not listed under their file.
+ *  Empty for a consistent graph, and for a project with no graph. */
+export function _codeGraphMapGapsForTests(projectKey: string): string[] {
+  const st = graphs.get(projectKey)
+  if (!st) return []
+  const unrecorded = [...st.idsByFile.values()].flat().filter((id) => !st.symbolsById.has(id)).map((id) => `listed without a record: ${id}`)
+  const listed = new Set([...st.idsByFile].flatMap(([file, ids]) => ids.map((id) => `${file}\0${id}`)))
+  const unlisted = [...st.symbolsById.values()].filter((r) => !listed.has(`${r.file}\0${r.id}`)).map((r) => `recorded but not listed: ${r.id}`)
+  return [...unrecorded, ...unlisted]
 }
 
 export function _resetCodeGraphForTests(): void {
