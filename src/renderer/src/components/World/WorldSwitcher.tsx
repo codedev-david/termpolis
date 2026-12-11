@@ -21,6 +21,11 @@ export function WorldSwitcher({ entries, onOpen, onHome }: WorldSwitcherProps): 
     const where = whereOf(e)
     return (uses.get(e.title) as number) > 1 && where !== '' ? `${e.title} \u2014 ${where}` : e.title
   }
+  // The whole name and where it is, as an option's accessible name (OF-33).
+  const full = (e: WorldEntry): string => {
+    const where = whereOf(e)
+    return where !== '' ? `${e.title} \u2014 ${where}` : e.title
+  }
   return (
     <select
       aria-label="Worlds"
@@ -32,12 +37,14 @@ export function WorldSwitcher({ entries, onOpen, onHome }: WorldSwitcherProps): 
         const entry = open.find((x) => x.key === v)
         if (entry) onOpen(targetOf(entry))
       }}
-      className="text-xs px-1.5 py-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] text-[#cccccc] max-w-[12rem]"
+      // OF-33: one fixed width, its face cut with an ellipsis. Sized by its longest option it grew with a long world
+      // name, wrapped the toolbar and moved the map.
+      className="text-xs px-1.5 py-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] text-[#cccccc] w-[9rem] shrink-0 truncate"
     >
       <option value="">Switch world…</option>
       <option value={HOME}>Home</option>
       {/* Where each one is, as its hover title, and in its text when two share a name (F-R12, M10). */}
-      {open.map((e) => <option key={e.key} value={e.key} title={whereOf(e) || undefined}>{label(e)}</option>)}
+      {open.map((e) => <option key={e.key} value={e.key} title={whereOf(e) || undefined} aria-label={full(e)}>{label(e)}</option>)}
     </select>
   )
 }
