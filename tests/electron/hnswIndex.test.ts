@@ -141,6 +141,49 @@ describe('HnswIndex', () => {
   })
 })
 
+describe('HnswIndex.fromJSON with a row remap (OF-38)', () => {
+  const dim = 16
+  function built(n: number): { vecs: Float32Array[]; idx: HnswIndex } {
+    const r = rng(7)
+    const vecs = Array.from({ length: n }, () => randomUnit(dim, r))
+    const idx = new HnswIndex((row) => vecs[row] ?? null, { rng: rng(8) })
+    for (let i = 0; i < n; i++) idx.add(i)
+    return { vecs, idx }
+  }
+
+  it('moves every node and every link onto the new rows: the same graph, renumbered', () => {
+    const { vecs, idx } = built(200)
+    const shift = 1000 // the same vectors now live at row + 1000
+    const moved = (row: number): Float32Array | null => (row >= shift ? vecs[row - shift] ?? null : null)
+    const restored = HnswIndex.fromJSON(JSON.parse(JSON.stringify(idx.toJSON())), moved, (r) => r + shift)
+    expect(restored.size).toBe(200)
+    for (const seed of [1, 2, 3]) {
+      const q = randomUnit(dim, rng(seed))
+      expect(restored.search(q, 5).map((x) => x.row - shift)).toEqual(idx.search(q, 5).map((x) => x.row))
+    }
+  })
+
+  it('leaves out nodes the remap drops, along with every link to them, and replaces a dropped entry point', () => {
+    const { vecs, idx } = built(200)
+    const json = idx.toJSON()
+    const dropped = new Set([json.entry, 3, 4, 5])
+    const restored = HnswIndex.fromJSON(json, (row) => vecs[row] ?? null, (r) => (dropped.has(r) ? undefined : r))
+    expect(restored.size).toBe(196)
+    const again = restored.toJSON()
+    expect(dropped.has(again.entry)).toBe(false)
+    expect(again.topLayer).toBe(Math.max(...again.nodes.map(([, level]) => level)))
+    for (const [, , links] of again.nodes) for (const n of links) expect(dropped.has(n)).toBe(false)
+    for (let i = 0; i < 200; i++) if (!dropped.has(i)) expect(restored.search(vecs[i], 1)[0].row).toBe(i)
+  })
+
+  it('a remap that drops every node gives an empty graph', () => {
+    const { vecs, idx } = built(20)
+    const restored = HnswIndex.fromJSON(idx.toJSON(), (row) => vecs[row] ?? null, () => undefined)
+    expect(restored.size).toBe(0)
+    expect(restored.search(vecs[0], 3)).toEqual([])
+  })
+})
+
 describe('efForK — Pareto-safe adaptive query breadth (QW3)', () => {
   it('never drops below the previous max(efS, k) for any realistic k (no recall regression)', () => {
     const efS = 96

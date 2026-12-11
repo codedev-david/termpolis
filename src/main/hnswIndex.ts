@@ -326,14 +326,40 @@ export class HnswIndex {
     return { v: 2, M: this.M, efC: this.efC, efS: this.efS, entry: this.entry, topLayer: this.topLayer, nodes }
   }
 
-  static fromJSON(data: SerializedHnsw, getVec: GetVec): HnswIndex {
+  /**
+   * `remap` (OF-38) moves the graph onto the rows its entries have now: it gives each saved row's new row, or
+   * undefined for a node to leave out (its entry is gone). A left-out node is dropped from every neighbour list too,
+   * and if it was the entry point, the highest remaining node takes its place.
+   */
+  static fromJSON(data: SerializedHnsw, getVec: GetVec, remap?: (row: number) => number | undefined): HnswIndex {
     const idx = new HnswIndex(getVec, { M: data.M, efConstruction: data.efC, efSearch: data.efS })
-    for (const [row, level, packed] of data.nodes) {
-      idx.nodeLevel.set(row, level)
-      idx.links.set(row, Int32Array.from(packed))
+    if (!remap) {
+      for (const [row, level, packed] of data.nodes) {
+        idx.nodeLevel.set(row, level)
+        idx.links.set(row, Int32Array.from(packed))
+      }
+      idx.entry = data.entry
+      idx.topLayer = data.topLayer
+      return idx
     }
-    idx.entry = data.entry
-    idx.topLayer = data.topLayer
+    for (const [row, level, packed] of data.nodes) {
+      const nr = remap(row)
+      if (nr === undefined) continue
+      const arr = new Int32Array(packed.length).fill(-1)
+      for (let layer = 0; layer <= level; layer++) {
+        const [start, cap] = idx.seg(level, layer)
+        let w = start
+        for (let i = start; i < start + cap && packed[i] >= 0; i++) {
+          const n = remap(packed[i])
+          if (n !== undefined) arr[w++] = n
+        }
+      }
+      idx.nodeLevel.set(nr, level)
+      idx.links.set(nr, arr)
+    }
+    const entry = remap(data.entry)
+    if (entry !== undefined && idx.nodeLevel.has(entry)) { idx.entry = entry; idx.topLayer = data.topLayer }
+    else for (const [row, level] of idx.nodeLevel) if (level > idx.topLayer) { idx.entry = row; idx.topLayer = level }
     return idx
   }
 }
