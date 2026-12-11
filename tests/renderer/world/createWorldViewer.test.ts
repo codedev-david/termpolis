@@ -1563,6 +1563,18 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('frameFloorMs')
   })
 
+  it('passes a staged rung pin (test only, OF-35) to the renderer only when given one', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const pin = (): number | null => 3
+    createWorldViewer(host, { rungPin: pin })
+    createWorldViewer(host)
+    expect((createThreeRenderer.mock.calls[0][1] as { rungPin?: () => number | null }).rungPin).toBe(pin)
+    expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('rungPin')
+  })
+
   it('asks the renderer to count failed shader programs (test only) only when told to', () => {
     withWebGL()
     createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)

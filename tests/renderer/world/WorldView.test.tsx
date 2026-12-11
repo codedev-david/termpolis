@@ -1440,6 +1440,26 @@ describe('WorldView', () => {
       }
     })
 
+    it('a staged rung pin (OF-35\'s rung shots) reaches the viewer only under the probe flag, read from the window at each frame', async () => {
+      ;(window as any).__worldRungPin = 4 // set before the viewer is made: without the flag it is never read
+      try {
+        bridge()
+        const a = await mount()
+        expect(viewer().opts).not.toHaveProperty('rungPin')
+        a.unmount()
+        ;(window as any).termpolisTestFlags = { worldProbe: true }
+        bridge()
+        await mount()
+        const pin = viewer().opts.rungPin as () => number | null
+        for (const [v, r] of [[4, 4], [0, 0], [2.5, 2.5], ['3', null], [null, null], [undefined, null]] as const) {
+          ;(window as any).__worldRungPin = v
+          expect(pin()).toBe(r) // the renderer takes a whole rung only (pinnedRung)
+        }
+      } finally {
+        delete (window as any).__worldRungPin
+      }
+    })
+
     it('a staged start tier reaches the viewer only under the probe flag, and only a tier\'s name', async () => {
       ;(window as any).__worldStartTier = 'high'
       try {

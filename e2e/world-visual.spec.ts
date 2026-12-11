@@ -47,7 +47,7 @@ import { edgeSummary } from '../src/shared/world/edgeText'
 import type { WorldDoc } from '../src/shared/world/types'
 import { conduitStyle } from '../src/renderer/src/world/engine/sceneModel'
 import { SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_PROBE_MS } from '../src/renderer/src/world/engine/viewMath'
-import { LADDER_DOWN_P95_MS, LADDER_UP_P95_MS, RUNG_LOOK, SOFTWARE_START_RUNG } from '../src/renderer/src/world/engine/qualityGovernor'
+import { LADDER_UP_P95_MS, rungPixelRatio, SOFTWARE_START_RUNG } from '../src/renderer/src/world/engine/qualityGovernor'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles, waitArrived, waitWebglAnswer } from './helpers/world'
 import { regroupFiles, sameMovesFiles } from './helpers/regroupFixtures'
@@ -1635,10 +1635,14 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     })
     /** The least time each frame takes (window.__worldFrameFloorMs, under the worldProbe flag): a slower machine staged. */
     const floor = (ms: number): Promise<void> => page.evaluate((v) => { (window as unknown as { __worldFrameFloorMs?: number }).__worldFrameFloorMs = v }, ms)
+    /**
+     * The rung the ladder is held at (window.__worldRungPin, under the worldProbe flag; null frees it): the shots of a
+     * rung only (LEAD 12-11). How the ladder steps between rungs on its frames is proven unpinned, by the unit tests and
+     * the floor (lumopolis-floor.spec.ts).
+     */
+    const pin = (rung: number | null): Promise<void> => page.evaluate((v) => { (window as unknown as { __worldRungPin?: number | null }).__worldRungPin = v }, rung)
     // Frames of HOLD_MS (and the vsync after) sit between the ladder's up bar and its down bar: it stays on its rung.
-    // Frames of SLOW_MS are over the down bar: it steps down, as on a machine that slow.
     const HOLD_MS = LADDER_UP_P95_MS + 10
-    const SLOW_MS = LADDER_DOWN_P95_MS * 1.5
     const quality = async (q: 'auto' | 'high'): Promise<void> => {
       await (await toolbarControl(page, 'world-quality')).selectOption(q)
       await closeMore(page)
@@ -1694,32 +1698,14 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       expect(m.mean - m.bgY, `rung ${rung}: the canvas is too dark (mean ${m.mean.toFixed(1)})`).toBeGreaterThan(MIN_MEAN_OVER_BACKGROUND)
       expect(m.lit, `rung ${rung}: too few pixels stand out from the background`).toBeGreaterThan(MIN_LIT_FRACTION)
       // Not stretched: the buffer has the box's shape (each side rounded on its own, half a pixel each), and it is the
-      // rung's share of the pixel ratio at most (0.5 at rungs 2 and 3, 0.35 at 4), so the lower resolution is what is drawn.
+      // rung's share of the pixel ratio at most (0.5 at rungs 2 and 3, 0.35 at 4, raised only as far as the buffer's
+      // long side needs to reach RUNG_FLOOR_PX: rungPixelRatio, of the device's whole ratio, the most a tier draws at),
+      // so the lower resolution is what is drawn.
       const [bw, bh] = seen.buffer
       const [cw, ch] = seen.box
-      const share = RUNG_LOOK[rung].ratio
+      const share = rungPixelRatio(seen.dpr, rung, Math.max(cw, ch))
       expect(Math.abs(bw - (bh * cw) / ch), `rung ${rung}: the buffer ${bw}x${bh} has not the box's ${cw}x${ch} shape`).toBeLessThanOrEqual(0.5 + (0.5 * cw) / ch + 0.01)
-      expect(bw, `rung ${rung}: the buffer ${bw} wide is over ${share} of the box's ${cw} at ${seen.dpr}`).toBeLessThanOrEqual(Math.ceil(cw * seen.dpr * share) + 1)
-    }
-    /**
-     * Frames over the down bar while the camera moves (a held view sleeps, and a sleep breaks the ladder's count),
-     * until the ladder steps down to `rung` on them; then frames between the bars again, held there, and at rest.
-     */
-    const stepDownTo = async (rung: 3 | 4): Promise<void> => {
-      await page.mouse.move(2, 400)
-      await page.locator('[data-testid="world-canvas-host"]').focus()
-      await floor(SLOW_MS)
-      let r = (await at()).rung
-      for (let i = 0; i < 10 && r !== rung; i++) {
-        const key = i % 2 ? 'a' : 'd'
-        await page.keyboard.down(key)
-        await expect.poll(async () => (await at()).rung, { timeout: 3000 }).toBe(rung).catch(() => undefined)
-        await page.keyboard.up(key)
-        r = (await at()).rung
-      }
-      await floor(HOLD_MS)
-      expect(r, `the ladder never stepped down to rung ${rung} on frames of ${SLOW_MS} ms: ${JSON.stringify(await at())}`).toBe(rung)
-      await waitForRest(page)
+      expect(bw, `rung ${rung}: the buffer ${bw} wide is over ${share} of the box's ${cw}`).toBeLessThanOrEqual(Math.ceil(cw * share) + 1)
     }
     try {
       await toOverview()
@@ -1727,11 +1713,11 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       await quality('auto')
       // Drawn in software (SwiftShader), Auto's ladder starts at SOFTWARE_START_RUNG: rung 2.
       await expect.poll(async () => (await at()).rung, { timeout: 10_000 }).toBe(SOFTWARE_START_RUNG)
-      await shoot(2)
-      await stepDownTo(3)
-      await shoot(3)
-      await stepDownTo(4)
-      await shoot(4)
+      await floor(0)
+      for (const rung of [2, 3, 4] as const) {
+        await pin(rung) // read at the next frame: the shot's flight to the selected building draws them
+        await shoot(rung)
+      }
       // Rung 4 keeps only the kept names on the canvas (none of the nearest): with no card open, nothing hovered and
       // nothing lit, no building is named there.
       await toOverview()
@@ -1740,6 +1726,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       expect(bare.names.map((n) => n.text), 'rung 4: a building is named on the canvas with nothing selected, hovered or lit').toEqual([])
     } finally {
       await floor(0)
+      await pin(null)
       await page.mouse.move(2, 400)
       await quality('high')
     }

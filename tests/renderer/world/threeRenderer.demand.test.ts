@@ -2385,6 +2385,36 @@ describe('threeRenderer quality ladder (OF-35)', () => {
     small.dispose()
   })
 
+  // OF-35, LEAD 12-11: the rung shots' test-only pin (WorldView passes it under the worldProbe flag only).
+  it('a rung pin holds the ladder at its rung against slow and fast frames, moves it when it changes, and frees it when it names no rung', () => {
+    let pinned: unknown = 4
+    const r = running({ ...AUTO, rungPin: () => pinned as number | null })
+    h.frames.run(1)
+    expect([perf(r).rung, ratio()]).toEqual([4, 0.35])
+    h.frames.run(LADDER_UP_HOLD_MS / 10 + 48, 10) // fast frames: never climbs
+    expect(perf(r).rung).toBe(4)
+    pinned = 2
+    h.frames.run(1)
+    expect([perf(r).rung, ratio()]).toEqual([2, 0.5])
+    h.frames.run(48, 100) // slow frames: never steps down
+    expect(perf(r).rung).toBe(2)
+    for (const bad of [2.5, -1, 5, NaN, null]) {
+      pinned = bad
+      h.frames.run(1)
+      expect(perf(r).rung).toBe(2) // freed: the ladder's own rung, from where the pin left it
+    }
+    h.frames.run(12, 100)
+    expect(perf(r).rung).toBe(3) // its frames step it again
+    r.dispose()
+  })
+
+  it('a rung pin does nothing with the ladder off (a tier the person chose): rung 0, the whole ratio', () => {
+    const r = running({ ...AUTO, ladder: false, rungPin: () => 4 })
+    h.frames.run(48, 100)
+    expect([perf(r).rung, ratio()]).toEqual([0, 1])
+    r.dispose()
+  })
+
   it('fast frames step it back up after LADDER_UP_HOLD_MS: half the fog again at rung 3, all of it above', () => {
     const r = running()
     h.frames.run(48, 100)

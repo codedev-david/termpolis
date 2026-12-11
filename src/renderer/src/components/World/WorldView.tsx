@@ -184,15 +184,17 @@ const frameRateLine = (p: WorldDrawn['perf']): string =>
  * (window.__worldFirstFrameSlowdown, read when the first frame is drawn) and the tier an Auto map starts at
  * (window.__worldStartTier, read when the viewer is made; anything but a tier's name is ignored), the least time each
  * frame takes (window.__worldFrameFloorMs, read at each frame: a slower machine staged, so the quality ladder steps as
- * there, OF-35), and a count of the shader programs that fail to link (drawn().shaderErrors: every Holotable shader
+ * there, OF-35), the rung the quality ladder is held at (window.__worldRungPin, read at each frame: a whole rung number
+ * pins it, anything else leaves it to its frames; the rung shots only, OF-35), and a count of the shader programs that fail to link (drawn().shaderErrors: every Holotable shader
  * compiles on the GPU e2e runs on).
  */
-const probeOptions = (): Pick<WorldViewerOptions, 'firstFrameSlowdown' | 'frameFloorMs' | 'startTier' | 'countShaderErrors'> => {
-  const w = window as unknown as { __worldFirstFrameSlowdown?: unknown; __worldFrameFloorMs?: unknown; __worldStartTier?: unknown }
+const probeOptions = (): Pick<WorldViewerOptions, 'firstFrameSlowdown' | 'frameFloorMs' | 'rungPin' | 'startTier' | 'countShaderErrors'> => {
+  const w = window as unknown as { __worldFirstFrameSlowdown?: unknown; __worldFrameFloorMs?: unknown; __worldRungPin?: unknown; __worldStartTier?: unknown }
   const start = w.__worldStartTier
   return {
     firstFrameSlowdown: () => Number(w.__worldFirstFrameSlowdown) || 1,
     frameFloorMs: () => Math.max(0, Number(w.__worldFrameFloorMs) || 0),
+    rungPin: () => (typeof w.__worldRungPin === 'number' ? w.__worldRungPin : null),
     countShaderErrors: true,
     ...(start === 'high' || start === 'low' || start === 'flat' ? { startTier: start } : {}),
   }
