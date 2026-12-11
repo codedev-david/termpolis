@@ -70,7 +70,6 @@ function traceReads(rawMs: number, platform: NodeJS.Platform) {
     setInterval: ((fn: () => void) => { tick = fn; return 1 }) as never,
     clearInterval: () => {},
     openLoopDelay: () => openLoopDelay({ monitorEventLoopDelay: (o: { resolution: number }) => { resolutions.push(o.resolution); return hist } } as never),
-    readElu: () => null,
     observeGc: () => null,
     freemem: () => 0,
     rss: () => 0,

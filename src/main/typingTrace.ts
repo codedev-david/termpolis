@@ -8,7 +8,7 @@
 //
 // WHAT IT RECORDS (numbers only: no key, no path, no terminal id, nothing leaves the machine):
 //   * event-loop delay, per 5 s window: p50 / p99 / max beyond the 10 ms period, from the Node
-//     histogram (one read per window), and the loop's busy share (ELU) for the window. It comes on TWO
+//     histogram (one read per window). It comes on TWO
 //     labelled bases (1.54.5 merge, seam 9): RAW (`last`, `minute`: the histogram minus the 10 ms period, so an
 //     idle Windows loop reads 5.6) and NET (`net`: minus the platform's idle floor, lane G's basis, so an idle
 //     loop reads 0 and the numbers sit next to governor.lastDelayMs), with the floor recorded beside them;
@@ -89,7 +89,6 @@ export interface LoopDelaySource {
   readAndReset(): LoopDelayReading
   stop(): void
 }
-export interface EluReading { idle: number; active: number }
 
 export interface TypingTraceDeps {
   env?: Record<string, string | undefined>
@@ -100,7 +99,6 @@ export interface TypingTraceDeps {
   setInterval?: (fn: () => void, ms: number) => unknown
   clearInterval?: (handle: unknown) => void
   openLoopDelay?: () => LoopDelaySource | null
-  readElu?: () => EluReading | null
   observeGc?: (cb: (kind: GcKind, ms: number) => void) => (() => void) | null
   freemem?: () => number
   rss?: () => number
@@ -131,8 +129,6 @@ export interface TypingTraceSnapshot {
      *  idleFloorMs, never below 0, so an idle loop reads 0 on every platform. */
     net: { last: NetLoopReading | null; minute: { p50Median: number; p99Max: number; max: number } | null }
   }
-  /** Busy share of the last window, 0..1. */
-  elu: number | null
   /** What the sampler itself cost, per 5 s tick, since start. Recorded and reported, never reacted to:
    *  an instrument that got expensive has to show in its own record (the v1.25.16 lesson). */
   sampler: { ticks: number; msSum: number; msMax: number }
@@ -172,7 +168,6 @@ interface HistogramLike {
   percentile(p: number): number
 }
 interface LoopHooks { monitorEventLoopDelay: (o: { resolution: number }) => HistogramLike }
-interface EluHooks { performance: { eventLoopUtilization: () => { idle: number; active: number } } }
 interface GcEntryLike { duration: number; detail?: { kind?: number } | null; kind?: number }
 interface GcHooks {
   PerformanceObserver: new (cb: (list: { getEntries: () => GcEntryLike[] }) => void) => {
@@ -182,7 +177,7 @@ interface GcHooks {
   constants: Record<string, number>
 }
 
-const realHooks = perfHooks as unknown as LoopHooks & EluHooks & GcHooks
+const realHooks = perfHooks as unknown as LoopHooks & GcHooks
 
 /**
  * Node's event-loop-delay histogram. It records the time between its own 10 ms timer firings, so the
@@ -213,18 +208,6 @@ export function openLoopDelay(hooks: LoopHooks = realHooks): LoopDelaySource | n
     }
   } catch {
     return null
-  }
-}
-
-/** Absolute event-loop utilisation since start; the sampler differences two of them. */
-export function openEluReader(hooks: EluHooks = realHooks): () => EluReading | null {
-  return (): EluReading | null => {
-    try {
-      const e = hooks.performance.eventLoopUtilization()
-      return { idle: e.idle, active: e.active }
-    } catch {
-      return null
-    }
   }
 }
 
@@ -262,7 +245,6 @@ interface Acc { n: number; sum: number; max: number }
 interface IpcEntry { count: number; msSum: number; msMax: number; mCount: number; mSum: number; mMax: number }
 
 const round1 = (x: number): number => Math.round(x * 10) / 10
-const round2 = (x: number): number => Math.round(x * 100) / 100
 const toMB = (bytes: number): number => Math.round(bytes / 1_048_576)
 const newAcc = (): Acc => ({ n: 0, sum: 0, max: 0 })
 const addAcc = (a: Acc, v: number): void => { a.n++; a.sum += v; if (v > a.max) a.max = v }
@@ -285,7 +267,6 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
   const setIntervalFn = deps.setInterval ?? ((fn: () => void, ms: number): unknown => nativeSetInterval(fn, ms))
   const clearIntervalFn = deps.clearInterval ?? ((h: unknown): void => nativeClearInterval(h as ReturnType<typeof setInterval>))
   const openLoop = deps.openLoopDelay ?? ((): LoopDelaySource | null => openLoopDelay())
-  const readEluFn = deps.readElu ?? openEluReader()
   const observeGcFn = deps.observeGc ?? ((cb: (kind: GcKind, ms: number) => void): (() => void) | null => observeGc(cb))
   const freememFn = deps.freemem ?? osFreemem
   const rssFn = deps.rss ?? ((): number => process.memoryUsage.rss())
@@ -307,8 +288,6 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
   let tick = 0
   let loop: LoopDelaySource | null = null
   let stopGc: (() => void) | null = null
-  let prevElu: EluReading | null = null
-  let elu: number | null = null
   let memory: TypingTraceSnapshot['memory'] = null
   let lastWindow: LoopDelayReading | null = null
   const ring: LoopDelayReading[] = []
@@ -449,17 +428,6 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
         if (ring.length > RING_WINDOWS) ring.shift()
       } catch { /* the window is skipped; the histogram stays as it was */ }
     }
-    try {
-      const cur = readEluFn()
-      if (cur !== null) {
-        if (prevElu !== null) {
-          const active = cur.active - prevElu.active
-          const total = active + (cur.idle - prevElu.idle)
-          elu = total > 0 ? round2(active / total) : null
-        }
-        prevElu = cur
-      }
-    } catch { elu = null }
   }
 
   function sampleMemory(): void {
@@ -506,7 +474,6 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
         ` (minus the 10ms period; net of the ${round1(floorMs)}ms floor: p99max=${net.p99Max}ms max=${net.max}ms)`,
       )
     }
-    if (elu !== null) parts.push(`elu=${elu}`)
     parts.push(`| gc major=${gcMinute.majorCount}/${round1(gcMinute.majorMaxMs)}ms incr=${gcMinute.incrementalCount}/${round1(gcMinute.incrementalMaxMs)}ms minor=${gcMinute.minorCount}`)
     if (t1m.n > 0) parts.push(`| t1 n=${t1m.n} avg=${viewAcc(t1m).avg}ms max=${viewAcc(t1m).max}ms`)
     if (t2m.n > 0) parts.push(`| t2 n=${t2m.n} avg=${viewAcc(t2m).avg}ms max=${viewAcc(t2m).max}ms`)
@@ -563,7 +530,6 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
     tick = 0
     try { loop = openLoop() } catch { loop = null }
     try { stopGc = observeGcFn(onGc) } catch { stopGc = null }
-    try { prevElu = readEluFn() } catch { prevElu = null }
     timer = setIntervalFn(onTick, WINDOW_MS)
     // Not the thing that keeps the process alive.
     try { (timer as { unref?: () => void } | null)?.unref?.() } catch { /* a fake timer handle */ }
@@ -599,7 +565,6 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
           minute: minuteNet(),
         },
       },
-      elu,
       sampler: { ticks: samplerTicks, msSum: round1(samplerSum), msMax: round1(samplerMax) },
       gc: { ...gc, majorMaxMs: round1(gc.majorMaxMs), incrementalMaxMs: round1(gc.incrementalMaxMs) },
       t1: viewAcc(t1),
