@@ -975,6 +975,76 @@ describe('threeRenderer labels: the quality ladder\'s cap (OF-35)', () => {
     expect(names().sort()).toEqual([...full].sort())
     r.dispose()
   })
+
+  // OF-42 (LEAD 12-11): the selected and the hovered part's names at one spot on screen (one part behind the other,
+  // as seen) both show, the one set off the other, at every rung: the kept names are never dropped for overlap.
+  describe('OF-42: the selected and hovered names at one spot', () => {
+    /** A label's box on the page: CSS2DRenderer's point plus its nudge (margins), the size mocked below. */
+    const boxOf = (text: string): [number, number, number, number] => {
+      const l = labelsOf(world(), 'bldg').find((x) => x.element.textContent === text) as { element: HTMLElement }
+      const m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)$/.exec(l.element.style.transform) as RegExpExecArray
+      const x = Number(m[1]) + (parseFloat(l.element.style.marginLeft) || 0)
+      const y = Number(m[2]) + (parseFloat(l.element.style.marginTop) || 0)
+      return [x - 40, y - 9, x + 40, y + 9]
+    }
+    /** The model with a twin of n7 standing on its spot, as tall: the two names fall on one point. */
+    const twins = (): SceneModel => {
+      const m = model()
+      const n7 = m.buildings[7]
+      m.buildings.push(bldg('twin', n7.pos, { floors: n7.floors, height: n7.height }))
+      return m
+    }
+    const twinText = (): SceneText => { const t = text(); return { ...t, labels: { ...t.labels, twin: 'Twin' } } }
+    it.each([0, 4])('both show, apart, at rung %i', (rung) => {
+      vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(80)
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(18)
+      const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, quality: 'auto', ladder: true })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(twins(), twinText(), false)
+      h.frames.run(8)
+      atRatio(r, h.frames, 0.65)
+      h.frames.run(4)
+      if (rung === 0) r.setLadder(false)
+      else h.frames.run(48, 100) // slow frames: rungs 1, 2, 3, then 4
+      expect(r.drawnCounts().perf.rung).toBe(rung)
+      r.setSelected('n7')
+      r.setHovered('twin')
+      h.frames.step(100)
+      h.frames.step(100)
+      expect(shown('bldg')).toEqual(expect.arrayContaining(['N7', 'Twin']))
+      const [a, b] = [boxOf('N7'), boxOf('Twin')]
+      const overlap = a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+      expect(overlap, `N7 ${a} and Twin ${b} overlap`).toBe(false)
+      r.dispose()
+    })
+    // The app's hover lights the hovered part's connections and dims the rest (createWorldViewer showFocus): the
+    // selected part, when it is not one of them, is dimmed with the rest, and its name must still show.
+    it.each([0, 4])('the selected name shows under a hover\'s focus that dims it, at rung %i', (rung) => {
+      const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, quality: 'auto', ladder: true })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(model(), text(), false)
+      h.frames.run(8)
+      atRatio(r, h.frames, 0.65)
+      h.frames.run(4)
+      if (rung === 0) r.setLadder(false)
+      else h.frames.run(48, 100)
+      expect(r.drawnCounts().perf.rung).toBe(rung)
+      // Two names far apart, the selected one the farthest from the camera (its name dimmed most).
+      cameraOf().getWorldPosition(camAt)
+      const byDist = Array.from({ length: n }, (_, i) => `N${i}`).sort((x, y) => distOf(x) - distOf(y))
+      const [sel, hov] = [byDist[byDist.length - 1].slice(1), byDist[0].slice(1)]
+      r.setSelected(`n${sel}`)
+      r.setFocus({ ids: new Set([`n${sel}`]), edgeIds: new Set() }) // the selection's own focus
+      h.frames.step(100)
+      expect(shown('bldg')).toContain(`N${sel}`)
+      r.setHovered(`n${hov}`)
+      r.setFocus({ ids: new Set([`n${hov}`]), edgeIds: new Set(), hover: true }) // the hover's: the selection dimmed
+      h.frames.step(100)
+      h.frames.step(100)
+      expect(shown('bldg')).toEqual(expect.arrayContaining([`N${sel}`, `N${hov}`]))
+      r.dispose()
+    })
+  })
 })
 
 // Look spec §3.6 (plan Task 15): the labels' classes, type and colours, and the exploded floors' tags.
