@@ -39,8 +39,104 @@ import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } f
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { GPU_STUCK, type Win } from './helpers/gpuStuck'
 import { makeScratchHome, seedShellHistory, assertScratchHome, psReadLineHistoryPath } from './helpers/shellHistory'
+import os from 'os'
+import zlib from 'zlib'
+import { SourceMapConsumer } from 'source-map-js'
 
 attachRendererLogOnFailure()
+
+// OF25-DIAG W2 (never lands): name the work in a renderer frame of 50 ms or more. The renderer build keeps hidden
+// source maps (electron.vite.config.ts), so a built position maps back to its source file, line and name.
+const of25Maps = new Map<string, SourceMapConsumer | null>()
+/** A built renderer position (line 1-based, column 0-based) as `source:line name`, or null if it maps to nothing. */
+function of25Map(url: string, line: number, col0: number): string | null {
+  const m = url.match(/out[\\/]renderer[\\/](.+\.js)$/)
+  if (!m) return null
+  let c = of25Maps.get(m[1])
+  if (c === undefined) {
+    const f = path.join(process.cwd(), 'out', 'renderer', m[1]) + '.map'
+    try { c = fs.existsSync(f) ? new SourceMapConsumer(JSON.parse(fs.readFileSync(f, 'utf8'))) : null } catch { c = null }
+    of25Maps.set(m[1], c)
+  }
+  if (!c) return null
+  const p = c.originalPositionFor({ line, column: Math.max(0, col0) })
+  return p.source ? `${p.source.replace(/^.*?((?:src|node_modules)\/)/, '$1')}:${p.line}${p.name ? ' ' + p.name : ''}` : null
+}
+/** One V8 stack line with its built position mapped: `at fn (url:line:col)` becomes `fn @ source:line name`. */
+function of25Frame(l: string): string {
+  const m = l.match(/^at (?:(.*?) \()?(.+?):(\d+):(\d+)\)?$/)
+  if (!m) return l
+  const src = of25Map(m[2], Number(m[3]), Number(m[4]) - 1)
+  return `${m[1] ?? '?'} @ ${src ?? `${m[2].slice(-60)}:${m[3]}:${m[4]}`}`
+}
+
+type TraceEv = { name: string; cat?: string; ph: string; ts: number; dur?: number; pid: number; tid: number; args?: Record<string, unknown> }
+/** The trace's work in the page's time window [from, to] (page ms). The page's `OF25W2 mark <now>` TimeStamp ties the
+ *  trace clock to the page's performance.now() and names the renderer's main thread. Renderer main: every span of 2 ms
+ *  or more (up to 600, all of 20 ms or more kept), with its nesting depth, and the timers installed. Browser and GPU
+ *  main: spans of 30 ms or more. A span is [page ms, ms, depth, name, what its args name]. */
+function of25Trace(raw: Buffer, from: number, to: number): unknown {
+  const parsed = JSON.parse(raw.toString('utf8')) as TraceEv[] | { traceEvents: TraceEv[] }
+  const evs = Array.isArray(parsed) ? parsed : parsed.traceEvents
+  const tname = new Map<string, string>()
+  for (const e of evs) if (e.ph === 'M' && e.name === 'thread_name') tname.set(`${e.pid}:${e.tid}`, String((e.args as { name?: string })?.name))
+  const mark = evs.find((e) => e.name === 'TimeStamp' && /^OF25W2 mark /.test(String((e.args as { data?: { message?: string } })?.data?.message)))
+  if (!mark) return { error: 'no mark', events: evs.length }
+  const off = mark.ts - Number(String((mark.args as { data: { message: string } }).data.message).slice(12)) * 1000
+  const pms = (ts: number): number => Math.round((ts - off) / 100) / 10
+  const rkey = `${mark.pid}:${mark.tid}`
+  const keyOf = (n: string): string[] => [...tname].filter(([, v]) => v === n).map(([k]) => k)
+  const what = (a: Record<string, unknown> | undefined): string => {
+    if (!a) return ''
+    const parts: string[] = []
+    for (const k of ['data', 'beginData', 'endData'] as const) {
+      const d = a[k] as Record<string, unknown> | undefined
+      if (!d || typeof d !== 'object') continue
+      const url = typeof d.url === 'string' ? d.url : ''
+      if (d.functionName || url) {
+        const mapped = url && typeof d.lineNumber === 'number' ? of25Map(url, d.lineNumber, Number(d.columnNumber ?? 1) - 1) : null
+        parts.push(`fn=${String(d.functionName ?? '')} ${mapped ?? `${url.slice(-50)}:${String(d.lineNumber ?? '')}:${String(d.columnNumber ?? '')}`}`)
+      }
+      for (const f of ['timerId', 'type', 'message', 'timeout', 'singleShot', 'dirtyObjects', 'totalObjects', 'elementCount', 'partialLayout', 'usedHeapSizeBefore', 'usedHeapSizeAfter']) {
+        if (d[f] !== undefined) parts.push(`${f}=${String(d[f])}`)
+      }
+      const st = d.stackTrace as { functionName?: string; url?: string; lineNumber?: number; columnNumber?: number }[] | undefined
+      if (Array.isArray(st)) parts.push('stack=' + st.slice(0, 5).map((f) => `${f.functionName || '?'} @ ${(f.url && of25Map(f.url, Number(f.lineNumber ?? 0) + 1, Number(f.columnNumber ?? 0))) ?? `${String(f.url ?? '').slice(-40)}:${String(f.lineNumber)}:${String(f.columnNumber)}`}`).join(' < '))
+    }
+    return parts.join(' ')
+  }
+  const spans = (key: string, min: number, cap: number, keep: number): unknown[] => {
+    const own = evs.filter((e) => `${e.pid}:${e.tid}` === key && e.ph !== 'M').sort((a, b) => a.ts - b.ts)
+    const out: { ts: number; dur: number; name: string; args?: Record<string, unknown> }[] = []
+    const open: TraceEv[] = []
+    for (const e of own) {
+      if (e.ph === 'X') out.push({ ts: e.ts, dur: e.dur ?? 0, name: e.name, args: e.args })
+      else if (e.ph === 'B') open.push(e)
+      else if (e.ph === 'E') { const b = open.pop(); if (b) out.push({ ts: b.ts, dur: e.ts - b.ts, name: b.name, args: { ...b.args, ...(e.args ? { endData: (e.args as { endData?: unknown }).endData ?? e.args } : {}) } }) }
+    }
+    out.sort((a, b) => a.ts - b.ts || b.dur - a.dur)
+    const ends: number[] = []
+    const rows: [number, number, number, string, string][] = []
+    for (const s of out) {
+      while (ends.length && ends[ends.length - 1] <= s.ts) ends.pop()
+      const depth = ends.length
+      ends.push(s.ts + s.dur)
+      const t = pms(s.ts)
+      if (s.dur / 1000 < min || t + s.dur / 1000 < from || t > to) continue
+      rows.push([t, Math.round(s.dur / 100) / 10, depth, s.name, what(s.args)])
+    }
+    return rows.length <= cap ? rows : rows.filter((r) => r[1] >= keep).concat(rows.filter((r) => r[1] < keep).slice(0, Math.max(0, cap - rows.filter((x) => x[1] >= keep).length))).sort((a, b) => a[0] - b[0])
+  }
+  const rEvs = evs.filter((e) => `${e.pid}:${e.tid}` === rkey && e.ph !== 'M')
+  return {
+    events: evs.length, rendererMain: tname.get(rkey), window: [from, to],
+    rendererCovered: rEvs.length ? [pms(rEvs.reduce((m, e) => Math.min(m, e.ts), Infinity)), pms(rEvs.reduce((m, e) => Math.max(m, e.ts), -Infinity))] : null,
+    renderer: spans(rkey, 2, 600, 20),
+    timers: rEvs.filter((e) => e.name === 'TimerInstall' && pms(e.ts) >= from && pms(e.ts) <= to).slice(0, 200).map((e) => [pms(e.ts), what(e.args)]),
+    browser: keyOf('CrBrowserMain').flatMap((k) => spans(k, 30, 100, 30)),
+    gpu: keyOf('CrGpuMain').flatMap((k) => spans(k, 30, 100, 30)),
+  }
+}
 
 /** world-view.spec.ts's bound on the p95 keystroke-to-echo time (its P95_BUDGET_MS). */
 const P95_BUDGET_MS = 50
@@ -192,6 +288,14 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     'the text up to the cursor can be read').toBe('string')
 
   const stopRunner = startRunnerSampler()
+  // OF25-DIAG W2 (never lands): a content trace over the burst (devtools.timeline, blink, v8; toplevel for the tasks'
+  // own bounds), stopped once every key has echoed and read back into the OF25W2 TRACE line.
+  const traceOn = await app.evaluate(async ({ contentTracing }) => {
+    try {
+      await contentTracing.startRecording({ included_categories: ['devtools.timeline', 'blink', 'v8', 'toplevel'], recording_mode: 'record-until-full', trace_buffer_size_in_kb: 256 * 1024 })
+      return 'on'
+    } catch (e) { return `error ${String(e)}` }
+  })
   // OF25-DIAG (never lands): passive stamps around the burst. Main: each typed letter's terminal:write arrival, each
   // terminal:data send to the page, every process's CPU (getAppMetrics) and the whole machine's busy share every 100 ms.
   // Page: long animation frames and the keydowns' event timing. All times are epoch ms (timeOrigin + now()).
@@ -248,7 +352,31 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       })
       o.observe({ type: 'event', durationThreshold: 16, buffered: false } as PerformanceObserverInit); obs.push(o)
     } catch { /* no event timing here */ }
-    d.stop = () => { for (const o of obs) o.disconnect() }
+    // OF25-DIAG W2: every setTimeout callback that runs 50 ms or more, with the stack that scheduled it (captured at the
+    // setTimeout call, formatted only for a slow one), the callback's name and its first source characters.
+    const slow: unknown[] = []
+    const rawSet = window.setTimeout as unknown as (h: unknown, d?: number, ...a: unknown[]) => number
+    const limit = Error.stackTraceLimit
+    Error.stackTraceLimit = 30
+    const wrapped = function (handler: TimerHandler, delay?: number, ...args: unknown[]): number {
+      if (typeof handler !== 'function') return rawSet.call(window, handler, delay, ...args)
+      const at = new Error()
+      const fn = handler as (...a: unknown[]) => unknown
+      return rawSet.call(window, function (this: unknown) {
+        const s0 = performance.now()
+        try { return fn.apply(this, args) } finally {
+          const dur = performance.now() - s0
+          if (dur >= 50) slow.push({ at: Math.round(s0 * 10) / 10, dur: Math.round(dur * 10) / 10, delay: delay ?? 0, fn: fn.name, src: String(fn).slice(0, 240), stack: (at.stack ?? '').split('\n').slice(1, 30).map((l) => l.trim()) })
+        }
+      }, delay)
+    }
+    window.setTimeout = wrapped as unknown as typeof window.setTimeout
+    // The mark ties the trace's clock to this page's performance.now().
+    const now = performance.now()
+    console.timeStamp(`OF25W2 mark ${now}`)
+    ;(d as unknown as { slow: unknown[]; mark: number }).slow = slow
+    ;(d as unknown as { mark: number }).mark = now
+    d.stop = () => { for (const o of obs) o.disconnect(); window.setTimeout = rawSet as unknown as typeof window.setTimeout; Error.stackTraceLimit = limit }
   })
 
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
@@ -323,8 +451,13 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const s = (window as unknown as EchoWin).__typeEcho!
     s.done = true
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
-    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
+    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0, t0: s.t0, remountAt: s.remountAt }
   })
+  // OF25-DIAG W2: the trace stops once every key has echoed.
+  const traceFile = path.join(os.tmpdir(), `of25w2-${process.pid}-${Date.now()}.json`)
+  const traceStop = traceOn === 'on'
+    ? await app.evaluate(async ({ contentTracing }, f) => { try { return await contentTracing.stopRecording(f) } catch (e) { return `error ${String(e)}` } }, traceFile)
+    : traceOn
   await keyDump('done')
   const runner = stopRunner?.() ?? null
   {
@@ -332,7 +465,8 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const pd = await page.evaluate(() => {
       const d = (window as unknown as { __of25: { loaf: number[][]; loafS: unknown[]; evt: number[][]; stop: () => void } }).__of25
       d.stop()
-      return { origin: performance.timeOrigin, loaf: d.loaf, loafS: d.loafS, evt: d.evt, cores: navigator.hardwareConcurrency }
+      const w2 = d as unknown as { slow: unknown[]; mark: number }
+      return { origin: performance.timeOrigin, loaf: d.loaf, loafS: d.loafS, evt: d.evt, cores: navigator.hardwareConcurrency, slow: w2.slow, mark: w2.mark }
     })
     const md = await app.evaluate(() => {
       const s = (globalThis as unknown as { __of25: { writes: number[]; out: [number, number][]; cpu: [number, string][]; stop: () => void } }).__of25
@@ -361,6 +495,23 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       evt: pd.evt.map((x) => x.map(r1)),
       loafS: pd.loafS,
     })}`)
+    // OF25-DIAG W2: the slow timers' scheduling stacks, mapped to source; then the trace over the window from 500 ms
+    // before the remount (or the burst's start) to 300 ms after the last echo, the raw trace saved gzipped beside it.
+    type Slow = { at: number; dur: number; delay: number; fn: string; src: string; stack: string[] }
+    console.log(`[typing while the probe is pending] OF25W2 SLOW ${JSON.stringify((pd.slow as Slow[]).map((x) => ({ ...x, stack: x.stack.map(of25Frame) })))}`)
+    const lastEcho = Math.max(...r.echo.filter((t) => !Number.isNaN(t)))
+    const from = Math.round((Number.isNaN(r.remountAt) ? r.t0 : r.remountAt - 500) * 10) / 10
+    const to = Math.round((lastEcho + 300) * 10) / 10
+    let trace: unknown = { stop: traceStop }
+    if (typeof traceStop === 'string' && !traceStop.startsWith('error') && fs.existsSync(traceStop)) {
+      try {
+        const raw = fs.readFileSync(traceStop)
+        fs.writeFileSync(test.info().outputPath('of25w2-trace.json.gz'), zlib.gzipSync(raw))
+        trace = { bytes: raw.length, ...(of25Trace(raw, from, to) as object) }
+        fs.rmSync(traceStop, { force: true })
+      } catch (e) { trace = { stop: traceStop, error: String(e) } }
+    }
+    console.log(`[typing while the probe is pending] OF25W2 TRACE ${JSON.stringify(trace)}`)
     if (runner) {
       for (const [k, v] of [['PS0', runner.ps0], ['PS1', runner.ps1]] as const) console.log(`[typing while the probe is pending] OF25RUNNER ${k} ${JSON.stringify(v)}`)
       console.log(`[typing while the probe is pending] OF25RUNNER SAMPLES ${JSON.stringify(runner.samples.map(([t, v]) => [Math.round((t - pd.origin) * 10) / 10, v]))}`)
