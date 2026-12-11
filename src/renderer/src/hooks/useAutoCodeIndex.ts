@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import { useTerminalStore } from '../store/terminalStore'
-import { codeGraphNotice } from '../lib/codeGraphNotice'
 
 // Auto-index everything: keep the shared memory brain current with no clicks.
 // Past AI conversations are already ingested by the main-process background
@@ -54,16 +53,17 @@ export async function autoIndexRepo(cwd: string): Promise<boolean> {
     if (indexedRoots.has(root)) return false
     // Mark before awaiting the ingest so concurrent panes don't double-fire.
     indexedRoots.add(root)
-    // AWAIT so we can surface the result — a silent index looks like nothing happened, which is
-    // exactly why the code graph seemed "not to work". The code-graph build is fast (regex over
-    // git-tracked files); the slower semantic embedding runs on inside the same handler.
+    // AWAIT so a graph that could not be saved is said: the user can act on that (a full disk, a locked
+    // folder). A graph that was built and saved is silent (OF-25, LEAD ruling 12-10): the old
+    // "Code graph: N symbols indexed" banner gave the user nothing to do, and its coming and going
+    // reflowed the terminals. The code-graph build is fast (regex over git-tracked files); the slower
+    // semantic embedding runs on inside the same handler.
     const ingest = await api.memoryIngestCode(root)
     const name = root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'repo'
     const cg = ingest?.success ? (ingest.data as { codeGraph?: { symbols?: number; saveError?: string } } | undefined)?.codeGraph : null
     try {
-      if (cg && typeof cg.symbols === 'number' && cg.symbols > 0) {
-        const unsaved = cg.saveError ? `. Couldn't save the code graph (${cg.saveError}). Searches use the current graph for now; it will be saved again on the next update.` : ''
-        useTerminalStore.getState().setMemoryNotice(`${codeGraphNotice(cg.symbols, name)}${unsaved}`)
+      if (cg && typeof cg.symbols === 'number' && cg.symbols > 0 && cg.saveError) {
+        useTerminalStore.getState().setMemoryNotice(`Couldn't save the code graph of "${name}" (${cg.saveError}). Searches use the current graph for now; it will be saved again on the next update.`)
       }
     } catch {
       /* store may be unavailable in some test contexts */
