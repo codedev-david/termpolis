@@ -385,6 +385,12 @@ test('a terminal pane mounted while the probe is pending takes typing within the
           ;(window as unknown as { __nr2?: unknown }).__nr2 = {
             atClick: (window as unknown as { __termpolis_terminal_size?: () => unknown }).__termpolis_terminal_size?.() ?? null,
             held: typeof (window as unknown as { __termpolis_hold_fit?: unknown }).__termpolis_hold_fit === 'function',
+            // The layout at the click (tabs), to set beside NR0's at the end (split): which box gives up the column.
+            rects: Object.fromEntries((['[data-terminal-host]', '[data-terminal-slot]', '.xterm', '.xterm-screen'] as const).map((q) => {
+              const e = [...document.querySelectorAll<HTMLElement>(q)].find((x) => x.getBoundingClientRect().width > 0) ?? null
+              const b = e?.getBoundingClientRect()
+              return [q, b ? [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] : null]
+            })),
           }
           ;(window as unknown as { __termpolis_hold_fit?: (on: boolean) => void }).__termpolis_hold_fit?.(true)
           document.querySelector<HTMLElement>('button[title="Split View"]')?.click()
@@ -537,7 +543,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // OF41-NR2 (probe only): the grid at the click and now (equal = the switch did not resize the terminal); then fit again.
   const nr2 = await page.evaluate(() => {
     const w = window as unknown as { __nr2?: { atClick: unknown; held: boolean }; __termpolis_terminal_size?: () => unknown; __termpolis_hold_fit?: (on: boolean) => void }
-    const out = { ...(w.__nr2 ?? { atClick: null, held: false }), atEnd: w.__termpolis_terminal_size?.() ?? null }
+    const r = (q: string) => { const e = [...document.querySelectorAll<HTMLElement>(q)].find((x) => x.getBoundingClientRect().width > 0) ?? null; const b = e?.getBoundingClientRect(); return b ? [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] : null }
+    const out = { ...(w.__nr2 ?? { atClick: null, held: false }), atEnd: w.__termpolis_terminal_size?.() ?? null,
+      rectsEnd: Object.fromEntries(['[data-terminal-host]', '[data-terminal-slot]', '.xterm', '.xterm-screen'].map((q) => [q, r(q)])) }
     w.__termpolis_hold_fit?.(false)
     return out
   }).catch((e: unknown) => ({ error: String(e) }))
