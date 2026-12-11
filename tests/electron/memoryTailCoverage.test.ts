@@ -1073,8 +1073,8 @@ describe('swarmMemory — small guards on the agent-facing API', () => {
 //     an empty batch and only calls tryWorkerEmbed after ensureWorker returned a transport.
 //   • memoryGraphSample's `degree.get(id) || 0` — an id only reaches that map because an edge
 //     gave it a degree.
-//   • swarmMemory serializeEntry's vector-less arm and ensureHnsw's grew-during-build arm — every
-//     mutation that could produce them bumps buildGen or clears the row map first.
+//   • swarmMemory serializeEntry's vector-less arm — every mutation that could produce it bumps
+//     buildGen or clears the row map first.
 //
 //  NO OBSERVABLE DIFFERENCE:
 //   • bertTokenizer isWhitespace's \p{Zs} arm — every Zs code point is also matched by JS's `\s`,
