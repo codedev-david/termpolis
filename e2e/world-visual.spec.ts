@@ -1312,6 +1312,12 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     // showed the change frames alone satisfy a plain "a frame within 5.5 s" check, so the sleep is waited for first.
     // Not held (a fast GPU), the ring is checked turning at Flat as below.
     const testFrom = await page.evaluate(() => performance.now()) // DIAG-FLAT (never lands)
+    // PROBE-FORCE (never lands, not a gate; LEAD 2026-12-11): the floor's software launch size (1920x1080, SwiftShader, as
+    // lumopolis-floor.spec.ts) at High, so this city's frames cost more than SOFTWARE_LOOP_HOLD_MS and the software pace
+    // holds the loops for real: no hook, no product change. A copy that is not held by the poll's end is a void copy.
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    const forced = await expect.poll(async () => (await look())?.loopsHeld, { timeout: 15_000 }).toBe(true).then(() => true, () => false)
+    console.log(`[probe-force] held at start: ${forced} ${await pace()}`)
     const high = await look()
     console.log(`[world-visual] ring: the pace at the start ${JSON.stringify(high)}`)
     if (high?.loopsHeld) {
@@ -1339,6 +1345,8 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
         expect(probeIn!, `held at High, the probe came ${probeIn} ms after the last frame: ${JSON.stringify(s)}`).toBeLessThanOrEqual(SOFTWARE_LOOP_PROBE_MS + SOFTWARE_LOOP_MAX_MS)
       }
     }
+    // PROBE-FORCE (never lands): back to the spec's size before the Flat check, which is not part of this run's bar.
+    await page.setViewportSize({ width: 1280, height: 800 })
     // The ring turning is checked at Flat, the lowest tier the Quality menu offers, which draws every seal as High does
     // (no tier hides one). The poll waits SOFTWARE_LOOP_MAX_MS ten times over for the next looping frame; it must find
     // the loops going when it starts: held at Flat, the test fails.
