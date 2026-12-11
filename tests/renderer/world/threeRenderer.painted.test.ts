@@ -112,6 +112,39 @@ describe('the renderer: coverage, holdLoops, loopState and setBloom', () => {
     r.dispose()
   })
 
+  it('coverage() on a tier with no composer (Flat): the scene drawn over black, then white, and the shown frame drawn again straight to the canvas, not through a composer', () => {
+    const r = made()
+    r.setTier('flat')
+    h.frames.step()
+    const fake = gpu.renderers[0]
+    fake.autoClear = false
+    const background = sceneOf().background
+    const composed = gpu.composers[0].renders
+    const renders = fake.backgrounds.length
+    gpu.covered = [[1, 1]]
+    const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
+    let current: unknown = null
+    proto.getRenderTarget = vi.fn(() => current)
+    proto.setRenderTarget = vi.fn((t: unknown) => { current = t })
+    let c: Coverage
+    try {
+      c = r.coverage()
+    } finally {
+      delete proto.getRenderTarget
+      delete proto.setRenderTarget
+    }
+    expect(coveredOf(c)).toEqual([c.buffer[0] + 1])
+    expect(fake.backgrounds.slice(renders)).toEqual([
+      { background: 0x000000, autoClear: true },
+      { background: 0xffffff, autoClear: true },
+      { background: (background as { getHex(): number }).getHex(), autoClear: false },
+    ])
+    expect(gpu.composers[0].renders).toBe(composed)
+    expect(sceneOf().background).toBe(background)
+    expect(fake.autoClear).toBe(false)
+    r.dispose()
+  })
+
   it('holds the looping clock, the dust, the opening turn and the camera where they stand, and lets them go on', () => {
     const r = made()
     h.frames.run(20)

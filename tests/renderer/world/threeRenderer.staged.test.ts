@@ -39,7 +39,7 @@ const rich = (): SceneModel => {
 const other = (): SceneModel => ({ ...first(), buildings: [bldg('p', [-4, 0, 0]), bldg('z', [8, 0, -4], { floors: 2, height: 6 })] })
 const BLUEPRINT: Theme = { background: '#061a33', district: '#002244', conduit: '#3366ff', glow: '#66ccff', text: '#ffffff', fogDensity: 0.005 }
 
-type StageOpts = Pick<RendererOptions, 'stageUnits' | 'stageSlice' | 'stageWorld' | 'stageCompiled' | 'quality'>
+type StageOpts = Pick<RendererOptions, 'stageUnits' | 'stageSlice' | 'stageWorld' | 'stageCompiled' | 'quality' | 'lookUnits'>
 /** Reports the host resized (the last renderer made's observer); the host's size is set by resizeHost first. */
 let resized: () => void = () => {}
 /** A renderer at 800 by 600, flat, reduced motion on, with first() drawn and a frame shown (its ResizeObserver only answers `resized`). */
@@ -1162,6 +1162,178 @@ describe("a line's pick reach is on screen, never below LINE_PICK_MIN_PX in any 
     }
     r.dispose()
     expect(r.lineReach()).toBeNull()
+  })
+
+  it("a line picked by the floor, in a pick that yields, aims the shared ray through the click again (a click picked meanwhile aims it elsewhere)", () => {
+    const aimedAt = (units: number | undefined): { calls: number; last: [number, number]; near: { x: number; y: number }; id: string; picked: unknown } => {
+      const r = drawnAt(wide, 800, 600, 6, units === undefined ? {} : { lookUnits: units })
+      const doc = r.canvas.ownerDocument
+      const was = doc.elementFromPoint
+      doc.elementFromPoint = (() => r.canvas) as typeof doc.elementFromPoint
+      const orig = THREE.Raycaster.prototype.setFromCamera
+      const seen: Array<[number, number]> = []
+      const spy = vi.spyOn(THREE.Raycaster.prototype, 'setFromCamera').mockImplementation(function (this: THREE.Raycaster, coords, cam) {
+        seen.push([coords.x, coords.y])
+        return orig.call(this, coords, cam)
+      })
+      try {
+        const reach = r.lineReach()!
+        expect(reach, 'a line has a point only the floor picks').not.toBeNull()
+        seen.length = 0
+        const picked = r.pick(reach.near.x, reach.near.y)
+        const rect = r.canvas.getBoundingClientRect()
+        const ndc: [number, number] = [((reach.near.x - rect.left) / rect.width) * 2 - 1, -((reach.near.y - rect.top) / rect.height) * 2 + 1]
+        expect(seen.length).toBeGreaterThan(0)
+        expect(seen[seen.length - 1][0]).toBeCloseTo(ndc[0], 9)
+        expect(seen[seen.length - 1][1]).toBeCloseTo(ndc[1], 9)
+        return { calls: seen.length, last: seen[seen.length - 1], near: reach.near, id: reach.id, picked }
+      } finally {
+        spy.mockRestore()
+        doc.elementFromPoint = was
+        r.dispose()
+      }
+    }
+    const whole = aimedAt(undefined)
+    expect(whole.picked).toEqual({ kind: 'edge', id: whole.id })
+    // One unit a step: the pick yields between its scans, and aims the ray through the click again after each yield.
+    const sliced = aimedAt(1)
+    expect(sliced.picked).toEqual({ kind: 'edge', id: sliced.id })
+    expect(sliced.calls).toBeGreaterThan(whole.calls)
+  })
+
+  /** Answers the canvas at every point of the pane (nothing over it), as lineReach asks; the way back. */
+  const overCanvas = (r: ThreeRenderer): (() => void) => {
+    const doc = r.canvas.ownerDocument
+    const was = doc.elementFromPoint
+    doc.elementFromPoint = (() => r.canvas) as typeof doc.elementFromPoint
+    return () => { doc.elementFromPoint = was }
+  }
+
+  it('lineReach has nothing to measure in a pane with no size', () => {
+    const r = drawnAt(rich, 800, 600, 0.5)
+    const back = overCanvas(r)
+    try {
+      boxCanvas(r.canvas, 0, 0)
+      expect(r.lineReach()).toBeNull()
+      boxCanvas(r.canvas, 800, 0)
+      expect(r.lineReach()).toBeNull()
+    } finally {
+      back()
+    }
+    r.dispose()
+  })
+
+  it("nearer than the districts tier, lineReach reads the tubes of the buildings' tier, and what it gives there is still the floor alone", () => {
+    let given = 0
+    for (const [name, model] of [['wide', wide], ['rich', rich]] as const) {
+      for (const ratio of [0.2, 0.3, 0.4, 0.5, 0.6]) {
+        const r = drawnAt(model, 800, 600, ratio)
+        const back = overCanvas(r)
+        try {
+          const reach = r.lineReach()
+          if (reach) {
+            given++
+            expect(r.pick(reach.near.x, reach.near.y), `${name} at ${ratio}`).toEqual({ kind: 'edge', id: reach.id })
+            expect(r.pick(reach.far.x, reach.far.y), `${name} at ${ratio}`).toBeNull()
+          }
+        } finally {
+          back()
+        }
+        r.dispose()
+      }
+    }
+    expect(given, 'some view nearer than the districts has such a point').toBeGreaterThan(0)
+  })
+
+  it('a pick object that names a line the world has no record of is no line: neither lineReach nor the floor takes it', () => {
+    const r = drawnAt(wide, 800, 600, 6)
+    const back = overCanvas(r)
+    try {
+      const reach = r.lineReach()!
+      expect(reach, 'a line has a point only the floor picks').not.toBeNull()
+      expect(r.pick(reach.near.x, reach.near.y)).toEqual({ kind: 'edge', id: reach.id })
+      // Its pick tubes now name a line that is not there (an id that sorts before every real one, so lineReach reads it first).
+      worldOf(sceneOf()).traverse((o) => { if (o.userData.edgeId === reach.id) o.userData.edgeId = '!ghost' })
+      expect(r.pick(reach.near.x, reach.near.y), 'the floor leaves the ghost out').toBeNull()
+      const next = r.lineReach()
+      expect(next?.id, 'the lines that are there are read after it').toBeDefined()
+      expect(next?.id).not.toBe('!ghost')
+      expect(next?.id).not.toBe(reach.id)
+    } finally {
+      back()
+    }
+    r.dispose()
+  })
+
+  it('a line wholly beyond the far plane has no point on the screen: lineReach finds none and the floor picks none', () => {
+    const r = drawnAt(wide, 800, 600, 6)
+    const back = overCanvas(r)
+    const cam = cameraOf()
+    const far = cam.far
+    try {
+      const reach = r.lineReach()!
+      expect(reach).not.toBeNull()
+      expect(r.pick(reach.near.x, reach.near.y)).toEqual({ kind: 'edge', id: reach.id })
+      cam.far = cam.near + 0.5
+      cam.updateProjectionMatrix()
+      expect(r.lineReach()).toBeNull()
+      expect(r.pick(reach.near.x, reach.near.y)).toBeNull()
+    } finally {
+      cam.far = far
+      cam.updateProjectionMatrix()
+      back()
+    }
+    r.dispose()
+  })
+
+  it('a line with no length on the screen (its two ends one point) is picked at that point, and gives lineReach no segment to cross', () => {
+    const zero = (): SceneModel => {
+      const m = wide()
+      m.conduits = [...m.conduits, conduit('a0', [300, 6, -200], [300, 6, -200], { ctrl: [300, 6, -200] })]
+      return m
+    }
+    const r = drawnAt(zero, 800, 600, 6)
+    const back = overCanvas(r)
+    try {
+      const pt = r.linePoints('a0')[0]
+      expect(pt, 'the line is drawn at a point').toBeDefined()
+      expect(r.pick(pt.x + 0.5 * LINE_PICK_MIN_PX, pt.y)).toEqual({ kind: 'edge', id: 'a0' })
+      expect(r.pick(pt.x + 3 * LINE_PICK_MIN_PX, pt.y)).not.toEqual({ kind: 'edge', id: 'a0' })
+      // 'a0' is read first by id: it gives nothing, and the lines after it are read.
+      expect(r.lineReach()?.id).not.toBe('a0')
+    } finally {
+      back()
+    }
+    r.dispose()
+  })
+
+  it('whatever a building beside a line, or another line beside it, takes from lineReach, the point it gives is still the floor alone picking that line', () => {
+    // A building near where the first segment lineReach reads begins (a quarter along the line), or a second line beside it.
+    const beside: Array<[string, number, number]> = []
+    for (const x of [140, 146, 152, 158]) for (let dz = -60; dz <= 60; dz += 2) beside.push(['m', x, dz])
+    for (const id of ['e0', 'e3']) for (let dz = -60; dz <= 60; dz += 2) beside.push([id, 0, dz])
+    let given = 0
+    for (const [id, x, dz] of beside) {
+      const r = drawnAt(() => {
+        const m = wide()
+        if (id === 'm') m.buildings = [...m.buildings, bldg('m', [x, 0, 2 + dz], { floors: 1, height: 4 })]
+        else m.conduits = [...m.conduits, conduit(id, [-6, 9, dz], [600, 6, 4 + dz])]
+        return m
+      }, 800, 600, 6)
+      const back = overCanvas(r)
+      try {
+        const reach = r.lineReach()
+        if (reach) {
+          given++
+          expect(r.pick(reach.near.x, reach.near.y), `${id} at ${x}, ${dz}`).toEqual({ kind: 'edge', id: reach.id })
+          expect(r.pick(reach.far.x, reach.far.y), `${id} at ${x}, ${dz}`).toBeNull()
+        }
+      } finally {
+        back()
+      }
+      r.dispose()
+    }
+    expect(given).toBeGreaterThan(0)
   })
 
   it('a click further than the floor from every line, over open ground, picks nothing (the floor is a floor, not a wider net)', () => {
