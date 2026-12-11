@@ -889,9 +889,9 @@ describe('threeRenderer labels', () => {
   })
 })
 
-// OF-35: at a quality-ladder rung that caps the names (rung 2 and 3), the hovered and selected parts' names, the lit
+// OF-35: at a quality-ladder rung that caps the names (rung 2, 3 and 4), the hovered and selected parts' names, the lit
 // (focused) ones and every line's with all asked for stay; of the rest (district and process names, the budgeted
-// building names) only the LABEL_KEEP_NEAREST nearest the camera.
+// building names) only the LABEL_KEEP_NEAREST nearest the camera at rungs 2 and 3, none at rung 4.
 describe('threeRenderer labels: the quality ladder\'s cap (OF-35)', () => {
   const n = 20
   const model = (): SceneModel => ({
@@ -941,6 +941,36 @@ describe('threeRenderer labels: the quality ladder\'s cap (OF-35)', () => {
     r.setSelected(null)
     r.setHovered(null)
     r.setLadder(false) // a tier the person chose: rung 0, every name the budget gives
+    h.frames.run(4)
+    expect(names().sort()).toEqual([...full].sort())
+    r.dispose()
+  })
+  it('at rung 4 keeps only the kept names: none of the nearest, the selected and hovered ones however far', () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, quality: 'auto', ladder: true })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(model(), text(), false)
+    h.frames.run(8)
+    atRatio(r, h.frames, 0.65)
+    h.frames.run(4)
+    const full = names()
+    expect(full.length).toBeGreaterThan(LABEL_KEEP_NEAREST + 1)
+    h.frames.run(48, 100) // slow frames: rungs 1, 2, 3, then 4
+    expect(r.drawnCounts().perf.rung).toBe(4)
+    expect(names()).toEqual([]) // nothing hovered, selected or lit: no name on the canvas
+    cameraOf().getWorldPosition(camAt)
+    const byDist = full.filter((x) => x.startsWith('N')).sort((a, b) => distOf(a) - distOf(b))
+    // The nearest name and the farthest: only the selected and hovered parts' show.
+    const [sel, hov] = [byDist[0].slice(1), byDist[byDist.length - 1].slice(1)]
+    r.setSelected(`n${sel}`)
+    r.setHovered(`n${hov}`)
+    h.frames.step(100)
+    expect(shown('bldg').sort()).toEqual([`N${sel}`, `N${hov}`].sort())
+    expect(shown('district')).toEqual([])
+    r.setHovered(null)
+    h.frames.step(100)
+    expect(shown('bldg')).toEqual([`N${sel}`])
+    r.setSelected(null)
+    r.setLadder(false) // rung 0: every name the budget gives again
     h.frames.run(4)
     expect(names().sort()).toEqual([...full].sort())
     r.dispose()

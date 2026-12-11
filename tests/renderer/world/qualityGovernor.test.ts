@@ -247,13 +247,15 @@ describe('quality ladder (OF-35)', () => {
     return seen
   }
 
-  test('the rungs: today\'s look, then a pixel ratio of 0.75, then 0.5 with the label cap, then half the fog too', () => {
+  test('the rungs: today\'s look, then a pixel ratio of 0.75, then 0.5 with the label cap, then half the fog too, then 0.35 with only the kept names and no fog', () => {
     expect(RUNG_LOOK).toEqual([
-      { ratio: 1, labelCap: false, halfFog: false },
-      { ratio: 0.75, labelCap: false, halfFog: false },
-      { ratio: 0.5, labelCap: true, halfFog: false },
-      { ratio: 0.5, labelCap: true, halfFog: true },
+      { ratio: 1, labelNearest: null, fog: 1 },
+      { ratio: 0.75, labelNearest: null, fog: 1 },
+      { ratio: 0.5, labelNearest: LABEL_KEEP_NEAREST, fog: 1 },
+      { ratio: 0.5, labelNearest: LABEL_KEEP_NEAREST, fog: 0.5 },
+      { ratio: 0.35, labelNearest: 0, fog: 0 },
     ])
+    expect(LABEL_KEEP_NEAREST).toBe(10)
     expect([LADDER_SPAN_MS, LADDER_DOWN_P95_MS, LADDER_UP_P95_MS, LADDER_UP_HOLD_MS]).toEqual([1000, 80, 40, 5000])
   })
 
@@ -272,6 +274,14 @@ describe('quality ladder (OF-35)', () => {
     // A new span at the new rung: the frames drawn at rung 0 are not judged again.
     expect(run(l, Array(12).fill(81))).toEqual([])
     expect(l.frame(81)).toBe(2)
+  })
+
+  test('steps down to rung 4, the last, and no further', () => {
+    const l = createLadder(2)
+    expect(run(l, Array(13).fill(81))).toEqual([3])
+    expect(run(l, Array(13).fill(81))).toEqual([4])
+    expect(run(l, Array(200).fill(300))).toEqual([])
+    expect(l.rung()).toBe(4)
   })
 
   test('a p95 at the bar exactly is not over it; one slow frame in a span of more than twenty is not a p95 over it', () => {
@@ -295,7 +305,7 @@ describe('quality ladder (OF-35)', () => {
   })
 
   test('hysteresis: frames between the two bars change nothing, however long', () => {
-    for (const start of [0, 1, 2, 3] as Rung[]) {
+    for (const start of [0, 1, 2, 3, 4] as Rung[]) {
       const l = createLadder(start)
       expect(run(l, Array(3000).fill(60))).toEqual([])
       expect(run(l, Array(3000).fill(LADDER_UP_P95_MS))).toEqual([]) // at the up bar is not under it
@@ -311,12 +321,12 @@ describe('quality ladder (OF-35)', () => {
   })
 
   test('no oscillation: a machine fast enough for a rung settles there and never moves again', () => {
-    // The EPYC 7763 floor of diag 2, roughly: 150 ms at rung 0, 120 at 1, 85 at 2, 70 at 3.
+    // The EPYC 7763 floor of diag 2 and the OF-35 proof, roughly: 150 ms at rung 0, 120 at 1, 110 at 2, 100 at 3, 70 at 4.
     const epyc = createLadder(startRung(true))
-    expect(machine(epyc, (r) => [150, 120, 85, 70][r], 120)).toEqual([3])
+    expect(machine(epyc, (r) => [150, 120, 110, 100, 70][r], 120)).toEqual([3, 4])
     // A runner that rung 2 suits: from software's start it stays at 2.
     const xeon = createLadder(startRung(true))
-    expect(machine(xeon, (r) => [100, 70, 50, 45][r], 120)).toEqual([])
+    expect(machine(xeon, (r) => [100, 70, 50, 45, 40][r], 120)).toEqual([])
     // A GPU: rung 0 and nothing else.
     const gpu = createLadder(startRung(false))
     expect(machine(gpu, () => 16.7, 120)).toEqual([])
@@ -325,27 +335,27 @@ describe('quality ladder (OF-35)', () => {
   test('no oscillation: a machine whose rungs straddle the band (fast at one, slow at the next) settles after LADDER_LOCKOUT_DROPS tries', () => {
     // Rung 1 is over the down bar, rung 2 under the up bar: each rise drops again a second later.
     const l = createLadder(2)
-    const seen = machine(l, (r) => [200, 90, 30, 25][r], 600)
+    const seen = machine(l, (r) => [200, 90, 30, 25, 20][r], 600)
     expect(LADDER_LOCKOUT_DROPS).toBe(2)
     expect(seen).toEqual([1, 2, 1, 2])
     expect(l.rung()).toBe(2)
-    expect(machine(l, (r) => [200, 90, 30, 25][r], 600)).toEqual([])
+    expect(machine(l, (r) => [200, 90, 30, 25, 20][r], 600)).toEqual([])
   })
 
   test('no oscillation: any frame times change the rung a bounded number of times', () => {
     let seed = 7
     const rnd = (): number => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648)
     for (let k = 0; k < 200; k++) {
-      const l = createLadder(Math.floor(rnd() * 4) as Rung)
+      const l = createLadder(Math.floor(rnd() * 5) as Rung)
       const gaps = Array.from({ length: 20000 }, () => (rnd() < 0.5 ? 10 + rnd() * 30 : 60 + rnd() * 120))
       // Each rung is dropped from at most LADDER_LOCKOUT_DROPS times (a rise into it is barred after), and a rise
-      // needs a rung below it: 3 rungs x 2 drops, as many rises again, and the 2 rises a start at rung 2 or 3 has.
-      expect(run(l, gaps).length).toBeLessThanOrEqual(3 * LADDER_LOCKOUT_DROPS * 2 + 3)
+      // needs a rung below it: 4 rungs x 2 drops, as many rises again, and the 4 rises a start at rung 4 has.
+      expect(run(l, gaps).length).toBeLessThanOrEqual(4 * LADDER_LOCKOUT_DROPS * 2 + 4)
     }
   })
 
   test('the lockout is one session\'s: a new ladder (each viewer makes its own) and a reset climb a rung the last one was barred from', () => {
-    const straddle = (r: Rung): number => [200, 90, 30, 25][r]
+    const straddle = (r: Rung): number => [200, 90, 30, 25, 20][r]
     const l = createLadder(2)
     expect(machine(l, straddle, 600)).toEqual([1, 2, 1, 2])
     expect(machine(l, straddle, 600)).toEqual([]) // barred from rung 1 for the rest of this session

@@ -47,7 +47,7 @@ import { edgeSummary } from '../src/shared/world/edgeText'
 import type { WorldDoc } from '../src/shared/world/types'
 import { conduitStyle } from '../src/renderer/src/world/engine/sceneModel'
 import { SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_PROBE_MS } from '../src/renderer/src/world/engine/viewMath'
-import { LADDER_DOWN_P95_MS, LADDER_UP_P95_MS, SOFTWARE_START_RUNG } from '../src/renderer/src/world/engine/qualityGovernor'
+import { LADDER_DOWN_P95_MS, LADDER_UP_P95_MS, RUNG_LOOK, SOFTWARE_START_RUNG } from '../src/renderer/src/world/engine/qualityGovernor'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles, waitArrived, waitWebglAnswer } from './helpers/world'
 import { regroupFiles, sameMovesFiles } from './helpers/regroupFixtures'
@@ -1626,7 +1626,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     await expect(off).toHaveAttribute('aria-pressed', 'false')
     await closeMore(page)
   })
-  test('the quality ladder\'s rungs 2 and 3 (OF-35) keep the names readable, the selected and hovered buildings named, and the canvas drawn at its shape', async () => {
+  test('the quality ladder\'s rungs 2, 3 and 4 (OF-35) keep the names readable, the selected and hovered buildings named, and the canvas drawn at its shape', async () => {
     test.setTimeout(300_000)
     type At = { rung: number; tier: string; p95: number }
     const at = (): Promise<At> => page.evaluate(() => {
@@ -1668,7 +1668,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
         return { names, buffer: [cv.width, cv.height], box: [c.width, c.height], dpr: window.devicePixelRatio }
       })
     /** Selects `sel`, hovers another building with the bare canvas under it, and checks and shoots the view at `rung`. */
-    const shoot = async (rung: 2 | 3): Promise<void> => {
+    const shoot = async (rung: 2 | 3 | 4): Promise<void> => {
       await page.mouse.move(2, 400)
       await page.evaluate((part) => (window as unknown as { __termpolis_world: { apply(a: { type: 'openCard'; id: string }): Promise<void> } }).__termpolis_world.apply({ type: 'openCard', id: part }), sel)
       await expect(card()).toBeVisible()
@@ -1694,11 +1694,32 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       expect(m.mean - m.bgY, `rung ${rung}: the canvas is too dark (mean ${m.mean.toFixed(1)})`).toBeGreaterThan(MIN_MEAN_OVER_BACKGROUND)
       expect(m.lit, `rung ${rung}: too few pixels stand out from the background`).toBeGreaterThan(MIN_LIT_FRACTION)
       // Not stretched: the buffer has the box's shape (each side rounded on its own, half a pixel each), and it is the
-      // rung's half pixel ratio at most, so the lower resolution is what is drawn.
+      // rung's share of the pixel ratio at most (0.5 at rungs 2 and 3, 0.35 at 4), so the lower resolution is what is drawn.
       const [bw, bh] = seen.buffer
       const [cw, ch] = seen.box
+      const share = RUNG_LOOK[rung].ratio
       expect(Math.abs(bw - (bh * cw) / ch), `rung ${rung}: the buffer ${bw}x${bh} has not the box's ${cw}x${ch} shape`).toBeLessThanOrEqual(0.5 + (0.5 * cw) / ch + 0.01)
-      expect(bw, `rung ${rung}: the buffer ${bw} wide is over half the box's ${cw} at ${seen.dpr}`).toBeLessThanOrEqual(Math.ceil(cw * seen.dpr * 0.5) + 1)
+      expect(bw, `rung ${rung}: the buffer ${bw} wide is over ${share} of the box's ${cw} at ${seen.dpr}`).toBeLessThanOrEqual(Math.ceil(cw * seen.dpr * share) + 1)
+    }
+    /**
+     * Frames over the down bar while the camera moves (a held view sleeps, and a sleep breaks the ladder's count),
+     * until the ladder steps down to `rung` on them; then frames between the bars again, held there, and at rest.
+     */
+    const stepDownTo = async (rung: 3 | 4): Promise<void> => {
+      await page.mouse.move(2, 400)
+      await page.locator('[data-testid="world-canvas-host"]').focus()
+      await floor(SLOW_MS)
+      let r = (await at()).rung
+      for (let i = 0; i < 10 && r !== rung; i++) {
+        const key = i % 2 ? 'a' : 'd'
+        await page.keyboard.down(key)
+        await expect.poll(async () => (await at()).rung, { timeout: 3000 }).toBe(rung).catch(() => undefined)
+        await page.keyboard.up(key)
+        r = (await at()).rung
+      }
+      await floor(HOLD_MS)
+      expect(r, `the ladder never stepped down to rung ${rung} on frames of ${SLOW_MS} ms: ${JSON.stringify(await at())}`).toBe(rung)
+      await waitForRest(page)
     }
     try {
       await toOverview()
@@ -1707,23 +1728,16 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       // Drawn in software (SwiftShader), Auto's ladder starts at SOFTWARE_START_RUNG: rung 2.
       await expect.poll(async () => (await at()).rung, { timeout: 10_000 }).toBe(SOFTWARE_START_RUNG)
       await shoot(2)
-      // Rung 3: frames over the down bar while the camera moves (a held view sleeps, and a sleep breaks the ladder's
-      // count), until the ladder steps down on them.
-      await page.mouse.move(2, 400)
-      await page.locator('[data-testid="world-canvas-host"]').focus()
-      await floor(SLOW_MS)
-      let r = (await at()).rung
-      for (let i = 0; i < 10 && r !== 3; i++) {
-        const key = i % 2 ? 'a' : 'd'
-        await page.keyboard.down(key)
-        await expect.poll(async () => (await at()).rung, { timeout: 3000 }).toBe(3).catch(() => undefined)
-        await page.keyboard.up(key)
-        r = (await at()).rung
-      }
-      expect(r, `the ladder never stepped down to rung 3 on frames of ${SLOW_MS} ms: ${JSON.stringify(await at())}`).toBe(3)
-      await floor(HOLD_MS)
-      await waitForRest(page)
+      await stepDownTo(3)
       await shoot(3)
+      await stepDownTo(4)
+      await shoot(4)
+      // Rung 4 keeps only the kept names on the canvas (none of the nearest): with no card open, nothing hovered and
+      // nothing lit, no building is named there.
+      await toOverview()
+      const bare = await shownNames()
+      expect((await at()).rung, 'rung 4 left before its bare view was read').toBe(4)
+      expect(bare.names.map((n) => n.text), 'rung 4: a building is named on the canvas with nothing selected, hovered or lit').toEqual([])
     } finally {
       await floor(0)
       await page.mouse.move(2, 400)
