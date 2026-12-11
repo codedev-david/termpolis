@@ -251,7 +251,9 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
     await page.waitForTimeout(500)
     await run(page, 'echo late_echo_$((6*7))')
     await expect.poll(() => terminalText(page, id), { message: 'the typed line and its output', timeout: 20_000 }).toContain('late_echo_42')
-    expect(await terminalText(page, id), 'the typed characters echoed').toContain('echo late_echo_$((6*7))')
+    // Logical lines: a long prompt (a macOS runner's hostname) wraps the typed line across a row break, which the
+    // row-joined text splits with a newline (OF34F3).
+    expect((await terminalLines(page, id)).join('\n'), 'the typed characters echoed').toContain('echo late_echo_$((6*7))')
 
     expect(await probeWorkers(page), 'no second probe: nothing was lost and asked again').toBe(1)
     expect(await glPanes(page)).toEqual([id])
