@@ -36,7 +36,7 @@ import {
   consolidationCandidates, consolidationSimOf,
   memoryPatchProjects, memoryLessons, memoryPruneCodePath, warmProbeEmbeddings, compactSelfShard,
   weaveCandidates, weaveNeighbours, backfillCodeRefs, symbolHistory, memoryArchive, searchArchive,
-  memoryForget, memoryBackfillVectors, memoryScrubStats,
+  memoryForget, memoryBackfillVectors, memoryScrubStats, setDeferredEmbeds,
   getSyncStatus, setSyncDir, reloadMemoryFromSync, setSyncPassphrase, disableSyncEncryption,
   enableLocalEncryption, disableEncryption,
   persistMemoryIndex, vectorRamStats, setVectorQuantization,
@@ -55,7 +55,8 @@ import { routerClassify, routerLearn, routerWarm } from './routerModel'
 // v1.63: search reranking — the cross-encoder runs on a worker_thread this process spawns (rerankWorker.ts).
 import { setRerankEnabled, prewarmRerank, setRerankWorkerSpawner, rerankEnabled, getRerankBatchScorer } from './crossEncoderRerank'
 import { createRerankWorkerTransport } from './rerankWorker'
-import { setWorkerSpawner, runAsBackgroundEmbeds } from './localEmbedder'
+import { setWorkerSpawner, runAsBackgroundEmbeds, deferBackgroundEmbeds } from './localEmbedder'
+import { noteTyping } from './typingQuiet'
 import { createWorkerTransport } from './embedWorker'
 import { offMainFiles } from './offMainFiles'
 import { of25Wrap, of25Now, of25Stamps, of32Open } from './of25Stamp'
@@ -116,7 +117,12 @@ export interface HostCancelMsg {
 export interface HostDrainMsg {
   kind: 'drain'
 }
-export type HostRequest = HostInitMsg | HostCallMsg | HostCancelMsg | HostDrainMsg
+/** OF-25: someone typed in a terminal (main sends this at most 4 times a second). A queued background embed running now
+ *  is stopped and queued again, and the next one waits for 500 ms without a key. No reply. */
+export interface HostTypingMsg {
+  kind: 'typing'
+}
+export type HostRequest = HostInitMsg | HostCallMsg | HostCancelMsg | HostDrainMsg | HostTypingMsg
 
 export interface HostReadyMsg { kind: 'ready'; pid: number; entries: number }
 export interface HostInitErrorMsg { kind: 'init-error'; error: SerializedError }
@@ -526,6 +532,7 @@ async function handleMessageOf25(msg: HostRequest): Promise<HostResponse | null>
     try { return await call } finally { running.delete(call) }
   }
   if (msg.kind === 'cancel') { handleCancel(msg); return null }
+  if (msg.kind === 'typing') { noteTyping(); deferBackgroundEmbeds(); return null }
   if (msg.kind === 'drain') return await handleDrain()
   return null
 }
@@ -597,6 +604,9 @@ if (parentPort) {
   // every call behind it, and an Ask arriving during it ran past its 10 s budget and answered without the project's memory
   // (world-responsive t3). The worker falls back to this thread if it cannot start or fails, as in main.
   setWorkerSpawner(() => createWorkerTransport(), { backgroundOnly: true })
+  // OF-25: and a background write is persisted before its vector, which is embedded later on that worker while nobody
+  // types (main's typing pulses stop one in flight). Set before init: the load queues the vectors a crash left unwritten.
+  setDeferredEmbeds(true)
   // Electron 37 stopped ending a utility process on an unhandled rejection: it only warns now.
   // The parent restarts this child when it dies and falls back when it keeps dying, which assumes
   // a child in an unknown state goes away. So it still does. Inside this block, not at the top:

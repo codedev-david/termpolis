@@ -20,6 +20,7 @@ import {
 } from '../../src/main/memoryHost'
 import {
   startMemoryHost, setMemoryHostSpawner, _resetMemoryClientForTests, memorySearch, memoryList, memoryWrite,
+  memoryTypingPulse,
   type MemoryHostTransport,
 } from '../../src/main/memoryClient'
 import {
@@ -27,7 +28,8 @@ import {
 } from '../../src/main/swarmMemory'
 import { __setHostPriorityDepsForTests } from '../../src/main/hostPriority'
 import { LANE_LINGER_MS, BACKGROUND_MAX_WAIT_MS } from '../../src/main/hostLane'
-import { inBackgroundEmbeds } from '../../src/main/localEmbedder'
+import { inBackgroundEmbeds, setWorkerSpawner, embedBatch, runAsDeferrableEmbeds, EmbedDeferred, _resetEmbedderForTests } from '../../src/main/localEmbedder'
+import { msSinceTyping, resetTypingQuiet, noteTyping, setTypingPulse } from '../../src/main/typingQuiet'
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
 
@@ -537,5 +539,54 @@ describe('memory client: cancel in process (no host)', () => {
 
   it('initSwarmMemory is the only init here (control: the store answered from this suite\'s folder)', () => {
     expect(() => initSwarmMemory(tmp)).not.toThrow()
+  })
+})
+
+describe('OF-25: the typing pulse, main to host', () => {
+  afterEach(() => { setWorkerSpawner(null); _resetEmbedderForTests(); resetTypingQuiet(); setTypingPulse(null) })
+
+  it('the host notes the key and stops a queued background embed running on the worker; the message is never answered', async () => {
+    resetTypingQuiet()
+    let disposed = 0
+    let answer: ((v: number[] | null) => void) | null = null
+    setWorkerSpawner(() => ({
+      embed: () => new Promise<number[] | null>((r) => { answer = r }),
+      dispose: () => { disposed++; setTimeout(() => answer?.(null), 0) },
+    }), { backgroundOnly: true })
+    const p = runAsDeferrableEmbeds(500, () => embedBatch(['a queued passage']))
+    await tick(); await tick()
+    expect(answer).not.toBeNull() // on the worker now
+    expect(await handleMessage({ kind: 'typing' })).toBeNull()
+    expect(msSinceTyping()).toBeLessThan(1_000)
+    expect(disposed).toBe(1)
+    await expect(p).rejects.toBeInstanceOf(EmbedDeferred)
+  })
+
+  it('a pulse with nothing deferrable on the worker only notes the key', async () => {
+    resetTypingQuiet()
+    expect(await handleMessage({ kind: 'typing' })).toBeNull()
+    expect(msSinceTyping()).toBeLessThan(1_000)
+  })
+
+  it('main posts the pulse to a running host, through noteTyping at most 4 times a second', async () => {
+    const f = await startFake()
+    setTypingPulse(() => memoryTypingPulse())
+    const t0 = Date.now()
+    for (let i = 0; i < 10; i++) noteTyping(t0 + i * 50) // 10 keys over 450 ms: pulses at the keys of 0 and 250 ms
+    expect(f.posted.filter((m) => m.kind === 'typing')).toHaveLength(2)
+  })
+
+  it('no host (in process, or not started): the pulse posts nothing; a host that throws on post does not break typing', async () => {
+    expect(() => memoryTypingPulse()).not.toThrow() // not started
+    const f = await startFake()
+    const post = vi.spyOn(f.transport, 'postMessage').mockImplementation(() => { throw new Error('gone') })
+    expect(() => memoryTypingPulse()).not.toThrow()
+    expect(post).toHaveBeenCalledWith({ kind: 'typing' })
+    _resetMemoryClientForTests()
+    setMemoryHostSpawner(() => { throw new Error('no fork here') })
+    expect(await startMemoryHost({ userDataPath: tmp, syncDir: null })).toBe('inproc')
+    post.mockClear()
+    memoryTypingPulse()
+    expect(post).not.toHaveBeenCalled()
   })
 })

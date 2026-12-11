@@ -2,9 +2,9 @@
 // store of a number); the waiting is done by background work, under a cap so a busy line never starves it.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { QUIET_MAX_WAIT_MS, QUIET_MS, msSinceTyping, noteTyping, resetTypingQuiet, typingGateStats, whenTypingQuiet } from '../../src/main/typingQuiet'
+import { QUIET_MAX_WAIT_MS, QUIET_MS, PULSE_MIN_GAP_MS, msSinceTyping, noteTyping, resetTypingQuiet, setTypingPulse, typingGateStats, whenTypingQuiet } from '../../src/main/typingQuiet'
 
-beforeEach(() => { resetTypingQuiet() })
+beforeEach(() => { resetTypingQuiet(); setTypingPulse(null) })
 
 /** A virtual clock whose sleep advances it, so a wait costs no real time. */
 function clock(start = 1_000_000) {
@@ -109,5 +109,48 @@ describe('whenTypingQuiet', () => {
     const r = await whenTypingQuiet({ now: k.now, sleep: k.sleep })
     expect(r.capped).toBe(true)
     expect(r.waitedMs).toBeLessThan(QUIET_MAX_WAIT_MS + QUIET_MS + 1)
+  })
+})
+
+describe('the typing pulse (OF-25: tells the memory host someone is typing, at most 4 times a second)', () => {
+  it('fires on the first key, then only on a key at least 250 ms after the last pulse: 4 a second at most', () => {
+    const pulses: number[] = []
+    setTypingPulse((at) => { pulses.push(at) })
+    expect(PULSE_MIN_GAP_MS).toBe(250)
+    // 10 seconds of typing, one key every 10 ms (100 keys a second).
+    for (let t = 0; t <= 10_000; t += 10) noteTyping(1_000_000 + t)
+    expect(pulses[0]).toBe(1_000_000)
+    expect(pulses.length).toBe(41) // 0, 250, 500, ... 10000
+    for (let i = 1; i < pulses.length; i++) expect(pulses[i] - pulses[i - 1]).toBeGreaterThanOrEqual(250)
+    // Never more than 4 in any 1-second window after the first.
+    for (const p of pulses) expect(pulses.filter((q) => q >= p && q < p + 1000).length).toBeLessThanOrEqual(4)
+  })
+
+  it('a key after a pause pulses at once; keys between pulses still move the quiet clock', () => {
+    const pulses: number[] = []
+    setTypingPulse((at) => { pulses.push(at) })
+    noteTyping(5_000)
+    noteTyping(5_100)
+    expect(pulses).toEqual([5_000])
+    expect(msSinceTyping(5_100)).toBe(0) // the key that did not pulse still counts as typing
+    noteTyping(9_000)
+    expect(pulses).toEqual([5_000, 9_000])
+  })
+
+  it('with no sink set, or a sink that throws, noteTyping still records the key and never throws', () => {
+    noteTyping(1_000)
+    expect(msSinceTyping(1_000)).toBe(0)
+    setTypingPulse(() => { throw new Error('host gone') })
+    expect(() => noteTyping(2_000)).not.toThrow()
+    expect(msSinceTyping(2_000)).toBe(0)
+  })
+
+  it('resetTypingQuiet forgets the last pulse, so the next key pulses', () => {
+    const pulses: number[] = []
+    setTypingPulse((at) => { pulses.push(at) })
+    noteTyping(1_000)
+    resetTypingQuiet()
+    noteTyping(1_010)
+    expect(pulses).toEqual([1_000, 1_010])
   })
 })

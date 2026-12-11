@@ -6,7 +6,8 @@ import { forEachShardLine, MAX_SINGLE_STRING_BYTES } from './fileLines' // byte-
 import { recordSwarmError } from './telemetry'
 import { recordAnomaly } from './memoryAnomalyLog'
 import { normalizeNewlines } from './lineEndings'
-import { embedText, EMBED_DIM, isEmbedderReady } from './localEmbedder'
+import { embedText, EMBED_DIM, isEmbedderReady, inBackgroundEmbeds, runAsDeferrableEmbeds } from './localEmbedder'
+import { whenTypingQuiet } from './typingQuiet'
 import { deriveKey, newSalt, encryptLine, decryptLine, isEncryptedLine } from './memoryCrypto'
 import { VectorStore } from './vectorStore'
 import { LexicalIndex } from './lexicalIndex'
@@ -537,6 +538,7 @@ type ShardLineClass =
   | { t: 'reinforce'; deltas: Array<{ id: string; used: number; ts: number }> }
   | { t: 'patch'; hash: string; project: string; projectKey?: string } // F30: persisted project backfill
   | { t: 'codeRefsPatch'; id: string; codeRefs: CodeRef[] } // v1.23 C4: persisted bridge backfill by id
+  | { t: 'embPatch'; id: string; emb: string } // OF-25: the vector of a background write, embedded after it was persisted
   | { t: 'locked' }   // encrypted line we couldn't decrypt (need passphrase)
   | { t: 'corrupt' }  // unparseable bytes (torn write / bit-rot / bad merge) — counted, not silent
   | { t: 'skip' }     // blank / valid-JSON-but-not-a-record
@@ -553,7 +555,7 @@ function classifyShardLine(line: string): ShardLineClass {
     if (dec === null) return { t: 'locked' } // no key / wrong key → can't read this entry
     plain = dec
   }
-  let obj: { id?: unknown; content?: unknown; deleted?: unknown; deletedHash?: unknown; clearedBefore?: unknown; clearedIds?: unknown; reinforce?: unknown; patch?: unknown; codeRefsPatch?: unknown }
+  let obj: { id?: unknown; content?: unknown; deleted?: unknown; deletedHash?: unknown; clearedBefore?: unknown; clearedIds?: unknown; reinforce?: unknown; patch?: unknown; codeRefsPatch?: unknown; embPatch?: unknown }
   try { obj = JSON.parse(plain) } catch { return { t: 'corrupt' } } // F28: a genuine parse failure is corruption, not noise
   if (!obj || typeof obj !== 'object') return { t: 'skip' }
   if (typeof obj.deleted === 'string') return { t: 'delete', id: obj.deleted }
@@ -563,6 +565,11 @@ function classifyShardLine(line: string): ShardLineClass {
     if (typeof p.id === 'string' && Array.isArray(p.codeRefs)) {
       return { t: 'codeRefsPatch', id: p.id, codeRefs: p.codeRefs as CodeRef[] }
     }
+    return { t: 'skip' }
+  }
+  if (obj.embPatch && typeof obj.embPatch === 'object') {
+    const p = obj.embPatch as { id?: unknown; emb?: unknown }
+    if (typeof p.id === 'string' && typeof p.emb === 'string' && p.emb.length > 0) return { t: 'embPatch', id: p.id, emb: p.emb }
     return { t: 'skip' }
   }
   if (obj.patch && typeof obj.patch === 'object') {
@@ -611,6 +618,7 @@ function reloadFrom__of25(paths: string[]): void {
 }
 
 function reloadFromImpl(paths: string[]): void {
+  dropEmbedQueue() // OF-25: the queue holds entries of the window being replaced
   entries.length = 0
   seenHashes.clear()
   // reloadFrom() only runs when the shard file EXISTS, so on a fresh store these would keep the
@@ -635,6 +643,7 @@ function reloadFromImpl(paths: string[]): void {
   const adds: MemoryEntry[] = []
   const patches: Array<{ hash: string; project: string; projectKey?: string }> = [] // F30
   const codeRefsPatches: Array<{ id: string; codeRefs: CodeRef[] }> = [] // v1.23 C4 bridge backfill
+  const embPatches: Array<{ id: string; emb: string }> = [] // OF-25 deferred vectors
   const ownAddIds = new Set<string>()      // adds that came from THIS device's own shard
   let ownLineCount = 0 // lines physically in OUR shard, counted as we already walk them
   const ownVulnerable = new Set<string>()  // own adds appearing BEFORE an own clear line (pre-clear → epoch-droppable)
@@ -692,6 +701,9 @@ function reloadFromImpl(paths: string[]): void {
           break
         case 'codeRefsPatch':
           codeRefsPatches.push({ id: c.id, codeRefs: c.codeRefs })
+          break
+        case 'embPatch':
+          embPatches.push({ id: c.id, emb: c.emb })
           break
         case 'locked':
           lockedShards = true
@@ -782,6 +794,16 @@ function reloadFromImpl(paths: string[]): void {
       if (e && (!e.codeRefs || e.codeRefs.length === 0)) e.codeRefs = p.codeRefs
     }
   }
+  // OF-25: a deferred vector joins its entry before the packed store is built. It never replaces a vector the entry
+  // already has (an add written with one, or an earlier patch), and one for an entry not in the window is dropped.
+  if (embPatches.length > 0) {
+    const byId = new Map<string, MemoryEntry>()
+    for (const e of entries) byId.set(e.id, e)
+    for (const p of embPatches) {
+      const e = byId.get(p.id)
+      if (e && !e.emb && !e.embedding) e.emb = p.emb
+    }
+  }
   rebuildVectorIndex()
   // BB13: replay usage deltas now that the final entry/tombstone/clear state is known —
   // skip tombstoned ids, anything at/before the clear epoch, and ids not in the window.
@@ -807,6 +829,8 @@ function reloadFromImpl(paths: string[]): void {
   if (corruptLinesSkipped > 0) recordAnomaly('corrupt-lines', `${corruptLinesSkipped} unparseable shard line(s) skipped on reload`)
   if (unreadableShards.length > 0) recordAnomaly('unreadable-shard', `${unreadableShards.length} shard file(s) could not be read on reload — their memories are NOT loaded`)
   bumpSearchGen() // Wave2: a reload can add/drop entries (peer sync) — don't serve stale cached results
+  // OF-25: a background write whose vector never landed (the app quit or crashed first) is embedded now, when quiet.
+  if (deferEmbeds) memoryBackfillVectors()
 }
 
 // v1.26: an at-rest key handed in by the CALLER, already unwrapped. The memory store now runs in
@@ -996,6 +1020,10 @@ export function _resetForTests(): Promise<void> {
   maxEntries = DEFAULT_MAX_ENTRIES
   embeddingsAvailable = null
   embedOverride = null
+  dropEmbedQueue()
+  deferEmbeds = false
+  deferStats.kills = 0
+  deferStats.landed = 0
   scrubFn = null
   scrubbedWrites = 0
   secretsRedacted = 0
@@ -1596,11 +1624,16 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
     hash: effectiveHash,
   }
 
+  // OF-25: in the memory host, a background-lane write (ingest, notes, reflection, code index: nobody waits on its vector) is
+  // persisted at once without one; the vector is embedded later, while nobody types, and lands as an embPatch line.
+  const deferVector = deferEmbeds && inBackgroundEmbeds() && embeddingsAvailable !== false
   // Opportunistic embedding — swallow any failure silently
-  try {
-    const emb = await embed(content, false)
-    if (emb) entry.embedding = emb
-  } catch { /* ignore */ }
+  if (!deferVector) {
+    try {
+      const emb = await embed(content, false)
+      if (emb) entry.embedding = emb
+    } catch { /* ignore */ }
+  }
 
   // F17: the dedup check above ran BEFORE the embed await yielded the event loop, so a
   // concurrent write of identical content could have interleaved. Re-check now (no await
@@ -1638,41 +1671,47 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
   if (orphans > 0 && orphans / vectorStore.size > 0.45 && !hnswBuilding) compactVectorStore()
 
   bumpSearchGen() // a new entry invalidates cached searches
+  if (deferVector) enqueueVector(stored)
   // WP-E: audit what the brain stored (secret-redacted preview; full content stays only in the store). No preview for a
   // row the product holds back from agents (a candidate lesson) or promises to take out whole (an imported note): the
   // audit file is plain text and would keep their words after the row is gone.
   if (durable) auditMemory({ event: 'write', id: stored.id, kind: stored.kind, agentId: stored.agentId, preview: isCandidate(stored) || isClaudeNote(stored) ? '' : redactPreview(stored.content) })
 
-  // Knowledge graph: auto-link a curated memory to its nearest neighbours so the
-  // graph grows passively as you work. High-value kinds only (transcript/code
-  // chunks would flood it; the agent can still link anything via memory_link).
-  if (AUTO_LINK_KINDS.has(kind) && entry.embedding) {
-    try {
-      // Side-effect-free neighbour lookup: reuse the embedding we just computed and
-      // scan the packed store directly, so growing the graph never kicks an HNSW
-      // (re)build or a disk-persist — those stay owned by memorySearch alone.
-      for (const n of nearestNeighbours(entry.embedding, AUTO_LINK_K, entry.id)) {
-        if (n.score < AUTO_LINK_MIN_COSINE) continue // C7: floor out weak, low-signal auto-links
-        addMemoryEdge({ from: entry.id, to: n.id, relation: 'relates-to', weight: n.score, createdBy: 'auto', ts: entry.ts })
-      }
-    } catch { /* best effort — linking never blocks a write */ }
-  } else if (DENSIFY_KINDS.has(kind) && entry.embedding) {
-    // BB16: link a message/note chunk to its single best neighbour, but only when
-    // the relation is genuinely tight (cosine >= 0.6) — densifies the bulk without
-    // flooding the graph. Idempotent via upsertEdge; never blocks a write.
-    try {
-      const [n] = nearestNeighbours(entry.embedding, 1, entry.id)
-      if (n && n.score >= DENSIFY_MIN_COSINE) {
-        addMemoryEdge({ from: entry.id, to: n.id, relation: 'relates-to', weight: n.score, createdBy: 'auto', ts: entry.ts })
-      }
-    } catch { /* best effort */ }
-  }
+  if (entry.embedding) linkNeighbours(entry, entry.embedding)
   if (!durable) entry.durable = false // F6: surface a non-durable write so the API doesn't lie
   if (truncated) { entry.truncated = true; entry.originalChars = input.content.length } // F14
   // WP-G: report the scrub on the RETURNED entry only (set after `stored` was copied and after
   // persist(), so it never reaches the hot window or the disk) — the caller writes the audit.
   if (scrub.hits > 0) entry.scrubbed = scrub.hits
   return entry
+}
+
+// Knowledge graph: auto-link a curated memory to its nearest neighbours so the
+// graph grows passively as you work. High-value kinds only (transcript/code
+// chunks would flood it; the agent can still link anything via memory_link).
+// OF-25: also run when a deferred vector lands, with that vector.
+function linkNeighbours(entry: MemoryEntry, vec: number[]): void {
+  if (AUTO_LINK_KINDS.has(entry.kind)) {
+    try {
+      // Side-effect-free neighbour lookup: reuse the embedding we just computed and
+      // scan the packed store directly, so growing the graph never kicks an HNSW
+      // (re)build or a disk-persist — those stay owned by memorySearch alone.
+      for (const n of nearestNeighbours(vec, AUTO_LINK_K, entry.id)) {
+        if (n.score < AUTO_LINK_MIN_COSINE) continue // C7: floor out weak, low-signal auto-links
+        addMemoryEdge({ from: entry.id, to: n.id, relation: 'relates-to', weight: n.score, createdBy: 'auto', ts: entry.ts })
+      }
+    } catch { /* best effort — linking never blocks a write */ }
+  } else if (DENSIFY_KINDS.has(entry.kind)) {
+    // BB16: link a message/note chunk to its single best neighbour, but only when
+    // the relation is genuinely tight (cosine >= 0.6) — densifies the bulk without
+    // flooding the graph. Idempotent via upsertEdge; never blocks a write.
+    try {
+      const [n] = nearestNeighbours(vec, 1, entry.id)
+      if (n && n.score >= DENSIFY_MIN_COSINE) {
+        addMemoryEdge({ from: entry.id, to: n.id, relation: 'relates-to', weight: n.score, createdBy: 'auto', ts: entry.ts })
+      }
+    } catch { /* best effort */ }
+  }
 }
 
 // Append one raw JSON line to this device's shard, encrypting it at rest when a key
@@ -1895,30 +1934,129 @@ async function backfillVectorIfMissing(entry: MemoryEntry): Promise<void> {
   if (decodeEmbedding(entry)) { indexEntryVector(entry); bumpSearchGen(); return }
   if (entry.embedding || entry.emb) return                                              // present but wrong dim — leave it, don't re-embed blind
   if (embeddingsAvailable === false) return
+  if (deferEmbeds) { enqueueVector(entry); return } // OF-25: the host embeds it when nobody types, and persists it
   try {
     const emb = await embed(entry.content, false)
     if (emb && emb.length === EMBED_DIM) { entry.embedding = emb; indexEntryVector(entry); bumpSearchGen() }
   } catch { /* best effort — a backfill failure never breaks the write */ }
 }
 
-/** F18: bounded background pass — embed hot-window entries that lack a packed vector once
- *  the embedder is available (e.g. captured during a model outage). Returns how many were
- *  backfilled. Safe to call on launch after the embedder is ready. */
-export async function memoryBackfillVectors(max = 200): Promise<number> {
-  if (embeddingsAvailable === false) return 0 // embed() self-skips per-entry if the model isn't ready
-  let done = 0
-  for (const e of entries) {
-    if (done >= max) break
+/** F18 / OF-25: queue the newest `max` hot-window entries that have no vector (written during a model outage, or a
+ *  background write whose vector never landed because the app quit first) to be embedded while nobody types, each
+ *  vector persisted as an embPatch line. Returns how many it queued. The memory host runs it at every load. */
+export function memoryBackfillVectors(max = 200): number {
+  if (embeddingsAvailable === false) return 0
+  let queued = 0
+  for (let i = entries.length - 1; i >= 0 && queued < max; i--) {
     // `|| e.emb`: an entry carrying a packed vector that failed to decode (wrong dim / truncated)
     // still HAS a vector field — same as the legacy branch, leave it rather than silently re-embed.
-    if (entryRow.has(e) || e.embedding || e.emb) continue
-    try {
-      const emb = await embed(e.content, false)
-      if (emb && emb.length === EMBED_DIM) { e.embedding = emb; indexEntryVector(e); done++ }
-    } catch { /* best effort */ }
+    if (enqueueVector(entries[i])) queued++
   }
-  if (done > 0) bumpSearchGen()
-  return done
+  return queued
+}
+
+// ---- OF-25: deferred vectors -------------------------------------------------------------------------------------
+// The memory host (setDeferredEmbeds(true)) persists a background-lane write before its vector exists. The vector is
+// embedded here, one at a time, only after 500 ms without a key (main sends a typing pulse at most 4 times a second;
+// a pulse stops an embed in flight, and the entry goes back on the queue). One stopped 3 times waits for 2 s of quiet.
+const DEFER_QUIET_MS = 500
+const DEFER_LONG_QUIET_MS = 2_000
+const DEFER_KILLS_BEFORE_LONG_QUIET = 3
+let deferEmbeds = false
+const embedQueue: Array<{ e: MemoryEntry; kills: number }> = []
+const queuedEntries = new Set<MemoryEntry>()
+let queueGen = 0
+let drainer: Promise<void> | null = null
+const deferStats = { kills: 0, landed: 0 }
+
+/** OF-25: the memory host turns this on, before it loads the store. Main's in-process store keeps inline embeds. */
+export function setDeferredEmbeds(on: boolean): void {
+  deferEmbeds = on
+}
+
+/** OF-25: entries waiting for a vector, embeds stopped by typing, and vectors landed, since the store was opened. */
+export function deferredEmbedStats(): { queued: number; kills: number; landed: number } {
+  return { queued: embedQueue.length, kills: deferStats.kills, landed: deferStats.landed }
+}
+
+/** Whether `e` is still in the hot window without a vector. */
+function wantsVector(e: MemoryEntry): boolean {
+  return !entryRow.has(e) && !e.embedding && !e.emb && entries.lastIndexOf(e) >= 0
+}
+
+function enqueueVector(e: MemoryEntry): boolean {
+  if (embeddingsAvailable === false || queuedEntries.has(e) || !wantsVector(e)) return false
+  embedQueue.push({ e, kills: 0 })
+  queuedEntries.add(e)
+  startDrainer()
+  return true
+}
+
+function startDrainer(): void {
+  if (drainer) return
+  const gen = queueGen
+  // The loop starts a microtask later, so `drainer` is set before it can see an empty queue and clear it: a drainer that
+  // sees the queue empty clears `drainer` in that same step, so an entry queued at any later moment starts a new one.
+  drainer = Promise.resolve().then(() => drainEmbedQueue(gen)).catch((err) => {
+    recordSwarmError('swarmMemory.deferredEmbed.failed', err, {})
+    if (queueGen === gen) drainer = null // what is still queued waits for the next write or load to start a drainer
+  })
+}
+
+/** The queue holds entries of a window being replaced (reload) or forgotten (reset): a running drainer stops at its next step. */
+function dropEmbedQueue(): void {
+  embedQueue.length = 0
+  queuedEntries.clear()
+  queueGen++
+  drainer = null
+}
+
+async function drainEmbedQueue(gen: number): Promise<void> {
+  for (;;) {
+    if (queueGen !== gen) return // dropped: a newer drainer (if any) owns the queue
+    if (embeddingsAvailable === false) { embedQueue.length = 0; queuedEntries.clear() }
+    if (embedQueue.length === 0) { drainer = null; return }
+    const item = embedQueue[0]
+    if (!wantsVector(item.e)) { embedQueue.shift(); queuedEntries.delete(item.e); continue }
+    const quietMs = item.kills >= DEFER_KILLS_BEFORE_LONG_QUIET ? DEFER_LONG_QUIET_MS : DEFER_QUIET_MS
+    await whenTypingQuiet({ quietMs, maxWaitMs: Number.POSITIVE_INFINITY })
+    if (queueGen !== gen) return
+    let vec: number[] | null
+    try {
+      vec = await runAsDeferrableEmbeds(quietMs, () => embed(item.e.content, false))
+    } catch (err) {
+      if (!isEmbedDeferred(err)) throw err // embed() answers null for every failure; anything else is a bug: reported
+      item.kills++ // someone typed: wait again
+      deferStats.kills++
+      continue
+    }
+    if (queueGen !== gen) return
+    embedQueue.shift()
+    queuedEntries.delete(item.e)
+    if (vec && vec.length === EMBED_DIM) landVector(item.e, vec)
+  }
+}
+
+/** The vector of a background write is persisted as `{"embPatch":{id,emb}}` (a reader before OF-25 skips the line; reload
+ *  applies it; compaction bakes it into the add line), then packed, searched and linked like an inline one. */
+function landVector(e: MemoryEntry, vec: number[]): void {
+  if (!wantsVector(e)) return // deleted, evicted or given a vector while this one was embedded
+  appendShardLine(JSON.stringify({ embPatch: { id: e.id, emb: encodeEmbedding(vec) } }), e.id)
+  e.embedding = vec
+  indexEntryVector(e)
+  bumpSearchGen()
+  linkNeighbours(e, vec)
+  deferStats.landed++
+}
+
+/** localEmbedder's EmbedDeferred, told by its name (as an error is across any boundary that drops its prototype). */
+function isEmbedDeferred(err: unknown): boolean {
+  return err instanceof Error && err.name === 'EmbedDeferred'
+}
+
+/** Test seam: resolves once the queue is empty (or dropped). */
+export async function _drainEmbedQueueForTests(): Promise<void> {
+  while (drainer) await drainer
 }
 
 // Rebuild the packed store from the current hot window (after reload/trim/clear).
@@ -4361,7 +4499,8 @@ async function embed(text: string, isQuery: boolean): Promise<number[] | null> {
       if (!Array.isArray(r)) return null
       if (r.length > MAX_EMBEDDING_DIM) return null
       return r
-    } catch {
+    } catch (err) {
+      if (isEmbedDeferred(err)) throw err // OF-25: stopped for typing, not failed
       return null
     }
   }
@@ -4385,6 +4524,7 @@ async function embed(text: string, isQuery: boolean): Promise<number[] | null> {
     embeddingsAvailable = true
     return emb
   } catch (err) {
+    if (isEmbedDeferred(err)) throw err // OF-25: stopped for typing, not failed: never latch keyword-only for it
     if (!isEmbedderReady()) {
       embeddingsAvailable = false
       recordSwarmError('swarmMemory.embed.unavailable', err, {})

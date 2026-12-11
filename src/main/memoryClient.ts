@@ -1200,6 +1200,13 @@ export const memoryLessons = (limit = 200): Promise<MemoryEntry[]> => call('memo
 export const memoryPruneCodePath = (filePath: string): Promise<number> => call('memoryPruneCodePath', [filePath])
 export const memoryForget = (opts: { now?: number; max?: number } = {}): Promise<number> => call('memoryForget', [opts])
 export const memoryBackfillVectors = (max = 200): Promise<number> => call('memoryBackfillVectors', [max])
+
+/** OF-25: main's typing pulse (typingQuiet.setTypingPulse; at most 4 a second). Tells the memory host someone typed, so it
+ *  stops a queued background embed in flight and waits for quiet. Nothing to tell an in-process store: it embeds inline. */
+export function memoryTypingPulse(): void {
+  if (mode !== 'host' || !transport) return
+  try { transport.postMessage({ kind: 'typing' }) } catch { /* the host is gone: its restart reloads and re-queues */ }
+}
 export const warmProbeEmbeddings = (): Promise<boolean> => call('warmProbeEmbeddings', [])
 /** Load the search re-reader's model where the store runs (the launch warm-up's last step, OF-25). */
 export const warmRerank = (): Promise<boolean> => call('warmRerank', [])

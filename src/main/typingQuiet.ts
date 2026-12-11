@@ -17,12 +17,27 @@ export const QUIET_MS = 500
 /** Longest a piece of work waits for quiet before it goes ahead anyway. */
 export const QUIET_MAX_WAIT_MS = 2_000
 
+/** OF-25: the shortest gap between two typing pulses, so the memory host hears of typing at most 4 times a second. */
+export const PULSE_MIN_GAP_MS = 250
+
 let lastTyping = Number.NEGATIVE_INFINITY
+let lastPulse = Number.NEGATIVE_INFINITY
+let pulseSink: ((at: number) => void) | null = null
 const stats = { waits: 0, waitedMs: 0, capped: 0 }
 
-/** Called from the terminal-write handler. O(1), allocation-free. */
+/** Called from the terminal-write handler. O(1), allocation-free: one store, one compare, and at most 4 times a second a
+ *  call of the pulse sink (main's: one message to the memory host, which stops a queued background embed in flight). */
 export function noteTyping(at: number = Date.now()): void {
   lastTyping = at
+  if (pulseSink !== null && at - lastPulse >= PULSE_MIN_GAP_MS) {
+    lastPulse = at
+    try { pulseSink(at) } catch { /* fail open: a host that has gone away must not break typing */ }
+  }
+}
+
+/** OF-25: who hears of typing (main: memoryClient's typing pulse). Null detaches it. */
+export function setTypingPulse(fn: ((at: number) => void) | null): void {
+  pulseSink = fn
 }
 
 /** Milliseconds since the last keystroke; Infinity when there has been none. */
@@ -84,6 +99,7 @@ export function typingGateStats(): { waits: number; waitedMs: number; capped: nu
 /** Test seam: forget the last keystroke and the counters. */
 export function resetTypingQuiet(): void {
   lastTyping = Number.NEGATIVE_INFINITY
+  lastPulse = Number.NEGATIVE_INFINITY
   stats.waits = 0
   stats.waitedMs = 0
   stats.capped = 0

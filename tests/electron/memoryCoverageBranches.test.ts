@@ -17,6 +17,7 @@ import {
   memoryDelete,
   memoryClear,
   memoryBackfillVectors,
+  _drainEmbedQueueForTests,
   reloadMemoryFromSync,
   setSyncDir,
   _resetForTests,
@@ -57,8 +58,9 @@ describe('memoryBackfillVectors (F18 launch pass)', () => {
     const vec = new Array(384).fill(0); vec[3] = 1
     _setEmbedFnForTests(async () => vec)
     _setEmbeddingsAvailable(null)
-    const n = await memoryBackfillVectors(50)
+    const n = memoryBackfillVectors(50) // OF-25: queued, embedded while nobody types
     expect(n).toBeGreaterThanOrEqual(1)
+    await _drainEmbedQueueForTests()
     expect(_vectorStoreSizeForTests()).toBeGreaterThanOrEqual(1)
   })
 
@@ -66,7 +68,7 @@ describe('memoryBackfillVectors (F18 launch pass)', () => {
     initSwarmMemory(userDir)
     _setEmbeddingsAvailable(false)
     await memoryWrite({ agentId: 'a', kind: 'fact', content: 'x' })
-    expect(await memoryBackfillVectors()).toBe(0)
+    expect(memoryBackfillVectors()).toBe(0)
   })
 
   it('leaves an already-packed entry unchanged on a dedup-hit backfill', async () => {

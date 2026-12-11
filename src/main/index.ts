@@ -349,13 +349,14 @@ import {
   routerClassify, routerLearn, routerWarm,
   type CallRoute,
   memoryNoteById,
+  memoryTypingPulse,
 } from './memoryClient'
 import { memoryUnavailableInfo, skipPassWhileUnavailable, isWriteRefusedMessage } from './memoryFallbackGuard'
 import { registerMemoryTraceSources } from './memoryTraceSources'
 import { setSafeStorage } from './secureKeyStore'
 import { isInTranscriptRoot, runConversationIngest } from './conversationIngest'
 import { configureConversationIngest, getIngestRuntime, makeDrainRun, passResult } from './ingestRuntime'
-import { noteTyping, whenTypingQuiet } from './typingQuiet'
+import { noteTyping, whenTypingQuiet, setTypingPulse } from './typingQuiet'
 import { runLaunchWarmup } from './launchWarmup' // OF-25: the models load once the launch settles and typing pauses
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
@@ -5766,6 +5767,8 @@ async function semanticPoolOptions(
     let rerank = true
     try { rerank = getRerankSearch() } catch { /* the default: on */ }
     setMemoryHostSpawner(() => createMemoryHostTransport())
+    // OF-25: keys typed in a terminal reach the host at most 4 times a second, so its queued background embeds give way.
+    setTypingPulse(() => memoryTypingPulse())
     // 1.65.0: started with the other helpers once the window is up. Announced now, so a call made before that waits
     // for the start instead of being refused.
     announceMemoryHostStart()

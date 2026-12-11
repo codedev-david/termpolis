@@ -24,6 +24,7 @@ import * as path from 'path'
 import { AsyncLocalStorage } from 'async_hooks'
 import { BertTokenizer } from './bertTokenizer'
 import { BGE_QUERY_PREFIX } from '../shared/world/askIndex'
+import { msSinceTyping } from './typingQuiet'
 import { of25Wrap } from './of25Stamp'
 
 export const EMBED_DIM = 384
@@ -313,6 +314,44 @@ export function inBackgroundEmbeds(): boolean {
   return backgroundEmbeds.getStore() === true
 }
 
+/** OF-25: the quiet period (ms) a deferrable embed needs, for the code running inside runAsDeferrableEmbeds. */
+const deferrableEmbeds = new AsyncLocalStorage<number>()
+
+/** OF-25: a deferrable embed did not run, or was stopped, because someone typed. Nothing failed: the caller queues it again. */
+export class EmbedDeferred extends Error {
+  constructor() {
+    super('embed deferred: someone is typing')
+    this.name = 'EmbedDeferred'
+  }
+}
+
+/** OF-25: runs `fn` with its embeds marked as background work that gives way to typing (swarmMemory's queued embeds of
+ *  background-lane writes). Such an embed is not posted unless nobody has typed for `quietMs`; a typing pulse while it runs
+ *  on the worker terminates the worker (deferBackgroundEmbeds); either way embedBatch throws EmbedDeferred instead of
+ *  answering on the calling thread. A stop is not a failure of the worker: it is neither rested nor counted. */
+export function runAsDeferrableEmbeds<T>(quietMs: number, fn: () => Promise<T>): Promise<T> {
+  return backgroundEmbeds.run(true, () => deferrableEmbeds.run(quietMs, fn))
+}
+
+/** The worker running a deferrable embed right now, if any. */
+let deferrableInFlight: WorkerTransport | null = null
+/** Workers terminated for typing: an embed that was on one, or waiting for one, is deferred, not failed. */
+let killedForTyping = new WeakSet<WorkerTransport>()
+
+/** OF-25: someone typed. If a deferrable embed is running on the worker (its model load included, on a new worker), the
+ *  worker is terminated at once and the embed answers EmbedDeferred. The next embed starts a new worker straight away.
+ *  Returns whether it stopped one. Anything else on the worker is left alone. */
+export function deferBackgroundEmbeds(): boolean {
+  const w = deferrableInFlight
+  if (w === null || workerTransport !== w) return false
+  deferrableInFlight = null
+  killedForTyping.add(w)
+  workerTransport = null
+  workerTried = false
+  try { w.dispose?.() } catch { /* already gone */ }
+  return true
+}
+
 function resetWorker(): void {
   try { workerTransport?.dispose?.() } catch { /* ignore */ }
   workerTransport = null
@@ -322,6 +361,8 @@ function resetWorker(): void {
   workerTimeouts = 0
   workerRetryAt = 0
   workerTurn = Promise.resolve()
+  deferrableInFlight = null
+  killedForTyping = new WeakSet<WorkerTransport>()
 }
 
 /** OF25-DIAG (never lands): timed wrapper. */
@@ -335,6 +376,9 @@ async function ensureWorker__of25(): Promise<WorkerTransport | null> {
 }
 
 const WORKER_MISS = { ok: false, vec: null } as const
+/** OF-25: the worker was terminated for typing (deferBackgroundEmbeds), or a deferrable embed's quiet period was broken. */
+const WORKER_DEFERRED = { ok: false, vec: null, deferred: true } as const
+type WorkerAnswer = { ok: boolean; vec: number[] | null; deferred?: boolean }
 
 /** `p`, or `fallback` once `ms` have passed. */
 async function within<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -354,7 +398,7 @@ async function within<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
  *  turn until the worker answers or its own bound passes, so the next embed's clock still starts when the worker is free.
  *  Once the deadline has passed, before the turn or when it comes, the text is not posted at all: its caller is answered in
  *  process, and nobody would read the worker's answer (RESP fix-2 R2-1). */
-async function tryWorkerEmbed(w: WorkerTransport, text: string, timeoutMs: number, deadline: number | null): Promise<{ ok: boolean; vec: number[] | null }> {
+async function tryWorkerEmbed(w: WorkerTransport, text: string, timeoutMs: number, deadline: number | null): Promise<WorkerAnswer> {
   if (deadline !== null && Date.now() >= deadline) return WORKER_MISS
   const before = workerTurn
   let done!: () => void
@@ -372,8 +416,13 @@ async function tryWorkerEmbed(w: WorkerTransport, text: string, timeoutMs: numbe
 /** One embed on the worker, bounded by `timeoutMs`. A timeout, a throw, or a null answer (embedWorker's failAll answers the
  *  embed in flight with null when the thread errors or exits) is a failure of the worker: it is given up at once, so nothing
  *  more is posted to a dead thread, and rested (RESP fix-1 F-1). */
-async function runOnWorker(w: WorkerTransport, text: string, timeoutMs: number): Promise<{ ok: boolean; vec: number[] | null }> {
-  if (workerTransport !== w) return WORKER_MISS // given up while this one waited: in process
+async function runOnWorker(w: WorkerTransport, text: string, timeoutMs: number): Promise<WorkerAnswer> {
+  if (workerTransport !== w) return killedForTyping.has(w) ? WORKER_DEFERRED : WORKER_MISS // given up while this one waited: in process
+  const quietMs = deferrableEmbeds.getStore()
+  if (quietMs !== undefined) {
+    if (msSinceTyping() < quietMs) return WORKER_DEFERRED // typed while it waited its turn: not posted
+    deferrableInFlight = w
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   let vec: number[] | null = null
   try {
@@ -385,8 +434,10 @@ async function runOnWorker(w: WorkerTransport, text: string, timeoutMs: number):
     vec = null
   } finally {
     clearTimeout(timer)
+    if (deferrableInFlight === w) deferrableInFlight = null
   }
   if (vec !== null) { workerTimeouts = 0; return { ok: true, vec } }
+  if (killedForTyping.has(w)) return WORKER_DEFERRED // stopped for typing: not a failure, not counted
   failWorker(w)
   // F9: a null is a MISS, not a success: embedBatch falls through to the in-process backend instead of returning a null
   // vector (which swarmMemory would read as "embedder dead", the whole session keyword-only).
@@ -464,8 +515,12 @@ export async function embedBatch(texts: string[], opts?: EmbedOptions): Promise<
   // the worker and embedText give a blank, and the rest of the batch still goes to the worker (RESP fix-2 R2-2). A batch of
   // blanks only stays here, as before.
   const background = inBackgroundEmbeds()
+  // OF-25: a deferrable embed never runs while someone types, and never falls back to this thread for that reason.
+  const quietMs = deferrableEmbeds.getStore()
+  const typedWithin = (): boolean => quietMs !== undefined && msSinceTyping() < quietMs
+  if (typedWithin()) throw new EmbedDeferred()
   const isBlank = (p: unknown): boolean => typeof p !== 'string' || !p.trim()
-  const worker = !prepared.every(isBlank) && (!workerBackgroundOnly || background) ? await ensureWorker() : null
+  let worker = !prepared.every(isBlank) && (!workerBackgroundOnly || background) ? await ensureWorker() : null
   if (worker) {
     const out: (number[] | null)[] = []
     let ok = true
@@ -473,12 +528,19 @@ export async function embedBatch(texts: string[], opts?: EmbedOptions): Promise<
     const deadline = background ? null : Date.now() + WORKER_TIMEOUT_MS // one bound for the whole call
     for (const p of prepared) {
       if (isBlank(p)) { out.push(null); continue }
-      const r = await tryWorkerEmbed(worker, p, timeoutMs, deadline)
+      let r = await tryWorkerEmbed(worker, p, timeoutMs, deadline)
+      if (r.deferred) {
+        if (quietMs !== undefined) throw new EmbedDeferred()
+        // A plain background embed that waited behind one stopped for typing goes to the next worker, not to this thread.
+        const next = await ensureWorker()
+        if (next) { worker = next; r = await tryWorkerEmbed(next, p, timeoutMs, deadline) }
+      }
       if (!r.ok) { ok = false; break }
       out.push(r.vec)
     }
     if (ok) { noteWorkerStatus(true); return out }
   }
+  if (typedWithin()) throw new EmbedDeferred()
   noteWorkerStatus(false)
   const be = await getBackend()
   if (!be) return texts.map(() => null)

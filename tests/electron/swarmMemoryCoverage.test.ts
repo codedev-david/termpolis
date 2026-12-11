@@ -59,6 +59,7 @@ vi.mock('../../src/main/localEmbedder', () => ({
   EMBED_DIM: 384,
   isEmbedderReady: (): boolean => model.ready,
   embedText: async (t: string): Promise<number[] | null> => (model.impl ? model.impl(t) : null),
+  runAsDeferrableEmbeds: <T>(_quietMs: number, fn: () => Promise<T>): Promise<T> => fn(), // OF-25: the backfill queue's embeds
 }))
 
 import {
@@ -83,6 +84,7 @@ import {
   memoryRecentActivity,
   memoryGraphSample,
   memoryBackfillVectors,
+  _drainEmbedQueueForTests,
   consolidationCandidates,
   consolidationSimOf,
   symbolHistory,
@@ -324,7 +326,7 @@ describe('packed-vector edge cases', () => {
 
     await memoryWrite({ agentId: 'a', kind: 'fact', content: 'legacy dim content' }) // dedup → backfill leaves it alone
     expect(_vectorStoreSizeForTests()).toBe(0)
-    expect(await memoryBackfillVectors(10)).toBe(0)        // the bulk pass skips it too (it already has a vector)
+    expect(memoryBackfillVectors(10)).toBe(0)        // the bulk pass skips it too (it already has a vector)
 
     // and the legacy per-object cosine path still recalls it
     const hits = await memorySearch({ query: 'legacy dim content' })
@@ -341,17 +343,20 @@ describe('packed-vector edge cases', () => {
     // the embedder is "back" but returns the wrong dimension → nothing is packed, honestly reported
     _setEmbeddingsAvailable(null)
     _setEmbedFnForTests(async () => [1, 2, 3])
-    expect(await memoryBackfillVectors(50)).toBe(0)
-    expect(_vectorStoreSizeForTests()).toBe(0)
+    expect(memoryBackfillVectors(50)).toBe(2) // OF-25: queued...
+    await _drainEmbedQueueForTests()
+    expect(_vectorStoreSizeForTests()).toBe(0) // ...and none packed
 
     // a healthy embedder: the `max` budget is respected...
     _setEmbedFnForTests(async () => unit(2))
-    expect(await memoryBackfillVectors(1)).toBe(1)
+    expect(memoryBackfillVectors(1)).toBe(1)
+    await _drainEmbedQueueForTests()
     expect(_vectorStoreSizeForTests()).toBe(1)
     // ...and the second pass skips the entry that is already packed
-    expect(await memoryBackfillVectors(50)).toBe(1)
+    expect(memoryBackfillVectors(50)).toBe(1)
+    await _drainEmbedQueueForTests()
     expect(_vectorStoreSizeForTests()).toBe(2)
-    expect(await memoryBackfillVectors(50)).toBe(0)       // nothing left to do
+    expect(memoryBackfillVectors(50)).toBe(0)       // nothing left to do
   })
 })
 

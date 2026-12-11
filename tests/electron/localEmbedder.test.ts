@@ -17,7 +17,11 @@ import {
   _setOrtForTests,
   _resetEmbedderForTests,
   resolveEmbedderAssets,
+  runAsDeferrableEmbeds,
+  deferBackgroundEmbeds,
+  EmbedDeferred,
 } from '../../src/main/localEmbedder'
+import { noteTyping, resetTypingQuiet } from '../../src/main/typingQuiet'
 import { hasBundledModel } from './_modelFixture'
 
 beforeEach(() => {
@@ -694,5 +698,144 @@ describe('worker-backed embedding orchestration (BB11)', () => {
     await embedBatch(['hello'], { isQuery: true })
     expect(seen[0]).not.toBe('hello')
     expect(seen[0].endsWith('hello')).toBe(true) // QUERY_PREFIX was prepended
+  })
+})
+
+describe('deferrable embeds (OF-25: a typing pulse stops a queued background embed)', () => {
+  beforeEach(() => { resetTypingQuiet() })
+  afterEach(() => { setWorkerSpawner(null); resetTypingQuiet() })
+
+  /** Like embedWorker's real transport: an embed in flight is answered null once the thread is terminated (failAll on exit). */
+  function killableWorkers(hold: (n: number) => boolean, answer: (n: number) => number[] = (n) => [n]) {
+    const made: Array<{ n: number; sent: string[]; disposed: number }> = []
+    const spawner = () => {
+      const me = { n: made.length + 1, sent: [] as string[], disposed: 0 }
+      made.push(me)
+      const pending: Array<(v: number[] | null) => void> = []
+      let dead = false
+      return {
+        embed: (text: string) => new Promise<number[] | null>((resolve) => {
+          me.sent.push(text)
+          if (dead) { resolve(null); return }
+          if (hold(me.n)) pending.push(resolve)
+          else resolve(answer(me.n))
+        }),
+        dispose: () => { me.disposed++; dead = true; for (const r of pending.splice(0)) setTimeout(() => r(null), 0) },
+      }
+    }
+    return { made, spawner }
+  }
+
+  it('a pulse during a deferrable embed terminates the worker; the embed is deferred, never run in process, and not counted as a worker failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { made, spawner } = killableWorkers((n) => n <= WORKER_MAX_TIMEOUTS + 2)
+    setWorkerSpawner(spawner, { backgroundOnly: true })
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [99]))
+    _setBackendForTests(inProcess)
+    // Killed WORKER_MAX_TIMEOUTS + 2 times in a row: every kill starts a new worker at once (no rest, no retirement).
+    for (let i = 1; i <= WORKER_MAX_TIMEOUTS + 2; i++) {
+      const p = runAsDeferrableEmbeds(500, () => embedBatch(['a queued passage']))
+      await new Promise((r) => setTimeout(r, 0))
+      expect(made.length).toBe(i)
+      expect(made[i - 1].sent).toEqual(['a queued passage'])
+      expect(deferBackgroundEmbeds()).toBe(true)
+      await expect(p).rejects.toBeInstanceOf(EmbedDeferred)
+      expect(made[i - 1].disposed).toBe(1)
+    }
+    expect(inProcess).not.toHaveBeenCalled()
+    expect(warn).not.toHaveBeenCalled()
+    // The next background embed goes to a NEW worker at once: the kills left the worker neither resting nor retired.
+    const ok = runAsBackgroundEmbeds(() => embedBatch(['after']))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(made.length).toBe(WORKER_MAX_TIMEOUTS + 3)
+    expect(made[made.length - 1].sent).toEqual(['after'])
+    expect(await ok).toEqual([[WORKER_MAX_TIMEOUTS + 3]])
+  })
+
+  it('a deferrable embed is not posted while the user typed within its quiet period; nothing runs in process', async () => {
+    const worker = vi.fn(async () => [1])
+    setWorkerSpawner(() => ({ embed: worker }), { backgroundOnly: true })
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [2]))
+    _setBackendForTests(inProcess)
+    noteTyping(Date.now())
+    await expect(runAsDeferrableEmbeds(500, () => embedBatch(['x']))).rejects.toBeInstanceOf(EmbedDeferred)
+    expect(worker).not.toHaveBeenCalled()
+    expect(inProcess).not.toHaveBeenCalled()
+    // Quiet long enough: it runs on the worker.
+    noteTyping(Date.now() - 600)
+    expect(await runAsDeferrableEmbeds(500, () => embedBatch(['x']))).toEqual([[1]])
+  })
+
+  it('a pulse with no deferrable embed in flight kills nothing', async () => {
+    const dispose = vi.fn()
+    let answer!: (v: number[]) => void
+    setWorkerSpawner(() => ({ embed: () => new Promise<number[]>((r) => { answer = r }), dispose }), { backgroundOnly: true })
+    expect(deferBackgroundEmbeds()).toBe(false) // nothing at all
+    const bg = runAsBackgroundEmbeds(() => embedBatch(['an ingest passage']))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(deferBackgroundEmbeds()).toBe(false) // a plain background embed is not stopped
+    expect(dispose).not.toHaveBeenCalled()
+    answer([5])
+    expect(await bg).toEqual([[5]])
+  })
+
+  it('a plain background embed queued behind a killed one goes to the next worker, not to the calling thread', async () => {
+    const { made, spawner } = killableWorkers((n) => n === 1, (n) => [n * 10])
+    setWorkerSpawner(spawner, { backgroundOnly: true })
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [99]))
+    _setBackendForTests(inProcess)
+    const deferred = runAsDeferrableEmbeds(500, () => embedBatch(['queued']))
+    const behind = runAsBackgroundEmbeds(() => embedBatch(['behind']))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(deferBackgroundEmbeds()).toBe(true)
+    await expect(deferred).rejects.toBeInstanceOf(EmbedDeferred)
+    expect(await behind).toEqual([[20]])
+    expect(made.length).toBe(2)
+    expect(made[1].sent).toEqual(['behind'])
+    expect(inProcess).not.toHaveBeenCalled()
+  })
+
+  it('a deferrable embed waiting its turn behind another is not posted if the user types meanwhile', async () => {
+    const sent: string[] = []
+    let answer!: (v: number[]) => void
+    setWorkerSpawner(() => ({
+      embed: (t: string) => { sent.push(t); return t === 'first' ? new Promise<number[]>((r) => { answer = r }) : Promise.resolve([7]) },
+    }), { backgroundOnly: true })
+    const first = runAsBackgroundEmbeds(() => embedBatch(['first']))
+    const second = runAsDeferrableEmbeds(500, () => embedBatch(['second']))
+    await new Promise((r) => setTimeout(r, 0))
+    noteTyping(Date.now())
+    answer([1])
+    expect(await first).toEqual([[1]])
+    await expect(second).rejects.toBeInstanceOf(EmbedDeferred)
+    expect(sent).toEqual(['first'])
+  })
+
+  it('a plain background embed behind a killed one, with no next worker to start, embeds in process', async () => {
+    const { made, spawner } = killableWorkers((n) => n === 1)
+    setWorkerSpawner(() => (made.length === 0 ? spawner() : null), { backgroundOnly: true })
+    _setBackendForTests(async (texts: string[]) => texts.map(() => [99]))
+    const deferred = runAsDeferrableEmbeds(500, () => embedBatch(['queued']))
+    const behind = runAsBackgroundEmbeds(() => embedBatch(['behind']))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(deferBackgroundEmbeds()).toBe(true)
+    await expect(deferred).rejects.toBeInstanceOf(EmbedDeferred)
+    expect(await behind).toEqual([[99]])
+  })
+
+  it('a deferrable embed whose worker fails while the user types is deferred, not run in process', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setWorkerSpawner(() => ({ embed: async () => { noteTyping(Date.now()); return null } }), { backgroundOnly: true })
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [99]))
+    _setBackendForTests(inProcess)
+    await expect(runAsDeferrableEmbeds(500, () => embedBatch(['x']))).rejects.toBeInstanceOf(EmbedDeferred)
+    expect(inProcess).not.toHaveBeenCalled()
+  })
+
+  it('with no worker at all, a deferrable embed runs in process when the user is quiet', async () => {
+    _setBackendForTests(async (texts: string[]) => texts.map(() => [3]))
+    expect(await runAsDeferrableEmbeds(500, () => embedBatch(['x']))).toEqual([[3]])
+    noteTyping(Date.now())
+    await expect(runAsDeferrableEmbeds(500, () => embedBatch(['x']))).rejects.toBeInstanceOf(EmbedDeferred)
   })
 })
