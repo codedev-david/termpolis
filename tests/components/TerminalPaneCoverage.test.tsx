@@ -19,8 +19,8 @@
 import React from 'react'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
-import { MAX_WEBGL_CONTEXTS, resetWebglBudget, webglHeld } from '../../src/renderer/src/lib/webglBudget'
-import { forgetHardwareWebgl, resetHardwareWebglForTests, warmHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
+import { HARD_WEBGL_CONTEXTS, MAX_WEBGL_CONTEXTS, resetWebglBudget, webglHeld } from '../../src/renderer/src/lib/webglBudget'
+import { forgetHardwareWebgl, HARDWARE_WEBGL_DEADLINE_MS, resetHardwareWebglForTests, warmHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
 import { __setHomedirForTests } from '../../src/renderer/src/lib/platform'
 
 // ---------------------------------------------------------------------------
@@ -660,6 +660,59 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         // A pane that has its lease watches no more: a later answer leases nothing twice.
         act(() => forgetHardwareWebgl())
         expect(ProbeWorker.made).toHaveLength(2)
+      })
+
+      // OF-34: a probe slower than the deadline (a held launch) left every pane on the DOM renderer for the session. Its
+      // late hardware answer now reaches the panes still on the DOM, the open one and one mounted on the deadline's none:
+      // each takes its lease on its own terminal (loadAddon on the live xterm, which keeps its buffer and scrollback:
+      // the same swap as a lease after a context loss's backoff), once, and none is disposed, cleared or reset.
+      it('OF-34: panes left on the DOM by the deadline, open and new, take their lease when a late hardware answer comes', async () => {
+        resetHardwareWebglForTests()
+        ProbeWorker.made = []
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        warmHardwareWebgl(ProbeWorker as unknown as new () => Worker)
+        render(<TerminalPane {...defaultProps} />)
+        await act(async () => { await vi.advanceTimersByTimeAsync(HARDWARE_WEBGL_DEADLINE_MS) })
+        render(<TerminalPane {...defaultProps} terminalId="term-2" />) // mounts on the deadline's none
+        expect(H.webglAddons).toHaveLength(0)
+        expect(ProbeWorker.made).toHaveLength(1)
+        await act(async () => { ProbeWorker.made[0].answer('ANGLE (NVIDIA GeForce RTX 4080 Direct3D11)') })
+        expect(H.webglAddons).toHaveLength(2)
+        expect(H.term.loadAddon).toHaveBeenCalledWith(H.webglAddons[0])
+        expect(H.term.loadAddon).toHaveBeenCalledWith(H.webglAddons[1])
+        expect(webglHeld().sort()).toEqual(['term-1', 'term-2'])
+        expect(H.term.dispose).not.toHaveBeenCalled()
+        expect(H.term.reset).not.toHaveBeenCalled()
+        // Leased panes watch no more: a later generation's answer leases nothing twice.
+        act(() => forgetHardwareWebgl())
+        expect(ProbeWorker.made).toHaveLength(1)
+        expect(H.webglAddons).toHaveLength(2)
+      })
+
+      // OF-34, the lead's condition 1: the late upgrade goes through the budget like any lease. With more panes on
+      // screen than the budget's hard cap, exactly the cap take a context; the rest stay on the DOM, with no error.
+      it('OF-34: a late hardware answer upgrades no more open panes than the budget holds, and the rest stay on the DOM', async () => {
+        resetHardwareWebglForTests()
+        resetWebglBudget()
+        ProbeWorker.made = []
+        const errors = vi.spyOn(console, 'error')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        warmHardwareWebgl(ProbeWorker as unknown as new () => Worker)
+        const ids = Array.from({ length: HARD_WEBGL_CONTEXTS + 2 }, (_, i) => `late-${i}`)
+        render(<TerminalPane {...defaultProps} terminalId={ids[0]} />)
+        await act(async () => { await vi.advanceTimersByTimeAsync(HARDWARE_WEBGL_DEADLINE_MS) })
+        for (const id of ids.slice(1)) render(<TerminalPane {...defaultProps} terminalId={id} />)
+        expect(H.webglAddons).toHaveLength(0)
+        await act(async () => { ProbeWorker.made[0].answer('ANGLE (NVIDIA GeForce RTX 4080 Direct3D11)') })
+        const live = H.webglAddons.filter((a: any) => a.dispose.mock.calls.length === 0)
+        expect(live).toHaveLength(HARD_WEBGL_CONTEXTS)
+        expect(H.webglAddons).toHaveLength(HARD_WEBGL_CONTEXTS) // none taken and dropped again on the way
+        expect(webglHeld()).toHaveLength(HARD_WEBGL_CONTEXTS)
+        expect(ids.filter((id) => !webglHeld().includes(id))).toHaveLength(2)
+        expect(H.term.dispose).not.toHaveBeenCalled()
+        expect(H.term.reset).not.toHaveBeenCalled()
+        expect(errors).not.toHaveBeenCalled()
+        errors.mockRestore()
       })
 
       it('a pane closed while it waits watches no more', async () => {

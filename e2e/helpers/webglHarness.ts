@@ -58,6 +58,64 @@ export const GPU_SPOOF_SCRIPT = `(() => {
   }
 })()`
 
+/**
+ * OF-34: the GPU spoof, answered LATE. The same renderer name as GPU_SPOOF_SCRIPT (getParameter on the page, and the
+ * probe worker's reply), but the probe worker's reply is held back until window.__webglLate.release(): a GPU that
+ * answers after the app's HARDWARE_WEBGL_DEADLINE_MS, as a held launch's does. The real worker's reply is never passed
+ * on. A probe worker made after the release (a later generation) is answered at once, as GPU_SPOOF_SCRIPT answers.
+ * It keeps its counts in window.__webglSpoof too, so spoofAnswers and probeWorkers read it as they read the spoof.
+ */
+export const GPU_SPOOF_LATE_SCRIPT = `(() => {
+  if (window.__webglSpoof) return
+  const state = { answers: 0, probeWorkers: 0 }
+  window.__webglSpoof = state
+  const late = { held: 0, delivered: 0, released: false }
+  const waiting = []
+  late.release = () => {
+    late.released = true
+    for (const go of waiting.splice(0)) go()
+  }
+  window.__webglLate = late
+  const UNMASKED_RENDERER = 0x9246
+  for (const proto of [window.WebGLRenderingContext && WebGLRenderingContext.prototype, window.WebGL2RenderingContext && WebGL2RenderingContext.prototype]) {
+    if (!proto) continue
+    const original = proto.getParameter
+    proto.getParameter = function (name) {
+      if (name === UNMASKED_RENDERER) { state.answers++; return ${JSON.stringify(SPOOF_RENDERER)} }
+      return original.call(this, name)
+    }
+  }
+  const Base = window.Worker
+  if (!Base) return
+  window.Worker = class extends Base {
+    constructor(url, options) {
+      super(url, options)
+      if (!/webglProbe/i.test(String(url))) return
+      state.probeWorkers++
+      let onmessage = null
+      Object.defineProperty(this, 'onmessage', { configurable: true, get: () => onmessage, set: (fn) => { onmessage = fn } })
+      const deliver = () => {
+        state.answers++
+        late.delivered++
+        const data = { renderer: ${JSON.stringify(SPOOF_RENDERER)}, any: true }
+        if (typeof onmessage === 'function') onmessage.call(this, new MessageEvent('message', { data }))
+      }
+      if (late.released) { setTimeout(deliver, 0); return }
+      late.held++
+      waiting.push(deliver)
+    }
+  }
+})()`
+
+/** OF-34: answers the probe worker GPU_SPOOF_LATE_SCRIPT holds (and any made later, at once). */
+export async function releaseLateAnswer(page: Page): Promise<{ held: number; delivered: number }> {
+  return page.evaluate(() => {
+    const late = (window as unknown as { __webglLate: { held: number; delivered: number; release(): void } }).__webglLate
+    late.release()
+    return { held: late.held, delivered: late.delivered }
+  })
+}
+
 export const CONTEXT_RECORD_SCRIPT = `(() => {
   if (window.__webglRecord) return
   const entries = []

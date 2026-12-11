@@ -245,8 +245,9 @@ describe('the probe worker', () => {
   })
 
   // Codex probe: 'terminates a silent worker and settles its shared promise'. OPENHANG (OF-3): the deadline settles
-  // the terminals' answer as none, but the worker goes on asking for the World: its late reply answers only that.
-  it("a worker silent for the deadline: the terminals' answer is none; a reply after it answers only the World's question", async () => {
+  // the terminals' answer as none, but the worker goes on asking for the World. OF-34: a late SOFTWARE reply answers
+  // only the World's question (a late hardware one upgrades the terminals: the OF-34 block below).
+  it("a worker silent for the deadline: the terminals' answer is none; a late software reply answers only the World's question", async () => {
     vi.useFakeTimers()
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
     warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
@@ -260,12 +261,128 @@ describe('the probe worker', () => {
     expect(FakeWorker.made[0].terminate).not.toHaveBeenCalled()
     expect(anyWebglNow()).toBeNull()
     expect(FakeWorker.made).toHaveLength(1)
-    FakeWorker.made[0].answer({ renderer: 'NVIDIA', any: true })
+    FakeWorker.made[0].answer({ renderer: 'Google SwiftShader', any: true })
     expect(FakeWorker.made[0].terminate).toHaveBeenCalled()
     expect(hardwareWebglNow()).toBe(false)
     expect(anyWebglNow()).toBe(true)
     expect(info).toHaveBeenCalledTimes(1)
     expect(FakeWorker.made).toHaveLength(1)
+  })
+
+  // OF-34 (DSN, OF-25 W2 (1)(c)): a probe slower than the deadline (a held launch: an endpoint agent holding each new
+  // process) kept none for the whole generation, so a machine with a real GPU stayed on the DOM renderer until a context
+  // was lost. The deadline's none is provisional: the worker's own late answer, if hardware, upgrades the terminals,
+  // once, for that generation. A none the worker gave (software GL, no WebGL2, an error, the give-up) is final as before.
+  describe('OF-34: an answer after the deadline', () => {
+    const pastDeadline = async (): Promise<{ info: ReturnType<typeof vi.spyOn>; seen: boolean[] }> => {
+      vi.useFakeTimers()
+      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+      warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+      const seen: boolean[] = []
+      watchHardwareWebgl((hardware) => seen.push(hardware))
+      await vi.advanceTimersByTimeAsync(HARDWARE_WEBGL_DEADLINE_MS)
+      expect(seen).toEqual([false])
+      expect(hardwareWebglNow()).toBe(false)
+      return { info, seen }
+    }
+
+    it('a hardware one upgrades the terminals: every pane still watching is offered it, panes after find it kept, once', async () => {
+      const { info, seen } = await pastDeadline()
+      FakeWorker.made[0].answer({ renderer: 'ANGLE (NVIDIA GeForce RTX 4080)', any: true })
+      expect(seen).toEqual([false, true])
+      expect(hardwareWebglNow()).toBe(true)
+      expect(await askHardwareWebgl()).toBe(true)
+      expect(anyWebglNow()).toBe(true)
+      expect(FakeWorker.made[0].terminate).toHaveBeenCalled()
+      expect(info.mock.calls.map((c) => c[0])).toEqual([
+        '[webgl] terminals render on the DOM (no answer in 3000 ms)',
+        '[webgl] terminals render on the WebGL canvas (ANGLE (NVIDIA GeForce RTX 4080), answered after the 3000 ms deadline)',
+      ])
+      FakeWorker.made[0].answer({ renderer: 'NVIDIA', any: true }) // a second reply: nothing
+      expect(seen).toEqual([false, true])
+      expect(FakeWorker.made).toHaveLength(1)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a hidden renderer name late counts as hardware, as it does in time', async () => {
+      const { seen } = await pastDeadline()
+      FakeWorker.made[0].answer({ renderer: '', any: true })
+      expect(seen).toEqual([false, true])
+      expect(hardwareWebglNow()).toBe(true)
+    })
+
+    it.each([
+      ['software GL', { renderer: 'Google SwiftShader', any: true }],
+      ['Microsoft Basic Render', 'Microsoft Basic Render Driver'],
+      ['no WebGL2 (WebGL1 only)', { renderer: null, any: true }],
+      ['no WebGL at all (TERMPOLIS_DISABLE_GPU)', { renderer: null, any: false }],
+      ['a worker error', 'error'],
+    ])('%s after it leaves the terminals on the DOM, as before', async (_label, reply) => {
+      const { info, seen } = await pastDeadline()
+      if (reply === 'error') FakeWorker.made[0].fail()
+      else FakeWorker.made[0].answer(reply)
+      expect(seen).toEqual([false])
+      expect(hardwareWebglNow()).toBe(false)
+      expect(info).toHaveBeenCalledTimes(1)
+    })
+
+    it('a late reply from an older generation upgrades nothing; the new generation\'s own late one does', async () => {
+      const { seen } = await pastDeadline()
+      forgetHardwareWebgl() // a context lost in the page: a new generation, asked again for the watching pane
+      expect(FakeWorker.made).toHaveLength(2)
+      FakeWorker.made[0].answer({ renderer: 'NVIDIA', any: true })
+      expect(seen).toEqual([false])
+      expect(hardwareWebglNow()).toBeNull()
+      await vi.advanceTimersByTimeAsync(HARDWARE_WEBGL_DEADLINE_MS)
+      expect(seen).toEqual([false, false])
+      FakeWorker.made[1].answer({ renderer: 'NVIDIA', any: true })
+      expect(seen).toEqual([false, false, true])
+      expect(hardwareWebglNow()).toBe(true)
+    })
+
+    it("a new generation answered in time is settled as in time: the old deadline's none is not carried over", async () => {
+      const { seen } = await pastDeadline()
+      forgetHardwareWebgl()
+      FakeWorker.made[1].answer({ renderer: 'Google SwiftShader', any: true })
+      expect(seen).toEqual([false, false])
+      expect(hardwareWebglNow()).toBe(false)
+    })
+
+    it("a late none is final: the World's question asked again then, answered hardware, upgrades nothing", async () => {
+      const { seen } = await pastDeadline()
+      FakeWorker.made[0].answer({ renderer: 'Google SwiftShader', any: true })
+      askAnyWebglAgain()
+      expect(FakeWorker.made).toHaveLength(2)
+      FakeWorker.made[1].answer({ renderer: 'NVIDIA', any: true })
+      expect(seen).toEqual([false])
+      expect(hardwareWebglNow()).toBe(false)
+    })
+
+    it('after the give-up nothing upgrades', async () => {
+      const { seen } = await pastDeadline()
+      await vi.advanceTimersByTimeAsync(WEBGL_GIVE_UP_MS - HARDWARE_WEBGL_DEADLINE_MS)
+      expect(FakeWorker.made[0].terminate).toHaveBeenCalled()
+      FakeWorker.made[0].answer({ renderer: 'NVIDIA', any: true })
+      expect(seen).toEqual([false])
+      expect(hardwareWebglNow()).toBe(false)
+    })
+
+    it("a none the worker gave is final: the World's question asked again, past its deadline, upgrades nothing", async () => {
+      vi.useFakeTimers()
+      vi.spyOn(console, 'info').mockImplementation(() => undefined)
+      warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+      const seen: boolean[] = []
+      watchHardwareWebgl((hardware) => seen.push(hardware))
+      FakeWorker.made[0].answer({ renderer: 'Google SwiftShader', any: true })
+      expect(seen).toEqual([false])
+      askAnyWebglAgain()
+      expect(FakeWorker.made).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(HARDWARE_WEBGL_DEADLINE_MS)
+      FakeWorker.made[1].answer({ renderer: 'NVIDIA', any: true })
+      expect(seen).toEqual([false])
+      expect(hardwareWebglNow()).toBe(false)
+      expect(anyWebglNow()).toBe(true)
+    })
   })
 
   it('a worker silent until it is given up on is terminated, and there is no WebGL for the generation', async () => {
