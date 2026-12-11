@@ -30,6 +30,7 @@ import {
 } from '../../src/main/procClient'
 import { HOST_GRACE_ENV, PROC_HOST_ASK_ARG, type ProcExecMsg, type ProcResult, type ProcTreeMsg } from '../../src/main/procHost'
 import { taskkillPath } from '../../src/main/processTree'
+import { isAlive } from './_liveness'
 
 const isWin = process.platform === 'win32'
 let dir = ''
@@ -105,22 +106,6 @@ beforeAll(async () => {
     'setTimeout(() => {}, 120000)',
   ].join('\n'))
 }, 60_000)
-
-function isAlive(pid: number): boolean {
-  if (process.platform === 'linux') {
-    // A zombie still answers kill(pid, 0) until it is reaped, but it is already dead.
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-      if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') return false
-    } catch { /* no such process: kill() below says so */ }
-  }
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
 
 async function waitDead(pid: number, withinMs = 10_000): Promise<boolean> {
   const until = Date.now() + withinMs

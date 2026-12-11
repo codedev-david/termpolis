@@ -15,6 +15,7 @@ import { PROMPT_TOKEN } from '../../src/main/secondOpinion'
 import { runHeadless, type ExecDeps } from '../../src/main/headlessExec'
 import { createAskRunner } from '../../src/main/world/askRunner'
 import type { AskRequest, AskResult, WorldDoc } from '../../src/shared/world/types'
+import { isAlive } from './_liveness'
 
 const DOC = {
   version: 1, projectKey: 'k', generatedAt: 1, sourceRevision: { head: 'h', dirty: false },
@@ -53,21 +54,6 @@ beforeAll(() => {
     'process.exit(0)',
   ].join('\n'))
 })
-
-function isAlive(pid: number): boolean {
-  if (process.platform === 'linux') {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-      if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') return false
-    } catch { /* gone: kill() says so */ }
-  }
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
 
 async function waitDead(pid: number, withinMs = 10_000): Promise<boolean> {
   const until = Date.now() + withinMs
