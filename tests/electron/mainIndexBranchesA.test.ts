@@ -1107,11 +1107,13 @@ describe('Linux launch policy (fresh module under a forced platform)', () => {
     const app = await reimportUnder('linux', { APPIMAGE: '/tmp/Termpolis.AppImage', CHROME_DEVEL_SANDBOX: undefined })
 
     const switches = app.commandLine.appendSwitch.mock.calls.map((c: unknown[]) => c[0])
-    // Both spellings: Chromium 131 renamed the features, and Electron 34+ would ignore the old ones.
+    // Both spellings: Chromium 131 renamed the features, and Electron 34+ would ignore the old ones. They share the
+    // one --disable-features switch with the typing-echo feature (OF-41): a second switch would replace the first.
     expect(app.commandLine.appendSwitch).toHaveBeenCalledWith(
       'disable-features',
-      'VaapiVideoDecoder,VaapiVideoEncoder,AcceleratedVideoDecoder,AcceleratedVideoEncoder',
+      'VaapiVideoDecoder,VaapiVideoEncoder,AcceleratedVideoDecoder,AcceleratedVideoEncoder,DeferRendererTasksAfterInput',
     )
+    expect(switches.filter((s: unknown) => s === 'disable-features')).toHaveLength(1)
     expect(app.disableHardwareAcceleration).toHaveBeenCalled()
     expect(switches).toContain('disable-gpu')
     // The policy is asked about the platform actually running, never a hard-coded one.
@@ -1122,7 +1124,9 @@ describe('Linux launch policy (fresh module under a forced platform)', () => {
     X.gpuPolicy.mockReturnValue({ disableVaapi: false, disableHardwareAcceleration: false, disableGpuSwitch: false })
     const app = await reimportUnder('linux', { APPIMAGE: undefined, CHROME_DEVEL_SANDBOX: undefined })
     expect(app.disableHardwareAcceleration).not.toHaveBeenCalled()
-    expect(app.commandLine.appendSwitch).not.toHaveBeenCalledWith('disable-features', expect.anything())
+    // Only the typing-echo feature (OF-41), which is not a GPU switch: no VAAPI name.
+    const features = app.commandLine.appendSwitch.mock.calls.filter((c: unknown[]) => c[0] === 'disable-features')
+    expect(features).toEqual([['disable-features', 'DeferRendererTasksAfterInput']])
   })
 
   it.each([
