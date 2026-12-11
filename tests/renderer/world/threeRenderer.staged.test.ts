@@ -1123,6 +1123,47 @@ describe("a line's pick reach is on screen, never below LINE_PICK_MIN_PX in any 
     expect(createHash('sha1').update(JSON.stringify(picks)).digest('hex'), `${name}@${ratio}`).toBe(DENSE[`${name}@${ratio}`])
   })
 
+  it("the probe's lineReach (TEST ONLY, the e2e hover check): a point 0.9 floors off a line that only the floor picks, one 3 floors off that picks nothing, both on the canvas", () => {
+    const r = drawnAt(wide, 800, 600, 6)
+    const doc = r.canvas.ownerDocument
+    const was = doc.elementFromPoint
+    doc.elementFromPoint = (() => r.canvas) as typeof doc.elementFromPoint
+    try {
+      const reach = r.lineReach()
+      expect(reach, 'a line has such a point at the districts zoom').not.toBeNull()
+      const { id, near, far, px } = reach!
+      expect(px).toBeCloseTo(0.9 * LINE_PICK_MIN_PX, 9)
+      expect(r.pick(near.x, near.y)).toEqual({ kind: 'edge', id })
+      expect(r.pick(far.x, far.y)).toBeNull()
+      // Across the line: near and far on one side of it, 2.1 floors apart, near px from its drawn path.
+      expect(Math.hypot(far.x - near.x, far.y - near.y)).toBeCloseTo(2.1 * LINE_PICK_MIN_PX, 6)
+      const pts = r.linePoints(id)
+      const from = (x: number, y: number): number => {
+        let d = Infinity
+        for (let i = 1; i < pts.length; i++) {
+          const a = pts[i - 1]
+          const b = pts[i]
+          const dx = b.x - a.x
+          const dy = b.y - a.y
+          const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)))
+          d = Math.min(d, Math.hypot(a.x + t * dx - x, a.y + t * dy - y))
+        }
+        return d
+      }
+      expect(from(near.x, near.y)).toBeLessThanOrEqual(px + 1e-6)
+      expect(from(far.x, far.y)).toBeGreaterThan(LINE_PICK_MIN_PX)
+      // 8 px inside the canvas.
+      for (const q of [near, far]) expect(q.x >= 8 && q.x <= 792 && q.y >= 8 && q.y <= 592, `${q.x},${q.y}`).toBe(true)
+      // Something over the canvas at every point: none.
+      doc.elementFromPoint = (() => doc.body) as typeof doc.elementFromPoint
+      expect(r.lineReach()).toBeNull()
+    } finally {
+      doc.elementFromPoint = was
+    }
+    r.dispose()
+    expect(r.lineReach()).toBeNull()
+  })
+
   it('a click further than the floor from every line, over open ground, picks nothing (the floor is a floor, not a wider net)', () => {
     const r = drawnAt(wide, 400, 600, 6)
     const pt = r.screenPoint('e1')!

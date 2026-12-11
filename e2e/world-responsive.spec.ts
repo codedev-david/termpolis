@@ -40,7 +40,7 @@ import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports
 import { uiScale } from '../src/shared/world/uiScale'
 import { BUFFER_FIT_MEASURE, RESIZE_MEASURE } from '../src/renderer/src/world/engine/bufferFit'
 import { DRAG_TRACE, dragVerdict, fitsNamed, pageMeasure, widestGap, type OwnTime, type TraceEvent } from './helpers/dragTrace'
-import { cornerBackground, cornerPatchPixels, cornerVerdict, drawnBackground, hexRgb, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics, WHITE_MIN, type Backdrop } from './worldPixels'
+import { cornerBackground, cornerPatchPixels, cornerVerdict, COVER_DILATE_PX, coverageBuffer, coverageMask, drawnBackground, hexRgb, maskPng, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics, WHITE_MIN, type Coverage } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
 import { waitForPaint } from './helpers/worldWait'
@@ -1344,9 +1344,12 @@ test.describe.serial('Lumopolis at every screen size', () => {
     //   shot 1, the frame as shipped: the city is lit, not whited out, and no pixel of a corner patch is white or the
     //     page's own backdrop showing through;
     //   shot 2, the same frame drawn without bloom (TEST ONLY setBloom(false); the composer's other passes run): the
-    //     background nearest each corner that the frame's geometry leaves empty (backdrop(): the ground grid, the stars,
-    //     the dust, the layers) is the theme background as drawn, each pixel within CORNER_MAX_LEVELS, at least
-    //     BACKGROUND_MIN of them a corner (no fallback); its pixels differ from shot 1's exactly when the tier draws
+    //     background nearest each corner that the frame leaves empty is the theme background as drawn, each pixel within
+    //     CORNER_MAX_LEVELS, at least BACKGROUND_MIN of them a corner (no fallback). What the frame leaves empty is
+    //     read EXACTLY (LEAD ruling 12-11 (1); coverage(), TEST ONLY): the held frame drawn over black, then over white,
+    //     read back, a pixel covered unless it read black then white, mapped to the shot and grown COVER_DILATE_PX. A
+    //     corner with no free pixel in its quadrant is reported with the mask shot, neither failed nor passed; its pixels
+    //     differ from shot 1's exactly when the tier draws
     //     bloom (motionState's bloom), and equal them byte for byte when it does not (setBloom then changes nothing);
     //   shot 3, bloom back on: byte for byte shot 1 (no tolerance).
     // Bloom is restored, then the loops released, in one finally; the release's next frame moves the loops' clock
@@ -1372,7 +1375,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }
     type Loops = { loopTime: number; dustY: number; turnAngle: number; held: boolean; paced: boolean }
     type Cam = { pos: [number, number, number]; target: [number, number, number] }
-    type Painted = Probe & { holdLoops(held: boolean): void; loopState(): Loops | null; setBloom(on: boolean): void; backdrop(): (Backdrop & { css: [number, number]; buffer: [number, number] }) | null; hovered(): string | null
+    type Painted = Probe & { holdLoops(held: boolean): void; loopState(): Loops | null; setBloom(on: boolean): void; coverage(): Coverage | null; hovered(): string | null
       requestFrame(): void; cameraState(): Cam | null }
     /** What the scene is drawn from (WorldDrawn, read as it is): a shot's signature, and the diagnostic's fields. */
     type Scene = {
@@ -1444,6 +1447,9 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const pixelsHash = (buf: Buffer): string => createHash('sha256').update(PNG.sync.read(buf).data).digest('hex')
     /** Sizes whose release frame ran the loops' clock (softwareLoopPace not holding it): the per-run summary. */
     let freeReleases = 0
+    /** Corners reported for LEAD (none free under the exact mask), and the sizes whose corners were judged. */
+    let reported = 0
+    const judgedSizes: string[] = []
     for (const v of sizes) {
       // The pane at its default width, laid out here (pre-registered PAINTED_PANE_PX), whatever the test before it left.
       const at = await layoutAt(v, null)
@@ -1460,6 +1466,33 @@ test.describe.serial('Lumopolis at every screen size', () => {
       const style = await page.addStyleTag({
         content: '.lw-labels, [data-testid="world-stage"] > :not([data-testid="world-canvas-host"]) { visibility: hidden !important }',
       })
+      // LEAD ruling 12-11 (2), the Windows frame diagnostic (pre-registered; TEST ONLY, logging only, no assertion): each
+      // drawn frame's page time (a passive animation-frame watcher of drawn().frames, which draws nothing), each bloom and
+      // loop-hold request as the page makes it, each shot's start and end, and the renderer's wake notes, logged per size
+      // in the finally below, pass or fail.
+      type Diag = { frames: Array<[number, number]>; marks: Array<[string, number]>; stop: boolean; from: number }
+      await page.evaluate(() => {
+        const w = window as unknown as { __paintedDiag?: Diag; __termpolis_world: { drawn(): { frames: number } } }
+        if (w.__paintedDiag) w.__paintedDiag.stop = true
+        let last = w.__termpolis_world.drawn().frames
+        const d: Diag = { frames: [[last, performance.now()]], marks: [], stop: false, from: last }
+        w.__paintedDiag = d
+        const tick = (): void => {
+          if (d.stop) return
+          const f = w.__termpolis_world.drawn().frames
+          if (f !== last) { last = f; d.frames.push([f, performance.now()]) }
+          requestAnimationFrame(tick)
+        }
+        requestAnimationFrame(tick)
+      })
+      const diagMark = (what: string): Promise<void> => page.evaluate((m) => { (window as unknown as { __paintedDiag?: Diag }).__paintedDiag?.marks.push([m, performance.now()]) }, what)
+      /** A bloom or loop-hold request, marked in the page as it is made and as it returns. */
+      const ask = (call: 'setBloom' | 'holdLoops', on: boolean): Promise<void> => page.evaluate(([c, b]) => {
+        const w = window as unknown as { __paintedDiag?: Diag; __termpolis_world: Record<string, (b: boolean) => void> }
+        w.__paintedDiag?.marks.push([`${c}(${b}) asked`, performance.now()])
+        w.__termpolis_world[c](b)
+        w.__paintedDiag?.marks.push([`${c}(${b}) returned`, performance.now()])
+      }, [call, on] as const)
       type Now = Awaited<ReturnType<typeof sceneNow>>
       /** Shot n of the state `now` (atHeld's): no frame drawn while it is taken (tightening (c)), and the (d) diagnostic. */
       const shoot = async (n: number, now: Now): Promise<Buffer> => {
@@ -1467,7 +1500,9 @@ test.describe.serial('Lumopolis at every screen size', () => {
         // A clip of the page at CSS scale, as litShare takes it: an element shot of a 5K software frame can run out its time.
         const box = await host.locator('canvas').first().boundingBox()
         expect(box, `the map has a canvas at ${v.name}`).not.toBeNull()
+        await diagMark(`shot ${n} start (frame ${now.scene.frames})`)
         const buf = await page.screenshot({ clip: box!, scale: 'css', timeout: 120_000, path: path.join(SHOTS, `app-painted-${v.name}-${n}.png`) })
+        await diagMark(`shot ${n} end`)
         const framesAfter = await framesNow()
         const sc = now.scene
         // (d), a diagnostic only: what the frame was drawn from, and what besides the frame times can step the tier.
@@ -1478,7 +1513,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       }
       let held: Loops | null = null
       const shots: Buffer[] = []
-      let backdrop: Awaited<ReturnType<Painted['backdrop']>> = null
+      let cover: Coverage | null = null
       /** Whether the tier draws bloom (motionState's bloom, read at shot 1; part of the signature every shot keeps). */
       let bloomed: boolean | null = null
       let release: { frames: number; moved: boolean; paced: boolean; held: boolean } | null = null
@@ -1486,7 +1521,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
         // Tightening (a): the whole scene stands before the loops are held; past its cap the check fails, never shoots.
         await sceneSettled(`at ${v.name}`)
         let since = await framesNow()
-        await probe((p) => p.holdLoops(true))
+        await ask('holdLoops', true)
         await drawnThenQuiet(since, `the loops held at ${v.name}`)
         held = await probe((p) => p.loopState())
         expect(held, `the loops are held at ${v.name}`).toMatchObject({ held: true })
@@ -1504,18 +1539,20 @@ test.describe.serial('Lumopolis at every screen size', () => {
         const first = await atHeld(1)
         bloomed = first.scene.visual.bloom
         shots.push(await shoot(1, first))
-        backdrop = await probe((p) => p.backdrop())
         since = await framesNow()
-        await probe((p) => p.setBloom(false))
+        await ask('setBloom', false)
         await drawnThenQuiet(since, `bloom off at ${v.name}`)
         shots.push(await shoot(2, await atHeld(2)))
+        // What shot 2's frame draws on, read exactly (the frame drawn again as shot 2 has it: no frame counted).
         since = await framesNow()
-        await probe((p) => p.setBloom(true))
+        cover = await probe((p) => p.coverage())
+        expect(await framesNow(), `the coverage read at ${v.name} counts no frame`).toBe(since)
+        await ask('setBloom', true)
         await drawnThenQuiet(since, `bloom back on at ${v.name}`)
         shots.push(await shoot(3, await atHeld(3)))
       } finally {
         // One finally: the bloom back first, then the loops let go, then the panels shown.
-        await probe((p) => p.setBloom(true))
+        await ask('setBloom', true)
         // The release check, in the page: the release's own frame, read in the screen frame it is drawn in (one renderer
         // frame per screen frame, the renderer's callback before this one), so `paced` is what that frame read.
         release = await page.evaluate(() => new Promise<{ frames: number; moved: boolean; paced: boolean; held: boolean } | null>((resolve) => {
@@ -1534,6 +1571,20 @@ test.describe.serial('Lumopolis at every screen size', () => {
           }
           requestAnimationFrame(tick)
         }))
+        // The ruling (2) diagnostic, logged pass or fail: frames and marks in page time from the first frame watched.
+        const diag = await page.evaluate(() => {
+          const w = window as unknown as { __paintedDiag?: Diag; __termpolis_world: { wakes?(): WakeNote[] } }
+          const d = w.__paintedDiag
+          if (!d) return null
+          d.stop = true
+          return { d, notes: (w.__termpolis_world.wakes?.() ?? []).filter((n) => n.frame >= d.from) }
+        })
+        if (diag) {
+          const t0 = diag.d.frames[0][1]
+          const ev = [...diag.d.frames.map(([f, t]) => [t, `frame ${f}`] as const), ...diag.d.marks.map(([m, t]) => [t, m] as const)].sort((a, b) => a[0] - b[0])
+          console.log(`[world-responsive] painted diag ${v.name}: ${ev.map(([t, what]) => `+${(t - t0).toFixed(1)} ms ${what}`).join('; ')}`)
+          console.log(`[world-responsive] painted diag ${v.name} wake notes from frame ${diag.d.from}: ${diag.notes.map((n) => `${n.what}@${n.frame}${n.changed ? ' changed' : ''}${n.ended ? ' ended-rest' : ''}`).join(', ') || 'none'}`)
+        } else console.log(`[world-responsive] painted diag ${v.name}: no watcher in the page`)
         await style.evaluate((el) => (el as Element).remove())
       }
       expect(release, `the loops let go at ${v.name}: a frame is drawn after the release`).not.toBeNull()
@@ -1561,19 +1612,37 @@ test.describe.serial('Lumopolis at every screen size', () => {
       if (bloomed) softly(h2, `shot 2 at ${v.name} is drawn without the tier's bloom: its pixels differ from shot 1's`).not.toBe(h1)
       else softly(h2, `shot 2 at ${v.name}: the tier draws no bloom, so setBloom(false) changes no pixel of shot 1`).toBe(h1)
       softly(h3, `shot 3 at ${v.name} (bloom back on, the same held frame, drawn from shot 1's scene signature) is shot 1 byte for byte: with the signature equal, a difference is a purity breach (a product finding)`).toBe(h1)
-      expect(backdrop, `the probe says where the backdrop falls at ${v.name}`).not.toBeNull()
-      const b = backdrop!
-      const margin = 1.5 * (b.css[0] / b.buffer[0]) + 1
+      expect(cover, `the probe reads what the frame draws on at ${v.name}`).not.toBeNull()
+      const c = cover!
+      const shot2 = PNG.sync.read(two)
+      const mask = coverageMask(shot2.width, shot2.height, c)
+      // The mask shots, kept with the run (white: drawn on): at the shot's size, and the drawing buffer as read.
+      const maskFile = path.join(SHOTS, `app-painted-${v.name}-mask.png`)
+      const bufferFile = path.join(SHOTS, `app-painted-${v.name}-mask-buffer.png`)
+      fs.writeFileSync(maskFile, maskPng(mask, shot2.width, shot2.height))
+      fs.writeFileSync(bufferFile, maskPng(coverageBuffer(c), c.buffer[0], c.buffer[1]))
+      await test.info().attach(`app-painted-${v.name}-mask.png`, { path: maskFile, contentType: 'image/png' })
+      await test.info().attach(`app-painted-${v.name}-mask-buffer.png`, { path: bufferFile, contentType: 'image/png' })
       const theme = drawnBackground(bg)
-      const { excluded, corners } = cornerBackground(two, b, b.css[0], margin, theme)
-      console.log(`[world-responsive] painted ${v.name}: lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%, theme ${bg} drawn rgb ${theme.join(',')}, canvas ${b.css.join('x')} buffer ${b.buffer.join('x')} margin ${margin.toFixed(2)} css px, ${b.lines.length} lines ${b.discs.length} discs ${b.boxes.length} boxes${b.all ? ' (a layer through the near plane)' : ''}, excluded ${(excluded * 100).toFixed(2)}%; corners ${corners.map((c, i) => `${i}: ${c.count} of ${c.available} free, farthest ${c.farthest.toFixed(1)} px, worst ${c.worst ? `${c.worst.levels} levels rgb ${c.worst.rgb.join(',')} at ${c.worst.x},${c.worst.y}` : 'none'}`).join('; ')}; bloom ${bloomed}, shot 2 ${h2 === h1 ? 'equals' : 'differs from'} shot 1, shot 3 ${h3 === h1 ? 'equals' : 'DIFFERS FROM'} shot 1; release ${release!.paced ? 'paced (clock stands)' : 'free (clock moves)'}`)
-      // Each corner judged (cornerVerdict): fewer than BACKGROUND_MIN free pixels fails as "cannot be judged", never passes.
-      for (const [i, c] of corners.entries()) {
-        const verdict = cornerVerdict(c, theme, `corner ${i} at ${v.name} (${bg})`)
+      const { excluded, corners } = cornerBackground(two, mask, theme)
+      console.log(`[world-responsive] painted ${v.name}: lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%, theme ${bg} drawn rgb ${theme.join(',')}, canvas ${c.css.join('x')} buffer ${c.buffer.join('x')} shot ${shot2.width}x${shot2.height}, exact mask grown ${COVER_DILATE_PX} px, excluded ${(excluded * 100).toFixed(2)}%; corners ${corners.map((c, i) => `${i}: ${c.count} of ${c.available} free, farthest ${c.farthest.toFixed(1)} px, worst ${c.worst ? `${c.worst.levels} levels rgb ${c.worst.rgb.join(',')} at ${c.worst.x},${c.worst.y}` : 'none'}`).join('; ')}; bloom ${bloomed}, shot 2 ${h2 === h1 ? 'equals' : 'differs from'} shot 1, shot 3 ${h3 === h1 ? 'equals' : 'DIFFERS FROM'} shot 1; release ${release!.paced ? 'paced (clock stands)' : 'free (clock moves)'}`)
+      // Each corner judged (cornerVerdict): fewer than BACKGROUND_MIN free pixels fails as "cannot be judged", never passes;
+      // none free in its quadrant is reported for LEAD with the mask shot, neither failed nor passed (ruling 12-11 (1)).
+      for (const [i, corner] of corners.entries()) {
+        const verdict = cornerVerdict(corner, theme, `corner ${i} at ${v.name} (${bg})`)
+        if (verdict.report) {
+          console.log(`[world-responsive] painted REPORT ${verdict.why} (mask shot ${path.basename(maskFile)})`)
+          test.info().annotations.push({ type: 'painted corner report', description: `${verdict.why} (mask shot ${path.basename(maskFile)})` })
+          reported++
+          continue
+        }
         softly(verdict.pass, verdict.why).toBe(true)
       }
+      judgedSizes.push(v.name)
     }
-    console.log(`[world-responsive] painted release check: ${freeReleases} of ${sizes.length} sizes released free (the clock-moves branch), ${sizes.length - freeReleases} paced`)
+    console.log(`[world-responsive] painted release check: ${freeReleases} of ${sizes.length} sizes released free (the clock-moves branch), ${sizes.length - freeReleases} paced; corners judged at ${judgedSizes.join(', ')}, ${reported} reported`)
+    // Every size reached and judged, 5120x2880 included where the run checks it (ruling 12-11 (1)).
+    expect(judgedSizes, 'every size the run checks reached the corner judgement').toEqual(sizes.map((v) => v.name))
     test.info().annotations.push({ type: 'painted release', description: `${freeReleases} of ${sizes.length} free` })
   })
 

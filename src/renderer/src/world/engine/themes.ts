@@ -1327,48 +1327,7 @@ export function arrivingLines<M extends THREE.Material>(m: M, arrive: Uniform<nu
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed.y *= holoGrow(uArrive, aArrive);')
   }
   m.customProgramCacheKey = () => 'lw-arrive-lines'
-  arriving.set(m, m.onBeforeCompile)
   return m
-}
-/** Each material arrivingLines made, with the shader edit it gave it (vertexReach: a material changed since is not trusted). */
-const arriving = new WeakMap<THREE.Material, THREE.Material['onBeforeCompile']>()
-
-/**
- * How far a material's vertex shader can move a vertex from where its position and matrices (the instance's, then the
- * object's) put it, for the painted check's backdrop (threeRenderer's backdrop(), TEST ONLY: no product path reads it).
- * - 'placed': not at all (three's own shaders with no edit, and the Holotable's disc, shafts, beams, orbs, plates and
- *   selection column: each is projectionMatrix * viewMatrix * modelMatrix * instance * position);
- * - 'grown': its height scaled by the arrival's holoGrow, which lies in [0, 1], so it lies anywhere between y = 0 and
- *   its place: after the instance matrix (`instance`: SLAB_VERT's mp.y) or before it (`local`: arrivingLines'
- *   transformed.y, which three's project_vertex then takes through the instance matrix);
- * - 'widened': pushed across the line on the screen by at most `px` drawing-buffer pixels (RIBBON_VERT: aSide * w / 2,
- *   w at most aWidth * uRatio * RIBBON_LIT_WIDTH, doubled under the pulse head, as uRatio was last drawn);
- * - 'unknown': any other shader or edit, which may put a vertex anywhere (the check then judges no corner: fail safe).
- */
-export type VertexReach = { kind: 'placed' } | { kind: 'grown'; at: 'instance' | 'local' } | { kind: 'widened'; px: number } | { kind: 'unknown' }
-const PLACED_VERTS: readonly string[] = [DISC_VERT, SHAFT_VERT, BEAM_VERT, ORB_VERT, SELECT_COLUMN_VERT, PLATE_VERT]
-export function vertexReach(m: THREE.Material, g: THREE.BufferGeometry): VertexReach {
-  const unedited = m.onBeforeCompile === THREE.Material.prototype.onBeforeCompile
-  if ((m as THREE.ShaderMaterial).isShaderMaterial) {
-    const v = (m as THREE.ShaderMaterial).vertexShader
-    if (!unedited) return { kind: 'unknown' }
-    if (PLACED_VERTS.includes(v)) return { kind: 'placed' }
-    if (v === SLAB_VERT) return { kind: 'grown', at: 'instance' }
-    if (v !== RIBBON_VERT) return { kind: 'unknown' }
-    const width = g.getAttribute('aWidth')
-    const side = g.getAttribute('aSide')
-    const ratio = (m as THREE.ShaderMaterial).uniforms.uRatio?.value
-    if (!width || !side || typeof ratio !== 'number') return { kind: 'unknown' }
-    let w = 0
-    let s = 0
-    for (let i = 0; i < width.count; i++) w = Math.max(w, Math.abs(width.getX(i)))
-    for (let i = 0; i < side.count; i++) s = Math.max(s, Math.abs(side.getX(i)))
-    return { kind: 'widened', px: (s * w * Math.abs(ratio) * RIBBON_LIT_WIDTH * 2) / 2 }
-  }
-  // A displacement map moves the vertices in three's own shader.
-  if ((m as THREE.MeshStandardMaterial).displacementMap) return { kind: 'unknown' }
-  if (unedited) return { kind: 'placed' }
-  return arriving.has(m) && arriving.get(m) === m.onBeforeCompile ? { kind: 'grown', at: 'local' } : { kind: 'unknown' }
 }
 
 /** A district's plate: where it stands, its radius, its colour (`#rrggbb`) and the share of it lit (memberGain). */

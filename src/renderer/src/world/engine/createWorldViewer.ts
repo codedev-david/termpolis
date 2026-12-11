@@ -15,7 +15,7 @@ import { renderFallback } from './fallback2d'
 import { neighbours } from './interaction'
 import { buildSceneModel, DEFAULT_LAYERS, type LayerState } from './sceneModel'
 import type { SlabSignals } from './slabSignals'
-import { createThreeRenderer, type BackdropGeometry, type LoopState, type MotionState, type PerfWindow, type PresentedFrame, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer, type WakeNote } from './threeRenderer'
+import { createThreeRenderer, type Coverage, type LineReach, type LoopState, type MotionState, type PerfWindow, type PresentedFrame, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer, type WakeNote } from './threeRenderer'
 import { frameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
@@ -110,13 +110,15 @@ export interface WorldViewer {
   requestFrame(): void
   /**
    * TEST ONLY (the e2e world probe, under its flag; no product path calls these): hold the looping motions and the
-   * opening turn (holdLoops), read their clock (loopState), draw without bloom (setBloom), and where the backdrop and
-   * the layers fall on the canvas (backdrop). See ThreeRenderer. Nothing in 2D (null).
+   * opening turn (holdLoops), read their clock (loopState), draw without bloom (setBloom), read the pixels the scene
+   * draws on (coverage), and find a line a hover picks by its reach alone (lineReach). See ThreeRenderer. Nothing in 2D
+   * (null).
    */
   holdLoops(held: boolean): void
   loopState(): LoopState | null
   setBloom(on: boolean): void
-  backdrop(): BackdropGeometry | null
+  coverage(): Coverage | null
+  lineReach(): LineReach | null
   /** The frame times, as drawn().perf gives them, without the rest of drawn() (what the frame-rate readout reads). */
   perf(): WorldPerf
   /**
@@ -1484,7 +1486,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     setBloom(on) {
       if (!disposed) r3?.setBloom(on)
     },
-    backdrop: () => (disposed || !r3 ? null : r3.backdrop()),
+    coverage: () => (disposed || !r3 ? null : r3.coverage()),
+    lineReach: () => (disposed || !r3 ? null : r3.lineReach()),
     perf: () => ({ ...(r3 ? r3.perf() : noPerf()), auto: quality === 'auto' }),
     setQuality(q) {
       if (disposed || q === quality) return

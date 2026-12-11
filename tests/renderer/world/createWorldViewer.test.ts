@@ -531,11 +531,12 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
     expect(viewer.wakeNotes?.()).toEqual([])
   })
 
-  it('has no loop state and no backdrop in 2D, and holding the loops or the bloom does nothing there', () => {
+  it('has no loop state, no coverage and no line reach in 2D, and holding the loops or the bloom does nothing there', () => {
     const { viewer } = setup()
     expect(() => { viewer.holdLoops(true); viewer.setBloom(false) }).not.toThrow()
     expect(viewer.loopState()).toBeNull()
-    expect(viewer.backdrop()).toBeNull()
+    expect(viewer.coverage()).toBeNull()
+    expect(viewer.lineReach()).toBeNull()
   })
 
   it('has no screen points and draws no shells or conduits in 2D, but reports the layers', () => {
@@ -662,7 +663,8 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     wakeNotes: vi.fn(() => []),
     holdLoops: vi.fn(), setBloom: vi.fn(),
     loopState: vi.fn(() => ({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })),
-    backdrop: vi.fn(() => ({ css: [800, 600] as [number, number], buffer: [400, 300] as [number, number], lines: [], discs: [[1, 2, 3]] as Array<[number, number, number]>, boxes: [], all: false })),
+    coverage: vi.fn(() => ({ css: [800, 600] as [number, number], buffer: [400, 300] as [number, number], bits: 'AQ==' })),
+    lineReach: vi.fn(() => ({ id: 'e1', near: { x: 10, y: 20 }, far: { x: 10, y: 30 }, px: 3.6 })),
     keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
     dispose: vi.fn(() => { canvas.remove() }),
   } satisfies ThreeRenderer
@@ -701,14 +703,18 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(r.holdLoops).toHaveBeenCalledWith(true)
     expect(r.setBloom).toHaveBeenCalledWith(false)
     expect(viewer.loopState()).toEqual({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })
-    expect(viewer.backdrop()).toMatchObject({ css: [800, 600], buffer: [400, 300], discs: [[1, 2, 3]] })
+    expect(viewer.coverage()).toEqual({ css: [800, 600], buffer: [400, 300], bits: 'AQ==' })
+    expect(viewer.lineReach()).toEqual({ id: 'e1', near: { x: 10, y: 20 }, far: { x: 10, y: 30 }, px: 3.6 })
     viewer.dispose()
     viewer.holdLoops(false)
     viewer.setBloom(true)
     expect(r.holdLoops).toHaveBeenCalledTimes(1)
     expect(r.setBloom).toHaveBeenCalledTimes(1)
     expect(viewer.loopState()).toBeNull()
-    expect(viewer.backdrop()).toBeNull()
+    expect(viewer.coverage()).toBeNull()
+    expect(viewer.lineReach()).toBeNull()
+    expect(r.coverage).toHaveBeenCalledTimes(1)
+    expect(r.lineReach).toHaveBeenCalledTimes(1)
   })
 
   it("passes the renderer's wake notes on as they are (test-only: the e2e rest check reads them)", () => {
