@@ -12,7 +12,7 @@ export const STUCK_MS = 25_000
 
 export const GPU_STUCK = `(() => {
   const STUCK_MS = ${STUCK_MS}
-  const state = { stuck: true, calls: [], probeWorkers: 0, held: 0 }
+  const state = { stuck: true, calls: [], probeWorkers: 0, held: 0, replies: [] }
   const release = []
   state.release = () => {
     state.stuck = false
@@ -38,6 +38,8 @@ export const GPU_STUCK = `(() => {
       let onmessage = null
       Object.defineProperty(this, 'onmessage', { configurable: true, get: () => onmessage, set: (fn) => { onmessage = fn } })
       Base.prototype.addEventListener.call(this, 'message', (e) => {
+        // OF41-A (diag, never lands): each probe reply as it arrives (held or not), with its epoch time.
+        state.replies.push({ at: performance.timeOrigin + performance.now(), data: e.data })
         const deliver = () => { if (typeof onmessage === 'function') onmessage.call(this, e) }
         if (!state.stuck) { deliver(); return }
         state.held++
@@ -47,5 +49,5 @@ export const GPU_STUCK = `(() => {
   }
 })()`
 
-export type Stuck = { stuck: boolean; calls: Array<{ type: string; stuck: boolean; ms: number }>; probeWorkers: number; held: number; release(): void }
+export type Stuck = { stuck: boolean; calls: Array<{ type: string; stuck: boolean; ms: number }>; probeWorkers: number; held: number; replies: Array<{ at: number; data: unknown }>; release(): void }
 export type Win = { __gpuStuck?: Stuck }

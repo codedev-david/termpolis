@@ -45,6 +45,11 @@
  * Before the app quits, the spec prints the app's launch warm-up line (OF-25: the models load once the launch has settled
  * and typing pauses, src/main/launchWarmup.ts) from the app log in its profile, waiting for it at most WARMUP_WAIT_MS
  * from launch, so a CI log shows when the warm-up finished on that runner. It asserts nothing about it.
+ *
+ * OF41-A (diag, never lands): the app's probe worker does no GL (webglProbe.worker.ts on this head): it makes no
+ * context and posts one reply at once, which the GPU stand-in holds as in C0t. The spec logs an A line after the burst
+ * with the stand-in's state (probe workers, replies held, each reply's epoch time and the worker's own count of GL
+ * contexts made) and the pane's mount time. Nothing else differs from C0t.
  */
 import fs from 'fs'
 import path from 'path'
@@ -544,6 +549,11 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const shownP95 = p95Of(pk.painted)
   const pred = r.pred0 ? `at ${r.pred0.at} cols=${r.pred0.cols} col=${r.pred0.col} ${JSON.stringify(r.pred0.text)}` : 'none'
   const summary = `samples=${n} of ${KEYS.length} keys sent, buffer (onWriteParsed) p95=${bufP95.toFixed(1)} ms, ${bufMissing} without an event; poll (logged, not asserted) p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}, key 0 prediction ${pred}; to the frame drawn: ${r.drawn.filter((t) => t !== null).length} of ${n} drawn, ${pk.named} traced, p95 to the frame sent=${sentP95.toFixed(1)} ms, presented=${shownP95.toFixed(1)} ms`
+  const of41a = await page.evaluate(() => {
+    const g = (window as unknown as Win).__gpuStuck
+    return g ? { stuck: g.stuck, probeWorkers: g.probeWorkers, held: g.held, replies: g.replies } : null
+  })
+  console.log(`[typing while the probe is pending] A ${JSON.stringify({ v: 1, mountAt, ...of41a })}`)
   console.log(`[typing while the probe is pending] ${summary}`)
   test.info().annotations.push({ type: 'typing-while-pending', description: summary })
   // At the end of the burst the text up to the cursor is the command typed: 'echo ' and then exactly the keys.
