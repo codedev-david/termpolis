@@ -342,3 +342,31 @@ describe.skipIf(process.platform === 'win32')('a group that was never made, on r
     expect(await waitDead(child.pid!)).toBe(true)
   }, 30_000)
 })
+
+// OF-43 hypothesis (b). macOS kill() answers 0 for a zombie (xnu kern_sig.c: proc_find misses it, pzfind finds it,
+// and "POSIX 1003.1-2001 requires returning success when killing a zombie"), so kill(pid, 0) alone reads a process
+// that has already died, and is only waiting to be reaped, as alive. The probe the tests above wait on must read it
+// as dead on every POSIX system, or a grandchild that died on time can fail them.
+describe.skipIf(process.platform === 'win32')('the liveness probe the tests above wait on', () => {
+  it('reads a zombie as dead', async () => {
+    // `sleep 1 &` is a child of the shell; `exec sleep` puts a process that never waits in the shell's place before
+    // that child ends (a shell reaps a child that ends first), so the child stays a zombie while the sleep runs.
+    const parent = spawn('/bin/sh', ['-c', 'sleep 1 & echo $!; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] })
+    unverified.add(parent.pid!)
+    const zombie = await new Promise<number>((resolve) => parent.stdout!.once('data', (d: Buffer) => resolve(Number(String(d).trim()))))
+    expect(zombie).toBeGreaterThan(0)
+    // Wait until ps itself says Z, so the probe is asked about a zombie and nothing else.
+    let stat = ''
+    const until = Date.now() + 10_000
+    while (Date.now() < until) {
+      try { stat = execFileSync('ps', ['-o', 'stat=', '-p', String(zombie)], { encoding: 'utf8', timeout: 10_000 }).trim() } catch { stat = 'gone' }
+      if (stat.startsWith('Z') || stat === 'gone') break
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    expect(stat).toMatch(/^Z/)
+    expect(isAlive(zombie)).toBe(false)
+    expect(await waitDead(zombie, 1_000)).toBe(true)
+    // The parent is not a zombie: the probe still reads a live process as alive.
+    expect(isAlive(parent.pid!)).toBe(true)
+  }, 30_000)
+})
