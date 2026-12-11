@@ -259,21 +259,26 @@ async function holderOnConsole(pid: number, executable: string): Promise<InputHo
   return pids.length <= own ? { shell: true, pids, own } : { shell: false, pids, own }
 }
 
-/** One row of `ps -o pid=,ppid=,pgid=,tpgid=,lstart=,comm=`: `start` is when the process started, as the OS says (C locale), which tells a
- *  pid from a later process given the same pid (HOLD-C R8 H8-3 (b)); missing where the row has none. */
+/** One row of `ps -o pid=,ppid=,pgid=,tpgid=,stat=,lstart=,comm=`: `start` is when the process started, as the OS says (C locale), which
+ *  tells a pid from a later process given the same pid (HOLD-C R8 H8-3 (b)); missing where the row has none. */
 export interface PsRow { pid: number; ppid: number; pgid: number; tpgid: number; start?: string; comm: string }
 
 /** lstart in the C locale: "Sun Nov 29 10:04:05 2026", the day padded with a space. */
 const LSTART = String.raw`[A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}`
-const PS_ROW = new RegExp(String.raw`^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(?:(${LSTART})\s+)?(.+?)\s*$`)
+/** The state column: a letter, then flags (Linux `Ss+`, `Sl`, `R<`; macOS `S+`, `Ss`, `U`, `Z`). */
+const STATE = String.raw`[A-Z][A-Za-z<>+]*`
+const PS_ROW = new RegExp(String.raw`^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(${STATE})\s+(?:(${LSTART})\s+)?(.+?)\s*$`)
 
+/** The rows of the ps answer, less any process that has died but is not reaped yet (state Z, OF-46): ps still lists it on the
+ *  terminal, and the terminal's foreground group can still be its group until the shell takes the terminal back, yet it holds
+ *  nothing and runs nothing. */
 export function parsePsRows(stdout: string): PsRow[] {
   const rows: PsRow[] = []
   for (const line of stdout.split('\n')) {
     const m = PS_ROW.exec(line)
-    if (!m) continue
-    const row: PsRow = { pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), tpgid: Number(m[4]), comm: m[6] }
-    if (m[5] !== undefined) row.start = m[5].replace(/\s+/g, ' ')
+    if (!m || m[5].startsWith('Z')) continue
+    const row: PsRow = { pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), tpgid: Number(m[4]), comm: m[7] }
+    if (m[6] !== undefined) row.start = m[6].replace(/\s+/g, ' ')
     rows.push(row)
   }
   return rows
@@ -283,8 +288,8 @@ async function holderInForeground(pid: number, executable: string, tty: string |
   if (!hasJobControl(executable) || !tty) return null
   const name = basename(executable)
   try {
-    // Six -o: macOS's ps reads the header text after "=" up to the end of the argument, commas too. The C locale, so lstart reads one way.
-    const ps = await execCaptureOffThread('ps', ['-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'lstart=', '-o', 'comm=', '-t', tty.replace(/^\/dev\//, '')], {
+    // Seven -o: macOS's ps reads the header text after "=" up to the end of the argument, commas too. The C locale, so lstart reads one way.
+    const ps = await execCaptureOffThread('ps', ['-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'stat=', '-o', 'lstart=', '-o', 'comm=', '-t', tty.replace(/^\/dev\//, '')], {
       timeout: 3000,
       env: { ...process.env, LC_ALL: 'C' },
     })
