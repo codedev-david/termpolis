@@ -46,6 +46,7 @@ import { SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_PROBE_MS } from '../src/renderer/sr
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles, waitArrived, waitWebglAnswer } from './helpers/world'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
+import { terminalIds, waitForAppMounted, waitForNewTerminal, waitForPaint, waitForRest, waitForShellReady, waitForToastGone } from './helpers/worldWait'
 
 attachRendererLogOnFailure()
 
@@ -144,7 +145,7 @@ test.beforeAll(async () => {
   page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.waitForTimeout(1500)
+  await waitForAppMounted(page)
   await page.evaluate(() => {
     try {
       localStorage.setItem('termpolis.onboarding.seen.v1', '1')
@@ -182,13 +183,14 @@ interface Probe { screenPoint(id: string): { x: number; y: number } | null; line
 
 /** Adds a terminal whose working folder is `cwd` (the Add Terminal dialog's folder field). */
 async function createTerminal(name: string, cwd: string): Promise<void> {
+  const before = await terminalIds(page)
   await page.locator('button:has-text("+ Add Terminal")').first().click()
   const dialog = page.locator('h2:has-text("New Terminal")').locator('..')
   await expect(dialog).toBeVisible()
   await dialog.locator('input').first().fill(name)
   await dialog.locator('input[placeholder="Home directory"]').fill(cwd)
   await page.getByRole('button', { name: 'Create', exact: true }).click()
-  await page.waitForTimeout(1500)
+  await waitForShellReady(page, await waitForNewTerminal(page, before))
 }
 
 interface FirstFrame { top: number; titleBottom: number; background: string; testid: string; opacity: number }
@@ -239,7 +241,7 @@ async function settled(compileMs = 60_000): Promise<void> {
     .poll(() => page.evaluate(() => (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.drawn().changing ?? -1), { timeout: 30_000 })
     .toBe(0)
   await waitArrived(page) // the overview is measured with the world arrived (look spec §3.8)
-  await page.waitForTimeout(2500)
+  await waitForRest(page)
 }
 
 /** Mean luminance and lit fraction of the canvas alone (labels and panels hidden for the shot),
@@ -249,7 +251,7 @@ async function measure(file: string): Promise<{ mean: number; lit: number; white
   const style = await page.addStyleTag({
     content: '.lw-labels, [data-testid="world-stage"] > :not([data-testid="world-canvas-host"]) { visibility: hidden !important }',
   })
-  await page.waitForTimeout(300)
+  await waitForPaint(page, 'the labels hidden')
   const buf = await canvas().screenshot({ path: path.join(SHOTS, file) })
   await style.evaluate((el) => el.remove())
   return pngMetrics(buf)
@@ -407,7 +409,7 @@ async function pointerOnCanvas(): Promise<void> {
 /** The pointer off the canvas, and the hover it left gone. */
 async function pointerOff(): Promise<void> {
   await page.mouse.move(2, 400)
-  await page.waitForTimeout(1500)
+  await waitForRest(page, { hoverGone: true })
 }
 
 /**
@@ -628,7 +630,7 @@ async function toOverview(): Promise<void> {
   await expect(card()).toHaveCount(0)
   await page.mouse.move(2, 400)
   await (await toolbarControl(page, 'world-reset')).click()
-  await page.waitForTimeout(2500)
+  await waitForRest(page)
 }
 
 /** Whether line `id` can be seen: one of its points with no building in front is on the bare canvas (no panel over it). */
@@ -766,7 +768,7 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     const over = await aimAtABuilding(connected)
     await page.mouse.move(over.x, over.y)
     await expect.poll(shownLineLabels, { message: `${tag}/${theme}: hovering shows no line labels` }).toBeGreaterThan(0)
-    await page.waitForTimeout(600)
+    await waitForRest(page) // the names placed
     expect(await shownLineLabels(), `${tag}/${theme}: too many line labels on hover`).toBeLessThanOrEqual(MAX_HOVER_LINE_LABELS)
     expect(await overlappingLabels(), `${tag}/${theme}: labels overlap on hover`).toEqual([])
     await page.screenshot({ path: path.join(SHOTS, `${tag}-${theme}-hover.png`) })
@@ -775,7 +777,7 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     await page.mouse.click(over.x, over.y)
     await expect(card()).toBeVisible()
     await expect(card().locator('h3').first(), `${tag}/${theme}: the click opened another card`).toHaveText(names[over.id])
-    await page.waitForTimeout(1500)
+    await waitForRest(page)
     expect(await panelsOverLabels(), `${tag}/${theme}: a label is drawn over a panel`).toEqual([])
     expect(await overlappingLabels(), `${tag}/${theme}: labels overlap after the click`).toEqual([])
     await page.screenshot({ path: path.join(SHOTS, `${tag}-${theme}-click.png`) })
@@ -801,7 +803,7 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     await expect(card()).toBeVisible()
     await expect(card().locator('h3').first(), `${tag}/${theme}: the line label opened another card`).toHaveText(tagPt!.text)
     await page.mouse.move(2, 400)
-    await page.waitForTimeout(1800)
+    await waitForRest(page, { hoverGone: true })
     const line = cardLine(w, over.id, tagPt!.text, (await card().locator('p.muted').first().textContent()) ?? '')
     expect(line, `${tag}/${theme}: the line card names no line of the world`).toBeTruthy()
     // The shot first, so a failing end below can be seen.
@@ -917,13 +919,13 @@ test.describe.serial('Lumopolis can be seen', () => {
       // A resize fits the overview again: the city stays on the canvas and out of the legend's strip.
       await toOverview()
       await page.setViewportSize({ width: 1000, height: 700 })
-      await page.waitForTimeout(1500)
+      await waitForRest(page)
       expect(await underLegend(ids), `${label}: under the legend after a resize`).toEqual([])
       expect(await overlappingLabels(), `${label}: labels overlap after a resize`).toEqual([])
       expect(await askOutsideStage(), `${label}: the ask bar runs past the pane after a resize`).toEqual([])
       await page.screenshot({ path: path.join(SHOTS, `${label}-holotable-resized.png`) })
       await page.setViewportSize({ width: 1280, height: 800 })
-      await page.waitForTimeout(1500)
+      await waitForRest(page)
       expect(await underLegend(ids), `${label}: under the legend after resizing back`).toEqual([])
     })
   }
@@ -946,7 +948,7 @@ test.describe.serial('Lumopolis can be seen', () => {
       await page.evaluate((part) => (window as unknown as { __termpolis_world: { apply(a: { type: 'openCard'; id: string }): Promise<void> } }).__termpolis_world.apply({ type: 'openCard', id: part }), id)
       await expect(card()).toBeVisible()
       await expect(card().locator('h3').first()).toHaveText(names[id])
-      await page.waitForTimeout(1500) // the flight lands and the bloom settles
+      await waitForRest(page) // the flight lands and the bloom settles
       const m = await measure(`termpolis-${theme}-busiest-selected.png`)
       console.log(`[world-visual] termpolis ${theme} busiest selected (${id}): white ${(m.white * 100).toFixed(3)}%, lit ${(m.lit * 100).toFixed(2)}%`)
       expect(m.white, `termpolis/${theme}: ${(m.white * 100).toFixed(2)}% of the close-up on ${id} is saturated white`).toBeLessThan(MAX_WHITE_FRACTION)
@@ -995,7 +997,7 @@ test.describe.serial('Lumopolis can be seen', () => {
 
     await page.evaluate((id) => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply({ type: 'focus', ids: [id] }), ids[0])
     await expect.poll(async () => (await drawn()).tier, { timeout: 10_000 }).toBe('floors')
-    await page.waitForTimeout(1500)
+    await waitForRest(page)
     const near = await drawn()
     console.log(`[world-visual] huge: ${near.drawCalls} draw calls focused on one building (tier ${near.tier})`)
     expect(near.slabs).toBe(0)
@@ -1167,7 +1169,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     const sizes: Array<[number, number]> = [[1920, 1080], [900, 600]]
     for (const [i, [width, height]] of sizes.entries()) {
       await page.setViewportSize({ width, height })
-      await page.waitForTimeout(3500) // any toast still up has gone
+      await waitForToastGone(page) // any toast still up has gone
       // Waits in the page for the toast and measures it the moment it shows (it stays up 3 s).
       const shown = page.evaluate(() => new Promise<{ text: string; hits: boolean[]; over: string[]; inHost: boolean; overAsk: boolean; overLegend: boolean }>((resolve, reject) => {
         const t0 = performance.now()
@@ -1226,7 +1228,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     }, dir)
     await expect.poll(async () => (await members()).includes('More'), { timeout: 90_000 }).toBe(false)
     await page.setViewportSize({ width: 1280, height: 800 })
-    await page.waitForTimeout(1000)
+    await waitForRest(page)
     await toOverview()
   })
 
@@ -1238,7 +1240,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     await page.mouse.down()
     for (let i = 1; i <= 10; i++) await page.mouse.move(spot.x + i * 15, spot.y + i * 3)
     await page.mouse.up()
-    await page.waitForTimeout(800)
+    await waitForRest(page)
     const dragged = await cam()
     expect(Math.hypot(...dragged.pos.map((v, k) => v - before.pos[k])), 'a drag did not orbit the camera').toBeGreaterThan(0.5)
     await page.mouse.wheel(0, -400)
@@ -1259,7 +1261,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       await page.mouse.up()
       await page.waitForTimeout(150)
     }
-    await page.waitForTimeout(800)
+    await waitForRest(page)
     expect(facing(await cam()), 'the camera never came round to look along -z').toBeLessThan(-0.85)
     await page.mouse.move(2, 400)
     await page.locator('[data-testid="world-canvas-host"]').focus()
@@ -1267,20 +1269,20 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     await page.keyboard.down('w')
     await page.waitForTimeout(500)
     await page.keyboard.up('w')
-    await page.waitForTimeout(200)
+    await waitForRest(page)
     const afterW = await cam()
     expect(afterW.target[2], 'W did not move the target along -z').toBeLessThan(start.target[2] - 0.5)
     // Q and E move straight down and up (threeRenderer's WASD/QE keys).
     await page.keyboard.down('q')
     await page.waitForTimeout(500)
     await page.keyboard.up('q')
-    await page.waitForTimeout(200)
+    await waitForRest(page)
     const afterQ = await cam()
     expect(afterQ.target[1], 'Q did not move the target down').toBeLessThan(afterW.target[1] - 0.5)
     await page.keyboard.down('e')
     await page.waitForTimeout(500)
     await page.keyboard.up('e')
-    await page.waitForTimeout(200)
+    await waitForRest(page)
     expect((await cam()).target[1], 'E did not move the target up').toBeGreaterThan(afterQ.target[1] + 0.5)
     await toOverview()
   })

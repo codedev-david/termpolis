@@ -12,6 +12,7 @@ import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, paletteType, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure, rendererLog } from './helpers/rendererLog'
 import { toolbarControl } from './helpers/worldToolbar'
+import { waitForRest } from './helpers/worldWait'
 
 attachRendererLogOnFailure()
 
@@ -110,7 +111,7 @@ test.describe.serial('a Lumopolis load that never finishes', () => {
     }
     expect(await tier(), 'wheeling in from the overview never reached the buildings').not.toBe('districts')
     await page.mouse.move(2, 400)
-    await page.waitForTimeout(1500)
+    await waitForRest(page, { hoverGone: true })
 
     // A building the renderer picks at its own point, with the bare canvas there, clicked as a person would.
     const target = await page.evaluate((ids) => {

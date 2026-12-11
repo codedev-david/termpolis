@@ -41,6 +41,7 @@ import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { DEFAULT_DESIGN_PREP_TIMEOUT_MS, DEFAULT_DESIGN_TIMEOUT_MS, DRAFT_SETTINGS_WAIT_MS } from '../src/shared/world/draftTimes'
 import { createWorldProbe, persistenceSnapshot, rootsNow, type WorldProbe, type OpenWatch } from './helpers/worldProbe'
+import { waitForPaint, waitForRest, waitForShellReady } from './helpers/worldWait'
 
 attachRendererLogOnFailure()
 
@@ -394,7 +395,7 @@ async function toBuildings(): Promise<void> {
   await expect(card()).toHaveCount(0)
   await page.mouse.move(2, 400)
   await (await toolbarControl(page, 'world-reset')).click()
-  await page.waitForTimeout(2500)
+  await waitForRest(page)
   const box = (await canvas().boundingBox())!
   // OrbitControls (three r160) divides the wheel delta by `devicePixelRatio | 0` (see world-view.spec.ts).
   await page.evaluate(() => { if ((window.devicePixelRatio | 0) === 0) Object.defineProperty(window, 'devicePixelRatio', { get: () => 1, configurable: true }) })
@@ -406,7 +407,7 @@ async function toBuildings(): Promise<void> {
   }
   expect(await tier(), 'wheeling in never reached the buildings').not.toBe('districts')
   await page.mouse.move(2, 400)
-  await page.waitForTimeout(1500)
+  await waitForRest(page, { hoverGone: true })
 }
 
 /** Card text a person reads: it names files and folders, and must never show a Windows separator off Windows. */
@@ -478,7 +479,7 @@ test.describe.serial('Lumopolis on this platform', () => {
     expect(doc.buildings.length).toBeGreaterThan(1)
     if (mode === 'webgl') {
       await expect(page.locator('[data-testid="world-canvas-host"]')).toHaveCSS('visibility', 'visible', { timeout: 30_000 })
-      await page.waitForTimeout(1500) // the camera's first framing
+      await waitForRest(page) // the camera's first framing
       await shot('01-opened')
     } else {
       // The 2D list: every building drawn once on its flat map and listed once below it, and one opens its card.
@@ -533,7 +534,7 @@ test.describe.serial('Lumopolis on this platform', () => {
     await expect(card().locator('h3').first()).toHaveText(b.name)
     await expect(card().locator(`h4:text-is("What's inside") + ul > li > b`)).toHaveText(b.floors.map((f) => f.name))
     await page.mouse.move(2, 400)
-    await page.waitForTimeout(1500)
+    await waitForRest(page, { hoverGone: true })
     await shot('03-building-card')
     await expectNoBackslash('the building card')
   })
@@ -557,7 +558,7 @@ test.describe.serial('Lumopolis on this platform', () => {
     await expect(card().locator('h3').first()).toHaveText(label!.text)
     await expect(card().locator('p.muted').first()).toContainText('→')
     await page.mouse.move(2, 400)
-    await page.waitForTimeout(1800)
+    await waitForRest(page, { hoverGone: true })
     await shot('04-line-card')
     await expectNoBackslash('the line card')
   })
@@ -573,7 +574,7 @@ test.describe.serial('Lumopolis on this platform', () => {
     await expect.poll(async () => (await visual()).exploded, { timeout: 5000 }).toBe(target.id)
     await expect.poll(async () => (await visual()).explodeGap, { timeout: 5000 }).toBeGreaterThan(0)
     await page.mouse.move(2, 400)
-    await page.waitForTimeout(1200)
+    await waitForRest(page, { hoverGone: true })
     await shot('05-floors')
   })
 
@@ -584,7 +585,7 @@ test.describe.serial('Lumopolis on this platform', () => {
     expect(values.length).toBeGreaterThan(0)
     await tours.selectOption(values[0])
     await expect(card().locator('.tour-caption')).toBeVisible({ timeout: 15_000 })
-    await page.waitForTimeout(1500)
+    await waitForRest(page) // the tour's first stop landed
     await shot('06-tour')
     // The tour may end first and take its caption down itself; either way the card goes.
     await page.locator('[data-testid="world-card-close"]').click({ timeout: 5_000 }).catch(() => undefined)
@@ -598,7 +599,7 @@ test.describe.serial('Lumopolis on this platform', () => {
     expect(await rects.count()).toBeGreaterThan(0)
     await rects.first().click()
     await expect(card()).toBeVisible()
-    await page.waitForTimeout(500)
+    await waitForPaint(page, 'the 2D card painted')
     await shot('08-2d-map')
     await expectNoBackslash('the 2D map\'s card')
     await page.locator('[data-testid="world-card-close"]').click()
@@ -732,7 +733,7 @@ test.describe.serial('Lumopolis on this platform', () => {
       await expect(globe).toBeVisible({ timeout: 30_000 })
       const id = ((await globe.getAttribute('data-testid')) ?? '').replace('terminal-open-world-', '')
       await expect.poll(async () => (await text(id)).trim().length, { timeout: 30_000 }).toBeGreaterThan(0)
-      await page.waitForTimeout(1000) // the shell's prompt and its integration are up
+      await waitForShellReady(page, id) // the shell's prompt and its integration are up
       // A start-up question (zsh's compinit asks one about insecure folders) would take the first key typed.
       expect(await text(id), `${shell} asked a question at start-up`).not.toMatch(/insecure directories|\[y\]/)
 
@@ -812,7 +813,7 @@ test.describe.serial('Lumopolis on this platform', () => {
     } else {
       await expect(fallback()).toBeVisible()
     }
-    await page.waitForTimeout(1500)
+    await waitForRest(page)
     await shot('07-design-world')
   })
 

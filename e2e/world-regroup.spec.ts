@@ -35,6 +35,7 @@ import path from 'path'
 import { createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs, type WorldApp } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/launch'
+import { waitForWorldDrawn } from './helpers/worldWait'
 
 /** How far the camera may drift (world units, on each coordinate of its position and target) and still count as still. */
 const EPSILON = 1e-3
@@ -69,7 +70,7 @@ function regroupFiles(): Record<string, string> {
 }
 
 interface Part { id: string; members: string[]; districtId: string }
-interface Doc { projectKey: string; buildings: Part[] }
+interface Doc { projectKey: string; generatedAt: number; buildings: Part[] }
 interface Cam { pos: number[]; target: number[] }
 /** window.__termpolis_world (TERMPOLIS_TEST_WORLD_PROBE): the pane's probe, rebuilt for each viewer and world. */
 interface Probe {
@@ -188,15 +189,15 @@ async function openPane(page: Page, repo: string): Promise<void> {
 const askBox = (page: Page) => page.getByPlaceholder('Ask about this project…')
 
 /**
- * Waits until the pane has the first saved world: its push came and was fetched, and a moment for the pane to draw
- * it. An answer started before then would hold that first world as an ordinary one, and the regroup after it would
+ * Waits until the pane has the first saved world: its push came and was fetched, and the pane has drawn it (the
+ * probe's generatedAt). An answer started before then would hold that first world as an ordinary one, and the regroup after it would
  * then load as an ordinary world too (WorldView onWorldUpdated: a world held behind an ordinary one is not a regroup).
  */
 async function firstWorldShown(page: Page): Promise<Doc> {
   await expect.poll(async () => (await records(page)).some((r) => !r.regrouped && r.doc !== null), { timeout: 120_000 }).toBe(true)
-  await page.waitForTimeout(250)
-  await expect(askBox(page)).toBeEnabled({ timeout: 30_000 })
   const first = (await records(page)).find((r) => !r.regrouped && r.doc !== null) as Rec
+  await waitForWorldDrawn(page, (first.doc as Doc).generatedAt, 'the pane drew the first saved world')
+  await expect(askBox(page)).toBeEnabled({ timeout: 30_000 })
   return first.doc as Doc
 }
 
