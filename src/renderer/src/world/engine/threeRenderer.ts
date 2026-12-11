@@ -19,7 +19,7 @@ import { createCameraRig, type FlightState, type Vec3 as RigVec } from './camera
 import { createChangeAnimator } from './changeAnimation'
 import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
-import { createLadder, labelKeep, RUNG_LOOK, startRung, WINDOW_FRAMES, WINDOW_MS, type Ladder, type Rung } from './qualityGovernor'
+import { createLadder, labelKeep, RUNG_LOOK, rungPixelRatio, startRung, WINDOW_FRAMES, WINDOW_MS, type Ladder, type Rung } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
 import { type CachedLineShot, createLineShotCache, lineShotKey, reaim } from './lineShotCache'
 import { createFrameSampler, frameStats, type FrameStats } from './frameSampler'
@@ -935,7 +935,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let shrinkScale = 1
   /** The pixels the browser gave the last drawing buffer it shrank: what it can allocate (null: none shrunk yet). */
   let budgetPixels: number | null = null
-  const fullRatio = (): number => tierPixelRatio(look, window.devicePixelRatio || 1, width, height, bufferCap, software) * RUNG_LOOK[rung].ratio
+  /** The tier's ratio, the rung's share of it, never under RUNG_FLOOR_PX on the buffer's long side (rungPixelRatio). */
+  const fullRatio = (): number => rungPixelRatio(tierPixelRatio(look, window.devicePixelRatio || 1, width, height, bufferCap, software), rung, Math.max(width, height))
   const pixelRatio = (): number => fullRatio() * shrinkScale
   /** The size and pixel ratio the drawing buffer has now (fitBuffer). */
   const shown = { width, height, ratio: pixelRatio() }

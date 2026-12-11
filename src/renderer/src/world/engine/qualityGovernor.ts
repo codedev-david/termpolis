@@ -149,6 +149,27 @@ export const RUNG_LOOK: readonly RungLook[] = [
   { ratio: 0.5, labelNearest: LABEL_KEEP_NEAREST, fog: 0.5 },
   { ratio: 0.35, labelNearest: 0, fog: 0 },
 ]
+/**
+ * The drawing buffer's long side a rung's ratio never takes it under (LEAD 2026-12-11, OF-35): below it the map
+ * pixelates. A small pane costs few pixels at any ratio; its slow frames are the per-frame swap, not the pixels.
+ */
+export const RUNG_FLOOR_PX = 480
+
+/**
+ * The pixel ratio drawn at rung `r` for a view whose long side is `longCss` CSS pixels, the tier's ratio `tierRatio`:
+ * the rung's share of the tier's, raised (up to the tier's whole ratio) so the buffer's long side, as three sizes it
+ * (the size times the ratio, floored), stays at RUNG_FLOOR_PX or over. A view whose whole buffer is under the floor
+ * draws at the tier's whole ratio.
+ */
+export function rungPixelRatio(tierRatio: number, r: Rung, longCss: number): number {
+  const own = tierRatio * RUNG_LOOK[r].ratio
+  if (own >= tierRatio || Math.floor(longCss * own) >= RUNG_FLOOR_PX) return own
+  if (Math.floor(longCss * tierRatio) <= RUNG_FLOOR_PX) return tierRatio
+  let k = RUNG_FLOOR_PX / longCss
+  // The quotient can round a hair under: the floored buffer would be a pixel short.
+  while (Math.floor(longCss * k) < RUNG_FLOOR_PX) k += k * Number.EPSILON
+  return Math.min(tierRatio, k)
+}
 /** The last (cheapest) rung. */
 const LAST_RUNG = (RUNG_LOOK.length - 1) as Rung
 /** The counted frame time the rolling p95 is taken over. */
