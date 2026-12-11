@@ -57,6 +57,12 @@
  * OF41-B (diag, never lands): D1g plus the toplevel, gpu.service and disabled-by-default-gpu.service categories (each
  * only when this build lists them; the TRACE line names what was recorded), to see inside the GPU main thread's long
  * raster and swap tasks while BeginFrames are held. Nothing else differs from D1g.
+ *
+ * OF41-C (diag, never lands): B with Skia Graphite turned off by switch only (--disable-skia-graphite), so raster takes
+ * Ganesh; the GPUPATHS line shows which backend the run took. Once the burst is over and the trace is stopped, the
+ * page's compositor layers are read once through LayerTree (a LAYERS line: id, parent, size, paint count and the DOM
+ * node each is for), so the trace's raster tasks, which name their layer, can be given a size. Nothing else differs
+ * from B: the keys, their times and the trace's categories are as B's.
  */
 import fs from 'fs'
 import path from 'path'
@@ -100,7 +106,7 @@ test.beforeAll(async () => {
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
   launchedAt = Date.now()
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, extraArgs: ['--disable-skia-graphite'], ...(home ? { env: { USERPROFILE: home } } : {}) })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
@@ -555,6 +561,36 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     new Promise((resolve) => setTimeout(() => resolve({ error: 'getGPUInfo did not answer in 10 s' }), 10_000)),
   ]).catch((e: unknown) => ({ error: String(e) }))
   console.log(`[typing while the probe is pending] GPUPATHS ${JSON.stringify(gpuPaths)}`)
+  // OF41-C (diag only, never lands): the page's compositor layers, read once after the burst so it times nothing (header).
+  const layers = await Promise.race([
+    (async () => {
+      const cdp = await app.context().newCDPSession(page)
+      try {
+        const got = new Promise<Array<Record<string, unknown>>>((resolve) => {
+          cdp.on('LayerTree.layerTreeDidChange', (ev) => { if (ev.layers) resolve(ev.layers as unknown as Array<Record<string, unknown>>) })
+        })
+        await cdp.send('LayerTree.enable')
+        const ls = await got
+        await cdp.send('LayerTree.disable')
+        const out: Array<Record<string, unknown>> = []
+        for (const l of ls) {
+          let node: string | null = null
+          if (typeof l.backendNodeId === 'number') {
+            try {
+              const d = (await cdp.send('DOM.describeNode', { backendNodeId: l.backendNodeId })).node
+              const a = d.attributes ?? []
+              const at = (k: string): string => { const i = a.indexOf(k); return i >= 0 && i % 2 === 0 ? a[i + 1] ?? '' : '' }
+              node = [d.nodeName.toLowerCase(), at('id') && `#${at('id')}`, at('class') && `.${at('class').trim().split(/\s+/).slice(0, 3).join('.')}`].filter(Boolean).join('')
+            } catch { node = null }
+          }
+          out.push({ id: l.layerId, parent: l.parentLayerId ?? null, x: l.offsetX, y: l.offsetY, w: l.width, h: l.height, draws: l.drawsContent, paints: l.paintCount ?? null, invisible: l.invisible ?? false, node })
+        }
+        return { count: ls.length, layers: out }
+      } finally { await cdp.detach().catch(() => undefined) }
+    })(),
+    new Promise((resolve) => setTimeout(() => resolve({ error: 'no layer tree in 10 s' }), 10_000)),
+  ]).catch((e: unknown) => ({ error: String(e) }))
+  console.log(`[typing while the probe is pending] LAYERS ${JSON.stringify(layers)}`)
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
