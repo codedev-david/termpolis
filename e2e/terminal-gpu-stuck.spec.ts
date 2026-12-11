@@ -53,6 +53,10 @@
  * back from the page's frame sink. The keys' frames are read from the page's own pid exactly as before. The trace is
  * lost-free only if the tracing service's own buffer stats say so (none discarded, overwritten or lost); stats missing
  * count as not known, which fails the trace check.
+ *
+ * OF41-B (diag, never lands): D1g plus the toplevel, gpu.service and disabled-by-default-gpu.service categories (each
+ * only when this build lists them; the TRACE line names what was recorded), to see inside the GPU main thread's long
+ * raster and swap tasks while BeginFrames are held. Nothing else differs from D1g.
  */
 import fs from 'fs'
 import path from 'path'
@@ -297,7 +301,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const traced: TraceEvent[] = []
   const traceCats = await app.evaluate(async ({ contentTracing }, base) => {
     const known = await contentTracing.getCategories()
-    const cats = [...base, ...known.filter((c) => c === 'disabled-by-default-viz.begin_frame')]
+    // OF41-B: plus toplevel, gpu.service and disabled-by-default-gpu.service, each only when this build lists it.
+    const extra = ['disabled-by-default-viz.begin_frame', 'toplevel', 'gpu.service', 'disabled-by-default-gpu.service']
+    const cats = [...base, ...known.filter((c) => extra.includes(c))]
     await contentTracing.startRecording({ included_categories: cats, trace_buffer_size_in_kb: 262144 })
     return cats
   }, [...PAINT_TRACE, 'viz', 'gpu', 'cc', 'benchmark'])
