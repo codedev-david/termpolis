@@ -309,6 +309,18 @@ test('a terminal pane mounted while the probe is pending takes typing within the
         performance.measure(names[i], { start: s.down[i], end: now })
       }
     }) ?? null
+    // OF41-INSTR (diag only): each key's echo in the buffer timed by xterm's onWriteParsed, stamped in the handler.
+    const ip: { parsed: number[]; off: (() => void) | null } = { parsed: [], off: null }
+    ;(w as unknown as { __of41i?: typeof ip }).__of41i = ip
+    ip.off = (w as unknown as { __termpolis_on_write_parsed?: (cb: () => void) => (() => void) | null }).__termpolis_on_write_parsed?.(() => {
+      if (s.done) return
+      const now = performance.now()
+      const typed = w.__termpolis_cursor_prefix?.() ?? null
+      if (typed === null) return
+      let seen = 0
+      for (let n = s.keys.length; n > 0; n--) if (typed.endsWith(s.keys.slice(0, n))) { seen = n; break }
+      for (let i = 0; i < seen; i++) if (Number.isNaN(ip.parsed[i])) ip.parsed[i] = now
+    }) ?? null
     // Passive: the browser hands over the long tasks it times anyway; keyDump reads them back once.
     try {
       s.observer = new PerformanceObserver((list) => { for (const e of list.getEntries()) s.long.push([e.startTime, e.duration]) })
@@ -321,6 +333,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       s.taken.push(performance.now())
       s.echo.push(Number.NaN)
       s.drawn.push(Number.NaN)
+      ;(w as unknown as { __of41i?: { parsed: number[] } }).__of41i?.parsed.push(Number.NaN)
       s.keys += e.key
     }, true)
     const poll = (): void => {
@@ -380,6 +393,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const s = (window as unknown as EchoWin).__typeEcho!
     s.done = true
     s.offDrawn?.()
+    const ip = (window as unknown as { __of41i?: { parsed: number[]; off: (() => void) | null } }).__of41i
+    ip?.off?.()
+    ;(window as unknown as { __of41r?: Array<number | null> }).__of41r = ip ? ip.parsed.map((t) => (Number.isNaN(t) ? null : t)) : []
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
     return { down: s.down.slice(), echo: s.echo.slice(), drawn: s.drawn.map((t) => (Number.isNaN(t) ? null : t)), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
@@ -389,6 +405,15 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const dataLoss = await traceDone
   await trace.detach().catch(() => {})
   const pk = paintedKeys(traced, marker, r.down.length)
+  {
+    // OF41-INSTR (diag only): per key, poll-timed echo vs event-timed parse, both from keydown (null if either is missing).
+    const parsed = await page.evaluate(() => (window as unknown as { __of41r?: Array<number | null> }).__of41r ?? []).catch(() => [] as Array<number | null>)
+    const r1 = (x: number): number => Math.round(x * 10) / 10
+    const ev = r.down.map((d, i) => (parsed[i] == null ? null : r1((parsed[i] as number) - d)))
+    const poll = r.down.map((d, i) => (Number.isNaN(r.echo[i]) ? null : r1(r.echo[i] - d)))
+    const diff = r.down.map((_, i) => (ev[i] == null || poll[i] == null ? null : r1((poll[i] as number) - (ev[i] as number))))
+    console.log(`[typing while the probe is pending] INSTR ${JSON.stringify({ v: 1, event: ev, poll, diff, maxAbsDiff: Math.max(0, ...diff.filter((x): x is number => x !== null).map(Math.abs)), missing: ev.filter((x) => x === null).length })}`)
+  }
   console.log(`[typing while the probe is pending] PAINTED ${JSON.stringify({ v: 1, marker, pid: pk.pid, frames: pk.frames, named: pk.named, dataLoss, drawn: pk.drawn, submitted: pk.submitted, painted: pk.painted })}`)
   await keyDump('done')
   const runner = stopRunner?.() ?? null
