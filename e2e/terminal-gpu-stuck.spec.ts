@@ -410,6 +410,15 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   await trace.send('Tracing.end')
   const dataLoss = await traceDone
   await trace.detach().catch(() => {})
+  {
+    // OF41-TRACE (diag, never lands): the raw trace of the burst, kept whole (test-results/ is uploaded with each copy)
+    // so what the compositor waited on while frames were held can be read from it. Written after the burst: no effect
+    // on the keys or their times.
+    const f = test.info().outputPath('of41-trace.json')
+    fs.mkdirSync(path.dirname(f), { recursive: true })
+    fs.writeFileSync(f, JSON.stringify({ v: 1, marker, dataLoss, categories: PAINT_TRACE, events: traced }))
+    console.log(`[typing while the probe is pending] TRACE ${JSON.stringify({ v: 1, file: path.relative(process.cwd(), f), events: traced.length, dataLoss })}`)
+  }
   const pk = paintedKeys(traced, marker, r.down.length)
   let instrEv: Array<number | null> = []
   {
