@@ -1258,7 +1258,7 @@ describe('HNSW lifecycle', () => {
     expect(fs.existsSync(path.join(userDir, 'memory-hnsw.json'))).toBe(false) // below the threshold → no graph at all
   })
 
-  it('a write and a delete landing mid-build abort it rather than publishing a mismatched graph (F34)', async () => {
+  it('a write and a delete landing mid-build are folded into it: the graph it publishes and saves matches the store (F34, OF-37)', async () => {
     initSwarmMemory(userDir)
     _setEmbedFnForTests(byLength)      // deterministic: same text ⇒ same vector
     _setHnswThresholdForTests(3)
@@ -1271,16 +1271,17 @@ describe('HNSW lifecycle', () => {
     expect(_vectorStoreSizeForTests()).toBe(6)
 
     void memorySearch({ query: 'graph chunk' })                                     // kicks the background build
-    await memoryWrite({ agentId: 'a', kind: 'note', content: 'a write that lands mid-build' }) // → buildGen bump
-    memoryDelete(written[0].id)                                                      // → and a delete mid-build too
+    const late = await memoryWrite({ agentId: 'a', kind: 'note', content: 'a write that lands mid-build' }) // → queued
+    memoryDelete(written[0].id)                                                      // → skipped before its insert
     await _whenHnswSettledForTests()
 
-    expect(_isHnswReadyForTests()).toBe(false)                                       // the stale graph was NOT published
-    expect(fs.existsSync(path.join(userDir, 'memory-hnsw.json'))).toBe(false)        // nor persisted
+    expect(_isHnswReadyForTests()).toBe(true)                                        // published without a second search
+    const saved = JSON.parse(fs.readFileSync(path.join(userDir, 'memory-hnsw.json'), 'utf8')) as { graph: { nodes: unknown[] } }
+    expect(saved.graph.nodes).toHaveLength(6)                                        // 5 live seeded + the mid-build write
 
-    // and recall is still exact — the search simply falls back to the brute-force scan
     const hits = await memorySearch({ query: 'graph chunk 2', limit: 10 })
     expect(hits.map((h) => h.id)).toContain(written[2].id)
+    expect((await memorySearch({ query: 'a write that lands mid-build', limit: 1 }))[0]?.id).toBe(late.id)
     expect(hits.map((h) => h.id)).not.toContain(written[0].id)                       // the deleted one is gone
   })
 })
