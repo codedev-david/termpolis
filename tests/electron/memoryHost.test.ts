@@ -1419,3 +1419,38 @@ describe('search reranking switch', () => {
     expect(rerankEnabled()).toBe(true)
   })
 })
+
+// Since 1.26.0 the app starts the store as index.ts does here, startMemoryHost({ userDataPath }) with no syncDir, so the client
+// sends syncDir null to the host (and to the in-process fallback), and swarmMemory consults memory-sync.json only when syncDir is
+// undefined. An old v1 config left in userData is therefore ignored at launch and the store reports sync off. That matches the
+// sync-off policy (afc8d6707), but nothing pinned it: these tests do, on both ways the store can start.
+describe('launch ignores an old memory-sync.json (sync stays off)', () => {
+  async function oldSyncConfig(): Promise<{ folder: string }> {
+    const peerUser = fs.mkdtempSync(path.join(os.tmpdir(), 'memhost-peer-'))
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'memhost-syncdir-'))
+    tmpDirs.push(peerUser, folder)
+    initSwarmMemory(peerUser, { syncDir: folder }) // a v1 sync folder holding another machine's memory
+    await inprocWrite({ agentId: 'peer', kind: 'fact', content: 'written on another machine via the sync folder' })
+    _resetForTests()
+    _setEmbeddingsAvailable(false)
+    fs.writeFileSync(path.join(tmp, 'memory-sync.json'), JSON.stringify({ dir: folder })) // the config v1 left behind
+    return { folder }
+  }
+
+  it('in the memory host: sync reports off and the folder is not read', async () => {
+    await oldSyncConfig()
+    setMemoryHostSpawner(() => makeFakeHost().transport)
+    expect(await startMemoryHost({ userDataPath: tmp })).toBe('host') // as index.ts starts it: no syncDir
+    expect((await getSyncStatus()).syncing).toBe(false)
+    expect((await memoryList()).map((e) => e.content)).not.toContain('written on another machine via the sync folder')
+    expect(fs.existsSync(path.join(tmp, 'memory-sync.json'))).toBe(true) // ignored, not deleted
+  })
+
+  it('in-process (no host): sync reports off and the folder is not read', async () => {
+    await oldSyncConfig()
+    setMemoryHostSpawner(null)
+    expect(await startMemoryHost({ userDataPath: tmp })).toBe('inproc')
+    expect((await getSyncStatus()).syncing).toBe(false)
+    expect((await memoryList()).map((e) => e.content)).not.toContain('written on another machine via the sync folder')
+  })
+})
