@@ -28,10 +28,16 @@
 //     is due was invisible (OF-40). After each reset a watch (loopDelayBridge.ts) polls with 1 ms timers until the
 //     histogram records again, and its worst gap, less the idle floor, counts in the next sample. The sensor is
 //     therefore max(histogram delay, sampler lateness, that watch's worst gap).
+//   - a block the sample fell due INSIDE is not recorded yet when the sample runs if any other JS timer fell due
+//     first: Node runs every expired JS timer before libuv reaches the histogram's own timer, so the read missed
+//     it, the reset dropped it, and only the part after the due time showed as lateness (OF-40b: a 300 ms block
+//     read as 61 ms). Only a LATE sample can be in that case, so a late one waits for the histogram to record once
+//     more (the same watch, a few 1 ms polls) and then reads; an on-time one reads at once, as before.
 //   - an empty histogram answers percentile(99) = 511 (nanoseconds), not 0: under 1 ms means "no data".
 //
 // COST AND SAFETY, because the v1.25.16 freeze detector WAS the freeze (a profiler wired into the loop that
-// reacted to it): per sample one histogram read, one reset and one clock read; os.freemem at most once per
+// reacted to it): per sample one histogram read, one reset and one clock read (a late sample first waits on one
+// short watch); os.freemem at most once per
 // 10 s, and only for the diagnostics block (free memory never decides SHED). No node:inspector, no profiler, no
 // per-process metrics, nothing that enumerates processes (tests/electron/loopGovernor.test.ts scans for all of
 // them). The governor creates no timer except its one unref'd sampling interval and the short unref'd watch after
@@ -467,9 +473,32 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
     stop()
   }
 
+  // A late sample's read, waiting for the histogram to record (OF-40b). The next tick decides it at once if it is
+  // still open then.
+  let pending: (() => void) | null = null
+
   const sample = (): void => {
     if (!running) return
+    try { pending?.() } catch { /* read() guards itself */ }
     const t = now()
+    // How much later than its own period this very sample ran: sees the stalls the histogram dropped at reset().
+    const lateness = Math.max(0, t - lastSampleAt - cfg.sampleMs)
+    lastSampleAt = t
+    // Runs once: by the watch's done (the count moved, or it gave up), or by the next tick, which cancels the watch
+    // first. stop() cancels the watch, so nothing is decided after it.
+    const decide = (): void => {
+      if (pending === decide) pending = null
+      read(t, lateness)
+    }
+    if (lateness > 0) {
+      try { cancelWatch?.() } catch { /* already over */ }
+      cancelWatch = watchUntilRecorded(hist, { onGap: foldGap, stopped: () => !running, done: decide }, watchTiming)
+      if (cancelWatch !== null) { pending = decide; return }
+    }
+    decide()
+  }
+
+  const read = (t: number, lateness: number): void => {
     let rawMs = 0
     try {
       rawMs = hist.percentile(99) / 1e6 // the ONE histogram read of this sample
@@ -482,16 +511,12 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
     } catch {
       errors++
       errorsInRow++
-      lastSampleAt = t
       if (errorsInRow >= cfg.maxConsecutiveErrors) failOpen()
       return
     }
     samples++
     // The histogram counts the whole tick interval; under 1 ms means it had no data at all (an empty one says 511 ns).
     const histDelay = rawMs < 1 ? 0 : Math.max(0, rawMs - floor)
-    // How much later than its own period this very sample ran: sees the stalls the histogram dropped at reset().
-    const lateness = Math.max(0, t - lastSampleAt - cfg.sampleMs)
-    lastSampleAt = t
     const watched = watchedDelay
     watchedDelay = 0
     const delay = Math.max(histDelay, lateness, watched)
