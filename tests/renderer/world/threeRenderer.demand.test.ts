@@ -10,7 +10,7 @@ import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, makeHost, orb, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
-import { LADDER_SPAN_MS, LADDER_UP_HOLD_MS, SOFTWARE_START_RUNG } from '../../../src/renderer/src/world/engine/qualityGovernor'
+import { LADDER_LOCKOUT_DROPS, LADDER_SPAN_MS, LADDER_UP_HOLD_MS, SOFTWARE_START_RUNG } from '../../../src/renderer/src/world/engine/qualityGovernor'
 import * as THREE from 'three'
 import { PLATE_FOCUS } from '../../../src/renderer/src/world/engine/themes'
 
@@ -2376,6 +2376,63 @@ describe('threeRenderer quality ladder (OF-35)', () => {
     h.frames.run(60, 120)
     expect([perf(off).rung, ratio()]).toEqual([0, 1])
     off.dispose()
+  })
+
+  it('the lockout is one session\'s: barred from rung 1 after two drops, the ladder turned on again and a renderer made again (the next session) climb to it', () => {
+    const fast = (): void => h.frames.run(Math.ceil((LADDER_SPAN_MS + LADDER_UP_HOLD_MS) / 16) + 2, 16)
+    /** Slow frames until the next rung down, and no more: no slow frame is left in the new rung's span. */
+    const slow = (r: ThreeRenderer): void => {
+      const from = perf(r).rung
+      for (let k = 0; k < 40 && perf(r).rung === from; k++) h.frames.step(100)
+      expect(perf(r).rung).toBe(from + 1)
+    }
+    /** Down to rung 2 from a GPU's rung 0, then the fast frames' climb: where it ends. */
+    const downThenFast = (r: ThreeRenderer): number => {
+      slow(r)
+      slow(r)
+      fast()
+      return perf(r).rung
+    }
+    const r = running()
+    expect(downThenFast(r)).toBe(1) // dropped from 1 once: it may climb back
+    slow(r) // dropped from 1 a second time (LADDER_LOCKOUT_DROPS)
+    expect(LADDER_LOCKOUT_DROPS).toBe(2)
+    fast()
+    expect([perf(r).rung, ratio()]).toEqual([2, 0.5]) // barred: fast frames keep it at 2
+    r.setLadder(false)
+    r.setLadder(true) // on again: a new ladder, no lockout
+    expect(downThenFast(r)).toBe(1)
+    r.dispose()
+    const next = running() // the next session's renderer
+    expect(downThenFast(next)).toBe(1)
+    expect(ratio()).toBe(0.75)
+    next.dispose()
+  })
+
+  it('a staged frame floor (test only) makes each frame take at least that long, read at each frame, and the ladder steps down on it as on a slower machine', () => {
+    let floor = 0
+    const r = running({ ...AUTO, frameFloorMs: () => floor })
+    // The wait reads the clock until it has passed: here each read moves the manual clock on a millisecond.
+    const now = vi.mocked(performance.now)
+    now.mockImplementation(() => { h.frames.advance(1); return h.frames.now })
+    try {
+      let at = h.frames.now
+      h.frames.step(16)
+      expect(h.frames.now - at, 'no floor: the frame is not held').toBeLessThan(16 + 20)
+      floor = 100 // read at the frame, not at build
+      at = h.frames.now
+      h.frames.step(16)
+      expect(h.frames.now - at).toBeGreaterThanOrEqual(100)
+      for (let k = 0; k < 20 && perf(r).rung === 0; k++) h.frames.step(16)
+      expect(perf(r).rung).toBe(1) // 16 ms frames held to 100: over the down bar
+      floor = Number.NaN // a floor that is no number holds nothing
+      at = h.frames.now
+      h.frames.step(16)
+      expect(h.frames.now - at).toBeLessThan(16 + 20)
+    } finally {
+      now.mockImplementation(() => h.frames.now)
+    }
+    r.dispose()
   })
 
   it('a restored context starts the ladder again at its starting rung: in software, SOFTWARE_START_RUNG', () => {

@@ -133,6 +133,12 @@ export interface RendererOptions {
    */
   firstFrameSlowdown?: () => number
   /**
+   * Test only (the e2e harness, through WorldView under the worldProbe test flag; never set in use): the least time in
+   * ms each frame takes, read at each frame. A frame drawn sooner waits out the rest, so a slower machine's frame times
+   * can be staged and the quality ladder (OF-35) steps as it would there. 0, or no number, holds nothing.
+   */
+  frameFloorMs?: () => number
+  /**
    * Test only (never set in use): how many ms of the thread a look check's search takes at a time (LOOK_SLICE_MS when
    * unset). At 0 each slice tries one look, so a test can step a search through its slices.
    */
@@ -5456,10 +5462,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
     drawing = true
-    const frameAt = bench ? performance.now() : 0
+    const floor = opts.frameFloorMs?.() ?? 0
+    const frameAt = bench || floor > 0 ? performance.now() : 0
     try {
       motion = drawFrame()
     } finally {
+      if (floor > 0) while (performance.now() < frameAt + floor) { /* the staged slower machine: the frame takes this long */ }
       lastDrawMs = bench ? performance.now() - frameAt : 0
       drawing = false
       loopOnly = motion === 'looping'

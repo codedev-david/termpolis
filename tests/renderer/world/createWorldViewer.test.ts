@@ -1551,6 +1551,18 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('firstFrameSlowdown')
   })
 
+  it('passes a staged frame floor (test only) to the renderer only when given one', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const floor = (): number => 60
+    createWorldViewer(host, { frameFloorMs: floor })
+    createWorldViewer(host)
+    expect((createThreeRenderer.mock.calls[0][1] as { frameFloorMs?: () => number }).frameFloorMs).toBe(floor)
+    expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('frameFloorMs')
+  })
+
   it('asks the renderer to count failed shader programs (test only) only when told to', () => {
     withWebGL()
     createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)

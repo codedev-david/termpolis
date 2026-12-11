@@ -1412,6 +1412,7 @@ describe('WorldView', () => {
       bridge()
       const a = await mount()
       expect(viewer().opts).not.toHaveProperty('firstFrameSlowdown')
+      expect(viewer().opts).not.toHaveProperty('frameFloorMs')
       expect(viewer().opts).not.toHaveProperty('countShaderErrors')
       a.unmount()
       ;(window as any).termpolisTestFlags = { worldProbe: true }
@@ -1425,6 +1426,17 @@ describe('WorldView', () => {
         expect(slow()).toBe(2)
       } finally {
         delete (window as any).__worldFirstFrameSlowdown
+      }
+      // The staged frame floor (OF-35's rung screenshots), read at each frame: 0 unless a number of ms is set.
+      const floor = viewer().opts.frameFloorMs as () => number
+      expect(floor()).toBe(0)
+      for (const [v, ms] of [[120, 120], ['60', 60], ['x', 0], [-5, 0]] as const) {
+        ;(window as any).__worldFrameFloorMs = v
+        try {
+          expect(floor()).toBe(ms)
+        } finally {
+          delete (window as any).__worldFrameFloorMs
+        }
       }
     })
 

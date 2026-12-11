@@ -47,6 +47,7 @@ import { edgeSummary } from '../src/shared/world/edgeText'
 import type { WorldDoc } from '../src/shared/world/types'
 import { conduitStyle } from '../src/renderer/src/world/engine/sceneModel'
 import { SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_PROBE_MS } from '../src/renderer/src/world/engine/viewMath'
+import { LADDER_DOWN_P95_MS, LADDER_UP_P95_MS, SOFTWARE_START_RUNG } from '../src/renderer/src/world/engine/qualityGovernor'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles, waitArrived, waitWebglAnswer } from './helpers/world'
 import { regroupFiles, sameMovesFiles } from './helpers/regroupFixtures'
@@ -1624,5 +1625,112 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     await off.click()
     await expect(off).toHaveAttribute('aria-pressed', 'false')
     await closeMore(page)
+  })
+  test('the quality ladder\'s rungs 2 and 3 (OF-35) keep the names readable, the selected and hovered buildings named, and the canvas drawn at its shape', async () => {
+    test.setTimeout(300_000)
+    type At = { rung: number; tier: string; p95: number }
+    const at = (): Promise<At> => page.evaluate(() => {
+      const p = (window as unknown as { __termpolis_world: { drawn(): { perf: At } } }).__termpolis_world.drawn().perf
+      return { rung: p.rung, tier: p.tier, p95: p.p95 }
+    })
+    /** The least time each frame takes (window.__worldFrameFloorMs, under the worldProbe flag): a slower machine staged. */
+    const floor = (ms: number): Promise<void> => page.evaluate((v) => { (window as unknown as { __worldFrameFloorMs?: number }).__worldFrameFloorMs = v }, ms)
+    // Frames of HOLD_MS (and the vsync after) sit between the ladder's up bar and its down bar: it stays on its rung.
+    // Frames of SLOW_MS are over the down bar: it steps down, as on a machine that slow.
+    const HOLD_MS = LADDER_UP_P95_MS + 10
+    const SLOW_MS = LADDER_DOWN_P95_MS * 1.5
+    const quality = async (q: 'auto' | 'high'): Promise<void> => {
+      await (await toolbarControl(page, 'world-quality')).selectOption(q)
+      await closeMore(page)
+    }
+    const fx = fixtures.find((f) => f.label === 'motion')!
+    const label = await page.evaluate(async (r) => {
+      const api = (window as unknown as { termpolis: { gitFindRoot: (c: string) => Promise<{ success: boolean; data?: string }>; worldGet: (c: string) => Promise<{ success: boolean; data?: { buildings: { id: string; name: string; techLabel?: string }[] } | null }> } }).termpolis
+      const top = await api.gitFindRoot(r)
+      const res = await api.worldGet(top.success && top.data ? top.data : r)
+      return Object.fromEntries((res.data?.buildings ?? []).map((b) => [b.id, [b.name, b.techLabel ?? b.name]]))
+    }, fx.dir)
+    const ids = Object.keys(label)
+    expect(ids.length).toBeGreaterThan(1)
+    const sel = ids[0]
+    /** The building names on show (on the canvas, not faded out, not hidden), and the canvas's buffer and box. */
+    const shownNames = (): Promise<{ names: Array<{ text: string; font: number }>; buffer: [number, number]; box: [number, number]; dpr: number }> =>
+      page.evaluate(() => {
+        const cv = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement
+        const c = cv.getBoundingClientRect()
+        const names = [...document.querySelectorAll<HTMLElement>('.lw-bldg')].filter((el) => {
+          const r = el.getBoundingClientRect()
+          let opacity = 1
+          for (let e: HTMLElement | null = el; e && e !== document.body; e = e.parentElement) opacity *= Number(getComputedStyle(e).opacity)
+          const cs = getComputedStyle(el)
+          return cs.display !== 'none' && cs.visibility === 'visible' && opacity > 0.05 && r.width > 0 && r.height > 0 && r.left >= c.left && r.right <= c.right && r.top >= c.top && r.bottom <= c.bottom
+        }).map((el) => ({ text: el.textContent ?? '', font: parseFloat(getComputedStyle(el).fontSize) }))
+        return { names, buffer: [cv.width, cv.height], box: [c.width, c.height], dpr: window.devicePixelRatio }
+      })
+    /** Selects `sel`, hovers another building with the bare canvas under it, and checks and shoots the view at `rung`. */
+    const shoot = async (rung: 2 | 3): Promise<void> => {
+      await page.mouse.move(2, 400)
+      await page.evaluate((part) => (window as unknown as { __termpolis_world: { apply(a: { type: 'openCard'; id: string }): Promise<void> } }).__termpolis_world.apply({ type: 'openCard', id: part }), sel)
+      await expect(card()).toBeVisible()
+      await waitForRest(page) // the flight lands
+      const hover = await aimAtABuilding(ids.filter((id) => id !== sel))
+      await page.mouse.move(hover.x, hover.y)
+      await expect.poll(() => page.evaluate(() => (window as unknown as { __termpolis_world: { hovered(): string | null } }).__termpolis_world.hovered()), { timeout: 10_000 }).toBe(hover.id)
+      await waitForRest(page)
+      const before = await at()
+      const file = `ladder-rung${rung}.png`
+      const buf = await page.locator('[data-testid="world-stage"]').screenshot({ path: path.join(SHOTS, file) })
+      await test.info().attach(file, { body: buf, contentType: 'image/png' })
+      const seen = await shownNames()
+      const m = await measure(`ladder-rung${rung}-canvas.png`)
+      const after = await at()
+      console.log(`[world-visual] ladder rung ${rung}: before the shot ${JSON.stringify(before)}, after ${JSON.stringify(after)}; selected ${sel}, hovered ${hover.id}; names on show ${JSON.stringify(seen.names)}; buffer ${seen.buffer} box ${seen.box} dpr ${seen.dpr}; mean ${(m.mean - m.bgY).toFixed(1)} over the background, lit ${(m.lit * 100).toFixed(2)}%`)
+      expect([before.rung, after.rung], `the shot was not taken at rung ${rung}: ${JSON.stringify([before, after])}`).toEqual([rung, rung])
+      // The selected and the hovered building are named, readably: the label cap keeps their names (labelKeep).
+      const readable = seen.names.filter((n) => n.font >= MIN_LABEL_FONT_PX).map((n) => n.text)
+      expect(label[sel].some((t) => readable.includes(t)), `rung ${rung}: the selected building ${sel} has no readable name on show`).toBe(true)
+      expect(label[hover.id].some((t) => readable.includes(t)), `rung ${rung}: the hovered building ${hover.id} has no readable name on show`).toBe(true)
+      // The canvas is drawn, not blank (the floors every shot of the map is held to).
+      expect(m.mean - m.bgY, `rung ${rung}: the canvas is too dark (mean ${m.mean.toFixed(1)})`).toBeGreaterThan(MIN_MEAN_OVER_BACKGROUND)
+      expect(m.lit, `rung ${rung}: too few pixels stand out from the background`).toBeGreaterThan(MIN_LIT_FRACTION)
+      // Not stretched: the buffer has the box's shape (each side rounded on its own, half a pixel each), and it is the
+      // rung's half pixel ratio at most, so the lower resolution is what is drawn.
+      const [bw, bh] = seen.buffer
+      const [cw, ch] = seen.box
+      expect(Math.abs(bw - (bh * cw) / ch), `rung ${rung}: the buffer ${bw}x${bh} has not the box's ${cw}x${ch} shape`).toBeLessThanOrEqual(0.5 + (0.5 * cw) / ch + 0.01)
+      expect(bw, `rung ${rung}: the buffer ${bw} wide is over half the box's ${cw} at ${seen.dpr}`).toBeLessThanOrEqual(Math.ceil(cw * seen.dpr * 0.5) + 1)
+    }
+    try {
+      await toOverview()
+      await floor(HOLD_MS)
+      await quality('auto')
+      // Drawn in software (SwiftShader), Auto's ladder starts at SOFTWARE_START_RUNG: rung 2.
+      await expect.poll(async () => (await at()).rung, { timeout: 10_000 }).toBe(SOFTWARE_START_RUNG)
+      await shoot(2)
+      // Rung 3: frames over the down bar while the camera moves (a held view sleeps, and a sleep breaks the ladder's
+      // count), until the ladder steps down on them.
+      await page.mouse.move(2, 400)
+      await page.locator('[data-testid="world-canvas-host"]').focus()
+      await floor(SLOW_MS)
+      let r = (await at()).rung
+      for (let i = 0; i < 10 && r !== 3; i++) {
+        const key = i % 2 ? 'a' : 'd'
+        await page.keyboard.down(key)
+        await expect.poll(async () => (await at()).rung, { timeout: 3000 }).toBe(3).catch(() => undefined)
+        await page.keyboard.up(key)
+        r = (await at()).rung
+      }
+      expect(r, `the ladder never stepped down to rung 3 on frames of ${SLOW_MS} ms: ${JSON.stringify(await at())}`).toBe(3)
+      await floor(HOLD_MS)
+      await waitForRest(page)
+      await shoot(3)
+    } finally {
+      await floor(0)
+      await page.mouse.move(2, 400)
+      await quality('high')
+    }
+    // A tier the person chose: the ladder off, rung 0.
+    await expect.poll(async () => (await at()).rung, { timeout: 10_000 }).toBe(0)
+    await toOverview()
   })
 })
