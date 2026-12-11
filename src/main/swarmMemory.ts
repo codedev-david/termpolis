@@ -225,6 +225,20 @@ let hnswBuilding = false                       // a background build is in fligh
 let buildGen = 0                               // F34: bumped when the store is replaced (reload/rebuild) — an in-flight build aborts if this changed under it
 let hnswBuildDone: Promise<void> = Promise.resolve() // resolves when it finishes (tests await this)
 let hnswYieldMs = 8                            // yield to the event loop every N ms of build work
+// OF-37: rows written while a build runs. The build inserts the live ones before it publishes, so a write no longer
+// throws the build away (it used to, and only the next search started it again: a store written to during its build
+// kept no graph file and was rebuilt in full after every launch).
+let hnswPending: number[] = []
+// Passes over the queued rows that still yield on the frame budget. The pass after them runs without a yield, so no
+// write can land in it and the build always ends: a steady write stream cannot starve it. Each row it inserts costs
+// what the incremental path charges a write on a fresh graph, one synchronous insert.
+const HNSW_YIELD_PASSES = 2
+// OF-37: a build that ends without a fresh graph (a reload replaced the store under it, or a prune left too many dead
+// rows) starts again by itself this long after, once; more such ends while it waits push it back (no rebuild storm).
+const HNSW_REBUILD_DELAY_MS = 5_000
+let hnswRebuildDelayMs = HNSW_REBUILD_DELAY_MS
+let hnswRebuildTimer: ReturnType<typeof setTimeout> | null = null
+let hnswBuildsStarted = 0
 
 // ---- Init / persistence ----
 //
@@ -973,6 +987,11 @@ export function _resetForTests(): Promise<void> {
   buildGen = 0
   hnswBuildDone = Promise.resolve()
   hnswYieldMs = 8
+  hnswPending = []
+  if (hnswRebuildTimer) clearTimeout(hnswRebuildTimer)
+  hnswRebuildTimer = null
+  hnswRebuildDelayMs = HNSW_REBUILD_DELAY_MS
+  hnswBuildsStarted = 0
   seq = 0
   maxEntries = DEFAULT_MAX_ENTRIES
   embeddingsAvailable = null
@@ -1024,6 +1043,21 @@ export function _whenHnswSettledForTests(): Promise<void> {
  *  fall back to brute-force). Lets tests prove the search didn't block on it. */
 export function _isHnswReadyForTests(): boolean {
   return hnsw !== null && !hnswStale
+}
+
+/** How long a build that ended without a fresh graph waits before it starts again (OF-37). */
+export function _setHnswRebuildDelayMsForTests(ms: number): void {
+  hnswRebuildDelayMs = ms
+}
+
+/** How many background builds have started since the last reset. */
+export function _hnswBuildsStartedForTests(): number {
+  return hnswBuildsStarted
+}
+
+/** The ids of the graph's top `k` rows for `q`, or null when there is no graph. */
+export function _hnswTopKForTests(q: number[], k: number): string[] | null {
+  return hnsw ? hnsw.search(Float32Array.from(q), k).map((h) => (rowToEntry.get(h.row) as MemoryEntry).id) : null
 }
 
 // BB15: device-local forgot-set — hashes of cold message chunks we've forgotten from
@@ -1845,7 +1879,7 @@ function indexEntryVector(entry: MemoryEntry): void {
   entryRow.set(entry, row)
   delete entry.embedding
   delete entry.emb // both on-disk forms freed — the vector lives in the packed store now
-  if (hnswBuilding) buildGen++ // Wave2 (hnsw-build-freshness-by-count): a live add during a build must abort it — the count check alone is fooled by a concurrent add+delete
+  if (hnswBuilding) hnswPending.push(row) // OF-37: the build inserts it (if still live) before it publishes
   if (hnsw && !hnswStale) { hnsw.add(row); hnswAdds++ }        // keep the graph fresh incrementally
   else if (vectorStore.size >= hnswThreshold) hnswStale = true // crossed the threshold → (re)build on next search
 }
@@ -1961,32 +1995,49 @@ async function ensureHnsw__of25(): Promise<void> {
   const loaded = loadPersistedHnsw()
   if (loaded) { hnsw = loaded; hnswStale = false; hnswDeletedSinceBuild = 0; hnswSaved = { graph: loaded, fp: entriesFingerprint(), adds: hnswAdds }; return }
   hnswBuilding = true
+  hnswBuildsStarted++
+  hnswPending = []
   const gen = buildGen // F34: capture the store generation; abort if a sync reload swaps the store under us
   hnswBuildDone = (async () => {
+    let aborted = false
     try {
-      const rows = [...rowToEntry.keys()] // snapshot: mid-build writes don't corrupt the walk
       const idx = new HnswIndex((r) => vectorStore.get(r))
+      const inserted: number[] = []
       let last = Date.now()
-      for (const row of rows) {
-        // F34: a reload replaced the VectorStore (rows now point at DIFFERENT entries' vectors) —
-        // abandon this build so it can't wire a mis-matched graph or mark itself fresh/persist.
-        if (buildGen !== gen) return
-        if (!rowToEntry.has(row)) continue // deleted mid-build → skip
-        idx.add(row)
-        if (Date.now() - last >= hnswYieldMs) { await new Promise<void>((r) => setImmediate(r)); last = Date.now() }
+      // Pass 0 walks a snapshot of the store; each later pass takes the rows written during the one before (OF-37).
+      // The yield comes BEFORE the generation check, so no await separates the last check from the publish.
+      for (let pass = 0, batch = [...rowToEntry.keys()]; batch.length > 0; pass++, batch = hnswPending.splice(0)) {
+        for (const row of batch) {
+          if (pass <= HNSW_YIELD_PASSES && Date.now() - last >= hnswYieldMs) { await new Promise<void>((r) => setImmediate(r)); last = Date.now() }
+          // F34: a reload replaced the VectorStore (rows now point at DIFFERENT entries' vectors) —
+          // abandon this build so it can't wire a mis-matched graph or mark itself fresh/persist.
+          if (buildGen !== gen) { aborted = true; return }
+          if (!rowToEntry.has(row)) continue // deleted mid-build (a snapshot row or a queued one) → skip
+          idx.add(row)
+          inserted.push(row)
+        }
       }
-      if (buildGen !== gen) return // final guard before publishing the graph
       hnsw = idx
-      hnswDeletedSinceBuild = 0 // fresh graph — built from live rows only, no dead nodes yet
-      // Only mark fresh + persist if the store didn't grow during the build; if it
-      // did, the snapshot is incomplete → keep it usable but stale (a later search
-      // rebuilds) and DON'T persist a graph whose fingerprint would over-claim.
-      if (rowToEntry.size === rows.length) { hnswStale = false; savePersistedHnsw() }
-      else hnswStale = true
+      // Rows deleted after the build inserted them are dead nodes, exactly as if they had been deleted just after
+      // it: the search-time `allow` filter drops them, and past the repair ratio the graph is built again.
+      let dead = 0
+      for (const row of inserted) if (!rowToEntry.has(row)) dead++
+      if (dead > HNSW_REPAIR_RATIO * Math.max(1, vectorStore.size)) { hnswStale = true; hnswDeletedSinceBuild = 0; scheduleHnswRebuild() }
+      else { hnswStale = false; hnswDeletedSinceBuild = dead; savePersistedHnsw() }
     } finally {
       hnswBuilding = false
+      hnswPending = []
+      if (aborted) scheduleHnswRebuild()
     }
   })()
+}
+
+// OF-37: start the build again a while after one ended without a fresh graph, without waiting for a search. A pending
+// start is pushed back, not doubled. If a search started a build meanwhile, ensureHnsw leaves that one be.
+function scheduleHnswRebuild(): void {
+  if (hnswRebuildTimer) clearTimeout(hnswRebuildTimer)
+  hnswRebuildTimer = setTimeout(() => { hnswRebuildTimer = null; void ensureHnsw() }, hnswRebuildDelayMs)
+  hnswRebuildTimer.unref?.()
 }
 
 // ---- HNSW on-disk persistence ----
@@ -3282,7 +3333,7 @@ export function memoryPruneCodePath(filePath: string): number {
 // index no longer matches — mark stale + drop the persisted graph so it can't reload against
 // the renumbered store and silently mis-rank recall.
 function hnswStaleAfterDelete(): void {
-  if (hnswBuilding) buildGen++ // a delete during a build must abort it too
+  // OF-37: a delete during a build no longer aborts it; the build skips the row, or counts it dead if it was already in.
   if (!hnsw || hnswStale) return // nothing fresh to repair — the `allow` filter or a pending rebuild already excludes it
   // Tier-2 delete-repair: a deleted row is dropped from results by the search-time `allow` filter
   // immediately, so we no longer rebuild the WHOLE graph on every delete (the old behavior — a full
