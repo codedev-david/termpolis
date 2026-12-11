@@ -169,6 +169,19 @@ describe('forwarding a request to the host', () => {
     expect(H.runExec).not.toHaveBeenCalled()
   })
 
+  it('sends a tree exec with its maxBuffer and timeout as given, so the host ends its tree on overflow (OF-43)', async () => {
+    // main's labelling call (index.ts) in this shape: the host's runExec spawns it detached and, past
+    // maxBuffer, ends the group through processTree (procHost.tree.test.ts, 'the app path').
+    const { transports } = install()
+    const p = execCaptureOffThread('claude', ['-p'], { cwd: '/repo', tree: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 })
+    expect(transports[0].sent).toEqual([
+      { kind: 'exec', bin: 'claude', args: ['-p'], opts: { cwd: '/repo', tree: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 }, id: 1 },
+    ])
+    transports[0].answer({ stdout: 'labels' })
+    await expect(p).resolves.toEqual({ stdout: 'labels', stderr: '' })
+    expect(H.runExec).not.toHaveBeenCalled()
+  })
+
   it('sends a shell request in its own shape', async () => {
     const { transports } = install()
     const p = execShellCaptureOffThread('where claude', { timeout: 3000 })

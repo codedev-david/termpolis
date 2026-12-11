@@ -469,6 +469,110 @@ describe('a group that answers ESRCH while its leader runs', () => {
   })
 })
 
+describe('races around a POSIX tree kill, on a fake process table (OF-43)', () => {
+  // A fake process table: each process sits in a group and either dies on SIGTERM or shrugs it off.
+  // kill(-g) reaches every live member of group g at once, kill(p) the one process, and either throws
+  // ESRCH when it reaches no one, as the kernel does. Every pid is made up: nothing real is signalled.
+  // The real-process proof is procHost.process.test.ts ('output past maxBuffer ends the whole tree').
+  function processTable() {
+    const procs = new Map<number, { group: number; shrugsTerm: boolean; alive: boolean }>()
+    const kill = vi.fn((target: number, signal: NodeJS.Signals) => {
+      const hit = [...procs.entries()].filter(([pid, p]) => p.alive && (target < 0 ? p.group === -target : pid === target))
+      if (hit.length === 0) throw errno('ESRCH')
+      for (const [, p] of hit) if (signal === 'SIGKILL' || !p.shrugsTerm) p.alive = false
+    })
+    return {
+      kill,
+      start: (pid: number, group: number, shrugsTerm = false): void => { procs.set(pid, { group, shrugsTerm, alive: true }) },
+      alive: (pid: number): boolean => procs.get(pid)?.alive === true,
+      /** The run's own handle on its child (procHost's LeaderKill): it reaches the child only while it lives. */
+      leaderOf: (pid: number) => vi.fn((signal: NodeJS.Signals): boolean => {
+        if (!procs.get(pid)?.alive) return false
+        kill(pid, signal)
+        return true
+      }),
+    }
+  }
+
+  // The cut comes before the grandchild exists: the leader's fork is in flight at the SIGTERM and lands
+  // after it, in the leader's group. Whether the leader died of the SIGTERM or shrugged it off (busy
+  // spawning), the SIGKILL after the grace reaches the late member, because a group SIGTERM that reached
+  // anyone arms it.
+  it.each([
+    ['dies of the SIGTERM', false],
+    ['shrugs the SIGTERM off', true],
+  ])('a member that joins the group after the SIGTERM is ended by the SIGKILL, when the leader %s', async (_how, leaderShrugs) => {
+    vi.useFakeTimers()
+    const t = processTable()
+    t.start(800, 800, leaderShrugs)
+    const leader = t.leaderOf(800)
+    expect(await endProcessTree(800, { platform: 'darwin', leader }, { kill: t.kill, log: vi.fn() })).toBe(true)
+    expect(t.alive(800)).toBe(leaderShrugs)
+    t.start(801, 800, true)
+    vi.advanceTimersByTime(TREE_KILL_GRACE_MS - 1)
+    expect(t.alive(801)).toBe(true)
+    vi.advanceTimersByTime(1)
+    expect([t.alive(800), t.alive(801)]).toEqual([false, false])
+    expect(t.kill.mock.calls).toEqual([[-800, 'SIGTERM'], [-800, 'SIGKILL']])
+    expect(leader).not.toHaveBeenCalled()
+  })
+
+  // The direct child's exit cancels nothing: the SIGKILL timer belongs to the group, not to the child.
+  // The leader dying at the SIGTERM (as the flooder does at a maxBuffer cut), or before the cut, leaves
+  // a grandchild that shrugs SIGTERM off to the SIGKILL at the grace, which still goes to the group.
+  it.each([
+    ['at the SIGTERM', false],
+    ['before the cut', true],
+  ])('the leader exiting %s does not cancel the SIGKILL: the grandchild dies at the grace, not before', async (_when, exitedFirst) => {
+    vi.useFakeTimers()
+    const t = processTable()
+    t.start(810, 810)
+    t.start(811, 810, true)
+    const leader = t.leaderOf(810)
+    if (exitedFirst) t.kill(810, 'SIGTERM')
+    t.kill.mockClear()
+    expect(await endProcessTree(810, { platform: 'darwin', leader }, { kill: t.kill, log: vi.fn() })).toBe(true)
+    expect([t.alive(810), t.alive(811)]).toEqual([false, true])
+    vi.advanceTimersByTime(TREE_KILL_GRACE_MS - 1)
+    expect(t.alive(811)).toBe(true)
+    vi.advanceTimersByTime(1)
+    expect(t.alive(811)).toBe(false)
+    expect(t.kill.mock.calls).toEqual([[-810, 'SIGTERM'], [-810, 'SIGKILL']])
+    expect(leader).not.toHaveBeenCalled()
+  })
+
+  // A grandchild outside the group (it ran setsid, or was spawned detached) is not reached: the gap
+  // processTree's header documents, pinned here so that a change to it is seen. The group's SIGKILL
+  // finds the group empty and ends there; nothing ever names the outsider's pid or group.
+  it('a grandchild in a group of its own (setsid or detached) is never signalled: the known gap', async () => {
+    vi.useFakeTimers()
+    const t = processTable()
+    t.start(820, 820)
+    t.start(821, 821, true)
+    const leader = t.leaderOf(820)
+    expect(await endProcessTree(820, { platform: 'linux', leader }, { kill: t.kill, log: vi.fn() })).toBe(true)
+    vi.advanceTimersByTime(TREE_KILL_GRACE_MS)
+    expect([t.alive(820), t.alive(821)]).toEqual([false, true])
+    expect(t.kill.mock.calls).toEqual([[-820, 'SIGTERM'], [-820, 'SIGKILL']])
+    expect(leader.mock.calls).toEqual([['SIGKILL']])
+  })
+
+  // A SIGTERM that finds the group already empty arms no SIGKILL: no member is left to fork a late
+  // one into it, and the group's id may be handed out again.
+  it('a cut after the whole group is gone sends one SIGTERM and nothing after it', async () => {
+    vi.useFakeTimers()
+    const t = processTable()
+    t.start(830, 830)
+    t.kill(-830, 'SIGTERM')
+    t.kill.mockClear()
+    const leader = t.leaderOf(830)
+    expect(await endProcessTree(830, { platform: 'darwin', leader }, { kill: t.kill, log: vi.fn() })).toBe(true)
+    vi.advanceTimersByTime(TREE_KILL_GRACE_MS * 2)
+    expect(t.kill.mock.calls).toEqual([[-830, 'SIGTERM']])
+    expect(leader.mock.calls).toEqual([['SIGTERM']])
+  })
+})
+
 describe('killProcessTree defaults to the platform it runs on', () => {
   it('uses taskkill on Windows', () => {
     const { spawn } = fakeTaskkill()

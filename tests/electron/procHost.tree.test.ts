@@ -462,6 +462,38 @@ describe('a tree run collects its output as execFile does', () => {
   })
 })
 
+describe('the app path: a host exec past maxBuffer ends its tree through processTree (OF-43)', () => {
+  // The message main's labelling call becomes (index.ts: execCaptureOffThread with tree, a timeout and
+  // maxBuffer; procClient forwards it as given), as the host handles it. The kill is processTree's own
+  // endProcessTree (H.endProcessTree: no endTree is injected on this path), handed the child's pid and its
+  // handle: the function procHost.process.test.ts runs on real processes.
+  it('hands endProcessTree the child pid and its leader handle, then SIGTERMs the child once the kill is out', async () => {
+    H.endProcessTree.mockClear()
+    let delivered: (ok: boolean) => void = () => {}
+    H.endProcessTree.mockImplementationOnce(() => new Promise<boolean>((res) => { delivered = res }))
+    const post = vi.fn()
+    const answer = withPlatform('darwin', () => handleProcMessage({ kind: 'exec', id: 11, bin: 'claude', args: ['-p'], opts: { tree: true, timeout: 30_000, maxBuffer: 4 } }, post))
+    expect(H.spawn).toHaveBeenCalledTimes(1)
+    expect(spawnOpts).toMatchObject({ detached: true })
+    expect(post.mock.calls).toEqual([[{ kind: 'tree', id: 11, pid: 4242 }]])
+    child.stdout.emit('data', 'abcdef')
+    expect(H.endProcessTree).toHaveBeenCalledTimes(1)
+    expect(H.endProcessTree).toHaveBeenCalledWith(4242, { platform: undefined, canRetry: expect.any(Function), leader: LEADER })
+    // The handle reaches the run's own child, and only it.
+    const { leader } = (H.endProcessTree.mock.calls[0] as unknown as [number, { leader: (s: NodeJS.Signals) => boolean }])[1]
+    expect(leader('SIGKILL')).toBe(true)
+    expect(child.kill.mock.calls).toEqual([['SIGKILL']])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(child.kill).toHaveBeenCalledTimes(1)
+    delivered(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(child.kill.mock.calls).toEqual([['SIGKILL'], ['SIGTERM']])
+    child.emit('close', null, 'SIGTERM')
+    expect(await answer).toMatchObject({ kind: 'result', id: 11, ok: false, stdout: 'abcd', error: { message: 'stdout maxBuffer length exceeded', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' } })
+    expect(H.endProcessTree).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('the host routes a cancel to the request it names', () => {
   it('cancels an exec in flight by id, and ignores an id it does not hold', async () => {
     H.endProcessTree.mockClear()

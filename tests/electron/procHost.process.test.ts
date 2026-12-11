@@ -6,11 +6,11 @@
 // The stand-ins sleep longer than any test here may run, so a pid the cleanup kills is always
 // still theirs and never a recycled one. Liveness is read from the pids they report themselves:
 // nothing here lists processes.
-import { spawn, spawnSync } from 'child_process'
+import { execFileSync, spawn, spawnSync } from 'child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { describe, it, expect, afterEach, afterAll, beforeAll } from 'vitest'
+import { describe, it, expect, afterEach, afterAll, beforeAll, vi } from 'vitest'
 import { _resetProcClientForTests, execCaptureOffThread } from '../../src/main/procClient'
 import { runExec, type ProcOptions, type RunOutcome } from '../../src/main/procHost'
 import { endProcessTree, taskkillPath } from '../../src/main/processTree'
@@ -171,23 +171,89 @@ describe('a labelling exec with tree, on real processes', () => {
     // execFile ends only the direct child here, and the answer drops the group from every list that
     // could still end it, so a grandchild holding the pipes lived on with nothing left to end it.
     const pidFile = join(dir, `pids-${++seq}.json`)
-    // Half the test's own limit: a stand-in that never floods fails through the run's own timeout,
-    // which ends the tree and reads as a timeout below, not through vitest's.
-    const r = await execCaptureOffThread(process.execPath, [flooder, pidFile], { tree: true, timeout: 30_000, maxBuffer: 1000 })
-    const { labeller, grandchild } = JSON.parse(readFileSync(pidFile, 'utf8')) as { labeller: number; grandchild: number }
-    unverified.add(labeller)
-    unverified.add(grandchild)
-    expect(r.stdout).toBe('x'.repeat(1000))
-    expect(r.error).toMatchObject({ message: 'stdout maxBuffer length exceeded', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })
-    expect(await waitDead(labeller)).toBe(true)
-    expect(await waitDead(grandchild)).toBe(true)
+    // OF-43: one macOS run in 13 once found the grandchild alive 10 s after the cut, and 368 instrumented
+    // cuts never did it again. So this test keeps its instrumentation for good. It only records: every
+    // signal this worker sends (the in-process runExec's endProcessTree among them) goes through a
+    // pass-through spy into `signals`, with its time from the start and kill()'s answer. A failure's
+    // message carries that log, the stand-ins' own .term and .beat times, a probe of each pid and the
+    // group, and on macOS and Linux ps's view of both pids, then the same after a SIGKILL to the group by
+    // hand. A recurrence (the release-gate soak's included) thereby names the step that failed: no
+    // SIGKILL sent, one sent and refused, or one delivered while the grandchild stayed (ps stat Z: a
+    // zombie the probe reads as alive; U or D: held in the kernel).
+    const t0 = Date.now()
+    const signals: string[] = []
+    const realKill = process.kill.bind(process)
+    const spy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (signal === 0) return realKill(pid, 0)
+      try {
+        const sent = realKill(pid, signal as NodeJS.Signals | number)
+        signals.push(`${Date.now() - t0} kill(${pid},${String(signal)})=ok`)
+        return sent
+      } catch (e) {
+        signals.push(`${Date.now() - t0} kill(${pid},${String(signal)})=${(e as NodeJS.ErrnoException).code}`)
+        throw e
+      }
+    }) as typeof process.kill)
+    let pids = { labeller: 0, grandchild: 0 }
+    let answeredAt = -1
+    const at = (ext: string): number => { try { return Number(readFileSync(pidFile + ext, 'utf8')) } catch { return 0 } }
+    const dump = (when: string): string => {
+      const probe = (p: number): string => {
+        if (p === 0) return 'none'
+        try { realKill(p, 0); return 'ok' } catch (e) { return String((e as NodeJS.ErrnoException).code) }
+      }
+      let ps = 'n/a on Windows'
+      if (process.platform !== 'win32' && pids.labeller > 0) {
+        try {
+          ps = execFileSync('ps', ['-o', 'pid=,ppid=,pgid=,stat=,etime=', '-p', `${pids.labeller},${pids.grandchild}`], { encoding: 'utf8', timeout: 10_000 }).trim().replace(/\s+/g, ' ')
+        } catch (e) { ps = `ps: ${(e as Error).message.split('\n')[0]}` }
+      }
+      const since = (t: number): number | 'none' => (t > 0 ? t - t0 : 'none')
+      return `OF-43 ${when}: ${JSON.stringify({
+        pids, answeredAt, now: Date.now() - t0, term: since(at('.term')), lastBeat: since(at('.beat')), signals,
+        labeller: probe(pids.labeller), grandchild: probe(pids.grandchild), group: process.platform === 'win32' ? 'n/a' : probe(-pids.labeller), ps,
+      })}`
+    }
+    let labellerDead = false
+    let grandchildDead = false
+    let failure = ''
+    try {
+      // Half the test's own limit: a stand-in that never floods fails through the run's own timeout,
+      // which ends the tree and reads as a timeout below, not through vitest's.
+      const r = await execCaptureOffThread(process.execPath, [flooder, pidFile], { tree: true, timeout: 30_000, maxBuffer: 1000 })
+      answeredAt = Date.now() - t0
+      pids = JSON.parse(readFileSync(pidFile, 'utf8')) as { labeller: number; grandchild: number }
+      unverified.add(pids.labeller)
+      unverified.add(pids.grandchild)
+      expect(r.stdout).toBe('x'.repeat(1000))
+      expect(r.error).toMatchObject({ message: 'stdout maxBuffer length exceeded', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })
+      labellerDead = await waitDead(pids.labeller)
+      grandchildDead = await waitDead(pids.grandchild)
+      if (!labellerDead || !grandchildDead) {
+        failure = dump('at the deadline')
+        if (process.platform !== 'win32') {
+          // A group SIGKILL from here that ends it says the first one never reached it; one that does not
+          // says it is past signals (see ps). The test fails either way.
+          try {
+            realKill(-pids.labeller, 'SIGKILL')
+            signals.push(`${Date.now() - t0} by hand kill(-${pids.labeller},SIGKILL)=ok`)
+          } catch (e) { signals.push(`${Date.now() - t0} by hand kill(-${pids.labeller},SIGKILL)=${(e as NodeJS.ErrnoException).code}`) }
+          const after = await waitDead(pids.grandchild, 3_000)
+          failure += `\n${dump(`after the SIGKILL by hand, grandchild dead=${after}`)}`
+        }
+      }
+    } finally {
+      spy.mockRestore()
+    }
+    expect(labellerDead, failure).toBe(true)
+    expect(grandchildDead, failure).toBe(true)
     if (process.platform !== 'win32') {
       // The group's SIGTERM reached the grandchild, which lived on past it (a beat after it) and still
       // died: nothing but the SIGKILL after the grace could have ended it. Windows sends no SIGTERM.
-      const termAt = Number(readFileSync(`${pidFile}.term`, 'utf8'))
-      const beatAt = Number(readFileSync(`${pidFile}.beat`, 'utf8'))
-      expect(termAt).toBeGreaterThan(0)
-      expect(beatAt).toBeGreaterThan(termAt)
+      const termAt = at('.term')
+      const beatAt = at('.beat')
+      const beatsAfterTerm = termAt > 0 && beatAt > termAt
+      expect(beatsAfterTerm, beatsAfterTerm ? '' : dump('the grandchild never beat after a SIGTERM')).toBe(true)
     }
   }, 60_000)
 })
