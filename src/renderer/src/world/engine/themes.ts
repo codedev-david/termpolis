@@ -530,6 +530,9 @@ void main() {
   c.rgb *= mix(1.0 - uVignette, 1.0, v);
   c.rgb += (holoHash(vUv * vec2(1931.0, 1213.0) + fract(uSeed * 0.618034)) - 0.5) * uGrain;
   c.rgb = max(c.rgb, vec3(0.0));
+  // MUTANT (LOOK-E, CI mutation check of the painted corners, never lands): a lit patch in every corner of the picture.
+  vec2 holoEdge = min(vUv, 1.0 - vUv);
+  if (holoEdge.x < 0.03 && holoEdge.y < 0.03) c.rgb += vec3(0.25);
   gl_FragColor = c;
 }
 `
