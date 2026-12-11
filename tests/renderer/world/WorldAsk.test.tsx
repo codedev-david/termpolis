@@ -482,6 +482,41 @@ describe('WorldAsk', () => {
       }
     })
 
+    it('a cap that brings its own scrollbar and takes it away again settles: the reach is measured with the scrollbar on show (OF-39)', async () => {
+      // On a screen whose scrollbars take room (macOS CI, Windows, Linux), a scrollbar narrows the text and wraps E2
+      // a line lower. Measured as laid out, the cap chased itself: no scrollbar, E2 at 100, a cap of 100 too short for
+      // the 115 px text, a scrollbar, E2 at 120, a cap of 120 the text fits, no scrollbar, E2 at 100 again, and so on,
+      // until React gave up (Maximum update depth exceeded) and the pane showed "Lumopolis couldn't open".
+      let reflow: () => void = () => {}
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(cb: () => void) { reflow = cb }
+        observe(): void {}
+        disconnect(): void {}
+      })
+      try {
+        const v = makeViewer()
+        withCited('See [E1] and [E2].', { E1: { kind: 'file', ref: 'src/a.ts', items: [] }, E2: { kind: 'file', ref: 'src/b.ts', items: [] } })
+        await submit(v, 'q')
+        const scroller = screen.getByTestId('world-answer-scroll')
+        const capPx = (): number => {
+          const reach = /(\d+)px/.exec(scroller.style.maxHeight)
+          return reach === null ? 96 : Math.max(96, Math.min(128, Number(reach[1])))
+        }
+        const barShown = (): boolean => scroller.style.overflowY === 'scroll' || 115 > capPx()
+        const e2 = screen.getByRole('button', { name: /^Evidence E2(?: ·|$)/ })
+        Object.defineProperty(e2, 'offsetTop', { get: () => (barShown() ? 110 : 90), configurable: true })
+        Object.defineProperty(e2, 'offsetHeight', { value: 10, configurable: true })
+        act(() => { reflow() })
+        expect(scroller.style.maxHeight).toBe(answerTextMaxHeight(120))
+        // The measuring leaves the scroller as it was: its scrollbar comes only when the text needs it.
+        expect(scroller.style.overflowY).toBe('')
+        act(() => { reflow() })
+        expect(scroller.style.maxHeight).toBe(answerTextMaxHeight(120))
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
     it('a chip names the part it cites: E1 · <building name>, or the edge label', async () => {
       const v = makeViewer()
       const doc = minimal()
