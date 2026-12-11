@@ -24,6 +24,7 @@ import {
   tokenizeCommand,
   unreadRowsWarning,
   windowsScanScript,
+  zombiePids,
   AGENT_PGREP_PATTERN,
   BASIC_KILL_REFUSED,
   END_MARKER,
@@ -2560,6 +2561,31 @@ describe('killStuckProcesses', () => {
       [20, 'SIGTERM'],
       [20, 'SIGCONT'],
     ])
+    // Nothing left to ask about once kill(pid, 0) finds nothing.
+    zombies.mockClear()
+    await killStuckProcesses([{ pid: 20, created: 5000 }], { classify: async () => killCls(), kill, wait, alive: () => false, zombies, platform: 'darwin' })
+    expect(zombies).not.toHaveBeenCalled()
+  })
+
+  it('asks the default zombie read (ps, through the scan runner) on macOS when no probe is handed in', async () => {
+    const calls: { bin: string; args: string[] }[] = []
+    const runner: StuckRunner = async (bin, args) => {
+      calls.push({ bin, args })
+      return { stdout: '   20 Z\n', stderr: '' }
+    }
+    const wait = vi.fn(async (_ms: number) => {})
+    const kill = vi.fn()
+    const own = process.kill
+    // kill(pid, 0) answers for the zombie, as macOS does; nothing else may be signalled for real.
+    process.kill = ((pid: number, sig?: string | number) => { if (sig !== 0) throw new Error(`unexpected ${pid} ${sig}`); return true }) as typeof process.kill
+    try {
+      const result = await killStuckProcesses([{ pid: 20, created: 5000 }], { classify: async () => killCls(), kill, wait, scan: { runner }, platform: 'darwin' })
+      expect(result).toEqual({ killed: [20], failed: [], skipped: [] })
+    } finally {
+      process.kill = own
+    }
+    expect(calls).toEqual([{ bin: '/bin/ps', args: ['-o', 'pid=,stat=', '-p', '20'] }])
+    expect(wait).not.toHaveBeenCalled()
   })
 
   it('reports any other failure with its message', async () => {
@@ -3401,5 +3427,51 @@ describe('an incomplete process list (1.63.3 R4)', () => {
     )
     expect(INCOMPLETE_KILL_REFUSED).toBe('Windows did not return the whole process list, so it could not be checked')
     expect(START_UNKNOWN_KILL_REFUSED).toBe('start time unknown, so a reused pid could not be ruled out')
+  })
+})
+
+describe('zombiePids', () => {
+  it('names nothing on Windows or for no pids, and asks nothing', async () => {
+    const runner = vi.fn()
+    expect(await zombiePids([5], 'win32', { runner })).toEqual(new Set())
+    expect(await zombiePids([], 'darwin', { runner })).toEqual(new Set())
+    expect(runner).not.toHaveBeenCalled()
+    expect(await zombiePids([])).toEqual(new Set())
+  })
+
+  it('reads the real /proc by default on Linux; a pid with no entry is not named', async () => {
+    expect(await zombiePids([2 ** 30], 'linux')).toEqual(new Set())
+  })
+
+  it('reads /proc on Linux: Z after the name, whatever the name holds; a failed read names nothing', async () => {
+    const stats: Record<string, string> = {
+      '/proc/5/stat': '5 (we) ird) Z 1 5 5 0',
+      '/proc/6/stat': '6 (node) S 1 6 6 0',
+      '/proc/7/stat': '7 (Z) R 1 7 7 0',
+    }
+    const read = async (file: string): Promise<string> => {
+      if (!(file in stats)) throw new Error('ENOENT')
+      return stats[file]
+    }
+    expect(await zombiePids([5, 6, 7, 8], 'linux', { read })).toEqual(new Set([5]))
+  })
+
+  it('asks ps once for every pid elsewhere, and takes only the listed pids in state Z', async () => {
+    const calls: { bin: string; args: string[] }[] = []
+    const runner: StuckRunner = async (bin, args) => {
+      calls.push({ bin, args })
+      return { stdout: '  5 Z\n  6 S+\n 99 Z\n  7 Zs\n', stderr: '', error: { message: 'exit 1' } }
+    }
+    expect(await zombiePids([5, 6, 7, 8], 'darwin', { runner })).toEqual(new Set([5, 7]))
+    expect(await zombiePids([5], 'freebsd', { runner })).toEqual(new Set([5]))
+    expect(calls.map((c) => c.bin)).toEqual(['/bin/ps', 'ps'])
+    expect(calls[0].args).toEqual(['-o', 'pid=,stat=', '-p', '5,6,7,8'])
+  })
+
+  it('names nothing when ps cannot be run', async () => {
+    const runner: StuckRunner = async () => {
+      throw new Error('proc host gone')
+    }
+    expect(await zombiePids([5], 'darwin', { runner })).toEqual(new Set())
   })
 })
