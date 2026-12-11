@@ -1326,6 +1326,19 @@ describe('WorldView', () => {
       const note = { what: 'restyle', frame: 7, changed: true, ended: true }
       viewer().wakeNotes = vi.fn(() => [note])
       expect(probe().wakes()).toEqual([note])
+      // The painted check's switches and readings (look spec §5.3 item 4), passed to the viewer as they are.
+      const loops = { loopTime: 1, dustY: 2, turnAngle: 3, held: true, paced: false }
+      const backdrop = { css: [800, 600], buffer: [800, 600], lines: [], discs: [], boxes: [[1, 2, 3, 4]], all: false }
+      Object.assign(viewer(), { holdLoops: vi.fn(), setBloom: vi.fn(), loopState: vi.fn(() => loops), backdrop: vi.fn(() => backdrop) })
+      const asked = viewer().requestFrame.mock.calls.length
+      probe().holdLoops(true)
+      probe().setBloom(false)
+      probe().requestFrame()
+      expect(viewer().holdLoops).toHaveBeenCalledWith(true)
+      expect(viewer().setBloom).toHaveBeenCalledWith(false)
+      expect(viewer().requestFrame).toHaveBeenCalledTimes(asked + 1)
+      expect(probe().loopState()).toBe(loops)
+      expect(probe().backdrop()).toBe(backdrop)
       unmount()
       expect(probe()).toBeUndefined()
     })

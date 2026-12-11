@@ -165,6 +165,13 @@ export interface WorldProbe {
   hovered(): string | null
   /** The ids a question carries as the camera's region (world-view spec 5.6). */
   cameraRegion(): string[]
+  /** The painted check's switches and readings (WorldViewer's TEST ONLY holdLoops, loopState, setBloom, backdrop). */
+  holdLoops(held: boolean): void
+  loopState(): ReturnType<WorldViewer['loopState']>
+  setBloom(on: boolean): void
+  backdrop(): ReturnType<WorldViewer['backdrop']>
+  /** The painted check's frame asked for with nothing changed (WorldViewer's requestFrame). */
+  requestFrame(): void
 }
 
 /** The e2e harness's frame-time window on window.__worldPerf (look spec §6.1): the counted frames between begin() and end(). */
@@ -1099,6 +1106,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), wakes: () => viewer.wakeNotes?.() ?? [],
       cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, generatedAt: () => doc.generatedAt, apply: (a) => viewer.apply(a),
       selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current, cameraRegion: () => viewer.cameraRegion(),
+      holdLoops: (held) => viewer.holdLoops(held), loopState: () => viewer.loopState(), setBloom: (on) => viewer.setBloom(on), backdrop: () => viewer.backdrop(),
+      requestFrame: () => viewer.requestFrame(),
     }
     w.__termpolis_world = probe
     return () => { if (w.__termpolis_world === probe) delete w.__termpolis_world }

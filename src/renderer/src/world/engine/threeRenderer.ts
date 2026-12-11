@@ -31,7 +31,7 @@ import {
   createHoloStage, ribbonMaterial, ribbonUniforms, type RibbonUniforms, ARRIVAL, arrivalAt, arrivingLines, districtArrive,
   ORB_GLYPHS, orbGain, orbGeometry, orbMaterial, orbUniforms, writeOrbStates, type OrbUniforms,
   SELECT_COLUMN_OVER, SELECT_RING, selectColors, selectColumnMaterial, selectColumnUniforms, selectPulse,
-  DISPLAY_FONT, MONO_FONT, floorNumber,
+  DISPLAY_FONT, MONO_FONT, floorNumber, vertexReach, type VertexReach,
 } from './themes'
 import { screenRect } from './screenRect'
 import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SHOT_MS, LOOK_SLICE_MS, LOOK_UNITS, RESIZE_MEASURE } from './bufferFit'
@@ -330,6 +330,24 @@ export interface ThreeRenderer {
   setReducedMotion(reduced: boolean): void
   /** Draws the next frame though nothing changed (a capture of the canvas reads what was drawn last: an idle view drew it long ago). */
   requestFrame(): void
+  /**
+   * TEST ONLY (the world probe; no product path calls it): holds the looping motions and the opening turn where they
+   * stand (true), as softwareLoopPace's hold does, and the camera with them, or lets them go on from there (false).
+   * Holding stops their clock; it changes nothing drawn but the glide a stopped turn leaves (spent at once, as setPace's).
+   */
+  holdLoops(held: boolean): void
+  /**
+   * TEST ONLY: the looping motions' clock (seconds), the first dust point's height, the camera's turn (azimuth, radians),
+   * the hold, and whether softwareLoopPace's own hold held them on the last frame drawn (`paced`, as that frame read it).
+   */
+  loopState(): LoopState
+  /** TEST ONLY: the next frames are drawn with the tier's bloom (true) or without it (false); the composer's other passes run. */
+  setBloom(on: boolean): void
+  /**
+   * TEST ONLY: where the frame's backdrop (the ground grid's lines, the stars' and the dust's points) and a box for each
+   * other object three draws fall on the canvas, in CSS pixels, from the camera as it stands (backdropOf).
+   */
+  backdrop(): BackdropGeometry
   /** The four looping motions as they stand now (radians, or the pulse's level; all four hold still under reduced
    *  motion), and what the last draw put up: bloom, the star and dust points, the platforms and their lamps, each
    *  building's floor captions bottom to top, the orbs, the opened building and its gap, the camera flight, and how
@@ -786,6 +804,257 @@ function trackBase<M extends THREE.Material>(m: M): M {
   return m
 }
 
+// TEST ONLY: where a frame's backdrop falls on the canvas, for the painted check's exclusions (look spec §5.3 item 4,
+// amended 2026-12-03). The world probe reads it (backdrop()); no product path does. The painted check takes its
+// background pixels from what this geometry leaves empty, so every shape here is drawn at least as large as the GPU
+// draws it: a pixel it may touch is never taken for background. Ported from OPENDIFF P's backdropGeometry, here and not
+// in a module of its own (LEAD 2026-12-11, no GROUPCAP exception), and widened for the Holotable's vertex shaders
+// (themes' vertexReach).
+
+/**
+ * In the canvas's CSS pixels: the ground grid's lines [x1, y1, x2, y2], the stars' and the dust's points as discs
+ * [cx, cy, r], and a screen box [x0, y0, x1, y1] for each object of the layers three draws. `all`: an object reaches
+ * past the camera's near plane, or is drawn by a shader that may put it anywhere, so it may cover any pixel. `css` and
+ * `buffer`: the canvas's CSS size and its drawing buffer's (a buffer smaller than the page is stretched to it, which
+ * spreads each shape: the check's margin).
+ */
+export interface BackdropGeometry {
+  css: [number, number]
+  buffer: [number, number]
+  lines: Array<[number, number, number, number]>
+  discs: Array<[number, number, number]>
+  boxes: Array<[number, number, number, number]>
+  all: boolean
+}
+/** What loopState reports (TEST ONLY, the painted check's loop hold). */
+export interface LoopState { loopTime: number; dustY: number; turnAngle: number; held: boolean; paced: boolean }
+
+interface Positions { count: number; getX(i: number): number; getY(i: number): number; getZ(i: number): number }
+/** What a PointsMaterial draws a point with: read live from the material (fitOverview rescales the stars). */
+export interface PointLook { size: number; sizeAttenuation: boolean }
+
+/**
+ * A point's footprint on the canvas, in CSS pixels across, as three r160 draws it: gl_PointSize (drawing-buffer pixels)
+ * is size * pixelRatio, times scale / -z with scale = the canvas's CSS height / 2 when attenuated (WebGLMaterials'
+ * refreshUniformsPoints, points.glsl), and a drawing-buffer pixel is 1 / pixelRatio CSS pixels.
+ */
+export function pointAcross(look: PointLook, cssHeight: number, pixelRatio: number, z: number): number {
+  const buffer = look.size * pixelRatio * (look.sizeAttenuation ? (cssHeight * 0.5) / z : 1)
+  return buffer / pixelRatio
+}
+
+/** Just inside the near plane, so a point clipped onto it projects to a finite place. */
+const NEAR_IN = 1 + 1e-6
+
+/**
+ * Collects a backdrop: segments() adds line pairs (a GridHelper's), points() a point cloud's points as discs (each the
+ * disc circumscribing the square pointAcross() gives), and layer() a box for each object under a root that three draws
+ * (each instance of an instanced mesh, each sprite, each mesh or line, each point of a point cloud).
+ *
+ * What a box leaves out, and what covers it (the painted check reads shot 2, drawn without bloom):
+ * - the projected extent: the box itself, from every vertex (a mesh, a line), every corner of each instance's local
+ *   bounds at its matrix (an instanced mesh, each instance below its count), or the sprite's turned square (sprite.glsl);
+ *   where the material's vertex shader moves a vertex (vertexReach), every place it may move it to: a slab or a line the
+ *   arrival grows is taken from the ground (y = 0) to its full height, and a ribbon is widened by its widest half width;
+ * - the line width: WebGL draws GL lines 1 drawing-buffer pixel wide (r160 LineBasicMaterial's linewidth is 1, and
+ *   WebGL ignores more), half a pixel either side of the projected line, inside the check's 1.5 drawing-buffer pixels;
+ * - the glow: none in shot 2 (setBloom(false) turns the bloom pass off);
+ * - antialiasing: 1 CSS pixel, the margin's other term (world-responsive.spec.ts: 1.5 * css / buffer + 1 CSS px).
+ */
+export interface BackdropCollector {
+  geometry: BackdropGeometry
+  segments(pos: Positions, matrixWorld: THREE.Matrix4): void
+  points(pos: Positions, matrixWorld: THREE.Matrix4, material: PointLook, from: number, to: number): void
+  layer(root: THREE.Object3D): void
+}
+
+/** The backdrop seen by `camera` (its pose as last drawn) on a canvas `css` across and down, its drawing buffer `buffer`. */
+export function backdropOf(camera: THREE.PerspectiveCamera, css: [number, number], buffer: [number, number], pixelRatio: number): BackdropCollector {
+  camera.updateMatrixWorld()
+  const [w, h] = css
+  const near = camera.near
+  const far = camera.far
+  /** One drawing-buffer pixel in CSS pixels (the larger of the two axes': a ribbon's width is in buffer pixels). */
+  const cssPerBuffer = Math.max(w / Math.max(1, buffer[0]), h / Math.max(1, buffer[1]))
+  const geometry: BackdropGeometry = { css: [w, h], buffer: [buffer[0], buffer[1]], lines: [], discs: [], boxes: [], all: false }
+  const a = new THREE.Vector3()
+  const b = new THREE.Vector3()
+  const s = new THREE.Vector3()
+  const inst = new THREE.Matrix4()
+  const local = new THREE.Box3()
+  /** World to view space (the camera looks down -z; a point is in front when -z > near). */
+  const toView = (v: THREE.Vector3, m: THREE.Matrix4): THREE.Vector3 => v.applyMatrix4(m).applyMatrix4(camera.matrixWorldInverse)
+  /** View space to CSS pixels, y down. */
+  const toCss = (v: THREE.Vector3): [number, number] => {
+    const p = v.clone().applyMatrix4(camera.projectionMatrix)
+    return [((p.x + 1) / 2) * w, ((1 - p.y) / 2) * h]
+  }
+  /** One object's vertices as they are gathered: how many there were, how many lay behind the near plane, and their box. */
+  interface Hull { n: number; behind: number; x0: number; y0: number; x1: number; y1: number }
+  const hull = (): Hull => ({ n: 0, behind: 0, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity })
+  /** A vertex at `v` in the space `m` takes to the world (v is overwritten). */
+  function take(hl: Hull, v: THREE.Vector3, m: THREE.Matrix4): void {
+    hl.n++
+    toView(v, m)
+    if (-v.z <= near) { hl.behind++; return }
+    const [x, y] = toCss(v)
+    hl.x0 = Math.min(hl.x0, x); hl.y0 = Math.min(hl.y0, y); hl.x1 = Math.max(hl.x1, x); hl.y1 = Math.max(hl.y1, y)
+  }
+  /** The object's box, `margin` CSS pixels wider each way; none if it is wholly behind the near plane, any pixel if it reaches through it. */
+  function done(hl: Hull, margin: number): void {
+    if (hl.n === 0 || hl.behind === hl.n) return // wholly behind the near plane: clipped, not drawn
+    if (hl.behind > 0) { geometry.all = true; return } // through the near plane: it may cover any pixel
+    geometry.boxes.push([hl.x0 - margin, hl.y0 - margin, hl.x1 + margin, hl.y1 + margin])
+  }
+  /**
+   * A mesh's or a line's vertices (`pos`, through each of `instances`' matrices, then `mw`) on the canvas, as one box:
+   * the GPU draws nothing outside their projected hull, given what its vertex shader does with them (`reach`).
+   */
+  function vertices(pos: Positions, instances: readonly THREE.Matrix4[] | null, mw: THREE.Matrix4, reach: VertexReach): void {
+    if (reach.kind === 'unknown') { geometry.all = true; return }
+    const hl = hull()
+    const grownLocal = reach.kind === 'grown' && reach.at === 'local'
+    const grownInstance = reach.kind === 'grown' && reach.at === 'instance'
+    for (const im of instances ?? [null]) {
+      for (let i = 0; i < pos.count; i++) {
+        for (let lo = 0; lo < (grownLocal ? 2 : 1); lo++) {
+          // grown before the instance matrix: its local height anywhere from 0 to its own
+          a.set(pos.getX(i), lo === 1 ? 0 : pos.getY(i), pos.getZ(i))
+          if (im) a.applyMatrix4(im)
+          for (let up = 0; up < (grownInstance ? 2 : 1); up++) {
+            // grown after it (SLAB_VERT's mp.y): its height in the object's space anywhere from 0 to its own
+            take(hl, b.set(a.x, up === 1 ? 0 : a.y, a.z), mw)
+          }
+        }
+      }
+    }
+    done(hl, reach.kind === 'widened' ? reach.px * cssPerBuffer : 0)
+  }
+
+  /**
+   * A sprite as r160's sprite.glsl draws it: its corners lie in the view-space plane of its centre (mvPosition, :15),
+   * each at ((position.xy - (center - 0.5)) * scale) turned by the material's rotation (:29-35), scale being the
+   * lengths of its world matrix's first two columns (:18-19). The square of half side r (the farthest corner's
+   * distance, which the rotation keeps) round its centre holds every rotation of them.
+   */
+  function sprite(o: THREE.Sprite, pos: Positions): void {
+    const look = o.material
+    // Not attenuated (:21-27), its size is fixed on the screen whatever its distance; edited, it may be anywhere (fail
+    // safe: no corner is judged).
+    if (!look.isSpriteMaterial || !look.sizeAttenuation || vertexReach(look, o.geometry).kind !== 'placed') { geometry.all = true; return }
+    toView(a.set(0, 0, 0), o.matrixWorld)
+    if (-a.z <= near) return // its plane is behind the near plane: clipped, not drawn
+    s.setFromMatrixScale(o.matrixWorld)
+    let r = 0
+    for (let i = 0; i < pos.count; i++) r = Math.max(r, Math.hypot((pos.getX(i) - (o.center.x - 0.5)) * s.x, (pos.getY(i) - (o.center.y - 0.5)) * s.y))
+    const [x0, y1] = toCss(b.set(a.x - r, a.y - r, a.z))
+    const [x1, y0] = toCss(b.set(a.x + r, a.y + r, a.z))
+    geometry.boxes.push([x0, y0, x1, y1])
+  }
+  const self: BackdropCollector = {
+    geometry,
+    segments(pos, m) {
+      for (let i = 0; i + 1 < pos.count; i += 2) {
+        toView(a.set(pos.getX(i), pos.getY(i), pos.getZ(i)), m)
+        toView(b.set(pos.getX(i + 1), pos.getY(i + 1), pos.getZ(i + 1)), m)
+        const za = -a.z
+        const zb = -b.z
+        const edge = near * NEAR_IN
+        if (za < edge && zb < edge) continue // behind the near plane: not drawn
+        // The part in front of the near plane, as the GPU clips it.
+        if (za < edge) a.lerp(b, (edge - za) / (zb - za))
+        else if (zb < edge) b.lerp(a, (edge - zb) / (za - zb))
+        geometry.lines.push([...toCss(a), ...toCss(b)])
+      }
+    },
+    points(pos, m, look, from, to) {
+      for (let i = Math.max(0, from); i < Math.min(to, pos.count); i++) {
+        toView(a.set(pos.getX(i), pos.getY(i), pos.getZ(i)), m)
+        const z = -a.z
+        if (z <= near || z >= far) continue // clipped by the near or far plane (or behind the camera): not drawn
+        // GL rasterizes a point as a SQUARE pointAcross() wide; the round look is the map's alpha, which may reach the
+        // square's corners, so the disc is the square's circumscribed circle (half its diagonal).
+        geometry.discs.push([...toCss(a), (pointAcross(look, h, pixelRatio, z) / 2) * Math.SQRT2])
+      }
+    },
+    layer(root) {
+      root.updateWorldMatrix(true, true)
+      eachDrawn(root, camera.layers, (o) => {
+        const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
+        const pos = g?.getAttribute?.('position')
+        if (!g || !pos || pos.count === 0) return
+        if ((o as THREE.Sprite).isSprite) return sprite(o as THREE.Sprite, pos)
+        const look = (o as THREE.Mesh).material as THREE.Material | THREE.Material[]
+        // Several materials: each may move the vertices its own way (fail safe: no corner is judged).
+        if (Array.isArray(look)) { geometry.all = true; return }
+        if ((o as THREE.Points).isPoints) {
+          // Another material, or an edited one, sizes its points in its own shader: they may be any size (fail safe).
+          if (!(look as THREE.PointsMaterial).isPointsMaterial || vertexReach(look, g).kind !== 'placed') { geometry.all = true; return }
+          // Only the draw range is drawn (the stage's dust: as many as its tier's mark).
+          return self.points(pos, o.matrixWorld, look as THREE.PointsMaterial, g.drawRange.start, g.drawRange.start + g.drawRange.count)
+        }
+        // Skinning and morphing move the vertices in the shader, away from their positions (fail safe).
+        if ((o as THREE.SkinnedMesh).isSkinnedMesh || Object.keys(g.morphAttributes).length > 0) { geometry.all = true; return }
+        const reach = vertexReach(look, g)
+        if ((o as THREE.InstancedMesh).isInstancedMesh) {
+          const im = o as THREE.InstancedMesh
+          local.setFromBufferAttribute(pos as THREE.BufferAttribute)
+          // Its geometry's local bounds, each corner taken through the instance's matrix (not a world box round them).
+          const cube: Positions = {
+            count: 8,
+            getX: (k) => (k & 1 ? local.max.x : local.min.x),
+            getY: (k) => (k & 2 ? local.max.y : local.min.y),
+            getZ: (k) => (k & 4 ? local.max.z : local.min.z),
+          }
+          const each: THREE.Matrix4[] = []
+          for (let i = 0; i < im.count; i++) {
+            im.getMatrixAt(i, inst)
+            each.push(inst.clone())
+          }
+          // Each instance its own box, as the GPU draws each apart.
+          for (const m of each) vertices(cube, [m], im.matrixWorld, reach)
+          return
+        }
+        vertices(pos, null, o.matrixWorld, reach)
+      })
+    },
+  }
+  return self
+}
+
+/**
+ * Whether three r160 draws `o` itself (its children aside), from a camera with `cameraLayers`, given that no object above
+ * it is hidden: WebGLRenderer.projectObject (src/renderers/WebGLRenderer.js) tests the object's own layers against the
+ * camera's (:1290-1292; a child is projected whatever its parent's layers, :1390-1394), and pushes to the render list only
+ * a sprite whose material is visible (:1312-1330), or a mesh, line or points (:1334) whose material is visible (:1378-1380)
+ * or, given a material array, for each geometry group whose material exists and is visible (:1361-1376: no group, nothing).
+ * A group, a light, an LOD or a bare Object3D draws nothing itself. Frustum culling (:1314, :1336) is not mirrored: it
+ * only takes objects out, so an object counted that the GPU culls makes the backdrop larger, never smaller.
+ */
+export function drawsItself(o: THREE.Object3D, cameraLayers: THREE.Layers): boolean {
+  if (!o.layers.test(cameraLayers)) return false
+  const look = (o as THREE.Mesh).material as THREE.Material | THREE.Material[]
+  if ((o as THREE.Sprite).isSprite) return (look as THREE.Material).visible
+  if (!(o as THREE.Mesh).isMesh && !(o as THREE.Line).isLine && !(o as THREE.Points).isPoints) return false
+  if (Array.isArray(look)) return (o as THREE.Mesh).geometry.groups.some((g) => look[g.materialIndex as number]?.visible === true)
+  return look.visible
+}
+
+/**
+ * Calls `visit` on each object under `root` (root too) that three r160 draws itself, in projectObject's order: a hidden
+ * object (visible false) is skipped with its whole subtree (:1288), and so is everything under a hidden ancestor of
+ * `root` (the render starts at the scene).
+ */
+export function eachDrawn(root: THREE.Object3D, cameraLayers: THREE.Layers, visit: (o: THREE.Object3D) => void): void {
+  for (let p = root.parent; p; p = p.parent) if (!p.visible) return
+  const walk = (o: THREE.Object3D): void => {
+    if (!o.visible) return
+    if (drawsItself(o, cameraLayers)) visit(o)
+    for (const c of o.children) walk(c)
+  }
+  walk(root)
+}
+
 /**
  * Builds the renderer into `host`. If any step throws after the canvas is in the page, everything
  * made so far (WebGL context, canvas, label layer, host listeners, resize observer) is freed and
@@ -807,6 +1076,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   ensureStyle()
   /** Reduced motion, as it stands now (setReducedMotion follows the system setting while the view is open). */
   let reduced = opts.reducedMotion
+  /**
+   * TEST ONLY (holdLoops, the world probe): the looping motions held where they stand, the opening turn and the camera
+   * with them, as softwareLoopPace's hold holds them, so a capture is taken at one loop phase. It draws nothing else.
+   */
+  let heldByTest = false
+  /** TEST ONLY (setBloom, the world probe): the frames are drawn without the composer's bloom. */
+  let bloomOff = false
+  /** TEST ONLY (loopState's `paced`): softwareLoopPace's hold as the last frame drawn read it. */
+  let framePaced = false
   // The render loop's state (see "loop" below), up here so a listener that fires while the renderer is built finds it.
   const clock = new THREE.Clock()
   /** The frame asked for, or 0: frames are asked for only while something moves (wake, animate). */
@@ -1152,6 +1430,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     turnEnded = true
     controls.autoRotate = false
   }
+  /** Whether the slow opening turn runs: not under reduced motion, once ended, or while the looping motions are held. */
+  function turns(): boolean {
+    return !reduced && !turnEnded && !pace.held && !heldByTest
+  }
   /**
    * The looping motions' pace drawn in software (softwareLoopPace). Held, they stand where they are, the opening turn
    * with them, and only changes are drawn; let go, they move on from there.
@@ -1159,8 +1441,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function setPace(p: LoopPace): void {
     const turning = controls.autoRotate
     pace = p
-    controls.autoRotate = !reduced && !turnEnded && !pace.held
+    controls.autoRotate = turns()
     if (!turning || controls.autoRotate) return
+    turnStopped()
+  }
+  /** A hold (setPace's, or holdLoops') stopped the opening turn: what is left of its glide is spent now. */
+  function turnStopped(): void {
     // The hold stopped the opening turn. OrbitControls keeps what is left of its glide (damping), and the next
     // change's frame, seconds later, would spend all of it, the camera jumping with the change: it is spent now, at
     // once (less than one dear frame's step of the turn), and quietly (drawing it out would take frames the hold is
@@ -1172,9 +1458,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // calls the rig's taken (takeOver: stop(), then setMode('free') if not free). The turn was running, so it never
     // ended (endTurn), so no flight was ever made (every flight ends it) and the rig is still in its first mode, free,
     // with nothing to stop: taken changes nothing, and no test could tell the two apart.
-    controls.removeEventListener('change', onControlChange)
-    spendGlide()
-    controls.addEventListener('change', onControlChange)
+    spendGlideQuietly()
     cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom })
     if (loopOnly && !changed) {
       changed = true
@@ -1193,6 +1477,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     } finally {
       controls.enableDamping = true
     }
+  }
+  /** The glide spent at once without a hand's change event (the turn was stopped, not moved by a hand). */
+  function spendGlideQuietly(): void {
+    controls.removeEventListener('change', onControlChange)
+    spendGlide()
+    controls.addEventListener('change', onControlChange)
   }
   // A press only stops the turning; the hand takes the camera over once it really moves it (a plain
   // click leaves the camera, its flight and the picture as they are).
@@ -1275,6 +1565,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     renderPass = new RenderPass(scene, camera)
     composer.addPass(renderPass)
     const b = new UnrealBloomPass(new THREE.Vector2(width, height), bloomStrength, BLOOM_RADIUS, BLOOM_THRESHOLD)
+    b.enabled = !bloomOff // TEST ONLY: setBloom(false) holds for a composer built later
     // At Low the bloom takes half the buffer's size (a quarter of its pixels, as tierBudget's targetsPixels counts
     // them): the composer gives each pass the buffer's size, when it is added and on every resize.
     const fullSize = b.setSize.bind(b)
@@ -5662,7 +5953,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let flowing = false
     // Reduced motion reads a frozen clock and a zero step: the rings, the fog and the wireframe pulse stand still at
     // rest. Held (softwareLoopPace), the looping motions' own clock stops where it is, and they stand there.
-    const still = reduced || pace.held
+    framePaced = pace.held
+    const still = reduced || pace.held || heldByTest
     const mdt = still ? 0 : dt
     loopTime += mdt
     const t = reduced ? 0 : loopTime
@@ -5771,11 +6063,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fog.density += (fogTarget - fog.density) * easeShare(FOG_RATE, dt)
       moving = true
     }
-    holo.tick(dt, working, reduced, pace.held) // held (softwareLoopPace), the stage's clocks stand where they are, as every looping motion does
+    holo.tick(dt, working, reduced, pace.held || heldByTest) // held (softwareLoopPace), the stage's clocks stand where they are, as every looping motion does
     if (arrival && stepArrival(arrival)) moving = true // the arrival runs on the wall clock, as a change does
     // The grain's pattern steps MOTION_HZ.grain times a second, never per frame, and holds still under reduced motion.
     // Held (softwareLoopPace) it stands at the seed it had, as every looping motion does.
-    if (grade && !pace.held) grade.uniforms.uSeed.value = reduced ? 0 : Math.floor(clock.elapsedTime * MOTION_HZ.grain)
+    if (grade && !pace.held && !heldByTest) grade.uniforms.uSeed.value = reduced ? 0 : Math.floor(clock.elapsedTime * MOTION_HZ.grain)
     // The slow opening turn (it loops until a hand, a key or a flight ends it), or the glide after a hand lets go (damping).
     // The turn takes the frame's time, so it keeps its speed at any frame rate (the 60 fps turn of one call before).
     // So does the glide: OrbitControls spends a share of what is left of it on each update, and that share is the time
@@ -5797,7 +6089,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     keepPose(loopFrom, { pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom })
     loopUpdate = true
     try {
-      controls.update(dt)
+      // TEST ONLY: held loops (holdLoops) hold the camera too. With nothing left to turn or glide (the hold spent the
+      // glide), an update still sends the camera through spherical coordinates and back, which is not exact: the pose
+      // can creep by a last bit frame to frame, and the painted check's shots must be taken at one pose.
+      if (!heldByTest) controls.update(dt)
     } finally {
       loopUpdate = false
     }
@@ -6002,7 +6297,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function setReducedMotion(r: boolean): boolean {
     if (disposed || r === reduced) return false
     reduced = r
-    controls.autoRotate = !reduced && !turnEnded && !pace.held
+    controls.autoRotate = turns()
     if (reduced) {
       endArrival() // the world stands arrived
       // Followed at once: what is under way ends where it was going, as the next ones will.
@@ -6294,6 +6589,48 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     },
     setReducedMotion(r) { named('setReducedMotion', () => setReducedMotion(r)) },
     requestFrame: () => { named('requestFrame', () => { wake(); return false }) }, // draws again what is drawn: no change
+    holdLoops: (held) => {
+      named('holdLoops', () => {
+        if (disposed || held === heldByTest) return false
+        const turning = controls.autoRotate
+        heldByTest = held
+        controls.autoRotate = turns()
+        // As setPace's hold: a turn the hold stops leaves no glide to spend on a later frame.
+        if (turning && !controls.autoRotate) turnStopped()
+        wake()
+        return false // the motions stand or go on: nothing of the world changed
+      })
+    },
+    loopState: () => ({
+      loopTime,
+      dustY: (holo.dust.geometry.getAttribute('position') as THREE.BufferAttribute).getY(0),
+      turnAngle: controls.getAzimuthalAngle(),
+      held: heldByTest,
+      paced: framePaced,
+    }),
+    setBloom: (on) => {
+      named('setBloom', () => {
+        if (disposed || bloomOff === !on) return false
+        bloomOff = !on
+        if (bloom) bloom.enabled = on
+        wake()
+        return false // drawn again with or without the glow: nothing of the world changed
+      })
+    },
+    backdrop: () => {
+      const gl = renderer.getContext()
+      const out = backdropOf(camera, [width, height], [gl.drawingBufferWidth, gl.drawingBufferHeight], renderer.getPixelRatio())
+      // The ground grid as its lines (one box round it would take every corner); an edited grid material may move them.
+      if (grid) {
+        grid.updateWorldMatrix(true, false)
+        if (vertexReach(grid.material as THREE.Material, grid.geometry).kind !== 'placed') out.geometry.all = true
+        else if (grid.visible) out.segments(grid.geometry.getAttribute('position'), grid.matrixWorld)
+      }
+      // Everything else three draws: the stars and the dust (their live materials and draw ranges), the world, the
+      // change and batch layers and the stage.
+      for (const c of scene.children) if (c !== grid) out.layer(c)
+      return out.geometry
+    },
     setTier(t) { named('setTier', () => setTier(t)) },
     setLadder(on) { named('setLadder', () => setLadder(on)) },
     setWorking(on) { named('setWorking', () => setWorking(on)) },
