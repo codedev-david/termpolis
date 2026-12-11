@@ -85,8 +85,22 @@ export const CARD_FADE_PX = 24
  * second item's end as laid out with the body at its top, the fade under it (CARD_FADE_PX), and what lies under the
  * body (its padding and border). 0 where there is no heading, nothing under it, or the card is not laid out. Screen
  * pixels are taken back to the card's own through its measured height, since the pane may draw it zoomed.
+ * Measured with the body's scrollbar on show, whether or not the card needs it now (as WorldAnswer's evidenceReach,
+ * OF-39): in a narrow pane this need is the card's cap, and where a scrollbar takes room it narrows the body and can
+ * wrap an item a line lower, so a need measured as laid out moved with the cap it sets, frame after frame. Counted
+ * either way, it is one height, tall enough for both items with the scrollbar or without it. Put back before paint.
  */
 function readableNeed(body: HTMLElement): number {
+  const overflowY = body.style.overflowY
+  body.style.overflowY = 'scroll'
+  try {
+    return itemsNeed(body)
+  } finally {
+    body.style.overflowY = overflowY
+  }
+}
+
+function itemsNeed(body: HTMLElement): number {
   const card = body.parentElement as HTMLElement
   const items: Element[] = []
   for (let el = body.querySelector('h4')?.nextElementSibling ?? null; el && items.length < 2; el = el.nextElementSibling) {
