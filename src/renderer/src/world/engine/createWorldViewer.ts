@@ -508,6 +508,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     try {
       r3 = createThreeRenderer(container, {
         quality: quality === 'auto' && opts.startTier ? opts.startTier : quality,
+        ladder: quality === 'auto', // the quality ladder (OF-35) only in Auto: a tier the person chose is drawn as it is
         reducedMotion: reduced,
         onEdgeLabel: (id) => { void select(id) },
         // A window of frame times (120 frames or 2 s): the governor may pick another tier, drawn from this frame on.
@@ -1068,7 +1069,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     return true
   }
   /** The frame times of the 2D map: no frames, at the flat tier. */
-  const noPerf = (): RendererPerf => ({ tier: 'flat', ...frameStats([]), drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
+  const noPerf = (): RendererPerf => ({ tier: 'flat', rung: 0, ...frameStats([]), drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
   /** The counts with whether the tier is chosen for you added to their frame times. */
   const withAuto = <T extends { perf: RendererPerf }>(d: T): T & { perf: WorldPerf } => ({ ...d, perf: { ...d.perf, auto: quality === 'auto' } })
   function watchTick(): void {
@@ -1464,7 +1465,9 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     setQuality(q) {
       if (disposed || q === quality) return
       quality = q
-      if (r3) setTier((gov as Governor).choose(q))
+      if (!r3) return
+      setTier((gov as Governor).choose(q))
+      r3.setLadder(q === 'auto')
     },
     setWorking(on) {
       r3?.setWorking(on) // none after dispose: r3 is gone

@@ -537,14 +537,14 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
     expect(viewer.screenPoint('b1')).toBeNull()
     expect(viewer.linePoints('e1')).toEqual([])
     expect(viewer.pickAt(1, 2)).toBeNull()
-    expect(viewer.drawn()).toEqual({ arrival: 'done', layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, loopsHeld: false, framedAt: 0, restHeld: null, restAt: 0, discAngle: 0, sweep: 0, dustDrift: 0, ribbons: { solid: [], dashed: [] }, ribbonDraws: 0, pulseHead: null, heads: [] }, shaderErrors: 0, shown: null })
+    expect(viewer.drawn()).toEqual({ arrival: 'done', layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, perf: { tier: 'flat', rung: 0, auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, loopsHeld: false, framedAt: 0, restHeld: null, restAt: 0, discAngle: 0, sweep: 0, dustDrift: 0, ribbons: { solid: [], dashed: [] }, ribbonDraws: 0, pulseHead: null, heads: [] }, shaderErrors: 0, shown: null })
   })
 
   it('has no frame times in 2D: perfBegin does nothing, and perfEnd gives no frames', () => {
     const { viewer } = setup({ doc: minimal() })
     viewer.perfBegin()
     expect(viewer.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null, worstParts: null })
-    expect(viewer.perf()).toEqual({ tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
+    expect(viewer.perf()).toEqual({ tier: 'flat', rung: 0, auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
   })
 
   it('keeps an existing tabindex and positioning', () => {
@@ -629,7 +629,7 @@ const MOTION = {
 /** The stand-in renderer's frame times. */
 /** The camera the renderer's last presented frame was drawn with: the viewer passes it on as it is. */
 const SHOWN = { presented: 7, since: 5, pos: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number], view: Array.from({ length: 16 }, (_, i) => i), projection: Array.from({ length: 16 }, (_, i) => -i) }
-const RPERF = { tier: 'high' as TierName, frames: 9, p50: 16, p95: 20, p99: 22, worst: 30, drops: 1, firstFrameMs: 120, resizeWorstMs: 34, resizeCount: 21 }
+const RPERF = { tier: 'high' as TierName, rung: 0 as const, frames: 9, p50: 16, p95: 20, p99: 22, worst: 30, drops: 1, firstFrameMs: 120, resizeWorstMs: 34, resizeCount: 21 }
 
 /** The stand-in, drawing at `start` (what the viewer asked for; 'auto' is High, as on a GPU) until setTier changes it. */
 function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
@@ -648,6 +648,7 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     drawnCounts: vi.fn(() => ({ processShells: 2, conduits: 3, changing: 1, tier: 'floors' as const, drawCalls: 42, triangles: 900, buildings: 4, districts: 2, slabs: 0, slabLooks: [], slabBlend: ['add'], slabGain: [0.4], boxes: 12, districtBoxes: [], frames: 7, software: true, presented: 7, contextLost: false, drawnCamera: { pos: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number] }, perf: { ...RPERF, tier }, shaderErrors: 1, shown: SHOWN })),
     perf: vi.fn(() => ({ ...RPERF, tier })),
     setTier: vi.fn((t: TierName) => { tier = t }),
+    setLadder: vi.fn(),
     setWorking: vi.fn(),
     perfBegin: vi.fn(), perfEnd: vi.fn(() => ({ frames: 2, p50: 16, p95: 17, p99: 17, worst: 17 })),
     motionState: vi.fn(() => ({ ...MOTION })),
@@ -2223,7 +2224,7 @@ function mount3d(opts: Parameters<typeof createWorldViewer>[1] = {}) {
   viewer.load(rich())
   const f = fake as unknown as ReturnType<typeof fakeRenderer>
   const made = createThreeRenderer.mock.calls[0][1] as {
-    quality: TierName | 'auto'; reducedMotion: boolean
+    quality: TierName | 'auto'; ladder?: boolean; reducedMotion: boolean
     onContextLost: () => void; onContextRestored: () => void; onBufferShrunk: () => void; onFrameWindow: (s: FrameStats, spanMs: number) => void
   }
   return { host, viewer, cards, ...f, made }
@@ -2708,6 +2709,7 @@ describe('the quality governor in the viewer (look spec §5.1, plan Task 3)', ()
   it('auto by default: the governor starts at the tier the renderer drew first, and two windows over budget drop it one tier', () => {
     const { viewer, made, r } = mount3d({ reducedMotion: true })
     expect(made.quality).toBe('auto')
+    expect(made.ladder).toBe(true) // and the quality ladder (OF-35) under it
     expect(viewer.perf()).toMatchObject({ tier: 'high', auto: true })
     made.onFrameWindow(win(25), 3000)
     expect(r.setTier).not.toHaveBeenCalled()
@@ -2743,17 +2745,20 @@ describe('the quality governor in the viewer (look spec §5.1, plan Task 3)', ()
   it('a user-chosen tier is never changed by the frame times; Auto hands it back to them', () => {
     const { viewer, made, r } = mount3d({ reducedMotion: true, quality: 'low' })
     expect(made.quality).toBe('low')
+    expect(made.ladder).toBe(false) // the quality ladder (OF-35) is Auto's alone
     expect(viewer.perf()).toMatchObject({ tier: 'low', auto: false })
     for (let i = 0; i < 6; i++) made.onFrameWindow(win(80), 3000)
     expect(r.setTier).not.toHaveBeenCalled()
     viewer.setQuality('auto') // auto goes on from the tier drawn now
     expect(r.setTier.mock.calls).toEqual([['low']])
+    expect(r.setLadder.mock.calls).toEqual([[true]])
     expect(viewer.perf().auto).toBe(true)
     made.onFrameWindow(win(80), 3000)
     made.onFrameWindow(win(80), 3000)
     expect(r.setTier.mock.calls).toEqual([['low'], ['flat']])
     viewer.setQuality('high')
     expect(r.setTier.mock.calls).toEqual([['low'], ['flat'], ['high']])
+    expect(r.setLadder.mock.calls).toEqual([[true], [false]]) // a tier the person chose: the ladder off, rung 0
     expect(viewer.perf()).toMatchObject({ tier: 'high', auto: false })
     viewer.setQuality('high') // the same choice again: nothing
     for (let i = 0; i < 6; i++) made.onFrameWindow(win(80), 3000)
@@ -2790,12 +2795,14 @@ describe('the quality governor in the viewer (look spec §5.1, plan Task 3)', ()
   it('a startTier starts an auto map there; a chosen quality is drawn as chosen', () => {
     const a = mount3d({ reducedMotion: true, startTier: 'high' })
     expect(a.made.quality).toBe('high')
+    expect(a.made.ladder).toBe(true) // still Auto: the quality ladder (OF-35) runs from its starting rung
     expect(a.viewer.perf().auto).toBe(true)
     a.viewer.dispose()
     createThreeRenderer.mockReset()
     forgetWebGL()
     const b = mount3d({ reducedMotion: true, quality: 'low', startTier: 'high' })
     expect(b.made.quality).toBe('low')
+    expect(b.made.ladder).toBe(false)
     expect(b.viewer.perf().auto).toBe(false)
     b.viewer.dispose()
   })
