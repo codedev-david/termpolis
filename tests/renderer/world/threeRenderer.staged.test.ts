@@ -11,7 +11,8 @@ import * as THREE from 'three'
 import { createThreeRenderer, type RendererOptions, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { PALETTES, selectColors, type Theme } from '../../../src/renderer/src/world/engine/themes'
-import { atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, labelTexts, orb, resizeHost, sceneOf, smallCity, smallText, withHarness, worldOf } from './threeHarness'
+import { atRatio, bldg, boxCanvas, cameraOf, rendererOf, conduit, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, labelTexts, orb, resizeHost, sceneOf, smallCity, smallText, withHarness, worldOf } from './threeHarness'
+import { LINE_PICK_MIN_PX, LINE_PICK_REF_PX } from '../../../src/renderer/src/world/engine/viewMath'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -438,7 +439,7 @@ function scenario(model: () => SceneModel, sizes: Array<[number, number]>, stage
     resized()
   }
   const [w, hgt] = sizes[sizes.length - 1]
-  again() // a build the draw makes (one built off the scene for another view is built again) starts from the same numbers
+  again() // a build the draw makes starts from the same numbers
   r.draw(model(), smallText(), false)
   h.frames.step()
   return { all: { scene: snapshot(r), seen: observed(r, w, hgt) }, r }
@@ -448,11 +449,11 @@ function scenario(model: () => SceneModel, sizes: Array<[number, number]>, stage
  * work, LOOK-C, on main with Holotable, the hex plates and the pane-divider hold), the last head without prepare. The
  * first pins, from 2eaa79b87 (468b00c9, 024b014b), were the scene before the look work's ribbons, orb pools and selection mark.
  */
-const IN_PLACE = { rich: '62397fde4add629e3fcdca330be7f5b4ca8500cc', wide: '568c9cf2d6bd73191ea44163897668345bc9aa50' }
+const IN_PLACE = { rich: '62397fde4add629e3fcdca330be7f5b4ca8500cc', wide: 'd9480949c492bd7546104364fc7d1db247d1d6b2' }
 
 describe('a world built off the scene, swapped in at a view of another size', () => {
   it.each([
-    ['a narrower view, so another scale and grid', [[400, 600]]],
+    ['a narrower view, so another grid (the scale is the world\'s own)', [[400, 600]]],
     ['a portrait view, so another turn', [[300, 900]]],
   ] as Array<[string, Array<[number, number]>]>)(
     'is the world drawn at the final size: %s',
@@ -473,17 +474,19 @@ describe('a world built off the scene, swapped in at a view of another size', ()
     },
   )
 
-  it('keeps the world built when the view changed but its scale did not; frees it and builds again when the scale did', () => {
+  it('keeps the world built when the view changed, whatever the change: its scale is the world\'s own (OF-44)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const built: THREE.Group[] = []
       const a = scenario(rich, [[780, 600]], true, (g) => built.push(g))
       expect(worldOf(sceneOf()), 'a city at scale 1: the build is drawn').toBe(built[0])
+      expect(built).toHaveLength(1)
       a.r.dispose()
       built.length = 0
+      // A narrower view gave wide() another scale before OF-44, and its build was freed and made again: no longer.
       const b = scenario(wide, [[400, 600]], true, (g) => built.push(g))
-      expect(worldOf(sceneOf()), 'the scale changed: the world drawn is not the stale build').not.toBe(built[0])
-      expect(built[0].children, 'which is freed').toHaveLength(0)
+      expect(worldOf(sceneOf()), 'a big city in a narrower view: the build is drawn too').toBe(built[0])
+      expect(built, 'and nothing built again').toHaveLength(1)
       b.r.dispose()
     } finally {
       vi.useRealTimers()
@@ -508,7 +511,7 @@ describe('a world built off the scene, swapped in at a view of another size', ()
     }
   })
 
-  it('asked for again at another scale, a done build is built again off the scene (ready later, not at once) and that build is the one drawn', () => {
+  it('asked for again after a resize, a done build is kept, ready at once, and is the one drawn (OF-44)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const built: THREE.Group[] = []
@@ -522,20 +525,18 @@ describe('a world built off the scene, swapped in at a view of another size', ()
       resized()
       const two = vi.fn()
       r.prepare({ model: wide(), text: smallText(), allEdgeLabels: false }, two)
-      expect(two, 'not the build of the other scale, at once').not.toHaveBeenCalled()
-      expect(built).toHaveLength(2)
-      expect(freed().every(Boolean)).toBe(true)
-      tasks(() => two.mock.calls.length > 0)
-      expect(two).toHaveBeenCalledTimes(1)
+      expect(two, 'the same world: ready at once, whatever the view').toHaveBeenCalledTimes(1)
+      expect(built, 'nothing built again').toHaveLength(1)
       r.draw(wide(), smallText(), false)
-      expect(worldOf(sceneOf())).toBe(built[1])
+      expect(worldOf(sceneOf())).toBe(built[0])
+      expect(freed().some(Boolean), 'the build drawn is not freed').toBe(false)
       r.dispose()
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('a build that finishes at another scale than it began at starts over rather than say it ready', () => {
+  it('a build resized under way is finished, not begun again, and said ready once (OF-44)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const built: THREE.Group[] = []
@@ -547,12 +548,10 @@ describe('a world built off the scene, swapped in at a view of another size', ()
       boxCanvas(r.canvas, 400, 600)
       resized()
       tasks(() => built.length > 1 || ready.mock.calls.length > 0)
-      expect(ready, 'not ready on the stale fit').not.toHaveBeenCalled()
-      expect(built).toHaveLength(2)
-      tasks(() => ready.mock.calls.length > 0)
+      expect(built, 'the build under way is kept').toHaveLength(1)
       expect(ready).toHaveBeenCalledTimes(1)
       r.draw(wide(), smallText(), false)
-      expect(worldOf(sceneOf())).toBe(built[1])
+      expect(worldOf(sceneOf())).toBe(built[0])
       r.dispose()
     } finally {
       vi.useRealTimers()
@@ -841,9 +840,18 @@ function pathOf(model: () => SceneModel, before: Array<[number, number]>, after:
   // At rest: the loop asleep (the fog eases to a resize's density, then is put on it), as a frame is judged.
   for (let i = 0; i < 2000 && h.frames.pending() > 0; i++) h.frames.step()
   expect(h.frames.pending(), 'the loop comes to rest').toBe(0)
-  const out = { frame: frameOf(r), scene: snapshot(r) }
+  const out = { frame: frameOf(r), scene: inAnyOrder(snapshot(r)) }
   r.dispose()
   return out
+}
+/**
+ * A snapshot with each label's inline style as its declarations sorted: the values compared, not the order the style
+ * first set them in (a label styled first at another view sets its properties in another order, to the same values).
+ */
+function inAnyOrder(snap: unknown): unknown {
+  const s = snap as { objs: Array<{ label: { style: string } | null }> }
+  for (const o of s.objs) if (o.label) o.label.style = o.label.style.split(';').map((d) => d.trim()).filter(Boolean).sort().join('; ')
+  return snap
 }
 /** The same world drawn fresh at the end of the same resizes: no draw before them. */
 const freshOf = (model: () => SceneModel, sizes: Array<[number, number]>): { frame: unknown; scene: unknown } => pathOf(model, sizes, [], () => {})
@@ -864,6 +872,7 @@ describe('a frame depends only on the view, never the path that came to it (the 
     const fresh = freshOf(wide, [...before, ...after])
     const path = pathOf(wide, before, after, () => {})
     expect(path.frame).toEqual(fresh.frame)
+    expect(path.scene, 'the whole scene too: its line tubes, packets and ribbons (OF-44, LEAD option B)').toEqual(fresh.scene)
     const stay = freshOf(wide, before.length ? before : [[800, 600]])
     expect(stay.frame, 'the view the draw was made in frames it otherwise: the comparison means something').not.toEqual(fresh.frame)
   })
@@ -874,12 +883,19 @@ describe('a frame depends only on the view, never the path that came to it (the 
     const path = pathOf(wide, before, after, (r) => { restyled = r.restyle(wideFogged(), smallText(), false) })
     expect(restyled, 'restyled in place, not drawn again').toBe(true)
     expect(path.frame).toEqual(fresh.frame)
+    // The whole scene (OF-44): the same restyle after a draw at the final view. A fog veil's sprites are placed by
+    // Math.random as they are made, so the restyle that makes them is the one compared: the same numbers, in order.
+    const same = pathOf(wide, [...before, ...after], [], (r) => { r.restyle(wideFogged(), smallText(), false) })
+    expect(path.scene, 'the whole scene too (OF-44)').toEqual(same.scene)
   })
 
   it.each(paths)('resized after the draw and drawn again, the frame is the one a draw at the final view gives: %s', (_name, before, after) => {
     const fresh = freshOf(wide, [...before, ...after])
     const path = pathOf(wide, before, after, (r) => r.draw(wide(), smallText(), false))
     expect(path.frame).toEqual(fresh.frame)
+    // The whole scene (OF-44): the same second draw after a draw at the final view (its random numbers, in order).
+    const same = pathOf(wide, [...before, ...after], [], (r) => r.draw(wide(), smallText(), false))
+    expect(path.scene, 'the whole scene too (OF-44)').toEqual(same.scene)
   })
   it('a resize sizes the grid again keeping its material (no program built again), and a view with no room keeps the size it had', () => {
     const r = made()
@@ -908,6 +924,221 @@ describe('a frame depends only on the view, never the path that came to it (the 
     expect(lines(), 'a draw with no room keeps it too').toBe(at400)
     to(800, 600)
     expect(lines(), 'room again: the view\'s grid').toBe(at800)
+    r.dispose()
+  })
+})
+
+// ---------------- LEAD's ruling on OF-44 (2026-12-11, option B): the world's scale comes from the world, never the pane ----------------
+
+/** The world's line sizes as drawn: each line's pick tube radius and each packet's size (the meshes on the lines' own materials). */
+function lineSizes(): { tubes: number[]; packets: number[] } {
+  const tubes: number[] = []
+  const packets: number[] = []
+  worldOf(sceneOf()).traverse((o) => {
+    const g = (o as THREE.Mesh).geometry
+    if (g instanceof THREE.TubeGeometry) tubes.push(g.parameters.radius)
+    else if (o.userData.edgeId === undefined && (o as THREE.Mesh).isMesh && ['SphereGeometry', 'OctahedronGeometry', 'BoxGeometry', 'TetrahedronGeometry', 'IcosahedronGeometry'].includes(g?.type ?? '') && ((o as THREE.Mesh).material as THREE.Material).type === 'MeshBasicMaterial' && o.parent === worldOf(sceneOf())) packets.push(o.scale.x)
+  })
+  return { tubes, packets }
+}
+const WIDE_TUBE_AT_REF = '2.0912'
+const WIDE_PACKET_AT_REF = '1.0500'
+/** `model` drawn fresh in a view of `w` by `hgt`: its line sizes. */
+function sizesAt(model: () => SceneModel, w: number, hgt: number): { tubes: number[]; packets: number[] } {
+  const r = made()
+  resizeHost(h.host, w, hgt)
+  boxCanvas(r.canvas, w, hgt)
+  resized()
+  h.frames.step()
+  r.draw(model(), smallText(), false)
+  h.frames.step()
+  const out = lineSizes()
+  r.dispose()
+  return out
+}
+
+describe("the world's scale is the world's own, never the pane's (OF-44, LEAD option B)", () => {
+  it('the same world drawn in any view has the same line tubes and packets', () => {
+    const ref = sizesAt(wide, 800, 600)
+    expect(ref.tubes.length, 'the world has lines to compare').toBeGreaterThan(0)
+    expect(ref.packets.length, 'and packets').toBeGreaterThan(0)
+    for (const [w, hgt] of [[400, 600], [300, 900], [240, 1000], [1100, 600], [630, 600], [1600, 500]] as const) {
+      expect(sizesAt(wide, w, hgt), `drawn at ${w}x${hgt}`).toEqual(ref)
+    }
+  })
+  it('at the reference view (800 by 600, no panels) the widths are the ones a fit there always gave', () => {
+    // Pinned before OF-44: a fit at 800 by 600 gave wide() these tubes and packets; the reference fit keeps them.
+    const ref = sizesAt(wide, 800, 600)
+    expect(ref.tubes.map((t) => t.toFixed(4))).toEqual(ref.tubes.map(() => WIDE_TUBE_AT_REF))
+    expect(ref.packets.map((p) => p.toFixed(4))).toEqual(ref.packets.map(() => WIDE_PACKET_AT_REF))
+  })
+})
+
+/** wide() drawn in a w by hgt view, at the overview (ratio 1) or far back at the districts tier (ratio 6). */
+function drawnAt(model: () => SceneModel, w: number, hgt: number, ratio: number, over: StageOpts = {}): ThreeRenderer {
+  const r = made(over)
+  resizeHost(h.host, w, hgt)
+  boxCanvas(r.canvas, w, hgt)
+  resized()
+  h.frames.step()
+  r.draw(model(), smallText(), false)
+  h.frames.step()
+  if (ratio !== 1) atRatio(r, h.frames, ratio)
+  return r
+}
+/** The thinnest a line's pick tube shows on screen, in CSS pixels: its radius over a pixel's size at each of 21 points along it. */
+function tubeHalfWidths(hgt: number): Map<string, number> {
+  const cam = cameraOf()
+  cam.updateMatrixWorld()
+  const fwd = cam.getWorldDirection(new THREE.Vector3())
+  const out = new Map<string, number>()
+  sceneOf().traverse((o) => {
+    const g = (o as THREE.Mesh).geometry
+    if (typeof o.userData.edgeId !== 'string' || !(g instanceof THREE.TubeGeometry)) return
+    const px = (g.parameters.path as THREE.Curve<THREE.Vector3>).getPoints(20).map((p) => {
+      const depth = p.applyMatrix4(o.matrixWorld).sub(cam.position).dot(fwd)
+      return (g.parameters.radius * hgt) / (2 * depth * Math.tan((cam.fov * Math.PI) / 360))
+    })
+    out.set(o.userData.edgeId as string, Math.min(...px))
+  })
+  return out
+}
+
+describe("a line's pick reach is on screen, never below LINE_PICK_MIN_PX in any pane (OF-44, LEAD ruling 3)", () => {
+  it('the floor is the reference view\'s reach at the districts zoom (800 by 600, no panels: the thinnest of its lines), or 4 CSS px when wider', () => {
+    const r = drawnAt(wide, 800, 600, 6)
+    const widths = [...tubeHalfWidths(600).values()]
+    r.dispose()
+    expect(widths.length, 'the world has lines to measure').toBeGreaterThan(0)
+    expect(Math.min(...widths), `the thinnest pick tube at the reference's districts zoom, ${LINE_PICK_REF_PX} px`).toBeCloseTo(LINE_PICK_REF_PX, 2)
+    expect(LINE_PICK_MIN_PX).toBe(Math.max(LINE_PICK_REF_PX, 4))
+    expect(LINE_PICK_MIN_PX).toBe(4)
+  })
+
+  // Each pane at the districts zoom, where a line shows thinnest; the landscape ones at the overview too. A portrait
+  // pane's overview has no point of e1 over open ground at all (one in 19 of its points is seen, in front of a
+  // building), with or without OF-44: what stands in front of a line is not its reach.
+  it.each([[800, 600, 6], [400, 600, 6], [300, 900, 6], [240, 1000, 6], [1600, 500, 6], [800, 600, 1], [400, 600, 1], [1600, 500, 1]])('in a %i by %i view at ratio %i, each line has a point a click picks, and a click within the floor of it picks the line too', (w, hgt, ratio) => {
+    const r = drawnAt(wide, w, hgt, ratio)
+    for (const id of ratio === 6 ? ['e1', 'e2'] : ['e1']) {
+      const at = `${id} at ${w}x${hgt}, ratio ${ratio}`
+      const pt = r.screenPoint(id)
+      expect(pt, `${at}: a point where a click picks the line`).not.toBeNull()
+      expect(r.pick(pt!.x, pt!.y), `${at}: a click there`).toEqual({ kind: 'edge', id })
+      const near = 0.9 * LINE_PICK_MIN_PX
+      for (let k = 0; k < 8; k++) {
+        const x = pt!.x + near * Math.cos((k * Math.PI) / 4)
+        const y = pt!.y + near * Math.sin((k * Math.PI) / 4)
+        expect(r.pick(x, y), `${at}: a click ${near.toFixed(3)} px off it (${k * 45} degrees)`).toEqual({ kind: 'edge', id })
+      }
+    }
+    r.dispose()
+  })
+
+  it('at devicePixelRatio 2 the reach is the same in CSS pixels: the same point, and the same clicks round it pick the line', () => {
+    // At the default quality, which draws at the screen's ratio (flat, the other tests', keeps 1).
+    const sharp: StageOpts = { quality: DEFAULT_OPTS.quality }
+    const at1 = drawnAt(wide, 400, 600, 6, sharp)
+    const pts1 = ['e1', 'e2'].map((id) => at1.screenPoint(id))
+    at1.dispose()
+    vi.stubGlobal('devicePixelRatio', 2)
+    const r = drawnAt(wide, 400, 600, 6, sharp)
+    expect(rendererOf().pixelRatios.at(-1), 'drawn at ratio 2').toBe(2)
+    ;['e1', 'e2'].forEach((id, i) => {
+      const pt = r.screenPoint(id)
+      expect(pt, `${id}: the point at ratio 1`).toEqual(pts1[i])
+      const near = 0.9 * LINE_PICK_MIN_PX
+      for (let k = 0; k < 8; k++) {
+        expect(r.pick(pt!.x + near * Math.cos((k * Math.PI) / 4), pt!.y + near * Math.sin((k * Math.PI) / 4)), `${id}: ${near} CSS px off it at ratio 2 (${k * 45} degrees)`).toEqual({ kind: 'edge', id })
+      }
+    })
+    r.dispose()
+  })
+
+  it('two lines in reach of a click: the nearer on screen takes it, either way round', () => {
+    // Two lines side by side over open ground, 14 apart, between buildings 600 apart: far back they show a few px apart.
+    const pair = (): SceneModel => ({
+      districts: [district('d1', [-300, 0, 0], 20, { hue: 200 }), district('d2', [300, 0, 0], 20, { hue: 40 })],
+      buildings: [bldg('a', [-300, 0, 0], { floors: 1, height: 3 }), bldg('b', [300, 0, 0], { floors: 1, height: 3 }), bldg('c', [-300, 0, 14], { floors: 1, height: 3 }), bldg('d', [300, 0, 14], { floors: 1, height: 3 })],
+      conduits: [conduit('p', [-300, 3, 0], [300, 3, 0]), conduit('q', [-300, 3, 14], [300, 3, 14])],
+      orbs: [],
+    })
+    const r = drawnAt(pair, 800, 600, 6)
+    const p = r.screenPoint('p')
+    const q = r.screenPoint('q')
+    expect(p).not.toBeNull()
+    expect(q).not.toBeNull()
+    // The two courses at the same place along them (their middles), within two floors of each other on screen.
+    const mid = (id: string): { x: number; y: number } => { const ps = r.linePoints(id); return ps[Math.floor(ps.length / 2)] }
+    const mp = mid('p')
+    const mq = mid('q')
+    const gap = Math.hypot(mq.x - mp.x, mq.y - mp.y)
+    expect(gap, 'the two lines are within two floors of each other here').toBeLessThan(2 * LINE_PICK_MIN_PX)
+    expect(gap, 'and apart').toBeGreaterThan(1)
+    // Each click is off both pick tubes (they alone pick nothing there), so the floor decides, and nearer one wins.
+    const tube = Math.max(...tubeHalfWidths(600).values())
+    for (const [f, id] of [[0.35, 'p'], [0.65, 'q']] as const) {
+      expect(Math.min(f, 1 - f) * gap, 'off both tubes').toBeGreaterThan(tube)
+      expect(Math.max(f, 1 - f) * gap, 'in reach of both').toBeLessThan(LINE_PICK_MIN_PX)
+      const x = mp.x + f * (mq.x - mp.x)
+      const y = mp.y + f * (mq.y - mp.y)
+      expect(r.pick(x, y), `${(f * 100).toFixed(0)}% of the way from p to q`).toEqual({ kind: 'edge', id })
+    }
+    r.dispose()
+  })
+
+  it("a building's or orb's tolerance keeps its clicks, though a line is within the floor there: the floor only turns a miss into a line", () => {
+    // rich's orb x sits beside e2: these clicks miss both, land within PICK_TOLERANCE_PX of x and within the floor of e2.
+    for (const [ratio, x, y] of [[1, 434, 358], [1, 442, 358], [6, 386, 314], [6, 382, 318]] as const) {
+      const r = drawnAt(rich, 800, 600, ratio)
+      const pts = r.linePoints('e2')
+      let d = Infinity
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1]
+        const b = pts[i]
+        const dx = b.x - a.x
+        const dy = b.y - a.y
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)))
+        d = Math.min(d, Math.hypot(a.x + t * dx - x, a.y + t * dy - y))
+      }
+      expect(d, `(${x}, ${y}) at ratio ${ratio} is within the floor of e2`).toBeLessThan(LINE_PICK_MIN_PX)
+      expect(r.pick(x, y), `(${x}, ${y}) at ratio ${ratio}`).toEqual({ kind: 'node', id: 'x' })
+      r.dispose()
+    }
+  })
+
+  // Every pick on a 4 px grid of the pane, at the overview and at the districts zoom: what the floor gives and takes is
+  // pinned (LEAD 12-11, r4 accepted). A change here is a change in what a click or hover picks: show LEAD the pair first.
+  const DENSE: Record<string, string> = {
+    'rich@1': '835d0a230dd3f57fd4b0d7a0a0719a43eee2eac5',
+    'rich@6': '94cab2d65fe71d43b6c42fd237ce43a2caf79212',
+    'wide@1': 'c8b75879eb7a4d79d32463aa398819832061c365',
+    'wide@6': '3d31e19d092e57788a095ef95faf2275994a55ac',
+  }
+  it.each([['rich', 800, 600, 1], ['rich', 800, 600, 6], ['wide', 400, 600, 1], ['wide', 400, 600, 6]] as const)('every pick on a 4 px grid of %s in a %i by %i view at ratio %i is the pinned one', (name, w, hgt, ratio) => {
+    const r = drawnAt(name === 'rich' ? rich : wide, w, hgt, ratio)
+    const picks: string[] = []
+    for (let y = 2; y < hgt; y += 4) for (let x = 2; x < w; x += 4) { const p = r.pick(x, y); picks.push(p ? `${p.kind}:${p.id}` : '-') }
+    r.dispose()
+    expect(createHash('sha1').update(JSON.stringify(picks)).digest('hex'), `${name}@${ratio}`).toBe(DENSE[`${name}@${ratio}`])
+  })
+
+  it('a click further than the floor from every line, over open ground, picks nothing (the floor is a floor, not a wider net)', () => {
+    const r = drawnAt(wide, 400, 600, 6)
+    const pt = r.screenPoint('e1')!
+    expect(pt).not.toBeNull()
+    // Off the line across its course on screen: the course from the line's points either side of the screen point.
+    const pts = r.linePoints('e1')
+    const k = pts.reduce((b, p, i) => (Math.hypot(p.x - pt.x, p.y - pt.y) < Math.hypot(pts[b].x - pt.x, pts[b].y - pt.y) ? i : b), 0)
+    const a = pts[Math.max(0, k - 1)]
+    const b = pts[Math.min(pts.length - 1, k + 1)]
+    const len = Math.hypot(b.x - a.x, b.y - a.y)
+    const nx = -(b.y - a.y) / len
+    const ny = (b.x - a.x) / len
+    for (const s of [1, -1]) {
+      const far = r.pick(pt.x + s * nx * 3 * LINE_PICK_MIN_PX, pt.y + s * ny * 3 * LINE_PICK_MIN_PX)
+      expect(far === null || far.kind !== 'edge' || far.id !== 'e1', `a click ${3 * LINE_PICK_MIN_PX} px across the line does not pick it`).toBe(true)
+    }
     r.dispose()
   })
 })

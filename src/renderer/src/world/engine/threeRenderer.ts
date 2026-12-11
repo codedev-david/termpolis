@@ -17,7 +17,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { deepEqual, restylable } from './restyleCheck'
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
-import { GRID_CELL, groundGridSize, zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
+import { GRID_CELL, groundGridSize, zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, LINE_PICK_MIN_PX, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { createLadder, labelKeep, RUNG_LOOK, rungPixelRatio, startRung, WINDOW_FRAMES, WINDOW_MS, type Ladder, type Rung } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -514,12 +514,20 @@ const LINE_POINT_RING: ReadonlyArray<readonly [number, number]> = [[0.5, 0], [-0
  * camera's picture is taller than the view (stretchFov), at the same scale.
  */
 const BASE_FOV = 55
+/** What an overview fit reads of a view: its fit's width-to-height and vertical field, its height and whether it was portrait. */
+interface Lens { aspect: number; fov: number; height: number; wasPortrait: boolean }
 /**
  * How far the camera stands from the city at the overview of a prototype-sized world (about ten
  * buildings). A bigger world puts the camera further out; the line widths, packet sizes and zoom
  * limit scale from this so a big repository reads like the prototype.
  */
 const PROTO_OVERVIEW = 120
+/**
+ * The view a world's scale is fitted in (OF-44, LEAD option B): 800 by 600 with no panels, at BASE_FOV, landscape. The
+ * scale comes from the world only, so the same world has the same lines and packets whatever pane it is drawn in and
+ * whatever resizes came before; at this view the widths are the ones a fit in the view itself gave.
+ */
+const SCALE_LENS: Lens = { aspect: 800 / 600, fov: BASE_FOV, height: 600, wasPortrait: false }
 /** Room round the city at the overview: the whole city fills the picture with a tenth to spare. */
 const OVERVIEW_MARGIN = 1.1
 /** The camera's far plane for a world of ordinary size; a bigger overview pushes it out (fitOverview). */
@@ -2128,18 +2136,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * Whether the build `s` is the world a draw would make in the view now: its first fit was made in the view of the
    * time, and a view that has changed since (a drag, a resize) is fitted again, in the empty world the first was fitted
-   * in. The points follow the new fit (the grid, the draw's last fit: fitGrid); a build of another scale (the lines,
-   * packets and fog are sized by it) is not the one to draw: false, and the caller builds it again.
+   * in. The points follow the new fit (the grid, the draw's last fit: fitGrid). The world's scale is its own (worldScale),
+   * never the view's: no view makes the build another world.
    */
-  function refit(s: Stage): boolean {
-    if (s.view === null || s.view === fitInputs()) return true
+  function refit(s: Stage): void {
+    if (s.view === null || s.view === fitInputs()) return
     const view = fitInputs()
     const fit = withBank(emptyBank(), () => fitAside(s.model))
-    if (Math.max(1, Math.sqrt(fit.dist / PROTO_OVERVIEW)) !== s.bank.scale) return false
     s.dist1 = fit.dist
     s.base = fit.base
     s.view = view
-    return true
   }
   /** drawWorld's build of `s`, in steps: the first fit, the districts, buildings and orbs, the slabs, the lines, the rest. */
   function stepsOf(s: Stage): Stage['steps'] {
@@ -2147,12 +2153,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const steps: Stage['steps'] = [{
       units: 1,
       run: () => {
-        // First: the world's scale sizes the lines, packets and fog below.
+        // First: the world's scale sizes the lines and packets below; it is the world's own (worldScale), not the view's.
         s.view = fitInputs()
         const fit = fitAside(model)
         s.dist1 = fit.dist
         s.base = fit.base
-        scale = Math.max(1, Math.sqrt(s.dist1 / PROTO_OVERVIEW))
+        scale = worldScale(model, fit.base)
         busy = busyness(model.conduits.length)
         tubeOpacity = clamp(0.38 * busy, MIN_TUBE_OPACITY, 0.38)
         // When each district grows in the arrival, for its slab below (and a restyle of this world after).
@@ -2269,13 +2275,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (stage !== s || s.done) return
       clearTimeout(s.timer)
       s.timer = undefined
-      if (!fresh(s) || !refit(s)) {
-        // The theme, or the view's scale, changed under it while its shaders compiled: built again.
+      if (!fresh(s)) {
+        // The theme changed under it while its shaders compiled: built again.
         stage = null
         release(s)
         startStage(s.model, s.text, s.all, s.ready)
         return
       }
+      refit(s)
       s.done = true
       s.ready?.()
     }
@@ -2347,8 +2354,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function prepare(next: { model: SceneModel; text: SceneText; allEdgeLabels: boolean } | null, ready?: () => void): void {
     if (next === null) { dropStage(); return }
     const s = stage
-    if (s !== null && s.all === next.allEdgeLabels && fresh(s) && same(s, next.model, next.text) && refit(s)) {
-      // The same world asked for again: the build under way, or built, is kept.
+    if (s !== null && s.all === next.allEdgeLabels && fresh(s) && same(s, next.model, next.text)) {
+      // The same world asked for again: the build under way, or built, is kept (fitted again if the view changed).
+      refit(s)
       s.ready = ready
       if (s.done) ready?.()
       return
@@ -2369,8 +2377,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (!fresh(s)) { release(s); return null }
     try {
       if (s.at < s.steps.length) withBank(s.bank, () => { while (s.at < s.steps.length) s.steps[s.at++].run() })
-      // The view it was fitted in is not the one now (a drag, a resize): fitted again; a build of another scale is not drawn.
-      if (!refit(s)) { release(s); return null }
+      // The view it was fitted in is not the one now (a drag, a resize): fitted again (its scale is the world's own).
+      refit(s)
     } catch (e) {
       release(s)
       throw e
@@ -2824,17 +2832,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       pts.length = own
     }
   }
-  function fitOverviewFrom(model: SceneModel, pts: V3[], turns: boolean, names: V3[]): void {
-    const view = overviewDir(fitAspect(false), turns, portrait)
-    portrait = view.portrait
-    if (view.turned !== turned) {
-      turned = view.turned
-      // Each district's name sits on the camera's side of its platform.
-      for (const d of model.districts) {
-        const [nx, nz] = turnGround(0, d.radius + 2, turned)
-        districtRecs.get(d.id)?.o.position.set(nx, 0.4, nz)
-      }
-    }
+  /**
+   * The overview of `model` fitted in `lens`: the direction it looks from (overviewDir) and the fit (fitView), its names'
+   * points filled in place. Reads nothing of the view but `lens`, and writes nothing but the points.
+   */
+  function overviewFit(model: SceneModel, pts: V3[], turns: boolean, names: V3[], lens: Lens): { fit: ReturnType<typeof fitView>; view: ReturnType<typeof overviewDir> } {
+    const view = overviewDir(lens.aspect, turns, lens.wasPortrait)
     const dir = view.dir
     // Each resize fits the overview again: its name points are the draw's own, filled in place, so a
     // pane drag makes no points here (turnGround's quarter turn, written out).
@@ -2845,21 +2848,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       p[2] = z
       return p
     }
-    const nameX = (d: SceneDistrict): number => d.pos[0] + (turned ? d.radius + 4 : 0)
-    const nameZ = (d: SceneDistrict): number => d.pos[2] + (turned ? 0 : d.radius + 4)
+    const nameX = (d: SceneDistrict): number => d.pos[0] + (view.turned ? d.radius + 4 : 0)
+    const nameZ = (d: SceneDistrict): number => d.pos[2] + (view.turned ? 0 : d.radius + 4)
     for (let i = 0; i < model.districts.length; i++) {
       const d = model.districts[i]
       pts.push(put(i * 3, nameX(d), d.pos[1] - 2, nameZ(d))) // the district's name below its rim
     }
     const placed = pts.length
-    let fit = fitView(pts, dir, fitFov(false), fitAspect(false), OVERVIEW_MARGIN, 40)
+    let fit = fitView(pts, dir, lens.fov, lens.aspect, OVERVIEW_MARGIN, 40)
     // A district's name is its measured half width (DISTRICT_NAME_HALF_PX before it is measured) on
     // each side of its point, whatever the distance: at the fitted distance that is so many world
     // units, so the fit is done again with the name's ends in it (twice: the wider fit makes the name
     // a little wider in the world).
     const side = overviewSide.set(dir[2], 0, -dir[0]).normalize()
     for (let pass = 0; pass < 2 && model.districts.length > 0; pass++) {
-      const perPx = (2 * fit.dist * Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2))) / height
+      const perPx = (2 * fit.dist * Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2))) / lens.height
       pts.length = placed // the last pass's name ends come off
       for (let i = 0; i < model.districts.length; i++) {
         const d = model.districts[i]
@@ -2869,8 +2872,35 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const z = nameZ(d)
         pts.push(put(i * 3 + 1, x - side.x * half, y, z - side.z * half), put(i * 3 + 2, x + side.x * half, y, z + side.z * half))
       }
-      fit = fitView(pts, dir, fitFov(false), fitAspect(false), OVERVIEW_MARGIN, 40)
+      fit = fitView(pts, dir, lens.fov, lens.aspect, OVERVIEW_MARGIN, 40)
     }
+    return { fit, view }
+  }
+  /**
+   * The world's scale against the prototype, from its overview fitted in SCALE_LENS (OF-44, LEAD option B): the world's
+   * own, so a pane's size or the resizes before a draw never size its lines and packets. 1 for a world with nothing to fit.
+   */
+  function worldScale(model: SceneModel, base: typeof overviewBase): number {
+    if (base === null || base.model !== model) return 1
+    const own = base.pts.length
+    try {
+      return Math.max(1, Math.sqrt(overviewFit(model, base.pts, base.turns, base.names, SCALE_LENS).fit.dist / PROTO_OVERVIEW))
+    } finally {
+      base.pts.length = own
+    }
+  }
+  function fitOverviewFrom(model: SceneModel, pts: V3[], turns: boolean, names: V3[]): void {
+    const { fit, view } = overviewFit(model, pts, turns, names, { aspect: fitAspect(false), fov: fitFov(false), height, wasPortrait: portrait })
+    portrait = view.portrait
+    if (view.turned !== turned) {
+      turned = view.turned
+      // Each district's name sits on the camera's side of its platform.
+      for (const d of model.districts) {
+        const [nx, nz] = turnGround(0, d.radius + 2, turned)
+        districtRecs.get(d.id)?.o.position.set(nx, 0.4, nz)
+      }
+    }
+    const dir = view.dir
     overviewDist = fit.dist
     overviewTarget.set(fit.target[0], fit.target[1], fit.target[2])
     overviewPos.set(overviewTarget.x + dir[0] * overviewDist, overviewTarget.y + dir[1] * overviewDist, overviewTarget.z + dir[2] * overviewDist)
@@ -4548,7 +4578,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * What a click or hover at this point picks: what the ray hits (rayPick), or else a building or orb
    * within PICK_TOLERANCE_PX of it on screen (toleratedPick), so a building a few pixels across in a
-   * big world's overview still takes a click a pixel or two beside it. The probe's pickAt is this.
+   * big world's overview still takes a click a pixel or two beside it, or else a line within
+   * LINE_PICK_MIN_PX of it (lineNear). The probe's pickAt is this.
    */
   function pick(clientX: number, clientY: number): RenderPick | null {
     const r = renderer.domElement.getBoundingClientRect()
@@ -4556,8 +4587,72 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // At the districts tier the ray sees the slabs, and a building (a tolerated pick, a line's end)
     // stands for its district: a hover or click there is the district's.
     const far = tier === 'districts'
-    const hit = toleratedPick(rayPick(clientX, clientY, r, far ? farPickables : pickables), () => ({ boxes: screenBoxes(r), count: boxCount }), clientX, clientY)
+    const objs = far ? farPickables : pickables
+    const hit = toleratedPick(rayPick(clientX, clientY, r, objs), () => ({ boxes: screenBoxes(r), count: boxCount }), clientX, clientY) ?? lineNear(clientX, clientY, r, objs)
     return tierPick(hit, tier, districtOf) as RenderPick | null
+  }
+  /**
+   * The line a click (or hover) that hits nothing picks by its reach on screen (OF-44, LEAD ruling 3): the line whose
+   * drawn path passes nearest the click, within LINE_PICK_MIN_PX (CSS px) of it, in the view drawn now. A pick tube is sized by the world
+   * alone, so in a small pane or far back it can show thinner than that: this is its floor, worked out at the pick (no
+   * build on a resize). Only where nothing else is picked: in front of a building or a slab only the drawn line takes
+   * the click (touches), and a building's tolerance (toleratedPick) keeps its clicks, as before, so the floor only ever
+   * turns a miss into a line. Picked as the tube's hit there would be (pickOf): its end snaps to the building there.
+   * The shared ray must be aimed through the click (rayPick; toleratedPick's boxes leave it be).
+   */
+  const nearA = new THREE.Vector3()
+  const nearB = new THREE.Vector3()
+  const nearFwd = new THREE.Vector3()
+  const nearBall = new WeakMap<THREE.Vector3[], THREE.Sphere>()
+  function lineNear(clientX: number, clientY: number, r: DOMRect, objs: THREE.Object3D[]): RenderPick | null {
+    camera.getWorldDirection(nearFwd)
+    const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)
+    // The world size of a CSS pixel at depth d along the view: 2 d tan(fov / 2) over the view's height.
+    const pxAt = (d: number): number => (2 * d * tan) / r.height
+    const depth = (p: THREE.Vector3): number => nearA.copy(p).sub(camera.position).dot(nearFwd)
+    const toPx = (p: THREE.Vector3, out: THREE.Vector3): boolean => {
+      out.copy(p).project(camera)
+      if (out.z < -1 || out.z > 1) return false
+      out.set(r.left + ((out.x + 1) / 2) * r.width, r.top + ((1 - out.y) / 2) * r.height, 0)
+      return true
+    }
+    let best: { o: THREE.Object3D; px: number; at: THREE.Vector3; dist: number } | null = null
+    const pa = new THREE.Vector3()
+    const pb = new THREE.Vector3()
+    const wa = new THREE.Vector3()
+    const wb = new THREE.Vector3()
+    for (const o of objs) {
+      const id = o.userData.edgeId
+      if (typeof id !== 'string' || !o.layers.test(ray.layers)) continue
+      const rec = edges.get(id)
+      if (!rec) continue
+      // Its path's ball first: a line the ray passes wide of (twice the floor at the ball's far side) is left out.
+      let ball = nearBall.get(rec.path)
+      if (!ball) nearBall.set(rec.path, (ball = new THREE.Sphere().setFromPoints(rec.path)))
+      nearB.copy(ball.center).applyMatrix4(world.matrixWorld)
+      const reach = ball.radius + 2 * LINE_PICK_MIN_PX * pxAt(Math.max(camera.near, depth(nearB) + ball.radius))
+      if (ray.ray.distanceSqToPoint(nearB) > reach * reach) continue
+      for (let i = 1; i < rec.path.length; i++) {
+        wa.copy(rec.path[i - 1]).applyMatrix4(world.matrixWorld)
+        wb.copy(rec.path[i]).applyMatrix4(world.matrixWorld)
+        if (depth(wa) < camera.near || depth(wb) < camera.near || !toPx(wa, pa) || !toPx(wb, pb)) continue
+        const dx = pb.x - pa.x
+        const dy = pb.y - pa.y
+        const len2 = dx * dx + dy * dy
+        const t = len2 > 0 ? clamp(((clientX - pa.x) * dx + (clientY - pa.y) * dy) / len2, 0, 1) : 0
+        const px = Math.hypot(pa.x + t * dx - clientX, pa.y + t * dy - clientY)
+        if (px > LINE_PICK_MIN_PX || (best && px >= best.px)) continue
+        const at = wa.clone().lerp(wb, t)
+        best = { o, px, at, dist: ray.ray.origin.distanceTo(at) }
+      }
+    }
+    if (!best) return null
+    const aim = (): void => {
+      const rr = renderer.domElement.getBoundingClientRect()
+      mouse.set(((clientX - rr.left) / rr.width) * 2 - 1, -((clientY - rr.top) / rr.height) * 2 + 1)
+      ray.setFromCamera(mouse, camera)
+    }
+    return drain(pickOf([{ distance: best.dist, point: best.at, object: best.o } as THREE.Intersection], aim))
   }
   function rayPick(clientX: number, clientY: number, r: DOMRect, objs: THREE.Object3D[]): RenderPick | null {
     scene.updateMatrixWorld()
