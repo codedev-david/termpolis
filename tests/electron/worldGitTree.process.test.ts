@@ -9,6 +9,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { nodeExecFile } from '../../src/main/world/gitSource'
+import { isAlive } from './_liveness'
 
 let dir = ''
 let script = ''
@@ -38,21 +39,6 @@ afterAll(() => {
   }
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* temp */ }
 })
-
-function isAlive(pid: number): boolean {
-  if (process.platform === 'linux') {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-      if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') return false
-    } catch { /* gone: kill() says so */ }
-  }
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
 
 async function waitDead(pid: number, withinMs = 10_000): Promise<boolean> {
   const until = Date.now() + withinMs

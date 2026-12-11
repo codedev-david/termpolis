@@ -14,6 +14,7 @@ import { describe, it, expect, afterEach, afterAll, beforeAll, vi } from 'vitest
 import { _resetProcClientForTests, execCaptureOffThread } from '../../src/main/procClient'
 import { runExec, type ProcOptions, type RunOutcome } from '../../src/main/procHost'
 import { endProcessTree, taskkillPath } from '../../src/main/processTree'
+import { isAlive } from './_liveness'
 
 let dir = ''
 let script = ''
@@ -71,27 +72,6 @@ beforeAll(() => {
     'setTimeout(() => {}, 120000)',
   ].join('\n'))
 })
-
-function isAlive(pid: number): boolean {
-  // A zombie still answers kill(pid, 0) until it is reaped (macOS answers 0 for one on purpose, per POSIX), but it is
-  // already dead: read its state first on every POSIX system (OF-43).
-  if (process.platform === 'linux') {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-      if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') return false
-    } catch { /* no such process: kill() below says so */ }
-  } else if (process.platform !== 'win32') {
-    try {
-      if (execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 10_000 }).trim().startsWith('Z')) return false
-    } catch { /* ps exits 1 for no such process: kill() below says so */ }
-  }
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
 
 async function waitDead(pid: number, withinMs = 10_000): Promise<boolean> {
   const until = Date.now() + withinMs
@@ -350,8 +330,8 @@ describe.skipIf(process.platform === 'win32')('a group that was never made, on r
 
 // OF-43 hypothesis (b). macOS kill() answers 0 for a zombie (xnu kern_sig.c: proc_find misses it, pzfind finds it,
 // and "POSIX 1003.1-2001 requires returning success when killing a zombie"), so kill(pid, 0) alone reads a process
-// that has already died, and is only waiting to be reaped, as alive. The probe the tests above wait on must read it
-// as dead on every POSIX system, or a grandchild that died on time can fail them.
+// that has already died, and is only waiting to be reaped, as alive. The probe every real-process test waits on
+// (_liveness.ts isAlive) must read it as dead on every POSIX system, or a grandchild that died on time can fail them.
 describe.skipIf(process.platform === 'win32')('the liveness probe the tests above wait on', () => {
   it('reads a zombie as dead', async () => {
     // `sleep 1 &` is a child of the shell; `exec sleep` puts a process that never waits in the shell's place before
