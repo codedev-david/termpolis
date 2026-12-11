@@ -150,6 +150,9 @@ export default defineConfig({
     },
     plugins: [react()],
     build: {
+      // OF25-DIAG W2 (never lands): source maps beside the renderer's chunks, with no reference in the code, so the
+      // gpu-stuck spec maps a built stack position back to its source. The code itself is built as before.
+      sourcemap: 'hidden',
       rollupOptions: {
         output: {
           // Lumopolis's Try again loads the World chunk again at lumopolis-world.js?attempt=N (OF-3,
