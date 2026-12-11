@@ -321,6 +321,20 @@ test.describe.serial('Lumopolis in the real app', () => {
       }
       poll()
     }, marker)
+    // OF24-E1 (instrument branch only, never for main): a known app slowdown. After the stamping listener (so the
+    // stamp is taken first), a second capture listener busy-waits 60 ms in the renderer on every typed letter. With
+    // the quiesce on, test 5 must still fail: the renderer is Electron's CPU, never outside load.
+    const slowKeys = process.env.OF24_SLOW_FORCE === '1' || (process.platform === 'darwin' && !!process.env.CI)
+    if (slowKeys) {
+      await page.evaluate(() => {
+        window.addEventListener('keydown', (e) => {
+          if (!/^[a-z]$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return
+          const t = performance.now()
+          while (performance.now() - t < 60) { /* the slowdown */ }
+        }, true)
+      })
+      console.log(`[typing while compiling, slowdown] on${process.env.OF24_SLOW_FORCE === '1' ? ' (FORCED)' : ''}: 60 ms busy-wait per typed letter in the renderer; quiesce ${quiesce ? 'on' : 'off'}`)
+    }
 
     const letters = 'abcdefghijklmnoprstuvwxy'
     let typed = 0
