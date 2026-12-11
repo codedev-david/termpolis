@@ -1,6 +1,10 @@
 import sys, os, re, json, glob
 # gpuscore.py <dir>: terminal-gpu-stuck, per copy, raw, the LEAD's OF-41 bars (ledger 2026-12-11T09:46:27Z):
 #   B1 buffer p95 < 50 ms; B2 frame-sent p95 < 50 ms;
+#   B1 RE-SPECIFIED (LEAD ruling 2026-12-11, INSTR rule): the buffer time is keydown -> xterm onWriteParsed, stamped in
+#   the handler (the spec's INSTR line, 'event'); a key with no event time fails; a copy with no INSTR line fails B1.
+#   The old timer-poll time (KEYS 'echo') is printed as B1poll, never scored: the poll's setTimeout was held for up to
+#   ~1.4 s while the keys were already parsed (NR1 copies, maxAbsDiff 619-1472 ms).
 #   B3 every remount-window key's presentation lag (presented - sent) <= the copy's steady lag p95 + 16.7 ms;
 #   B3b the steady lag p95 <= the max lag of pre-remount keys 1-3 (key 0 excluded: PSReadLine) + 16.7 ms.
 # Window (ledger 2026-12-11, B3 accepted as proposed): keys whose sent frame is at or after remountAt and whose keydown
@@ -14,11 +18,15 @@ def p95(xs):
     return v[min(len(v) - 1, -(-len(v) * 95 // 100) - 1)] if v else None
 def r1(x):
     return None if x is None else (x if x == INF else round(x, 1))
-def score(k, p):
+def score(k, p, ins=None):
     down, echo = k['down'], k.get('echo', [])
     buf = [None if e is None else e - dn for dn, e in zip(down, echo)]
-    b1 = p95(buf)
-    out = {'renderer': k.get('renderer'), 'keys': len(down), 'B1': r1(b1), 'B1pass': b1 is not None and b1 < BUDGET}
+    ev = ins.get('event') if ins else None
+    b1 = p95(ev) if ev and len(ev) == len(down) else None
+    miss = [i for i, x in enumerate(ev or []) if x is None]
+    out = {'renderer': k.get('renderer'), 'keys': len(down), 'B1': r1(b1),
+           'B1pass': b1 is not None and b1 < BUDGET and not miss, 'B1missing': miss,
+           'B1src': 'event' if b1 is not None else 'NO INSTR LINE (B1 fails)', 'B1poll': r1(p95(buf))}
     if not p:
         out.update(B2=None, B2pass=False, B3='NO PAINTED LINE', B3pass=False, verdict='FAIL'); return out
     sent, shown = p['submitted'], p['painted']
@@ -58,7 +66,9 @@ for f in sorted(glob.glob(os.path.join(d, '*.log'))):
     if not km: continue
     pm = re.search(r'\] PAINTED (\{.*\})\s*$', t, re.M)
     fails = sorted(set(re.findall(r'Error: (p95[^:\n]*|every key[^:\n]*|the trace[^:\n]*|too few[^:\n]*)', t)))
-    o = {'file': os.path.basename(f), **score(json.loads(km.group(1)), json.loads(pm.group(1)) if pm else None), 'specFails': fails}
+    im = re.search(r'\] INSTR (\{.*\})\s*$', t, re.M)
+    o = {'file': os.path.basename(f), **score(json.loads(km.group(1)), json.loads(pm.group(1)) if pm else None,
+                                              json.loads(im.group(1)) if im else None), 'specFails': fails}
     gm = re.search(r'\] GPUPATHS (\{.*\})\s*$', t, re.M)
     if gm:  # diag heads only: the GPU paths the run took (feature status)
         st = json.loads(gm.group(1)).get('status') or {}
