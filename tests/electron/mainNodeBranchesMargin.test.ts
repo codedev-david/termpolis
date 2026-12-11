@@ -53,7 +53,7 @@ const h = vi.hoisted(() => {
     pid: 9182,
   }
   // Mutable so a workspaceTrust test can point userData at its own temp dir — or make
-  // resolving it blow up entirely. Set by that suite's beforeEach; nothing else reads it.
+  // resolving it blow up entirely. Set by that suite's beforeEach, and by the async cwd probe suite's (a temp folder).
   const userDataDir: { value: string | null } = { value: '' }
   return {
     ptyProc,
@@ -298,8 +298,13 @@ type ExecCallback = (err: Error | null, stdout: string, stderr: string) => void
 describe('terminalManager — async cwd probe', () => {
   let platformDescriptor: PropertyDescriptor | undefined
   let killSpy: ReturnType<typeof vi.spyOn> | null = null
+  // A bash spawn writes its integration file into userData: this suite gives it a temp folder of its own, never the
+  // folder the tests run from (OF-36: '' left termpolis-bash.rc in the checkout's root, and a later test read it).
+  let dataDir = ''
 
   beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'tp-cwd-probe-'))
+    h.userDataDir.value = dataDir
     platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
     h.exec.mockReset()
     h.spawn.mockClear()
@@ -311,6 +316,8 @@ describe('terminalManager — async cwd probe', () => {
     if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor)
     killSpy?.mockRestore()
     killSpy = null
+    h.userDataDir.value = ''
+    try { rmSync(dataDir, { recursive: true, force: true }) } catch { /* best effort */ }
   })
 
   function setPlatform(value: NodeJS.Platform): void {
