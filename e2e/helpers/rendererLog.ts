@@ -12,6 +12,7 @@
 import fs from 'fs'
 import path from 'path'
 import { test, type ElectronApplication, type Page, type TestInfo } from '@playwright/test'
+import { reactLoopLines } from './reactLoop'
 
 const lines: string[] = []
 /** Where the current spec file's launch began in `lines` (one worker runs one file at a time), and that file. */
@@ -80,15 +81,22 @@ export function rendererLog(): string[] {
   return lines.slice(fileStart)
 }
 
-/** Registers, in the calling spec file, the hooks that attach the renderer's log to a failed test. */
+/**
+ * Registers, in the calling spec file, the hooks that attach the renderer's log to a failed test, and that fail a test
+ * whose renderer console showed React's update-depth error (reactLoopLines; OF-39 G1 addition): React logs that loop
+ * rather than breaking the page, so the test would pass with it. Every recorded line is checked once, by the first
+ * test to end after it (a beforeAll's lines by the file's first test); lines after the last test, by afterAll.
+ */
 export function attachRendererLogOnFailure(): void {
   let testStart = 0
   let mainTestStart = 0
+  let scanned = 0
   // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
   test.beforeAll(({}, testInfo) => {
     fileStart = lines.length
     mainFileStart = mainLines.length
     fileOf = testInfo.file
+    scanned = fileStart
   })
   test.beforeEach(() => {
     testStart = lines.length
@@ -96,7 +104,10 @@ export function attachRendererLogOnFailure(): void {
   })
   // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
   test.afterEach(async ({}, testInfo) => {
-    if (testInfo.status === testInfo.expectedStatus) return
+    const loops = reactLoopLines(lines.slice(scanned))
+    scanned = lines.length
+    const passed = testInfo.status === testInfo.expectedStatus
+    if (passed && loops.length === 0) return
     const body = [
       ...lines.slice(fileStart, testStart),
       `----- ${testInfo.title} started -----`,
@@ -109,6 +120,12 @@ export function attachRendererLogOnFailure(): void {
       ...mainLines.slice(mainTestStart),
     ]
     await attachFile(testInfo, 'main-log.txt', main)
+    if (passed) throw new Error(`the renderer console showed React's update-depth error (#185) ${loops.length} time(s) during this test: ${loops.slice(0, 3).join(' | ')}`)
+  })
+  test.afterAll(() => {
+    const loops = reactLoopLines(lines.slice(scanned))
+    scanned = lines.length
+    if (loops.length > 0) throw new Error(`the renderer console showed React's update-depth error (#185) ${loops.length} time(s) after this file's last test: ${loops.slice(0, 3).join(' | ')}`)
   })
 }
 

@@ -953,6 +953,33 @@ async function cardEdgeProblems(): Promise<string[]> {
 /** WorldCard's CARD_FADE_PX: how deep the card's bottom edge fades while more lies below. */
 const CARD_FADE_PX = 24
 
+/** The card-height sampler's samples, and the gap between them: 20 over about 2 s (OF-39 G1 addition). */
+const CARD_SAMPLES = 20
+const CARD_SAMPLE_GAP_MS = 100
+
+/**
+ * The open card's height, read CARD_SAMPLES times CARD_SAMPLE_GAP_MS apart (null where no card was open). A card at
+ * rest keeps one height: OF-39's card, in a narrow pane, measured itself, resized and measured again until React gave
+ * up ("Maximum update depth exceeded", error #185), and a card that flips between two heights shows here as two values.
+ */
+async function cardHeightSamples(): Promise<Array<number | null>> {
+  return page.evaluate(({ n, gap }) => new Promise<Array<number | null>>((resolve) => {
+    const out: Array<number | null> = []
+    const read = (): void => {
+      const card = document.querySelector('[data-testid="world-card"]')
+      out.push(card ? card.getBoundingClientRect().height : null)
+      if (out.length >= n) resolve(out)
+      else window.setTimeout(read, gap)
+    }
+    read()
+  }), { n: CARD_SAMPLES, gap: CARD_SAMPLE_GAP_MS })
+}
+
+/** The distinct values among `samples`, in the order first seen: one number when the card held its height. */
+function distinct(samples: Array<number | null>): Array<number | null> {
+  return [...new Set(samples)]
+}
+
 /**
  * The problems of the open answer, empty when it reads without a scroll: its scroller at the top, and its first line
  * (the heading) and its first two evidence chips (E1 and E2) wholly inside the scroller's box. A chip that is not
@@ -1251,6 +1278,12 @@ test.describe.serial('Lumopolis at every screen size', () => {
       expect.soft(await cardShowsFirstLine(), `the card shows its first heading and the line under it at ${tag}`).toBe(true)
       expect.soft(await cardShowsTwoItems(), `the card shows its first heading and two items under it at ${tag}`).toBe(true)
       expect.soft(await cardEdgeProblems(), `the card cuts no line at its bottom edge outside its fade at ${tag}`).toEqual([])
+      // In a pane dragged narrow the open card keeps one height over 2 s (OF-39: there it once resized itself in a loop).
+      if (width !== null) {
+        const heights = await cardHeightSamples()
+        expect.soft(distinct(heights), `the card holds one height over ${CARD_SAMPLES} samples ${CARD_SAMPLE_GAP_MS} ms apart at ${tag} (${JSON.stringify(heights)})`).toHaveLength(1)
+        expect.soft(heights[0], `the card stayed open while its height was sampled at ${tag}`).not.toBeNull()
+      }
       // With a part selected the rest is dimmed: names too faint to read are put away, not drawn as a smudge.
       expect.soft(await faintLabels(), `no map label is drawn too faint to read with the card open at ${tag}`).toEqual([])
       await check(`card at ${tag}`)
@@ -1310,6 +1343,12 @@ test.describe.serial('Lumopolis at every screen size', () => {
         // The answer's card reads without a scroll even with the answer's taller ask bar under it.
         await softly.poll(cardShowsTwoItems, { message: `the answer's card shows its first heading and two items under it at ${tag}`, timeout: 10_000 }).toBe(true)
         expect.soft(await cardEdgeProblems(), `the answer's card cuts no line at its bottom edge outside its fade at ${tag}`).toEqual([])
+        // In a narrow pane the answer's card keeps one height too, with the answer's ask bar under it (OF-39).
+        if (width !== null) {
+          const heights = await cardHeightSamples()
+          expect.soft(distinct(heights), `the answer's card holds one height over ${CARD_SAMPLES} samples ${CARD_SAMPLE_GAP_MS} ms apart at ${tag} (${JSON.stringify(heights)})`).toHaveLength(1)
+          expect.soft(heights[0], `the answer's card stayed open while its height was sampled at ${tag}`).not.toBeNull()
+        }
         // The heights the two share the pane by, for the report.
         const heights = await page.evaluate(() => {
           const h = (sel: string): number => Math.round(document.querySelector(sel)?.getBoundingClientRect().height ?? 0)

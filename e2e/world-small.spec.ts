@@ -9,6 +9,10 @@ import { validateWorld } from '../src/shared/world/validate'
 import { ensureE2eBuild, quitApp } from './helpers/launch'
 import { expectPaneOpens, launchWorldApp, removeDirs } from './helpers/world'
 import { toolbarControl } from './helpers/worldToolbar'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+
+// The renderer's log on a failure, and a failure for React's update-depth error in it (OF-39 G1 addition).
+attachRendererLogOnFailure()
 
 test.beforeAll(() => ensureE2eBuild())
 
