@@ -301,6 +301,8 @@ export interface WorldViewerOptions {
   onTourStop?: (stop: TourStop | null) => void
   /** Test only: passed to the renderer (RendererOptions.firstFrameSlowdown). */
   firstFrameSlowdown?: () => number
+  /** Test only: passed to the renderer (RendererOptions.frameFloorMs). */
+  frameFloorMs?: () => number
   /**
    * The page's probe worker said a WebGL context can be made (OPENHANG, OF-3), so the viewer does not ask again on the
    * main thread first: with the GPU process stuck, that one ask froze the whole page.
@@ -553,6 +555,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         ...(opts.rightReserve !== undefined ? { rightReserve: opts.rightReserve } : {}),
         ...(opts.bottomReserve !== undefined ? { bottomReserve: opts.bottomReserve } : {}),
         ...(opts.firstFrameSlowdown ? { firstFrameSlowdown: opts.firstFrameSlowdown } : {}),
+        ...(opts.frameFloorMs ? { frameFloorMs: opts.frameFloorMs } : {}),
         ...(opts.countShaderErrors ? { countShaderErrors: true } : {}),
         ...(opts.slabGainScale !== undefined ? { slabGainScale: opts.slabGainScale } : {}),
         ...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),

@@ -344,6 +344,19 @@ describe('quality ladder (OF-35)', () => {
     }
   })
 
+  test('the lockout is one session\'s: a new ladder (each viewer makes its own) and a reset climb a rung the last one was barred from', () => {
+    const straddle = (r: Rung): number => [200, 90, 30, 25][r]
+    const l = createLadder(2)
+    expect(machine(l, straddle, 600)).toEqual([1, 2, 1, 2])
+    expect(machine(l, straddle, 600)).toEqual([]) // barred from rung 1 for the rest of this session
+    // The next session's viewer makes a new ladder: it tries rung 1 again, up to LADDER_LOCKOUT_DROPS times.
+    const next = createLadder(2)
+    expect(machine(next, straddle, 600)).toEqual([1, 2, 1, 2])
+    // A reset (a restored context, the ladder turned on again) is a new start too.
+    l.reset(2)
+    expect(machine(l, straddle, 600)).toEqual([1, 2, 1, 2])
+  })
+
   test('reset starts the ladder again at a rung, with no span, hold or lockout carried over', () => {
     const l = createLadder(0)
     expect(run(l, Array(12).fill(100))).toEqual([1]) // the 10th frame fills the span
