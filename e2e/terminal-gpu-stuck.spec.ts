@@ -177,6 +177,39 @@ async function readPsReadLine(): Promise<{ version: string; source: string; path
   return m ? { version: m[1], source: m[2], path: m[3].trim() } : null
 }
 
+/** OF41-DIAG (never lands): from the trace file, every complete event of 4 ms or more from 300 ms before key 0 to 1.5 s after,
+ *  with its process and thread, in ms from key 0; and each thread's busy time (top-level events) in the 500 ms after the
+ *  remount. Printed as one [OF-41] TRACE line; the file itself stays in test-results (uploaded with the run). */
+function of41Trace(file: string): void {
+  try {
+    if (!file) { console.log('[OF-41] TRACE {"error":"no file"}'); return }
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { traceEvents?: Array<{ ph: string; pid: number; tid: number; ts: number; dur?: number; name: string; cat?: string; args?: { name?: string; data?: { message?: string } } }> }
+    const ev = raw.traceEvents ?? []
+    const proc = new Map<number, string>(); const thr = new Map<string, string>()
+    for (const e of ev) {
+      if (e.ph !== 'M') continue
+      if (e.name === 'process_name') proc.set(e.pid, e.args?.name ?? '')
+      if (e.name === 'thread_name') thr.set(`${e.pid}:${e.tid}`, e.args?.name ?? '')
+    }
+    const mark = (m: string): number => ev.find((e) => e.name === 'TimeStamp' && e.args?.data?.message === m)?.ts ?? Number.NaN
+    const k0 = mark('OF41-K0'); const rm = mark('OF41-REMOUNT')
+    const where = (e: { pid: number; tid: number }): string => `${proc.get(e.pid) ?? e.pid}/${thr.get(`${e.pid}:${e.tid}`) ?? e.tid}`
+    const r1 = (v: number): number => Math.round(v / 100) / 10
+    const big = ev.filter((e) => e.ph === 'X' && (e.dur ?? 0) >= 4000 && e.ts + (e.dur ?? 0) >= k0 - 300_000 && e.ts <= k0 + 1_500_000)
+      .sort((a, b) => a.ts - b.ts).slice(0, 220)
+      .map((e) => [r1(e.ts - k0), r1(e.dur ?? 0), where(e), e.name, (e.cat ?? '').slice(0, 40)])
+    // Busy time per thread in [remount, remount + 500 ms]: only events not inside another on the same thread.
+    const busy = new Map<string, number>(); const lastEnd = new Map<string, number>()
+    for (const e of ev.filter((x) => x.ph === 'X' && x.ts >= rm && x.ts <= rm + 500_000).sort((a, b) => a.ts - b.ts)) {
+      const key = where(e); const end = e.ts + (e.dur ?? 0)
+      if (e.ts < (lastEnd.get(key) ?? -1)) continue
+      lastEnd.set(key, end); busy.set(key, (busy.get(key) ?? 0) + (e.dur ?? 0))
+    }
+    const busyTop = [...busy.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => [k, r1(v)])
+    console.log(`[OF-41] TRACE ${JSON.stringify({ events: ev.length, k0Found: !Number.isNaN(k0), remountMs: r1(rm - k0), big, busyTop })}`)
+  } catch (e) { console.log(`[OF-41] TRACE {"error":${JSON.stringify(String(e))}}`) }
+}
+
 test('a terminal pane mounted while the probe is pending takes typing within the typing bound', async () => {
   // OF25-PREBURST (never lands): +50 s for the quiet wait (at most 40 s) and the warm-up write (at most 10 s) added below.
   // OF25-REPROOF (never lands): +90 s for the forced write's vector to land after the burst (at most 90 s).
@@ -319,6 +352,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     window.addEventListener('keydown', (e) => {
       if (!/^[a-z]$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return
       if (!(e.target instanceof Element) || !e.target.closest('.xterm')) return
+      if (s.down.length === 0) console.timeStamp('OF41-K0') // OF41-DIAG (never lands): key 0 in the trace
       s.down.push(e.timeStamp)
       s.taken.push(performance.now())
       s.echo.push(Number.NaN)
@@ -351,6 +385,17 @@ test('a terminal pane mounted while the probe is pending takes typing within the
 
   // OF25-PREBURST (never lands): the forced write starts in main (as the code index sends one), and the first key is sent
   // 100 ms later by this process's clock; the real gap is read back (the write's start in main, key 0's keydown in the page).
+  // OF41-DIAG (never lands): a Chrome trace of every process (renderer, compositor, GPU, browser) across the burst, for the
+  // long frame right after the remount. Started before the forced write, stopped once every key has echoed.
+  const of41Started = await app.evaluate(async ({ contentTracing }) => {
+    await contentTracing.startRecording({
+      included_categories: ['toplevel', 'cc', 'gpu', 'viz', 'blink', 'input', 'benchmark', 'devtools.timeline',
+        'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame', 'disabled-by-default-viz.gpu_composite_time',
+        'disabled-by-default-gpu.service', 'disabled-by-default-cc.debug.scheduler.frames', 'latencyInfo'],
+      excluded_categories: ['*'], trace_buffer_size_in_kb: 300_000,
+    } as unknown as Electron.TraceConfig)
+    return true
+  }).catch((e: unknown) => { console.log(`[OF-41] trace not started: ${String(e)}`); return false })
   const forceA = await app.evaluate((_e, a) => {
     const f = (globalThis as unknown as { __of25forceWrite: (c: string, p: string) => { a: number } }).__of25forceWrite(a.c, a.p)
     return f.a
@@ -368,6 +413,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
         setTimeout(() => {
           const s = (window as unknown as EchoWin).__typeEcho
           if (s) s.remountAt = performance.now()
+          console.timeStamp('OF41-REMOUNT') // OF41-DIAG (never lands): the remount click in the trace
           document.querySelector<HTMLElement>('button[title="Split View"]')?.click()
         }, 0)
       })
@@ -386,6 +432,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
+  if (of41Started) of41Trace(await app.evaluate(async ({ contentTracing }, p) => await contentTracing.stopRecording(p), test.info().outputPath('of41-trace.json')).catch(() => ''))
   await keyDump('done')
   // OF25-PREBURST (never lands): the forced write is answered (durable, not dropped) before its record is read.
   await expect.poll(() => app.evaluate(() => ((globalThis as unknown as { __of25forces?: { b: number }[] }).__of25forces ?? [])[1]?.b ?? -1),
