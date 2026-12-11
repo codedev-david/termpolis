@@ -2058,10 +2058,36 @@ function loadPersistedHnsw(): HnswIndex | null {
     // larger than that limit is guaranteed safe to decode (UTF-8 byte length ≥ decoded length), so
     // if the persisted index ever grew past it, degrade to a rebuild (return null) instead of dying.
     if (fs.statSync(p).size > MAX_SINGLE_STRING_BYTES) return null
-    const obj = JSON.parse(fs.readFileSync(p, 'utf8')) as { fp?: string; graph?: SerializedHnsw }
+    const obj = JSON.parse(fs.readFileSync(p, 'utf8')) as { fp?: string; ids?: unknown; graph?: SerializedHnsw }
     if (!obj || obj.fp !== entriesFingerprint() || obj.graph?.v !== 2) return null // stale / wrong format
-    return HnswIndex.fromJSON(obj.graph, (r) => vectorStore.get(r))
+    const rows = hnswRowsNow(obj.ids, obj.graph.nodes)
+    if (!rows) return null // OF-38: no map (a file saved before it existed) or a broken one → rebuild, once
+    const idx = HnswIndex.fromJSON(obj.graph, (r) => vectorStore.get(r), (r) => rows.get(r))
+    for (const row of rowToEntry.keys()) idx.add(row) // a live row the file left out goes in (add skips the rest)
+    return idx
   } catch { return null }
+}
+
+// OF-38: saved row → the row its entry has now, from the file's per-node entry ids. A node whose entry is gone maps to
+// nothing (fromJSON leaves it out). Null — reject the file — when the map is missing, the wrong length, holds anything
+// but ids and nulls, or names one entry twice.
+function hnswRowsNow(ids: unknown, nodes: SerializedHnsw['nodes']): Map<number, number> | null {
+  if (!Array.isArray(ids) || ids.length !== nodes.length) return null
+  const rowOf = new Map<string, number>()
+  for (const [row, e] of rowToEntry) rowOf.set(e.id, row)
+  const out = new Map<number, number>()
+  const taken = new Set<number>()
+  for (let i = 0; i < ids.length; i++) {
+    const id: unknown = ids[i]
+    if (id === null) continue
+    if (typeof id !== 'string') return null
+    const row = rowOf.get(id)
+    if (row === undefined) continue
+    if (taken.has(row)) return null
+    taken.add(row)
+    out.set(nodes[i][0], row)
+  }
+  return out
 }
 
 // Runs on the background indexer's timer — i.e. on a CADENCE, against a live app. A multi-MB
@@ -2079,7 +2105,12 @@ function savePersistedHnsw(): void {
   const fp = entriesFingerprint()
   if (hnswSaved && hnswSaved.graph === hnsw && hnswSaved.adds === hnswAdds && hnswSaved.fp === fp) return
   try {
-    fs.writeFileSync(p, JSON.stringify({ fp, graph: hnsw!.toJSON() }))
+    // OF-38: the graph is keyed by THIS session's rows, and the next launch numbers rows afresh (no gaps from
+    // deletes), so the file names the entry of every node; the load maps each node to that entry's row then.
+    // A node whose entry was deleted after the build is null.
+    const graph = hnsw.toJSON()
+    const ids = graph.nodes.map(([r]) => rowToEntry.get(r)?.id ?? null)
+    fs.writeFileSync(p, JSON.stringify({ fp, ids, graph }))
     hnswSaved = { graph: hnsw, fp, adds: hnswAdds }
   } catch { /* best effort */ }
 }
