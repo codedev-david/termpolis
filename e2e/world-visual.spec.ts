@@ -27,6 +27,10 @@
  * background is opaque, and neither it nor any ancestor is faded (their opacities multiply to 1).
  * The same checks run on this repository (Termpolis itself), whose busy districts piled their
  * building names into an unreadable stack before the labels were placed (semantic zoom).
+ * Two generated projects with a known building-cap post-pass outcome (helpers/regroupFixtures.ts, held to it by
+ * tests/electron/ls11Fixtures.test.ts) prove what that pass does to the drawn world: one whose pass regroups it keeps
+ * its district names on show through the regroup drawn in place (3c); one whose pass finds the first map's own moves
+ * gets no new world at all (3d).
  *
  * Screenshots go to test-results/world-visual/, which the e2e-soak workflow uploads, so a CI run
  * gives screenshots of the real build.
@@ -45,6 +49,7 @@ import { conduitStyle } from '../src/renderer/src/world/engine/sceneModel'
 import { SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_PROBE_MS } from '../src/renderer/src/world/engine/viewMath'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles, waitArrived, waitWebglAnswer } from './helpers/world'
+import { regroupFiles, sameMovesFiles } from './helpers/regroupFixtures'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
 import { terminalIds, waitForAppMounted, waitForNewTerminal, waitForPaint, waitForRest, waitForShellReady, waitForToastGone } from './helpers/worldWait'
 
@@ -67,8 +72,10 @@ const CLICK_JITTER: Array<[number, number]> = [[2, 0], [-2, 0], [0, 3], [0, -3]]
 const AIM_DROP_PX = 10
 /**
  * How long each building-cap post-pass waits before its first slice (TERMPOLIS_TEST_REFINE_DELAY_MS, worldHost.ts
- * testHostDeps; NODE_ENV=test only), so this repository's regrouped world lands after test 3 has read the names drawn
- * before it, on any runner: the pass otherwise lands 6 to 23 s after the full compile, sometimes before that read.
+ * testHostDeps; NODE_ENV=test only), so 3c and 3d read the first world drawn while its pass is still owed, on any
+ * runner. Whether a pass regroups this repository depends on its files of the day (one file more or less changes the
+ * solve), so this repository's test 3 only waits for its pass; the regroup itself is checked on fixtures whose outcome
+ * is known.
  */
 const REFINE_DELAY_MS = 15_000
 
@@ -118,7 +125,7 @@ const MOTION_FILES = (): Record<string, string> => ({
 test.beforeAll(async () => {
   ensureE2eBuild()
   fs.mkdirSync(SHOTS, { recursive: true })
-  fixtures.push({ label: 'small', dir: makeRepo('small', SMALL_FILES) }, { label: 'big', dir: makeRepo('big', bigFiles(14)) }, { label: 'huge', dir: makeRepo('huge', bigFiles(50)) }, { label: 'motion', dir: makeRepo('motion', MOTION_FILES()) })
+  fixtures.push({ label: 'small', dir: makeRepo('small', SMALL_FILES) }, { label: 'big', dir: makeRepo('big', bigFiles(14)) }, { label: 'huge', dir: makeRepo('huge', bigFiles(50)) }, { label: 'motion', dir: makeRepo('motion', MOTION_FILES()) }, { label: 'regroup', dir: makeRepo('regroup', regroupFiles()) }, { label: 'same-moves', dir: makeRepo('same-moves', sameMovesFiles()) })
 
   userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-visual-ud-'))
   fs.writeFileSync(
@@ -675,26 +682,6 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     await expect.poll(async () => (await world(dir)).provisional, { timeout: 240_000 }).toBe(false)
     await settled(240_000)
   }
-  // This repository's post-pass regroups it (its regrouped world is drawn in place): a district name on show before it,
-  // whose district is still in the regrouped world, must still be on show after it, and the view must never be left without its names in between (the redraw takes the
-  // old labels out of the page; they must be back before it can paint). The pass is held REFINE_DELAY_MS, so it is still owed here; a run where it was not, or
-  // where no regrouped world was drawn, fails saying so rather than passing with nothing checked.
-  let regroup: { names: string[]; drawnAt: number } | null = null
-  if (tag === 'termpolis') {
-    expect((await world(dir)).pending, `the post-pass ran before the names were read, despite its ${REFINE_DELAY_MS} ms delay`).toBe(true)
-    regroup = { names: (await districtNames()).readable, drawnAt: await page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.generatedAt()) }
-    // From here on, each time labels leave or join the page: whether the task that moved them left no district name
-    // in it. The observer runs before the page can paint, so a redraw that puts its names back only at the next frame
-    // is caught, and one that puts them back before it returns is not.
-    await page.evaluate(() => {
-      const w = window as unknown as { __namesGone?: number; __namesWatch?: MutationObserver }
-      w.__namesGone = 0
-      w.__namesWatch = new MutationObserver(() => {
-        if (document.querySelectorAll('.lw-district').length === 0) w.__namesGone = (w.__namesGone ?? 0) + 1
-      })
-      w.__namesWatch.observe(document.querySelector('[data-testid="world-canvas-host"]')!, { childList: true, subtree: true })
-    })
-  }
   // The full world is followed, by design, by the building-cap post-pass (ls11): a regrouped world, pushed a few seconds
   // later and drawn in place, which rebuilds the labels. The checks read the labels on a still camera, so they wait for
   // the pass to be over (the host's world:get says whether one is still owed: a pass that changes nothing pushes nothing)
@@ -710,19 +697,6 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     )
     .toBe(true)
   await settled(240_000)
-  if (regroup) {
-    const gone = await page.evaluate(() => {
-      const w = window as unknown as { __namesGone?: number; __namesWatch?: MutationObserver }
-      w.__namesWatch?.disconnect()
-      return w.__namesGone ?? 0
-    })
-    const drawnAt = await page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.generatedAt())
-    expect(drawnAt, 'no regrouped world was drawn after the names were read: nothing was checked').not.toBe(regroup.drawnAt)
-    const after = await districtNames()
-    const kept = regroup.names.filter((n) => after.all.includes(n))
-    expect(kept.filter((n) => !after.readable.includes(n)), `${tag}: district names on show before the regrouped world, gone after it (${kept.length} kept of ${regroup.names.length})`).toEqual([])
-    expect(gone, `${tag}: times the regrouped world's redraw left the page with no district name to paint`).toBe(0)
-  }
   const w = await world(dir)
   const { ids, connected, names, districts } = w
   expect(ids.length).toBeGreaterThan(1)
@@ -1018,6 +992,92 @@ test.describe.serial('Lumopolis can be seen', () => {
       console.log(`[world-visual] termpolis ${theme} busiest selected (${id}): white ${(m.white * 100).toFixed(3)}%, lit ${(m.lit * 100).toFixed(2)}%`)
       expect(m.white, `termpolis/${theme}: ${(m.white * 100).toFixed(2)}% of the close-up on ${id} is saturated white`).toBeLessThan(MAX_WHITE_FRACTION)
     }
+  })
+
+  /** The pane's drawn world (the probe's generatedAt). */
+  const drawnAt = (): Promise<number> => page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.generatedAt())
+
+  /**
+   * Opens the pane on a fixture's world on a new terminal and waits until its complete world is drawn and still. Its
+   * post-pass is held REFINE_DELAY_MS from the world's first save, so the caller reads that first world first.
+   */
+  async function openFixtureWorld(label: string): Promise<string> {
+    const fx = fixtures.find((f) => f.label === label)!
+    if (await pane().count()) {
+      await page.locator('[data-testid="world-close"]').click()
+      await expect(pane()).toHaveCount(0)
+    }
+    await createTerminal(`Visual ${label}`, fx.dir)
+    await openPane()
+    await settled(120_000)
+    if ((await world(fx.dir)).provisional) {
+      await expect.poll(async () => (await world(fx.dir)).provisional, { timeout: 120_000 }).toBe(false)
+      await settled(120_000)
+    }
+    return fx.dir
+  }
+
+  /** Waits for the fixture's post-pass to be over, then for the pane to have drawn the stored world and settled. */
+  async function passOver(dir: string): Promise<void> {
+    await expect.poll(async () => (await world(dir)).pending, { timeout: 120_000, message: 'the building-cap post-pass is still owed' }).toBe(false)
+    await expect
+      .poll(async () => (await drawnAt()) === (await world(dir)).generatedAt, { timeout: 60_000, message: 'the pane has not drawn the stored world' })
+      .toBe(true)
+    await settled()
+  }
+
+  test('3c. district names on show stay on show through a regroup drawn in place (regroupFiles, whose post-pass regroups it)', async () => {
+    test.setTimeout(300_000)
+    const dir = await openFixtureWorld('regroup')
+    // From here on, each time labels leave or join the page: whether the task that moved them left no district name in
+    // it. The observer runs before the page can paint, so a redraw that puts its names back only at the next frame is
+    // caught, and one that puts them back before it returns is not.
+    await page.evaluate(() => {
+      const w = window as unknown as { __namesGone?: number; __namesWatch?: MutationObserver }
+      w.__namesGone = 0
+      w.__namesWatch = new MutationObserver(() => {
+        if (document.querySelectorAll('.lw-district').length === 0) w.__namesGone = (w.__namesGone ?? 0) + 1
+      })
+      w.__namesWatch.observe(document.querySelector('[data-testid="world-canvas-host"]')!, { childList: true, subtree: true })
+    })
+    const before = { names: (await districtNames()).readable, drawnAt: await drawnAt() }
+    // Still owed after the read: the regrouped world is drawn after it, with the observer already on.
+    expect((await world(dir)).pending, `the post-pass was over before the names were read, despite its ${REFINE_DELAY_MS} ms delay`).toBe(true)
+    expect(before.names.length, 'no district name was on show before the regroup: nothing to check').toBeGreaterThan(0)
+    await passOver(dir)
+    const gone = await page.evaluate(() => {
+      const w = window as unknown as { __namesGone?: number; __namesWatch?: MutationObserver }
+      w.__namesWatch?.disconnect()
+      return w.__namesGone ?? 0
+    })
+    expect(await drawnAt(), 'no regrouped world was drawn after the names were read: the fixture no longer regroups (ls11Fixtures.test.ts says)').not.toBe(before.drawnAt)
+    const after = await districtNames()
+    const kept = before.names.filter((n) => after.all.includes(n))
+    expect(kept.length, `no district name on show before the regroup is in the regrouped world (${before.names.join(', ')}): nothing was checked`).toBeGreaterThan(0)
+    expect(kept.filter((n) => !after.readable.includes(n)), `district names on show before the regrouped world, gone after it (${kept.length} kept of ${before.names.length})`).toEqual([])
+    expect(gone, "times the regrouped world's redraw left the page with no district name to paint").toBe(0)
+  })
+
+  test("3d. a post-pass that finds the first map's own moves pushes no world (sameMovesFiles)", async () => {
+    test.setTimeout(300_000)
+    // Every world:updated push from here on, and whether it came as a regroup.
+    await page.evaluate(() => {
+      const w = window as unknown as { __pushes?: Array<{ root: string; regrouped: boolean }>; __pushesOff?: () => void; termpolis: { onWorldUpdated: (cb: (e: { root: string; regrouped?: boolean }) => void) => () => void } }
+      w.__pushes = []
+      w.__pushesOff = w.termpolis.onWorldUpdated((e) => void w.__pushes!.push({ root: e.root, regrouped: e.regrouped === true }))
+    })
+    const dir = await openFixtureWorld('same-moves')
+    const first = await world(dir)
+    expect(first.pending, `the post-pass was over before the first world was read, despite its ${REFINE_DELAY_MS} ms delay`).toBe(true)
+    await passOver(dir)
+    const pushes = await page.evaluate(() => {
+      const w = window as unknown as { __pushes?: Array<{ root: string; regrouped: boolean }>; __pushesOff?: () => void }
+      w.__pushesOff?.()
+      return w.__pushes ?? []
+    })
+    expect(pushes.filter((p) => p.regrouped), 'the post-pass pushed a regrouped world: the fixture no longer finds its first map\'s moves (ls11Fixtures.test.ts says)').toEqual([])
+    expect((await world(dir)).generatedAt, 'the stored world changed while its post-pass ran').toBe(first.generatedAt)
+    expect(await drawnAt(), 'the pane drew another world than the first while its post-pass ran').toBe(first.generatedAt)
   })
 
   /** The world compiler's building cap (src/main/world/group.ts), read from its source: group.ts imports main-process modules. */
