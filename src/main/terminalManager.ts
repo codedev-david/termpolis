@@ -1,7 +1,7 @@
 import * as pty from 'node-pty'
 import { homedir } from 'os'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
-import { basename, dirname, join } from 'path'
+import { basename, dirname, isAbsolute, join } from 'path'
 import { execSync } from 'child_process'
 import { randomBytes } from 'crypto'
 import { app } from 'electron'
@@ -1044,7 +1044,11 @@ export function ensureIntegrationScript(file: IntegrationFile, io: Partial<SyncW
   if (integrationFileBusy(file.name)) return null
   try {
     const known = integrationScriptState[file.name]
-    const p = known ?? join(app.getPath('userData'), file.name)
+    const data = app.getPath('userData')
+    // As ensureIntegrationScriptAsync: a data folder that is not a full path would put the file in whatever folder the app
+    // runs in. None is written, and the terminal opens without integration (OF-36).
+    if (!isAbsolute(data)) return null
+    const p = known ?? join(data, file.name)
     const set = integrationFileSet(file, p)
     let kept = false
     // As ensureIntegrationScriptAsync: a recorded file must be there and the size written, or it is written again (and,

@@ -158,6 +158,21 @@ describe('prepareSpawn', () => {
     } finally { H.userData = was }
   })
 
+  it('the synchronous fallback too writes nothing, and answers null, where the data folder is not a full path (OF-36)', async () => {
+    const files = Object.values((await import('../../src/main/shellIntegration')).INTEGRATION_FILES)
+    const was = H.userData
+    H.userData = ''
+    // What each file would put in the folder the app runs in (zsh's set goes in its own folder), where not already there.
+    const leaked = [...new Set(files.map((f) => join(process.cwd(), f.name.split('/')[0])))].filter((p) => !existsSync(p))
+    try {
+      for (const f of files) expect(ensureIntegrationScript(f), f.name).toBeNull()
+      for (const p of leaked) expect(existsSync(p), p).toBe(false)
+    } finally {
+      H.userData = was
+      for (const p of leaked) rmSync(p, { recursive: true, force: true }) // a red run leaves nothing behind for later tests
+    }
+  })
+
   it('answers null for the script when the data folder cannot be written (the terminal then opens as before)', async () => {
     const blocker = join(H.root, 'blocker')
     writeFileSync(blocker, 'a file where the folder should be')
