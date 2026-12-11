@@ -984,6 +984,31 @@ describe('WorldSwitcher where (F-R12)', () => {
   })
 })
 
+// OF-33: the select's own width followed its longest option, so a long world name widened it, wrapped the toolbar and
+// moved the map. Its width is fixed and its face cut with an ellipsis; the options keep the whole name and where it is.
+describe('WorldSwitcher width (OF-33)', () => {
+  it('has one fixed width with an ellipsis, whatever the names, and each option still carries the whole name', () => {
+    const long = 'a-world-with-a-very-long-name-that-would-otherwise-widen-the-switcher-past-the-toolbar'
+    const list: WorldEntry[] = [
+      { key: 'l1', source: { kind: 'folder', root: `C:/work/${long}` }, title: long, lastOpened: NOW },
+      { key: 's1', source: { kind: 'folder', root: 'C:/work/api' }, title: 'api', lastOpened: NOW - 1 },
+    ]
+    const { rerender } = render(<WorldSwitcher entries={list} onOpen={vi.fn()} onHome={vi.fn()} />)
+    const sel = screen.getByLabelText('Worlds')
+    const cls = sel.className.split(/\s+/)
+    expect(cls).toEqual(expect.arrayContaining(['w-[9rem]', 'shrink-0', 'truncate']))
+    expect(cls.some((c) => c.startsWith('max-w-') || c.startsWith('min-w-') || c === 'w-auto')).toBe(false)
+    const opt = sel.querySelector('option[value="l1"]') as HTMLOptionElement
+    expect(opt.textContent).toBe(long)
+    // Where it is stays its hover title (F-R12); the whole name with it is its accessible name.
+    expect(opt).toHaveAttribute('title', 'C:/work')
+    expect(opt).toHaveAttribute('aria-label', `${long} \u2014 C:/work`)
+    // The same class with only short names: the width does not follow the list.
+    rerender(<WorldSwitcher entries={list.slice(1)} onOpen={vi.fn()} onHome={vi.fn()} />)
+    expect(screen.getByLabelText('Worlds').className).toBe(sel.className)
+  })
+})
+
 describe('whereOf (F-R12)', () => {
   const at = (source: WorldEntry['source']): WorldEntry => ({ key: 'k', source, title: 't', lastOpened: 1 })
   it('a folder or project shows its parent folder, a repository its address and branch, a design nothing', () => {
