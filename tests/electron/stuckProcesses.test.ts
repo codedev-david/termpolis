@@ -2567,6 +2567,60 @@ describe('killStuckProcesses', () => {
     expect(zombies).not.toHaveBeenCalled()
   })
 
+  // The grace is 3 s: a target can end in it, be reaped, and its pid be given to another process, which kill(pid, 0)
+  // answers for just the same. Kill reads each target's start time before the SIGTERM and again right before a SIGKILL,
+  // and sends the SIGKILL only to the same process (OF-45).
+  const ST = { zombie: false }
+  it('sends no SIGKILL to a pid that another process took during the grace', async () => {
+    const kill = vi.fn()
+    const wait = vi.fn(async (_ms: number) => {})
+    const reads: number[][] = []
+    // 10 and 11 keep their start times; 20's pid now belongs to a process that started later; 21 has gone.
+    const states = vi.fn(async (pids: number[]) => {
+      reads.push(pids)
+      const later = reads.length > 1
+      const all = new Map([
+        [10, { ...ST, start: 'Thu Dec 10 09:00:00 2026' }],
+        [11, { ...ST, start: 'Thu Dec 10 09:00:01 2026' }],
+        [20, { ...ST, start: later ? 'Fri Dec 11 06:00:00 2026' : 'Thu Dec 10 09:00:02 2026' }],
+        ...(later ? [] : [[21, { ...ST, start: 'Thu Dec 10 09:00:03 2026' }] as const]),
+      ])
+      return new Map([...all].filter(([pid]) => pids.includes(pid)))
+    })
+    const result = await killStuckProcesses(
+      [
+        { pid: 10, created: 1000 },
+        { pid: 20, created: 5000 },
+        { pid: 21, created: 5000 },
+      ],
+      { classify: async () => killCls([stuckRow(21, [21], 5000)]), kill, wait, alive: () => true, states, platform: 'darwin' },
+    )
+    // Read once before the SIGTERM, for every target.
+    expect(reads[0]).toEqual([10, 11, 20, 21])
+    expect(kill.mock.calls.filter(([, sig]) => sig === 'SIGKILL').map(([pid]) => pid)).toEqual([10, 11])
+    expect([...result.killed].sort((x, y) => x - y)).toEqual([10, 11, 20, 21])
+    expect(result.failed).toEqual([])
+  })
+
+  it('sends no SIGKILL where it cannot confirm the process: a read before the SIGTERM or before the SIGKILL that failed', async () => {
+    // 1: the read before the SIGTERM fails; 2: every read after it does.
+    for (const failing of [1, 2]) {
+      const kill = vi.fn()
+      let n = 0
+      const states = vi.fn(async (pids: number[]) => ((failing === 1 ? ++n === 1 : ++n >= 2) ? null : new Map(pids.map((pid) => [pid, { ...ST, start: 'Thu Dec 10 09:00:02 2026' }]))))
+      const result = await killStuckProcesses([{ pid: 20, created: 5000 }], {
+        classify: async () => killCls(),
+        kill,
+        wait: async () => {},
+        alive: () => true,
+        states,
+        platform: 'darwin',
+      })
+      expect(kill.mock.calls).toEqual([[20, 'SIGTERM'], [20, 'SIGCONT']])
+      expect(result).toEqual({ killed: [], failed: [{ pid: 20, error: 'not force-ended: could not confirm it is still the same process' }], skipped: [] })
+    }
+  })
+
   it('asks the default zombie read (ps, through the scan runner) on macOS when no probe is handed in', async () => {
     const calls: { bin: string; args: string[] }[] = []
     const runner: StuckRunner = async (bin, args) => {
