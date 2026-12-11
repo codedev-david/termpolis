@@ -962,7 +962,6 @@ describe('typingTrace: a block right AFTER the window close (OF-15 one-tick drop
       openLoopDelay: () => openLoopDelay(b.hooks),
       setInterval: (fn) => { onTick = fn; return {} },
       clearInterval: () => undefined,
-      readElu: () => null,
       observeGc: () => null,
       freemem: () => 0,
       rss: () => 0,
