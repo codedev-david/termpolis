@@ -4932,12 +4932,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   function layLabels(): Map<string, Nudge> {
     camera.updateMatrixWorld()
-    const want: { o: CSS2DObject; id: string; tier: number; group?: string; nudge?: boolean | 'vertical'; pin?: boolean | 'edge'; rec?: LabelRec }[] = []
+    const want: { o: CSS2DObject; id: string; tier: number; group?: string; nudge?: boolean | 'vertical'; pin?: boolean | 'edge'; rec?: LabelRec; stack?: boolean }[] = []
     pinned.clear()
     const targets = new Set([hoveredId, selectedId])
     for (const n of nodes.values()) {
       if (floorLabelsShown(tier, n.exploded, targets.has(n.id))) n.floorLabels.forEach((l) => { if (l) want.push({ o: l.o, id: l.key, tier: 0 }) })
-      if (targets.has(n.id) && n.group.visible) for (const l of n.labels) want.push({ o: l.o, id: l.key, tier: 0, nudge: true, pin: 'edge', rec: l })
+      // The hovered and selected parts' own names (the kept set, OF-42) always show, in full: never dimmed out by a
+      // focus that is not theirs (a hover's dims the selection), never dropped for an overlap (they stack instead).
+      if (targets.has(n.id) && n.group.visible) for (const l of n.labels) want.push({ o: l.o, id: l.key, tier: 0, nudge: true, pin: 'edge', rec: l, stack: true })
     }
     const lit = [...edges.values()].filter((e) => e.focus)
     const near = (e: EdgeRec): number => e.label.getWorldPosition(labelAt).distanceTo(camera.position)
@@ -4975,7 +4977,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const legible = want.filter((w) => {
       if (kept && !kept.has(w.id)) return false
       if (!w.rec) return true
-      const o = labelOpacity(w.rec)
+      const o = w.stack ? 1 : labelOpacity(w.rec)
       if (o !== null) opacities.set(w.rec, o)
       return o !== null
     })
@@ -4984,7 +4986,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     for (const w of legible) {
       const c = candidate(w.o, w.id, w.tier, w.group, w.nudge, w.pin)
       // With every line labelled, a line's label shows even when every place it could step to is taken.
-      if (c) cands.push(allLabels && w.id.startsWith('e:') ? { ...c, always: true } : c)
+      if (c) cands.push(allLabels && w.id.startsWith('e:') ? { ...c, always: true } : w.stack ? { ...c, stack: true } : c)
     }
     const compactNow = new Set<string>()
     onSolid = new Set<string>()

@@ -211,6 +211,12 @@ function roomFor(room: LabelRoom, c: LabelBox): boolean {
  */
 export interface LabelCandidate extends LabelBox {
   tier: number; group?: string; nudge?: boolean | 'vertical'; keepIn?: readonly [number, number, number, number]; always?: boolean
+  /**
+   * A kept name (the hovered or selected part's, OF-42): never dropped for an overlap. Where none of its places is
+   * clear it stacks further out, STACK_ROWS rows over and under its point; where none of those is either, it shows
+   * anyway, overlapping, at the first of its places inside the room (never under a panel or cut off).
+   */
+  stack?: boolean
   /** A smaller form on the same point (a district's name without its subtitle), tried where the whole label finds no room. */
   compact?: { w: number; h: number }
   /**
@@ -256,6 +262,10 @@ export const NUDGES: ReadonlyArray<readonly [number, number]> = [[0, 0], [0, -1]
 export const VERTICAL_NUDGES: ReadonlyArray<readonly [number, number]> = NUDGES.filter(([ux]) => ux === 0)
 /** The NUDGES straight to either side, which a name kept off the buildings also tries before it settles on one. */
 const SIDE_STEPS: ReadonlyArray<readonly [number, number]> = NUDGES.filter(([ux, uy]) => ux !== 0 && uy === 0)
+/** How many rows over and under its point a kept name (`stack`) goes, past its NUDGES, before it shows overlapping. */
+export const STACK_ROWS = 8
+/** A kept name's places past its NUDGES: rows 3 to STACK_ROWS over its point, then under, nearest first. */
+const STACK_STEPS: ReadonlyArray<readonly [number, number]> = Array.from({ length: STACK_ROWS - 2 }, (_, i) => i + 3).flatMap((k) => [[0, -k], [0, k]] as const)
 
 /**
  * Which labels to show so that no two overlap, and where: the lowest tier first (the order given
@@ -318,11 +328,16 @@ export function placeLabels(
     // Only the buildings within reach of one of those places: a big world has thousands, each place looks at a few.
     const near = c.solidFree ? solidsNear(room.solid ?? [], box, offTries.map((t) => t.d)) : []
     const off = c.solidFree ? offTries.find((t) => fits(t) && offAll(near, { ...box, x: box.x + t.d[0], y: box.y + t.d[1] }))?.d : undefined
-    const fit = off ?? tries.find(fits)?.d
-    // Every place is taken: a label that must show keeps last time's place, or else its own point.
-    // Never under a panel or cut off at the view's edge, though.
+    // A kept name with every one of its places taken stacks further out, over and under its point.
+    const stacked = c.stack ? STACK_STEPS.map(([ux, uy]): { d: Nudge; g: number } => ({ d: [ux * (box.w + gap), uy * (box.h + gap)], g: gap })) : []
+    const fit = off ?? tries.find(fits)?.d ?? stacked.find(fits)?.d
+    // Every place is taken: a label that must show keeps last time's place, or else its own point; a kept name shows
+    // at the first of its places in the room. Never under a panel or cut off at the view's edge, though.
     const last: Nudge = was ?? [0, 0]
-    const at: Nudge | undefined = fit ?? (c.always && roomFor(room, { ...box, x: box.x + last[0], y: box.y + last[1] }) ? last : undefined)
+    const inRoom = (d: Nudge): boolean => within(box, d) && roomFor(room, { ...box, x: box.x + d[0], y: box.y + d[1] })
+    const at: Nudge | undefined = fit ??
+      (c.always && roomFor(room, { ...box, x: box.x + last[0], y: box.y + last[1] }) ? last : undefined) ??
+      (c.stack ? tries.concat(stacked).map((t) => t.d).find(inRoom) : undefined)
     if (!at) continue
     kept.push({ ...box, x: box.x + at[0], y: box.y + at[1], c, ...(off ? { off: true } : {}) })
     if (c.solidFree && !off && compact.solid) compact.solid.add(c.id)

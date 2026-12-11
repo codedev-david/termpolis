@@ -285,6 +285,31 @@ describe('placeLabels in its room: the view and the panels over it', () => {
     expect(placeLabels(cands, last, {}, LABEL_GAP, LABEL_KEEP_GAP, undefined, { bounds: [0, 0, 400, 400] }).has('e:' + (NUDGES.length + 1))).toBe(false)
   })
 
+  // OF-42 (LEAD 12-11): a kept name (the hovered or selected part's, `stack`) is never dropped for an overlap.
+  it('stacks a kept name past its nudges where they are all taken, rows over and under its point, clear of every label', () => {
+    const row = 18 + LABEL_GAP
+    const pile = Array.from({ length: NUDGES.length }, (_, i) => box('p' + i, 400, 300, { tier: 0, nudge: true }))
+    // Eleven names at one point take its eleven places; a twelfth, plain, is dropped; kept, it stacks further out.
+    const plain = placeLabels([...pile, box('k', 400, 300, { tier: 0, nudge: true })], none, {}, LABEL_GAP, LABEL_KEEP_GAP, undefined, { bounds: view })
+    expect(plain.has('k')).toBe(false)
+    const kept = placeLabels([...pile, box('k', 400, 300, { tier: 0, nudge: true, stack: true })], none, {}, LABEL_GAP, LABEL_KEEP_GAP, undefined, { bounds: view })
+    expect(kept.get('k')).toEqual([0, -3 * row])
+    // Every one placed clear of the rest.
+    const placed = [...kept].map(([id, [dx, dy]]) => ({ id, x: 400 + dx, y: 300 + dy }))
+    for (const a of placed) for (const b of placed) if (a !== b) expect(Math.abs(a.x - b.x) >= 100 + LABEL_GAP || Math.abs(a.y - b.y) >= 18 + LABEL_GAP, `${a.id} on ${b.id}`).toBe(true)
+    // The view's top edge three rows up: it stacks under instead.
+    expect(placeLabels([...pile, box('k', 400, 300, { tier: 0, nudge: true, stack: true })], none, {}, LABEL_GAP, LABEL_KEEP_GAP, undefined, { bounds: [0, 300 - 3 * row + 5, 800, 600] }).get('k')).toEqual([0, 3 * row])
+  })
+
+  it('shows a kept name with no clear place at all anyway, overlapping, in the room and never under a panel', () => {
+    // A view one label big: the selected name has the point; the hovered one, kept, still shows, on it.
+    const tiny = { bounds: [350, 290, 450, 310] as const }
+    const two = [box('sel', 400, 300, { tier: 0, nudge: true, stack: true }), box('hov', 400, 300, { tier: 0, nudge: true, stack: true })]
+    expect([...placeLabels(two, none, {}, LABEL_GAP, LABEL_KEEP_GAP, undefined, tiny)]).toEqual([['sel', [0, 0]], ['hov', [0, 0]]])
+    // A panel over the point and the view no bigger: no place in the room, so not drawn under the panel.
+    expect(placeLabels(two, none, {}, LABEL_GAP, LABEL_KEEP_GAP, undefined, { ...tiny, blocked: [[0, 0, 800, 600]] }).size).toBe(0)
+  })
+
   it('keeps a district name compact where its whole label would run under a panel', () => {
     const sub: LabelCandidate = { id: 'd', x: 300, y: 100, w: 300, h: 36, tier: 3, compact: { w: 40, h: 18 } }
     const forms = { was: new Set<string>(), now: new Set<string>() }
