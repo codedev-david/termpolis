@@ -14,13 +14,16 @@
 import { parentPort, Worker } from 'worker_threads'
 import { fileURLToPath } from 'url'
 import { embedText, type WorkerTransport } from './localEmbedder'
+import { of25Wrap, of25Stamps } from './of25Stamp'
+import { of25SelfTid } from './of25Tasks'
 
 // ── Worker side ──────────────────────────────────────────────────────────────
 // `parentPort` is null in the main process, so importing this module there is a no-op.
 parentPort?.on('message', async (msg: { id: number; text: string }) => {
   let vec: number[] | null = null
-  try { vec = await embedText(msg?.text ?? '') } catch { vec = null }
-  parentPort?.postMessage({ id: msg?.id, vec })
+  try { vec = await of25Wrap('worker:embed', () => embedText(msg?.text ?? '')) } catch { vec = null }
+  // OF25-D0 (never lands): this worker's tid and its own spans (its globalThis is not the host's), with every reply.
+  parentPort?.postMessage({ id: msg?.id, vec, of25: { tid: of25SelfTid(), stamps: of25Stamps() } })
 })
 
 // ── Main side ────────────────────────────────────────────────────────────────
@@ -36,7 +39,8 @@ export function createWorkerTransport(workerPath: string = resolveWorkerPath()):
   const worker = new Worker(workerPath)
   let nextId = 0
   const pending = new Map<number, (v: number[] | null) => void>()
-  worker.on('message', (m: { id: number; vec: number[] | null }) => {
+  worker.on('message', (m: { id: number; vec: number[] | null; of25?: { tid: number; stamps: [string, number, number][] } }) => {
+    if (m.of25) (globalThis as unknown as { __of25worker?: unknown }).__of25worker = m.of25
     const resolve = pending.get(m.id)
     if (resolve) { pending.delete(m.id); resolve(m.vec) }
   })

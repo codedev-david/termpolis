@@ -60,6 +60,7 @@ import { noteTyping } from './typingQuiet'
 import { createWorkerTransport } from './embedWorker'
 import { offMainFiles } from './offMainFiles'
 import { of25Wrap, of25Now, of25Stamps, of32Open } from './of25Stamp'
+import { of25ReadTasks, of25SelfTid } from './of25Tasks'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
 // Discriminated on `kind` rather than "the first message is init, the rest are calls" — an ordering
@@ -506,12 +507,18 @@ const of25 = {
   cpu: [] as [number, number, number, string, number, number][],
   entered: new Map<number, number>(),
   live: new Map<number, string>(),
+  // OF25-D0 (never lands): this process's threads every 100 ms (Linux): [t, rows], a row only when its ticks or nice
+  // changed since the last sample (every row in the first): [tid, name, nice, utime+stime ticks].
+  tasks: [] as [number, [number, string, number, number][]][],
+  hostTid: -1,
 }
 
 export async function handleMessage(msg: HostRequest): Promise<HostResponse | null> {
   if (!msg || typeof msg !== 'object') return null
   if ((msg as { kind: string }).kind === 'of25dump') {
-    return { kind: 'of25', t0: performance.timeOrigin, msgs: of25.msgs.slice(), cpu: of25.cpu.slice(), stamps: [...of25Stamps(), ...of32Open().map(([n, a]) => [n, a, of25Now()])] } as unknown as HostResponse
+    const worker = (globalThis as unknown as { __of25worker?: { tid: number; stamps: [string, number, number][] } }).__of25worker ?? null
+    return { kind: 'of25', t0: performance.timeOrigin, msgs: of25.msgs.slice(), cpu: of25.cpu.slice(), stamps: [...of25Stamps(), ...of32Open().map(([n, a]) => [n, a, of25Now()])],
+      pid: process.pid, hostTid: of25.hostTid, tasks: of25.tasks.slice(), worker } as unknown as HostResponse
   }
   const recv = of25Now()
   const id = msg.kind === 'call' ? msg.id : -1
@@ -644,6 +651,13 @@ if (parentPort) {
     let lastThread = threadCpu ? threadCpu.call(process) : null
     let lastT = of25Now()
     const born = lastT
+    of25.hostTid = of25SelfTid()
+    const seen = new Map<number, string>()
+    const sampleTasks = (t: number): void => {
+      const rows = of25ReadTasks().filter((r) => { const k = `${r[2]}:${r[3]}`; if (seen.get(r[0]) === k) return false; seen.set(r[0], k); return true })
+      if (rows.length) of25.tasks.push([t, rows])
+    }
+    sampleTasks(lastT)
     const timer = setInterval(() => {
       const t = of25Now()
       const c = process.cpuUsage(lastCpu)
@@ -652,6 +666,7 @@ if (parentPort) {
       of25.cpu.push([t, Math.round(((c.user + c.system) / 10) / (t - lastT)), th ? Math.round(((th.user + th.system) / 10) / (t - lastT)) : -1,
         [...of25.live.values()].join('|'), Math.round((100 * (blocked + open)) / (t - lastT)), Math.round(Math.max(maxGap, t - lastTick))])
       blocked = -open; maxGap = 0
+      sampleTasks(t)
       lastCpu = process.cpuUsage(); lastThread = threadCpu ? threadCpu.call(process) : null; lastT = t
       if (t - born > 20_000) { clearInterval(timer); probeOn = false }
     }, 100)
