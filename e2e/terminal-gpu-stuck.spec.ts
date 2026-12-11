@@ -45,6 +45,10 @@
  * Before the app quits, the spec prints the app's launch warm-up line (OF-25: the models load once the launch has settled
  * and typing pauses, src/main/launchWarmup.ts) from the app log in its profile, waiting for it at most WARMUP_WAIT_MS
  * from launch, so a CI log shows when the warm-up finished on that runner. It asserts nothing about it.
+ *
+ * OF41-S0 (diag, never lands): the app is launched with --disable-gpu-vsync, so the display compositor's BeginFrames
+ * come from a synthetic delay-based source and not the display's own (on macOS the display link). Nothing else differs
+ * from C0t. Main logs whether the switch reached its command line.
  */
 import fs from 'fs'
 import path from 'path'
@@ -88,10 +92,12 @@ test.beforeAll(async () => {
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
   launchedAt = Date.now()
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, extraArgs: ['--disable-gpu-vsync'], ...(home ? { env: { USERPROFILE: home } } : {}) })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
+  const s0 = await app.evaluate(({ app: a }) => ({ hasSwitch: a.commandLine.hasSwitch('disable-gpu-vsync'), value: a.commandLine.getSwitchValue('disable-gpu-vsync') }))
+  console.log(`[typing while the probe is pending] S0 ${JSON.stringify({ v: 1, arg: '--disable-gpu-vsync', ...s0 })}`)
 })
 
 /** How long after launch the spec waits for the warm-up line: its cap (WARM_MAX_WAIT_MS, 60 s) plus the steps' run. */
