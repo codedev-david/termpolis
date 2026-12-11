@@ -3,6 +3,24 @@
 
 export type V3 = [number, number, number]
 
+/** The ground grid's cell: a line every 5 units each way. */
+export const GRID_CELL = 5
+/**
+ * The most cells the ground grid has across (OPENDIFF). A view barely open (a pane a few pixels wide) stands its
+ * overview so far out that four times the distance would be millions of lines; the widest view the e2e audits needs
+ * 1740 (a 480 by 2712 pane on the repository's world). The grid is sized again on every fit (LEAD's corners ruling,
+ * option A), a pane drag's included, so this bound holds on each of them.
+ */
+export const GRID_MAX_DIVISIONS = 4000
+/**
+ * The ground grid's width for an overview `dist` out: four times the distance, in hundreds, never under 700, and
+ * never over GRID_MAX_DIVISIONS cells (a distance that is no number, as a view with no room can give, gets the most).
+ */
+export function groundGridSize(dist: number): number {
+  const size = Math.max(700, Math.ceil((dist * 4) / 100) * 100)
+  return Number.isFinite(size) ? Math.min(size, GRID_MAX_DIVISIONS * GRID_CELL) : GRID_MAX_DIVISIONS * GRID_CELL
+}
+
 /**
  * The fog at the overview target: density x distance stays at or below this, so certain structure
  * at the overview is at most about a quarter fogged (1 - exp(-0.55^2) = 0.26). The theme's own
