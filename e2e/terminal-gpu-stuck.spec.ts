@@ -45,6 +45,14 @@
  * Before the app quits, the spec prints the app's launch warm-up line (OF-25: the models load once the launch has settled
  * and typing pauses, src/main/launchWarmup.ts) from the app log in its profile, waiting for it at most WARMUP_WAIT_MS
  * from launch, so a CI log shows when the warm-up finished on that runner. It asserts nothing about it.
+ *
+ * OF41-D1G (diag, never lands): the burst's trace is recorded for EVERY process through main's contentTracing, not the
+ * page's CDP session (the two cannot record at once: "Tracing has already been started"). The categories are the
+ * page's (PAINT_TRACE) plus viz, gpu, cc and benchmark, and disabled-by-default-viz.begin_frame when this build has
+ * it, so the GPU process's display compositor shows whether the BeginFrame source stopped ticking or held BeginFrames
+ * back from the page's frame sink. The keys' frames are read from the page's own pid exactly as before. The trace is
+ * lost-free only if the tracing service's own buffer stats say so (none discarded, overwritten or lost); stats missing
+ * count as not known, which fails the trace check.
  */
 import fs from 'fs'
 import path from 'path'
@@ -285,12 +293,14 @@ test('a terminal pane mounted while the probe is pending takes typing within the
 
   // A trace of the burst, for when each key's echo is on the screen (helpers/paintTrace.ts): the page's measures and the
   // compositor's frame reports only.
-  const trace = await page.context().newCDPSession(page)
+  // OF41-D1G: every process, through main's contentTracing (header).
   const traced: TraceEvent[] = []
-  trace.on('Tracing.dataCollected', (e) => { traced.push(...(e.value as unknown as TraceEvent[])) })
-  // Whether the trace lost events (its buffer full): then a key's frame may be missing, which fails the run.
-  const traceDone = new Promise<boolean>((resolve) => trace.once('Tracing.tracingComplete', (e) => resolve(!!(e as { dataLossOccurred?: boolean }).dataLossOccurred)))
-  await trace.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: PAINT_TRACE } } as never)
+  const traceCats = await app.evaluate(async ({ contentTracing }, base) => {
+    const known = await contentTracing.getCategories()
+    const cats = [...base, ...known.filter((c) => c === 'disabled-by-default-viz.begin_frame')]
+    await contentTracing.startRecording({ included_categories: cats, trace_buffer_size_in_kb: 262144 })
+    return cats
+  }, [...PAINT_TRACE, 'viz', 'gpu', 'cc', 'benchmark'])
   const marker = `tp-echo-${Date.now()}`
 
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
@@ -407,17 +417,29 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   })
   // The last frames' reports are written once each frame is presented: the trace runs on a while after the last draw.
   await new Promise((resolve) => setTimeout(resolve, 500))
-  await trace.send('Tracing.end')
-  const dataLoss = await traceDone
-  await trace.detach().catch(() => {})
+  const allFile = test.info().outputPath('of41-d1g-all.json')
+  fs.mkdirSync(path.dirname(allFile), { recursive: true })
+  await app.evaluate(async ({ contentTracing }, f) => { await contentTracing.stopRecording(f) }, allFile)
+  type BufStats = { chunks_discarded?: number; chunks_overwritten?: number; bytes_overwritten?: number; trace_writer_packet_loss?: number; abi_violations?: number; patches_failed?: number }
+  type Stats = { traced_buf?: BufStats[]; traced_chunks_discarded?: number; traced_patches_discarded?: number }
+  const all = JSON.parse(fs.readFileSync(allFile, 'utf8')) as { traceEvents?: unknown[]; metadata?: { trace_processor_stats?: Stats } }
+  for (const e of all.traceEvents ?? []) if (e && typeof (e as TraceEvent).cat === 'string' && typeof (e as TraceEvent).ts === 'number') traced.push(e as TraceEvent)
+  const stats = all.metadata?.trace_processor_stats
+  // Lost-free only when the service's buffer stats say so; without them it is not known (null), which fails the check.
+  const lost = stats?.traced_buf
+    ? (stats.traced_chunks_discarded ?? 0) + (stats.traced_patches_discarded ?? 0) + stats.traced_buf.reduce((n, b) => n + (b.chunks_discarded ?? 0) + (b.chunks_overwritten ?? 0) + (b.bytes_overwritten ?? 0) + (b.trace_writer_packet_loss ?? 0) + (b.abi_violations ?? 0) + (b.patches_failed ?? 0), 0)
+    : null
+  const dataLoss: boolean | null = lost === null ? null : lost > 0
+  fs.rmSync(allFile, { force: true })
   {
     // OF41-TRACE (diag, never lands): the raw trace of the burst, kept whole (test-results/ is uploaded with each copy)
     // so what the compositor waited on while frames were held can be read from it. Written after the burst: no effect
     // on the keys or their times.
     const f = test.info().outputPath('of41-trace.json')
     fs.mkdirSync(path.dirname(f), { recursive: true })
-    fs.writeFileSync(f, JSON.stringify({ v: 1, marker, dataLoss, categories: PAINT_TRACE, events: traced }))
-    console.log(`[typing while the probe is pending] TRACE ${JSON.stringify({ v: 1, file: path.relative(process.cwd(), f), events: traced.length, dataLoss })}`)
+    fs.writeFileSync(f, JSON.stringify({ v: 1, marker, dataLoss, categories: traceCats, stats: stats ?? null, events: traced }))
+    const procs = traced.filter((e) => e.ph === 'M' && e.name === 'process_name').map((e) => [e.pid, (e.args as { name?: string } | undefined)?.name ?? ''])
+    console.log(`[typing while the probe is pending] TRACE ${JSON.stringify({ v: 1, d1g: true, file: path.relative(process.cwd(), f), events: traced.length, dataLoss, lost, categories: traceCats, procs })}`)
   }
   const pk = paintedKeys(traced, marker, r.down.length)
   let instrEv: Array<number | null> = []
