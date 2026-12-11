@@ -983,7 +983,7 @@ describe('installLoopGovernor: ONE call from main', () => {
 
 // ── 4. the governor never measures with an instrument that could become the disease ───
 
-const GOVERNOR_FILES = ['loopGovernor.ts', 'threadpoolEnv.ts', 'hostPriority.ts'].map((f) => join(__dirname, '..', '..', 'src', 'main', f))
+const GOVERNOR_FILES = ['loopGovernor.ts', 'loopDelayBridge.ts', 'threadpoolEnv.ts', 'hostPriority.ts'].map((f) => join(__dirname, '..', '..', 'src', 'main', f))
 
 const FORBIDDEN_IDENTIFIERS = [
   'inspector', 'Profiler', 'getAppMetrics', 'getProcessMemoryInfo', 'getHeapSnapshot', 'writeHeapSnapshot',
