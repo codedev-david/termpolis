@@ -1,5 +1,6 @@
 // themes.ts, section 4 (Shaders; first holoShaders.ts): the Holotable stage's GLSL and the uniforms each one is made with (look spec §3.2-3.4, §7).
 import { describe, expect, it } from 'vitest'
+import * as THREE from 'three'
 import {
   BEAM_FRAG, BEAM_K, BEAM_VERT, beamParts, beamUniforms, DISC_FRAG, DISC_GAIN, DISC_VERT, DISC_Y, discUniforms, glf,
   GRADE_FRAG, GRADE_VERT, gradeUniforms, HOLO_SLAB, linearRgb, MOTION_HZ, PLATE_FOOT, SHAFT_FRAG, SHAFT_VERT,
@@ -394,5 +395,55 @@ describe('themes, section 4: Shaders', () => {
     expect(PLATE_REACH).toBeGreaterThan(1)
     expect(PLATE_FRAG).toContain(`* (1.0 - smoothstep(1.0, ${PLATE_REACH.toFixed(1)}, length(vP)))`)
     expect(PLATE_FRAG).toMatch(/float halo = [^;]*length\(vP\)/)
+  })
+})
+
+describe('vertexReach (the painted check backdrop, look spec §5.3 item 4)', () => {
+  const geo = (): THREE.BufferGeometry => new THREE.BufferGeometry()
+  const shader = (vertexShader: string, uniforms: Record<string, THREE.IUniform> = {}): THREE.ShaderMaterial => new THREE.ShaderMaterial({ vertexShader, fragmentShader: '', uniforms })
+
+  it('places three own shaders with no edit, and the stage shaders that only project their vertex', () => {
+    expect(themes.vertexReach(new THREE.MeshBasicMaterial(), geo())).toEqual({ kind: 'placed' })
+    expect(themes.vertexReach(new THREE.LineBasicMaterial(), geo())).toEqual({ kind: 'placed' })
+    expect(themes.vertexReach(new THREE.PointsMaterial(), geo())).toEqual({ kind: 'placed' })
+    for (const v of [DISC_VERT, SHAFT_VERT, BEAM_VERT, ORB_VERT, SELECT_COLUMN_VERT, PLATE_VERT]) {
+      expect(themes.vertexReach(shader(v), geo())).toEqual({ kind: 'placed' })
+    }
+  })
+
+  it('grows the slabs after the instance matrix, and the arriving lines before it', () => {
+    expect(themes.vertexReach(shader(SLAB_VERT), geo())).toEqual({ kind: 'grown', at: 'instance' })
+    const lines = themes.arrivingLines(new THREE.LineBasicMaterial(), { value: 1 })
+    expect(themes.vertexReach(lines, geo())).toEqual({ kind: 'grown', at: 'local' })
+  })
+
+  it('does not trust a material whose shader edit is not the one arrivingLines gave it', () => {
+    const lines = themes.arrivingLines(new THREE.LineBasicMaterial(), { value: 1 })
+    lines.onBeforeCompile = () => {}
+    expect(themes.vertexReach(lines, geo())).toEqual({ kind: 'unknown' })
+    const edited = new THREE.MeshBasicMaterial()
+    edited.onBeforeCompile = () => {}
+    expect(themes.vertexReach(edited, geo())).toEqual({ kind: 'unknown' })
+    const stage = shader(DISC_VERT)
+    stage.onBeforeCompile = () => {}
+    expect(themes.vertexReach(stage, geo())).toEqual({ kind: 'unknown' })
+  })
+
+  it('widens a ribbon by its widest side, at the lit width under the pulse head, in drawing buffer pixels', () => {
+    const g = geo()
+    g.setAttribute('aWidth', new THREE.Float32BufferAttribute([1, 3, 2], 1))
+    g.setAttribute('aSide', new THREE.Float32BufferAttribute([-1, 1, 0.5], 1))
+    // aSide * w / 2 at most, w = aWidth * uRatio * RIBBON_LIT_WIDTH * 2: 1 * 3 * 1.5 * 2 * 2 / 2.
+    expect(themes.vertexReach(shader(RIBBON_VERT, { uRatio: { value: 1.5 } }), g)).toEqual({ kind: 'widened', px: 3 * 1.5 * themes.RIBBON_LIT_WIDTH })
+    // A side reaching past 1 widens it by as much (the shader takes aSide as it is).
+    g.setAttribute('aSide', new THREE.Float32BufferAttribute([-1, 2, 0.5], 1))
+    expect(themes.vertexReach(shader(RIBBON_VERT, { uRatio: { value: 1.5 } }), g)).toEqual({ kind: 'widened', px: 2 * 3 * 1.5 * themes.RIBBON_LIT_WIDTH })
+    expect(themes.vertexReach(shader(RIBBON_VERT, { uRatio: { value: 1.5 } }), geo())).toEqual({ kind: 'unknown' })
+    expect(themes.vertexReach(shader(RIBBON_VERT), g)).toEqual({ kind: 'unknown' })
+  })
+
+  it('knows nothing of any other shader, or of a displacement map', () => {
+    expect(themes.vertexReach(shader('void main() { gl_Position = vec4(0.0); }'), geo())).toEqual({ kind: 'unknown' })
+    expect(themes.vertexReach(new THREE.MeshStandardMaterial({ displacementMap: new THREE.Texture() }), geo())).toEqual({ kind: 'unknown' })
   })
 })

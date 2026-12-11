@@ -157,6 +157,11 @@ describe('threeRenderer frames on demand', () => {
       ['stopChanges', () => r.stopChanges()],
       ['stopPulses', () => r.stopPulses()],
       ['requestFrame', () => r.requestFrame()],
+      // TEST ONLY switches (the painted check's): each change is drawn, once.
+      ['holdLoops on', () => r.holdLoops(true)],
+      ['holdLoops off', () => r.holdLoops(false)],
+      ['setBloom off', () => r.setBloom(false)],
+      ['setBloom on', () => r.setBloom(true)],
     ]
     for (const [name, act] of wakes) {
       settle(h.frames)

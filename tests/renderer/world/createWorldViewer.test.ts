@@ -531,6 +531,13 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
     expect(viewer.wakeNotes?.()).toEqual([])
   })
 
+  it('has no loop state and no backdrop in 2D, and holding the loops or the bloom does nothing there', () => {
+    const { viewer } = setup()
+    expect(() => { viewer.holdLoops(true); viewer.setBloom(false) }).not.toThrow()
+    expect(viewer.loopState()).toBeNull()
+    expect(viewer.backdrop()).toBeNull()
+  })
+
   it('has no screen points and draws no shells or conduits in 2D, but reports the layers', () => {
     const { viewer } = setup({ doc: minimal() })
     viewer.setLayers({ processes: true })
@@ -653,6 +660,9 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     perfBegin: vi.fn(), perfEnd: vi.fn(() => ({ frames: 2, p50: 16, p95: 17, p99: 17, worst: 17 })),
     motionState: vi.fn(() => ({ ...MOTION })),
     wakeNotes: vi.fn(() => []),
+    holdLoops: vi.fn(), setBloom: vi.fn(),
+    loopState: vi.fn(() => ({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })),
+    backdrop: vi.fn(() => ({ css: [800, 600] as [number, number], buffer: [400, 300] as [number, number], lines: [], discs: [[1, 2, 3]] as Array<[number, number, number]>, boxes: [], all: false })),
     keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
     dispose: vi.fn(() => { canvas.remove() }),
   } satisfies ThreeRenderer
@@ -683,6 +693,23 @@ describe('WebGL path (stand-in renderer)', () => {
     const at = (type: string, x = 10, y = 10): void => { f.r.canvas.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: y, bubbles: true })) }
     return { ...s, ...f, at }
   }
+
+  it("passes the painted check's switches and readings on to the renderer (test-only), and none once disposed", () => {
+    const { r, viewer } = setup3d()
+    viewer.holdLoops(true)
+    viewer.setBloom(false)
+    expect(r.holdLoops).toHaveBeenCalledWith(true)
+    expect(r.setBloom).toHaveBeenCalledWith(false)
+    expect(viewer.loopState()).toEqual({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })
+    expect(viewer.backdrop()).toMatchObject({ css: [800, 600], buffer: [400, 300], discs: [[1, 2, 3]] })
+    viewer.dispose()
+    viewer.holdLoops(false)
+    viewer.setBloom(true)
+    expect(r.holdLoops).toHaveBeenCalledTimes(1)
+    expect(r.setBloom).toHaveBeenCalledTimes(1)
+    expect(viewer.loopState()).toBeNull()
+    expect(viewer.backdrop()).toBeNull()
+  })
 
   it("passes the renderer's wake notes on as they are (test-only: the e2e rest check reads them)", () => {
     const { r, viewer } = setup3d()
