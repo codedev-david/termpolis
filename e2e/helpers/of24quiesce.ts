@@ -9,9 +9,12 @@
  *       samples in a row (1 s). Printed, never scored: the test starts either way.
  *   Q2  A key pressed during a compile while outside load was over QUIESCE_THRESHOLD (one core) is set aside.
  *
- * Outside load = the whole machine minus every Electron process (getAppMetrics) minus the Playwright worker. The
- * app's own CPU (main, renderer, GPU, the compile's utility process) is never part of it, so a slower app can never
- * get a key set aside. If more than FALLBACK_SHARE of the keys would be set aside, or fewer than MIN_COUNTED would
+ * Outside load = the whole machine minus the app minus the Playwright worker (and the worker's ps calls). The app is
+ * every Electron process (getAppMetrics) AND every process under the app in ps: the terminal's shell (its pid read
+ * from the shell itself) and all its descendants, plus anything main or the pty host started (LEAD ruling 12-11: a
+ * shell burning CPU through a Termpolis bug must never be counted as outside). ps runs with -S, so a short-lived child
+ * (a prompt hook) that ran and exited between two samples is counted in its parent. Where the two measures of the app
+ * differ, the larger is taken. So a slower app, or a busier shell, can never get a key set aside. If more than FALLBACK_SHARE of the keys would be set aside, or fewer than MIN_COUNTED would
  * remain, every key counts and the unfiltered p95 is asserted, exactly as without the quiesce: a machine under
  * sustained load is never excused, only short spikes are. The unfiltered p95 is always printed.
  */
@@ -25,14 +28,80 @@ export const MIN_COUNTED = 60
 /** Keys to gather during the compiles while the quiesce is on: 60 remain counted whenever the fallback does not fire. */
 export const QUIESCE_TARGET = Math.ceil(MIN_COUNTED / (1 - FALLBACK_SHARE))
 
-/** One of main's 250 ms samples: Electron's processes and `machine`, each in % of one core; t in epoch ms. */
-export type CpuRow = { t: number; p: { k: string; c: number }[] }
+/** One of main's 250 ms samples: Electron's processes and `machine`, each in % of one core; t in epoch ms; e: Electron's pids. */
+export type CpuRow = { t: number; p: { k: string; c: number }[]; e?: number[] }
 /** The worker's own CPU: [epoch ms, cumulative user + system microseconds]. */
 export type WorkerSample = [number, number]
 export type OutsideSample = { start: number; t: number; outside: number }
+/** One process in a ps sample: its parent and its CPU time so far (with -S, its exited children's too), in microseconds. */
+export type PsProc = { pid: number; ppid: number; us: number }
+export type PsSample = { t: number; procs: PsProc[] }
+/** The app's CPU outside getAppMetrics, cumulative microseconds: the whole tree under the app, and its non-Electron part. */
+export type AppTree = { whole: WorkerSample[]; outsideElectron: WorkerSample[] }
 
 export function quiesceWanted(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean {
   return env.OF24_QUIESCE_FORCE === '1' || (platform === 'darwin' && !!env.CI)
+}
+
+/** ps's TIME column ([dd-][hh:]mm:ss[.ss]) in microseconds, or NaN. */
+export function psTimeUs(s: string): number {
+  const m = /^(?:(\d+)-)?((?:\d+:){0,2}\d+(?:\.\d+)?)$/.exec(s.trim())
+  if (!m) return Number.NaN
+  const sec = m[2].split(':').reduce((a, x) => a * 60 + Number(x), 0)
+  return Math.round((Number(m[1] ?? 0) * 86_400 + sec) * 1e6)
+}
+
+/** `ps -S -A -o pid=,ppid=,time=` output as processes; a line that does not read as one is left out. */
+export function parsePs(out: string): PsProc[] {
+  return out.split('\n').map((l) => l.trim().split(/\s+/)).filter((f) => f.length === 3)
+    .map(([a, b, c]) => ({ pid: Number(a), ppid: Number(b), us: psTimeUs(c) }))
+    .filter((q) => Number.isInteger(q.pid) && q.pid > 0 && Number.isInteger(q.ppid) && Number.isFinite(q.us))
+}
+
+/** The roots present in the sample and all their descendants. */
+export function treeOf(procs: PsProc[], roots: number[]): Set<number> {
+  const kids = new Map<number, number[]>()
+  for (const q of procs) if (q.pid !== q.ppid) kids.set(q.ppid, [...(kids.get(q.ppid) ?? []), q.pid])
+  const present = new Set(procs.map((q) => q.pid))
+  const out = new Set<number>()
+  const todo = roots.filter((r) => present.has(r))
+  while (todo.length) {
+    const x = todo.pop() as number
+    if (out.has(x)) continue
+    out.add(x)
+    todo.push(...(kids.get(x) ?? []))
+  }
+  return out
+}
+
+/**
+ * The app tree's CPU between ps samples, cumulative. A process seen in both samples adds what its time grew by, less
+ * the times of its children that exited in between (with -S they fold into it, and were counted while they ran); a
+ * process new to the tree adds all its time. `electron` names the pids getAppMetrics already counts.
+ */
+export function appTree(samples: PsSample[], roots: number[], electron: Set<number>): AppTree {
+  const whole: WorkerSample[] = []
+  const outsideElectron: WorkerSample[] = []
+  let cw = 0
+  let cn = 0
+  samples.forEach((smp, i) => {
+    if (i > 0) {
+      const before = samples[i - 1].procs
+      const prev = new Map(before.map((q) => [q.pid, q]))
+      const now = new Map(smp.procs.map((q) => [q.pid, q]))
+      for (const pid of treeOf(smp.procs, roots)) {
+        const q = now.get(pid) as PsProc
+        const b = prev.get(pid)
+        const gone = before.filter((c) => c.ppid === pid && !now.has(c.pid)).reduce((a, c) => a + c.us, 0)
+        const d = b && b.ppid === q.ppid ? Math.max(0, q.us - b.us - gone) : q.us
+        cw += d
+        if (!electron.has(pid)) cn += d
+      }
+    }
+    whole.push([smp.t, cw])
+    outsideElectron.push([smp.t, cn])
+  })
+  return { whole, outsideElectron }
 }
 
 /** The worker's cumulative CPU at time t, read off its samples (straight line between them, held at the ends). */
@@ -48,14 +117,51 @@ function workerAt(w: WorkerSample[], t: number): number {
   return w[w.length - 1][1]
 }
 
+export type PsSampler = { samples: PsSample[]; walls: number[]; spentUs: () => number; stop: () => Promise<void> }
+
+/**
+ * ps every `everyMs`, one call at a time; each sample is stamped (epoch ms) at the middle of its call. A failed call
+ * is left out. `spentUs` is the calls' wall time so far, an upper bound on their CPU, booked as the worker's: that
+ * lowers outside load, so it can only make the test stricter.
+ */
+export function startPsSamples(run: () => Promise<string>, everyMs = 500): PsSampler {
+  const clock = (): number => performance.timeOrigin + performance.now()
+  const samples: PsSample[] = []
+  const walls: number[] = []
+  let stopped = false
+  let wake: (() => void) | null = null
+  const loop = (async (): Promise<void> => {
+    while (!stopped) {
+      const t0 = clock()
+      const out = await run().catch(() => null)
+      const t1 = clock()
+      walls.push(t1 - t0)
+      if (out !== null) samples.push({ t: (t0 + t1) / 2, procs: parsePs(out) })
+      if (stopped) break
+      await new Promise<void>((r) => { wake = r; setTimeout(r, Math.max(0, everyMs - (t1 - t0))) })
+    }
+  })()
+  return {
+    samples,
+    walls,
+    spentUs: () => walls.reduce((a, w) => a + w, 0) * 1000,
+    stop: async () => { stopped = true; wake?.(); await loop },
+  }
+}
+
+/** A cumulative-microseconds series' rate over [start, t], in % of one core (0 with fewer than two samples). */
+function rate(c: WorkerSample[], start: number, t: number): number {
+  return c.length >= 2 ? (workerAt(c, t) - workerAt(c, start)) / ((t - start) * 10) : 0
+}
+
 /** Outside load per main sample, over the window since the sample before it (250 ms before the first). */
-export function outsideSeries(rows: CpuRow[], worker: WorkerSample[]): OutsideSample[] {
+export function outsideSeries(rows: CpuRow[], worker: WorkerSample[], tree: AppTree = { whole: [], outsideElectron: [] }): OutsideSample[] {
   return rows.map((r, i) => {
     const start = i > 0 ? rows[i - 1].t : r.t - 250
     const machine = r.p.find((q) => q.k === 'machine')?.c ?? -1
     const electron = r.p.filter((q) => q.k !== 'machine').reduce((a, q) => a + q.c, 0)
-    const w = worker.length >= 2 ? (workerAt(worker, r.t) - workerAt(worker, start)) / ((r.t - start) * 10) : 0
-    return { start, t: r.t, outside: machine < 0 ? Number.NaN : machine - electron - w }
+    const app = Math.max(electron + rate(tree.outsideElectron, start, r.t), rate(tree.whole, start, r.t))
+    return { start, t: r.t, outside: machine < 0 ? Number.NaN : machine - app - rate(worker, start, r.t) }
   })
 }
 
