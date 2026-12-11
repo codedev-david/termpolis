@@ -42,6 +42,7 @@ import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { edgeSummary } from '../src/shared/world/edgeText'
 import type { WorldDoc } from '../src/shared/world/types'
 import { conduitStyle } from '../src/renderer/src/world/engine/sceneModel'
+import { SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_PROBE_MS } from '../src/renderer/src/world/engine/viewMath'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles, waitArrived, waitWebglAnswer } from './helpers/world'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
@@ -1289,27 +1290,89 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     // such as a local node_modules that predates the pinned one, finds none, so nothing is verified.
     const node = Number((await app.evaluate(() => process.versions.node)).split('.')[0])
     test.skip(node < 22, `this Electron runs Node ${node}, which has no fs.promises.glob to find the test report`)
-    const a = (await visual()).ringAngle
-    await page.waitForTimeout(500)
     const statuses = await page.evaluate(async (r) => {
       const api = (window as unknown as { termpolis: { gitFindRoot: (c: string) => Promise<{ success: boolean; data?: string }>; worldGet: (c: string) => Promise<{ success: boolean; data?: { buildings: { id: string; status: string; members: string[]; claims?: unknown }[] } | null }> } }).termpolis
       const top = await api.gitFindRoot(r)
       const res = await api.worldGet(top.success && top.data ? top.data : r)
       return JSON.stringify(res.data?.buildings.map((b) => [b.id, b.status, b.members]))
     }, fixtures.find((f) => f.label === 'motion')!.dir)
-    // Drawn in software the looping motions are drawn up to SOFTWARE_LOOP_MAX_MS (500 ms) apart: wait for the next one.
-    // (This small city costs the GPU about 50 ms a frame, far under SOFTWARE_LOOP_HOLD_MS: its motions are never held.)
-    // On a fail, what held it: the software pace's hold (loopsHeld) and the frames drawn (G1 48648434158: 2 of 3 red).
-    const pace = async (): Promise<string> => JSON.stringify(await page.evaluate(() => {
-      const d = (window as unknown as { __termpolis_world?: { drawn(): { frames: number; perf: { tier: string }; visual: { loopsHeld: boolean } } } }).__termpolis_world?.drawn()
-      return d ? { frames: d.frames, tier: d.perf.tier, loopsHeld: d.visual.loopsHeld } : null
-    }))
-    const before = await pace()
+    // The software pace (loopsHeld), the frames drawn, the tier and the ring's angle, read in one go. On a fail, what held
+    // it (G1 48648434158: 2 of 3 red; DIAG-RING 48678666973: every frame of this city at High on the slow x11 runner over
+    // SOFTWARE_LOOP_RESUME_MS, so the hold its first frames set is right and stays).
+    type Pace = { frames: number; tier: string; loopsHeld: boolean; ringAngle: number }
+    const look = (): Promise<Pace | null> => page.evaluate(() => {
+      const d = (window as unknown as { __termpolis_world?: { drawn(): { frames: number; perf: { tier: string }; visual: { loopsHeld: boolean; ringAngle: number } } } }).__termpolis_world?.drawn()
+      return d ? { frames: d.frames, tier: d.perf.tier, loopsHeld: d.visual.loopsHeld, ringAngle: d.visual.ringAngle } : null
+    })
+    const pace = async (): Promise<string> => JSON.stringify(await look())
+    // At High, held: the ring stands where it is, and once the held view sleeps (no frame for a second: a held view
+    // draws only changes, and the frames of the change before this test settle within SETTLE_FRAMES) it still draws a
+    // probe frame SOFTWARE_LOOP_PROBE_MS after the last frame's fence is read (softwareProbeGap): within that and one
+    // frame (SOFTWARE_LOOP_MAX_MS, the longest a looping frame may take) of the last frame seen. DIAG-FLAT 48681731608
+    // showed the change frames alone satisfy a plain "a frame within 5.5 s" check, so the sleep is waited for first.
+    // Not held (a fast GPU), the ring is checked turning at Flat as below.
+    const high = await look()
+    console.log(`[world-visual] ring: the pace at the start ${JSON.stringify(high)}`)
+    if (high?.loopsHeld) {
+      const moved: Pace[] = []
+      let s = high
+      let seenAt = Date.now() // when s.frames was first seen
+      let slept: { at: number; frames: number } | null = null
+      let probeIn: number | null = null
+      const until = Date.now() + 20_000
+      while (s.loopsHeld && probeIn === null && Date.now() < until) {
+        await page.waitForTimeout(50)
+        const n = (await look()) ?? s
+        if (n.loopsHeld && s.loopsHeld && n.ringAngle !== s.ringAngle) moved.push(n)
+        if (n.frames !== s.frames) {
+          if (slept) probeIn = Date.now() - slept.at
+          seenAt = Date.now()
+        } else if (!slept && Date.now() - seenAt >= 1000) slept = { at: seenAt, frames: n.frames }
+        s = n
+      }
+      console.log(`[world-visual] ring: held at High, ${slept ? `asleep after frame ${slept.frames}` : 'never asleep'}, next frame ${probeIn === null ? 'none' : `${probeIn} ms after the last`}, now ${JSON.stringify(s)}`)
+      expect(moved, `held at High, the ring turned: from ${JSON.stringify(high)}`).toEqual([])
+      if (s.loopsHeld || probeIn !== null) {
+        expect(slept, `held at High, the view never slept in 20 s: ${JSON.stringify(s)}`).not.toBeNull()
+        expect(probeIn, `held at High and asleep after frame ${slept?.frames}, no probe frame within 20 s: ${JSON.stringify(s)}`).not.toBeNull()
+        expect(probeIn!, `held at High, the probe came ${probeIn} ms after the last frame: ${JSON.stringify(s)}`).toBeLessThanOrEqual(SOFTWARE_LOOP_PROBE_MS + SOFTWARE_LOOP_MAX_MS)
+      }
+    }
+    // The ring turning is checked at Flat, the lowest tier the Quality menu offers, which draws every seal as High does
+    // (no tier hides one). The poll waits SOFTWARE_LOOP_MAX_MS ten times over for the next looping frame; it must find
+    // the loops going when it starts: held at Flat, the test fails.
+    const quality = async (q: 'flat' | 'high'): Promise<void> => {
+      await (await toolbarControl(page, 'world-quality')).selectOption(q)
+      await closeMore(page)
+      await expect.poll(async () => (await look())?.tier, { timeout: 10_000, message: `the view never drew at ${q}` }).toBe(q)
+    }
+    await quality('flat')
+    let failed = false
     try {
-      await expect.poll(async () => (await visual()).ringAngle, { timeout: 5000, message: `no ring turns: ${statuses}; pace before the poll ${before}` }).toBeGreaterThan(a)
+      // The tier's change is drawn over SETTLE_FRAMES (6) frames, held or not: by the fourth after the one the tier was
+      // first read at, the fences of at least two frames at Flat have been read, and the hold is what they make it.
+      const atFlat = (await look())!.frames
+      try {
+        await expect.poll(async () => (await look())?.frames ?? 0, { timeout: 10_000, message: `no 4 frames at Flat after frame ${atFlat}` }).toBeGreaterThanOrEqual(atFlat + 4)
+      } catch (e) {
+        if (e instanceof Error) e.message += `\npace: ${await pace()}`
+        throw e
+      }
+      const before = await look()
+      expect(before?.loopsHeld, `the loops are held at Flat when the poll starts: ${JSON.stringify(before)}`).toBe(false)
+      const a = before!.ringAngle
+      try {
+        await expect.poll(async () => (await look())?.ringAngle ?? a, { timeout: 5000, message: `no ring turns at Flat: ${statuses}; pace before the poll ${JSON.stringify(before)}` }).toBeGreaterThan(a)
+      } catch (e) {
+        if (e instanceof Error) e.message += `\npace after the poll: ${await pace()}`
+        throw e
+      }
     } catch (e) {
-      if (e instanceof Error) e.message += `\npace after the poll: ${await pace()}`
+      failed = true
       throw e
+    } finally {
+      // Back to High for the tests after this one (bloom, dust); a fail above is not hidden by one here.
+      await quality('high').catch((e: unknown) => { if (!failed) throw e })
     }
   })
 
