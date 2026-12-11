@@ -10,6 +10,12 @@
  * sent (its event's timeStamp, which a frozen page does not move) to its echo on the terminal's line, and the p95
  * must stay within world-view.spec.ts's typing bound.
  *
+ * The echo in the buffer is timed by xterm's onWriteParsed, stamped in the handler (OF-41 B1, re-specified 2026-12-11):
+ * it fires synchronously at the end of each parse, so it says when the key's echo is in the buffer. A key with no such
+ * time fails. The earlier timer poll (setTimeout(poll, 1) reading the cursor) is kept and logged, never asserted: on
+ * macOS its timer was held for up to ~1.4 s while the keys were already parsed (INSTR, NR1 copies: poll minus event
+ * 619-1472 ms), so it measured the instrument's timer and not the app.
+ *
  * The echo is read as the text up to the cursor (__termpolis_cursor_prefix), which is what the person sees as their
  * own typing. The line's end is not: PowerShell's PSReadLine draws its inline prediction after the cursor, so the line
  * ended in the keys only when the prediction happened to be empty, and a key echoed at once read as hundreds of ms late
@@ -309,6 +315,18 @@ test('a terminal pane mounted while the probe is pending takes typing within the
         performance.measure(names[i], { start: s.down[i], end: now })
       }
     }) ?? null
+    // OF41-INSTR (diag only): each key's echo in the buffer timed by xterm's onWriteParsed, stamped in the handler.
+    const ip: { parsed: number[]; off: (() => void) | null } = { parsed: [], off: null }
+    ;(w as unknown as { __of41i?: typeof ip }).__of41i = ip
+    ip.off = (w as unknown as { __termpolis_on_write_parsed?: (cb: () => void) => (() => void) | null }).__termpolis_on_write_parsed?.(() => {
+      if (s.done) return
+      const now = performance.now()
+      const typed = w.__termpolis_cursor_prefix?.() ?? null
+      if (typed === null) return
+      let seen = 0
+      for (let n = s.keys.length; n > 0; n--) if (typed.endsWith(s.keys.slice(0, n))) { seen = n; break }
+      for (let i = 0; i < seen; i++) if (Number.isNaN(ip.parsed[i])) ip.parsed[i] = now
+    }) ?? null
     // Passive: the browser hands over the long tasks it times anyway; keyDump reads them back once.
     try {
       s.observer = new PerformanceObserver((list) => { for (const e of list.getEntries()) s.long.push([e.startTime, e.duration]) })
@@ -321,6 +339,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       s.taken.push(performance.now())
       s.echo.push(Number.NaN)
       s.drawn.push(Number.NaN)
+      ;(w as unknown as { __of41i?: { parsed: number[] } }).__of41i?.parsed.push(Number.NaN)
       s.keys += e.key
     }, true)
     const poll = (): void => {
@@ -380,6 +399,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const s = (window as unknown as EchoWin).__typeEcho!
     s.done = true
     s.offDrawn?.()
+    const ip = (window as unknown as { __of41i?: { parsed: number[]; off: (() => void) | null } }).__of41i
+    ip?.off?.()
+    ;(window as unknown as { __of41r?: Array<number | null> }).__of41r = ip ? ip.parsed.map((t) => (Number.isNaN(t) ? null : t)) : []
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
     return { down: s.down.slice(), echo: s.echo.slice(), drawn: s.drawn.map((t) => (Number.isNaN(t) ? null : t)), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
@@ -389,6 +411,17 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const dataLoss = await traceDone
   await trace.detach().catch(() => {})
   const pk = paintedKeys(traced, marker, r.down.length)
+  let instrEv: Array<number | null> = []
+  {
+    // OF41-INSTR (diag only): per key, poll-timed echo vs event-timed parse, both from keydown (null if either is missing).
+    const parsed = await page.evaluate(() => (window as unknown as { __of41r?: Array<number | null> }).__of41r ?? []).catch(() => [] as Array<number | null>)
+    const r1 = (x: number): number => Math.round(x * 10) / 10
+    const ev = r.down.map((d, i) => (parsed[i] == null ? null : r1((parsed[i] as number) - d)))
+    instrEv = r.down.map((d, i) => (parsed[i] == null ? null : (parsed[i] as number) - d))
+    const poll = r.down.map((d, i) => (Number.isNaN(r.echo[i]) ? null : r1(r.echo[i] - d)))
+    const diff = r.down.map((_, i) => (ev[i] == null || poll[i] == null ? null : r1((poll[i] as number) - (ev[i] as number))))
+    console.log(`[typing while the probe is pending] INSTR ${JSON.stringify({ v: 1, event: ev, poll, diff, maxAbsDiff: Math.max(0, ...diff.filter((x): x is number => x !== null).map(Math.abs)), missing: ev.filter((x) => x === null).length })}`)
+  }
   console.log(`[typing while the probe is pending] PAINTED ${JSON.stringify({ v: 1, marker, pid: pk.pid, frames: pk.frames, named: pk.named, dataLoss, drawn: pk.drawn, submitted: pk.submitted, painted: pk.painted })}`)
   await keyDump('done')
   const runner = stopRunner?.() ?? null
@@ -496,9 +529,12 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return v.length ? v[Math.min(v.length - 1, Math.ceil(v.length * 0.95) - 1)] : Number.NaN
   }
   const sentP95 = p95Of(pk.submitted)
+  // B1: keydown to the parse that put the key's echo in the buffer (onWriteParsed); a key with no event time is never.
+  const bufP95 = p95Of(instrEv)
+  const bufMissing = instrEv.filter((x) => x === null).length
   const shownP95 = p95Of(pk.painted)
   const pred = r.pred0 ? `at ${r.pred0.at} cols=${r.pred0.cols} col=${r.pred0.col} ${JSON.stringify(r.pred0.text)}` : 'none'
-  const summary = `samples=${n} of ${KEYS.length} keys sent, p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}, key 0 prediction ${pred}; to the frame drawn: ${r.drawn.filter((t) => t !== null).length} of ${n} drawn, ${pk.named} traced, p95 to the frame sent=${sentP95.toFixed(1)} ms, presented=${shownP95.toFixed(1)} ms`
+  const summary = `samples=${n} of ${KEYS.length} keys sent, buffer (onWriteParsed) p95=${bufP95.toFixed(1)} ms, ${bufMissing} without an event; poll (logged, not asserted) p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}, key 0 prediction ${pred}; to the frame drawn: ${r.drawn.filter((t) => t !== null).length} of ${n} drawn, ${pk.named} traced, p95 to the frame sent=${sentP95.toFixed(1)} ms, presented=${shownP95.toFixed(1)} ms`
   console.log(`[typing while the probe is pending] ${summary}`)
   test.info().annotations.push({ type: 'typing-while-pending', description: summary })
   // At the end of the burst the text up to the cursor is the command typed: 'echo ' and then exactly the keys.
@@ -521,7 +557,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     expect(p.text, `the prediction is the rest of the line in the history, cut to the row's ${p.cols - p.col} cells left`).toBe(want)
   }
   expect(n, `too few keys reached the terminal: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
-  expect(p95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
+  expect(instrEv.length, `every key sent has a buffer time from onWriteParsed: ${summary}`).toBe(r.down.length)
+  expect(bufMissing, `every key's echo is parsed into the buffer (onWriteParsed): ${summary}`).toBe(0)
+  expect(bufP95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
   // On the screen: every key drawn in a frame, that frame found in a whole trace, and the p95 to it within the bound.
   expect(dataLoss, 'the trace of the burst lost no events').toBe(false)
   expect(r.drawn.filter((t) => t === null).length, `every key echoed is drawn while the pane is laid out: ${summary}`).toBe(0)

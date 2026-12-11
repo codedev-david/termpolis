@@ -366,6 +366,15 @@ function onTerminalRender(cb: (drawn: { id: string; start: number; end: number; 
   return () => sub.dispose()
 }
 
+/** OF41-INSTR (diag only): calls `cb` each time xterm has parsed a write (onWriteParsed fires synchronously at the end of
+ *  the parse), so a spec can time a key's echo in the buffer by the event, not by a timer poll. */
+function onTerminalWriteParsed(cb: () => void, terminalId?: string): (() => void) | null {
+  const term = (terminalId ? liveTerminals.get(terminalId) : activeTerminal())?.term
+  if (!term) return null
+  const sub = term.onWriteParsed(cb)
+  return () => sub.dispose()
+}
+
 /** A terminal's logical lines from xterm's buffer: each row a long line wrapped onto is joined to the
  *  row it continues (that row kept untrimmed, so a space at the wrap survives), trailing blank lines
  *  dropped. What an e2e spec reads when a long prompt plus command may span rows. */
@@ -390,6 +399,7 @@ if (typeof window !== 'undefined') {
   ;(window as unknown as { __termpolis_cursor_line?: typeof readCursorLine }).__termpolis_cursor_line = readCursorLine
   ;(window as unknown as { __termpolis_cursor_prefix?: typeof readCursorPrefix }).__termpolis_cursor_prefix = readCursorPrefix
   ;(window as unknown as { __termpolis_on_render?: typeof onTerminalRender }).__termpolis_on_render = onTerminalRender
+  ;(window as unknown as { __termpolis_on_write_parsed?: typeof onTerminalWriteParsed }).__termpolis_on_write_parsed = onTerminalWriteParsed
   // Read-only test inspection hook — used by e2e terminal tests.
   ;(window as unknown as { __termpolis_terminal_text?: typeof readTerminalText }).__termpolis_terminal_text =
     readTerminalText
