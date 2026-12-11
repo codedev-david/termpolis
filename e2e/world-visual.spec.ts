@@ -1678,22 +1678,42 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       await expect(card()).toBeVisible()
       await waitForRest(page) // the flight lands
       const hover = await aimAtABuilding(ids.filter((id) => id !== sel))
-      // Every hover the viewer names from the move on, a frame at a time (test-only log: a hover lost before the shot
-      // shows here with what took its place).
-      await page.evaluate(() => {
-        const w = window as unknown as { __termpolis_world: { hovered(): string | null }; __hoverLog?: string[] }
+      // Every hover the viewer names from the move on, a frame at a time, with the pick and the element at the aim point
+      // as they change and every pointer event the page sees (test-only log: a hover lost before the shot shows here
+      // with what took its place, and by which path).
+      await page.evaluate(({ x, y }) => {
+        const w = window as unknown as { __termpolis_world: Probe & { hovered(): string | null }; __hoverLog?: string[] }
         const log: string[] = []
         w.__hoverLog = log
         const t0 = performance.now()
-        let last: string | null | undefined
+        const ms = (): number => Math.round(performance.now() - t0)
+        const name = (el: EventTarget | Element | null): string => {
+          if (!(el instanceof Element)) return el ? 'window' : 'none'
+          const t = el.textContent && el.textContent.length < 30 ? ` "${el.textContent}"` : ''
+          return `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)}${t}`
+        }
+        let last: string | undefined
+        let lastPick: string | undefined
+        let lastEl: string | undefined
         const tick = (): void => {
-          if (w.__hoverLog !== log) return
-          const now = w.__termpolis_world.hovered()
-          if (now !== last) { log.push(`${Math.round(performance.now() - t0)}ms ${now}`); last = now }
+          if (w.__hoverLog !== log || log.length > 300) return
+          const now = `hovered ${w.__termpolis_world.hovered()}`
+          if (now !== last) { log.push(`${ms()}ms ${now}`); last = now }
+          const p = w.__termpolis_world.pickAt(x, y)
+          const pk = `pick ${p ? `${p.kind}:${p.id}` : 'none'}`
+          if (pk !== lastPick) { log.push(`${ms()}ms ${pk}`); lastPick = pk }
+          const el = `el ${name(document.elementFromPoint(x, y))}`
+          if (el !== lastEl) { log.push(`${ms()}ms ${el}`); lastEl = el }
           requestAnimationFrame(tick)
         }
+        const ev = (e: Event): void => {
+          if (w.__hoverLog !== log || log.length > 300) return
+          const pe = e as PointerEvent
+          log.push(`${ms()}ms ${e.type} ${name(e.target)} rel ${name(pe.relatedTarget)} at ${pe.clientX},${pe.clientY}`)
+        }
+        for (const t of ['pointerover', 'pointerout', 'pointerleave', 'pointerenter', 'pointermove']) window.addEventListener(t, ev, { capture: true })
         tick()
-      })
+      }, hover)
       await page.mouse.move(hover.x, hover.y)
       await expect.poll(() => page.evaluate(() => (window as unknown as { __termpolis_world: { hovered(): string | null } }).__termpolis_world.hovered()), { timeout: 10_000 }).toBe(hover.id)
       await waitForRest(page)
