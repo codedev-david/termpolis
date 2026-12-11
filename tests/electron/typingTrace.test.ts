@@ -861,6 +861,221 @@ describe('typingTrace: the real Node adapters', () => {
 })
 
 // ---------------------------------------------------------------------------------------------
+// OF-15: Node's histogram reset() zeroes its previous-tick marker, so a delay the histogram has not
+// yet RECORDED when the window closes is dropped for good. A block that ends with the 5 s close
+// running before the histogram's own timer (any JS timer due first puts it there) vanished from
+// every window. These run the REAL histogram on the real loop; only the 5 s interval is driven by hand.
+describe('typingTrace: a block right before the window close (OF-15)', () => {
+  const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+  const hold = (ms: number): void => { const until = Date.now() + ms; while (Date.now() < until) { /* hold the thread */ } }
+  function realRig(): { trace: ReturnType<typeof createTypingTrace>; tick: () => void } {
+    let onTick: (() => void) | null = null
+    const trace = createTypingTrace({
+      env: {},
+      setInterval: (fn) => { onTick = fn; return {} },
+      clearInterval: () => undefined,
+      readElu: () => null,
+      observeGc: () => null,
+      freemem: () => 0,
+      rss: () => 0,
+      heap: () => ({ used: 0, total: 0, limit: 0 }),
+      log: () => undefined,
+    })
+    trace.start()
+    return { trace, tick: () => onTick!() }
+  }
+
+  it('a block followed by the window close with NO loop turn in between still lands in a window', async () => {
+    const r = realRig()
+    try {
+      await pause(60)
+      r.tick() // a first window, closed on a quiet loop
+      await pause(60)
+      hold(300) // the thread is busy, and the close runs straight after it: the histogram's timer has not run yet
+      r.tick()
+      await pause(150)
+      const last = r.trace.snapshot().loopDelay.last
+      expect(last).not.toBeNull()
+      expect(last!.max).toBeGreaterThanOrEqual(250) // a lower bound only: the 300 ms block, less the period and jitter
+      expect(r.trace.snapshot().loopDelay.minute!.over250).toBe(1)
+    } finally { r.trace.stop() }
+  })
+
+  it('NO DOUBLE COUNT: the block shows in the window it ended in, and not again in the next one', async () => {
+    const r = realRig()
+    try {
+      await pause(60)
+      hold(300)
+      r.tick() // the close right after the block, as above
+      await pause(150)
+      expect(r.trace.snapshot().loopDelay.last!.max).toBeGreaterThanOrEqual(250)
+      r.tick() // the next window: a quiet loop since the last close
+      await pause(150)
+      const next = r.trace.snapshot().loopDelay
+      expect(next.last!.max).toBeLessThan(250)
+      expect(next.minute!.windows).toBe(2)
+      expect(next.minute!.over250).toBe(1) // one block, counted once
+    } finally { r.trace.stop() }
+  })
+})
+
+describe('typingTrace: settle() and the deferred close, edge by edge', () => {
+  /** A histogram whose count the test moves, and a hand-run timer queue for settle's polls. */
+  function settleRig(noCount = false) {
+    const h = { count: noCount ? undefined : 5, max: 0, enable: () => true, disable: () => true, reset: () => undefined, percentile: () => 0 }
+    let t = 0
+    const queue: Array<() => void> = []
+    const unrefs = { n: 0 }
+    const src = openLoopDelay({ monitorEventLoopDelay: () => h } as never, {
+      now: () => t,
+      setTimeout: (fn) => { queue.push(fn); return { unref: () => { unrefs.n++ } } },
+    })!
+    const run = (): void => { const fn = queue.shift(); fn?.() }
+    return { h, src, queue, run, unrefs, advance: (ms: number) => { t += ms } }
+  }
+
+  it('waits for the count to move past the close, then reads once', () => {
+    const r = settleRig()
+    const done = vi.fn()
+    r.src.settle!(done)
+    expect(done).not.toHaveBeenCalled()
+    expect(r.unrefs.n).toBe(1) // the poll never keeps the process alive
+    r.run() // a loop turn on which the histogram did not record
+    expect(done).not.toHaveBeenCalled()
+    r.h.count = 6
+    r.run()
+    expect(done).toHaveBeenCalledTimes(1)
+    expect(r.queue.length).toBe(0)
+  })
+
+  it('a histogram that never records is given up on only after 20 turns AND 100 ms', () => {
+    const r = settleRig()
+    const done = vi.fn()
+    r.src.settle!(done)
+    r.advance(1_000) // a block during the wait: the time is spent, the turns are not
+    for (let i = 0; i < 19; i++) r.run()
+    expect(done).not.toHaveBeenCalled()
+    r.run()
+    expect(done).toHaveBeenCalledTimes(1)
+    const r2 = settleRig()
+    const done2 = vi.fn()
+    r2.src.settle!(done2)
+    for (let i = 0; i < 25; i++) r2.run() // many turns, no time
+    expect(done2).not.toHaveBeenCalled()
+    r2.advance(100)
+    r2.run()
+    expect(done2).toHaveBeenCalledTimes(1)
+  })
+
+  it('a histogram with no count, or a stopped one, is read at once', () => {
+    const r = settleRig(true)
+    const done = vi.fn()
+    r.src.settle!(done)
+    expect(done).toHaveBeenCalledTimes(1)
+    expect(r.queue.length).toBe(0)
+    const s = settleRig()
+    s.src.stop()
+    s.src.settle!(done)
+    expect(done).toHaveBeenCalledTimes(2)
+  })
+
+  it('stop() during the wait ends it on the next turn, and a count that throws ends it too', () => {
+    const r = settleRig()
+    const done = vi.fn()
+    r.src.settle!(done)
+    r.src.stop()
+    r.run()
+    expect(done).toHaveBeenCalledTimes(1)
+    const b = settleRig()
+    b.src.settle!(done)
+    Object.defineProperty(b.h, 'count', { get: () => { throw new Error('gone') } })
+    b.run()
+    expect(done).toHaveBeenCalledTimes(2)
+  })
+
+  it('a timer handle without unref, or whose unref throws, is fine', () => {
+    const h = { count: 1, max: 0, enable: () => true, disable: () => true, reset: () => undefined, percentile: () => 0 }
+    const queue: Array<() => void> = []
+    const src = openLoopDelay({ monitorEventLoopDelay: () => h } as never, {
+      now: () => 0,
+      setTimeout: (fn) => { queue.push(fn); return queue.length === 1 ? null : { unref: () => { throw new Error('x') } } },
+    })!
+    const done = vi.fn()
+    src.settle!(done)
+    queue.shift()!()
+    h.count = 2
+    queue.shift()!()
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  it('a timer that cannot be re-armed mid-wait ends the wait instead of throwing out of the poll', () => {
+    const h = { count: 1, max: 0, enable: () => true, disable: () => true, reset: () => undefined, percentile: () => 0 }
+    const queue: Array<() => void> = []
+    let armed = 0
+    const src = openLoopDelay({ monitorEventLoopDelay: () => h } as never, {
+      now: () => 0,
+      setTimeout: (fn) => { if (armed++ > 0) throw new Error('no timers'); queue.push(fn); return null },
+    })!
+    const done = vi.fn()
+    src.settle!(done)
+    expect(() => queue.shift()!()).not.toThrow()
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  /** The trace around a source whose settle the test completes by hand. */
+  function deferredRig(settle: (done: () => void) => void) {
+    let onTick: (() => void) | null = null
+    const reads = { n: 0 }
+    const src: LoopDelaySource = {
+      readAndReset: () => { reads.n++; return { count: 1, p50: 0, p99: 0, max: 0 } },
+      settle,
+      stop: () => undefined,
+    }
+    const trace = createTypingTrace({
+      env: {}, now: () => 0, setInterval: (fn) => { onTick = fn; return {} }, clearInterval: () => undefined,
+      openLoopDelay: () => src, readElu: () => null, observeGc: () => null, log: () => undefined,
+      freemem: () => 0, rss: () => 0, heap: () => ({ used: 0, total: 0, limit: 0 }),
+    })
+    trace.start()
+    return { trace, reads, tick: () => onTick!() }
+  }
+
+  it('a tick while a close is settling is dropped: one window, read once', () => {
+    const pending: Array<() => void> = []
+    const r = deferredRig((done) => { pending.push(done) })
+    r.tick()
+    r.tick() // the close before it is still waiting
+    expect(pending.length).toBe(1)
+    expect(r.reads.n).toBe(0)
+    pending[0]()
+    pending[0]() // a second call of the same done is a no-op
+    expect(r.reads.n).toBe(1)
+    expect(r.trace.snapshot().sampler.ticks).toBe(1)
+    r.tick() // and the next tick settles afresh
+    expect(pending.length).toBe(2)
+  })
+
+  it('stop() while a close is settling: the late done closes nothing', () => {
+    const pending: Array<() => void> = []
+    const r = deferredRig((done) => { pending.push(done) })
+    r.tick()
+    r.trace.stop()
+    pending[0]()
+    expect(r.reads.n).toBe(0)
+    expect(r.trace.snapshot().sampler.ticks).toBe(0)
+  })
+
+  it('a settle that throws closes the window at once, and only once', () => {
+    const r = deferredRig(() => { throw new Error('broken') })
+    r.tick()
+    expect(r.reads.n).toBe(1)
+    const r2 = deferredRig((done) => { done(); throw new Error('after done') })
+    r2.tick()
+    expect(r2.reads.n).toBe(1)
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
 describe('typingTrace: the module-level entry points index.ts calls', () => {
   it('start, wrap, time, snapshot and stop work on the shared instance', async () => {
     startTypingTrace()
@@ -888,14 +1103,18 @@ describe('typingTrace: the module-level entry points index.ts calls', () => {
 
 // ---------------------------------------------------------------------------------------------
 describe('typingTrace: the defaults and the edges', () => {
-  it('opens the real sensors and logs through console.info when only the timers are faked', () => {
+  it('opens the real sensors and logs through console.info when only the timers are faked', async () => {
     const clock = new FakeClock()
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
     try {
       const trace = createTypingTrace({ env: {}, setInterval: clock.setInterval, clearInterval: clock.clearInterval })
       trace.start()
       trace.traceTerminalWrite((_e: unknown, _p: unknown) => undefined)({}, { id: 't1', data: 'x' })
-      clock.advance(60_000)
+      // Each 5 s close waits for the REAL histogram to record past it (OF-15), so the loop gets its turns in between.
+      for (let w = 1; w <= 12; w++) {
+        clock.advance(5_000)
+        await vi.waitFor(() => expect(trace.snapshot().sampler.ticks).toBe(w), { timeout: 2_000, interval: 5 })
+      }
       const s = trace.snapshot()
       const m = s.memory!
       expect(m.rssMB).toBeGreaterThan(10) // a real Node process is more than 10 MB
