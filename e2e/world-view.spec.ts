@@ -32,7 +32,11 @@ import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal,
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { of24LoadWanted, startOf24Load, type Of24Load } from './helpers/of24load'
-import { quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceLine, QUIESCE_TARGET, SETTLE_WAIT_MS, type WorkerSample } from './helpers/of24quiesce'
+import { execFile } from 'child_process'
+import {
+  quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceLine, appTree, treeOf, startPsSamples, QUIESCE_TARGET, SETTLE_WAIT_MS,
+  type WorkerSample, type PsSampler, type CpuRow,
+} from './helpers/of24quiesce'
 
 attachRendererLogOnFailure()
 
@@ -389,6 +393,25 @@ test.describe.serial('Lumopolis in the real app', () => {
       visible[visible.length - 1]?.focus()
     })
     await until('the terminal to have focus', () => page.evaluate(() => !!document.activeElement?.classList.contains('xterm-helper-textarea')))
+    // OF-24 quiesce (LEAD 12-11): the terminal's shell and everything under it are the app. Its pid comes from the
+    // shell itself (`$$`, typed into the pane and read off the terminal's text); the typed letters are then dropped
+    // from the echo record, which counts only what is typed from here on.
+    let shellPid = 0
+    if (quiesce) {
+      await page.keyboard.type('echo QPID$$QPID', { delay: KEY_GAP_MS })
+      await page.keyboard.press('Enter')
+      await until('the shell to print its pid', async () => {
+        shellPid = Number(/QPID(\d+)QPID/.exec(await page.evaluate(() => (window as unknown as Hooks).__termpolis_terminal_text?.() ?? ''))?.[1] ?? 0)
+        return shellPid > 0
+      })
+      await page.evaluate(() => {
+        const e = (window as unknown as { __echo: { down: number[]; echo: number[]; lineBase: number; lineKeys: string } }).__echo
+        e.down.length = 0
+        e.echo.length = 0
+        e.lineBase = 0
+        e.lineKeys = ''
+      })
+    }
     let prompt = ''
     await until('a settled prompt', async () => {
       const now = (await cursorLine()).trim()
@@ -502,7 +525,8 @@ test.describe.serial('Lumopolis in the real app', () => {
         const total = now[1] - prevTicks[1]
         const machine = os && total > 0 ? 100 * (1 - (now[0] - prevTicks[0]) / total) * os.cpus().length : -1
         prevTicks = now
-        s.cpu.push({ t: clock(), p: [...eapp.getAppMetrics().map((m) => ({ k: m.name ? `${m.type}:${m.name}` : m.type, c: m.cpu.percentCPUUsage })), { k: 'machine', c: machine }] })
+        const metrics = eapp.getAppMetrics()
+        s.cpu.push({ t: clock(), e: metrics.map((m) => m.pid), p: [...metrics.map((m) => ({ k: m.name ? `${m.type}:${m.name}` : m.type, c: m.cpu.percentCPUUsage })), { k: 'machine', c: machine }] })
       }, 250)
       s.stop = () => { clearInterval(lagTimer); clearInterval(cpuTimer); ipcMain.removeListener('terminal:write', onWrite); wc.send = send }
     })
@@ -510,11 +534,22 @@ test.describe.serial('Lumopolis in the real app', () => {
     // With the quiesce on, the worker's own CPU (cumulative, epoch ms as main stamps them) is sampled too, so
     // outside load is the machine minus Electron minus this worker. Then Q1: wait up to 20 s for outside load to
     // settle; printed, never scored, and the compiles start either way.
+    // The app tree (the shell and its descendants, anything main or the pty host started) comes from ps every 500 ms,
+    // only on the macOS CI runner (never on a developer's machine: a forced local run gets a canned answer). ps's own
+    // wall time is booked as the worker's.
+    const mainPid = app.process().pid ?? 0
+    const roots = [mainPid, shellPid].filter((x) => x > 0)
+    const realPs = process.platform === 'darwin' && !!process.env.CI
+    let ps: PsSampler | null = null
     const worker: WorkerSample[] = []
-    const workerCpu = (): void => { const u = process.cpuUsage(); worker.push([performance.timeOrigin + performance.now(), u.user + u.system]) }
+    const workerCpu = (): void => { const u = process.cpuUsage(); worker.push([performance.timeOrigin + performance.now(), u.user + u.system + (ps?.spentUs() ?? 0)]) }
+    const treeFor = (rows: CpuRow[]) => appTree(ps?.samples ?? [], roots, new Set(rows.flatMap((x) => x.e ?? [])))
     let workerTimer: ReturnType<typeof setInterval> | undefined
     let settled = 'not run'
     if (quiesce) {
+      ps = startPsSamples(realPs
+        ? () => new Promise<string>((res, rej) => execFile('ps', ['-S', '-A', '-o', 'pid=,ppid=,time='], { timeout: 5_000 }, (e, out) => (e ? rej(e) : res(out))))
+        : async () => `${mainPid} 1 0:00.00\n${shellPid} ${mainPid} 0:00.00\n`)
       workerCpu()
       workerTimer = setInterval(workerCpu, 250)
       workerTimer.unref()
@@ -523,8 +558,8 @@ test.describe.serial('Lumopolis in the real app', () => {
       let at: number | null = null
       while (at === null && Date.now() < q1End) {
         await page.waitForTimeout(500)
-        const rows = await app.evaluate(() => (globalThis as unknown as { __mainDiag: { cpu: { t: number; p: { k: string; c: number }[] }[] } }).__mainDiag.cpu)
-        at = settledAt(outsideSeries(rows.filter((x) => x.t > q1Start), worker))
+        const rows = await app.evaluate(() => (globalThis as unknown as { __mainDiag: { cpu: CpuRow[] } }).__mainDiag.cpu)
+        at = settledAt(outsideSeries(rows.filter((x) => x.t > q1Start), worker, treeFor(rows)))
       }
       settled = at === null ? `timed out after ${SETTLE_WAIT_MS / 1000} s` : `settled after ${((at - q1Start) / 1000).toFixed(1)} s`
       console.log(`[typing while compiling, settle] Q1 ${settled}`)
@@ -582,7 +617,7 @@ test.describe.serial('Lumopolis in the real app', () => {
       s.stop()
       return { lag: s.lag, cpu: s.cpu, writes: s.writes, out: s.out }
     })
-    if (workerTimer) { clearInterval(workerTimer); workerCpu() }
+    if (workerTimer) { clearInterval(workerTimer); await ps?.stop(); workerCpu() }
     const pageDiag = await page.evaluate(() => {
       const s = (window as unknown as { __pageDiag: { lag: number[][]; long: number[][]; frames: { t: number; d: number; render: number; blocking: number; scripts: [string, number][] }[]; raf: number[][]; stop: () => void } }).__pageDiag
       s.stop()
@@ -689,9 +724,23 @@ test.describe.serial('Lumopolis in the real app', () => {
       return
     }
     // The quiesce: the summary above is always the unfiltered one; this line says what was set aside and what is asserted.
-    const judged = judgeKeys(during.map((x) => ({ D: origin + x.d, ms: x.ms })), outsideSeries(diag.cpu, worker))
+    const tree = treeFor(diag.cpu)
+    const judged = judgeKeys(during.map((x) => ({ D: origin + x.d, ms: x.ms })), outsideSeries(diag.cpu, worker, tree))
     const qLine = quiesceLine(judged, { settled })
     console.log(qLine)
+    // What the app tree held: the shell's pid and whether ps placed it under main, how many processes beside Electron's
+    // the tree had, their CPU during the compiles, and what the ps calls took.
+    const smp = ps?.samples ?? []
+    const electronPids = new Set(diag.cpu.flatMap((x) => x.e ?? []))
+    const beside = new Set(smp.flatMap((x) => [...treeOf(x.procs, roots)].filter((pid) => !electronPids.has(pid))))
+    const underMain = smp.length > 0 && treeOf(smp[0].procs, [mainPid]).has(shellPid)
+    const inRuns = r.runs.map((x) => [origin + x.start, origin + x.end])
+    const cum = tree.outsideElectron
+    const at = (t: number): number => { let v = 0; for (const [tt, c] of cum) if (tt <= t) v = c; return v }
+    const treePct = inRuns.reduce((a, [x, y]) => a + (at(y) - at(x)), 0) / Math.max(1, inRuns.reduce((a, [x, y]) => a + (y - x), 0)) / 10
+    const walls = (ps?.walls ?? []).slice().sort((x, y) => x - y)
+    console.log(`[typing while compiling, quiesce tree] shell pid ${shellPid} (from $$; under main in ps: ${underMain ? 'yes' : 'no'}); ps ${realPs ? 'real' : 'CANNED (not macOS CI)'}: ${smp.length} samples, ` +
+      `median call ${walls.length ? walls[Math.floor(walls.length / 2)].toFixed(0) : 'n/a'} ms (booked as the worker's); app processes beside Electron's: ${beside.size}; their CPU during the compiles ${treePct.toFixed(1)}% of a core`)
     expect(judged.asserted, `p95 keystroke echo over budget: ${summary}; ${qLine}`).toBeLessThan(P95_BUDGET_MS)
   })
 
