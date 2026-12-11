@@ -8,11 +8,14 @@
  * test releases it, on SwiftShader as webgl-contexts.spec.ts launches), with scrollback in the pane and output streaming
  * into it while the renderer is swapped, and checks what a unit test cannot: the scrollback is kept line for line, the
  * pane ends on the WebGL canvas with one context and no loss (no swap loop), no frame shows the pane blank, and typing
- * still echoes.
+ * still echoes. The blank watch counts a live attached canvas as drawn, so the swap is also checked in PIXELS: the pane is
+ * shot every ~50 ms from the release until 1 s after its canvas attaches, and every shot must show the text (at least
+ * half the median text pixels of the shots before the release), so a canvas attached but not yet painted fails.
  */
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'fs'
 import path from 'path'
+import { PNG } from 'pngjs'
 import { HOLD_LOAD_ENV, dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, firstWindowWithInitScripts, quitApp } from './helpers/launch'
 import {
   CONTEXT_RECORD_SCRIPT, GPU_SPOOF_LATE_SCRIPT, glPanes, probeWorkers, readContexts, releaseLateAnswer, startBlankWatch, stopBlankWatch,
@@ -90,6 +93,40 @@ async function held(page: Page): Promise<string[] | null> {
   return page.evaluate(() => (window as unknown as { __termpolis_webgl?: () => { held: string[] } }).__termpolis_webgl?.()?.held ?? null)
 }
 
+/** The pane's screen area on the page, shot with page.screenshot (no waiting for the element to be still). */
+async function screenBox(page: Page, id: string): Promise<{ x: number; y: number; width: number; height: number }> {
+  const box = await page.locator(`[data-terminal-id="${id}"] .xterm-screen`).first().boundingBox()
+  if (!box) throw new Error(`pane ${id} has no screen box`)
+  return { x: Math.ceil(box.x), y: Math.ceil(box.y), width: Math.floor(box.width), height: Math.floor(box.height) }
+}
+
+/**
+ * Text pixels in a shot: pixels away from its background, the shot's most common colour (a terminal screen is mostly
+ * background). A canvas attached but not painted shows the background alone, and counts (nearly) none.
+ */
+function textPixels(png: Buffer): number {
+  const img = PNG.sync.read(png)
+  const counts = new Map<number, number>()
+  for (let i = 0; i < img.data.length; i += 4) {
+    const key = (img.data[i] << 16) | (img.data[i + 1] << 8) | img.data[i + 2]
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  let bg = 0
+  let most = -1
+  for (const [key, n] of counts) if (n > most) { most = n; bg = key }
+  const [br, bgG, bb] = [(bg >> 16) & 255, (bg >> 8) & 255, bg & 255]
+  let text = 0
+  for (let i = 0; i < img.data.length; i += 4) {
+    if (Math.abs(img.data[i] - br) + Math.abs(img.data[i + 1] - bgG) + Math.abs(img.data[i + 2] - bb) > 60) text++
+  }
+  return text
+}
+
+function median(xs: number[]): number {
+  const sorted = [...xs].sort((a, b) => a - b)
+  return sorted[Math.floor(sorted.length / 2)]
+}
+
 async function run(page: Page, line: string): Promise<void> {
   await page.keyboard.type(line, { delay: 10 })
   await page.keyboard.press('Enter')
@@ -134,12 +171,41 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
     await run(page, STREAM)
     await expect.poll(async () => (await terminalLines(page, id)).some((l) => /^st_\d+$/.test(l.trim())), { message: 'the stream is running', timeout: 30_000 }).toBe(true)
     await page.waitForTimeout(1000)
+    // The text pixels of the pane on the DOM, streaming: the baseline every shot through the swap is held to.
+    const clip = await screenBox(page, id)
+    const baseline: number[] = []
+    for (let i = 0; i < 10; i++) {
+      baseline.push(textPixels(await page.screenshot({ clip })))
+      await page.waitForTimeout(50)
+    }
+    const floor = median(baseline) / 2
+    console.log(`text pixels before the release: ${baseline.join(' ')} (floor ${floor})`)
+    expect(median(baseline), 'the pane shows text before the release').toBeGreaterThan(0)
+
     const before = await terminalLines(page, id)
     await startBlankWatch(page, [id])
     const late = await releaseLateAnswer(page)
     expect(late.held, 'one probe worker was held past the deadline').toBe(1)
 
+    // Shot every ~50 ms from the release until 1 s after the canvas attaches (20 s at most, when it never does).
+    const released = Date.now()
+    const shots: { ms: number; text: number; gl: boolean }[] = []
+    let attachedAt: number | null = null
+    while (Date.now() - released < 20_000 && (attachedAt === null || Date.now() - attachedAt < 1000)) {
+      const started = Date.now()
+      const gl = (await glPanes(page)).includes(id)
+      const text = textPixels(await page.screenshot({ clip }))
+      if (gl && attachedAt === null) attachedAt = started
+      shots.push({ ms: started - released, text, gl })
+      const wait = 50 - (Date.now() - started)
+      if (wait > 0) await page.waitForTimeout(wait)
+    }
+    console.log(`shots through the swap (ms:text:gl): ${shots.map((x) => `${x.ms}:${x.text}:${x.gl ? 1 : 0}`).join(' ')}`)
+
     await expect.poll(() => glPanes(page), { message: 'the pane moves to the WebGL canvas', timeout: 20_000 }).toContain(id)
+    expect(shots.filter((x) => x.gl).length, 'shots were taken with the canvas attached').toBeGreaterThan(5)
+    const dark = shots.filter((x) => x.text < floor)
+    expect(dark, `every shot through the swap shows the text (at least ${floor} text pixels)`).toEqual([])
     expect(notes.some((n) => n.includes('answered after the 3000 ms deadline')), 'the app logs the late upgrade').toBe(true)
     await expect.poll(() => terminalText(page, id), { message: 'the stream ends', timeout: 60_000 }).toContain('st_end_42')
     const watch = await stopBlankWatch(page)
