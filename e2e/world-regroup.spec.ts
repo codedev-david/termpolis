@@ -13,10 +13,11 @@
  *   3. leaves typing quick: keystroke echo p95 under 50 ms over the keys pressed while post-passes run (test 5 of
  *      world-view.spec.ts, measured here between each world's first save and its regrouped save).
  *
- * The fixture (regroupFiles) is a project whose first map the full solve changes: 121 files in three folders under
- * src, d0 holding 42 (a third of them in an inner folder), d1 28 and d2 50. Found by a search over generated projects
- * (seed 14) with group.ts and refine.ts as they are: the full solve takes three of d0's buildings away and adds three
- * new ones; d1 and d2 stay as they are. The spec never names those ids: it reads which buildings went and which came
+ * The fixture (regroupFiles, helpers/regroupFixtures.ts) is a project whose first map the full solve changes: 121 files
+ * in three folders under src, d0 holding 42 (a third of them in an inner folder), d1 28 and d2 50. Found by a search
+ * over generated projects (seed 14) with group.ts and refine.ts as they are, and held to it by
+ * tests/electron/ls11Fixtures.test.ts: the full solve takes three of d0's buildings away and adds three new ones; d1
+ * and d2 stay as they are. The spec never names those ids: it reads which buildings went and which came
  * from the worlds before and after the push. Each test maps a new copy of the project, as one post-pass runs per
  * structure in a world host's life.
  *
@@ -36,6 +37,7 @@ import { createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType,
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/launch'
 import { waitForWorldDrawn } from './helpers/worldWait'
+import { regroupFiles } from './helpers/regroupFixtures'
 
 /** How far the camera may drift (world units, on each coordinate of its position and target) and still count as still. */
 const EPSILON = 1e-3
@@ -59,15 +61,6 @@ const MARGIN_COLS = 10
 const TYPING_PROJECTS = 8
 /** The longest a post-pass may take after its world's first save before test 3 counts it as failed. */
 const PASS_TIMEOUT_MS = 30_000
-
-/** The fixture: see the header. Every file is a one-line module with no imports. */
-function regroupFiles(): Record<string, string> {
-  const files: Record<string, string> = { 'package.json': JSON.stringify({ name: 'regroup', version: '1.0.0' }) }
-  ;[42, 28, 50].forEach((n, d) => {
-    for (let i = 0; i < n; i++) files[`src/d${d}/${i % 3 === 0 ? 'inner/' : ''}f${i}.ts`] = `export const v${i} = ${i}\n`
-  })
-  return files
-}
 
 interface Part { id: string; members: string[]; districtId: string }
 interface Doc { projectKey: string; generatedAt: number; buildings: Part[] }
