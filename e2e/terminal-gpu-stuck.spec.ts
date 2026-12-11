@@ -109,6 +109,8 @@ type Echo = {
   /** OF49-L0: each write of a terminal's rows by the DOM renderer: when, and the text up to the cursor then (null when
    *  that terminal sat in the parking div, display:none). Matched to the keys only after the burst. */
   draws: Array<[number, string | null]>; mo?: MutationObserver
+  /** OF49-L0 (descriptive): the observer's callbacks from the first keydown to the end, and their summed time. */
+  moN: number; moMs: number
 }
 type EchoWin = Win & {
   __typeEcho?: Echo; __termpolis_terminal_lines?: () => string[]
@@ -216,19 +218,25 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
   await page.evaluate(([win32, names]) => {
     const w = window as unknown as EchoWin
-    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false, draws: [] }
+    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false, draws: [], moN: 0, moMs: 0 }
     w.__typeEcho = s
     // OF49-L0 (LEAD condition 1): each write of a terminal's rows by the DOM renderer only pushes its time and the text up
     // to the cursor then (a read of xterm's buffer, as the poll makes; no layout: whether the pane is parked is read from
     // the DOM, the parking div being main's only hidden slot). No matching, no measure, no logging during the burst.
+    // Its own load is logged (LEAD): each callback from the first keydown on adds 1 and its duration to two counters.
     s.mo = new MutationObserver((recs) => {
       if (s.done) return
-      for (const m of recs) {
-        const el = m.target instanceof Element ? m.target : m.target.parentElement
-        if (!el?.closest('.xterm-rows')) continue
-        const parked = el.closest('[data-terminal-parking]') !== null || !el.isConnected
-        s.draws.push([performance.now(), parked ? null : (w.__termpolis_cursor_prefix?.() ?? null)])
-        return
+      const c0 = performance.now()
+      try {
+        for (const m of recs) {
+          const el = m.target instanceof Element ? m.target : m.target.parentElement
+          if (!el?.closest('.xterm-rows')) continue
+          const parked = el.closest('[data-terminal-parking]') !== null || !el.isConnected
+          s.draws.push([performance.now(), parked ? null : (w.__termpolis_cursor_prefix?.() ?? null)])
+          return
+        }
+      } finally {
+        if (s.down.length > 0) { s.moN++; s.moMs += performance.now() - c0 }
       }
     })
     s.mo.observe(document.body, { childList: true, subtree: true, characterData: true })
@@ -314,7 +322,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     }
     drawn.forEach((t, i) => { if (t !== null && i < names.length) performance.measure(names[i], { start: s.down[i], end: t }) })
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
-    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0, drawn, draws: s.draws.length, origin: performance.timeOrigin }
+    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0, drawn, draws: s.draws.length, moN: s.moN, moMs: s.moMs, origin: performance.timeOrigin }
   }, [[...KEYS].map((_, i) => keyMeasure(marker, i))] as const)
   {
     // OF49-L0 (diag, never lands): the frames' reports are written once each frame is presented, so the trace runs on a
@@ -379,7 +387,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       v: 1, marker, renderer: await page.evaluate(() => (document.querySelector('.xterm .xterm-screen canvas') ? 'webgl' : 'dom')),
       wrapped: m?.wrapped ?? null, inRecs: m?.inp.length ?? null, outRecs: m?.out.length ?? null, dataLoss, pid: pk.pid, frames: pk.frames, named: pk.named,
       mainIn: fromDown(inAt), mainOut: m ? fromDown(firstSeen(m.out)) : null,
-      clock, draws: r.draws,
+      clock, draws: r.draws, observer: { callbacks: r.moN, ms: Math.round(r.moMs * 100) / 100 },
       drawn: r.down.map((d, i) => r1(r.drawn[i] === null ? null : (r.drawn[i] as number) - d)),
       sent: pk.submitted, presented: pk.painted, poll: r.down.map((d, i) => r1(r.echo[i] - d)),
       trace: path.relative(process.cwd(), f),
