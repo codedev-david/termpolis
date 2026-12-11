@@ -59,7 +59,6 @@ import { setWorkerSpawner, runAsBackgroundEmbeds } from './localEmbedder'
 import { createWorkerTransport } from './embedWorker'
 import { offMainFiles } from './offMainFiles'
 import { of25Wrap, of25Now, of25Stamps } from './of25Stamp'
-import { performance as nodePerf } from 'perf_hooks'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
 // Discriminated on `kind` rather than "the first message is init, the rest are calls" — an ordering
@@ -498,7 +497,7 @@ export function handleInit(msg: HostInitMsg): HostResponse {
  *  fns running at each sample, and the named spans (of25Stamp). Main asks for it with { kind: 'of25dump' }. */
 const of25 = {
   msgs: [] as [string, string, string, number, number, number][],
-  cpu: [] as [number, number, number, string][],
+  cpu: [] as [number, number, number, string, number, number][],
   entered: new Map<number, number>(),
   live: new Map<number, string>(),
 }
@@ -605,17 +604,43 @@ if (parentPort) {
   })
   {
     // OF25-DIAG (never lands): the host's own CPU and event-loop use, 100 ms apart, for its first 20 s.
+    // The event-loop reading is NOT performance.eventLoopUtilization(): Electron runs Node's loop inside its own message
+    // loop and never marks Node's loop start (performance.nodeTiming.loopStart stays -1), so that call answers
+    // { idle: 0, active: 0, utilization: 0 } in main and in a utility process alike (measured on Electron 30 locally; the
+    // DIAG-FIX2 run on Electron 43 read 0 in all 1743 samples). Instead: (1) this thread's own CPU, process.threadCpuUsage()
+    // where Node has it (23.9+; -1 where it does not), and (2) a timer probe: a 5 ms timer chain whose every gap past the
+    // timer floor (the 25th percentile of its last 64 gaps) is time the loop could not run a callback. Checked locally in a
+    // utility process: idle 1-5 %, a 50 ms block per 100 ms 33-48 %, 90 ms 67-72 % on Windows, where the 15.6 ms floor
+    // takes up to one floor off each block; on Linux the floor is about 5 ms.
+    // Tuple: [t, process CPU %, this thread's CPU % or -1, live calls, loop blocked %, longest probe gap ms].
+    const threadCpu = (process as unknown as { threadCpuUsage?: (p?: NodeJS.CpuUsage) => NodeJS.CpuUsage }).threadCpuUsage
+    const ring: number[] = []
+    let floor = 5, blocked = 0, maxGap = 0, lastTick = of25Now(), probeOn = true
+    const tick = (): void => {
+      if (!probeOn) return
+      const t = of25Now(), gap = t - lastTick
+      lastTick = t
+      ring.push(gap); if (ring.length > 64) ring.shift()
+      if (ring.length >= 8) { const sorted = ring.slice().sort((a, b) => a - b); floor = sorted[Math.floor(sorted.length / 4)] }
+      if (gap > maxGap) maxGap = gap
+      blocked += Math.max(0, gap - floor)
+      setTimeout(tick, 5).unref?.()
+    }
+    setTimeout(tick, 5).unref?.()
     let lastCpu = process.cpuUsage()
-    let lastElu = nodePerf.eventLoopUtilization()
+    let lastThread = threadCpu ? threadCpu.call(process) : null
     let lastT = of25Now()
     const born = lastT
     const timer = setInterval(() => {
       const t = of25Now()
       const c = process.cpuUsage(lastCpu)
-      const e = nodePerf.eventLoopUtilization(lastElu)
-      of25.cpu.push([t, Math.round(((c.user + c.system) / 10) / (t - lastT)), Math.round(e.utilization * 100), [...of25.live.values()].join('|')])
-      lastCpu = process.cpuUsage(); lastElu = nodePerf.eventLoopUtilization(); lastT = t
-      if (t - born > 20_000) clearInterval(timer)
+      const th = threadCpu && lastThread ? threadCpu.call(process, lastThread) : null
+      const open = Math.max(0, t - lastTick - floor)
+      of25.cpu.push([t, Math.round(((c.user + c.system) / 10) / (t - lastT)), th ? Math.round(((th.user + th.system) / 10) / (t - lastT)) : -1,
+        [...of25.live.values()].join('|'), Math.round((100 * (blocked + open)) / (t - lastT)), Math.round(Math.max(maxGap, t - lastTick))])
+      blocked = -open; maxGap = 0
+      lastCpu = process.cpuUsage(); lastThread = threadCpu ? threadCpu.call(process) : null; lastT = t
+      if (t - born > 20_000) { clearInterval(timer); probeOn = false }
     }, 100)
     timer.unref?.()
   }
