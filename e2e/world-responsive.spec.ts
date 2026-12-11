@@ -41,7 +41,7 @@ import { uiScale } from '../src/shared/world/uiScale'
 import { BUFFER_FIT_MEASURE, RESIZE_MEASURE } from '../src/renderer/src/world/engine/bufferFit'
 import { SOFTWARE_LOOP_PROBE_MS } from '../src/renderer/src/world/engine/viewMath'
 import { DRAG_TRACE, dragVerdict, fitsNamed, pageMeasure, widestGap, type OwnTime, type TraceEvent } from './helpers/dragTrace'
-import { cornerBackground, cornerPatchPixels, cornerVerdict, COVER_DILATE_PX, coverageBuffer, coverageMask, drawnBackground, hexRgb, maskPng, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics, WHITE_MIN, type Coverage } from './worldPixels'
+import { BACKDROP_SENTINEL, cornerBackground, cornerPatchPixels, cornerVerdict, pixelsOf, COVER_DILATE_PX, coverageBuffer, coverageMask, drawnBackground, hexRgb, maskPng, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics, WHITE_MIN, type Coverage } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
 import { waitForPaint } from './helpers/worldWait'
@@ -1464,8 +1464,11 @@ test.describe.serial('Lumopolis at every screen size', () => {
       expect(canvasBox?.width, `the canvas at ${v.name} is the default pane's width, ${PAINTED_PANE_PX[v.name]} px (pre-registered)`).toBe(PAINTED_PANE_PX[v.name])
       const bg = await host.evaluate((el) => getComputedStyle(el).getPropertyValue('--world-bg').trim())
       expect(bg, `the canvas host carries the theme background at ${v.name}`).toMatch(/^#[0-9a-f]{6}$/i)
+      // LEAD ruling 12-11 (P1): behind the canvas, for these shots, a sentinel backdrop no drawn pixel can equal (the
+      // canvas host's and the canvas's own CSS background), so 'showing through' is never a drawn pixel of the theme's colour.
       const style = await page.addStyleTag({
-        content: '.lw-labels, [data-testid="world-stage"] > :not([data-testid="world-canvas-host"]) { visibility: hidden !important }',
+        content: '.lw-labels, [data-testid="world-stage"] > :not([data-testid="world-canvas-host"]) { visibility: hidden !important }'
+          + ` [data-testid="world-canvas-host"], [data-testid="world-canvas-host"] canvas { background: ${BACKDROP_SENTINEL} !important }`,
       })
       // LEAD ruling 12-11 (2), the Windows frame diagnostic (pre-registered; TEST ONLY, logging only, no assertion): each
       // drawn frame's page time (a passive animation-frame watcher of drawn().frames, which draws nothing), each bloom and
@@ -1614,17 +1617,21 @@ test.describe.serial('Lumopolis at every screen size', () => {
       expect(release!.moved, `the release's frame at ${v.name} ${release!.paced ? 'was held by the software pace: the clock stands' : 'was not paced: the clock moves'}`).toBe(!release!.paced)
       if (!release!.paced) freeReleases++
       const [one, two, three] = shots
-      // Shot 1, the shipped frame: lit, not whited out, its corner patches neither white nor the page's backdrop.
+      // LEAD ruling 12-11 (P1), first: no pixel of any shot is the sentinel backdrop behind the canvas (a canvas, or a part
+      // of one, that draws nothing opaque there). It replaces the corner patches' exact match of the theme's background.
+      const sentinel = hexRgb(BACKDROP_SENTINEL)
+      for (const [i, shot] of shots.entries()) {
+        const through = pixelsOf(shot, sentinel)
+        softly(through.count, `shot ${i + 1} at ${v.name}: no pixel the sentinel backdrop ${BACKDROP_SENTINEL} showing through the canvas (${through.at.map((p) => p.join(',')).join(' / ')})`).toBe(0)
+      }
+      // Shot 1, the shipped frame: lit, not whited out, its corner patches not white.
       const m = pngMetrics(one)
       const why = m.lit > MIN_LIT_FRACTION ? '' : ` (${await mapCanvasState()})`
       softly(m.lit, `the city is drawn at ${v.name}: ${(m.lit * 100).toFixed(2)}% lit${why}`).toBeGreaterThan(MIN_LIT_FRACTION)
       softly(m.white, `the canvas is not whited out at ${v.name}: ${(m.white * 100).toFixed(3)}% white`).toBeLessThan(MAX_WHITE_FRACTION)
-      const css = hexRgb(bg)
       for (const [i, patch] of cornerPatchPixels(one).entries()) {
         const white = patch.filter((c) => Math.min(...c) >= WHITE_MIN)
-        const through = patch.filter((c) => c.every((x, k) => x === css[k]))
         softly(white.length, `corner patch ${i} at ${v.name}: no pixel white (min channel ${WHITE_MIN} or more; ${white.slice(0, 3).map((c) => c.join(',')).join(' / ')})`).toBe(0)
-        softly(through.length, `corner patch ${i} at ${v.name}: no pixel the page's backdrop ${bg} showing through the canvas`).toBe(0)
       }
       // Shot 2 (no bloom): the background nearest each corner that the geometry leaves empty.
       const h1 = pixelsHash(one), h2 = pixelsHash(two), h3 = pixelsHash(three)

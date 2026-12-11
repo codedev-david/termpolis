@@ -3,6 +3,7 @@ import { PNG } from 'pngjs'
 import {
   BACKGROUND_CAP, BACKGROUND_MIN, CORNER_MAX_LEVELS, COVER_DILATE_PX,
   coverageBuffer, coverageMask, maskPng, backgroundNearCorners, cornerVerdict, cornerBackground, cornerPatchPixels, excludedShare,
+  BACKDROP_SENTINEL, hexRgb, pixelsOf,
   type Coverage, type CornerBackground,
 } from '../../e2e/worldPixels'
 
@@ -217,5 +218,23 @@ describe('cornerPatchPixels', () => {
     expect(patches.map((p) => p.length)).toEqual([16, 16, 16, 16])
     expect(patches[3][15]).toEqual([255, 1, 2])
     expect(patches[2][12]).toEqual([3, 4, 5])
+  })
+})
+
+// LEAD ruling 12-11 (P1): 'showing through' is judged against a sentinel backdrop put behind the canvas for the painted
+// shots, a colour no drawn pixel can equal, never the theme's own background (which the scene can draw: macOS
+// 48800056085, one drawn pixel exactly #010409).
+describe('pixelsOf', () => {
+  it('counts every pixel of exactly one colour, the first few at [x, y] in reading order', () => {
+    const buf = png(6, 4, [0, 0, 0], (set) => { set(5, 0, [255, 0, 255]); set(1, 2, [255, 0, 255]); set(2, 2, [255, 0, 255]); set(3, 3, [255, 0, 255]) })
+    expect(pixelsOf(buf, [255, 0, 255], 3)).toEqual({ count: 4, at: [[5, 0], [1, 2], [2, 2]] })
+  })
+  it('does not count a pixel one level off in any channel', () => {
+    const buf = png(3, 1, [0, 0, 0], (set) => { set(0, 0, [254, 0, 255]); set(1, 0, [255, 1, 255]); set(2, 0, [255, 0, 254]) })
+    expect(pixelsOf(buf, [255, 0, 255])).toEqual({ count: 0, at: [] })
+  })
+  it('the sentinel is #ff00ff, pure magenta', () => {
+    expect(BACKDROP_SENTINEL).toBe('#ff00ff')
+    expect(hexRgb(BACKDROP_SENTINEL)).toEqual([255, 0, 255])
   })
 })
