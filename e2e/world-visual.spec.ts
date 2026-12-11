@@ -885,20 +885,38 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
       // DIAG-OF27 (never lands, not a gate): a page-side sampler every 250 ms from just before the reset click to the
       // poll's end: wall ms, camera target, the rig's flight, the rest, frames drawn, selection, hover.
       await page.evaluate(() => {
-        const w = window as unknown as { __of27?: { t0: number; rows: string[]; id: number }; __termpolis_world?: { cameraState(): { target: number[] } | null; drawn(): Drawn; selection?: () => string[]; hovered?: () => string | null } }
+        const w = window as unknown as { __of27?: { t0: number; rows: string[]; id: number }; __termpolis_world?: { cameraState(): { target: number[] } | null; drawn(): Drawn; selection?: () => string[]; hovered?: () => string | null; generatedAt?: () => number; wakes?: () => Array<{ what: string; frame: number; changed: boolean; ended: boolean }> } }
         const t0 = performance.now()
         const rows: string[] = []
+        // DIAG-OF27b: the world's generatedAt (a newer world loaded), the canvas size, and the renderer's named calls
+        // (stopFlight, draw, stopChanges, setCardReserve...) noted since the last sample, each once.
+        const seen = new Set<string>()
+        const fresh = (ns: Array<{ what: string; frame: number; changed: boolean; ended: boolean }>): string => {
+          const at = new Map<string, number>()
+          const out: string[] = []
+          for (const n of ns) {
+            const k0 = `${n.frame}:${n.what}`
+            const i = (at.get(k0) ?? 0) + 1
+            at.set(k0, i)
+            const k = `${k0}:${i}`
+            if (seen.has(k)) continue
+            seen.add(k)
+            out.push(`${n.what}@${n.frame}${n.changed ? '' : '(nc)'}${n.ended ? '(end)' : ''}`)
+          }
+          return out.join(',') || '-'
+        }
+        fresh(w.__termpolis_world?.wakes?.() ?? [])
         const id = window.setInterval(() => {
           const pr = w.__termpolis_world
           if (!pr) return
           const c = pr.cameraState()
           const d = pr.drawn() as unknown as { frames: number; visual: { flight: { active: boolean; t: number }; restHeld: string | null; framedAt: number | null; loopsHeld: boolean } }
-          rows.push(`${Math.round(performance.now() - t0)} tgt=${c ? c.target.map((v) => v.toFixed(3)).join(',') : 'none'} fl=${d.visual.flight.active ? d.visual.flight.t.toFixed(2) : '-'} rh=${d.visual.restHeld} fa=${d.visual.framedAt} fr=${d.frames} held=${d.visual.loopsHeld} sel=${(pr.selection?.() ?? []).join('|') || '-'} hov=${pr.hovered?.() ?? '-'}`)
+          rows.push(`${Math.round(performance.now() - t0)} tgt=${c ? c.target.map((v) => v.toFixed(3)).join(',') : 'none'} fl=${d.visual.flight.active ? d.visual.flight.t.toFixed(2) : '-'} rh=${d.visual.restHeld} fa=${d.visual.framedAt} fr=${d.frames} held=${d.visual.loopsHeld} sel=${(pr.selection?.() ?? []).join('|') || '-'} hov=${pr.hovered?.() ?? '-'} gen=${pr.generatedAt?.() ?? '-'} cv=${(() => { const c = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement | null; return c ? `${c.clientWidth}x${c.clientHeight}` : '-' })()} wk=${fresh(pr.wakes?.() ?? [])}`)
         }, 250)
         w.__of27 = { t0, rows, id }
       })
       await toOverview()
-      const of27Mark = async (what: string): Promise<void> => console.log(`[of27] ${tag} ${what} @${await page.evaluate(() => { const w = window as unknown as { __of27?: { t0: number } }; return Math.round(performance.now() - (w.__of27?.t0 ?? 0)) })}`)
+      const of27Mark = async (what: string): Promise<void> => console.log(`[of27] ${tag} ${what} @${await page.evaluate(() => { const w = window as unknown as { __of27?: { t0: number } }; return `${Math.round(performance.now() - (w.__of27?.t0 ?? 0))} gen=${(w as unknown as { __termpolis_world?: { generatedAt?: () => number } }).__termpolis_world?.generatedAt?.() ?? '-'}` })}`)
       await of27Mark('overview-wait-done (scan starts)')
       const slab = await page.evaluate(() => {
         const probe = (window as unknown as { __termpolis_world: Probe }).__termpolis_world
