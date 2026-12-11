@@ -10,7 +10,7 @@ import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, makeHost, orb, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
-import { LADDER_LOCKOUT_DROPS, LADDER_SPAN_MS, LADDER_UP_HOLD_MS, RUNG_FLOOR_PX, SOFTWARE_START_RUNG } from '../../../src/renderer/src/world/engine/qualityGovernor'
+import { LADDER_LOCKOUT_DROPS, LADDER_SPAN_MS, LADDER_UP_HOLD_MS, RUNG_FLOOR_PIXELS, SOFTWARE_START_RUNG } from '../../../src/renderer/src/world/engine/qualityGovernor'
 import * as THREE from 'three'
 import { PLATE_FOCUS } from '../../../src/renderer/src/world/engine/themes'
 
@@ -2300,7 +2300,7 @@ describe('sameLayout', () => {
 // its frames are counted, in the perf window and the governor's.
 describe('threeRenderer quality ladder (OF-35)', () => {
   const AUTO = { ...DEFAULT_OPTS, quality: 'auto' as const, ladder: true }
-  // A 1080p view: each rung's own share of the ratio is over RUNG_FLOOR_PX across (the floor has its own test below).
+  // A 1080p view: each rung's own share of the ratio is over RUNG_FLOOR_PIXELS (the floor has its own test below).
   beforeEach(() => { resizeHost(h.host, 1920, 1080) })
   const perf = (r: ThreeRenderer) => r.drawnCounts().perf
   /** smallCity with its external fogged: a thick cloud of six sprites. */
@@ -2388,25 +2388,29 @@ describe('threeRenderer quality ladder (OF-35)', () => {
     r.dispose()
   })
 
-  it('a rung\'s share never takes the buffer under RUNG_FLOOR_PX across: an 800 px view draws 480 px at rungs 2 to 4, a 400 px one at the whole ratio', () => {
-    resizeHost(h.host, 800, 600)
+  it('a rung\'s share never takes the buffer under RUNG_FLOOR_PIXELS: a 416 x 622 view draws 80k pixels at rungs 2 to 4, a 300 x 200 one at the whole ratio', () => {
+    resizeHost(h.host, 416, 622)
     const r = running()
-    const canvas = (): number => rendererOf().domElement.width
-    expect([perf(r).rung, ratio(), canvas()]).toEqual([0, 1, 800])
+    const canvas = (): [number, number] => [rendererOf().domElement.width, rendererOf().domElement.height]
+    const pixels = (): number => canvas()[0] * canvas()[1]
+    expect([perf(r).rung, ratio(), canvas()]).toEqual([0, 1, [416, 622]])
     h.frames.run(12, 100)
-    expect([perf(r).rung, ratio(), canvas()]).toEqual([1, 0.75, 600])
+    expect([perf(r).rung, ratio(), canvas()]).toEqual([1, 0.75, [312, 466]])
+    let at2: [number, number] = [0, 0]
     for (const rung of [2, 3, 4]) {
       h.frames.run(12, 100)
       expect(perf(r).rung).toBe(rung)
-      expect(ratio()).toBeCloseTo(0.6, 12)
-      expect(canvas()).toBe(RUNG_FLOOR_PX)
+      expect(pixels()).toBeGreaterThanOrEqual(RUNG_FLOOR_PIXELS)
+      expect(pixels()).toBeLessThan(RUNG_FLOOR_PIXELS + 416 + 622) // the least that reaches it: a row or a column more at most
+      if (rung === 2) at2 = canvas()
+      else expect(canvas()).toEqual(at2) // the floor, the same at every rung under it
     }
     r.dispose()
     // A smaller pane: its whole buffer is under the floor, so it draws at the whole ratio at every rung.
-    resizeHost(h.host, 400, 300)
+    resizeHost(h.host, 300, 200)
     const small = running()
     for (const rung of [0, 1, 2, 3, 4]) {
-      expect([perf(small).rung, ratio(), canvas()]).toEqual([rung, 1, 400])
+      expect([perf(small).rung, ratio(), canvas()]).toEqual([rung, 1, [300, 200]])
       h.frames.run(12, 100)
     }
     small.dispose()

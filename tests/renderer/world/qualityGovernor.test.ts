@@ -6,7 +6,7 @@ import {
   createGovernor, DROP_P95_MS, DROP_WINDOWS, LOCKOUT_DROPS, MAX_RISES, MIN_WINDOW_FRAMES, RISE_HOLD_MS, RISE_P95_MS,
   SLOW_WINDOW_MS, WINDOW_FRAMES, WINDOW_MS, type Governor,
   createLadder, labelKeep, LABEL_KEEP_NEAREST, LADDER_DOWN_P95_MS, LADDER_LOCKOUT_DROPS, LADDER_SPAN_MS, LADDER_UP_HOLD_MS,
-  LADDER_UP_P95_MS, RUNG_FLOOR_PX, RUNG_LOOK, rungPixelRatio, SOFTWARE_START_RUNG, startRung, type Ladder, type Rung,
+  LADDER_UP_P95_MS, RUNG_FLOOR_PIXELS, RUNG_LOOK, rungPixelRatio, SOFTWARE_START_RUNG, startRung, type Ladder, type Rung,
 } from '../../../src/renderer/src/world/engine/qualityGovernor'
 import type { TierName } from '../../../src/renderer/src/world/engine/tierBudget'
 
@@ -394,37 +394,51 @@ describe('quality ladder (OF-35)', () => {
   })
 })
 
-// OF-35, LEAD 12-11: a rung's share of the ratio never takes the buffer's long side under RUNG_FLOOR_PX (pixelation);
-// the share is raised to reach it, up to the tier's whole ratio.
-describe('rungPixelRatio: the rung\'s share, floored at RUNG_FLOOR_PX on the long side', () => {
+// OF-35, LEAD 12-11 (replacing ruling 5's long-side floor): a rung's share of the ratio never takes the drawing buffer
+// under RUNG_FLOOR_PIXELS pixels in all (pixelation); the share is raised to reach it, up to the tier's whole ratio.
+describe('rungPixelRatio: the rung\'s share, floored at RUNG_FLOOR_PIXELS pixels in the buffer', () => {
   const RUNGS = [0, 1, 2, 3, 4] as const
-  test('a big view keeps each rung\'s own share', () => {
-    expect(RUNGS.map((r) => rungPixelRatio(1, r, 1920))).toEqual(RUNG_LOOK.map((l) => l.ratio))
-    expect(rungPixelRatio(2, 4, 1920)).toBe(0.7)
+  /** The buffer's pixels at ratio k, each side the CSS size times k floored, as three sizes it. */
+  const px = (w: number, h: number, k: number): number => Math.floor(w * k) * Math.floor(h * k)
+  test('the floor is 80,000 pixels', () => {
+    expect(RUNG_FLOOR_PIXELS).toBe(80_000)
   })
-  test('a smaller view is raised to the floor, exactly: 480 px across 800', () => {
+  test('a big view keeps each rung\'s own share', () => {
+    expect(RUNGS.map((r) => rungPixelRatio(1, r, 1920, 1080))).toEqual(RUNG_LOOK.map((l) => l.ratio))
+    expect(rungPixelRatio(2, 4, 1920, 1080)).toBe(0.7)
+  })
+  test('the floor spec\'s pane (700 x 1000) keeps rung 4\'s own share: 245 x 350, about 86k pixels', () => {
+    expect(rungPixelRatio(1, 4, 700, 1000)).toBe(0.35)
+    expect(px(700, 1000, 0.35)).toBeGreaterThanOrEqual(RUNG_FLOOR_PIXELS)
+  })
+  test('a 416 x 622 pane is raised to the floor, exactly, at rungs 2 to 4', () => {
     for (const r of [2, 3, 4] as const) {
-      const k = rungPixelRatio(1, r, 800)
-      expect(k).toBeCloseTo(0.6, 12)
-      expect(Math.floor(800 * k)).toBe(RUNG_FLOOR_PX)
+      const k = rungPixelRatio(1, r, 416, 622)
+      expect(k).toBeGreaterThan(RUNG_LOOK[r].ratio)
+      expect(px(416, 622, k)).toBeGreaterThanOrEqual(RUNG_FLOOR_PIXELS)
+      // The least ratio that does: a hair under it is under the floor.
+      expect(px(416, 622, k * (1 - 1e-9))).toBeLessThan(RUNG_FLOOR_PIXELS)
     }
-    expect(rungPixelRatio(1, 1, 800)).toBe(0.75) // 600 px: over the floor already
+    expect(rungPixelRatio(1, 1, 416, 622)).toBe(0.75) // 312 x 466 = 145k: over the floor already
   })
   test('a view whose whole buffer is under the floor draws at the tier\'s whole ratio', () => {
-    for (const r of RUNGS) expect(rungPixelRatio(1, r, 400)).toBe(1)
-    for (const r of RUNGS) expect(rungPixelRatio(0.75, r, 600)).toBe(0.75)
+    for (const r of RUNGS) expect(rungPixelRatio(1, r, 300, 200)).toBe(1)
+    for (const r of RUNGS) expect(rungPixelRatio(0.75, r, 400, 300)).toBe(0.75)
+    for (const r of RUNGS) expect(rungPixelRatio(1, r, 0, 0)).toBe(1)
   })
-  test('over every size, tier ratio and rung: between the share and the whole, and the floored long side at the floor or the whole', () => {
+  test('over every size, tier ratio and rung: between the share and the whole, the buffer at the floor or the whole, and never raised past the floor', () => {
     for (const tier of [0.5, 0.75, 1, 1.25, 2, 2048 / 1920]) {
-      for (let long = 100; long <= 4000; long += 7) {
-        for (const r of RUNGS) {
-          const k = rungPixelRatio(tier, r, long)
-          const own = tier * RUNG_LOOK[r].ratio
-          expect(k).toBeGreaterThanOrEqual(own)
-          expect(k).toBeLessThanOrEqual(tier)
-          expect(Math.floor(long * k)).toBeGreaterThanOrEqual(Math.min(RUNG_FLOOR_PX, Math.floor(long * tier)))
-          if (Math.floor(long * own) >= RUNG_FLOOR_PX) expect(k).toBe(own) // never raised past what the floor needs
-          else if (Math.floor(long * tier) > RUNG_FLOOR_PX) expect(Math.floor(long * k)).toBe(RUNG_FLOOR_PX)
+      for (let w = 100; w <= 3000; w += 97) {
+        for (let h = 100; h <= 3000; h += 89) {
+          for (const r of RUNGS) {
+            const k = rungPixelRatio(tier, r, w, h)
+            const own = tier * RUNG_LOOK[r].ratio
+            expect(k).toBeGreaterThanOrEqual(own)
+            expect(k).toBeLessThanOrEqual(tier)
+            expect(px(w, h, k)).toBeGreaterThanOrEqual(Math.min(RUNG_FLOOR_PIXELS, px(w, h, tier)))
+            if (px(w, h, own) >= RUNG_FLOOR_PIXELS) expect(k).toBe(own)
+            else if (px(w, h, tier) > RUNG_FLOOR_PIXELS) expect(px(w, h, k * (1 - 1e-9))).toBeLessThan(RUNG_FLOOR_PIXELS)
+          }
         }
       }
     }

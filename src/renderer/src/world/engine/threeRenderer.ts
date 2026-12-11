@@ -949,8 +949,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let shrinkScale = 1
   /** The pixels the browser gave the last drawing buffer it shrank: what it can allocate (null: none shrunk yet). */
   let budgetPixels: number | null = null
-  /** The tier's ratio, the rung's share of it, never under RUNG_FLOOR_PX on the buffer's long side (rungPixelRatio). */
-  const fullRatio = (): number => rungPixelRatio(tierPixelRatio(look, window.devicePixelRatio || 1, width, height, bufferCap, software), rung, Math.max(width, height))
+  /** The tier's ratio, the rung's share of it, never under RUNG_FLOOR_PIXELS in the buffer (rungPixelRatio). */
+  const fullRatio = (): number => rungPixelRatio(tierPixelRatio(look, window.devicePixelRatio || 1, width, height, bufferCap, software), rung, width, height)
   const pixelRatio = (): number => fullRatio() * shrinkScale
   /** The size and pixel ratio the drawing buffer has now (fitBuffer). */
   const shown = { width, height, ratio: pixelRatio() }

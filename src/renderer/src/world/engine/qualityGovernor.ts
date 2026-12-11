@@ -150,24 +150,34 @@ export const RUNG_LOOK: readonly RungLook[] = [
   { ratio: 0.35, labelNearest: 0, fog: 0 },
 ]
 /**
- * The drawing buffer's long side a rung's ratio never takes it under (LEAD 2026-12-11, OF-35): below it the map
- * pixelates. A small pane costs few pixels at any ratio; its slow frames are the per-frame swap, not the pixels.
+ * The pixels in all a rung's ratio never takes the drawing buffer under (LEAD 2026-12-11, OF-35, replacing a 480 px
+ * long-side floor): below it the map pixelates. The floor spec's pane (about 700 x 1000 CSS px) keeps rung 4's own
+ * share (245 x 350, about 86k); a 416 px pane's rung 4 is raised from about 18k to it.
  */
-export const RUNG_FLOOR_PX = 480
+export const RUNG_FLOOR_PIXELS = 80_000
 
 /**
- * The pixel ratio drawn at rung `r` for a view whose long side is `longCss` CSS pixels, the tier's ratio `tierRatio`:
- * the rung's share of the tier's, raised (up to the tier's whole ratio) so the buffer's long side, as three sizes it
- * (the size times the ratio, floored), stays at RUNG_FLOOR_PX or over. A view whose whole buffer is under the floor
- * draws at the tier's whole ratio.
+ * The pixel ratio drawn at rung `r` for a view of `w` x `h` CSS pixels, the tier's ratio `tierRatio`: the rung's share
+ * of the tier's, raised (up to the tier's whole ratio) to the least ratio whose buffer, as three sizes it (each side
+ * the size times the ratio, floored), holds RUNG_FLOOR_PIXELS pixels or more. A view whose whole buffer is not over the
+ * floor draws at the tier's whole ratio.
  */
-export function rungPixelRatio(tierRatio: number, r: Rung, longCss: number): number {
+export function rungPixelRatio(tierRatio: number, r: Rung, w: number, h: number): number {
   const own = tierRatio * RUNG_LOOK[r].ratio
-  if (own >= tierRatio || Math.floor(longCss * own) >= RUNG_FLOOR_PX) return own
-  if (Math.floor(longCss * tierRatio) <= RUNG_FLOOR_PX) return tierRatio
-  let k = RUNG_FLOOR_PX / longCss
-  // The quotient can round a hair under: the floored buffer would be a pixel short.
-  while (Math.floor(longCss * k) < RUNG_FLOOR_PX) k += k * Number.EPSILON
+  const px = (k: number): number => Math.floor(w * k) * Math.floor(h * k)
+  if (own >= tierRatio || px(own) >= RUNG_FLOOR_PIXELS) return own
+  if (px(tierRatio) <= RUNG_FLOOR_PIXELS) return tierRatio
+  // Under sqrt(floor / (w h)) no buffer reaches the floor; from there, each step is the next ratio a side's floored
+  // size grows at, so the first that reaches it is the least.
+  let k = Math.max(own, Math.sqrt(RUNG_FLOOR_PIXELS / (w * h)))
+  while (px(k) < RUNG_FLOOR_PIXELS) {
+    const fw = Math.floor(w * k)
+    const fh = Math.floor(h * k)
+    let next = Math.min((fw + 1) / w, (fh + 1) / h)
+    // The quotient can round a hair under: the floored side would be a pixel short.
+    while (Math.floor(w * next) <= fw && Math.floor(h * next) <= fh) next += next * Number.EPSILON
+    k = next
+  }
   return Math.min(tierRatio, k)
 }
 /** The last (cheapest) rung. */

@@ -11,7 +11,7 @@ import { e2eUserDataDir, quitApp } from './helpers/launch'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
 import { PNG } from 'pngjs'
 import { denseWorld, ensureWorldViewerBundle, WORLD_VIEWER_BUNDLE } from './helpers/world'
-import { RUNG_FLOOR_PX, rungPixelRatio, type Rung } from '../src/renderer/src/world/engine/qualityGovernor'
+import { RUNG_FLOOR_PIXELS, rungPixelRatio, type Rung } from '../src/renderer/src/world/engine/qualityGovernor'
 import { tierPixelRatio, type TierName } from '../src/renderer/src/world/engine/tierBudget'
 import { bufferRatio } from '../src/renderer/src/world/engine/viewMath'
 import { boxChange, brighterThan, CORNER_MAX_LEVELS, LIT_MARGIN, pngMetrics, type BoxChange, type PixelBox } from './worldPixels'
@@ -70,12 +70,12 @@ const sized = (): Promise<Sized> => page.locator('#view canvas').evaluate((c: HT
 })
 /**
  * The buffer the canvas should have at what the ladder reports (OF-35, LEAD 12-11): its tier's whole pixel ratio
- * (tierPixelRatio), the rung's share of it never under RUNG_FLOOR_PX on the long side (rungPixelRatio), kept inside the
+ * (tierPixelRatio), the rung's share of it never under RUNG_FLOOR_PIXELS in the buffer (rungPixelRatio), kept inside the
  * GPU's largest buffer (bufferRatio); each side the CSS size times that, floored, as three sizes it.
  */
 const expectedBuffer = (s: Sized): { ratio: number; bw: number; bh: number } => {
   const tierRatio = tierPixelRatio(s.tier, s.dpr, s.cssW, s.cssH, s.cap, s.software)
-  const ratio = bufferRatio(rungPixelRatio(tierRatio, s.rung, Math.max(s.cssW, s.cssH)), s.cssW, s.cssH, s.cap)
+  const ratio = bufferRatio(rungPixelRatio(tierRatio, s.rung, s.cssW, s.cssH), s.cssW, s.cssH, s.cap)
   return { ratio, bw: Math.floor(s.cssW * ratio), bh: Math.floor(s.cssH * ratio) }
 }
 /** The canvas's buffer against expectedBuffer: within a pixel of it on each side, else what differs. */
@@ -96,11 +96,10 @@ test('draws the world on a canvas that fills its container, its buffer the ladde
   // within a pixel), and that rung is the one the buffer was drawn at: read in the same task as the buffer. (Polled: a
   // resize still settling has the buffer at the old size for BUFFER_SETTLE_MS.)
   await expect.poll(async () => bufferMismatch(await sized()), { timeout: 10_000 }).toBe('fits')
-  // Never pixelated: the long side is RUNG_FLOOR_PX or more, or the tier's whole ratio's where that is less.
+  // Never pixelated: the buffer holds RUNG_FLOOR_PIXELS pixels or more, or the tier's whole ratio's where that is less.
   const s = await sized()
-  const long = Math.max(s.cssW, s.cssH)
   const whole = bufferRatio(tierPixelRatio(s.tier, s.dpr, s.cssW, s.cssH, s.cap, s.software), s.cssW, s.cssH, s.cap)
-  expect(Math.max(s.bw, s.bh), `long side at rung ${s.rung}`).toBeGreaterThanOrEqual(Math.min(RUNG_FLOOR_PX, Math.floor(long * whole)))
+  expect(s.bw * s.bh, `buffer pixels at rung ${s.rung}`).toBeGreaterThanOrEqual(Math.min(RUNG_FLOOR_PIXELS, Math.floor(s.cssW * whole) * Math.floor(s.cssH * whole)))
 })
 
 test('a tier the person chose (High, the ladder off) draws at rung 0 and the tier\'s whole pixel ratio', async () => {
