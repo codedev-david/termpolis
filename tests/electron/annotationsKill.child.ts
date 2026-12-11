@@ -1,12 +1,15 @@
 // The children of annotationsKill.process.test.ts, bundled by esbuild and forked as plain node processes. DSN R7 (D7-7): every
 // one drives the production writer as main drives it, with no transaction of the test's own around anything.
 //
-//   writer <dir> <first> <log>: main, holding the single-instance lock. startAnnotationWrites arms the writes and
+//   writer <dir> <first> <log> [hold]: main, holding the single-instance lock. startAnnotationWrites arms the writes and
 //     settles what a crash left, alias adoption runs as a world's open runs it, each host intent goes straight to
 //     answerAnnotationIntent as worldClient sends it, and, one after another, design changes (numbered from <first>) add a
 //     note to the design through the designer's own annotate. Before any file of the world's is renamed into place (the one
 //     step that can make a write final), the writer appends to <log>, fsynced, every op that rename makes final (watchCommits),
-//     so an op that is not in the log never reached its commit point.
+//     so an op that is not in the log never reached its commit point. OF-26: with a hold, the writer stops for good at one
+//     kill point the parent picked and says so (`held`), so the parent's kill lands exactly there: `adopt`, at its first
+//     rename before it is ready (inside the start-up settling or the adoption); `before`, at the rename that would make the
+//     parent's own add (a note `forced-...`) final, before it; `after`, just after that rename, before the add is answered.
 //   client <dir> <id> <seed> <count>: a world host. Its annotation store is annotationClient over its own read-only store, so
 //     every add and rename copy is an intent the parent passes to the writer, and the writer's answer comes back the same way.
 //   second <dir> <log>: a second launch, started while the writer runs (inside its transactions): it never gets the lock, so
@@ -73,7 +76,7 @@ const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is
  * op it records, as the design change running (`design`). Logged first and renamed second, so a kill between the two
  * leaves an op logged that never landed (allowed), never one landed that is not logged. `second`: any rename is logged.
  */
-function watchCommits(log: string, design: () => number | null, second = false): void {
+function watchCommits(log: string, design: () => number | null, second = false, hold?: Hold): void {
   const real = promises.rename.bind(promises)
   const seen = new Set<string>()
   promises.rename = async (from, to) => {
@@ -102,11 +105,30 @@ function watchCommits(log: string, design: () => number | null, second = false):
         const i = design()
         if (i !== null && strings(doc.annotationOps).filter(fresh).length > 0) lines.push(`design ${i}`)
       }
+      // OF-26: the parent's kill point, held for good once it is told (the kill cannot come before it is reached).
+      const forced = hold && hold.ids.size > 0 && lines.some((l) => hold.ids.has(l.slice(3))) ? lines.find((l) => hold.ids.has(l.slice(3)))!.slice(3) : null
+      if (hold?.kind === 'adopt' && !hold.ready()) return held('adopt')
+      if (hold?.kind === 'before' && forced !== null) return held('before', forced)
       if (lines.length > 0) durable(log, lines.join('\n'))
+      if (hold?.kind === 'after' && forced !== null) {
+        await real(from, to)
+        return held('after', forced)
+      }
     }
     return real(from, to)
   }
 }
+
+/** OF-26: a kill point the parent picked (see the header): the writer holds there for good, so a kill cannot miss it. */
+export type HoldKind = 'adopt' | 'before' | 'after'
+interface Hold { kind: HoldKind; ready: () => boolean; ids: Set<string> }
+/** Tells the parent the hold is reached, then never returns: nothing after this point runs before the kill. */
+async function held(kind: HoldKind, op?: string): Promise<never> {
+  await tell({ held: kind, op })
+  return new Promise<never>(() => undefined)
+}
+/** The note text of the parent's own add in a held life. */
+export const FORCED_PREFIX = 'forced-'
 
 /** The designer as main makes it, for its annotate only (no agent runs). */
 export function designerOf(dir: string, annotations: AnnotationStore): Designer {
@@ -126,9 +148,11 @@ export function designerOf(dir: string, annotations: AnnotationStore): Designer 
   })
 }
 
-async function writer(dir: string, first: number, log: string): Promise<void> {
+async function writer(dir: string, first: number, log: string, holdKind?: HoldKind): Promise<void> {
   let running: number | null = null
-  watchCommits(log, () => running)
+  let ready = false
+  const hold: Hold | undefined = holdKind ? { kind: holdKind, ready: () => ready, ids: new Set() } : undefined
+  watchCommits(log, () => running, false, hold)
   const store = createAnnotationStore(dir)
   // Main holding the lock: writes armed, what a crash left settled.
   startAnnotationWrites(store)
@@ -136,11 +160,13 @@ async function writer(dir: string, first: number, log: string): Promise<void> {
     // DSN R9 (D9-2): main chooses every write's op id (worldClient's nextAnnotationOp), of its own session, before the write
     // goes out, and the parent learns it first: a write that lands is always one it knows the id of.
     const intent = m.intent.op === 'list' || m.intent.id !== undefined ? m.intent : { ...m.intent, id: nextAnnotationOp() }
+    if (hold && intent.op === 'add' && intent.id !== undefined && intent.claim.text.startsWith(FORCED_PREFIX)) hold.ids.add(intent.id)
     void (intent === m.intent ? Promise.resolve() : tell({ g: m.g, id: intent.id }))
       .then(() => answerAnnotationIntent(store, intent))
       .then((answer) => tell({ g: m.g, answer }))
   })
   await adoptAnnotationAliases(dir, KILL_PROJECT, [KILL_ALIAS])
+  ready = true
   await tell({ ready: true })
   const designer = designerOf(dir, store)
   for (let i = first; ; i++) {
@@ -207,6 +233,6 @@ async function client(dir: string, id: string, seed: number, count: number): Pro
 }
 
 const [mode, a1, a2, a3, a4] = process.argv.slice(2)
-if (mode === 'writer') void writer(a1, Number(a2), a3)
+if (mode === 'writer') void writer(a1, Number(a2), a3, a4 === 'adopt' || a4 === 'before' || a4 === 'after' ? a4 : undefined)
 else if (mode === 'second') void second(a1, a2)
 else if (mode === 'client') void client(a1, a2, Number(a3), Number(a4))

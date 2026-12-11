@@ -13,6 +13,12 @@
 //   * a design shows every acknowledged change and, of the ones unanswered, only one that reached its commit point;
 //   * no pending entry is left, and the second launch renamed no file and had its add refused.
 //
+// OF-26: one more seed has no chance in it (FORCED): its writer holds at a kill point it is told (the child's hold) and is
+// killed there, so the cases the random kills only make sometimes are made on every run: a kill inside the adoption before
+// the writer is ready, one at an add's commit point before it (asked again, refused), and one just after it, before the
+// answer (landed unanswered; its note then copied away, so asking it again would write it a second time if the op's dedupe
+// were broken). It goes through the same checks, and its own counts are checked exactly.
+//
 // Every child reports what it did itself (ready, answers, a design change begun and answered): nothing here lists processes.
 import { fork, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -29,7 +35,7 @@ import {
 import { createWorldStore } from '../../src/main/world/worldStore'
 import { isRuntimeText, runtimeText } from '../../src/shared/world/runtimeNames'
 import type { Claim, WorldDoc } from '../../src/shared/world/types'
-import { designClaim, designerOf, KILL_ALIAS, KILL_DESIGN, KILL_PROJECT, person } from './annotationsKill.child'
+import { designClaim, designerOf, FORCED_PREFIX, KILL_ALIAS, KILL_DESIGN, KILL_PROJECT, person, type HoldKind } from './annotationsKill.child'
 
 const SEEDS = 200
 const LIVES = 3
@@ -44,6 +50,15 @@ const AT_ONCE = Math.max(2, Math.min(16, availableParallelism() - 1))
 const budgetFromEnv = Number(process.env.ANNOTATIONS_KILL_BUDGET_MS)
 const BUDGET_MS = Number.isFinite(budgetFromEnv) && budgetFromEnv > 0 ? budgetFromEnv : 600_000
 const TEST_LIMIT_MS = BUDGET_MS + 120_000
+/** OF-26: the forced seed's lives, in order (see the header), and its seed number (after every random one). */
+interface Planned { hold?: HoldKind; intents: AnnotationIntent[] }
+const FORCED: Planned[] = [
+  { hold: 'adopt', intents: [] },
+  { hold: 'before', intents: [{ op: 'add', key: KILL_PROJECT, itemId: 'b', claim: person(`${FORCED_PREFIX}before`) }] },
+  { hold: 'after', intents: [{ op: 'add', key: KILL_PROJECT, itemId: 'a', claim: person(`${FORCED_PREFIX}after`) }] },
+  { intents: [{ op: 'copyRenamed', key: KILL_PROJECT, renames: { a: 'c' } }] }
+]
+const FORCED_SEED = SEEDS
 const HOT = (item: string, n = MAX_ANNOTATIONS_PER_ITEM): string[] => Array.from({ length: n }, (_, k) => `hot-${item}-${k}`)
 
 let root = ''
@@ -120,9 +135,10 @@ interface Change { life: number; status: Status }
 interface Stats {
   seeds: number; lives: number; beforeReady: number; acked: number; copies: number; unansweredLanded: number; changes: number
   inFlight: number; seconds: number; guarded: number; ms: number
-  retriedLanded: number; retriedRefused: number; oldIdRefused: number; unackedDeduped: number
+  retriedLanded: number; retriedRefused: number; oldIdRefused: number; unackedDeduped: number; held: number
 }
-interface Run { sent: Map<number, Sent>; changes: Map<number, Change>; seconds: string[][]; log: string[]; ready: Set<number>; stats: Stats }
+const noStats = (): Stats => ({ seeds: 0, lives: 0, beforeReady: 0, acked: 0, copies: 0, unansweredLanded: 0, changes: 0, inFlight: 0, seconds: 0, guarded: 0, ms: 0, retriedLanded: 0, retriedRefused: 0, oldIdRefused: 0, unackedDeduped: 0, held: 0 })
+interface Run { sent: Map<number, Sent>; changes: Map<number, Change>; seconds: string[][]; log: string[]; ready: Set<number>; held: HoldKind[]; stats: Stats }
 
 const kill = (p: ChildProcess | undefined): void => {
   try {
@@ -140,30 +156,111 @@ const post = (p: ChildProcess | undefined, msg: unknown, run: Run): void => {
   }
 }
 
-interface WriterMsg { ready?: true; g?: number; id?: string; answer?: AnnotationAnswer; designStart?: number; designAck?: number; designFail?: number; err?: string }
+interface WriterMsg {
+  ready?: true; g?: number; id?: string; answer?: AnnotationAnswer; designStart?: number; designAck?: number; designFail?: number; err?: string
+  held?: HoldKind; op?: string
+}
 interface HostMsg { rid?: number; intent?: AnnotationIntent; done?: string }
+
+/** Forks a child of life `n`, kept in `all` (and its close in `ended`) and in `live` until it exits. */
+function forkFor(args: string[], n: number, run: Run, all: ChildProcess[], ended: Promise<void>[]): ChildProcess {
+  const p = fork(child, args, { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+  all.push(p)
+  ended.push(new Promise<void>((resolve) => { p.once('close', () => resolve()) }))
+  // D9-7: tracked until it exits, so a deadline or afterAll can kill it and wait for it (a fork that never started has
+  // no exit to wait for).
+  live.set(p, new Promise<void>((resolve) => {
+    p.once('exit', () => { live.delete(p); resolve() })
+    p.once('error', () => { if (p.pid === undefined) { live.delete(p); resolve() } })
+  }))
+  // D7-7: a child's channel or pipe that breaks as it is killed is logged here, deterministically, never thrown later.
+  p.on('error', (err) => run.log.push(`[life ${n} ${args[0]}] ${err.message}`))
+  p.stderr?.on('error', () => undefined)
+  p.stderr?.on('data', (d: Buffer) => run.log.push(`[life ${n} ${args[0]}] ${d.toString()}`))
+  return p
+}
+
+/** A design change the writer began, answered or failed, as it tells it. */
+function designMsg(m: WriterMsg, n: number, run: Run): void {
+  if (m.designStart !== undefined) run.changes.set(m.designStart, { life: n, status: 'sent' })
+  if (m.designAck !== undefined) run.changes.get(m.designAck)!.status = 'ok'
+  if (m.designFail !== undefined) {
+    run.log.push(`[life ${n}] design change ${m.designFail} failed: ${m.err}`)
+    run.changes.get(m.designFail)!.status = 'fail'
+  }
+}
+
+/** OF-26: a life of the forced seed. Once the writer is ready the test sends the life's intents; a writer told a hold is
+ *  killed when it says it holds there (only the hold of the life's own add counts), one with none once every intent is
+ *  answered. */
+async function plannedLife(dir: string, log: string, n: number, plan: Planned, run: Run, nextG: { g: number }): Promise<void> {
+  if (aborted) return
+  const ended: Promise<void>[] = []
+  const all: ChildProcess[] = []
+  const t0 = Date.now()
+  const writer = forkFor(['writer', dir, String(n * 1_000_000 + 1), log, ...(plan.hold ? [plan.hold] : [])], n, run, all, ended)
+  let done!: () => void
+  const end = new Promise<void>((r) => { done = r })
+  let over = false
+  const halt = (): void => {
+    if (over) return
+    over = true
+    for (const p of all) kill(p)
+    done()
+  }
+  halts.add(halt)
+  let open = plan.intents.length
+  writer.on('message', (m: WriterMsg) => {
+    if (m.held !== undefined) {
+      const mine = m.held === 'adopt' || [...run.sent.values()].some((s) => s.life === n && s.intent.op === 'add' && s.intent.id === m.op)
+      if (m.held === plan.hold && mine) run.held.push(m.held)
+      else run.log.push(`[life ${n}] held at ${m.held} (${m.op ?? 'no op'}), planned ${plan.hold ?? 'none'}`)
+      halt()
+      return
+    }
+    if (m.ready) {
+      run.ready.add(n)
+      for (const intent of plan.intents) {
+        const g = ++nextG.g
+        run.sent.set(g, { intent, life: n, status: 'sent' })
+        post(writer, { g, intent }, run)
+      }
+      if (open === 0 && !plan.hold) halt()
+      return
+    }
+    if (m.g !== undefined && m.id !== undefined) {
+      const s = run.sent.get(m.g)!
+      s.intent = { ...s.intent, id: m.id } as AnnotationIntent
+      return
+    }
+    if (m.g !== undefined) {
+      run.sent.get(m.g)!.status = m.answer?.ok ? 'ok' : 'fail'
+      if (m.answer && !m.answer.ok) run.log.push(`[life ${n}] intent ${m.g} refused: ${JSON.stringify(m.answer.error)}`)
+      if (--open === 0 && !plan.hold) halt()
+      return
+    }
+    designMsg(m, n, run)
+  })
+  const guard = setTimeout(() => {
+    run.log.push(`[life ${n}] planned kill point ${plan.hold ?? 'answers'} not reached in 15 s`)
+    run.stats.guarded++
+    halt()
+  }, 15_000)
+  await end
+  halts.delete(halt)
+  clearTimeout(guard)
+  await Promise.all(ended)
+  run.stats.lives++
+  run.stats.ms += Date.now() - t0
+  if (!run.ready.has(n)) run.stats.beforeReady++
+}
 
 /** One life of the writer and its hosts, ended by a kill at a random point. */
 async function life(dir: string, log: string, n: number, seed: number, rand: () => number, run: Run, nextG: { g: number }): Promise<void> {
   if (aborted) return
   const ended: Promise<void>[] = []
   const all: ChildProcess[] = []
-  const forked = (args: string[]): ChildProcess => {
-    const p = fork(child, args, { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
-    all.push(p)
-    ended.push(new Promise<void>((resolve) => { p.once('close', () => resolve()) }))
-    // D9-7: tracked until it exits, so a deadline or afterAll can kill it and wait for it (a fork that never started has
-    // no exit to wait for).
-    live.set(p, new Promise<void>((resolve) => {
-      p.once('exit', () => { live.delete(p); resolve() })
-      p.once('error', () => { if (p.pid === undefined) { live.delete(p); resolve() } })
-    }))
-    // D7-7: a child's channel or pipe that breaks as it is killed is logged here, deterministically, never thrown later.
-    p.on('error', (err) => run.log.push(`[life ${n} ${args[0]}] ${err.message}`))
-    p.stderr?.on('error', () => undefined)
-    p.stderr?.on('data', (d: Buffer) => run.log.push(`[life ${n} ${args[0]}] ${d.toString()}`))
-    return p
-  }
+  const forked = (args: string[]): ChildProcess => forkFor(args, n, run, all, ended)
   const t0 = Date.now()
   const writer = forked(['writer', dir, String(n * 1_000_000 + 1), log])
   const rids = new Map<number, { host: ChildProcess; rid: number }>()
@@ -245,12 +342,7 @@ async function life(dir: string, log: string, n: number, seed: number, rand: () 
       if ((++answered >= killAfter || hostsGone === 2) && mayStop()) stop()
       return
     }
-    if (m.designStart !== undefined) run.changes.set(m.designStart, { life: n, status: 'sent' })
-    if (m.designAck !== undefined) run.changes.get(m.designAck)!.status = 'ok'
-    if (m.designFail !== undefined) {
-      run.log.push(`[life ${n}] design change ${m.designFail} failed: ${m.err}`)
-      run.changes.get(m.designFail)!.status = 'fail'
-    }
+    designMsg(m, n, run)
   })
   // A writer that never gets going (none should) is killed too, so the seed still ends.
   const guard = setTimeout(() => {
@@ -284,18 +376,24 @@ function designWanted(landed: number[]): { b1: string[]; b2: string[] } {
 /** b1's claims in the order designWanted gives them: its notes, then its names. */
 const b1Shown = (list: Claim[]): string[] => [...list.filter((c) => !isRuntimeText(c.text)), ...list.filter((c) => isRuntimeText(c.text))].map((c) => c.text)
 
-async function seedRun(seed: number, stats: Stats): Promise<string | null> {
+async function seedRun(seed: number, stats: Stats, plan?: Planned[]): Promise<string | null> {
   const rand = mulberry(seed)
   const dir = mkdtempSync(join(root, `s${seed}-`))
   const log = join(root, `s${seed}.log`)
   writeFileSync(log, '')
   cpSync(template, dir, { recursive: true })
-  const run: Run = { sent: new Map(), changes: new Map(), seconds: [], log: [], ready: new Set(), stats }
+  const run: Run = { sent: new Map(), changes: new Map(), seconds: [], log: [], ready: new Set(), held: [], stats }
   const nextG = { g: 0 }
-  for (let n = 0; n < LIVES && !aborted; n++) await life(dir, log, n, seed, rand, run, nextG)
+  for (let n = 0; n < (plan ? plan.length : LIVES) && !aborted; n++) {
+    if (plan) await plannedLife(dir, log, n, plan[n], run, nextG)
+    else await life(dir, log, n, seed, rand, run, nextG)
+  }
   // An aborted run checks nothing more: its children are gone, and afterAll removes what this seed left.
   if (aborted) return null
   const problems: string[] = []
+  // OF-26: every kill point the forced seed planned was where its writer was killed.
+  for (const p of plan ?? []) if (p.hold && !run.held.includes(p.hold)) problems.push(`the forced kill point ${p.hold} was not reached (held at ${JSON.stringify(run.held)})`)
+  stats.held += run.held.length
   // The restart, as main makes it: the store settles what the last kill left, and the world's open adopts its older key.
   const notes = createAnnotationStore(dir)
   await notes.recover()
@@ -406,7 +504,11 @@ async function seedRun(seed: number, stats: Stats): Promise<string | null> {
 describe('the production writer through kills (DSN R7: D7-1, D7-3, D7-5, D7-7)', () => {
   it(`${SEEDS} seeds: every acknowledged write survives a kill and a restart, an unanswered one shows only past its commit point, copies and adoption land whole, and a second launch writes nothing`, async () => {
     const failures: string[] = []
-    const stats: Stats = { seeds: 0, lives: 0, beforeReady: 0, acked: 0, copies: 0, unansweredLanded: 0, changes: 0, inFlight: 0, seconds: 0, guarded: 0, ms: 0, retriedLanded: 0, retriedRefused: 0, oldIdRefused: 0, unackedDeduped: 0 }
+    const stats = noStats()
+    // OF-26: the forced seed first, with counts of its own (added to the run's after).
+    const forced = noStats()
+    let forcedFailure: string | null = null
+    const order = [FORCED_SEED, ...Array.from({ length: SEEDS }, (_, i) => i)]
     let next = 0
     let late = false
     const t0 = Date.now()
@@ -417,9 +519,13 @@ describe('the production writer through kills (DSN R7: D7-1, D7-3, D7-5, D7-7)',
     // A seed that throws stops the rest too, so the run fails at once rather than after every other seed.
     const workers = Array.from({ length: AT_ONCE }, async () => {
       try {
-        while (next < SEEDS && !aborted) {
-          const bad = await seedRun(next++, stats)
-          if (bad) failures.push(bad)
+        while (next < order.length && !aborted) {
+          const seed = order[next++]
+          if (seed === FORCED_SEED) forcedFailure = await seedRun(seed, forced, FORCED)
+          else {
+            const bad = await seedRun(seed, stats)
+            if (bad) failures.push(bad)
+          }
         }
       } catch (err) {
         abortRun()
@@ -434,19 +540,28 @@ describe('the production writer through kills (DSN R7: D7-1, D7-3, D7-5, D7-7)',
     await reap()
     for (const s of settled) if (s.status === 'rejected') throw s.reason
     if (late) {
-      expect.fail(`the ${BUDGET_MS} ms budget ran out after ${Date.now() - t0} ms: ${stats.seeds} of ${SEEDS} seeds finished and ${next} were ` +
-        `reached (${AT_ONCE} at once); the run was aborted, every child killed and its exit awaited. Stats so far: ${JSON.stringify(stats)}`)
+      expect.fail(`the ${BUDGET_MS} ms budget ran out after ${Date.now() - t0} ms: ${stats.seeds + forced.seeds} of ${order.length} seeds finished and ${next} were ` +
+        `reached (${AT_ONCE} at once); the run was aborted, every child killed and its exit awaited. Stats so far: ${JSON.stringify(stats)}, forced: ${JSON.stringify(forced)}`)
     }
+    // OF-26: the forced seed passed every check, and made each case once, wherever this machine's timing falls: killed
+    // before ready (the adoption), an add refused when asked again (killed before its commit point), and an add landed
+    // unanswered (killed just after it), asked again with its id and shown once; the copy and that add are the two landed
+    // ops asked again.
+    expect(forcedFailure).toBeNull()
+    const { beforeReady, unansweredLanded, retriedRefused, retriedLanded, unackedDeduped, oldIdRefused, held, lives, seeds, guarded } = forced
+    expect({ beforeReady, unansweredLanded, retriedRefused, retriedLanded, unackedDeduped, oldIdRefused, held, lives, seeds, guarded })
+      .toEqual({ beforeReady: 1, unansweredLanded: 1, retriedRefused: 1, retriedLanded: 2, unackedDeduped: 1, oldIdRefused: 1, held: 3, lives: FORCED.length, seeds: 1, guarded: 0 })
+    for (const k of Object.keys(stats) as Array<keyof Stats>) stats[k] += forced[k]
     expect(failures.slice(0, 2)).toEqual([])
-    expect(stats.seeds).toBe(SEEDS)
+    expect(stats.seeds).toBe(SEEDS + 1)
     // The kills landed everywhere they should: lives killed while settling or adopting, writes landed with no answer, design
     // changes cut off, rename copies and second launches, and plenty of acknowledged writes on both sides.
-    expect(stats.lives).toBe(SEEDS * LIVES)
+    expect(stats.lives).toBe(SEEDS * LIVES + FORCED.length)
     expect(stats.beforeReady).toBeGreaterThan(0)
     expect(stats.unansweredLanded).toBeGreaterThan(0)
     // D9-2 was asked, not stepped around: old ids refused in every seed's new session and after the restart, and the
     // landed but unacknowledged ops checked for a second apply.
-    expect(stats.oldIdRefused).toBe(SEEDS)
+    expect(stats.oldIdRefused).toBe(SEEDS + 1)
     expect(stats.retriedRefused).toBeGreaterThan(0)
     expect(stats.retriedLanded).toBeGreaterThan(SEEDS / 2)
     expect(stats.unackedDeduped).toBeGreaterThan(0)
