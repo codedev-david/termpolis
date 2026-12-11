@@ -3064,6 +3064,25 @@ describe('OF-27: a newer world of the same project landing while a click frames 
     viewer.dispose()
   })
 
+  it('a Re-layout landing while a click frames, the selection kept: the flight is re-aimed at its new spot, not stopped', () => {
+    const { r, aim, at, viewer } = clicked()
+    aim({ kind: 'district', id: 'd1' })
+    at('pointerdown'); at('pointerup'); at('click')
+    const first = r.frame.mock.calls[0][0]
+    r.stopFlight.mockClear()
+    r.overview.mockClear()
+    const relaid = newer()
+    for (const [id, [x, y, z]] of Object.entries(relaid.layout.positions)) relaid.layout.positions[id] = [x + 40, y, z - 40]
+    relaid.layout.round = 1
+    viewer.load(relaid, { animateFrom: rich() })
+    expect(r.stopFlight).not.toHaveBeenCalled()
+    expect(r.overview).not.toHaveBeenCalled()
+    expect(r.frame).toHaveBeenCalledTimes(2)
+    expect(r.frame.mock.calls[1][0]).toEqual(first)
+    expect(viewer.getSelection()).toEqual(['d1'])
+    viewer.dispose()
+  })
+
   it('a play under way when the world lands still stops, flight and all', async () => {
     const { r, aim, at, viewer } = clicked()
     aim({ kind: 'district', id: 'd1' })

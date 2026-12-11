@@ -1370,9 +1370,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       selection = kept
       if (dropped) emitSelect()
       // A flight to the kept selection flies on: the redraw asks its framing again in the newer world (draw, LR13-4), so
-      // the camera lands on it there. Stopped here, before the redraw, it left the camera where the world arrived, part of
-      // the way (OF-27). A play's flight, one to a part gone, and any flight when the view is not kept stop.
-      if (played || kept === null || relaid) r3?.stopFlight()
+      // the camera lands on it there; after a Re-layout the frame below re-aims it at the selection's new spot. Stopped
+      // here, before the redraw, it left the camera where the world arrived, part of the way (OF-27). A play's flight and
+      // one to a part gone stop; the overview below flies on from there when nothing is kept after a Re-layout or a switch.
+      if (played || kept === null) r3?.stopFlight()
       // The open card is drawn again from the newer world, so labels that arrived show at once.
       if (kept || dropped) renderCard(kept ? cardFor(kept) : null)
       // redraw() lights the kept selection again.
