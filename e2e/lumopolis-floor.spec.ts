@@ -51,6 +51,7 @@
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import path from 'path'
 import fs from 'fs'
+import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
@@ -217,7 +218,85 @@ test.beforeAll(async () => {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
 })
 
+/** OF-35 DIAG ONLY (wip/looke-of35-diag, never lands): the threeRenderer hooks on window.__of35. */
+interface Of35Flags { record: boolean; timed: boolean; hideFog: boolean; noBloom: boolean }
+const COST_KEYS = ['update', 'render', 'labels', 'total', 'pass.scene', 'pass.bloom', 'pass.output', 'pass.grade'] as const
+
+/** Median, p95 and max of a list (null when empty). */
+function spread(xs: number[]): { n: number; p50: number; p95: number; max: number } | null {
+  if (xs.length === 0) return null
+  const v = [...xs].sort((a, b) => a - b)
+  const at = (q: number): number => Math.round(v[Math.min(v.length - 1, Math.ceil(v.length * q) - 1)] * 10) / 10
+  return { n: v.length, p50: at(0.5), p95: at(0.95), max: Math.round(v[v.length - 1] * 10) / 10 }
+}
+
+/**
+ * OF-35 DIAG ONLY: after the bars (so none of them sees it), the runner's CPU and GL, then seven one-orbit windows on
+ * the same world: the fog on every building in view (timed per pass; plain; its sprites hidden; no bloom), then the
+ * fog lifted (timed per pass; plain; no bloom). Timed windows call gl.finish() around each pass, so their frame times
+ * are not bar samples; the plain ones are the control for the ablations next to them.
+ */
+async function of35Diag(): Promise<Record<string, unknown>> {
+  const cpus = os.cpus()
+  const host = { cpu: cpus[0]?.model ?? null, cores: cpus.length, mhz: cpus[0]?.speed ?? null, memGb: Math.round(os.totalmem() / 2 ** 30), load: os.loadavg().map((x) => Math.round(x * 100) / 100) }
+  const gl = await page.evaluate(() => {
+    const c = document.createElement('canvas').getContext('webgl2')
+    if (!c) return null
+    const d = c.getExtension('WEBGL_debug_renderer_info')
+    return { renderer: String(c.getParameter(d ? d.UNMASKED_RENDERER_WEBGL : c.RENDERER)), vendor: String(c.getParameter(d ? d.UNMASKED_VENDOR_WEBGL : c.VENDOR)) }
+  })
+  console.log(`world-floor host ${JSON.stringify({ host, gl })}`)
+  const set = (f: Partial<Of35Flags>): Promise<void> => page.evaluate((x) => { Object.assign((window as unknown as { __of35: Of35Flags }).__of35, x) }, f)
+  const off: Of35Flags = { record: false, timed: false, hideFog: false, noBloom: false }
+  // The Ask pulse test 6 left running ends first, so no window has it in some frames and not in others.
+  const pulseAtStart = (await drawn()).visual.pulseHead !== null
+  await expect.poll(async () => (await drawn()).visual.pulseHead, { timeout: 60_000 }).toBeNull().catch(() => undefined)
+  const pulseAfterWait = (await drawn()).visual.pulseHead !== null
+  const windows: unknown[] = []
+  const run = async (name: string, flags: Partial<Of35Flags>): Promise<void> => {
+    await page.evaluate(() => { (window as unknown as { __of35: { frames: unknown[] } }).__of35.frames = [] })
+    await set({ ...off, record: true, ...flags })
+    const before = await drawn()
+    const t0 = Date.now()
+    await perfBegin()
+    await orbit()
+    const stats = await perfEnd()
+    await set(off)
+    const rows = await page.evaluate(() => (window as unknown as { __of35: { frames: Array<Record<string, number | string>> } }).__of35.frames.splice(0))
+    const after = await drawn()
+    const num = (k: string): number[] => rows.map((r) => r[k]).filter((x): x is number => typeof x === 'number')
+    const w = {
+      scenario: name, flags, frames: stats.frames, p50: stats.p50, p95: stats.p95, worst: stats.worst, wallMs: Date.now() - t0,
+      tierStart: before.perf.tier, tierEnd: after.perf.tier, rows: rows.length, looks: [...new Set(rows.map((r) => r.look))],
+      fogSprites: Math.max(0, ...num('fogSprites')), calls: spread(num('calls')), triangles: spread(num('triangles')),
+      costs: Object.fromEntries(COST_KEYS.map((k) => [k, spread(num(k))])),
+    }
+    console.log(`world-floor diag ${JSON.stringify(w)}`)
+    windows.push(w)
+  }
+  const ids = (await page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.cameraRegion())).filter((id) => id.startsWith('b-'))
+  await apply({ type: 'fog', ids })
+  await run('fog, timed', { timed: true })
+  await run('fog', {})
+  await run('fog, sprites hidden', { hideFog: true })
+  await run('fog, no bloom', { noBloom: true })
+  await apply({ type: 'fog', ids: [] })
+  await run('orbit, timed', { timed: true })
+  await run('orbit', {})
+  await run('orbit, no bloom', { noBloom: true })
+  return { host, gl, fogged: ids.length, pulseAtStart, pulseAfterWait, windows }
+}
+
 test.afterAll(async () => {
+  test.setTimeout(420_000)
+  if (page) {
+    try {
+      extra.of35 = await of35Diag()
+    } catch (e) {
+      extra.of35 = { error: String(e) }
+      console.log(`world-floor diag error ${String(e)}`)
+    }
+  }
   const log = page ? await floorLog().catch(() => null) : null
   const result = {
     os: OS_NAME, software, hardwareRun: HW, viewport: VIEWPORT, settleQuietMs: SETTLE_QUIET_MS,

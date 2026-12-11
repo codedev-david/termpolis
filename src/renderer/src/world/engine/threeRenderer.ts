@@ -371,6 +371,16 @@ export const EXTRAS: Readonly<Record<ThemeName, Readonly<Extras>>> = {
   glass: { fill: 0xcbd5e1, fillOpacity: 0.32, fillGlow: 0.28, ghost: 0xbfdbfe, seal: 0x6ee7b7, amber: 0xfcd34d, grid: 0x374151, gridOpacity: 0.4, bloom: 0.29, fogTint: 0xf1f5f9 },
 }
 
+/**
+ * OF-35 DIAG ONLY (wip/looke-of35-diag, never lands): a frame's costs, driven and read by lumopolis-floor's afterAll.
+ * record: push one row per drawn frame. timed: gl.finish() around each composer pass (or the plain render) and time
+ * it, so a row holds each pass's own raster time (the finish stalls the frame: timed scenarios are not bar samples).
+ * hideFog: the fog sprites are not drawn (restored after the render). noBloom: the bloom pass is skipped.
+ */
+interface Of35Diag { record: boolean; timed: boolean; hideFog: boolean; noBloom: boolean; frames: Array<Record<string, number | string>> }
+const of35: Of35Diag = ((globalThis as unknown as { __of35?: Of35Diag }).__of35 ??= { record: false, timed: false, hideFog: false, noBloom: false, frames: [] })
+let of35Row: Record<string, number | string> = {}
+
 const STYLE_ID = 'lumopolis-world-style'
 /**
  * The labels' look (look spec §3.6), in the system fonts of DISPLAY_FONT and MONO_FONT. The theme's colours come in as
@@ -1226,6 +1236,23 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // After OutputPass, as the spike draws it: look spec §3.3's departure note (grain in linear light lifts black).
     grade = new ShaderPass({ uniforms: { ...gradeUniforms(look) }, vertexShader: GRADE_VERT, fragmentShader: GRADE_FRAG })
     composer.addPass(grade)
+    const timePass = (p: { render?: (...a: never[]) => void }, name: string): void => {
+      if (typeof p.render !== 'function') return // the unit tests' mock passes draw nothing
+      const r = p.render.bind(p) as (...a: unknown[]) => void
+      p.render = ((...a: unknown[]): void => {
+        if (!of35.timed) return r(...a)
+        const gl = renderer.getContext()
+        gl.finish()
+        const t0 = performance.now()
+        r(...a)
+        gl.finish()
+        of35Row[name] = performance.now() - t0
+      }) as never
+    }
+    timePass(renderPass, 'pass.scene')
+    timePass(b, 'pass.bloom')
+    timePass(outputPass, 'pass.output')
+    timePass(grade, 'pass.grade')
   }
   /** Frees the composer, its passes and their render targets (a tier without one, or the view closing). */
   const freeComposer = (): void => {
@@ -5470,6 +5497,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * when only the looping motions are, which never stop.
    */
   function drawFrame(): FrameMotion {
+    const of35At = performance.now()
+    of35Row = {}
     frameNo++
     ownerCheck() // a camera moved since the last frame, where neither the rig nor this loop put it, is the hand's (LR13-3)
     // Only a tab-switch spike is cut, so a slow frame rate never runs the eases in slow motion (nor, in software, the
@@ -5643,8 +5672,23 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (gone.length > 0) releases.push({ frame: frameNo, programs: gone.map(programName) })
     }
     const renderAt = performance.now()
+    of35Row.update = renderAt - of35At
+    const fogWas = of35.hideFog ? fogSprites.map((f) => f.visible) : null
+    if (fogWas) for (const f of fogSprites) f.visible = false
+    const bloomWas = bloom?.enabled
+    if (bloom && of35.noBloom) bloom.enabled = false
     if (composer) composer.render()
-    else renderer.render(scene, camera)
+    else if (of35.timed) {
+      const gl = renderer.getContext()
+      gl.finish()
+      const t0 = performance.now()
+      renderer.render(scene, camera)
+      gl.finish()
+      of35Row['pass.scene'] = performance.now() - t0
+    } else renderer.render(scene, camera)
+    of35Row.render = performance.now() - renderAt
+    if (fogWas) fogSprites.forEach((f, i) => { f.visible = fogWas[i] })
+    if (bloom && bloomWas !== undefined) bloom.enabled = bloomWas
     lastRenderMs = bench ? performance.now() - renderAt : 0
     if (bench && (progs.length > hadProgs || renderer.info.memory.textures > hadTex)) {
       firstUses.push({ frame: frameNo, renderMs: performance.now() - renderAt, programs: progs.slice(hadProgs).map(programName), textures: renderer.info.memory.textures - hadTex })
@@ -5672,7 +5716,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
+    const labelsAt = performance.now()
     labelRenderer.render(scene, camera)
+    if (of35.record) {
+      of35Row.labels = performance.now() - labelsAt
+      of35Row.total = performance.now() - of35At
+      of35Row.calls = drawCalls
+      of35Row.triangles = triangles
+      of35Row.fogSprites = fogSprites.length
+      of35Row.composer = composer ? 1 : 0
+      of35Row.look = look
+      of35Row.at = of35At
+      of35.frames.push(of35Row)
+    }
     const restWas = restAt
     restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
     if (restWas !== null && restAt === null) note({ what: 'unnamed', frame: frameNo, changed: false, ended: true }) // a frame at rest that moved, with no wake
