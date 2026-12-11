@@ -348,7 +348,7 @@ async function launchAgentProfileSteps(
   if (routed?.decision && routed.modelArg) useTerminalStore.getState().updateTerminal(id, { routed: routed.decision })
   // Deterministically index the picked repo for EVERY agent (Claude/Codex/Gemini) — the
   // folder was chosen explicitly, so don't wait on cwd-tracking (agent TUIs don't emit OSC 633).
-  // Deduped against the per-terminal effect, and it surfaces a "🧭 Code graph: N symbols" notice.
+  // Deduped against the per-terminal effect. Silent unless the graph could not be saved.
   void autoIndexRepo(cwd)
   // These timers fire seconds after the call returns. In unit tests jsdom may
   // tear down before they run — guard each writeToTerminal call so a gone-away

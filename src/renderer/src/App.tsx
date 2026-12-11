@@ -92,7 +92,6 @@ import { LimitBanners } from './components/Accounts/LimitBanners'
 import { SwarmRestartOffers } from './components/Accounts/SwarmRestartOffers'
 import { splitActivePane, exportActivePane, toggleRecordingActivePane } from './lib/paneCommands'
 import { useSwarmCompleteDialog } from './lib/swarmCompleteDialog'
-import { isCodeGraphNotice } from './lib/codeGraphNotice'
 import { WorldAsk } from './components/World/WorldAsk'
 import { defaultBuildAgent } from './components/World/buildAgent'
 import type { BuildItResult } from '../../shared/world/types'
@@ -167,9 +166,6 @@ export default function App() {
   const setSwarmNotification = useTerminalStore(s => s.setSwarmNotification)
   const memoryNotice = useTerminalStore(s => s.memoryNotice)
   const setMemoryNotice = useTerminalStore(s => s.setMemoryNotice)
-  // HOLD-B #27 (F9): the code graph banner is put away while the Lumopolis pane is open (the pane shows that world
-  // itself): not drawn for the render that brings it, and dropped (below) so it does not come back when the pane closes.
-  const codeGraphHidden = showWorld && isCodeGraphNotice(memoryNotice)
   const swarmCompletionSummary = useTerminalStore(s => s.swarmCompletionSummary)
   // Closing the swarm-complete dialog keeps the summary, so the dashboard's Review tab stays.
   const swarmCompleteDialog = useSwarmCompleteDialog(swarmCompletionSummary)
@@ -979,7 +975,6 @@ export default function App() {
     const timer = setTimeout(() => setMemoryNotice(null), 6000)
     return () => clearTimeout(timer)
   }, [memoryNotice, setMemoryNotice])
-  useEffect(() => { if (codeGraphHidden) setMemoryNotice(null) }, [codeGraphHidden, setMemoryNotice])
 
   const handleCreateTerminal = async (opts: { name: string; shellType: any; color: string; fontSize?: number; theme?: string; fontFamily?: string; cwd?: string }) => {
     const id = uuid()
@@ -1173,48 +1168,55 @@ export default function App() {
       <div className="flex flex-1 overflow-hidden relative">
         <Sidebar />
         <main ref={mainRef} className="flex-1 overflow-hidden relative flex flex-col">
-          {swarmNotification && (
-            <div className={`px-4 py-2.5 flex items-center justify-between text-sm ${
-              swarmNotification.type === 'success'
-                ? 'bg-green-900/30 border-b border-green-800/50 text-green-300'
-                : 'bg-red-900/30 border-b border-red-800/50 text-red-300'
-            }`}>
-              <div className="flex items-center gap-2">
-                <i className={`fa-solid ${swarmNotification.type === 'success' ? 'fa-check-circle' : 'fa-exclamation-triangle'}`}></i>
-                <span>{swarmNotification.message}</span>
+          {/* The notices lie OVER the top of the terminal area (an overlay, not a slot in the column): one coming or
+              going never resizes the terminals under it, so xterm never fits and lays out again mid-typing (OF-25: the
+              code graph banner's coming cost a keystroke's echo 60-130 ms on Windows CI). The base colour under the
+              tinted notices keeps the terminal text from showing through; an empty stack is 0 px tall. Above the agent
+              launch overlay (z-40), under the dialogs (z-50). */}
+          <div data-testid="notice-stack" className="absolute top-0 inset-x-0 z-[45] flex flex-col bg-[#1e1e1e] shadow-[0_2px_6px_rgba(0,0,0,0.45)]">
+            {swarmNotification && (
+              <div className={`px-4 py-2.5 flex items-center justify-between text-sm ${
+                swarmNotification.type === 'success'
+                  ? 'bg-green-900/30 border-b border-green-800/50 text-green-300'
+                  : 'bg-red-900/30 border-b border-red-800/50 text-red-300'
+              }`}>
+                <div className="flex items-center gap-2">
+                  <i className={`fa-solid ${swarmNotification.type === 'success' ? 'fa-check-circle' : 'fa-exclamation-triangle'}`}></i>
+                  <span>{swarmNotification.message}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setShowSwarmDashboard(true)}
+                    className="text-xs px-2 py-1 rounded hover:bg-white/10"
+                  >
+                    View Dashboard
+                  </button>
+                  <button
+                    onClick={() => setSwarmNotification(null)}
+                    className="text-xs px-1.5 py-1 rounded hover:bg-white/10"
+                  >
+                    <i className="fa-solid fa-xmark"></i>
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
+            )}
+            <LimitBanners />
+            {memoryNotice && (
+              <div className="px-4 py-2 flex items-center justify-between text-sm bg-[#D97706]/15 border-b border-[#D97706]/40 text-[#F0B86E]">
+                <div className="flex items-center gap-2">
+                  <i className="fa-solid fa-brain"></i>
+                  <span>{memoryNotice}</span>
+                </div>
                 <button
-                  onClick={() => setShowSwarmDashboard(true)}
-                  className="text-xs px-2 py-1 rounded hover:bg-white/10"
-                >
-                  View Dashboard
-                </button>
-                <button
-                  onClick={() => setSwarmNotification(null)}
+                  onClick={() => setMemoryNotice(null)}
                   className="text-xs px-1.5 py-1 rounded hover:bg-white/10"
+                  aria-label="Dismiss memory notice"
                 >
                   <i className="fa-solid fa-xmark"></i>
                 </button>
               </div>
-            </div>
-          )}
-          <LimitBanners />
-          {memoryNotice && !codeGraphHidden && (
-            <div className="px-4 py-2 flex items-center justify-between text-sm bg-[#D97706]/15 border-b border-[#D97706]/40 text-[#F0B86E]">
-              <div className="flex items-center gap-2">
-                <i className="fa-solid fa-brain"></i>
-                <span>{memoryNotice}</span>
-              </div>
-              <button
-                onClick={() => setMemoryNotice(null)}
-                className="text-xs px-1.5 py-1 rounded hover:bg-white/10"
-                aria-label="Dismiss memory notice"
-              >
-                <i className="fa-solid fa-xmark"></i>
-              </button>
-            </div>
-          )}
+            )}
+          </div>
           <div className="flex-1 overflow-hidden relative">
           {renderMain()}
           {/* Every terminal's pane, kept alive across view switches and Settings; the views place them (TYPEP95-2). */}

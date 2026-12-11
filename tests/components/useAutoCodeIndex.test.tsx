@@ -219,33 +219,35 @@ describe('startRepoResweep', () => {
 })
 
 describe('code-graph observability', () => {
-  it('surfaces a "🧭 Code graph: N symbols" notice after a repo is indexed', async () => {
+  // OF-25 (LEAD ruling 12-10): a code graph that was built and saved is silent. The old "🧭 Code graph: N symbols
+  // indexed" banner gave the user nothing to do, and its coming and going reflowed the terminals under it.
+  it('indexing a repo that succeeds sets no notice', async () => {
     const { useTerminalStore } = await import('../../src/renderer/src/store/terminalStore')
-    useTerminalStore.getState().setMemoryNotice('')
+    useTerminalStore.getState().setMemoryNotice(null)
     mockApi({ memoryIngestCode: vi.fn(async () => ({ success: true, data: { filesScanned: 3, codeGraph: { symbols: 42, edges: 99 } } })) })
     _resetAutoIndexedRoots()
     await autoIndexRepo('/repo/root')
-    expect(useTerminalStore.getState().memoryNotice).toMatch(/Code graph: 42 symbols/)
+    expect(useTerminalStore.getState().memoryNotice).toBeNull()
   })
 
-  it('says so in the notice when the graph could not be saved (1.63.5)', async () => {
+  it('indexing a repo that succeeds leaves a notice already showing as it was', async () => {
     const { useTerminalStore } = await import('../../src/renderer/src/store/terminalStore')
-    useTerminalStore.getState().setMemoryNotice('')
+    useTerminalStore.getState().setMemoryNotice('untouched')
+    mockApi({ memoryIngestCode: vi.fn(async () => ({ success: true, data: { codeGraph: { symbols: 42, edges: 99 } } })) })
+    _resetAutoIndexedRoots()
+    await autoIndexRepo('/repo/root')
+    expect(useTerminalStore.getState().memoryNotice).toBe('untouched')
+  })
+
+  it('says so in a notice when the graph could not be saved (1.63.5), without the success words', async () => {
+    const { useTerminalStore } = await import('../../src/renderer/src/store/terminalStore')
+    useTerminalStore.getState().setMemoryNotice(null)
     mockApi({ memoryIngestCode: vi.fn(async () => ({ success: true, data: { codeGraph: { symbols: 42, edges: 99, saveError: 'ENOSPC' } } })) })
     _resetAutoIndexedRoots()
     await autoIndexRepo('/repo/root')
     expect(useTerminalStore.getState().memoryNotice).toBe(
-      `🧭 Code graph: 42 symbols indexed in "root". Couldn't save the code graph (ENOSPC). Searches use the current graph for now; it will be saved again on the next update.`,
+      `Couldn't save the code graph of "root" (ENOSPC). Searches use the current graph for now; it will be saved again on the next update.`,
     )
-  })
-
-  it('pin: the notice of a saved graph is unchanged', async () => {
-    const { useTerminalStore } = await import('../../src/renderer/src/store/terminalStore')
-    useTerminalStore.getState().setMemoryNotice('')
-    mockApi({ memoryIngestCode: vi.fn(async () => ({ success: true, data: { codeGraph: { symbols: 42, edges: 99 } } })) })
-    _resetAutoIndexedRoots()
-    await autoIndexRepo('/repo/root')
-    expect(useTerminalStore.getState().memoryNotice).toBe('🧭 Code graph: 42 symbols indexed in "root"')
   })
 
   it('pin: an ingest that failed leaves the notice as it was', async () => {
