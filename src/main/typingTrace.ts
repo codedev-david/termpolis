@@ -54,6 +54,7 @@ import { getHeapStatistics } from 'v8'
 // The ONE thing taken from lane G's governor: its pure floor function, so "what an idle loop reads on this platform"
 // has a single definition (the histograms themselves stay separate, see loopDelayBasis.test.ts).
 import { idleFloorMs } from './loopGovernor'
+import { watchUntilRecorded, type WatchTiming } from './loopDelayBridge'
 
 /** Set to 0 / off / false / no to turn the whole trace off. */
 export const KILL_SWITCH_ENV = 'TERMPOLIS_TYPING_TRACE'
@@ -68,9 +69,6 @@ const STALL_MS = 250
 const LONG_STALL_MS = 1_000
 /** A minute with a stall at least this long is worth a line even if nobody typed. */
 const LOG_STALL_MS = 100
-// How long settle() waits for a histogram that never records: at least this many loop turns AND this long.
-const SETTLE_MIN_POLLS = 20
-const SETTLE_CAP_MS = 100
 /** A stamp this far in the future is a clock that disagrees; older than a minute is not a keystroke. */
 const T1_SKEW_MS = 1_000
 const T1_MAX_MS = 60_000
@@ -97,7 +95,7 @@ export interface LoopDelaySource {
   stop(): void
 }
 /** The clock and timer openLoopDelay's settle() polls with (tests). */
-export interface SettleTiming { now?: () => number; setTimeout?: (fn: () => void, ms: number) => unknown }
+export type SettleTiming = WatchTiming
 export interface EluReading { idle: number; active: number }
 
 export interface TypingTraceDeps {
@@ -209,49 +207,49 @@ const realHooks = perfHooks as unknown as LoopHooks & EluHooks & GcHooks
  * has not recorded yet when the window closes is therefore gone from every window. That is the usual
  * case after a block: Node runs every expired JS timer (the 5 s close among them) before libuv reaches
  * the histogram's own timer. settle() waits for the count to move past the close moment: that first
- * sample spans the close, so it carries any pending block, and the reset after it drops only one
- * ordinary tick, as before. Each sample is read once, so nothing is counted in two windows.
+ * sample spans the close, so it carries any pending block. The reset then drops the next tick, and a
+ * block that starts right after the reset, before that tick, was lost too (the one-tick drop). Both
+ * waits (settle before the read, a watch after the reset until the histogram records again) poll with
+ * 1 ms timers (loopDelayBridge.ts), and every gap between polls, less the 10 ms period, folds into a
+ * window's MAX: the gaps before the read into the closing window, the gaps after it into the next.
+ * Percentiles and count stay the histogram's own. The histogram can see the same block only in the
+ * same window, and max is idempotent, so nothing is counted in two windows.
  */
 export function openLoopDelay(hooks: LoopHooks = realHooks, timing: SettleTiming = {}): LoopDelaySource | null {
   try {
     const h = hooks.monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS })
     h.enable()
     const excess = (ns: number): number => Math.max(0, ns / 1e6 - LOOP_RESOLUTION_MS)
-    const nowFn = timing.now ?? realNow
-    const setTimeoutFn = timing.setTimeout ?? ((fn: () => void, ms: number): unknown => nativeSetTimeout(fn, ms))
     let stopped = false
+    // The worst gap the watches saw (as delay beyond the period), for the next reading's max only.
+    let pendingMax = 0
+    let cancelBridge: (() => void) | null = null
+    const fold = (gapMs: number): void => { const d = gapMs - LOOP_RESOLUTION_MS; if (d > pendingMax) pendingMax = d }
     return {
       readAndReset: (): LoopDelayReading => {
         const count = h.count ?? 0
+        const bridged = pendingMax
+        pendingMax = 0
         const reading: LoopDelayReading = count > 0
-          ? { count, p50: excess(h.percentile(50)), p99: excess(h.percentile(99)), max: excess(h.max) }
-          : { count: 0, p50: 0, p99: 0, max: 0 }
+          ? { count, p50: excess(h.percentile(50)), p99: excess(h.percentile(99)), max: Math.max(excess(h.max), bridged) }
+          : { count: 0, p50: 0, p99: 0, max: bridged }
         h.reset()
+        // The tick after a reset only re-arms the histogram: watch until it records again, for the next window.
+        try { cancelBridge?.() } catch { /* already over */ }
+        cancelBridge = stopped ? null : watchUntilRecorded(h, { onGap: fold, stopped: () => stopped }, timing)
         return reading
       },
       settle: (done: () => void): void => {
-        const c0 = h.count
-        if (typeof c0 !== 'number' || stopped) { done(); return } // nothing to wait on: read at once
-        const t0 = nowFn()
-        let polls = 0
-        const poll = (): void => {
-          polls++
-          let ready = true
-          try {
-            // A histogram that never records (disabled, broken) is given up on after both a number of loop
-            // turns and a span of time: a block DURING the wait uses up the time but not the turns.
-            ready = stopped || (h.count ?? c0) > c0 || (polls >= SETTLE_MIN_POLLS && nowFn() - t0 >= SETTLE_CAP_MS)
-          } catch { /* read it now */ }
-          if (ready) { done(); return }
-          try { arm() } catch { done() } // never throw out of a timer callback in the main process
-        }
-        const arm = (): void => {
-          const t = setTimeoutFn(poll, 1)
-          try { (t as { unref?: () => void } | null)?.unref?.() } catch { /* a fake timer handle */ }
-        }
-        arm()
+        if (stopped) { done(); return }
+        const cancel = watchUntilRecorded(h, { onGap: fold, done, stopped: () => stopped }, timing)
+        if (cancel === null) done() // nothing to wait on: read at once
       },
-      stop: (): void => { stopped = true; h.disable() },
+      stop: (): void => {
+        stopped = true
+        try { cancelBridge?.() } catch { /* already over */ }
+        cancelBridge = null
+        h.disable()
+      },
     }
   } catch {
     return null
@@ -295,7 +293,6 @@ export function observeGc(cb: (kind: GcKind, ms: number) => void, hooks: GcHooks
 // able to turn this module's interval into a runaway: tests inject their own through TypingTraceDeps.
 const nativeSetInterval = globalThis.setInterval.bind(globalThis)
 const nativeClearInterval = globalThis.clearInterval.bind(globalThis)
-const nativeSetTimeout = globalThis.setTimeout.bind(globalThis)
 
 const realNow = (): number => perfHooks.performance.now()
 
