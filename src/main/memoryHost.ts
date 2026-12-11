@@ -36,7 +36,7 @@ import {
   consolidationCandidates, consolidationSimOf,
   memoryPatchProjects, memoryLessons, memoryPruneCodePath, warmProbeEmbeddings, compactSelfShard,
   weaveCandidates, weaveNeighbours, backfillCodeRefs, symbolHistory, memoryArchive, searchArchive,
-  memoryForget, memoryBackfillVectors, memoryScrubStats, setDeferredEmbeds,
+  memoryForget, memoryBackfillVectors, memoryScrubStats, setDeferredEmbeds, deferredEmbedStats,
   getSyncStatus, setSyncDir, reloadMemoryFromSync, setSyncPassphrase, disableSyncEncryption,
   enableLocalEncryption, disableEncryption,
   persistMemoryIndex, vectorRamStats, setVectorQuantization,
@@ -59,7 +59,7 @@ import { setWorkerSpawner, runAsBackgroundEmbeds, deferBackgroundEmbeds } from '
 import { noteTyping } from './typingQuiet'
 import { createWorkerTransport } from './embedWorker'
 import { offMainFiles } from './offMainFiles'
-import { of25Wrap, of25Now, of25Stamps, of32Open } from './of25Stamp'
+import { of25Wrap, of25Now, of25Stamps, of32Open, of25Span } from './of25Stamp'
 import { of25ReadTasks, of25SelfTid } from './of25Tasks'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
@@ -518,7 +518,7 @@ export async function handleMessage(msg: HostRequest): Promise<HostResponse | nu
   if ((msg as { kind: string }).kind === 'of25dump') {
     const worker = (globalThis as unknown as { __of25worker?: { tid: number; stamps: [string, number, number][] } }).__of25worker ?? null
     return { kind: 'of25', t0: performance.timeOrigin, msgs: of25.msgs.slice(), cpu: of25.cpu.slice(), stamps: [...of25Stamps(), ...of32Open().map(([n, a]) => [n, a, of25Now()])],
-      pid: process.pid, hostTid: of25.hostTid, tasks: of25.tasks.slice(), worker } as unknown as HostResponse
+      pid: process.pid, hostTid: of25.hostTid, tasks: of25.tasks.slice(), worker, defer: deferredEmbedStats() } as unknown as HostResponse // OF25-REPROOF: the deferred queue
   }
   const recv = of25Now()
   const id = msg.kind === 'call' ? msg.id : -1
@@ -676,7 +676,10 @@ if (parentPort) {
     void (async () => {
       try {
         const res = await handleMessage(e?.data)
+        // OF25-PREBURST (never lands): a write's answer posted back to main (structured clone of the entry and its vector).
+        const of25w = (e?.data as HostCallMsg | undefined)?.fn === 'memoryWrite' ? of25Now() : -1
         if (res) parentPort.postMessage(res)
+        if (of25w >= 0) of25Span('host:post', of25w, of25Now())
       } catch (err) {
         // Last-resort net. A throw that escapes here would leave the caller's promise pending
         // FOREVER — a hang is worse than an error, because nothing upstream can even see it.

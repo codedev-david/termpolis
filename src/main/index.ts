@@ -2998,6 +2998,19 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => of
     return ok({ ...stats, codeGraph })
   } catch (e: any) { return err(e.message) }
 }))
+// OF25-PREBURST (never lands): the spec forces one write as the code index makes them (background lane, code-index's
+// note); each is kept on __of25forces (start, end, the id it answered, durable, error) for the spec to read back.
+type Of25Force = { a: number; b: number; id: string; durable: boolean; err: string }
+;(globalThis as unknown as { __of25forceWrite?: (content: string, project: string) => Of25Force }).__of25forceWrite = (content, project) => {
+  const f: Of25Force = { a: performance.timeOrigin + performance.now(), b: -1, id: '', durable: false, err: '' }
+  const g = globalThis as unknown as { __of25forces?: Of25Force[] }
+  ;(g.__of25forces ??= []).push(f)
+  void of25Wrap('force:write', () => bulkWrite({ agentId: 'code-index', kind: 'note', content, source: 'code', project })).then(
+    (e) => { f.b = performance.timeOrigin + performance.now(); f.id = e?.id ?? ''; f.durable = !!e?.id && e.durable !== false },
+    (err) => { f.b = performance.timeOrigin + performance.now(); f.err = String((err as Error)?.message ?? err) },
+  )
+  return f
+}
 // OF25-DIAG (never lands): the spec's code-search probe asks the graph as code-graph:search does, from main.
 ;(globalThis as unknown as { __of25codeSearch?: (q: string) => number }).__of25codeSearch = (q) => codeSymbols(q, 5).length
 
