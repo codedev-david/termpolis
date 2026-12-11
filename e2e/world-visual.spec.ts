@@ -1305,11 +1305,25 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       return d ? { frames: d.frames, tier: d.perf.tier, loopsHeld: d.visual.loopsHeld } : null
     }))
     const before = await pace()
+    const testFrom = await page.evaluate(() => performance.now())
     try {
       await expect.poll(async () => (await visual()).ringAngle, { timeout: 5000, message: `no ring turns: ${statuses}; pace before the poll ${before}` }).toBeGreaterThan(a)
     } catch (e) {
       if (e instanceof Error) e.message += `\npace after the poll: ${await pace()}`
       throw e
+    } finally {
+      // DIAG-RING (never lands): the whole life's frames, fence reads and probes, to a file the soak uploads.
+      const log = await page.evaluate(() => (window as unknown as { __ringDiag?: Record<string, unknown>[] }).__ringDiag ?? [])
+      const dir = path.resolve('test-results/diag-ring')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, `ring-${Date.now()}.json`), JSON.stringify({ testFrom, ringBefore: a, log }))
+      const turns = log.filter((e) => e.k === 'cost' && e.heldBefore !== e.heldAfter)
+      const probes = log.filter((e) => e.k === 'probe' || e.k === 'probe-read')
+      const frameOf = (n: unknown): unknown => log.find((e) => e.k === 'frame' && e.frame === n)
+      console.log('[diag-ring]', JSON.stringify({ testFrom, entries: log.length, frames: log.filter((e) => e.k === 'frame').length }))
+      for (const t of turns) console.log('[diag-ring] hold', JSON.stringify(t), 'frame', JSON.stringify(frameOf(t.frame)))
+      for (const q of probes) console.log('[diag-ring] probe', JSON.stringify(q))
+      for (const e of log.filter((x) => (x.t as number) >= testFrom - 2000)) console.log('[diag-ring] late', JSON.stringify(e))
     }
   })
 
