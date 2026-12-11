@@ -813,7 +813,10 @@ test.describe.serial('Lumopolis on this platform', () => {
     } else {
       await expect(fallback()).toBeVisible()
     }
-    await waitForRest(page)
+    // The 3D map's framing at rest, read from the world probe; the 2D list has no viewer and so no probe (waitForRest would
+    // wait its whole timeout for one), so there the list has painted.
+    if (mode === 'webgl') await waitForRest(page)
+    else await waitForPaint(page, 'the 2D design list painted')
     await shot('07-design-world')
   })
 
