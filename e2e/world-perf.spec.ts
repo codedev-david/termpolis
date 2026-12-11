@@ -27,6 +27,7 @@ import fs from 'fs'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { waitForRest } from './helpers/worldWait'
 
 attachRendererLogOnFailure()
 
@@ -254,7 +255,7 @@ async function settled(): Promise<void> {
   await expect(canvas()).toBeVisible({ timeout: 240_000 })
   await expect(page.locator('[data-testid="world-canvas-host"]')).toHaveCSS('visibility', 'visible', { timeout: 240_000 })
   await expect.poll(async () => (await drawn()).changing, { timeout: 60_000 }).toBe(0)
-  await page.waitForTimeout(2500)
+  await waitForRest(page)
 }
 
 /**
@@ -424,14 +425,14 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
       await orbit()
       const warmUp = await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
       console.log(`world-perf warm-up orbit ${fx.label} (not counted): ${JSON.stringify(warmUp)}`)
-      await page.waitForTimeout(500)
+      await waitForRest(page)
       const runs: Stats[] = []
       for (let i = 0; i < ORBITS; i++) {
         await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
         await orbit()
         runs.push(await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end()))
         console.log(`world-perf orbit ${i + 1} ${fx.label}: ${JSON.stringify(runs[i])}`)
-        await page.waitForTimeout(500)
+        await waitForRest(page)
       }
       // The orbit whose p95 is the median: its own numbers, so p50/p95/p99 come from one orbit.
       const stats = [...runs].sort((a, b) => a.p95 - b.p95)[Math.floor(runs.length / 2)]

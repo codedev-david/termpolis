@@ -32,6 +32,7 @@ import { launchWorldApp, removeDirs, expectPaneOpens, waitArrived } from './help
 import { toolbarControl, closeMore } from './helpers/worldToolbar'
 import { makeScenario, UNTRACKED_VENDORED, type ScenarioName, type ScenarioOptions } from '../tests/e2e/fixtures/worldScenarios'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { waitForRest } from './helpers/worldWait'
 
 attachRendererLogOnFailure()
 
@@ -454,9 +455,9 @@ test.describe.serial('Lumopolis over the scenario fixtures', () => {
     quality
   )
 
-  /** The frames the map draws over 5 s, after a second to settle. */
+  /** The frames the map draws over 5 s, once it has come to rest. */
   async function framesOver5s(): Promise<number> {
-    await page.waitForTimeout(1000)
+    await waitForRest(page)
     const f0 = (await drawnNow())!.frames
     await page.waitForTimeout(5000)
     return (await drawnNow())!.frames - f0
@@ -473,7 +474,7 @@ test.describe.serial('Lumopolis over the scenario fixtures', () => {
       // Reduced motion, switched on while the map is open (R13): the opening turn and the looping motions stop, and
       // after a few frames to settle the map asks for none. The map before on-demand frames drew every frame.
       await page.emulateMedia({ reducedMotion: 'reduce' })
-      await page.waitForTimeout(500)
+      await waitForRest(page, { what: 'reduced motion taken and the framing at rest' })
       const reducedFrames = await framesOver5s()
       // Motion allowed again, live: the looping motions draw every frame once more.
       await page.emulateMedia({ reducedMotion: 'no-preference' })

@@ -38,6 +38,7 @@ import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { waitWebglAnswer } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
+import { waitForWorldDrawn } from './helpers/worldWait'
 
 let app: ElectronApplication
 let page: Page
@@ -380,10 +381,11 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     expect(groundGap(builtAt, await position('d-src-payments'))).toBeLessThan(SLAB_REACH)
 
     // The agent adds a test beside it. The world recompiles, and the outline stays: the build still falls short of the plan.
-    folderWrites.push({ file: 'src/payments/index.test.ts', at: Date.now() })
+    const testWrittenAt = Date.now()
+    folderWrites.push({ file: 'src/payments/index.test.ts', at: testWrittenAt })
     fs.writeFileSync(path.join(buildDir, 'src', 'payments', 'index.test.ts'), "import { charge } from './index'\nconsole.assert(charge(5))\n")
-    // Give the watcher time to recompile with the new file.
-    await page.waitForTimeout(8_000)
+    // The watcher recompiles with the new file (debounced, so its world is generated after the write) and the pane draws it.
+    await waitForWorldDrawn(page, testWrittenAt, "the watcher's recompile with the test file drawn")
     // (The test joins the Payments building, which takes a new id; the one part is still outlined.)
     const outlined = (await drawnLists()).outlined
     expect(outlined).toHaveLength(1)

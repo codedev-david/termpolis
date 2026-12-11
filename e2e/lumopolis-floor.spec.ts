@@ -54,6 +54,7 @@ import fs from 'fs'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { waitForRest } from './helpers/worldWait'
 import { TYPING_YIELD_MS } from '../src/renderer/src/world/engine/viewMath'
 
 attachRendererLogOnFailure()
@@ -343,7 +344,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     for (let i = 0; i < ORBITS; i++) {
       const s = await measure(`orbit ${i + 1}`, orbit)
       expect(s.frames, `orbit ${i + 1} counted no frames`).toBeGreaterThan(0)
-      await page.waitForTimeout(500)
+      await waitForRest(page)
     }
   })
 

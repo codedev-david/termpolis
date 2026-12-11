@@ -43,6 +43,7 @@ import { DRAG_TRACE, dragVerdict, fitsNamed, pageMeasure, widestGap, type OwnTim
 import { CORNER_MAX_LEVELS, cornerPatches, drawnBackground, levelsApart, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
+import { waitForPaint } from './helpers/worldWait'
 
 attachRendererLogOnFailure()
 
@@ -811,7 +812,7 @@ async function litShare(): Promise<number> {
     content: '.lw-labels, [data-testid="world-stage"] > :not([data-testid="world-canvas-host"]) { visibility: hidden !important }',
   })
   try {
-    await page.waitForTimeout(300)
+    await waitForPaint(page, 'the labels hidden')
     // A clip of the page, not an element shot: at 5K a frame takes seconds, and an element shot waits for two frames
     // in a row with the canvas still, which once ran out its time after half an hour of sizes. CSS scale keeps the
     // PNG at the layout's own size.
@@ -1352,7 +1353,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       })
       let buf: Buffer
       try {
-        await page.waitForTimeout(300)
+        await waitForPaint(page, 'the labels hidden')
         // A clip of the page at CSS scale, as litShare takes it: an element shot of a 5K software frame can run out its time.
         const box = await host.locator('canvas').first().boundingBox()
         expect(box, `the map has a canvas at ${v.name}`).not.toBeNull()

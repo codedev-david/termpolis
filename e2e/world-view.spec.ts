@@ -31,6 +31,7 @@ import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { waitForRest, waitForSelected } from './helpers/worldWait'
 
 attachRendererLogOnFailure()
 
@@ -150,7 +151,7 @@ test.describe.serial('Lumopolis in the real app', () => {
   async function clickABuilding(): Promise<{ id: string; name: string; floors: string[] }> {
     const all = await buildings(project)
     // Let the camera's first framing settle before aiming at it.
-    await page.waitForTimeout(1500)
+    await waitForRest(page)
     const box = (await canvas().boundingBox())!
     // From far out (the overview) a district is one slab and its buildings are not drawn: wheel in
     // until they are. This window reports a device pixel ratio a hair under 1 (0.99999998), and
@@ -166,7 +167,7 @@ test.describe.serial('Lumopolis in the real app', () => {
       }
       expect(await tier(), 'wheeling in from the overview never reached the buildings').not.toBe('districts')
       await page.mouse.move(2, 400)
-      await page.waitForTimeout(1500)
+      await waitForRest(page, { hoverGone: true })
     }
     // The probe gives a point where the viewer's own pick lands on the building (nothing drawn in
     // front of it); the first such point inside the canvas with the canvas itself under it (no
@@ -676,8 +677,11 @@ test.describe.serial('Lumopolis in the real app', () => {
       const links = card().locator('.lnk')
       const n = await links.count()
       if (n === 0) break
-      await links.nth(hop % n).click()
-      await page.waitForTimeout(150)
+      const link = links.nth(hop % n)
+      const to = (await link.getAttribute('data-node')) ?? (await link.getAttribute('data-edge'))
+      if (to === null) throw new Error('a link in the card names no part')
+      await link.click()
+      await waitForSelected(page, to)
     }
     await expect(card()).toBeVisible()
     const chip = card().locator('[data-tech]').first()

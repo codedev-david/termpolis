@@ -37,6 +37,7 @@ import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
+import { terminalIds, waitForAppMounted, waitForNewTerminal, waitForShellReady } from './helpers/worldWait'
 
 attachRendererLogOnFailure()
 
@@ -173,7 +174,7 @@ async function launchApp(): Promise<void> {
   page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
   page.on('pageerror', (e) => consoleErrors.push(`pageerror: ${e.message}`))
   await page.waitForLoadState('domcontentloaded')
-  await page.waitForTimeout(1500)
+  await waitForAppMounted(page)
   await page.evaluate(() => {
     try {
       localStorage.setItem('termpolis.onboarding.seen.v1', '1')
@@ -204,13 +205,14 @@ test.afterAll(async () => {
 
 /** Adds a terminal whose working folder is `cwd` (the Add Terminal dialog's folder field). */
 async function createTerminal(name: string, cwd: string): Promise<void> {
+  const before = await terminalIds(page)
   await page.locator('button:has-text("+ Add Terminal")').first().click()
   const dialog = page.locator('h2:has-text("New Terminal")').locator('..')
   await expect(dialog).toBeVisible()
   await dialog.locator('input').first().fill(name)
   await dialog.locator('input[placeholder="Home directory"]').fill(cwd)
   await page.getByRole('button', { name: 'Create', exact: true }).click()
-  await page.waitForTimeout(1500)
+  await waitForShellReady(page, await waitForNewTerminal(page, before))
 }
 
 const canvas = () => page.locator('[data-testid="world-canvas-host"] canvas')
