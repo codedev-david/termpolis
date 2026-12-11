@@ -61,6 +61,12 @@
  * OF41-FB (diag, never lands; P-FB, amended per LEAD): B launched as a real user is, Chromium's own GPU choice and
  * blocklist: no GPU switch from the harness at all (gpuArgs: []), no TERMPOLIS_DISABLE_GPU. GPUPATHS also names the
  * GPU switches main actually holds, so a copy can show none was set. Nothing else differs from B.
+ *
+ * OF41-HW (diag, never lands; P-HW, per LEAD): OF41-FB plus one HWINFO line after the burst, so a run on a real Mac can be
+ * told from the CI runner: the GPU devices, driver and machine model (getGPUInfo complete), the OS version, the CPU arch and
+ * memory, every display (size, scale, refresh rate, internal or not), the window's visible, focused and minimized state,
+ * the page's visibilityState, and the system idle state (locked or not). Read after the burst, so it times nothing.
+ * Nothing else differs from OF41-FB.
  */
 import fs from 'fs'
 import path from 'path'
@@ -561,6 +567,30 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     new Promise((resolve) => setTimeout(() => resolve({ error: 'getGPUInfo did not answer in 10 s' }), 10_000)),
   ]).catch((e: unknown) => ({ error: String(e) }))
   console.log(`[typing while the probe is pending] GPUPATHS ${JSON.stringify(gpuPaths)}`)
+  // OF41-HW (diag only, never lands): which machine, GPU and display this run had, read after the burst (header).
+  const hwInfo = await Promise.race([
+    app.evaluate(async ({ app: a, screen, BrowserWindow, powerMonitor }) => {
+      // Electron's own APIs only: the evaluated function has no require or import in the main process.
+      const g = (await a.getGPUInfo('complete')) as { gpuDevice?: unknown; machineModelName?: unknown; machineModelVersion?: unknown; auxAttributes?: Record<string, unknown> }
+      const aux = g.auxAttributes ?? {}
+      const pick = (k: string): unknown => aux[k] ?? null
+      const win = BrowserWindow.getAllWindows()[0]
+      return {
+        gpuDevice: g.gpuDevice ?? null,
+        driver: { glRenderer: pick('glRenderer'), glVendor: pick('glVendor'), glVersion: pick('glVersion'), driverVendor: pick('driverVendor'), driverVersion: pick('driverVersion') },
+        machine: { model: g.machineModelName ?? null, modelVersion: g.machineModelVersion ?? null },
+        os: { platform: process.platform, systemVersion: process.getSystemVersion(), arch: process.arch, memGB: Math.round(process.getSystemMemoryInfo().total / 2 ** 20) },
+        displays: screen.getAllDisplays().map((d) => ({ id: d.id, label: d.label, internal: d.internal, size: d.size, scaleFactor: d.scaleFactor, displayFrequency: d.displayFrequency, colorDepth: d.colorDepth })),
+        primary: screen.getPrimaryDisplay().id,
+        window: win ? { visible: win.isVisible(), focused: win.isFocused(), minimized: win.isMinimized(), bounds: win.getBounds(), display: screen.getDisplayMatching(win.getBounds()).id } : null,
+        idleState: powerMonitor.getSystemIdleState(60),
+        onBattery: powerMonitor.isOnBatteryPower(),
+      }
+    }),
+    new Promise((resolve) => setTimeout(() => resolve({ error: 'HWINFO did not answer in 10 s' }), 10_000)),
+  ]).catch((e: unknown) => ({ error: String(e) }))
+  const pageVisibility = await page.evaluate(() => document.visibilityState).catch((e: unknown) => `error: ${String(e)}`)
+  console.log(`[typing while the probe is pending] HWINFO ${JSON.stringify({ ...(hwInfo as object), pageVisibility })}`)
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
