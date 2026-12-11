@@ -8,9 +8,12 @@
  * test releases it, on SwiftShader as webgl-contexts.spec.ts launches), with scrollback in the pane and output streaming
  * into it while the renderer is swapped, and checks what a unit test cannot: the scrollback is kept line for line, the
  * pane ends on the WebGL canvas with one context and no loss (no swap loop), no frame shows the pane blank, and typing
- * still echoes. The blank watch counts a live attached canvas as drawn, so the swap is also checked in PIXELS: the pane is
- * shot every ~50 ms from the release until 1 s after its canvas attaches, and every shot must show the text (at least
- * half the median text pixels of the shots before the release), so a canvas attached but not yet painted fails.
+ * still echoes. The blank watch counts a live attached canvas as drawn, so the swap is also checked frame by frame and in
+ * PIXELS: a test-only frame log says, every frame from before the release, whether the pane shows DOM text, a canvas
+ * that has drawn, or nothing (a canvas attached and not drawn yet counts as blank), and must show no blank frame; the
+ * pane is shot every ~50 ms from the release until at least 6 shots on the canvas and 1 s after it attached, and every
+ * shot must show the text (at least half the median text pixels of the shots before the release). A copy whose swap
+ * neither the frame log nor the shots saw is void.
  */
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'fs'
@@ -18,7 +21,8 @@ import path from 'path'
 import { PNG } from 'pngjs'
 import { HOLD_LOAD_ENV, dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, firstWindowWithInitScripts, quitApp } from './helpers/launch'
 import {
-  CONTEXT_RECORD_SCRIPT, GPU_SPOOF_LATE_SCRIPT, glPanes, probeWorkers, readContexts, releaseLateAnswer, startBlankWatch, stopBlankWatch,
+  CONTEXT_RECORD_SCRIPT, GPU_SPOOF_LATE_SCRIPT, frameLogCoversSwap, glPanes, probeWorkers, readContexts, releaseLateAnswer, startBlankWatch,
+  startFrameLog, stopBlankWatch, stopFrameLog,
 } from './helpers/webglHarness'
 
 const WIN = process.platform === 'win32'
@@ -184,14 +188,20 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
 
     const before = await terminalLines(page, id)
     await startBlankWatch(page, [id])
+    // The swap's evidence (LEAD ruling): a test-only frame log of the pane, every frame from before the release until
+    // the shots end, says text, canvas drawn, or blank. It must show no blank frame; the shots confirm in pixels.
+    await startFrameLog(page, id)
+    await page.waitForTimeout(200) // frames on the DOM before the release
     const late = await releaseLateAnswer(page)
     expect(late.held, 'one probe worker was held past the deadline').toBe(1)
 
-    // Shot every ~50 ms from the release until 1 s after the canvas attaches (20 s at most, when it never does).
+    // Shot every ~50 ms from the release until at least 6 shots with the canvas attached AND 1 s after it attached
+    // (20 s at most, when it never does).
     const released = Date.now()
     const shots: { ms: number; text: number; gl: boolean }[] = []
     let attachedAt: number | null = null
-    while (Date.now() - released < 20_000 && (attachedAt === null || Date.now() - attachedAt < 1000)) {
+    const enough = (): boolean => attachedAt !== null && Date.now() - attachedAt >= 1000 && shots.filter((x) => x.gl).length >= 6
+    while (Date.now() - released < 20_000 && !enough()) {
       const started = Date.now()
       const gl = (await glPanes(page)).includes(id)
       const text = textPixels(await page.screenshot({ clip }))
@@ -200,10 +210,18 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
       const wait = 50 - (Date.now() - started)
       if (wait > 0) await page.waitForTimeout(wait)
     }
+    const frameLog = await stopFrameLog(page)
     console.log(`shots through the swap (ms:text:gl): ${shots.map((x) => `${x.ms}:${x.text}:${x.gl ? 1 : 0}`).join(' ')}`)
+    const t0 = frameLog.runs.length ? frameLog.runs[0][0] : 0
+    console.log(`frame log through the swap (${frameLog.frames} frames; ms from its start:state x frames): ${frameLog.runs.map((r) => `${(r[0] - t0).toFixed(0)}:${r[1]}x${r[2]}`).join(' ')}`)
 
     await expect.poll(() => glPanes(page), { message: 'the pane moves to the WebGL canvas', timeout: 20_000 }).toContain(id)
-    expect(shots.filter((x) => x.gl).length, 'shots were taken with the canvas attached').toBeGreaterThan(5)
+    // A copy whose swap neither the frame log nor the shots saw is VOID, never a pass.
+    const logCovers = frameLogCoversSwap(frameLog.runs)
+    const shotsCover = shots.some((x) => !x.gl) && shots.some((x) => x.gl)
+    expect(logCovers || shotsCover, 'VOID: the swap has neither frame-log nor shot coverage').toBe(true)
+    expect(frameLog.runs.filter((r) => r[1] === 'blank'), 'the frame log shows no blank frame through the swap').toEqual([])
+    expect(shots.filter((x) => x.gl).length, 'shots were taken with the canvas attached').toBeGreaterThanOrEqual(6)
     const dark = shots.filter((x) => x.text < floor)
     expect(dark, `every shot through the swap shows the text (at least ${floor} text pixels)`).toEqual([])
     expect(notes.some((n) => n.includes('answered after the 3000 ms deadline')), 'the app logs the late upgrade').toBe(true)

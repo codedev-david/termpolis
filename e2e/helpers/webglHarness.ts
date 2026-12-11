@@ -149,6 +149,20 @@ export const CONTEXT_RECORD_SCRIPT = `(() => {
       return ext
     }
   }
+  // OF-34 frame log: every draw call that puts something on a context's canvas while the canvas is in the document
+  // (a count above zero, and an instance count above zero for the instanced ones), per context.
+  for (const proto of [window.WebGLRenderingContext && WebGLRenderingContext.prototype, window.WebGL2RenderingContext && WebGL2RenderingContext.prototype]) {
+    if (!proto) continue
+    for (const [name, countAt, instancesAt] of [['drawArrays', 2, -1], ['drawElements', 1, -1], ['drawArraysInstanced', 2, 3], ['drawElementsInstanced', 1, 4]]) {
+      const fn = proto[name]
+      if (typeof fn !== 'function') continue
+      proto[name] = function () {
+        const e = byGl.get(this)
+        if (e && arguments[countAt] > 0 && (instancesAt < 0 || arguments[instancesAt] > 0) && this.canvas && this.canvas.isConnected) e.shownDraws++
+        return fn.apply(this, arguments)
+      }
+    }
+  }
   const original = HTMLCanvasElement.prototype.getContext
   HTMLCanvasElement.prototype.getContext = function (type, attrs) {
     const ctx = original.apply(this, arguments)
@@ -163,6 +177,7 @@ export const CONTEXT_RECORD_SCRIPT = `(() => {
       restoredAt: [],
       lostPrevented: [],
       pageLost: 0,
+      shownDraws: 0,
       canvas: new WeakRef(this),
       gl: new WeakRef(ctx),
     }
@@ -253,6 +268,50 @@ export const CONTEXT_RECORD_SCRIPT = `(() => {
       window.__webglBlankWatch = { state, stop: () => { state.running = false; ro.disconnect(); probe.remove(); return { frames: state.frames, blank: state.blank } } }
       return true
     },
+    /**
+     * OF-34 frame log of one pane, test-only: what each frame shows, checked once a frame after every
+     * requestAnimationFrame callback and before the paint (the same ResizeObserver probe as watchBlank):
+     *   'gl'    its canvas is attached with a live context that has drawn while in the document;
+     *   'text'  no live canvas in it, and a DOM row with text;
+     *   'blank' anything else: nothing drawn, or a canvas attached and not drawn yet (it covers the DOM rows).
+     * Kept as runs of [first frame's time, state, frames].
+     */
+    watchFrames: (id) => {
+      const log = { runs: [], frames: 0, running: true }
+      const probe = document.createElement('div')
+      probe.style.cssText = 'position:fixed;left:-12px;top:0;width:1px;height:1px;pointer-events:none;'
+      document.body.appendChild(probe)
+      const stateOf = () => {
+        const pane = document.querySelector('[data-terminal-id="' + id + '"]')
+        if (!pane) return 'blank'
+        let live = false
+        let drawn = false
+        for (const e of entries) {
+          const canvas = e.canvas.deref()
+          const gl = e.gl.deref()
+          if (!canvas || !gl || !canvas.isConnected || gl.isContextLost() || !pane.contains(canvas)) continue
+          live = true
+          if (e.shownDraws > 0) drawn = true
+        }
+        if (live) return drawn ? 'gl' : 'blank'
+        const rows = pane.querySelector('.xterm-rows')
+        return rows && rows.textContent.trim().length > 0 ? 'text' : 'blank'
+      }
+      const check = () => {
+        log.frames++
+        const st = stateOf()
+        const last = log.runs[log.runs.length - 1]
+        if (last && last[1] === st) last[2]++
+        else log.runs.push([now(), st, 1])
+      }
+      const ro = new ResizeObserver(() => { if (log.running) check() })
+      ro.observe(probe)
+      let w = 1
+      const tick = () => { if (!log.running) return; w = w === 1 ? 2 : 1; probe.style.width = w + 'px'; requestAnimationFrame(tick) }
+      requestAnimationFrame(tick)
+      window.__webglFrameLog = { stop: () => { log.running = false; ro.disconnect(); probe.remove(); return { frames: log.frames, runs: log.runs } } }
+      return true
+    },
     now,
   }
 })()`
@@ -318,6 +377,25 @@ export async function startBlankWatch(page: Page, ids: string[]): Promise<void> 
 /** Stops the watch: how many frames it checked, and the blank frames of each pane that had any. */
 export async function stopBlankWatch(page: Page): Promise<{ frames: number; blank: Record<string, number> }> {
   return page.evaluate(() => (window as unknown as { __webglBlankWatch: { stop: () => { frames: number; blank: Record<string, number> } } }).__webglBlankWatch.stop())
+}
+
+/** One run of frames in the frame log: when its first frame was checked (page clock), what they showed, how many. */
+export type FrameRun = [number, 'gl' | 'text' | 'blank', number]
+
+/** Starts the OF-34 frame log of one pane (see watchFrames in CONTEXT_RECORD_SCRIPT). */
+export async function startFrameLog(page: Page, id: string): Promise<void> {
+  await page.evaluate((tid) => (window as unknown as { __webglRecord: { watchFrames: (id: string) => boolean } }).__webglRecord.watchFrames(tid), id)
+}
+
+/** Stops the frame log: how many frames it checked, and their runs. */
+export async function stopFrameLog(page: Page): Promise<{ frames: number; runs: FrameRun[] }> {
+  return page.evaluate(() => (window as unknown as { __webglFrameLog: { stop: () => { frames: number; runs: FrameRun[] } } }).__webglFrameLog.stop())
+}
+
+/** Whether a frame log covers a swap: frames of text, then (with no blank between) frames on the canvas. */
+export function frameLogCoversSwap(runs: FrameRun[]): boolean {
+  const i = runs.findIndex((r) => r[1] === 'text')
+  return i >= 0 && runs.slice(i + 1).some((r) => r[1] === 'gl')
 }
 
 /** The page's clock, the one the record's times are on. */
