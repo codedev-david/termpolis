@@ -32,7 +32,7 @@ import { abortError } from './hostLane'
 import { offMainFiles } from './offMainFiles'
 import type { CodeRef } from './codeGraph'
 import type { WeaveEntry, WeaveNeighbour } from './mnemeWeave'
-import { of25Wrap } from './of25Stamp'
+import { of25Wrap, of25Now } from './of25Stamp'
 
 // Shared swarm memory — a lightweight RAG layer so agents can write facts,
 // decisions, and hand-offs once and have other agents retrieve them later
@@ -225,6 +225,18 @@ let hnswBuilding = false                       // a background build is in fligh
 let buildGen = 0                               // F34: bumped when the store is replaced (reload/rebuild) — an in-flight build aborts if this changed under it
 let hnswBuildDone: Promise<void> = Promise.resolve() // resolves when it finishes (tests await this)
 let hnswYieldMs = 8                            // yield to the event loop every N ms of build work
+// OF37-DIAG (never lands): the HNSW graph's life in this process (ensure calls, builds, saves, persists, store
+// changes during a build), read by the launch-typing seed through globalThis.__of37 (main) or the host's of37dump.
+type Of37Build = { a: number; n: number; done: number; b?: number; end?: string; adds: number; dels: number; reloads: number; srcs: Record<string, number> }
+const of37 = { t0: of25Now(), ensure: {} as Record<string, number>, ensureLog: [] as [number, string][], builds: [] as Of37Build[], saves: [] as [number, string][], persists: {} as Record<string, number>, reloads: 0 }
+function of37Ensure(why: string): void { of37.ensure[why] = (of37.ensure[why] ?? 0) + 1; if (of37.ensureLog.length < 200) of37.ensureLog.push([Math.round(of25Now()), why]) }
+function of37Cur(): Of37Build | undefined { const b = of37.builds[of37.builds.length - 1]; return b && b.end === undefined ? b : undefined }
+export function of37State(): Record<string, unknown> {
+  return { at: of25Now(), t0: of37.t0, size: vectorStore.size, rows: rowToEntry.size, threshold: hnswThreshold, hnsw: !!hnsw, stale: hnswStale,
+    building: hnswBuilding, buildGen, lock: ownLock, adds: hnswAdds, saved: !!hnswSaved, ensure: { ...of37.ensure }, ensureLog: of37.ensureLog.slice(),
+    builds: of37.builds.map((b) => ({ ...b, srcs: { ...b.srcs } })), saves: of37.saves.slice(-100), persists: { ...of37.persists }, reloads: of37.reloads }
+}
+;(globalThis as unknown as { __of37?: () => Record<string, unknown> }).__of37 = of37State
 
 // ---- Init / persistence ----
 //
@@ -1845,6 +1857,7 @@ function indexEntryVector(entry: MemoryEntry): void {
   entryRow.set(entry, row)
   delete entry.embedding
   delete entry.emb // both on-disk forms freed — the vector lives in the packed store now
+  if (hnswBuilding) { const c = of37Cur(); if (c) { c.adds++; const k = String(entry.source || entry.agentId || '?'); c.srcs[k] = (c.srcs[k] ?? 0) + 1 } }
   if (hnswBuilding) buildGen++ // Wave2 (hnsw-build-freshness-by-count): a live add during a build must abort it — the count check alone is fooled by a concurrent add+delete
   if (hnsw && !hnswStale) { hnsw.add(row); hnswAdds++ }        // keep the graph fresh incrementally
   else if (vectorStore.size >= hnswThreshold) hnswStale = true // crossed the threshold → (re)build on next search
@@ -1906,6 +1919,7 @@ export async function memoryBackfillVectors(max = 200): Promise<number> {
 /** OF25-DIAG (never lands): timed wrapper. */
 function rebuildVectorIndex(...a: Parameters<typeof rebuildVectorIndex__of25>): ReturnType<typeof rebuildVectorIndex__of25> { return of25Wrap('rebuildVectorIndex', () => rebuildVectorIndex__of25(...a)) }
 function rebuildVectorIndex__of25(): void {
+  of37.reloads++; { const c = of37Cur(); if (c) c.reloads++ }
   buildGen++ // F34: invalidate any in-flight HNSW build — the store rows it indexes are about to change
   vectorStore = newVectorStore()
   rowToEntry.clear()
@@ -1953,37 +1967,43 @@ export function _vectorStoreSizeForTests(): number { return vectorStore.size }
 /** OF25-DIAG (never lands): timed wrapper. */
 function ensureHnsw(...a: Parameters<typeof ensureHnsw__of25>): ReturnType<typeof ensureHnsw__of25> { return of25Wrap('ensureHnsw', () => ensureHnsw__of25(...a)) }
 async function ensureHnsw__of25(): Promise<void> {
-  if (vectorStore.size < hnswThreshold) { hnsw = null; hnswStale = false; return }
-  if (hnsw && !hnswStale) return
-  if (hnswBuilding) return // a build is already in flight → search uses brute-force meanwhile
+  if (vectorStore.size < hnswThreshold) { of37Ensure('below'); hnsw = null; hnswStale = false; return }
+  if (hnsw && !hnswStale) { of37Ensure('fresh'); return }
+  if (hnswBuilding) { of37Ensure('building'); return } // a build is already in flight → search uses brute-force meanwhile
   // Try the on-disk graph first — skips the O(n log n) rebuild when the store is
   // unchanged since it was saved (e.g. a fresh launch over a large store).
   const loaded = loadPersistedHnsw()
-  if (loaded) { hnsw = loaded; hnswStale = false; hnswDeletedSinceBuild = 0; hnswSaved = { graph: loaded, fp: entriesFingerprint(), adds: hnswAdds }; return }
+  if (loaded) { of37Ensure('loaded'); hnsw = loaded; hnswStale = false; hnswDeletedSinceBuild = 0; hnswSaved = { graph: loaded, fp: entriesFingerprint(), adds: hnswAdds }; return }
+  of37Ensure('start')
   hnswBuilding = true
+  const ob: Of37Build = { a: Math.round(of25Now()), n: 0, done: 0, adds: 0, dels: 0, reloads: 0, srcs: {} }
+  of37.builds.push(ob)
   const gen = buildGen // F34: capture the store generation; abort if a sync reload swaps the store under us
   hnswBuildDone = (async () => {
     try {
       const rows = [...rowToEntry.keys()] // snapshot: mid-build writes don't corrupt the walk
+      ob.n = rows.length
       const idx = new HnswIndex((r) => vectorStore.get(r))
       let last = Date.now()
       for (const row of rows) {
         // F34: a reload replaced the VectorStore (rows now point at DIFFERENT entries' vectors) —
         // abandon this build so it can't wire a mis-matched graph or mark itself fresh/persist.
-        if (buildGen !== gen) return
+        if (buildGen !== gen) { ob.end = 'aborted'; return }
         if (!rowToEntry.has(row)) continue // deleted mid-build → skip
         idx.add(row)
+        ob.done++
         if (Date.now() - last >= hnswYieldMs) { await new Promise<void>((r) => setImmediate(r)); last = Date.now() }
       }
-      if (buildGen !== gen) return // final guard before publishing the graph
+      if (buildGen !== gen) { ob.end = 'aborted-final'; return } // final guard before publishing the graph
       hnsw = idx
       hnswDeletedSinceBuild = 0 // fresh graph — built from live rows only, no dead nodes yet
       // Only mark fresh + persist if the store didn't grow during the build; if it
       // did, the snapshot is incomplete → keep it usable but stale (a later search
       // rebuilds) and DON'T persist a graph whose fingerprint would over-claim.
-      if (rowToEntry.size === rows.length) { hnswStale = false; savePersistedHnsw() }
-      else hnswStale = true
-    } finally {
+      if (rowToEntry.size === rows.length) { ob.end = 'fresh'; hnswStale = false; savePersistedHnsw() }
+      else { ob.end = 'stale'; hnswStale = true }
+    } catch (e) { ob.end = `threw:${(e as Error)?.message ?? e}`; throw e } finally {
+      ob.b = Math.round(of25Now()); if (ob.end === undefined) ob.end = 'unknown'
       hnswBuilding = false
     }
   })()
@@ -2031,22 +2051,24 @@ function savePersistedHnsw__of25(): void {
   const p = hnswFile()
   // LOCKED: the graph over a hot window missing everything we can't decrypt must not replace the
   // persisted one built over the whole brain.
-  if (!p || !hnsw || ownLock) return
+  if (!p || !hnsw || ownLock) { of37.saves.push([Math.round(of25Now()), !p ? 'nofile' : !hnsw ? 'nohnsw' : 'locked']); return }
   // persistMemoryIndex runs on every 90 s tick. The graph file is tens of MB of JSON at 200k
   // memories, and stringifying it blocks the memory host's one thread. Write it only when it would
   // say something different: another graph, a graph that grew, or a changed entry set. (Every place
   // that deletes the file clears hnswSaved, so a deleted file is always written again.)
   const fp = entriesFingerprint()
-  if (hnswSaved && hnswSaved.graph === hnsw && hnswSaved.adds === hnswAdds && hnswSaved.fp === fp) return
+  if (hnswSaved && hnswSaved.graph === hnsw && hnswSaved.adds === hnswAdds && hnswSaved.fp === fp) { of37.saves.push([Math.round(of25Now()), 'same']); return }
   try {
     fs.writeFileSync(p, JSON.stringify({ fp, graph: hnsw!.toJSON() }))
     hnswSaved = { graph: hnsw, fp, adds: hnswAdds }
-  } catch { /* best effort */ }
+    of37.saves.push([Math.round(of25Now()), 'written'])
+  } catch (e) { of37.saves.push([Math.round(of25Now()), `error:${(e as Error)?.message ?? e}`]) /* best effort */ }
 }
 
 // Persist the current graph if it's fresh — called from the background indexer so
 // the on-disk graph tracks recent state. Safe no-op when there's no graph yet.
 export function persistMemoryIndex(): void {
+  { const k = !hnsw ? 'nohnsw' : hnswStale ? 'stale' : 'save'; of37.persists[k] = (of37.persists[k] ?? 0) + 1 }
   if (hnsw && !hnswStale) savePersistedHnsw()
 }
 
@@ -3282,6 +3304,7 @@ export function memoryPruneCodePath(filePath: string): number {
 // index no longer matches — mark stale + drop the persisted graph so it can't reload against
 // the renumbered store and silently mis-rank recall.
 function hnswStaleAfterDelete(): void {
+  if (hnswBuilding) { const c = of37Cur(); if (c) c.dels++ }
   if (hnswBuilding) buildGen++ // a delete during a build must abort it too
   if (!hnsw || hnswStale) return // nothing fresh to repair — the `allow` filter or a pending rebuild already excludes it
   // Tier-2 delete-repair: a deleted row is dropped from results by the search-time `allow` filter

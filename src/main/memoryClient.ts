@@ -715,6 +715,7 @@ async function spawnAndInit(opts: SpawnOptions = {}): Promise<void> {
       }
       if (msg?.kind === 'drained') { if (draining?.from === t) draining.end('drained'); return }
       if ((msg as { kind?: string })?.kind === 'of25') { of25Reply?.(msg); of25Reply = null; return }
+      if ((msg as { kind?: string })?.kind === 'of37') { of37Reply?.((msg as { state?: unknown }).state ?? null); of37Reply = null; return }
       onChildMessage(msg)
     })
     t.onExit((code) => {
@@ -982,6 +983,16 @@ let of25Reply: ((m: unknown) => void) | null = null
   of25Reply = resolve
   setTimeout(() => resolve(null), 3000)
   try { t.postMessage({ kind: 'of25dump' } as unknown as HostRequest) } catch { resolve(null) }
+})
+
+/** OF37-DIAG (never lands): the host's HNSW record (swarmMemory of37State); null in-process or after 3 s. */
+let of37Reply: ((m: unknown) => void) | null = null
+;(globalThis as unknown as { __of37hostDump?: () => Promise<unknown> }).__of37hostDump = () => new Promise((resolve) => {
+  const t = transport
+  if (!t || mode !== 'host') { resolve(null); return }
+  of37Reply = resolve
+  setTimeout(() => resolve(null), 3000)
+  try { t.postMessage({ kind: 'of37dump' } as unknown as HostRequest) } catch { resolve(null) }
 })
 
 /** OF25-DIAG (never lands): every memory call's name, start and end (epoch ms), the last 4000, for the gpu-stuck spec. */

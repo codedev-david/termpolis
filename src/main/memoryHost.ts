@@ -504,6 +504,9 @@ const of25 = {
 
 export async function handleMessage(msg: HostRequest): Promise<HostResponse | null> {
   if (!msg || typeof msg !== 'object') return null
+  if ((msg as { kind: string }).kind === 'of37dump') {
+    return { kind: 'of37', state: (globalThis as unknown as { __of37?: () => unknown }).__of37?.() ?? null } as unknown as HostResponse
+  }
   if ((msg as { kind: string }).kind === 'of25dump') {
     return { kind: 'of25', t0: performance.timeOrigin, msgs: of25.msgs.slice(), cpu: of25.cpu.slice(), stamps: [...of25Stamps(), ...of32Open().map(([n, a]) => [n, a, of25Now()])] } as unknown as HostResponse
   }

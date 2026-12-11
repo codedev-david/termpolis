@@ -301,6 +301,41 @@ async function measured(arm: string, project: string, userDataDir: string | unde
 
 test.beforeAll(() => ensureE2eBuild())
 
+// OF37-DIAG (never lands): the seed's HNSW record (swarmMemory of37State), from the memory host or from main.
+type Of37Build = { a: number; n: number; done: number; b?: number; end?: string; adds: number; dels: number; reloads: number; srcs: Record<string, number> }
+type Of37 = { at: number; t0: number; size: number; rows: number; threshold: number; hnsw: boolean; stale: boolean; building: boolean; buildGen: number
+  lock: unknown; adds: number; saved: boolean; ensure: Record<string, number>; ensureLog: [number, string][]; builds: Of37Build[]; saves: [number, string][]
+  persists: Record<string, number>; reloads: number }
+async function of37Read(app: ElectronApplication): Promise<{ where: string; s: Of37 | null; ingest: [string, number, number][]; error?: string }> {
+  try {
+    return await app.evaluate(async () => {
+      const g = globalThis as unknown as { __of37?: () => unknown; __of37hostDump?: () => Promise<unknown>; __of25stamps?: { stamps: [string, number, number][] }; __of32open?: () => [string, number][] }
+      const host = (g.__of37hostDump ? await g.__of37hostDump() : null) as { size?: number } | null
+      const main = (g.__of37?.() ?? null) as { size?: number } | null
+      const now = performance.timeOrigin + performance.now()
+      const ingest = [...(g.__of25stamps?.stamps ?? []), ...(g.__of32open?.() ?? []).map(([n, a]) => [n, a, now] as [string, number, number])]
+        .filter(([n]) => /ingest|syncReload|notes|memoryWrite/.test(n)).slice(-60)
+      // The store lives where it has rows: the host when memory runs out of process, else main.
+      const where = host && (host.size ?? 0) > 0 ? 'host' : main && (main.size ?? 0) > 0 ? 'main' : host ? 'host-empty' : 'main-empty'
+      return { where, s: (where.startsWith('host') ? host : main) as never, ingest }
+    })
+  } catch (e) { return { where: 'error', s: null, ingest: [], error: String(e) } }
+}
+/** Names which of causes 1-3 kept the graph file unwritten (several can hold). */
+function of37Verdict(s: Of37 | null, saved: boolean): string[] {
+  if (!s) return ['no-state']
+  const v: string[] = []
+  if (s.lock || s.saves.some(([, o]) => o === 'locked')) v.push('cause3-locked')
+  if (s.builds.some((b) => b.end !== undefined && b.end !== 'fresh' && b.adds + b.dels + b.reloads > 0)) v.push('cause1-store-changed-during-build')
+  const cur = s.builds.find((b) => b.end === undefined)
+  if (cur) v.push(`cause2-build-running ${cur.done}/${cur.n} for ${Math.round(s.at - cur.a)} ms`)
+  if (s.builds.some((b) => b.end === 'fresh' && (b.b ?? 0) - b.a > HNSW_SAVE_TIMEOUT_MS)) v.push('cause2-build-over-timeout')
+  if (!s.builds.length) v.push(s.size < s.threshold ? 'other-below-threshold' : 'other-no-build-started')
+  if (!saved && !s.building && (s.stale || !s.hnsw) && s.builds.length) v.push('no-rebuild-pending')
+  if (saved) v.push('saved')
+  return v.length ? v : ['other-unexplained']
+}
+
 test('FIRST-RUN: typing from the first prompt to 30 s after launch stays within the typing bound', async () => {
   test.setTimeout(240_000)
   const project = makeRepo('lt32first', bigFiles(14))
@@ -341,8 +376,36 @@ test('RETURNING: typing from the first prompt to 30 s after launch, with saved c
       mem.search = [found?.success ? found.data?.length ?? 0 : found?.error ?? 'failed', Date.now() - t]
       const hnswFile = path.join(userDataDir, 'memory-hnsw.json')
       t = Date.now()
-      await expect.poll(() => (fs.existsSync(hnswFile) ? fs.statSync(hnswFile).size : 0),
-        { timeout: HNSW_SAVE_TIMEOUT_MS, intervals: [1000], message: 'the seed launch saved the HNSW graph of the store' }).toBeGreaterThan(0)
+      // OF37-DIAG: a sample every 5 s while the file is waited for, and the whole record (with a verdict) after it.
+      const t37 = Date.now()
+      const series: unknown[] = []
+      let busy = false
+      const tick = setInterval(() => {
+        if (busy) return
+        busy = true
+        void of37Read(seed.app).then(({ where, s }) => {
+          const b = s?.builds[s.builds.length - 1]
+          series.push([Date.now() - t37, where, s?.size, s?.rows, s?.hnsw, s?.stale, s?.building, s?.lock ?? null, s?.builds.length, b ? `${b.done}/${b.n}:${b.end ?? 'run'}:a${b.adds}d${b.dels}r${b.reloads}` : null,
+            fs.existsSync(hnswFile) ? fs.statSync(hnswFile).size : 0])
+        }).finally(() => { busy = false })
+      }, 5000)
+      try {
+        await expect.poll(() => (fs.existsSync(hnswFile) ? fs.statSync(hnswFile).size : 0),
+          { timeout: HNSW_SAVE_TIMEOUT_MS, intervals: [1000], message: 'the seed launch saved the HNSW graph of the store' }).toBeGreaterThan(0)
+      } finally {
+        clearInterval(tick)
+        const fin = await of37Read(seed.app)
+        const saved = fs.existsSync(hnswFile) && fs.statSync(hnswFile).size > 0
+        const st37 = await seed.page.evaluate(() => (window as unknown as { termpolis: Api }).termpolis.memorySyncStatus()).catch((e) => ({ success: false, error: String(e) }))
+        const rel = (x: number): number => Math.round(x - (fin.s?.t0 ?? 0))
+        console.log(`${PREFIX}OF37 ${JSON.stringify({
+          verdict: of37Verdict(fin.s, saved), saved, waitedMs: Date.now() - t37, where: fin.where, error: fin.error, status: st37,
+          state: fin.s && { size: fin.s.size, rows: fin.s.rows, threshold: fin.s.threshold, hnsw: fin.s.hnsw, stale: fin.s.stale, building: fin.s.building, lock: fin.s.lock,
+            buildGen: fin.s.buildGen, adds: fin.s.adds, ensure: fin.s.ensure, persists: fin.s.persists, reloads: fin.s.reloads,
+            ensureLog: fin.s.ensureLog.map(([a, w]) => [rel(a), w]), saves: fin.s.saves.map(([a, o]) => [rel(a), o]),
+            builds: fin.s.builds.map((b) => ({ ...b, a: rel(b.a), b: b.b === undefined ? null : rel(b.b), ms: b.b === undefined ? null : b.b - b.a })) },
+          ingest: fin.ingest.map(([n, a, b]) => [n, rel(a), Math.round(b - a)]), series })}`)
+      }
       mem.hnswWaitMs = Date.now() - t
       const st = await seed.page.evaluate(() => (window as unknown as { termpolis: Api }).termpolis.memorySyncStatus())
       mem.status = st?.success ? { count: st.data?.count, encrypted: st.data?.encrypted, locked: st.data?.locked } : st?.error ?? 'failed'
