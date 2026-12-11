@@ -361,7 +361,8 @@ test('a terminal pane mounted while the probe is pending takes typing within the
         setTimeout(() => {
           const s = (window as unknown as EchoWin).__typeEcho
           if (s) s.remountAt = performance.now()
-          document.querySelector<HTMLElement>('button[title="Split View"]')?.click()
+          // OF41 C0 (control, never lands): the Split View click is removed; the stamp and this hop stay, so the
+          // keys and their timings are as N0's. Pure typing, no remount.
         }, 0)
       })
     }
