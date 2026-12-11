@@ -108,7 +108,8 @@ interface FirstUse { frame: number; renderMs: number; programs: string[]; textur
 /** A window's frame times, its first uses and the frame its worst gap led into (the renderer's PerfWindow). */
 interface Stats { frames: number; p50: number; p95: number; p99: number; worst: number; firstUses: FirstUse[]; releases: Array<{ frame: number; programs: string[] }>; worstFrame: number | null; worstParts: { frameMs: number; renderMs: number; freeMs: number; callsMs: number; restMs: number } | null }
 type Tier = 'high' | 'low' | 'flat'
-interface Perf { tier: Tier; auto: boolean; drops: number; firstFrameMs: number | null }
+/** rung: the quality ladder's (OF-35), 0 the tier's own look. */
+interface Perf { tier: Tier; rung: number; auto: boolean; drops: number; firstFrameMs: number | null }
 interface Drawn { software: boolean; arrival: 'running' | 'done'; frames: number; perf: Perf; visual: { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null; loopsHeld: boolean } }
 type Act = { type: 'flow'; edgeIds: string[] } | { type: 'fog'; ids: string[] }
 /** A call that could wake the loop (threeRenderer's WakeNote): what, the frame it returned at, whether it changed the picture, whether it ended a rest. */
@@ -118,7 +119,7 @@ interface PerfProbe { begin(): void; end(): Stats }
 /** A long animation frame (its start from the window's begin, its length, its render and style/layout parts, its scripts). */
 interface Loaf { at: number; ms: number; blockingMs: number; renderMs: number; layoutMs: number; scripts: Array<[string, number]> }
 interface Loafs { count: number; totalMs: number; longest: Loaf[] }
-interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; heldStart: boolean; heldEnd: boolean; loaf: Loafs | null; wallMs: number; at: number; note?: string }
+interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; rungStart?: number; rungEnd: number; heldStart: boolean; heldEnd: boolean; loaf: Loafs | null; wallMs: number; at: number; note?: string }
 interface FloorLog { first: number | null; seen: Array<{ at: number; tier: Tier }>; arrival: { begun: number | null; done: number | null; ran: boolean | null; stats: Stats | null; shown: number[] } }
 
 let app: ElectronApplication
@@ -200,7 +201,7 @@ async function measure(name: string, body: () => Promise<string | void>): Promis
   const stats = await perfEnd()
   const loaf = await loafsBetween(from, await pageNow())
   const after = await drawn()
-  const s: Scenario = { scenario: name, ...stats, tierStart, tierEnd: after.perf.tier, heldStart: before.visual.loopsHeld, heldEnd: after.visual.loopsHeld, loaf, wallMs: Date.now() - t0, at: Math.round(at), ...(note ? { note } : {}) }
+  const s: Scenario = { scenario: name, ...stats, tierStart, tierEnd: after.perf.tier, rungStart: before.perf.rung, rungEnd: after.perf.rung, heldStart: before.visual.loopsHeld, heldEnd: after.visual.loopsHeld, loaf, wallMs: Date.now() - t0, at: Math.round(at), ...(note ? { note } : {}) }
   scenarios.push(s)
   console.log(`world-floor ${JSON.stringify(s)}`)
   return s
@@ -310,7 +311,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     const shown = [...log.arrival.shown].sort((a, b) => a - b)
     const pick = (q: number): number => shown[Math.min(shown.length - 1, Math.max(0, Math.ceil(shown.length * q) - 1))]
     const s: Scenario = {
-      scenario: 'arrival', ...st, tierStart: log.seen[0].tier, tierEnd: (await drawn()).perf.tier, heldStart: false, heldEnd: (await drawn()).visual.loopsHeld,
+      scenario: 'arrival', ...st, tierStart: log.seen[0].tier, tierEnd: (await drawn()).perf.tier, rungEnd: (await drawn()).perf.rung, heldStart: false, heldEnd: (await drawn()).visual.loopsHeld,
       loaf: log.arrival.begun === null || log.arrival.done === null ? null : await loafsBetween(log.arrival.begun, log.arrival.done),
       wallMs: Math.round((log.arrival.done as number) - (log.arrival.begun as number)), at: Math.round((log.arrival.begun as number) - first),
       note: `shown ${JSON.stringify({ frames: shown.length, p50: pick(0.5), p95: pick(0.95), worst: shown[shown.length - 1] })} (counted frames leave out a wake's first ones)`,

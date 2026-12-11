@@ -9,7 +9,8 @@ import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_PROBE_MS, SOFTWA
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { bldg, boxCanvas, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, makeHost, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
+import { bldg, boxCanvas, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, makeHost, orb, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
+import { LADDER_SPAN_MS, LADDER_UP_HOLD_MS, SOFTWARE_START_RUNG } from '../../../src/renderer/src/world/engine/qualityGovernor'
 import * as THREE from 'three'
 import { PLATE_FOCUS } from '../../../src/renderer/src/world/engine/themes'
 
@@ -1703,7 +1704,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     gpu.gpuName = GEFORCE
     const r = createThreeRenderer(h.host, DEFAULT_OPTS) // the looping motions never stop: a frame every 16 ms
     boxCanvas(r.canvas, 800, 600)
-    expect(perf(r)).toEqual({ tier: 'high', frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
+    expect(perf(r)).toEqual({ tier: 'high', rung: 0, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
     h.frames.step() // a frame before any city: no first frame yet
     expect(perf(r).firstFrameMs).toBeNull()
     r.draw(smallCity(), smallText(), false)
@@ -2274,5 +2275,116 @@ describe('sameLayout', () => {
     expect(sameLayout(a, new Map([['x', [0, 0]], ['z', [0, 4]]]))).toBe(false)
     expect(sameLayout(a, new Map([['x', [0, 0]], ['y', [1, 4]]]))).toBe(false)
     expect(sameLayout(a, new Map([['x', [0, 0]], ['y', [0, 5]]]))).toBe(false)
+  })
+})
+
+// OF-35: the quality ladder (qualityGovernor createLadder) under the tier, on while the quality is Auto. Its rung
+// sets the canvas's pixel ratio (and, from rung 3, hides every other fog sprite); a rung change is drawn at once and
+// its frames are counted, in the perf window and the governor's.
+describe('threeRenderer quality ladder (OF-35)', () => {
+  const AUTO = { ...DEFAULT_OPTS, quality: 'auto' as const, ladder: true }
+  const perf = (r: ThreeRenderer) => r.drawnCounts().perf
+  /** smallCity with its external fogged: a thick cloud of six sprites. */
+  const fogCity = (): SceneModel => ({ ...smallCity(), orbs: [orb('x', [30, 0, 40], true)] })
+  const fog = (): boolean[] => {
+    const out: boolean[] = []
+    sceneOf().traverse((o) => { if ((o as THREE.Sprite).isSprite && (o as THREE.Sprite).material.map) out.push(o.visible) })
+    return out
+  }
+  const ratio = (): number => rendererOf().getPixelRatio()
+  /** A GPU renderer drawn and past its first five uncounted frames. */
+  const running = (opts = AUTO): ThreeRenderer => {
+    gpu.gpuName = GEFORCE
+    const r = createThreeRenderer(h.host, opts)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(fogCity(), smallText(), false)
+    h.frames.run(8)
+    return r
+  }
+
+  it('starts at SOFTWARE_START_RUNG in software (half the pixel ratio), at rung 0 on a GPU, and at rung 0 with the ladder off', () => {
+    gpu.gpuName = SWIFTSHADER
+    const s = createThreeRenderer(h.host, AUTO)
+    expect(perf(s).rung).toBe(SOFTWARE_START_RUNG)
+    expect(ratio()).toBe(0.5) // Flat's ratio in software, 1 at 800 by 600, halved
+    s.dispose()
+    const off = createThreeRenderer(h.host, { ...DEFAULT_OPTS, quality: 'auto' })
+    expect(perf(off).rung).toBe(0)
+    expect(ratio()).toBe(1)
+    off.dispose()
+    gpu.gpuName = GEFORCE
+    const g = createThreeRenderer(h.host, AUTO)
+    expect(perf(g).rung).toBe(0)
+    expect(ratio()).toBe(1)
+    g.dispose()
+  })
+
+  it('slow frames step it down a rung at a time: 0.75 of the ratio, then 0.5, then half the fog; every frame counted', () => {
+    const r = running()
+    expect(fog()).toEqual([true, true, true, true, true, true])
+    const n = perf(r).frames
+    h.frames.run(12, 100) // the span over a second, its p95 over the bar
+    expect([perf(r).rung, ratio()]).toEqual([1, 0.75])
+    expect(gpu.composers[gpu.composers.length - 1].pixelRatios.slice(-1)).toEqual([0.75]) // the bloom's buffers too
+    h.frames.run(12, 100)
+    expect([perf(r).rung, ratio()]).toEqual([2, 0.5])
+    expect(fog()).toEqual([true, true, true, true, true, true])
+    h.frames.run(12, 100)
+    expect([perf(r).rung, ratio()]).toEqual([3, 0.5])
+    expect(fog()).toEqual([true, false, true, false, true, false])
+    h.frames.run(30, 100) // nothing below rung 3
+    expect(perf(r).rung).toBe(3)
+    expect(perf(r).frames).toBe(n + 66) // a rung change breaks no chain: none of its frames go uncounted
+    r.dispose()
+  })
+
+  it('fast frames step it back up after LADDER_UP_HOLD_MS, the fog whole again above rung 3', () => {
+    const r = running()
+    h.frames.run(36, 100)
+    expect(perf(r).rung).toBe(3)
+    h.frames.run(Math.ceil((LADDER_SPAN_MS + LADDER_UP_HOLD_MS) / 16) + 2, 16)
+    expect([perf(r).rung, ratio()]).toEqual([2, 0.5])
+    expect(fog()).toEqual([true, true, true, true, true, true])
+    r.dispose()
+  })
+
+  it('a fog cloud made at rung 3 shows every other sprite', () => {
+    const r = running()
+    h.frames.run(36, 100)
+    expect(perf(r).rung).toBe(3)
+    r.draw(fogCity(), smallText(), false)
+    h.frames.step(100)
+    expect(fog()).toEqual([true, false, true, false, true, false])
+    r.dispose()
+  })
+
+  it('off (a tier the person chose): rung 0 and the whole fog, however slow; on again, from the starting rung', () => {
+    const r = running()
+    h.frames.run(36, 100)
+    expect(perf(r).rung).toBe(3)
+    r.setLadder(false)
+    expect([perf(r).rung, ratio()]).toEqual([0, 1])
+    expect(fog()).toEqual([true, true, true, true, true, true])
+    h.frames.run(60, 120)
+    expect([perf(r).rung, ratio()]).toEqual([0, 1])
+    r.setLadder(true) // on a GPU: rung 0, and the ladder from there
+    expect(perf(r).rung).toBe(0)
+    h.frames.run(12, 100)
+    expect(perf(r).rung).toBe(1)
+    r.dispose()
+    const off = running({ ...DEFAULT_OPTS })
+    h.frames.run(60, 120)
+    expect([perf(off).rung, ratio()]).toEqual([0, 1])
+    off.dispose()
+  })
+
+  it('a restored context starts the ladder again at its starting rung: in software, SOFTWARE_START_RUNG', () => {
+    const r = running()
+    expect(perf(r).rung).toBe(0)
+    r.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+    gpu.gpuName = SWIFTSHADER // back in software
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'))
+    expect([perf(r).rung, ratio()]).toEqual([SOFTWARE_START_RUNG, 0.5])
+    r.dispose()
   })
 })

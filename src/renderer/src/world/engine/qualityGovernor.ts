@@ -13,7 +13,7 @@
 //     second, and a minimum of 30 frames would keep it at High for good).
 //   - A tier the person chose is never changed by the frame times. A lost context's restore and the first-frame
 //     watchdog's step are failures, not frame times: they step down in either mode.
-import type { FrameStats } from './frameSampler'
+import { frameStats, type FrameStats } from './frameSampler'
 import type { TierName } from './tierBudget'
 
 /** A window's p95 over this, at the tier named, is over its budget. */
@@ -120,4 +120,106 @@ export function createGovernor(o: { start: TierName; mode: 'auto' | 'user' }): G
     auto: () => auto,
     drops: () => drops,
   }
+}
+
+// ---------------- the quality ladder (OF-35, LEAD ruling 2026-12-11) ----------------
+// Under the tiers, in Auto only: measured frame time steps the canvas's own cost down a rung at a time, so any slow
+// machine (not only one whose renderer is named as software) keeps a usable frame rate. A rolling p95 over the last
+// LADDER_SPAN_MS of counted frames over LADDER_DOWN_P95_MS steps down; a rise needs LADDER_UP_HOLD_MS of spans under
+// LADDER_UP_P95_MS. The band between the two bars changes nothing (hysteresis), and a rung dropped from
+// LADDER_LOCKOUT_DROPS times is not risen into again, so no frame times can make the ladder flap.
+
+/** A rung of the ladder: 0 is the tier's own look, each one after it cheaper. */
+export type Rung = 0 | 1 | 2 | 3
+/** What each rung draws: the share of the tier's pixel ratio, whether the names are capped (labelKeep), whether half the fog sprites show. */
+export interface RungLook { ratio: number; labelCap: boolean; halfFog: boolean }
+export const RUNG_LOOK: readonly RungLook[] = [
+  { ratio: 1, labelCap: false, halfFog: false },
+  { ratio: 0.75, labelCap: false, halfFog: false },
+  { ratio: 0.5, labelCap: true, halfFog: false },
+  { ratio: 0.5, labelCap: true, halfFog: true },
+]
+/** The counted frame time the rolling p95 is taken over. */
+export const LADDER_SPAN_MS = 1000
+/** A span's p95 over this steps down a rung. */
+export const LADDER_DOWN_P95_MS = 80
+/** Spans with a p95 under this, for LADDER_UP_HOLD_MS of counted time in a row, step up a rung. */
+export const LADDER_UP_P95_MS = 40
+export const LADDER_UP_HOLD_MS = 5000
+/** Drops from one rung that bar a rise into it for the rest of the session (or until reset). */
+export const LADDER_LOCKOUT_DROPS = 2
+/** The rung a renderer named as software starts at (WEBGL_debug_renderer_info: SwiftShader, llvmpipe, Basic Render). */
+export const SOFTWARE_START_RUNG: Rung = 2
+/** With the names capped: those of the hovered, selected and focused parts, and this many of the rest, the nearest. */
+export const LABEL_KEEP_NEAREST = 10
+
+export function startRung(software: boolean): Rung {
+  return software ? SOFTWARE_START_RUNG : 0
+}
+
+export interface Ladder {
+  /** A counted frame drawn `gapMs` after the one before. Returns the rung to draw at from now on when it changes, else null. */
+  frame(gapMs: number): Rung | null
+  rung(): Rung
+  /** Starts again at `start`: no span, hold or lockout carried over. */
+  reset(start: Rung): void
+}
+
+export function createLadder(start: Rung): Ladder {
+  let rung = start
+  let span: number[] = []
+  let spanMs = 0
+  let fastMs = 0
+  let droppedFrom = [0, 0, 0, 0]
+  const enter = (r: Rung): Rung => {
+    rung = r
+    span = []
+    spanMs = 0
+    fastMs = 0
+    return r
+  }
+  return {
+    frame(gapMs) {
+      span.push(gapMs)
+      spanMs += gapMs
+      // The fewest newest frames that cover the span.
+      while (span.length > 1 && spanMs - span[0] >= LADDER_SPAN_MS) spanMs -= span.shift() as number
+      if (spanMs < LADDER_SPAN_MS) return null
+      const p95 = frameStats(span).p95
+      if (p95 > LADDER_DOWN_P95_MS) {
+        fastMs = 0
+        if (rung === 3) return null
+        droppedFrom[rung]++
+        return enter((rung + 1) as Rung)
+      }
+      if (!(p95 < LADDER_UP_P95_MS)) {
+        fastMs = 0
+        return null
+      }
+      fastMs += gapMs
+      if (fastMs < LADDER_UP_HOLD_MS || rung === 0 || droppedFrom[rung - 1] >= LADDER_LOCKOUT_DROPS) return null
+      return enter((rung - 1) as Rung)
+    },
+    rung: () => rung,
+    reset(s) {
+      droppedFrom = [0, 0, 0, 0]
+      enter(s)
+    },
+  }
+}
+
+/**
+ * The names kept with the names capped: every one marked `keep` (the hovered, selected and focused parts', the lit
+ * lines'), and the `nearest` of the rest nearest the camera (`dist`), the earlier on a tie.
+ */
+export function labelKeep(items: ReadonlyArray<{ id: string; keep: boolean; dist: number }>, nearest: number): Set<string> {
+  const out = new Set<string>()
+  const rest: Array<{ id: string; dist: number; i: number }> = []
+  items.forEach((x, i) => {
+    if (x.keep) out.add(x.id)
+    else rest.push({ id: x.id, dist: x.dist, i })
+  })
+  rest.sort((a, b) => a.dist - b.dist || a.i - b.i)
+  for (const x of rest.slice(0, Math.max(0, nearest))) out.add(x.id)
+  return out
 }

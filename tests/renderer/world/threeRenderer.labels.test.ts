@@ -7,6 +7,7 @@ import * as THREE from 'three'
 import { BUFFER_SETTLE_MS, createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel, SceneText } from '../../../src/renderer/src/world/engine/sceneModel'
 import { turnGround } from '../../../src/renderer/src/world/engine/viewMath'
+import { LABEL_KEEP_NEAREST } from '../../../src/renderer/src/world/engine/qualityGovernor'
 import { DISPLAY_FONT, MONO_FONT, PALETTES, THEMES, type ThemeName } from '../../../src/renderer/src/world/engine/themes'
 import {
   atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, emptyText, gpu, labelsOf, makeHost, rendererOf, resizeHost, sceneOf, smallCity, smallText,
@@ -885,6 +886,64 @@ describe('threeRenderer labels', () => {
     const r2 = drawn(wide)
     expect(labelsOf(world(), 'district')[0].position.toArray()).toEqual([0, 0.4, 22])
     r2.dispose()
+  })
+})
+
+// OF-35: at a quality-ladder rung that caps the names (rung 2 and 3), the hovered and selected parts' names, the lit
+// (focused) ones and every line's with all asked for stay; of the rest (district and process names, the budgeted
+// building names) only the LABEL_KEEP_NEAREST nearest the camera.
+describe('threeRenderer labels: the quality ladder\'s cap (OF-35)', () => {
+  const n = 20
+  const model = (): SceneModel => ({
+    districts: [district('d1', [0, 0, 0], 70)],
+    buildings: Array.from({ length: n }, (_, i) => bldg(`n${i}`, [(i % 5) * 28 - 56, 0, Math.floor(i / 5) * 28 - 42])),
+    conduits: [],
+    orbs: [],
+  })
+  const text = (): SceneText => emptyText({
+    labels: Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}`, `N${i}`])),
+    importance: Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}`, n - i])),
+    districts: { d1: 'first' },
+  })
+  /** The names on show, building and district, after the camera came to `ratio` of the overview. */
+  const names = (): string[] => [...shown('bldg'), ...shown('district')]
+  const camAt = new THREE.Vector3()
+  const distOf = (label: string): number => {
+    const l = [...labelsOf(world(), 'bldg'), ...labelsOf(world(), 'district')].find((x) => x.element.textContent === label) as THREE.Object3D
+    return l.getWorldPosition(new THREE.Vector3()).distanceTo(camAt)
+  }
+
+  it('keeps the selected and hovered names and the nearest of the rest, LABEL_KEEP_NEAREST at most; rung 0 shows them all again', () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, quality: 'auto', ladder: true })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(model(), text(), false)
+    h.frames.run(8)
+    atRatio(r, h.frames, 0.65) // nameBudget(20, 0.65) = 12 building names, and the district's
+    h.frames.run(4)
+    const full = names()
+    expect(full.length).toBeGreaterThan(LABEL_KEEP_NEAREST + 1) // the cap has names to cut
+    h.frames.run(24, 100) // slow frames: rung 2, the names capped
+    expect(r.drawnCounts().perf.rung).toBe(2)
+    const capped = names()
+    expect(capped.length).toBeLessThanOrEqual(LABEL_KEEP_NEAREST)
+    expect(capped.length).toBeGreaterThan(0)
+    // The ones kept are the nearest of those on show before.
+    cameraOf().getWorldPosition(camAt)
+    const nearestOut = Math.min(...full.filter((x) => !capped.includes(x)).map(distOf))
+    for (const x of capped) expect(distOf(x)).toBeLessThanOrEqual(nearestOut + 1e-9)
+    // The selected and hovered parts' names stay, however far.
+    const far = full.filter((x) => x.startsWith('N') && !capped.includes(x)).sort((a, b) => distOf(b) - distOf(a))
+    const [sel, hov] = [far[0].slice(1), far[1].slice(1)]
+    r.setSelected(`n${sel}`)
+    r.setHovered(`n${hov}`)
+    h.frames.step(100)
+    expect(names()).toEqual(expect.arrayContaining([`N${sel}`, `N${hov}`]))
+    r.setSelected(null)
+    r.setHovered(null)
+    r.setLadder(false) // a tier the person chose: rung 0, every name the budget gives
+    h.frames.run(4)
+    expect(names().sort()).toEqual([...full].sort())
+    r.dispose()
   })
 })
 

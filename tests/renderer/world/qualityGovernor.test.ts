@@ -5,6 +5,8 @@ import { frameStats } from '../../../src/renderer/src/world/engine/frameSampler'
 import {
   createGovernor, DROP_P95_MS, DROP_WINDOWS, LOCKOUT_DROPS, MAX_RISES, MIN_WINDOW_FRAMES, RISE_HOLD_MS, RISE_P95_MS,
   SLOW_WINDOW_MS, WINDOW_FRAMES, WINDOW_MS, type Governor,
+  createLadder, labelKeep, LABEL_KEEP_NEAREST, LADDER_DOWN_P95_MS, LADDER_LOCKOUT_DROPS, LADDER_SPAN_MS, LADDER_UP_HOLD_MS,
+  LADDER_UP_P95_MS, RUNG_LOOK, SOFTWARE_START_RUNG, startRung, type Ladder, type Rung,
 } from '../../../src/renderer/src/world/engine/qualityGovernor'
 import type { TierName } from '../../../src/renderer/src/world/engine/tierBudget'
 
@@ -217,5 +219,154 @@ describe('qualityGovernor', () => {
     expect(g.stepDown()).toBe('flat')
     expect(g.stepDown()).toBeNull()
     expect([g.tier(), g.drops()]).toEqual(['flat', 2])
+  })
+})
+
+// OF-35 (LEAD ruling 2026-12-11): the quality ladder under the tiers. In Auto, measured frame time (a rolling p95 over
+// about LADDER_SPAN_MS) steps the canvas down a rung over LADDER_DOWN_P95_MS and back up only after LADDER_UP_HOLD_MS
+// under LADDER_UP_P95_MS; a software renderer starts at SOFTWARE_START_RUNG.
+describe('quality ladder (OF-35)', () => {
+  /** Feeds `gaps` frame by frame; the rungs it changed to, in order. */
+  const run = (l: Ladder, gaps: readonly number[]): Rung[] => {
+    const seen: Rung[] = []
+    for (const g of gaps) {
+      const r = l.frame(g)
+      if (r !== null) seen.push(r)
+    }
+    return seen
+  }
+  /** `seconds` of frames whose time is `cost(rung)` at the rung drawn when each is drawn (a machine). */
+  const machine = (l: Ladder, cost: (r: Rung) => number, seconds: number): Rung[] => {
+    const seen: Rung[] = []
+    for (let t = 0; t < seconds * 1000;) {
+      const g = cost(l.rung())
+      t += g
+      const r = l.frame(g)
+      if (r !== null) seen.push(r)
+    }
+    return seen
+  }
+
+  test('the rungs: today\'s look, then a pixel ratio of 0.75, then 0.5 with the label cap, then half the fog too', () => {
+    expect(RUNG_LOOK).toEqual([
+      { ratio: 1, labelCap: false, halfFog: false },
+      { ratio: 0.75, labelCap: false, halfFog: false },
+      { ratio: 0.5, labelCap: true, halfFog: false },
+      { ratio: 0.5, labelCap: true, halfFog: true },
+    ])
+    expect([LADDER_SPAN_MS, LADDER_DOWN_P95_MS, LADDER_UP_P95_MS, LADDER_UP_HOLD_MS]).toEqual([1000, 80, 40, 5000])
+  })
+
+  test('the starting rung: 2 when the renderer is drawn in software, 0 on a GPU', () => {
+    expect(SOFTWARE_START_RUNG).toBe(2)
+    expect(startRung(true)).toBe(2)
+    expect(startRung(false)).toBe(0)
+    expect(createLadder(startRung(true)).rung()).toBe(2)
+  })
+
+  test('steps down once a full span\'s p95 is over the bar, not before the span is full, and one rung at a time', () => {
+    const l = createLadder(0)
+    // 81 ms frames: the span is full at the 13th (13 x 81 = 1053 ms); the 12 before it cover less than a second.
+    expect(run(l, Array(12).fill(81))).toEqual([])
+    expect(l.frame(81)).toBe(1)
+    // A new span at the new rung: the frames drawn at rung 0 are not judged again.
+    expect(run(l, Array(12).fill(81))).toEqual([])
+    expect(l.frame(81)).toBe(2)
+  })
+
+  test('a p95 at the bar exactly is not over it; one slow frame in a span of more than twenty is not a p95 over it', () => {
+    const l = createLadder(0)
+    expect(run(l, Array(40).fill(LADDER_DOWN_P95_MS))).toEqual([])
+    // 33 frames of 30 ms and one of 200: a span holds one slow frame among 30 or so, and the nearest-rank p95 of 21 to
+    // 39 frames is the second slowest, 30 ms. (Over fewer than 21 frames, a second at 20 fps or less, the p95 is the worst.)
+    const g = [...Array(33).fill(30), 200]
+    expect(run(createLadder(0), [...g, ...g, ...g, ...g])).toEqual([])
+  })
+
+  test('steps up only after LADDER_UP_HOLD_MS of spans under the up bar, one rung at a time', () => {
+    const l = createLadder(2)
+    // 30 ms frames: the span is full after 34 (1020 ms), then the fast time adds up to the hold.
+    expect(run(l, Array(34 + Math.floor(LADDER_UP_HOLD_MS / 30) - 2).fill(30))).toEqual([])
+    const ups = run(l, Array(10).fill(30))
+    expect(ups).toEqual([1])
+    expect(l.rung()).toBe(1)
+    // The hold starts again at the new rung.
+    expect(run(l, Array(100).fill(30))).toEqual([])
+  })
+
+  test('hysteresis: frames between the two bars change nothing, however long', () => {
+    for (const start of [0, 1, 2, 3] as Rung[]) {
+      const l = createLadder(start)
+      expect(run(l, Array(3000).fill(60))).toEqual([])
+      expect(run(l, Array(3000).fill(LADDER_UP_P95_MS))).toEqual([]) // at the up bar is not under it
+      expect(l.rung()).toBe(start)
+    }
+  })
+
+  test('a slow span between fast ones starts the hold again', () => {
+    const l = createLadder(1)
+    run(l, Array(150).fill(30)) // 4.5 s
+    run(l, Array(20).fill(60)) // a span at 60: not fast
+    expect(run(l, Array(150).fill(30))).toEqual([]) // 4.5 s again: still short of the hold
+  })
+
+  test('no oscillation: a machine fast enough for a rung settles there and never moves again', () => {
+    // The EPYC 7763 floor of diag 2, roughly: 150 ms at rung 0, 120 at 1, 85 at 2, 70 at 3.
+    const epyc = createLadder(startRung(true))
+    expect(machine(epyc, (r) => [150, 120, 85, 70][r], 120)).toEqual([3])
+    // A runner that rung 2 suits: from software's start it stays at 2.
+    const xeon = createLadder(startRung(true))
+    expect(machine(xeon, (r) => [100, 70, 50, 45][r], 120)).toEqual([])
+    // A GPU: rung 0 and nothing else.
+    const gpu = createLadder(startRung(false))
+    expect(machine(gpu, () => 16.7, 120)).toEqual([])
+  })
+
+  test('no oscillation: a machine whose rungs straddle the band (fast at one, slow at the next) settles after LADDER_LOCKOUT_DROPS tries', () => {
+    // Rung 1 is over the down bar, rung 2 under the up bar: each rise drops again a second later.
+    const l = createLadder(2)
+    const seen = machine(l, (r) => [200, 90, 30, 25][r], 600)
+    expect(LADDER_LOCKOUT_DROPS).toBe(2)
+    expect(seen).toEqual([1, 2, 1, 2])
+    expect(l.rung()).toBe(2)
+    expect(machine(l, (r) => [200, 90, 30, 25][r], 600)).toEqual([])
+  })
+
+  test('no oscillation: any frame times change the rung a bounded number of times', () => {
+    let seed = 7
+    const rnd = (): number => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648)
+    for (let k = 0; k < 200; k++) {
+      const l = createLadder(Math.floor(rnd() * 4) as Rung)
+      const gaps = Array.from({ length: 20000 }, () => (rnd() < 0.5 ? 10 + rnd() * 30 : 60 + rnd() * 120))
+      // Each rung is dropped from at most LADDER_LOCKOUT_DROPS times (a rise into it is barred after), and a rise
+      // needs a rung below it: 3 rungs x 2 drops, as many rises again, and the 2 rises a start at rung 2 or 3 has.
+      expect(run(l, gaps).length).toBeLessThanOrEqual(3 * LADDER_LOCKOUT_DROPS * 2 + 3)
+    }
+  })
+
+  test('reset starts the ladder again at a rung, with no span, hold or lockout carried over', () => {
+    const l = createLadder(0)
+    expect(run(l, Array(12).fill(100))).toEqual([1]) // the 10th frame fills the span
+    l.reset(0)
+    expect(l.rung()).toBe(0)
+    expect(run(l, Array(9).fill(100))).toEqual([]) // no span carried over: 900 ms is short of one
+    expect(l.frame(100)).toBe(1)
+  })
+
+  test('the label keep-set: every kept label, and the N nearest of the rest', () => {
+    const items = [
+      { id: 'far', keep: false, dist: 90 },
+      { id: 'hovered', keep: true, dist: 500 },
+      { id: 'near', keep: false, dist: 5 },
+      { id: 'mid', keep: false, dist: 40 },
+      { id: 'selected', keep: true, dist: 300 },
+      { id: 'mid2', keep: false, dist: 41 },
+    ]
+    expect([...labelKeep(items, 2)].sort()).toEqual(['hovered', 'mid', 'near', 'selected'])
+    expect([...labelKeep(items, 0)].sort()).toEqual(['hovered', 'selected'])
+    expect([...labelKeep(items, 99)].sort()).toEqual(['far', 'hovered', 'mid', 'mid2', 'near', 'selected'])
+    // Ties keep the earlier one (the order the labels were asked for), so a still camera keeps the same names.
+    expect([...labelKeep([{ id: 'a', keep: false, dist: 1 }, { id: 'b', keep: false, dist: 1 }], 1)]).toEqual(['a'])
+    expect(LABEL_KEEP_NEAREST).toBeGreaterThan(0)
   })
 })

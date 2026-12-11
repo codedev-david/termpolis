@@ -19,7 +19,7 @@ import { createCameraRig, type FlightState, type Vec3 as RigVec } from './camera
 import { createChangeAnimator } from './changeAnimation'
 import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
-import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
+import { createLadder, LABEL_KEEP_NEAREST, labelKeep, RUNG_LOOK, startRung, WINDOW_FRAMES, WINDOW_MS, type Ladder, type Rung } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
 import { type CachedLineShot, createLineShotCache, lineShotKey, reaim } from './lineShotCache'
 import { createFrameSampler, frameStats, type FrameStats } from './frameSampler'
@@ -84,6 +84,13 @@ export interface RendererOptions {
    * and Flat in software. setTier changes it later.
    */
   quality: TierName | 'auto'
+  /**
+   * The quality ladder (OF-35, qualityGovernor createLadder): on while the quality is Auto, it steps the canvas's own
+   * cost down a rung (its pixel ratio, then the names, then half the fog) when the frames are slow, and back up when
+   * they are fast for long enough; it starts at SOFTWARE_START_RUNG when the context is drawn in software. Off, the
+   * tier's own look (rung 0). setLadder turns it on or off later.
+   */
+  ladder?: boolean
   reducedMotion: boolean
   /** An edge's floating label was clicked. */
   onEdgeLabel?: (edgeId: string) => void
@@ -341,6 +348,11 @@ export interface ThreeRenderer {
    * ratio and budget, the composer (freed at Flat), the bloom's size and the dust. The frames after it are not counted.
    */
   setTier(tier: TierName): void
+  /**
+   * Turns the quality ladder on (the quality is Auto: it starts again at the context's starting rung) or off (a tier
+   * the person chose: rung 0, the tier's own look). Its rung changes are drawn from the next frame, and counted.
+   */
+  setLadder(on: boolean): void
   /**
    * The world is working (a compile or an Ask under way) or done: while it works the projector disc's sweep turns,
    * at the tiers whose scan lines move and never under reduced motion (look spec §3.2, §7).
@@ -679,6 +691,8 @@ export interface WorstParts { frameMs: number; renderMs: number; freeMs: number;
 export interface PerfWindow extends FrameStats { firstUses: FirstUse[]; releases: ProgramRelease[]; worstFrame: number | null; worstParts: WorstParts | null }
 export interface RendererPerf extends FrameStats {
   tier: TierName
+  /** The quality ladder's rung (OF-35): 0, the tier's own look, with the ladder off. */
+  rung: Rung
   drops: number
   firstFrameMs: number | null
   resizeWorstMs: number
@@ -883,6 +897,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * (look spec §5: software starts at Flat).
    */
   let look: TierName = opts.quality === 'auto' ? (software ? 'flat' : 'high') : opts.quality
+  /** The quality ladder while it is on (opts.ladder, setLadder), and the rung drawn: the share of the ratio, the names, the fog. */
+  let ladder: Ladder | null = opts.ladder === true ? createLadder(startRung(software)) : null
+  let rung: Rung = ladder ? ladder.rung() : 0
   /**
    * The scale a drawing buffer the browser shrank brought the ratio down by (fitShrunk steps it 0.75 at a time). Each
    * later fit sets it again from the pixels the browser gave that shrunk buffer (budgetPixels): the largest scale whose
@@ -891,7 +908,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let shrinkScale = 1
   /** The pixels the browser gave the last drawing buffer it shrank: what it can allocate (null: none shrunk yet). */
   let budgetPixels: number | null = null
-  const fullRatio = (): number => tierPixelRatio(look, window.devicePixelRatio || 1, width, height, bufferCap, software)
+  const fullRatio = (): number => tierPixelRatio(look, window.devicePixelRatio || 1, width, height, bufferCap, software) * RUNG_LOOK[rung].ratio
   const pixelRatio = (): number => fullRatio() * shrinkScale
   /** The size and pixel ratio the drawing buffer has now (fitBuffer). */
   const shown = { width, height, ratio: pixelRatio() }
@@ -927,6 +944,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lost = false
     bufferCap = readCap()
     software = readSoftware()
+    if (ladder) {
+      ladder.reset(startRung(software)) // it may come back on another GPU, or in software
+      rung = ladder.rung()
+    }
     setPace(LOOP_PACE)
     shrinkScale = 1
     budgetPixels = null
@@ -1453,7 +1474,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     while (performance.now() < until) { /* the staged regression: the frame takes this long */ }
     return performance.now() - askedAt
   }
-  const perfNow = (): RendererPerf => ({ tier: look, ...sampler.stats(), drops, firstFrameMs, resizeWorstMs, resizeCount })
+  const perfNow = (): RendererPerf => ({ tier: look, rung, ...sampler.stats(), drops, firstFrameMs, resizeWorstMs, resizeCount })
   /**
    * The frame-time window (look spec §5.1) under way: its counted frames and the time they cover. It ends after
    * WINDOW_FRAMES of them or once they cover WINDOW_MS (counted time, so an idle city's sleep never fills one), and
@@ -1522,6 +1543,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let fadeMats: THREE.Material[] = []
   let seals: THREE.Mesh[] = []
   let fogSprites: THREE.Sprite[] = []
+  /** Every other sprite of each fog cloud: those a ladder rung that halves the fog hides (OF-35). */
+  const fogOdd = new WeakSet<THREE.Sprite>()
   /** Each building's seal ring and fog veil, by id (a restyle takes them away or adds them). */
   const ringOf = new Map<string, THREE.Mesh>()
   const veilOf = new Map<string, THREE.Sprite[]>()
@@ -2085,6 +2108,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       s.position.set(Math.cos(a) * r, h * 0.5 + Math.random() * 3, Math.sin(a) * r)
       s.scale.setScalar((thick ? 7 : 5) + Math.random() * (thick ? 4 : 2))
       s.userData = { a, r, y: s.position.y, sp: Math.PI * 2 * MOTION_HZ.fogTurn * (1 + Math.random() * 1.5) }
+      if (i % 2 === 1) fogOdd.add(s)
+      s.visible = fogShown(s) // half of them at a ladder rung that halves the fog
       n.group.add(s)
       fogSprites.push(s)
       made.push(s)
@@ -4414,6 +4439,32 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     host.removeEventListener('blur', onBlur, true)
   })
 
+  // ---------------- the quality ladder (OF-35) ----------------
+  /** Whether a fog sprite shows: every one, or at a rung that halves the fog every other one of its cloud. */
+  function fogShown(s: THREE.Sprite): boolean {
+    return !(RUNG_LOOK[rung].halfFog && fogOdd.has(s))
+  }
+  /**
+   * Draws at ladder rung `r` from this frame on: the pixel ratio (a shrunk buffer's scale taken again from its budget,
+   * as fitBuffer takes it), the fog. The names follow at their next layout (layLabels), drawn in the same frame. The
+   * chain is not broken: the frames after a rung change are counted, in the governor's windows and the perf window.
+   */
+  function setRung(r: Rung): void {
+    if (r === rung) return
+    rung = r
+    if (budgetPixels !== null) shrinkScale = Math.min(1, Math.sqrt(budgetPixels / Math.max(1, fullRatio() ** 2 * width * height)))
+    setRatio(bufferRatio(pixelRatio(), shown.width, shown.height, bufferCap))
+    fitShrunk()
+    for (const s of fogSprites) s.visible = fogShown(s)
+  }
+  function setLadder(on: boolean): boolean {
+    if (disposed || on === (ladder !== null)) return false
+    ladder = on ? createLadder(startRung(software)) : null
+    setRung(ladder ? ladder.rung() : 0)
+    wake()
+    return true
+  }
+
   // ---------------- resize ----------------
   const setRatio = (r: number): void => {
     if (r === shown.ratio) return
@@ -4849,9 +4900,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     // Label every line: each line's label may step aside, as a lit line's does, rather than drop on an overlap.
     if (allLabels) for (const e of edges.values()) if (!e.focus) want.push({ o: e.label, id: 'e:' + e.id, tier: 5, nudge: true })
+    // A ladder rung that caps the names (OF-35) keeps the hovered and selected parts', the lit (focused) ones', every
+    // line's when the person asked for them all, and the nearest LABEL_KEEP_NEAREST of the rest.
+    const kept = RUNG_LOOK[rung].labelCap
+      ? labelKeep(want.map((w) => {
+        const keep = w.tier <= 2 || w.tier === 5
+        return { id: w.id, keep, dist: keep ? 0 : w.o.getWorldPosition(labelAt).distanceTo(camera.position) }
+      }), LABEL_KEEP_NEAREST)
+      : null
     // A name too faint to read (dimmed by the focus, a district name far out) is not drawn, and takes no room.
     opacities.clear()
     const legible = want.filter((w) => {
+      if (kept && !kept.has(w.id)) return false
       if (!w.rec) return true
       const o = labelOpacity(w.rec)
       if (o !== null) opacities.set(w.rec, o)
@@ -5390,6 +5450,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const woken = changed
     changed = false
     if (counted) countWindow(gap)
+    if (counted && ladder) {
+      const r = ladder.frame(gap)
+      if (r !== null) setRung(r)
+    }
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
     drawing = true
     const frameAt = bench ? performance.now() : 0
@@ -6114,6 +6178,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     setReducedMotion(r) { named('setReducedMotion', () => setReducedMotion(r)) },
     requestFrame: () => { named('requestFrame', () => { wake(); return false }) }, // draws again what is drawn: no change
     setTier(t) { named('setTier', () => setTier(t)) },
+    setLadder(on) { named('setLadder', () => setLadder(on)) },
     setWorking(on) { named('setWorking', () => setWorking(on)) },
     perf: () => perfNow(),
     perfBegin: () => {
