@@ -61,6 +61,11 @@
  * OF41-FB (diag, never lands; P-FB, amended per LEAD): B launched as a real user is, Chromium's own GPU choice and
  * blocklist: no GPU switch from the harness at all (gpuArgs: []), no TERMPOLIS_DISABLE_GPU. GPUPATHS also names the
  * GPU switches main actually holds, so a copy can show none was set. Nothing else differs from B.
+ *
+ * OF41-FBNG (diag, never lands; P-FB-MAC-NOGRAPHITE, per LEAD): OF41-FB with one launch switch, --disable-skia-graphite
+ * (gpuArgs: ['--disable-skia-graphite']), so Chromium still picks its own GPU path and blocklist but raster takes Ganesh
+ * and not Graphite; GPUPATHS shows the backend the run took. Graphite and Dawn-Metal move together, so a change is not
+ * ascribed to either alone. Nothing else differs from OF41-FB.
  */
 import fs from 'fs'
 import path from 'path'
@@ -104,7 +109,7 @@ test.beforeAll(async () => {
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
   launchedAt = Date.now()
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, gpuArgs: [], ...(home ? { env: { USERPROFILE: home } } : {}) })
+  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, gpuArgs: ['--disable-skia-graphite'], ...(home ? { env: { USERPROFILE: home } } : {}) })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
