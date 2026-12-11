@@ -147,6 +147,8 @@ export interface WorldAppOptions {
   appPath?: string
   /** Added to the launch's arguments, e.g. the OF-3 capture's net-log (worldProbe.ts). */
   extraArgs?: string[]
+  /** Replaces the GPU switches below (forced SwiftShader, or noWebGL's): [] launches with none, as a user does. */
+  gpuArgs?: string[]
   /** Scripts run in the page before its own, from its first byte (e.g. world-gpu-stuck.spec.ts's stuck GPU). */
   init?: string[]
   /** false: return without waiting for the page's WebGL answer (waitWebglAnswer), for a spec that holds the probe
@@ -194,9 +196,9 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
       `--user-data-dir=${userDataDir}`,
       // Software GL (SwiftShader), so a runner with no GPU still gets a WebGL context; or, for noWebGL, no GPU
       // and no software fallback, as on a machine without WebGL.
-      ...(opts.noWebGL
+      ...(opts.gpuArgs ?? (opts.noWebGL
         ? ['--disable-gpu', '--disable-software-rasterizer']
-        : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']),
+        : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'])),
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
       ...(opts.extraArgs ?? []),
     ],

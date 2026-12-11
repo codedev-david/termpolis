@@ -37,6 +37,10 @@
  * on main (onWriteParsed is product code), so it is not timed: it lies between mainOut and min(drawn, poll). Every
  * hook only pushes its time (and the string it already holds) during the burst; keys are matched afterwards. One CLOCK
  * per run: main's and the page's epoch clocks compared through the runner, logged with its bound in the L0 line.
+ *
+ * OF49-L0FB (diag, never lands; LEAD): L0 launched as a real user is, the P-FB change only: no GPU switch from the
+ * harness (gpuArgs: []), no TERMPOLIS_DISABLE_GPU. A SWITCHES line names the GPU switches main holds, the env var and
+ * Chromium's feature status, so a copy can show none was set. Nothing else differs from L0.
  */
 import fs from 'fs'
 import path from 'path'
@@ -79,7 +83,7 @@ test.beforeAll(async () => {
   ensureE2eBuild()
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, gpuArgs: [], ...(home ? { env: { USERPROFILE: home } } : {}) })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
@@ -393,6 +397,12 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       trace: path.relative(process.cwd(), f),
     })}`)
   }
+  const gpuSw = await app.evaluate(({ app: a }) => {
+    const sw = (n: string): string | boolean => (a.commandLine.hasSwitch(n) ? a.commandLine.getSwitchValue(n) || true : false)
+    const switches = Object.fromEntries(['use-angle', 'use-gl', 'enable-unsafe-swiftshader', 'ignore-gpu-blocklist', 'disable-gpu', 'disable-software-rasterizer', 'disable-skia-graphite'].map((n) => [n, sw(n)]))
+    return { switches, disableGpuEnv: process.env.TERMPOLIS_DISABLE_GPU ?? null, status: a.getGPUFeatureStatus() }
+  }).catch((e: unknown) => ({ error: String(e) }))
+  console.log(`[typing while the probe is pending] SWITCHES ${JSON.stringify(gpuSw)}`)
   await keyDump('done')
   await page.keyboard.press('Enter')
   if (home) {
