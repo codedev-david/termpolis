@@ -124,7 +124,7 @@ function TerminalPaneWrapper({ terminalId }: { terminalId: string }) {
       )}
       {/* Header bar: drag it onto another pane and the two swap places. */}
       <div
-        className="flex items-center gap-2 px-2 py-1 bg-[#2d2d2d] shrink-0 cursor-grab"
+        className="flex items-center gap-2 px-2 py-1 bg-[#2d2d2d] shrink-0 cursor-grab absolute top-0 left-0 right-0 z-10" // OF41-NR1 (probe only): the header takes no height"
         style={{ borderLeft: `3px solid ${terminal.color}` }}
         draggable
         data-pane-header={terminalId}

@@ -375,6 +375,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
           const s = (window as unknown as EchoWin).__typeEcho
           if (s) s.remountAt = performance.now()
           ;(window as unknown as { __nr0host?: Element | null }).__nr0host = document.querySelector('[data-terminal-host]')
+          ;(window as unknown as { __nr1size?: unknown }).__nr1size = (window as unknown as { __termpolis_terminal_size?: () => unknown }).__termpolis_terminal_size?.() ?? null
           document.querySelector<HTMLElement>('button[title="Split View"]')?.click()
         }, 0)
       })
@@ -520,6 +521,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { same: was !== null && was === shown, inLayer: shown?.parentElement?.hasAttribute('data-terminal-parking') ?? false, host: r(shown), slot: r(slot), xterm: r(shown?.querySelector('.xterm') ?? null), hosts: hosts.length }
   }).catch((e: unknown) => ({ error: String(e) }))
   console.log(`[typing while the probe is pending] NR0 ${JSON.stringify(nr0)}`)
+  // OF41-NR1 (probe only): the terminal's grid at the click and now; equal = the switch did not resize the terminal.
+  const nr1 = await page.evaluate(() => ({ atClick: (window as unknown as { __nr1size?: unknown }).__nr1size ?? null, atEnd: (window as unknown as { __termpolis_terminal_size?: () => unknown }).__termpolis_terminal_size?.() ?? null })).catch((e: unknown) => ({ error: String(e) }))
+  console.log(`[typing while the probe is pending] NR1 ${JSON.stringify(nr1)}`)
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
