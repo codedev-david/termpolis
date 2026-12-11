@@ -714,7 +714,14 @@ export type FramePartsRow = [number, number, number, number, number, number]
 export interface PerfWindow extends FrameStats {
   firstUses: FirstUse[]; releases: ProgramRelease[]; worstFrame: number | null; worstParts: WorstParts | null
   frameParts: FramePartsRow[]; p95Parts: (WorstParts & { frames: number }) | null
+  /**
+   * Each rung switch in the window (test-only measure, LEAD 12-11): `row` is the count of frameParts rows before it, so
+   * frameParts[row] is the gap that holds the first frame drawn at the new rung; `ms` the switch's own cost (the buffer
+   * resized), and the drawing buffer it made.
+   */
+  rungChanges: RungChange[]
 }
+export interface RungChange { row: number; rung: Rung; ms: number; width: number; height: number }
 
 /** The window's frames at or over its p95 gap, their parts' mean (PerfWindow.p95Parts), to 0.1 ms. */
 export function p95PartsOf(rows: readonly FramePartsRow[], p95: number): (WorstParts & { frames: number }) | null {
@@ -1487,6 +1494,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let worstParts: WorstParts | null = null
   /** Every counted frame's split since perfBegin (PerfWindow.frameParts), unrounded until perfEnd. */
   let benchParts: FramePartsRow[] = []
+  /** The window's rung switches (PerfWindow.rungChanges). */
+  let rungChanges: RungChange[] = []
   let worstGap = 0
   /** The last frame's drawFrame, its render and its freeing, and the renderer's calls since (ms; WorstParts). */
   let lastDrawMs = 0
@@ -4507,11 +4516,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function setRung(r: Rung): void {
     if (r === rung) return
+    const t0 = bench ? performance.now() : 0
     rung = r
     if (budgetPixels !== null) shrinkScale = Math.min(1, Math.sqrt(budgetPixels / Math.max(1, fullRatio() ** 2 * width * height)))
     setRatio(bufferRatio(pixelRatio(), shown.width, shown.height, bufferCap))
     fitShrunk()
     for (const s of fogSprites) s.visible = fogShown(s)
+    if (bench) {
+      const c = renderer.domElement
+      rungChanges.push({ row: bench.length, rung: r, ms: Math.round((performance.now() - t0) * 10) / 10, width: c.width, height: c.height })
+    }
   }
   /** The rung opts.rungPin holds the ladder at, or null: a whole number of a rung only. */
   function pinnedRung(): Rung | null {
@@ -6261,6 +6275,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       worstFrame = null
       worstParts = null
       benchParts = []
+      rungChanges = []
       resizeWorstMs = 0 // a window's resizes are its own: the longest since it began
       resizeCount = 0
     },
@@ -6268,9 +6283,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const stats = frameStats(bench ?? [])
       const tenth = (x: number): number => Math.round(x * 10) / 10
       const frameParts = benchParts.map((r) => r.map(tenth) as FramePartsRow)
-      const st = { ...stats, firstUses, releases, worstFrame, worstParts, frameParts, p95Parts: p95PartsOf(benchParts, stats.p95) }
+      const st = { ...stats, firstUses, releases, worstFrame, worstParts, frameParts, p95Parts: p95PartsOf(benchParts, stats.p95), rungChanges }
       bench = null
       benchParts = []
+      rungChanges = []
       firstUses = []
       releases = []
       heldProgs = null

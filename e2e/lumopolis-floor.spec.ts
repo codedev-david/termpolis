@@ -108,7 +108,9 @@ interface FirstUse { frame: number; renderMs: number; programs: string[]; textur
 /** A window's frame times, its first uses and the frame its worst gap led into (the renderer's PerfWindow). */
 interface Stats { frames: number; p50: number; p95: number; p99: number; worst: number; firstUses: FirstUse[]; releases: Array<{ frame: number; programs: string[] }>; worstFrame: number | null; worstParts: Parts | null
   /** Every counted frame's split, [gap, frame, render, free, calls, rest] (ms), and the mean split of the frames at or over the p95. */
-  frameParts: Array<[number, number, number, number, number, number]>; p95Parts: (Parts & { frames: number }) | null }
+  frameParts: Array<[number, number, number, number, number, number]>; p95Parts: (Parts & { frames: number }) | null
+  /** Each rung switch: frameParts[row] is the gap that draws the new rung; its own cost and the buffer it made. */
+  rungChanges: Array<{ row: number; rung: number; ms: number; width: number; height: number }> }
 /** What a gap was spent on (the renderer's WorstParts). */
 interface Parts { frameMs: number; renderMs: number; freeMs: number; callsMs: number; restMs: number }
 type Tier = 'high' | 'low' | 'flat'
@@ -123,8 +125,11 @@ interface PerfProbe { begin(): void; end(): Stats }
 /** A long animation frame (its start from the window's begin, its length, its render and style/layout parts, its scripts). */
 interface Loaf { at: number; ms: number; blockingMs: number; renderMs: number; layoutMs: number; scripts: Array<[string, number]> }
 interface Loafs { count: number; totalMs: number; longest: Loaf[] }
-interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; rungStart?: number; rungEnd: number; heldStart: boolean; heldEnd: boolean; loaf: Loafs | null; wallMs: number; at: number; note?: string }
-interface FloorLog { first: number | null; seen: Array<{ at: number; tier: Tier }>; arrival: { begun: number | null; done: number | null; ran: boolean | null; stats: Stats | null; shown: number[] } }
+interface Scenario extends Stats { scenario: string; tierStart: Tier; tierEnd: Tier; rungStart?: number; rungEnd: number; size?: { start: CanvasSize; end: CanvasSize }; heldStart: boolean; heldEnd: boolean; loaf: Loafs | null; wallMs: number; at: number; note?: string }
+/** The canvas's CSS box (clientWidth x clientHeight) and its drawing buffer (width x height), in pixels: test-only log, so a
+ *  rung's buffer at each window's ends is measured, not inferred (LEAD 12-11, the pixel floor). */
+interface CanvasSize { css: [number, number]; buffer: [number, number] }
+interface FloorLog { first: number | null; seen: Array<{ at: number; tier: Tier }>; arrival: { begun: number | null; done: number | null; ran: boolean | null; stats: Stats | null; shown: number[]; size?: { start: CanvasSize; end: CanvasSize } } }
 
 let app: ElectronApplication
 let page: Page
@@ -152,6 +157,11 @@ const loafsBetween = (from: number, to: number): Promise<Loafs | null> =>
     return { count: got.length, totalMs: Math.round(got.reduce((n, e) => n + e.ms, 0)), longest }
   }, { from, to, keep: LOAF_KEEP })
 const perfEnd = (): Promise<Stats> => page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
+const canvasSize = (): Promise<CanvasSize> =>
+  page.evaluate(() => {
+    const el = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement
+    return { css: [el.clientWidth, el.clientHeight], buffer: [el.width, el.height] }
+  })
 const floorLog = (): Promise<FloorLog> => page.evaluate(() => (window as unknown as { __floorLog: FloorLog }).__floorLog)
 /** Milliseconds since the first frame shown, on the page's clock. */
 const sinceFirst = (): Promise<number> =>
@@ -198,6 +208,7 @@ async function measure(name: string, body: () => Promise<string | void>): Promis
   const before = await drawn()
   const tierStart = before.perf.tier
   const at = await sinceFirst()
+  const sizeStart = await canvasSize()
   const t0 = Date.now()
   const from = await pageNow()
   await perfBegin()
@@ -205,7 +216,8 @@ async function measure(name: string, body: () => Promise<string | void>): Promis
   const stats = await perfEnd()
   const loaf = await loafsBetween(from, await pageNow())
   const after = await drawn()
-  const s: Scenario = { scenario: name, ...stats, tierStart, tierEnd: after.perf.tier, rungStart: before.perf.rung, rungEnd: after.perf.rung, heldStart: before.visual.loopsHeld, heldEnd: after.visual.loopsHeld, loaf, wallMs: Date.now() - t0, at: Math.round(at), ...(note ? { note } : {}) }
+  const size = { start: sizeStart, end: await canvasSize() }
+  const s: Scenario = { scenario: name, ...stats, tierStart, tierEnd: after.perf.tier, rungStart: before.perf.rung, rungEnd: after.perf.rung, size, heldStart: before.visual.loopsHeld, heldEnd: after.visual.loopsHeld, loaf, wallMs: Date.now() - t0, at: Math.round(at), ...(note ? { note } : {}) }
   scenarios.push(s)
   console.log(`world-floor ${JSON.stringify(s)}`)
   return s
@@ -263,6 +275,10 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
       } catch { /* no LoAF here: the scenarios record loaf null */ }
       const log: FloorLog = { first: null, seen: [], arrival: { begun: null, done: null, ran: null, stats: null, shown: [] } }
       w.__floorLog = log
+      const size = (): CanvasSize => {
+        const el = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement
+        return { css: [el.clientWidth, el.clientHeight], buffer: [el.width, el.height] }
+      }
       const read = (): void => {
         const d = w.__termpolis_world?.drawn()
         if (!d) return
@@ -273,6 +289,8 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
           if (log.arrival.ran && w.__worldPerf) {
             w.__worldPerf.begin()
             log.arrival.begun = at
+            const start = size()
+            log.arrival.size = { start, end: start }
             // The arrival's frames as shown, every one: the counted window leaves out the first frames after a wake
             // or a resize (SAMPLER_SKIP_FRAMES), which in software can be every frame of the 1.6 s arrival (macOS, M1).
             let last = at
@@ -287,6 +305,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
         }
         if (log.first !== null && log.arrival.done === null && d.arrival === 'done') {
           log.arrival.done = at
+          if (log.arrival.size) log.arrival.size.end = size()
           if (log.arrival.begun !== null && w.__worldPerf) log.arrival.stats = w.__worldPerf.end()
         }
         if (!log.seen.length || log.seen[log.seen.length - 1].tier !== d.perf.tier) log.seen.push({ at, tier: d.perf.tier })
@@ -315,7 +334,7 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     const shown = [...log.arrival.shown].sort((a, b) => a - b)
     const pick = (q: number): number => shown[Math.min(shown.length - 1, Math.max(0, Math.ceil(shown.length * q) - 1))]
     const s: Scenario = {
-      scenario: 'arrival', ...st, tierStart: log.seen[0].tier, tierEnd: (await drawn()).perf.tier, rungEnd: (await drawn()).perf.rung, heldStart: false, heldEnd: (await drawn()).visual.loopsHeld,
+      scenario: 'arrival', ...st, tierStart: log.seen[0].tier, tierEnd: (await drawn()).perf.tier, rungEnd: (await drawn()).perf.rung, ...(log.arrival.size ? { size: log.arrival.size } : {}), heldStart: false, heldEnd: (await drawn()).visual.loopsHeld,
       loaf: log.arrival.begun === null || log.arrival.done === null ? null : await loafsBetween(log.arrival.begun, log.arrival.done),
       wallMs: Math.round((log.arrival.done as number) - (log.arrival.begun as number)), at: Math.round((log.arrival.begun as number) - first),
       note: `shown ${JSON.stringify({ frames: shown.length, p50: pick(0.5), p95: pick(0.95), worst: shown[shown.length - 1] })} (counted frames leave out a wake's first ones)`,
