@@ -55,6 +55,7 @@ import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { waitForRest } from './helpers/worldWait'
+import { floorWindowRows } from './helpers/floorWindows'
 import { TYPING_YIELD_MS } from '../src/renderer/src/world/engine/viewMath'
 
 attachRendererLogOnFailure()
@@ -576,7 +577,10 @@ test.describe.serial('Lumopolis at the software floor (T20-FLOOR)', () => {
     expect(after.map((x) => x.scenario)).toEqual([...Array.from({ length: ORBITS }, (_, i) => `orbit ${i + 1}`), 'ask pulse', 'fog', 'typing', 'after typing'])
     // A window with no counted frame measured nothing (T20-FIX2 windows typing): it fails on every OS, not as a bar. The
     // typing window yields to the keys (its bar above), and the world after them must go on: the pulse's head moved.
-    for (const x of scenarios.filter((x) => x.scenario !== 'typing')) expect.soft(x.frames, `the ${x.scenario} window counted no frames (loopsHeld ${x.heldStart} -> ${x.heldEnd})`).toBeGreaterThan(0)
+    // The arrival's row reads the frames it showed, at least ARRIVAL_SHOWN_MIN: its counted window drops a wake's first
+    // frames, which in software can be all of a 2 s arrival (G1 48696880600: 0 counted, 21 shown). The rest stay counted.
+    const shownFrames = (extra.arrivalShown as { frames: number } | undefined)?.frames ?? 0
+    for (const r of floorWindowRows(scenarios, shownFrames)) expect.soft(r.ok, r.message).toBe(true)
     expect.soft(afterKeys?.moved, `the Ask pulse's head did not move after the keys (${JSON.stringify(extra.afterTyping ?? null)})`).toBe(true)
     if (!BARRED) return
     for (const b of bars) expect.soft(b.ok, `${b.bar}: ${b.got} (bar ${b.max})`).toBe(true)
