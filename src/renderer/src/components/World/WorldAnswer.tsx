@@ -52,8 +52,26 @@ export const ANSWER_TEXT_MAX_HEIGHT = '6rem'
  */
 export const ANSWER_TEXT_CEILING = '8rem'
 
-/** The bottom of the answer's first two distinct evidence chips, in the scroller's own px (null: it cites none). */
+/**
+ * The bottom of the answer's first two distinct evidence chips, in the scroller's own px (null: it cites none).
+ * Measured with the scroller's scrollbar on show, whether or not the text needs it now (OF-39): where a scrollbar takes
+ * room, it narrows the text and can wrap a chip a line lower, so a reach measured as laid out moved with the cap it
+ * sets. A cap too short for the text brought the scrollbar, the chip went lower and the cap grew; the text then fit,
+ * the scrollbar went, the chip came back up and the cap shrank, and so on until React stopped it (Maximum update depth
+ * exceeded) and the pane showed "Lumopolis couldn't open". With the scrollbar counted either way the cap is one
+ * height, and it is tall enough for both chips with the scrollbar or without it. Put back before paint: nothing shows.
+ */
 export function evidenceReach(box: HTMLElement): number | null {
+  const overflowY = box.style.overflowY
+  box.style.overflowY = 'scroll'
+  try {
+    return chipsReach(box)
+  } finally {
+    box.style.overflowY = overflowY
+  }
+}
+
+function chipsReach(box: HTMLElement): number | null {
   const seen = new Set<string>()
   let reach: number | null = null
   for (const chip of Array.from(box.querySelectorAll<HTMLElement>('[data-evidence]'))) {
