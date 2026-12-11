@@ -371,6 +371,56 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       }, delay)
     }
     window.setTimeout = wrapped as unknown as typeof window.setTimeout
+    // OF25-DIAG W3 (never lands): passive stamps that tell the slow frame's classes apart. (a) Notices: children added to
+    // or removed from the notice stack (the overlay over the terminal area) and the app column's own children (the
+    // banners under the main row), with their text; (b) document.fonts loading/loadingdone/loadingerror with the
+    // families; (c) ResizeObserver on the terminal area and on every terminal pane (each .xterm's host), panes mounted by
+    // the remount picked up by watchPanes(). All in the page's ms. No subtree observer over the terminals (their rows).
+    const w3 = { notice: [] as unknown[], fonts: [] as unknown[], resize: [] as unknown[], stop: () => {}, watchPanes: () => {} }
+    ;(window as unknown as { __of25w3: typeof w3 }).__of25w3 = w3
+    const t1 = (): number => Math.round(performance.now() * 10) / 10
+    const txt = (n: Node): string => (n.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 140)
+    const tag = (n: Node): string => n instanceof Element ? `${n.tagName.toLowerCase()}${n.getAttribute('data-testid') ? '#' + n.getAttribute('data-testid') : ''}` : n.nodeName
+    const stack = document.querySelector('[data-testid="notice-stack"]')
+    const column = document.querySelector('main')?.parentElement?.parentElement ?? null
+    const mo = new MutationObserver((records) => {
+      const at = t1()
+      for (const r of records) {
+        const where = r.target === stack ? 'stack' : 'column'
+        r.addedNodes.forEach((n) => w3.notice.push([at, where, 'add', tag(n), txt(n)]))
+        r.removedNodes.forEach((n) => w3.notice.push([at, where, 'remove', tag(n), txt(n)]))
+      }
+    })
+    if (stack) mo.observe(stack, { childList: true })
+    if (column) mo.observe(column, { childList: true })
+    w3.notice.push([t1(), 'setup', stack ? 'stack' : 'no stack', column ? 'column' : 'no column', stack ? txt(stack) : ''])
+    const fontEv = (e: Event): void => {
+      const faces = (e as unknown as { fontfaces?: { family: string; status: string }[] }).fontfaces ?? []
+      w3.fonts.push([t1(), e.type, faces.map((f) => `${f.family}:${f.status}`).join(',')])
+    }
+    for (const ev of ['loading', 'loadingdone', 'loadingerror']) document.fonts.addEventListener(ev, fontEv)
+    w3.fonts.push([t1(), 'setup', document.fonts.status, (document.fonts as unknown as { size?: number }).size ?? -1])
+    const seen = new WeakMap<Element, string>()
+    let panes = 0
+    const ro = new ResizeObserver((entries) => {
+      const at = t1()
+      for (const e of entries) {
+        const r = e.contentRect
+        w3.resize.push([at, seen.get(e.target) ?? '?', Math.round(r.width * 10) / 10, Math.round(r.height * 10) / 10, e.target.isConnected ? 1 : 0])
+      }
+    })
+    const area = document.querySelector('main > div.flex-1.overflow-hidden.relative')
+    if (area) { seen.set(area, 'area'); ro.observe(area) }
+    w3.watchPanes = () => {
+      document.querySelectorAll('.xterm').forEach((x) => {
+        const host = x.parentElement
+        if (!host || seen.has(host)) return
+        seen.set(host, `pane${panes++}`)
+        ro.observe(host)
+      })
+    }
+    w3.watchPanes()
+    w3.stop = () => { mo.disconnect(); ro.disconnect(); for (const ev of ['loading', 'loadingdone', 'loadingerror']) document.fonts.removeEventListener(ev, fontEv) }
     // The mark ties the trace's clock to this page's performance.now().
     const now = performance.now()
     console.timeStamp(`OF25W2 mark ${now}`)
@@ -436,6 +486,10 @@ test('a terminal pane mounted while the probe is pending takes typing within the
           const s = (window as unknown as EchoWin).__typeEcho
           if (s) s.remountAt = performance.now()
           document.querySelector<HTMLElement>('button[title="Split View"]')?.click()
+          // OF25-DIAG W3: the panes the remount mounts are watched for resizes too.
+          const w3 = (window as unknown as { __of25w3?: { watchPanes: () => void } }).__of25w3
+          requestAnimationFrame(() => w3?.watchPanes())
+          setTimeout(() => w3?.watchPanes(), 500)
         }, 0)
       })
     }
@@ -453,7 +507,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0, t0: s.t0, remountAt: s.remountAt }
   })
-  // OF25-DIAG W2: the trace stops once every key has echoed.
+  // OF25-DIAG W3: the trace runs on 1 s past the last echo (W2's stopped at the echo and missed the late slow frames).
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  // OF25-DIAG W2: the trace stops once every key has echoed (W3: and 1 s more).
   const traceFile = path.join(os.tmpdir(), `of25w2-${process.pid}-${Date.now()}.json`)
   const traceStop = traceOn === 'on'
     ? await app.evaluate(async ({ contentTracing }, f) => { try { return await contentTracing.stopRecording(f) } catch (e) { return `error ${String(e)}` } }, traceFile)
@@ -466,7 +522,10 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       const d = (window as unknown as { __of25: { loaf: number[][]; loafS: unknown[]; evt: number[][]; stop: () => void } }).__of25
       d.stop()
       const w2 = d as unknown as { slow: unknown[]; mark: number }
-      return { origin: performance.timeOrigin, loaf: d.loaf, loafS: d.loafS, evt: d.evt, cores: navigator.hardwareConcurrency, slow: w2.slow, mark: w2.mark }
+      const w3 = (window as unknown as { __of25w3?: { notice: unknown[]; fonts: unknown[]; resize: unknown[]; stop: () => void } }).__of25w3
+      w3?.stop()
+      return { origin: performance.timeOrigin, loaf: d.loaf, loafS: d.loafS, evt: d.evt, cores: navigator.hardwareConcurrency, slow: w2.slow, mark: w2.mark,
+        w3: w3 ? { notice: w3.notice, fonts: w3.fonts, resize: w3.resize } : null }
     })
     const md = await app.evaluate(() => {
       const s = (globalThis as unknown as { __of25: { writes: number[]; out: [number, number][]; cpu: [number, string][]; stop: () => void } }).__of25
@@ -501,7 +560,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     console.log(`[typing while the probe is pending] OF25W2 SLOW ${JSON.stringify((pd.slow as Slow[]).map((x) => ({ ...x, stack: x.stack.map(of25Frame) })))}`)
     const lastEcho = Math.max(...r.echo.filter((t) => !Number.isNaN(t)))
     const from = Math.round((Number.isNaN(r.remountAt) ? r.t0 : r.remountAt - 500) * 10) / 10
-    const to = Math.round((lastEcho + 300) * 10) / 10
+    const to = Math.round((lastEcho + 1000) * 10) / 10
     let trace: unknown = { stop: traceStop }
     if (typeof traceStop === 'string' && !traceStop.startsWith('error') && fs.existsSync(traceStop)) {
       try {
@@ -512,6 +571,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       } catch (e) { trace = { stop: traceStop, error: String(e) } }
     }
     console.log(`[typing while the probe is pending] OF25W2 TRACE ${JSON.stringify(trace)}`)
+    console.log(`[typing while the probe is pending] OF25W3 STAMPS ${JSON.stringify({ window: [from, to], lastEcho: Math.round(lastEcho * 10) / 10, remountAt: Number.isNaN(r.remountAt) ? null : Math.round(r.remountAt * 10) / 10, ...(pd.w3 ?? { missing: true }) })}`)
     if (runner) {
       for (const [k, v] of [['PS0', runner.ps0], ['PS1', runner.ps1]] as const) console.log(`[typing while the probe is pending] OF25RUNNER ${k} ${JSON.stringify(v)}`)
       console.log(`[typing while the probe is pending] OF25RUNNER SAMPLES ${JSON.stringify(runner.samples.map(([t, v]) => [Math.round((t - pd.origin) * 10) / 10, v]))}`)
