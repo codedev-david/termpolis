@@ -19,7 +19,7 @@ import { createCameraRig, type FlightState, type Vec3 as RigVec } from './camera
 import { createChangeAnimator } from './changeAnimation'
 import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
-import { createLadder, LABEL_KEEP_NEAREST, labelKeep, RUNG_LOOK, startRung, WINDOW_FRAMES, WINDOW_MS, type Ladder, type Rung } from './qualityGovernor'
+import { createLadder, labelKeep, RUNG_LOOK, startRung, WINDOW_FRAMES, WINDOW_MS, type Ladder, type Rung } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
 import { type CachedLineShot, createLineShotCache, lineShotKey, reaim } from './lineShotCache'
 import { createFrameSampler, frameStats, type FrameStats } from './frameSampler'
@@ -86,7 +86,8 @@ export interface RendererOptions {
   quality: TierName | 'auto'
   /**
    * The quality ladder (OF-35, qualityGovernor createLadder): on while the quality is Auto, it steps the canvas's own
-   * cost down a rung (its pixel ratio, then the names, then half the fog) when the frames are slow, and back up when
+   * cost down a rung (its pixel ratio, then the names, then half the fog, then a lower ratio still, only the kept names
+   * and no fog: RUNG_LOOK) when the frames are slow, and back up when
    * they are fast for long enough; it starts at SOFTWARE_START_RUNG when the context is drawn in software. Off, the
    * tier's own look (rung 0). setLadder turns it on or off later.
    */
@@ -2115,7 +2116,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       s.scale.setScalar((thick ? 7 : 5) + Math.random() * (thick ? 4 : 2))
       s.userData = { a, r, y: s.position.y, sp: Math.PI * 2 * MOTION_HZ.fogTurn * (1 + Math.random() * 1.5) }
       if (i % 2 === 1) fogOdd.add(s)
-      s.visible = fogShown(s) // half of them at a ladder rung that halves the fog
+      s.visible = fogShown(s) // at a ladder rung that hides the fog, half of them or none
       n.group.add(s)
       fogSprites.push(s)
       made.push(s)
@@ -4446,9 +4447,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   })
 
   // ---------------- the quality ladder (OF-35) ----------------
-  /** Whether a fog sprite shows: every one, or at a rung that halves the fog every other one of its cloud. */
+  /** Whether a fog sprite shows: every one, every other one of its cloud at a rung that halves the fog, or none. */
   function fogShown(s: THREE.Sprite): boolean {
-    return !(RUNG_LOOK[rung].halfFog && fogOdd.has(s))
+    const share = RUNG_LOOK[rung].fog
+    return share === 1 || (share === 0.5 && !fogOdd.has(s))
   }
   /**
    * Draws at ladder rung `r` from this frame on: the pixel ratio (a shrunk buffer's scale taken again from its budget,
@@ -4907,12 +4909,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // Label every line: each line's label may step aside, as a lit line's does, rather than drop on an overlap.
     if (allLabels) for (const e of edges.values()) if (!e.focus) want.push({ o: e.label, id: 'e:' + e.id, tier: 5, nudge: true })
     // A ladder rung that caps the names (OF-35) keeps the hovered and selected parts', the lit (focused) ones', every
-    // line's when the person asked for them all, and the nearest LABEL_KEEP_NEAREST of the rest.
-    const kept = RUNG_LOOK[rung].labelCap
+    // line's when the person asked for them all, and its labelNearest of the rest, the nearest (none at rung 4).
+    const nearest = RUNG_LOOK[rung].labelNearest
+    const kept = nearest !== null
       ? labelKeep(want.map((w) => {
         const keep = w.tier <= 2 || w.tier === 5
-        return { id: w.id, keep, dist: keep ? 0 : w.o.getWorldPosition(labelAt).distanceTo(camera.position) }
-      }), LABEL_KEEP_NEAREST)
+        return { id: w.id, keep, dist: keep || nearest === 0 ? 0 : w.o.getWorldPosition(labelAt).distanceTo(camera.position) }
+      }), nearest)
       : null
     // A name too faint to read (dimmed by the focus, a district name far out) is not drawn, and takes no room.
     opacities.clear()
@@ -5597,11 +5600,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         }
       }
     }
-    // The looping motions (unless reduced, or held): the seals' rings, the packets, the fog, the wireframe and fading
+    // The looping motions (unless reduced, or held): the seals' rings, the packets, the fog (not hidden: rung 4), the wireframe and fading
     // pulses, the selection ring and the dust never stop, so a city with any of them never sleeps (drawn in software,
     // it draws them at the pace softwareLoopPace sets: see animate).
     // The stage's dust, its arcs, shafts and beams where the tier's marks move them, and its sweep while the world works.
-    const looping = flowing || (!still && (seals.length > 0 || edges.size > 0 || fogSprites.length > 0 || ghostMats.length > 0 || fadeMats.length > 0 || selRing?.visible === true || holo.looping(working)))
+    const looping = flowing || (!still && (seals.length > 0 || edges.size > 0 || (fogSprites.length > 0 && RUNG_LOOK[rung].fog > 0) || ghostMats.length > 0 || fadeMats.length > 0 || selRing?.visible === true || holo.looping(working)))
     for (const s of seals) s.rotation.z += mdt * Math.PI * 2 * MOTION_HZ.sealTurn
     if (!still) {
       for (const e of edges.values()) {

@@ -130,15 +130,27 @@ export function createGovernor(o: { start: TierName; mode: 'auto' | 'user' }): G
 // LADDER_LOCKOUT_DROPS times is not risen into again, so no frame times can make the ladder flap.
 
 /** A rung of the ladder: 0 is the tier's own look, each one after it cheaper. */
-export type Rung = 0 | 1 | 2 | 3
-/** What each rung draws: the share of the tier's pixel ratio, whether the names are capped (labelKeep), whether half the fog sprites show. */
-export interface RungLook { ratio: number; labelCap: boolean; halfFog: boolean }
+export type Rung = 0 | 1 | 2 | 3 | 4
+/**
+ * What each rung draws: the share of the tier's pixel ratio; the names capped (labelKeep) to the kept ones and this
+ * many of the nearest of the rest, or null for no cap; the share of the fog sprites shown (1 all, 0.5 every other, 0 none).
+ */
+export interface RungLook { ratio: number; labelNearest: number | null; fog: 1 | 0.5 | 0 }
+/** With the names capped: those of the hovered, selected and focused parts, and this many of the rest, the nearest. */
+export const LABEL_KEEP_NEAREST = 10
+/**
+ * Rung 4 (LEAD 2026-12-11, after the rung-3 proof): the slowest machines. On the canvas only the kept names (hovered,
+ * selected, focused, lit, every line's when all are asked for); the rest stay reachable by hover and keyboard focus.
+ */
 export const RUNG_LOOK: readonly RungLook[] = [
-  { ratio: 1, labelCap: false, halfFog: false },
-  { ratio: 0.75, labelCap: false, halfFog: false },
-  { ratio: 0.5, labelCap: true, halfFog: false },
-  { ratio: 0.5, labelCap: true, halfFog: true },
+  { ratio: 1, labelNearest: null, fog: 1 },
+  { ratio: 0.75, labelNearest: null, fog: 1 },
+  { ratio: 0.5, labelNearest: LABEL_KEEP_NEAREST, fog: 1 },
+  { ratio: 0.5, labelNearest: LABEL_KEEP_NEAREST, fog: 0.5 },
+  { ratio: 0.35, labelNearest: 0, fog: 0 },
 ]
+/** The last (cheapest) rung. */
+const LAST_RUNG = (RUNG_LOOK.length - 1) as Rung
 /** The counted frame time the rolling p95 is taken over. */
 export const LADDER_SPAN_MS = 1000
 /** A span's p95 over this steps down a rung. */
@@ -150,8 +162,6 @@ export const LADDER_UP_HOLD_MS = 5000
 export const LADDER_LOCKOUT_DROPS = 2
 /** The rung a renderer named as software starts at (WEBGL_debug_renderer_info: SwiftShader, llvmpipe, Basic Render). */
 export const SOFTWARE_START_RUNG: Rung = 2
-/** With the names capped: those of the hovered, selected and focused parts, and this many of the rest, the nearest. */
-export const LABEL_KEEP_NEAREST = 10
 
 export function startRung(software: boolean): Rung {
   return software ? SOFTWARE_START_RUNG : 0
@@ -170,7 +180,7 @@ export function createLadder(start: Rung): Ladder {
   let span: number[] = []
   let spanMs = 0
   let fastMs = 0
-  let droppedFrom = [0, 0, 0, 0]
+  let droppedFrom = RUNG_LOOK.map(() => 0)
   const enter = (r: Rung): Rung => {
     rung = r
     span = []
@@ -188,7 +198,7 @@ export function createLadder(start: Rung): Ladder {
       const p95 = frameStats(span).p95
       if (p95 > LADDER_DOWN_P95_MS) {
         fastMs = 0
-        if (rung === 3) return null
+        if (rung === LAST_RUNG) return null
         droppedFrom[rung]++
         return enter((rung + 1) as Rung)
       }
@@ -202,7 +212,7 @@ export function createLadder(start: Rung): Ladder {
     },
     rung: () => rung,
     reset(s) {
-      droppedFrom = [0, 0, 0, 0]
+      droppedFrom = RUNG_LOOK.map(() => 0)
       enter(s)
     },
   }

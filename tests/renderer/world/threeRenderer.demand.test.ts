@@ -2279,7 +2279,7 @@ describe('sameLayout', () => {
 })
 
 // OF-35: the quality ladder (qualityGovernor createLadder) under the tier, on while the quality is Auto. Its rung
-// sets the canvas's pixel ratio (and, from rung 3, hides every other fog sprite); a rung change is drawn at once and
+// sets the canvas's pixel ratio (and hides every other fog sprite at rung 3, every one at rung 4); a rung change is drawn at once and
 // its frames are counted, in the perf window and the governor's.
 describe('threeRenderer quality ladder (OF-35)', () => {
   const AUTO = { ...DEFAULT_OPTS, quality: 'auto' as const, ladder: true }
@@ -2319,7 +2319,7 @@ describe('threeRenderer quality ladder (OF-35)', () => {
     g.dispose()
   })
 
-  it('slow frames step it down a rung at a time: 0.75 of the ratio, then 0.5, then half the fog; every frame counted', () => {
+  it('slow frames step it down a rung at a time: 0.75 of the ratio, then 0.5, then half the fog, then 0.35 and no fog; every frame counted', () => {
     const r = running()
     expect(fog()).toEqual([true, true, true, true, true, true])
     const n = perf(r).frames
@@ -2332,36 +2332,71 @@ describe('threeRenderer quality ladder (OF-35)', () => {
     h.frames.run(12, 100)
     expect([perf(r).rung, ratio()]).toEqual([3, 0.5])
     expect(fog()).toEqual([true, false, true, false, true, false])
-    h.frames.run(30, 100) // nothing below rung 3
-    expect(perf(r).rung).toBe(3)
-    expect(perf(r).frames).toBe(n + 66) // a rung change breaks no chain: none of its frames go uncounted
+    h.frames.run(12, 100)
+    expect([perf(r).rung, ratio()]).toEqual([4, 0.35])
+    expect(gpu.composers[gpu.composers.length - 1].pixelRatios.slice(-1)).toEqual([0.35])
+    expect(fog()).toEqual([false, false, false, false, false, false])
+    h.frames.run(30, 100) // nothing below rung 4
+    expect(perf(r).rung).toBe(4)
+    expect(perf(r).frames).toBe(n + 78) // a rung change breaks no chain: none of its frames go uncounted
     r.dispose()
   })
 
-  it('fast frames step it back up after LADDER_UP_HOLD_MS, the fog whole again above rung 3', () => {
+  it('fast frames step it back up after LADDER_UP_HOLD_MS: half the fog again at rung 3, all of it above', () => {
     const r = running()
-    h.frames.run(36, 100)
-    expect(perf(r).rung).toBe(3)
+    h.frames.run(48, 100)
+    expect(perf(r).rung).toBe(4)
+    h.frames.run(Math.ceil((LADDER_SPAN_MS + LADDER_UP_HOLD_MS) / 16) + 2, 16)
+    expect([perf(r).rung, ratio()]).toEqual([3, 0.5])
+    expect(fog()).toEqual([true, false, true, false, true, false])
     h.frames.run(Math.ceil((LADDER_SPAN_MS + LADDER_UP_HOLD_MS) / 16) + 2, 16)
     expect([perf(r).rung, ratio()]).toEqual([2, 0.5])
     expect(fog()).toEqual([true, true, true, true, true, true])
     r.dispose()
   })
 
-  it('a fog cloud made at rung 3 shows every other sprite', () => {
+  it('a fog cloud made at rung 3 shows every other sprite, one made at rung 4 none', () => {
     const r = running()
     h.frames.run(36, 100)
     expect(perf(r).rung).toBe(3)
     r.draw(fogCity(), smallText(), false)
     h.frames.step(100)
     expect(fog()).toEqual([true, false, true, false, true, false])
+    h.frames.run(12, 100)
+    expect(perf(r).rung).toBe(4)
+    r.draw(fogCity(), smallText(), false)
+    h.frames.step(100)
+    expect(fog()).toEqual([false, false, false, false, false, false])
+    r.dispose()
+  })
+
+  it('the fog hidden (rung 4) loops no more: a city whose only looping motion is its fog sleeps there, and loops again above it', () => {
+    // At Flat (no dust): the fog is the only looping motion of this city.
+    gpu.gpuName = GEFORCE
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, quality: 'flat', ladder: true })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw({ ...still(), orbs: [orb('x', [30, 0, 40], true)] }, smallText(), false)
+    h.frames.run(8)
+    void r.overview(true) // a flight ends the opening turn
+    h.frames.run(300)
+    expect(settle(h.frames, 200)).toBe(200) // rung 0: the fog drifts, the loop never sleeps
+    h.frames.run(48, 100)
+    expect(perf(r).rung).toBe(4)
+    expect(fog().length).toBeGreaterThan(0)
+    expect(fog().some(Boolean)).toBe(false)
+    expect(settle(h.frames)).toBeLessThan(2000)
+    expect(h.frames.pending()).toBe(0)
+    r.setLadder(false) // rung 0: the fog shows and drifts again
+    h.frames.run(4)
+    expect(fog().every(Boolean)).toBe(true)
+    expect(settle(h.frames, 200)).toBe(200)
     r.dispose()
   })
 
   it('off (a tier the person chose): rung 0 and the whole fog, however slow; on again, from the starting rung', () => {
     const r = running()
-    h.frames.run(36, 100)
-    expect(perf(r).rung).toBe(3)
+    h.frames.run(48, 100)
+    expect(perf(r).rung).toBe(4)
     r.setLadder(false)
     expect([perf(r).rung, ratio()]).toEqual([0, 1])
     expect(fog()).toEqual([true, true, true, true, true, true])
