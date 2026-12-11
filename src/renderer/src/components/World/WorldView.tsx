@@ -165,11 +165,12 @@ export interface WorldProbe {
   hovered(): string | null
   /** The ids a question carries as the camera's region (world-view spec 5.6). */
   cameraRegion(): string[]
-  /** The painted check's switches and readings (WorldViewer's TEST ONLY holdLoops, loopState, setBloom, backdrop). */
+  /** The painted and hover checks' switches and readings (WorldViewer's TEST ONLY holdLoops, loopState, setBloom, coverage, lineReach). */
   holdLoops(held: boolean): void
   loopState(): ReturnType<WorldViewer['loopState']>
   setBloom(on: boolean): void
-  backdrop(): ReturnType<WorldViewer['backdrop']>
+  coverage(): ReturnType<WorldViewer['coverage']>
+  lineReach(): ReturnType<WorldViewer['lineReach']>
   /** The painted check's frame asked for with nothing changed (WorldViewer's requestFrame). */
   requestFrame(): void
 }
@@ -1106,7 +1107,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), wakes: () => viewer.wakeNotes?.() ?? [],
       cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, generatedAt: () => doc.generatedAt, apply: (a) => viewer.apply(a),
       selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current, cameraRegion: () => viewer.cameraRegion(),
-      holdLoops: (held) => viewer.holdLoops(held), loopState: () => viewer.loopState(), setBloom: (on) => viewer.setBloom(on), backdrop: () => viewer.backdrop(),
+      holdLoops: (held) => viewer.holdLoops(held), loopState: () => viewer.loopState(), setBloom: (on) => viewer.setBloom(on), coverage: () => viewer.coverage(), lineReach: () => viewer.lineReach(),
       requestFrame: () => viewer.requestFrame(),
     }
     w.__termpolis_world = probe

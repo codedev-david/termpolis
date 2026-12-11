@@ -31,7 +31,7 @@ import {
   createHoloStage, ribbonMaterial, ribbonUniforms, type RibbonUniforms, ARRIVAL, arrivalAt, arrivingLines, districtArrive,
   ORB_GLYPHS, orbGain, orbGeometry, orbMaterial, orbUniforms, writeOrbStates, type OrbUniforms,
   SELECT_COLUMN_OVER, SELECT_RING, selectColors, selectColumnMaterial, selectColumnUniforms, selectPulse,
-  DISPLAY_FONT, MONO_FONT, floorNumber, vertexReach, type VertexReach,
+  DISPLAY_FONT, MONO_FONT, floorNumber,
 } from './themes'
 import { screenRect } from './screenRect'
 import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SHOT_MS, LOOK_SLICE_MS, LOOK_UNITS, RESIZE_MEASURE } from './bufferFit'
@@ -344,10 +344,17 @@ export interface ThreeRenderer {
   /** TEST ONLY: the next frames are drawn with the tier's bloom (true) or without it (false); the composer's other passes run. */
   setBloom(on: boolean): void
   /**
-   * TEST ONLY: where the frame's backdrop (the ground grid's lines, the stars' and the dust's points) and a box for each
-   * other object three draws fall on the canvas, in CSS pixels, from the camera as it stands (backdropOf).
+   * TEST ONLY: the canvas's pixels the scene draws on, exactly (the painted check's mask, look spec §5.3 item 4): the scene
+   * drawn as the last frame drew it, with no composer pass, over black and then over white, each read back; a pixel is
+   * covered unless it read black, then white. The frame shown is drawn again after; nothing is counted or woken.
    */
-  backdrop(): BackdropGeometry
+  coverage(): Coverage
+  /**
+   * TEST ONLY: a line a hover picks by its reach alone (LINE_PICK_MIN_PX, OF-44), in the view drawn now: a client point
+   * `near` it (0.9 of the floor from its drawn path) that only the floor picks it at, and one `far` (three times the
+   * floor) that picks nothing, both on the canvas; `px`, near's distance from the path. Null when no line has both.
+   */
+  lineReach(): LineReach | null
   /** The four looping motions as they stand now (radians, or the pulse's level; all four hold still under reduced
    *  motion), and what the last draw put up: bloom, the star and dust points, the platforms and their lamps, each
    *  building's floor captions bottom to top, the orbs, the opened building and its gap, the camera flight, and how
@@ -812,256 +819,41 @@ function trackBase<M extends THREE.Material>(m: M): M {
   return m
 }
 
-// TEST ONLY: where a frame's backdrop falls on the canvas, for the painted check's exclusions (look spec §5.3 item 4,
-// amended 2026-12-03). The world probe reads it (backdrop()); no product path does. The painted check takes its
-// background pixels from what this geometry leaves empty, so every shape here is drawn at least as large as the GPU
-// draws it: a pixel it may touch is never taken for background. Ported from OPENDIFF P's backdropGeometry, here and not
-// in a module of its own (LEAD 2026-12-11, no GROUPCAP exception), and widened for the Holotable's vertex shaders
-// (themes' vertexReach).
-
-/**
- * In the canvas's CSS pixels: the ground grid's lines [x1, y1, x2, y2], the stars' and the dust's points as discs
- * [cx, cy, r], and a screen box [x0, y0, x1, y1] for each object of the layers three draws. `all`: an object reaches
- * past the camera's near plane, or is drawn by a shader that may put it anywhere, so it may cover any pixel. `css` and
- * `buffer`: the canvas's CSS size and its drawing buffer's (a buffer smaller than the page is stretched to it, which
- * spreads each shape: the check's margin).
- */
-export interface BackdropGeometry {
-  css: [number, number]
-  buffer: [number, number]
-  lines: Array<[number, number, number, number]>
-  discs: Array<[number, number, number]>
-  boxes: Array<[number, number, number, number]>
-  all: boolean
-}
 /** What loopState reports (TEST ONLY, the painted check's loop hold). */
 export interface LoopState { loopTime: number; dustY: number; turnAngle: number; held: boolean; paced: boolean }
 
-interface Positions { count: number; getX(i: number): number; getY(i: number): number; getZ(i: number): number }
-/** What a PointsMaterial draws a point with: read live from the material (fitOverview rescales the stars). */
-export interface PointLook { size: number; sizeAttenuation: boolean }
+/**
+ * TEST ONLY (coverage()): the canvas's pixels the scene draws on. `css`: its CSS size, `buffer`: its drawing buffer's;
+ * `bits`: base64 of one bit a buffer pixel, pixel i = y * buffer[0] + x (y from the top) at bit (i & 7) of byte (i >> 3),
+ * 1 covered (coverageBits).
+ */
+export interface Coverage { css: [number, number]; buffer: [number, number]; bits: string }
 
 /**
- * A point's footprint on the canvas, in CSS pixels across, as three r160 draws it: gl_PointSize (drawing-buffer pixels)
- * is size * pixelRatio, times scale / -z with scale = the canvas's CSS height / 2 when attenuated (WebGLMaterials'
- * refreshUniformsPoints, points.glsl), and a drawing-buffer pixel is 1 / pixelRatio CSS pixels.
+ * coverage()'s bits from the two read-backs of a `w` x `h` buffer (RGBA, rows from the bottom, as readPixels gives them):
+ * the scene over black and over white. A pixel is free only where it read exactly black over black and exactly white over
+ * white: anything drawn there, however faint, changes one of the two, so a doubt is covered (never read as background).
  */
-export function pointAcross(look: PointLook, cssHeight: number, pixelRatio: number, z: number): number {
-  const buffer = look.size * pixelRatio * (look.sizeAttenuation ? (cssHeight * 0.5) / z : 1)
-  return buffer / pixelRatio
-}
-
-/** Just inside the near plane, so a point clipped onto it projects to a finite place. */
-const NEAR_IN = 1 + 1e-6
-
-/**
- * Collects a backdrop: segments() adds line pairs (a GridHelper's), points() a point cloud's points as discs (each the
- * disc circumscribing the square pointAcross() gives), and layer() a box for each object under a root that three draws
- * (each instance of an instanced mesh, each sprite, each mesh or line, each point of a point cloud).
- *
- * What a box leaves out, and what covers it (the painted check reads shot 2, drawn without bloom):
- * - the projected extent: the box itself, from every vertex (a mesh, a line), every corner of each instance's local
- *   bounds at its matrix (an instanced mesh, each instance below its count), or the sprite's turned square (sprite.glsl);
- *   where the material's vertex shader moves a vertex (vertexReach), every place it may move it to: a slab or a line the
- *   arrival grows is taken from the ground (y = 0) to its full height, and a ribbon is widened by its widest half width;
- * - the line width: WebGL draws GL lines 1 drawing-buffer pixel wide (r160 LineBasicMaterial's linewidth is 1, and
- *   WebGL ignores more), half a pixel either side of the projected line, inside the check's 1.5 drawing-buffer pixels;
- * - the glow: none in shot 2 (setBloom(false) turns the bloom pass off);
- * - antialiasing: 1 CSS pixel, the margin's other term (world-responsive.spec.ts: 1.5 * css / buffer + 1 CSS px).
- */
-export interface BackdropCollector {
-  geometry: BackdropGeometry
-  segments(pos: Positions, matrixWorld: THREE.Matrix4): void
-  points(pos: Positions, matrixWorld: THREE.Matrix4, material: PointLook, from: number, to: number): void
-  layer(root: THREE.Object3D): void
-}
-
-/** The backdrop seen by `camera` (its pose as last drawn) on a canvas `css` across and down, its drawing buffer `buffer`. */
-export function backdropOf(camera: THREE.PerspectiveCamera, css: [number, number], buffer: [number, number], pixelRatio: number): BackdropCollector {
-  camera.updateMatrixWorld()
-  const [w, h] = css
-  const near = camera.near
-  const far = camera.far
-  /** One drawing-buffer pixel in CSS pixels (the larger of the two axes': a ribbon's width is in buffer pixels). */
-  const cssPerBuffer = Math.max(w / Math.max(1, buffer[0]), h / Math.max(1, buffer[1]))
-  const geometry: BackdropGeometry = { css: [w, h], buffer: [buffer[0], buffer[1]], lines: [], discs: [], boxes: [], all: false }
-  const a = new THREE.Vector3()
-  const b = new THREE.Vector3()
-  const s = new THREE.Vector3()
-  const inst = new THREE.Matrix4()
-  const local = new THREE.Box3()
-  /** World to view space (the camera looks down -z; a point is in front when -z > near). */
-  const toView = (v: THREE.Vector3, m: THREE.Matrix4): THREE.Vector3 => v.applyMatrix4(m).applyMatrix4(camera.matrixWorldInverse)
-  /** View space to CSS pixels, y down. */
-  const toCss = (v: THREE.Vector3): [number, number] => {
-    const p = v.clone().applyMatrix4(camera.projectionMatrix)
-    return [((p.x + 1) / 2) * w, ((1 - p.y) / 2) * h]
-  }
-  /** One object's vertices as they are gathered: how many there were, how many lay behind the near plane, and their box. */
-  interface Hull { n: number; behind: number; x0: number; y0: number; x1: number; y1: number }
-  const hull = (): Hull => ({ n: 0, behind: 0, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity })
-  /** A vertex at `v` in the space `m` takes to the world (v is overwritten). */
-  function take(hl: Hull, v: THREE.Vector3, m: THREE.Matrix4): void {
-    hl.n++
-    toView(v, m)
-    if (-v.z <= near) { hl.behind++; return }
-    const [x, y] = toCss(v)
-    hl.x0 = Math.min(hl.x0, x); hl.y0 = Math.min(hl.y0, y); hl.x1 = Math.max(hl.x1, x); hl.y1 = Math.max(hl.y1, y)
-  }
-  /** The object's box, `margin` CSS pixels wider each way; none if it is wholly behind the near plane, any pixel if it reaches through it. */
-  function done(hl: Hull, margin: number): void {
-    if (hl.n === 0 || hl.behind === hl.n) return // wholly behind the near plane: clipped, not drawn
-    if (hl.behind > 0) { geometry.all = true; return } // through the near plane: it may cover any pixel
-    geometry.boxes.push([hl.x0 - margin, hl.y0 - margin, hl.x1 + margin, hl.y1 + margin])
-  }
-  /**
-   * A mesh's or a line's vertices (`pos`, through each of `instances`' matrices, then `mw`) on the canvas, as one box:
-   * the GPU draws nothing outside their projected hull, given what its vertex shader does with them (`reach`).
-   */
-  function vertices(pos: Positions, instances: readonly THREE.Matrix4[] | null, mw: THREE.Matrix4, reach: VertexReach): void {
-    if (reach.kind === 'unknown') { geometry.all = true; return }
-    const hl = hull()
-    const grownLocal = reach.kind === 'grown' && reach.at === 'local'
-    const grownInstance = reach.kind === 'grown' && reach.at === 'instance'
-    for (const im of instances ?? [null]) {
-      for (let i = 0; i < pos.count; i++) {
-        for (let lo = 0; lo < (grownLocal ? 2 : 1); lo++) {
-          // grown before the instance matrix: its local height anywhere from 0 to its own
-          a.set(pos.getX(i), lo === 1 ? 0 : pos.getY(i), pos.getZ(i))
-          if (im) a.applyMatrix4(im)
-          for (let up = 0; up < (grownInstance ? 2 : 1); up++) {
-            // grown after it (SLAB_VERT's mp.y): its height in the object's space anywhere from 0 to its own
-            take(hl, b.set(a.x, up === 1 ? 0 : a.y, a.z), mw)
-          }
-        }
-      }
+export function coverageBits(black: Uint8Array, white: Uint8Array, w: number, h: number): string {
+  if (black.length !== w * h * 4 || white.length !== w * h * 4) throw new Error(`coverage of a ${w}x${h} buffer needs ${w * h * 4} bytes a read`)
+  const bytes = new Uint8Array(Math.ceil((w * h) / 8))
+  for (let y = 0; y < h; y++) {
+    const row = (h - 1 - y) * w
+    for (let x = 0; x < w; x++) {
+      const j = (row + x) * 4
+      const free = black[j] === 0 && black[j + 1] === 0 && black[j + 2] === 0 && white[j] === 255 && white[j + 1] === 255 && white[j + 2] === 255
+      if (free) continue
+      const i = y * w + x
+      bytes[i >> 3] |= 1 << (i & 7)
     }
-    done(hl, reach.kind === 'widened' ? reach.px * cssPerBuffer : 0)
   }
-
-  /**
-   * A sprite as r160's sprite.glsl draws it: its corners lie in the view-space plane of its centre (mvPosition, :15),
-   * each at ((position.xy - (center - 0.5)) * scale) turned by the material's rotation (:29-35), scale being the
-   * lengths of its world matrix's first two columns (:18-19). The square of half side r (the farthest corner's
-   * distance, which the rotation keeps) round its centre holds every rotation of them.
-   */
-  function sprite(o: THREE.Sprite, pos: Positions): void {
-    const look = o.material
-    // Not attenuated (:21-27), its size is fixed on the screen whatever its distance; edited, it may be anywhere (fail
-    // safe: no corner is judged).
-    if (!look.isSpriteMaterial || !look.sizeAttenuation || vertexReach(look, o.geometry).kind !== 'placed') { geometry.all = true; return }
-    toView(a.set(0, 0, 0), o.matrixWorld)
-    if (-a.z <= near) return // its plane is behind the near plane: clipped, not drawn
-    s.setFromMatrixScale(o.matrixWorld)
-    let r = 0
-    for (let i = 0; i < pos.count; i++) r = Math.max(r, Math.hypot((pos.getX(i) - (o.center.x - 0.5)) * s.x, (pos.getY(i) - (o.center.y - 0.5)) * s.y))
-    const [x0, y1] = toCss(b.set(a.x - r, a.y - r, a.z))
-    const [x1, y0] = toCss(b.set(a.x + r, a.y + r, a.z))
-    geometry.boxes.push([x0, y0, x1, y1])
-  }
-  const self: BackdropCollector = {
-    geometry,
-    segments(pos, m) {
-      for (let i = 0; i + 1 < pos.count; i += 2) {
-        toView(a.set(pos.getX(i), pos.getY(i), pos.getZ(i)), m)
-        toView(b.set(pos.getX(i + 1), pos.getY(i + 1), pos.getZ(i + 1)), m)
-        const za = -a.z
-        const zb = -b.z
-        const edge = near * NEAR_IN
-        if (za < edge && zb < edge) continue // behind the near plane: not drawn
-        // The part in front of the near plane, as the GPU clips it.
-        if (za < edge) a.lerp(b, (edge - za) / (zb - za))
-        else if (zb < edge) b.lerp(a, (edge - zb) / (za - zb))
-        geometry.lines.push([...toCss(a), ...toCss(b)])
-      }
-    },
-    points(pos, m, look, from, to) {
-      for (let i = Math.max(0, from); i < Math.min(to, pos.count); i++) {
-        toView(a.set(pos.getX(i), pos.getY(i), pos.getZ(i)), m)
-        const z = -a.z
-        if (z <= near || z >= far) continue // clipped by the near or far plane (or behind the camera): not drawn
-        // GL rasterizes a point as a SQUARE pointAcross() wide; the round look is the map's alpha, which may reach the
-        // square's corners, so the disc is the square's circumscribed circle (half its diagonal).
-        geometry.discs.push([...toCss(a), (pointAcross(look, h, pixelRatio, z) / 2) * Math.SQRT2])
-      }
-    },
-    layer(root) {
-      root.updateWorldMatrix(true, true)
-      eachDrawn(root, camera.layers, (o) => {
-        const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
-        const pos = g?.getAttribute?.('position')
-        if (!g || !pos || pos.count === 0) return
-        if ((o as THREE.Sprite).isSprite) return sprite(o as THREE.Sprite, pos)
-        const look = (o as THREE.Mesh).material as THREE.Material | THREE.Material[]
-        // Several materials: each may move the vertices its own way (fail safe: no corner is judged).
-        if (Array.isArray(look)) { geometry.all = true; return }
-        if ((o as THREE.Points).isPoints) {
-          // Another material, or an edited one, sizes its points in its own shader: they may be any size (fail safe).
-          if (!(look as THREE.PointsMaterial).isPointsMaterial || vertexReach(look, g).kind !== 'placed') { geometry.all = true; return }
-          // Only the draw range is drawn (the stage's dust: as many as its tier's mark).
-          return self.points(pos, o.matrixWorld, look as THREE.PointsMaterial, g.drawRange.start, g.drawRange.start + g.drawRange.count)
-        }
-        // Skinning and morphing move the vertices in the shader, away from their positions (fail safe).
-        if ((o as THREE.SkinnedMesh).isSkinnedMesh || Object.keys(g.morphAttributes).length > 0) { geometry.all = true; return }
-        const reach = vertexReach(look, g)
-        if ((o as THREE.InstancedMesh).isInstancedMesh) {
-          const im = o as THREE.InstancedMesh
-          local.setFromBufferAttribute(pos as THREE.BufferAttribute)
-          // Its geometry's local bounds, each corner taken through the instance's matrix (not a world box round them).
-          const cube: Positions = {
-            count: 8,
-            getX: (k) => (k & 1 ? local.max.x : local.min.x),
-            getY: (k) => (k & 2 ? local.max.y : local.min.y),
-            getZ: (k) => (k & 4 ? local.max.z : local.min.z),
-          }
-          const each: THREE.Matrix4[] = []
-          for (let i = 0; i < im.count; i++) {
-            im.getMatrixAt(i, inst)
-            each.push(inst.clone())
-          }
-          // Each instance its own box, as the GPU draws each apart.
-          for (const m of each) vertices(cube, [m], im.matrixWorld, reach)
-          return
-        }
-        vertices(pos, null, o.matrixWorld, reach)
-      })
-    },
-  }
-  return self
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(bin)
 }
 
-/**
- * Whether three r160 draws `o` itself (its children aside), from a camera with `cameraLayers`, given that no object above
- * it is hidden: WebGLRenderer.projectObject (src/renderers/WebGLRenderer.js) tests the object's own layers against the
- * camera's (:1290-1292; a child is projected whatever its parent's layers, :1390-1394), and pushes to the render list only
- * a sprite whose material is visible (:1312-1330), or a mesh, line or points (:1334) whose material is visible (:1378-1380)
- * or, given a material array, for each geometry group whose material exists and is visible (:1361-1376: no group, nothing).
- * A group, a light, an LOD or a bare Object3D draws nothing itself. Frustum culling (:1314, :1336) is not mirrored: it
- * only takes objects out, so an object counted that the GPU culls makes the backdrop larger, never smaller.
- */
-export function drawsItself(o: THREE.Object3D, cameraLayers: THREE.Layers): boolean {
-  if (!o.layers.test(cameraLayers)) return false
-  const look = (o as THREE.Mesh).material as THREE.Material | THREE.Material[]
-  if ((o as THREE.Sprite).isSprite) return (look as THREE.Material).visible
-  if (!(o as THREE.Mesh).isMesh && !(o as THREE.Line).isLine && !(o as THREE.Points).isPoints) return false
-  if (Array.isArray(look)) return (o as THREE.Mesh).geometry.groups.some((g) => look[g.materialIndex as number]?.visible === true)
-  return look.visible
-}
-
-/**
- * Calls `visit` on each object under `root` (root too) that three r160 draws itself, in projectObject's order: a hidden
- * object (visible false) is skipped with its whole subtree (:1288), and so is everything under a hidden ancestor of
- * `root` (the render starts at the scene).
- */
-export function eachDrawn(root: THREE.Object3D, cameraLayers: THREE.Layers, visit: (o: THREE.Object3D) => void): void {
-  for (let p = root.parent; p; p = p.parent) if (!p.visible) return
-  const walk = (o: THREE.Object3D): void => {
-    if (!o.visible) return
-    if (drawsItself(o, cameraLayers)) visit(o)
-    for (const c of o.children) walk(c)
-  }
-  walk(root)
-}
+/** TEST ONLY (lineReach()): a line, a client point near it that only the floor picks it at, one far from it, and how near. */
+export interface LineReach { id: string; near: { x: number; y: number }; far: { x: number; y: number }; px: number }
 
 /**
  * Builds the renderer into `host`. If any step throws after the canvas is in the page, everything
@@ -4660,6 +4452,56 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return rayHit(camera, ((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1, objs)
   }
   /**
+   * TEST ONLY (the probe's lineReach): the first line, by id, with a segment in the middle half of its path where a point
+   * 0.9 LINE_PICK_MIN_PX across it on the screen is picked as that line by the floor alone (the ray hits nothing there and
+   * no building is within its tolerance, yet pick gives the line), and the point 3 LINE_PICK_MIN_PX across on the same
+   * side picks nothing; both 8 px inside the canvas and on it (nothing over it there). Null when no line has one.
+   */
+  function lineReach(): LineReach | null {
+    if (disposed) return null
+    const r = renderer.domElement.getBoundingClientRect()
+    if (r.width === 0 || r.height === 0) return null
+    scene.updateMatrixWorld()
+    camera.updateMatrixWorld()
+    const objs = tier === 'districts' ? farPickables : pickables
+    const ids = [...new Set(objs.filter((o) => typeof o.userData.edgeId === 'string' && o.layers.test(ray.layers)).map((o) => o.userData.edgeId as string))].sort()
+    const inside = (x: number, y: number): boolean =>
+      x >= r.left + 8 && x <= r.right - 8 && y >= r.top + 8 && y <= r.bottom - 8 && document.elementFromPoint(x, y) === renderer.domElement
+    const a = new THREE.Vector3()
+    const b = new THREE.Vector3()
+    const toPx = (p: THREE.Vector3, out: THREE.Vector3): boolean => {
+      out.copy(p).applyMatrix4(world.matrixWorld).project(camera)
+      if (out.z < -1 || out.z > 1) return false
+      out.set(r.left + ((out.x + 1) / 2) * r.width, r.top + ((1 - out.y) / 2) * r.height, 0)
+      return true
+    }
+    const nearPx = 0.9 * LINE_PICK_MIN_PX
+    for (const id of ids) {
+      const rec = edges.get(id)
+      if (!rec) continue
+      const segs = rec.path.length - 1
+      for (let i = Math.floor(segs / 4); i < Math.ceil((3 * segs) / 4); i++) {
+        if (!toPx(rec.path[i], a) || !toPx(rec.path[i + 1], b)) continue
+        const len = Math.hypot(b.x - a.x, b.y - a.y)
+        if (len < 1) continue
+        const mx = (a.x + b.x) / 2
+        const my = (a.y + b.y) / 2
+        const nx = -(b.y - a.y) / len
+        const ny = (b.x - a.x) / len
+        for (const side of [1, -1]) {
+          const near = { x: mx + side * nx * nearPx, y: my + side * ny * nearPx }
+          const far = { x: mx + side * nx * 3 * LINE_PICK_MIN_PX, y: my + side * ny * 3 * LINE_PICK_MIN_PX }
+          if (!inside(near.x, near.y) || !inside(far.x, far.y)) continue
+          if (rayPick(near.x, near.y, r, objs) !== null) continue
+          if (toleratedPick(null, () => ({ boxes: screenBoxes(r), count: boxCount }), near.x, near.y) !== null) continue
+          if (pick(near.x, near.y)?.id !== id || pick(far.x, far.y) !== null) continue
+          return { id, near, far, px: nearPx }
+        }
+      }
+    }
+    return null
+  }
+  /**
    * What a ray from `cam` through the view point (ndcX, ndcY) picks (rayPick, for any camera: a
    * framing is tried before the flight). The scene's matrices must be current.
    */
@@ -6712,20 +6554,33 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         return false // drawn again with or without the glow: nothing of the world changed
       })
     },
-    backdrop: () => {
+    coverage: () => {
       const gl = renderer.getContext()
-      const out = backdropOf(camera, [width, height], [gl.drawingBufferWidth, gl.drawingBufferHeight], renderer.getPixelRatio())
-      // The ground grid as its lines (one box round it would take every corner); an edited grid material may move them.
-      if (grid) {
-        grid.updateWorldMatrix(true, false)
-        if (vertexReach(grid.material as THREE.Material, grid.geometry).kind !== 'placed') out.geometry.all = true
-        else if (grid.visible) out.segments(grid.geometry.getAttribute('position'), grid.matrixWorld)
+      const bw = gl.drawingBufferWidth
+      const bh = gl.drawingBufferHeight
+      const was = { background: scene.background, target: renderer.getRenderTarget(), autoClear: renderer.autoClear }
+      const reads: Uint8Array[] = []
+      try {
+        renderer.setRenderTarget(null)
+        renderer.autoClear = true
+        for (const bg of [0x000000, 0xffffff]) {
+          scene.background = new THREE.Color(bg)
+          renderer.render(scene, camera)
+          const px = new Uint8Array(bw * bh * 4)
+          gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, px)
+          reads.push(px)
+        }
+      } finally {
+        scene.background = was.background
+        renderer.setRenderTarget(was.target)
+        renderer.autoClear = was.autoClear
+        // The frame shown again, as it was drawn (a capture after reads it, not the mask's).
+        if (composer) composer.render()
+        else renderer.render(scene, camera)
       }
-      // Everything else three draws: the stars and the dust (their live materials and draw ranges), the world, the
-      // change and batch layers and the stage.
-      for (const c of scene.children) if (c !== grid) out.layer(c)
-      return out.geometry
+      return { css: [width, height], buffer: [bw, bh], bits: coverageBits(reads[0], reads[1], bw, bh) }
     },
+    lineReach: () => lineReach(),
     setTier(t) { named('setTier', () => setTier(t)) },
     setLadder(on) { named('setLadder', () => setLadder(on)) },
     setWorking(on) { named('setWorking', () => setWorking(on)) },

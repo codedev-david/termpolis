@@ -65,6 +65,11 @@ export const gpu = {
   glExtensions: new Set<string>(),
   /** Called at each render (a program built, a texture sent: what a first use does in a frame). */
   onRender: null as ((r: FakeWebGLRenderer) => void) | null,
+  /**
+   * The drawing-buffer pixels [x, y] (y from the top, as the page sees them) the scene draws on: the context's readPixels
+   * gives them grey and every other pixel the background of the last render (its rows from the bottom, as WebGL's).
+   */
+  covered: [] as Array<[number, number]>,
   reset(): void {
     gpu.renderers.length = 0
     gpu.composers.length = 0
@@ -81,6 +86,7 @@ export const gpu = {
     gpu.webgl2 = true
     gpu.glExtensions = new Set()
     gpu.onRender = null
+    gpu.covered = []
   },
 }
 
@@ -162,10 +168,16 @@ export class FakeWebGLRenderer {
   getPixelRatio(): number { return this.ratio }
   setClearColor(c: unknown): void { this.clearColors.push(c) }
   setTransparentSort(f: (a: unknown, b: unknown) => number): void { this.transparentSort = f }
+  /** As three.js's: each render clears first (coverage() asks for it). */
+  autoClear = true
+  /** The scene's background at each render, as 0xrrggbb (null: none, or not a colour), and the autoClear it drew with. */
+  readonly backgrounds: Array<{ background: number | null; autoClear: boolean }> = []
   render(scene: THREE.Object3D, camera: THREE.Camera): void {
     const calls = drawables(scene)
     this.info.render.calls += calls
     this.renders.push({ scene, camera, calls })
+    const bg = (scene as THREE.Scene).background as THREE.Color | null
+    this.backgrounds.push({ background: bg && bg.isColor ? bg.getHex() : null, autoClear: this.autoClear })
     gpu.onRender?.(this)
   }
   dispose(): void {
@@ -174,7 +186,7 @@ export class FakeWebGLRenderer {
   }
   forceContextLoss(): void { this.contextLost++ }
   /** A context answering the buffer limits (gpu.limits), the GPU's name (gpu.gpuName) and, with gpu.fences.on, fences. */
-  getContext(): { MAX_RENDERBUFFER_SIZE: number; MAX_TEXTURE_SIZE: number; MAX_VIEWPORT_DIMS: number; RENDERER: number; drawingBufferWidth: number; drawingBufferHeight: number; getParameter(p: number): unknown; getExtension(name: string): unknown; isContextLost(): boolean } {
+  getContext(): { MAX_RENDERBUFFER_SIZE: number; MAX_TEXTURE_SIZE: number; MAX_VIEWPORT_DIMS: number; RENDERER: number; RGBA: number; UNSIGNED_BYTE: number; drawingBufferWidth: number; drawingBufferHeight: number; getParameter(p: number): unknown; getExtension(name: string): unknown; isContextLost(): boolean; readPixels(x: number, y: number, w: number, h: number, format: number, type: number, out: Uint8Array): void } {
     // The unmasked name (0x9246) only through the extension; RENDERER (0x1f01) names it too when there is none.
     const answers: Record<number, unknown> = { 0x84e8: gpu.limits.renderbuffer, 0x0d33: gpu.limits.texture, 0x0d3a: gpu.limits.viewport, [gpu.debugInfo ? 0x9246 : 0x1f01]: gpu.gpuName }
     // The buffer the browser gave: the canvas's, or scaled down to gpu.allocMax pixels when that is fewer.
@@ -182,8 +194,15 @@ export class FakeWebGLRenderer {
     const max = gpu.allocMax
     const scale = max !== null && width * height > max ? Math.sqrt(max / (width * height)) : 1
     return {
-      MAX_RENDERBUFFER_SIZE: 0x84e8, MAX_TEXTURE_SIZE: 0x0d33, MAX_VIEWPORT_DIMS: 0x0d3a, RENDERER: 0x1f01,
+      MAX_RENDERBUFFER_SIZE: 0x84e8, MAX_TEXTURE_SIZE: 0x0d33, MAX_VIEWPORT_DIMS: 0x0d3a, RENDERER: 0x1f01, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
       drawingBufferWidth: Math.floor(width * scale), drawingBufferHeight: Math.floor(height * scale),
+      // The whole buffer as RGBA bytes, rows from the bottom: the last render's background, the covered pixels grey.
+      readPixels: (x, y, w, h, format, type, out) => {
+        if (x !== 0 || y !== 0 || format !== 0x1908 || type !== 0x1401 || out.length !== w * h * 4) throw new Error('readPixels: the fake reads the whole buffer as RGBA bytes')
+        const last = this.backgrounds[this.backgrounds.length - 1]?.background ?? 0
+        for (let i = 0; i < w * h; i++) out.set([(last >> 16) & 255, (last >> 8) & 255, last & 255, 255], i * 4)
+        for (const [cx, cy] of gpu.covered) if (cx < w && cy < h) out.set([128, 128, 128, 255], ((h - 1 - cy) * w + cx) * 4)
+      },
       getParameter: (p) => (p in answers ? answers[p] : null),
       getExtension: (name) => (name === 'WEBGL_debug_renderer_info' && gpu.debugInfo ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null),
       isContextLost: () => gpu.contextLost,

@@ -1328,8 +1328,9 @@ describe('WorldView', () => {
       expect(probe().wakes()).toEqual([note])
       // The painted check's switches and readings (look spec §5.3 item 4), passed to the viewer as they are.
       const loops = { loopTime: 1, dustY: 2, turnAngle: 3, held: true, paced: false }
-      const backdrop = { css: [800, 600], buffer: [800, 600], lines: [], discs: [], boxes: [[1, 2, 3, 4]], all: false }
-      Object.assign(viewer(), { holdLoops: vi.fn(), setBloom: vi.fn(), loopState: vi.fn(() => loops), backdrop: vi.fn(() => backdrop) })
+      const coverage = { css: [800, 600], buffer: [800, 600], bits: 'AA==' }
+      const reach = { id: 'e1', near: { x: 1, y: 2 }, far: { x: 1, y: 9 }, px: 3.6 }
+      Object.assign(viewer(), { holdLoops: vi.fn(), setBloom: vi.fn(), loopState: vi.fn(() => loops), coverage: vi.fn(() => coverage), lineReach: vi.fn(() => reach) })
       const asked = viewer().requestFrame.mock.calls.length
       probe().holdLoops(true)
       probe().setBloom(false)
@@ -1338,7 +1339,8 @@ describe('WorldView', () => {
       expect(viewer().setBloom).toHaveBeenCalledWith(false)
       expect(viewer().requestFrame).toHaveBeenCalledTimes(asked + 1)
       expect(probe().loopState()).toBe(loops)
-      expect(probe().backdrop()).toBe(backdrop)
+      expect(probe().coverage()).toBe(coverage)
+      expect(probe().lineReach()).toBe(reach)
       unmount()
       expect(probe()).toBeUndefined()
     })

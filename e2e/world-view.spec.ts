@@ -771,6 +771,48 @@ test.describe.serial('Lumopolis in the real app', () => {
     await expect(map).toHaveCount(0)
   })
 
+  test('8b. a pointer 0.9 of the pick floor off a line hovers it, and one 3 floors off hovers nothing (look spec 5.3 item 4, LEAD 12-11 r4)', async () => {
+    // The real app's hover, within LINE_PICK_MIN_PX (4 CSS px) of a line: the world probe's TEST ONLY lineReach gives a
+    // point 0.9 floors across a line, picked as that line by the floor alone (no ray hit, no building in tolerance), and
+    // a point 3 floors across on the same side that picks nothing, both on the canvas with nothing over them. The loops
+    // are held so the scene stands still between the read and the moves.
+    type Pt = { x: number; y: number }
+    type Reach = { id: string; near: Pt; far: Pt; px: number }
+    type Lined = Probe & { lineReach(): Reach | null; holdLoops(held: boolean): void; hovered(): string | null }
+    const reach = (): Promise<Reach | null> => page.evaluate(() => (window as unknown as { __termpolis_world: Lined }).__termpolis_world.lineReach())
+    const hovered = (): Promise<string | null> => page.evaluate(() => (window as unknown as { __termpolis_world: Lined }).__termpolis_world.hovered())
+    await expect(canvas()).toBeVisible()
+    await page.mouse.move(2, 400)
+    await waitForRest(page, { hoverGone: true })
+    await page.evaluate(() => (window as unknown as { __termpolis_world: Lined }).__termpolis_world.holdLoops(true))
+    try {
+      let r = await reach()
+      if (r === null) {
+        // No line has such a point from here: wheel in (devicePixelRatio as test 1's clickABuilding sets it) until one does.
+        await page.evaluate(() => { if ((window.devicePixelRatio | 0) === 0) Object.defineProperty(window, 'devicePixelRatio', { get: () => 1, configurable: true }) })
+        const box = (await canvas().boundingBox())!
+        for (let i = 0; i < 40 && r === null; i++) {
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+          await page.mouse.wheel(0, -100)
+          await page.mouse.move(2, 400)
+          await waitForRest(page, { hoverGone: true })
+          r = await reach()
+        }
+      }
+      expect(r, 'some line has a point within the pick floor that only the floor picks').not.toBeNull()
+      const { id, near, far, px } = r!
+      expect(px, 'the near point lies within the 4 CSS px floor').toBeLessThan(4)
+      expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y) === document.querySelector('[data-testid="world-canvas-host"] canvas'), [near.x, near.y]), 'the canvas is under the near point').toBe(true)
+      await page.mouse.move(near.x, near.y)
+      await expect.poll(hovered, { message: `a pointer ${px.toFixed(2)} px off line ${id} hovers it`, timeout: 10_000 }).toBe(id)
+      await page.mouse.move(far.x, far.y)
+      await expect.poll(hovered, { message: `a pointer 3 floors off line ${id} hovers nothing`, timeout: 10_000 }).toBeNull()
+    } finally {
+      await page.evaluate(() => (window as unknown as { __termpolis_world: Lined }).__termpolis_world.holdLoops(false))
+      await page.mouse.move(2, 400)
+    }
+  })
+
   test('9. over the whole session, the renderer logged no console errors and threw no page errors', async () => {
     expect(consoleErrors).toEqual([])
   })
