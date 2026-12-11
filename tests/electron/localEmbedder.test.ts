@@ -869,6 +869,56 @@ describe('deferrable embeds (OF-25: a typing pulse stops a queued background emb
     expect(inProcess).not.toHaveBeenCalled()
   })
 
+  it('an embed someone waits on (a memory search) is never held by the start gate or a typing kill, on either kind of worker', async () => {
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [99]))
+    _setBackendForTests(inProcess)
+    // The memory host (backgroundOnly): a background embed is loading a new worker's model; someone types and searches.
+    const host = killableWorkers((n) => n === 1, (n) => [n * 10])
+    setWorkerSpawner(host.spawner, { backgroundOnly: true })
+    const bg = runAsBackgroundEmbeds(() => embedBatch(['an ingest passage']))
+    await new Promise((r) => setTimeout(r, 0))
+    noteTyping(Date.now())
+    expect(deferBackgroundEmbeds()).toBe(true)
+    let t = Date.now()
+    expect(await embedBatch(['a memory search'], { isQuery: true })).toEqual([[99]]) // in process at once, gate or no gate
+    expect(Date.now() - t).toBeLessThan(100)
+    expect(host.made.length).toBe(1) // the search started no worker either
+    expect(await bg).toEqual([[20]]) // the background embed waited for the quiet, as it should
+    setWorkerSpawner(null)
+    inProcess.mockClear()
+
+    // A plain worker (every embed goes to it): typed just now, no worker yet. The search starts one at once.
+    const plain = killableWorkers((n) => n === 1, (n) => [n * 10])
+    setWorkerSpawner(plain.spawner)
+    noteTyping(Date.now())
+    t = Date.now()
+    const coldSearch = embedBatch(['a memory search'], { isQuery: true })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(plain.made.length).toBe(1)
+    expect(deferBackgroundEmbeds()).toBe(false) // a pulse never stops it, even while the new worker loads its model
+    expect(plain.made[0].disposed).toBe(0)
+    setWorkerSpawner(null) // (the test's worker never answers: dropping it hands the search to this thread)
+    expect(await coldSearch).toEqual([[99]])
+    inProcess.mockClear()
+
+    // A plain worker loading its model for a background embed, with a search queued behind it: the pulse kills the load, and
+    // the search goes to a new worker straight away, not after the quiet.
+    const behind = killableWorkers((n) => n === 1, (n) => [n * 10])
+    setWorkerSpawner(behind.spawner)
+    resetTypingQuiet()
+    const load = runAsBackgroundEmbeds(() => embedBatch(['an ingest passage']))
+    const search = embedBatch(['a memory search'], { isQuery: true })
+    await new Promise((r) => setTimeout(r, 0))
+    noteTyping(Date.now())
+    t = Date.now()
+    expect(deferBackgroundEmbeds()).toBe(true)
+    expect(await search).toEqual([[20]])
+    expect(Date.now() - t).toBeLessThan(100)
+    expect(behind.made.length).toBe(2)
+    expect(await load).toEqual([[20]])
+    expect(inProcess).not.toHaveBeenCalled()
+  })
+
   it('a deferrable embed waiting its turn behind another is not posted if the user types meanwhile', async () => {
     const sent: string[] = []
     let answer!: (v: number[]) => void
