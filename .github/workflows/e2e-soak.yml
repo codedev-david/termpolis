@@ -52,9 +52,10 @@ on:
         options: [x11, wayland]
 
 jobs:
-  # The bundled embedding model, downloaded once for every shard and copy, as in Tests' model job: the export specs
-  # (world-export.spec.ts) export a smart Ask page with it and fail in CI without it. The job always runs; it fetches
-  # the model only when the run can take world-export in, and its key is empty when it does not (a drag soak, say).
+  # The bundled embedding model, downloaded once for every shard and copy, as in Tests' model job. Every soak runs
+  # with it, as the shipped app always does: without it the app searches by keyword only and never runs an inference,
+  # so a typing or frame bar measured there is measured on a lighter app than anyone runs (OF-25: the embed is what
+  # stalls typing on a 4-core runner). The export specs also fail without it.
   model:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -77,32 +78,12 @@ jobs:
           sha=$(git -C _ref rev-parse HEAD)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Testing $REF_IN at $sha" >> "$GITHUB_STEP_SUMMARY"
-      # Playwright reads each spec argument as a regular expression over the file path, so world-export runs when any
-      # argument matches its path as one (and every spec runs with none given); export-page always needs the model.
-      # Arguments that are not specs (-g dragging) match nothing, or, like a lone `.`, make the model needed: never the
-      # other way. A token bash cannot read as an ERE also counts as needing it.
+      # Always: a soak that names spec files used to skip the model unless world-export could run, and so measured
+      # the app without inference (OF-37 diag, 2026-12-11). The step stays so the later steps keep their condition.
       - name: Does this run need the model
         id: need
         shell: bash
-        env:
-          SPECS: ${{ inputs.specs }}
-          SUITE: ${{ inputs.suite }}
-        run: |
-          need=false
-          read -ra toks <<<"$SPECS"
-          if [ "${#toks[@]}" -eq 0 ] || [ "$SUITE" = export-page ]; then
-            need=true
-          else
-            for tok in "${toks[@]}"; do
-              set +e
-              [[ e2e/world-export.spec.ts =~ $tok ]]
-              rc=$?
-              set -e
-              if [ "$rc" -ne 1 ]; then need=true; echo "needed for: $tok"; break; fi
-            done
-          fi
-          echo "need=$need"
-          echo "need=$need" >> "$GITHUB_OUTPUT"
+        run: echo "need=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         if: steps.need.outputs.need == 'true'
         with:
