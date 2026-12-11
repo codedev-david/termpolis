@@ -59,6 +59,12 @@ for f in sorted(glob.glob(os.path.join(d, '*.log'))):
     pm = re.search(r'\] PAINTED (\{.*\})\s*$', t, re.M)
     fails = sorted(set(re.findall(r'Error: (p95[^:\n]*|every key[^:\n]*|the trace[^:\n]*|too few[^:\n]*)', t)))
     o = {'file': os.path.basename(f), **score(json.loads(km.group(1)), json.loads(pm.group(1)) if pm else None), 'specFails': fails}
+    gm = re.search(r'\] GPUPATHS (\{.*\})\s*$', t, re.M)
+    if gm:  # diag heads only: the GPU paths the run took (feature status)
+        st = json.loads(gm.group(1)).get('status') or {}
+        o['gpuPaths'] = {k: st.get(k) for k in ('skia_graphite', 'rasterization', 'gpu_compositing')} if st else json.loads(gm.group(1))
+    rm_ = re.search(r'\] RASTER (\{.*\})\s*$', t, re.M)
+    if rm_: o['raster'] = json.loads(rm_.group(1))  # diag heads only: GPU DoEndRasterCHROMIUM pre / window / steady
     rows.append(o)
     print(json.dumps(o))
 v = [r['verdict'] for r in rows]
