@@ -496,6 +496,7 @@ export function handleInit(msg: HostInitMsg): HostResponse {
 /** OF25-DIAG (never lands): every message the host took (kind, fn, lane, received, lane entered, answered; epoch ms), the
  *  host's CPU (all threads, % of one core) and its main thread's event-loop use every 100 ms for its first 20 s, with the
  *  fns running at each sample, and the named spans (of25Stamp). Main asks for it with { kind: 'of25dump' }. */
+let of25Cap = 'not called'
 const of25 = {
   msgs: [] as [string, string, string, number, number, number][],
   cpu: [] as [number, number, number, string, number, number][],
@@ -512,7 +513,7 @@ export async function handleMessage(msg: HostRequest): Promise<HostResponse | nu
   if ((msg as { kind: string }).kind === 'of25dump') {
     const worker = (globalThis as unknown as { __of25worker?: { tid: number; stamps: [string, number, number][] } }).__of25worker ?? null
     return { kind: 'of25', t0: performance.timeOrigin, msgs: of25.msgs.slice(), cpu: of25.cpu.slice(), stamps: of25Stamps(),
-      pid: process.pid, hostTid: of25.hostTid, tasks: of25.tasks.slice(), worker } as unknown as HostResponse
+      pid: process.pid, hostTid: of25.hostTid, cap: of25Cap, tasks: of25.tasks.slice(), worker } as unknown as HostResponse
   }
   const recv = of25Now()
   const id = msg.kind === 'call' ? msg.id : -1
@@ -594,7 +595,7 @@ if (parentPort) {
   hostLowered = true
   // OF-25 D1b: V8 compiles the embedder's wasm on one background thread, not one per core (hostPriority.ts). Here, before
   // either worker spawner below is wired, since a worker that already compiled keeps its threads. Same kill switch.
-  capWasmCompileThreads({ host: 'memory' })
+  of25Cap = capWasmCompileThreads({ host: 'memory' })
   // Search reranking runs its model on a worker_thread of this process (several WASM threads of its own), so a
   // rerank never blocks the thread that serves writes, the primer and every other memory call.
   setRerankWorkerSpawner(() => createRerankWorkerTransport())
