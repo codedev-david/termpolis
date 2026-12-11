@@ -58,7 +58,7 @@ import { createRerankWorkerTransport } from './rerankWorker'
 import { setWorkerSpawner, runAsBackgroundEmbeds } from './localEmbedder'
 import { createWorkerTransport } from './embedWorker'
 import { offMainFiles } from './offMainFiles'
-import { of25Wrap, of25Now, of25Stamps } from './of25Stamp'
+import { of25Wrap, of25Now, of25Stamps, of25Span } from './of25Stamp'
 import { of25ReadTasks, of25SelfTid } from './of25Tasks'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
@@ -666,7 +666,10 @@ if (parentPort) {
     void (async () => {
       try {
         const res = await handleMessage(e?.data)
+        // OF25-PREBURST (never lands): a write's answer posted back to main (structured clone of the entry and its vector).
+        const of25w = (e?.data as HostCallMsg | undefined)?.fn === 'memoryWrite' ? of25Now() : -1
         if (res) parentPort.postMessage(res)
+        if (of25w >= 0) of25Span('host:post', of25w, of25Now())
       } catch (err) {
         // Last-resort net. A throw that escapes here would leave the caller's promise pending
         // FOREVER — a hang is worse than an error, because nothing upstream can even see it.

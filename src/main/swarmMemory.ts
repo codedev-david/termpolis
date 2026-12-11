@@ -32,7 +32,7 @@ import { abortError } from './hostLane'
 import { offMainFiles } from './offMainFiles'
 import type { CodeRef } from './codeGraph'
 import type { WeaveEntry, WeaveNeighbour } from './mnemeWeave'
-import { of25Wrap } from './of25Stamp'
+import { of25Wrap, of25Now, of25Span } from './of25Stamp'
 
 // Shared swarm memory — a lightweight RAG layer so agents can write facts,
 // decisions, and hand-offs once and have other agents retrieve them later
@@ -1486,6 +1486,7 @@ export function weaveNeighbours(id: string, k = 6): WeaveNeighbour[] {
 }
 
 export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
+  const of25a = of25Now() // OF25-PREBURST (never lands): the write's phases on the host thread
   if (!input || typeof input.content !== 'string' || !input.content.trim()) {
     throw new Error('memoryWrite: content required')
   }
@@ -1563,10 +1564,14 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
   }
 
   // Opportunistic embedding — swallow any failure silently
+  const of25e = of25Now()
+  of25Span('mw:pre', of25a, of25e)
   try {
     const emb = await embed(content, false)
     if (emb) entry.embedding = emb
   } catch { /* ignore */ }
+  const of25p = of25Now()
+  of25Span('mw:embed', of25e, of25p)
 
   // F17: the dedup check above ran BEFORE the embed await yielded the event loop, so a
   // concurrent write of identical content could have interleaved. Re-check now (no await
@@ -1577,6 +1582,8 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
   }
 
   const durable = persist(entry) // disk gets the full entry incl. embedding, BEFORE we pack it
+  const of25i = of25Now()
+  of25Span('mw:persist', of25p, of25i)
 
   // Keep a lean copy in the hot window: its EMBED_DIM vector moves to the packed
   // store and the number[] is freed (the memory win). Return the ORIGINAL (with
@@ -1604,10 +1611,14 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
   if (orphans > 0 && orphans / vectorStore.size > 0.45 && !hnswBuilding) compactVectorStore()
 
   bumpSearchGen() // a new entry invalidates cached searches
+  const of25u = of25Now()
+  of25Span('mw:index', of25i, of25u)
   // WP-E: audit what the brain stored (secret-redacted preview; full content stays only in the store). No preview for a
   // row the product holds back from agents (a candidate lesson) or promises to take out whole (an imported note): the
   // audit file is plain text and would keep their words after the row is gone.
   if (durable) auditMemory({ event: 'write', id: stored.id, kind: stored.kind, agentId: stored.agentId, preview: isCandidate(stored) || isClaudeNote(stored) ? '' : redactPreview(stored.content) })
+  const of25l = of25Now()
+  of25Span('mw:audit', of25u, of25l)
 
   // Knowledge graph: auto-link a curated memory to its nearest neighbours so the
   // graph grows passively as you work. High-value kinds only (transcript/code
@@ -1633,6 +1644,7 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
       }
     } catch { /* best effort */ }
   }
+  of25Span('mw:link', of25l, of25Now())
   if (!durable) entry.durable = false // F6: surface a non-durable write so the API doesn't lie
   if (truncated) { entry.truncated = true; entry.originalChars = input.content.length } // F14
   // WP-G: report the scrub on the RETURNED entry only (set after `stored` was copied and after
