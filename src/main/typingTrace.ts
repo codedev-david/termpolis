@@ -68,6 +68,9 @@ const STALL_MS = 250
 const LONG_STALL_MS = 1_000
 /** A minute with a stall at least this long is worth a line even if nobody typed. */
 const LOG_STALL_MS = 100
+// How long settle() waits for a histogram that never records: at least this many loop turns AND this long.
+const SETTLE_MIN_POLLS = 20
+const SETTLE_CAP_MS = 100
 /** A stamp this far in the future is a clock that disagrees; older than a minute is not a keystroke. */
 const T1_SKEW_MS = 1_000
 const T1_MAX_MS = 60_000
@@ -87,8 +90,14 @@ export interface NetLoopReading { p50: number; p99: number; max: number }
 export interface LoopDelaySource {
   /** One pass over the histogram, then a reset: the per-window cost, whatever the loop did. */
   readAndReset(): LoopDelayReading
+  /** Calls `done` once the histogram has recorded a sample that spans this moment, so a delay still
+   *  pending when the window closes is in the reading and not lost to the reset (OF-15). Optional:
+   *  a source without it is read at once. */
+  settle?(done: () => void): void
   stop(): void
 }
+/** The clock and timer openLoopDelay's settle() polls with (tests). */
+export interface SettleTiming { now?: () => number; setTimeout?: (fn: () => void, ms: number) => unknown }
 
 export interface TypingTraceDeps {
   env?: Record<string, string | undefined>
@@ -189,12 +198,23 @@ const realHooks = perfHooks as unknown as LoopHooks & GcHooks
  * (project_v1_47_learning_loop.md measured the same floor). Compare windows with each other, and
  * look at max and the over-250 ms counts, not at the idle baseline, or at the snapshot's `net`
  * numbers, which have that floor taken off (this reader stays RAW: minus the period only).
+ *
+ * THE RESET TRAP (OF-15, the same one loopGovernor.ts documents): reset() also zeroes the histogram's
+ * previous-tick marker, so the next tick only re-arms it and records nothing. A block the histogram
+ * has not recorded yet when the window closes is therefore gone from every window. That is the usual
+ * case after a block: Node runs every expired JS timer (the 5 s close among them) before libuv reaches
+ * the histogram's own timer. settle() waits for the count to move past the close moment: that first
+ * sample spans the close, so it carries any pending block, and the reset after it drops only one
+ * ordinary tick, as before. Each sample is read once, so nothing is counted in two windows.
  */
-export function openLoopDelay(hooks: LoopHooks = realHooks): LoopDelaySource | null {
+export function openLoopDelay(hooks: LoopHooks = realHooks, timing: SettleTiming = {}): LoopDelaySource | null {
   try {
     const h = hooks.monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS })
     h.enable()
     const excess = (ns: number): number => Math.max(0, ns / 1e6 - LOOP_RESOLUTION_MS)
+    const nowFn = timing.now ?? realNow
+    const setTimeoutFn = timing.setTimeout ?? ((fn: () => void, ms: number): unknown => nativeSetTimeout(fn, ms))
+    let stopped = false
     return {
       readAndReset: (): LoopDelayReading => {
         const count = h.count ?? 0
@@ -204,7 +224,29 @@ export function openLoopDelay(hooks: LoopHooks = realHooks): LoopDelaySource | n
         h.reset()
         return reading
       },
-      stop: (): void => { h.disable() },
+      settle: (done: () => void): void => {
+        const c0 = h.count
+        if (typeof c0 !== 'number' || stopped) { done(); return } // nothing to wait on: read at once
+        const t0 = nowFn()
+        let polls = 0
+        const poll = (): void => {
+          polls++
+          let ready = true
+          try {
+            // A histogram that never records (disabled, broken) is given up on after both a number of loop
+            // turns and a span of time: a block DURING the wait uses up the time but not the turns.
+            ready = stopped || (h.count ?? c0) > c0 || (polls >= SETTLE_MIN_POLLS && nowFn() - t0 >= SETTLE_CAP_MS)
+          } catch { /* read it now */ }
+          if (ready) { done(); return }
+          try { arm() } catch { done() } // never throw out of a timer callback in the main process
+        }
+        const arm = (): void => {
+          const t = setTimeoutFn(poll, 1)
+          try { (t as { unref?: () => void } | null)?.unref?.() } catch { /* a fake timer handle */ }
+        }
+        arm()
+      },
+      stop: (): void => { stopped = true; h.disable() },
     }
   } catch {
     return null
@@ -236,6 +278,7 @@ export function observeGc(cb: (kind: GcKind, ms: number) => void, hooks: GcHooks
 // able to turn this module's interval into a runaway: tests inject their own through TypingTraceDeps.
 const nativeSetInterval = globalThis.setInterval.bind(globalThis)
 const nativeClearInterval = globalThis.clearInterval.bind(globalThis)
+const nativeSetTimeout = globalThis.setTimeout.bind(globalThis)
 
 const realNow = (): number => perfHooks.performance.now()
 
@@ -287,6 +330,8 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
   let timer: unknown = null
   let tick = 0
   let loop: LoopDelaySource | null = null
+  /** The window close waiting on the histogram (onTick), or null. */
+  let settling: object | null = null
   let stopGc: (() => void) | null = null
   let memory: TypingTraceSnapshot['memory'] = null
   let lastWindow: LoopDelayReading | null = null
@@ -508,7 +553,24 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
     }
   }
 
+  /** The 5 s tick. With a source that can settle, the window closes once the histogram has recorded past this
+   *  moment (OF-15: a block that ended just before the tick is otherwise lost to the reset). A tick that comes
+   *  while a close is still settling is dropped: the pending close covers its time. */
   function onTick(): void {
+    const src = loop
+    if (src === null || typeof src.settle !== 'function') { closeWindow(); return }
+    if (settling !== null) return
+    const mine = {}
+    settling = mine
+    const settled = (): void => {
+      if (settling !== mine) return // stopped, or already closed, meanwhile
+      settling = null
+      closeWindow()
+    }
+    try { src.settle(settled) } catch { settled() }
+  }
+
+  function closeWindow(): void {
     const t0 = safe(now, 0)
     tick++
     sampleWindow()
@@ -538,6 +600,7 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
   function stop(): void {
     if (!started) return
     started = false
+    settling = null
     if (timer !== null) { try { clearIntervalFn(timer) } catch { /* already gone */ } timer = null }
     try { loop?.stop() } catch { /* already stopped */ }
     loop = null

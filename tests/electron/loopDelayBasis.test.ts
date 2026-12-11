@@ -69,7 +69,11 @@ function traceReads(rawMs: number, platform: NodeJS.Platform) {
     wallNow: () => 0,
     setInterval: ((fn: () => void) => { tick = fn; return 1 }) as never,
     clearInterval: () => {},
-    openLoopDelay: () => openLoopDelay({ monitorEventLoopDelay: (o: { resolution: number }) => { resolutions.push(o.resolution); return hist } } as never),
+    // settle() waits a loop turn for the histogram to record past the close (OF-15): here one turn is one recorded tick.
+    openLoopDelay: () => openLoopDelay(
+      { monitorEventLoopDelay: (o: { resolution: number }) => { resolutions.push(o.resolution); return hist } } as never,
+      { now: () => 0, setTimeout: (fn: () => void) => { hist.count++; fn(); return null } },
+    ),
     observeGc: () => null,
     freemem: () => 0,
     rss: () => 0,
