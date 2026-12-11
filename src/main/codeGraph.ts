@@ -1024,6 +1024,7 @@ function keepPrevious(st: GraphState, prior: GraphState | undefined, file: strin
   if (!prior || prior.stale || st.idsByFile.has(file) || st.fileImports.has(file)) return
   for (const id of prior.idsByFile.get(file) ?? []) {
     const s = prior.symbolsById.get(id)
+    /* v8 ignore next -- defensive: addSymbolRec and removeFile keep idsByFile and symbolsById in step, so a listed id has its record */
     if (s) addSymbolRec(st, s)
   }
   const imps = prior.fileImports.get(file)

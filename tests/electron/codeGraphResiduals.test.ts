@@ -186,6 +186,21 @@ describe('R-4: a read that never comes back does not hold a build forever', () =
     expect(names()).toEqual(['a_old', 'b_new'])
   }, 10_000)
 
+  it('a read that throws at once (not a rejected promise) is handled as a failed read: busy keeps the old entry, no timer is left', async () => {
+    await buildCodeGraph({ listFiles: async () => [A, B], readFile: async (f) => (f === A ? fn('a_old') : fn('b_old')) }, KEY)
+    _setCodeGraphReadLimitForTests(60_000)
+    const busy = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await buildCodeGraph({ listFiles: async () => [A, B], readFile: (f) => { if (f === A) throw busy; return Promise.resolve(fn('b_new')) } }, KEY)
+      expect(vi.getTimerCount()).toBe(0) // the at-once throw cleared its 60 s read timer
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(graphSweeping(KEY)).toBe(false)
+    expect(names()).toEqual(['a_old', 'b_new'])
+  })
+
   it('a rebuild whose read of a file is busy keeps it the same way; a file the previous graph lacked is left out', async () => {
     const C = '/repo/c.ts'
     await buildCodeGraph({ listFiles: async () => [A, B], readFile: async (f) => (f === A ? fn('a_old') : fn('b_old')) }, KEY)
