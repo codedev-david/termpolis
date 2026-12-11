@@ -41,10 +41,18 @@
  * - The deadline still settles the terminals' answer (hardware) as none, but the worker goes on asking: its late reply
  *   answers the World's question (any) and leaves hardware as it was for the generation (FR-3).
  * - A worker silent for WEBGL_GIVE_UP_MS is terminated, and there is no WebGL for the generation.
+ * - OF-34: the deadline's none is provisional. A probe slower than the deadline (a held launch: an endpoint agent holding
+ *   each new process) kept a machine with a real GPU on the DOM renderer until a context was lost. So the worker's own
+ *   late answer, if hardware, upgrades the terminals, once, for that generation: every pane still on the DOM renderer
+ *   and watching takes its lease, and panes after find it kept. A none the worker gave (software GL, no WebGL2, an
+ *   error, the give-up) is final as before, and the deadline of an ask made only for the World (askAnyWebglAgain, the
+ *   terminals' answer already given) makes nothing provisional.
  * - A lost context forgets both answers. askAnyWebglAgain asks the World's question afresh (the pane found no WebGL and
  *   the window came back to the front); it changes only the World's answer.
  */
 let known: boolean | null = null
+/** The terminals' none came from the deadline, not the worker: the worker's late answer may still upgrade it (OF-34). */
+let noneByDeadline = false
 /** Whether the page can make any WebGL context at all (the World's 3D map): null until the worker answers. */
 let anyKnown: boolean | null = null
 /** When the World's answer came (performance.now(), ms since the page started): null until it does. */
@@ -142,6 +150,7 @@ function stopAsking(): void {
 /** Drop the kept answer (and any in flight) and start a new generation; anyone still waiting is asked for again. */
 export function forgetHardwareWebgl(): void {
   known = null
+  noneByDeadline = false
   anyKnown = null
   anyAt = null
   stopAsking()
@@ -188,6 +197,20 @@ function settleHardware(renderer: string | null, why?: string): void {
   }
 }
 
+/**
+ * OF-34: the worker's answer after the deadline gave the terminals none. Hardware upgrades them, once (the panes still
+ * watching take their lease); anything else leaves the none as it is. Either way the none is no longer provisional.
+ */
+function settleLate(renderer: string | null): void {
+  noneByDeadline = false
+  if (renderer === null || !isHardware(renderer)) return
+  known = true
+  console.info(`[webgl] terminals render on the WebGL canvas (${rendererNote(renderer)}, answered after the ${HARDWARE_WEBGL_DEADLINE_MS} ms deadline)`)
+  for (const watcher of [...watchers]) {
+    try { watcher(true) } catch { /* one pane's failure is its own */ }
+  }
+}
+
 /** The World's answer: kept and given to everyone waiting for it. */
 function settleAny(any: boolean): void {
   anyKnown = any
@@ -202,7 +225,8 @@ function answer(ask: Asking, data: unknown): void {
   if (asking !== ask) return
   stopAsking()
   const reply = readReply(data)
-  settleHardware(reply.renderer)
+  if (noneByDeadline) settleLate(reply.renderer)
+  else settleHardware(reply.renderer)
   settleAny(reply.any)
 }
 
@@ -216,7 +240,11 @@ function startAsking(again = false): void {
   const Ctor = ProbeWorker
   const ask: Asking = { worker: null, timer: undefined }
   asking = ask
-  ask.timer = setTimeout(() => { if (asking === ask) settleHardware(null, `no answer in ${HARDWARE_WEBGL_DEADLINE_MS} ms`) }, HARDWARE_WEBGL_DEADLINE_MS)
+  ask.timer = setTimeout(() => {
+    if (asking !== ask || known !== null) return
+    noneByDeadline = true
+    settleHardware(null, `no answer in ${HARDWARE_WEBGL_DEADLINE_MS} ms`)
+  }, HARDWARE_WEBGL_DEADLINE_MS)
   ask.giveUp = setTimeout(() => {
     if (asking !== ask) return
     console.info(`[webgl] no answer from the GPU in ${WEBGL_GIVE_UP_MS} ms: no WebGL`)
