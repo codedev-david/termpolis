@@ -732,7 +732,8 @@ describe('deferrable embeds (OF-25: a typing pulse stops a queued background emb
     setWorkerSpawner(spawner, { backgroundOnly: true })
     const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [99]))
     _setBackendForTests(inProcess)
-    // Killed WORKER_MAX_TIMEOUTS + 2 times in a row: every kill starts a new worker at once (no rest, no retirement).
+    // Killed WORKER_MAX_TIMEOUTS + 2 times in a row, with nobody typing since: every next embed starts a new worker at once
+    // (no rest, no retirement).
     for (let i = 1; i <= WORKER_MAX_TIMEOUTS + 2; i++) {
       const p = runAsDeferrableEmbeds(500, () => embedBatch(['a queued passage']))
       await new Promise((r) => setTimeout(r, 0))
@@ -766,11 +767,16 @@ describe('deferrable embeds (OF-25: a typing pulse stops a queued background emb
     expect(await runAsDeferrableEmbeds(500, () => embedBatch(['x']))).toEqual([[1]])
   })
 
-  it('a pulse with no deferrable embed in flight kills nothing', async () => {
+  it('a pulse with no deferrable embed in flight, on a worker that has its model loaded, kills nothing', async () => {
     const dispose = vi.fn()
     let answer!: (v: number[]) => void
-    setWorkerSpawner(() => ({ embed: () => new Promise<number[]>((r) => { answer = r }), dispose }), { backgroundOnly: true })
+    let first = true
+    setWorkerSpawner(() => ({
+      embed: () => (first ? ((first = false), Promise.resolve([4])) : new Promise<number[]>((r) => { answer = r })),
+      dispose,
+    }), { backgroundOnly: true })
     expect(deferBackgroundEmbeds()).toBe(false) // nothing at all
+    expect(await runAsBackgroundEmbeds(() => embedBatch(['warms the worker']))).toEqual([[4]])
     const bg = runAsBackgroundEmbeds(() => embedBatch(['an ingest passage']))
     await new Promise((r) => setTimeout(r, 0))
     expect(deferBackgroundEmbeds()).toBe(false) // a plain background embed is not stopped
@@ -792,6 +798,74 @@ describe('deferrable embeds (OF-25: a typing pulse stops a queued background emb
     expect(await behind).toEqual([[20]])
     expect(made.length).toBe(2)
     expect(made[1].sent).toEqual(['behind'])
+    expect(inProcess).not.toHaveBeenCalled()
+  })
+
+  it('a background embed does not start the worker until nobody has typed for 500 ms: the start and its model load are background work', async () => {
+    const { made, spawner } = killableWorkers(() => false)
+    setWorkerSpawner(spawner, { backgroundOnly: true })
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [99]))
+    _setBackendForTests(inProcess)
+    noteTyping(Date.now() - 300)
+    const t0 = Date.now()
+    const bg = runAsBackgroundEmbeds(() => embedBatch(['an ingest passage']))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(made.length).toBe(0) // typed 350 ms ago: no worker yet
+    expect(await bg).toEqual([[1]])
+    expect(made.length).toBe(1)
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(190) // started once 500 ms had passed since the key
+    expect(inProcess).not.toHaveBeenCalled()
+  })
+
+  it('a deferrable embed that would start the worker within 500 ms of typing is deferred, even when its own quiet period has passed', async () => {
+    const { made, spawner } = killableWorkers(() => false)
+    setWorkerSpawner(spawner, { backgroundOnly: true })
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [99]))
+    _setBackendForTests(inProcess)
+    noteTyping(Date.now() - 300)
+    await expect(runAsDeferrableEmbeds(100, () => embedBatch(['queued']))).rejects.toBeInstanceOf(EmbedDeferred)
+    expect(made.length).toBe(0)
+    expect(inProcess).not.toHaveBeenCalled()
+  })
+
+  it('after a typing kill no worker starts again until nobody has typed for 500 ms; the plain embed queued behind goes to it then', async () => {
+    const { made, spawner } = killableWorkers((n) => n === 1, (n) => [n * 10])
+    setWorkerSpawner(spawner, { backgroundOnly: true })
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [99]))
+    _setBackendForTests(inProcess)
+    const deferred = runAsDeferrableEmbeds(500, () => embedBatch(['queued']))
+    const behind = runAsBackgroundEmbeds(() => embedBatch(['behind']))
+    await new Promise((r) => setTimeout(r, 0))
+    const killedAt = Date.now()
+    noteTyping(killedAt) // as the memory host does on a typing pulse
+    expect(deferBackgroundEmbeds()).toBe(true)
+    await expect(deferred).rejects.toBeInstanceOf(EmbedDeferred)
+    await new Promise((r) => setTimeout(r, 300))
+    expect(made.length).toBe(1) // no respawn while the key is recent
+    await expect(runAsDeferrableEmbeds(100, () => embedBatch(['another']))).rejects.toBeInstanceOf(EmbedDeferred)
+    expect(made.length).toBe(1)
+    expect(await behind).toEqual([[20]])
+    expect(made.length).toBe(2)
+    expect(made[1].sent).toEqual(['behind'])
+    expect(Date.now() - killedAt).toBeGreaterThanOrEqual(490)
+    expect(inProcess).not.toHaveBeenCalled()
+  })
+
+  it('a pulse while a new worker loads its model for a plain background embed terminates it; the embed goes to a new worker once typing is quiet', async () => {
+    const { made, spawner } = killableWorkers((n) => n === 1, (n) => [n * 10])
+    setWorkerSpawner(spawner, { backgroundOnly: true })
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [99]))
+    _setBackendForTests(inProcess)
+    const bg = runAsBackgroundEmbeds(() => embedBatch(['an ingest passage']))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(made.length).toBe(1)
+    noteTyping(Date.now() - 300)
+    expect(deferBackgroundEmbeds()).toBe(true) // its first embed has not answered: the model is still loading
+    expect(made[0].disposed).toBe(1)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(made.length).toBe(1)
+    expect(await bg).toEqual([[20]])
+    expect(made.length).toBe(2)
     expect(inProcess).not.toHaveBeenCalled()
   })
 

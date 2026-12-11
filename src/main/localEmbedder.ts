@@ -24,7 +24,7 @@ import * as path from 'path'
 import { AsyncLocalStorage } from 'async_hooks'
 import { BertTokenizer } from './bertTokenizer'
 import { BGE_QUERY_PREFIX } from '../shared/world/askIndex'
-import { msSinceTyping } from './typingQuiet'
+import { msSinceTyping, whenTypingQuiet, QUIET_MS } from './typingQuiet'
 import { of25Wrap } from './of25Stamp'
 
 export const EMBED_DIM = 384
@@ -333,18 +333,22 @@ export function runAsDeferrableEmbeds<T>(quietMs: number, fn: () => Promise<T>):
   return backgroundEmbeds.run(true, () => deferrableEmbeds.run(quietMs, fn))
 }
 
-/** The worker running a deferrable embed right now, if any. */
-let deferrableInFlight: WorkerTransport | null = null
+/** The worker running an embed a typing pulse stops, if any: a deferrable embed, or any background embed on a worker that
+ *  has not answered yet (its model is still loading). */
+let killableInFlight: WorkerTransport | null = null
+/** Workers that have answered an embed: their model is loaded. */
+let warmWorkers = new WeakSet<WorkerTransport>()
 /** Workers terminated for typing: an embed that was on one, or waiting for one, is deferred, not failed. */
 let killedForTyping = new WeakSet<WorkerTransport>()
 
-/** OF-25: someone typed. If a deferrable embed is running on the worker (its model load included, on a new worker), the
- *  worker is terminated at once and the embed answers EmbedDeferred. The next embed starts a new worker straight away.
- *  Returns whether it stopped one. Anything else on the worker is left alone. */
+/** OF-25: someone typed. If a deferrable embed is running on the worker (its model load included, on a new worker), or a
+ *  background embed is waiting on a new worker's model load, the worker is terminated at once: a deferrable embed answers
+ *  EmbedDeferred, a plain one waits for the next worker. No new worker starts until nobody has typed for QUIET_MS
+ *  (ensureWorker). Returns whether it stopped one. Anything else on the worker is left alone. */
 export function deferBackgroundEmbeds(): boolean {
-  const w = deferrableInFlight
+  const w = killableInFlight
   if (w === null || workerTransport !== w) return false
-  deferrableInFlight = null
+  killableInFlight = null
   killedForTyping.add(w)
   workerTransport = null
   workerTried = false
@@ -361,15 +365,25 @@ function resetWorker(): void {
   workerTimeouts = 0
   workerRetryAt = 0
   workerTurn = Promise.resolve()
-  deferrableInFlight = null
+  killableInFlight = null
+  warmWorkers = new WeakSet<WorkerTransport>()
   killedForTyping = new WeakSet<WorkerTransport>()
 }
 
 /** OF25-DIAG (never lands): timed wrapper. */
 function ensureWorker(...a: Parameters<typeof ensureWorker__of25>): ReturnType<typeof ensureWorker__of25> { return of25Wrap('ensureWorker', () => ensureWorker__of25(...a)) }
 async function ensureWorker__of25(): Promise<WorkerTransport | null> {
-  if (workerRetryAt > 0 && Date.now() >= workerRetryAt) { workerRetryAt = 0; workerTried = false } // rested: start a new one
-  if (workerTried) return workerTransport
+  for (;;) {
+    if (workerRetryAt > 0 && Date.now() >= workerRetryAt) { workerRetryAt = 0; workerTried = false } // rested: start a new one
+    if (workerTried) return workerTransport
+    // OF-25: starting a worker, and the model load its first embed runs, are background work. For a background embed they
+    // start only once nobody has typed for QUIET_MS, with no cap: a model load is not a short slice that may go ahead
+    // anyway. A deferrable embed is deferred instead (its queue waits); a plain one waits here, then looks again, as another
+    // embed may have started the worker meanwhile. An embed someone waits on starts it at once, as before.
+    if (!inBackgroundEmbeds() || msSinceTyping() >= QUIET_MS) break
+    if (deferrableEmbeds.getStore() !== undefined) throw new EmbedDeferred()
+    await whenTypingQuiet()
+  }
   workerTried = true
   try { workerTransport = workerSpawner ? workerSpawner() : null } catch { workerTransport = null }
   return workerTransport
@@ -419,10 +433,8 @@ async function tryWorkerEmbed(w: WorkerTransport, text: string, timeoutMs: numbe
 async function runOnWorker(w: WorkerTransport, text: string, timeoutMs: number): Promise<WorkerAnswer> {
   if (workerTransport !== w) return killedForTyping.has(w) ? WORKER_DEFERRED : WORKER_MISS // given up while this one waited: in process
   const quietMs = deferrableEmbeds.getStore()
-  if (quietMs !== undefined) {
-    if (msSinceTyping() < quietMs) return WORKER_DEFERRED // typed while it waited its turn: not posted
-    deferrableInFlight = w
-  }
+  if (quietMs !== undefined && msSinceTyping() < quietMs) return WORKER_DEFERRED // typed while it waited its turn: not posted
+  if (quietMs !== undefined || (inBackgroundEmbeds() && !warmWorkers.has(w))) killableInFlight = w
   let timer: ReturnType<typeof setTimeout> | undefined
   let vec: number[] | null = null
   try {
@@ -434,9 +446,9 @@ async function runOnWorker(w: WorkerTransport, text: string, timeoutMs: number):
     vec = null
   } finally {
     clearTimeout(timer)
-    if (deferrableInFlight === w) deferrableInFlight = null
+    if (killableInFlight === w) killableInFlight = null
   }
-  if (vec !== null) { workerTimeouts = 0; return { ok: true, vec } }
+  if (vec !== null) { warmWorkers.add(w); workerTimeouts = 0; return { ok: true, vec } }
   if (killedForTyping.has(w)) return WORKER_DEFERRED // stopped for typing: not a failure, not counted
   failWorker(w)
   // F9: a null is a MISS, not a success: embedBatch falls through to the in-process backend instead of returning a null
@@ -531,7 +543,8 @@ export async function embedBatch(texts: string[], opts?: EmbedOptions): Promise<
       let r = await tryWorkerEmbed(worker, p, timeoutMs, deadline)
       if (r.deferred) {
         if (quietMs !== undefined) throw new EmbedDeferred()
-        // A plain background embed that waited behind one stopped for typing goes to the next worker, not to this thread.
+        // A plain background embed stopped for typing, or that waited behind one, goes to the next worker, not to this thread;
+        // the next worker starts once nobody has typed for QUIET_MS (ensureWorker).
         const next = await ensureWorker()
         if (next) { worker = next; r = await tryWorkerEmbed(next, p, timeoutMs, deadline) }
       }
