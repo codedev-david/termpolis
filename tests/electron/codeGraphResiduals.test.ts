@@ -214,20 +214,21 @@ describe('R-4: a read that never comes back does not hold a build forever', () =
 describe('the symbol maps stay in step (the invariant behind keepPrevious\'s v8-ignored arm, LEAD ruling 12-10)', () => {
   it('after a build, an edit, a removal, a rebuild that keeps a busy file, and a duplicate name, every listed id has a record and every record is listed', async () => {
     const C = '/repo/c.ts'
-    const gaps = (): string[] => _codeGraphMapGapsForTests(KEY)
-    expect(gaps()).toEqual([]) // no graph yet
+    const gaps = (): { unrecorded: string[]; unlisted: string[] } => _codeGraphMapGapsForTests(KEY)
+    const none = { unrecorded: [], unlisted: [] }
+    expect(gaps()).toEqual(none) // no graph yet
     await buildCodeGraph({ listFiles: async () => [A, B, C], readFile: async (f) => (f === A ? fn('a1') + fn('shared') : f === B ? fn('b1') + fn('shared') : fn('c1')) }, KEY)
     expect(names()).toEqual(['a1', 'b1', 'c1', 'shared', 'shared'])
-    expect(gaps()).toEqual([])
+    expect(gaps()).toEqual(none)
     await reindexPaths([A], async () => fn('a2'), KEY) // an edit: removeFile then addSymbolRec
-    expect(gaps()).toEqual([])
+    expect(gaps()).toEqual(none)
     const gone = Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })
     await reindexPaths([C], async () => { throw gone }, KEY) // a removal
-    expect(gaps()).toEqual([])
+    expect(gaps()).toEqual(none)
     const busy = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
     await buildCodeGraph({ listFiles: async () => [A, B], readFile: async (f) => { if (f === A) throw busy; return fn('b2') } }, KEY) // keepPrevious copies a.ts
     expect(names()).toEqual(['a2', 'b2'])
-    expect(gaps()).toEqual([])
+    expect(gaps()).toEqual(none)
   })
 })
 

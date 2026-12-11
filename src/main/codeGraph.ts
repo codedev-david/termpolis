@@ -1549,15 +1549,15 @@ export function activateAfter(root: string): () => Promise<void> {
 }
 
 /** Tests only: where a project's two symbol maps disagree, the invariant keepPrevious relies on (addSymbolRec and
- *  removeFile update both together): ids listed under a file with no record, and records not listed under their file.
- *  Empty for a consistent graph, and for a project with no graph. */
-export function _codeGraphMapGapsForTests(projectKey: string): string[] {
+ *  removeFile update both together): `unrecorded`, ids listed under a file with no record, and `unlisted`, records
+ *  (`file | id`) not listed under their file. Both empty for a consistent graph, and for a project with no graph. */
+export function _codeGraphMapGapsForTests(projectKey: string): { unrecorded: string[]; unlisted: string[] } {
   const st = graphs.get(projectKey)
-  if (!st) return []
-  const unrecorded = [...st.idsByFile.values()].flat().filter((id) => !st.symbolsById.has(id)).map((id) => `listed without a record: ${id}`)
-  const listed = new Set([...st.idsByFile].flatMap(([file, ids]) => ids.map((id) => `${file}\0${id}`)))
-  const unlisted = [...st.symbolsById.values()].filter((r) => !listed.has(`${r.file}\0${r.id}`)).map((r) => `recorded but not listed: ${r.id}`)
-  return [...unrecorded, ...unlisted]
+  if (!st) return { unrecorded: [], unlisted: [] }
+  const unrecorded = [...st.idsByFile.values()].flat().filter((id) => !st.symbolsById.has(id))
+  const listed = new Set([...st.idsByFile].flatMap(([file, ids]) => ids.map((id) => `${file} | ${id}`)))
+  const unlisted = [...st.symbolsById.values()].map((r) => `${r.file} | ${r.id}`).filter((k) => !listed.has(k))
+  return { unrecorded, unlisted }
 }
 
 export function _resetCodeGraphForTests(): void {
