@@ -353,6 +353,19 @@ function readCursorPrefix(terminalId?: string): string | null {
   return text
 }
 
+/** Calls `cb` each time xterm has drawn rows of a terminal (its onRender: the frame's rows are written, by the DOM or
+ *  the WebGL renderer alike), with the terminal's id, the rows drawn, the cursor's row then (viewport rows) and whether
+ *  the terminal is laid out on the page then (`shown`: not in a hidden parking slot). What an e2e spec times a key's
+ *  echo as drawn by, not only parsed. Returns the unsubscribe, or null with no terminal. */
+function onTerminalRender(cb: (drawn: { id: string; start: number; end: number; cursorY: number; shown: boolean }) => void, terminalId?: string): (() => void) | null {
+  const entry = terminalId ? liveTerminals.get(terminalId) : activeTerminal()
+  const id = [...liveTerminals].find(([, e]) => e === entry)?.[0]
+  if (!entry || id === undefined) return null
+  const term = entry.term
+  const sub = term.onRender(({ start, end }) => cb({ id, start, end, cursorY: term.buffer.active.cursorY, shown: (term.element?.getClientRects().length ?? 0) > 0 }))
+  return () => sub.dispose()
+}
+
 /** A terminal's logical lines from xterm's buffer: each row a long line wrapped onto is joined to the
  *  row it continues (that row kept untrimmed, so a space at the wrap survives), trailing blank lines
  *  dropped. What an e2e spec reads when a long prompt plus command may span rows. */
@@ -376,6 +389,7 @@ if (typeof window !== 'undefined') {
   ;(window as unknown as { __termpolis_terminal_size?: typeof readTerminalSize }).__termpolis_terminal_size = readTerminalSize
   ;(window as unknown as { __termpolis_cursor_line?: typeof readCursorLine }).__termpolis_cursor_line = readCursorLine
   ;(window as unknown as { __termpolis_cursor_prefix?: typeof readCursorPrefix }).__termpolis_cursor_prefix = readCursorPrefix
+  ;(window as unknown as { __termpolis_on_render?: typeof onTerminalRender }).__termpolis_on_render = onTerminalRender
   // Read-only test inspection hook — used by e2e terminal tests.
   ;(window as unknown as { __termpolis_terminal_text?: typeof readTerminalText }).__termpolis_terminal_text =
     readTerminalText

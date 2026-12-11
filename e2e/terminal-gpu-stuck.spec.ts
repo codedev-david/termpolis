@@ -23,6 +23,15 @@
  * before. The test asserts the prediction, that the line typed is saved to the scratch file, and that the shell's own
  * HistorySavePath is that file, and logs the shell's PSReadLine version and PredictionSource.
  *
+ * The echo in the buffer is not yet on the screen: the frame that draws it may wait on a raster (OF-41: the pane's
+ * remount frame waited 95-273 ms on the GPU's raster while every echo was in the buffer at once). So each key is also
+ * timed to the frame that shows it (helpers/paintTrace.ts): xterm draws its echo in a frame (onRender, the page's
+ * __termpolis_on_render, counted only while the pane is laid out), the page names that span from the keydown in a
+ * Chromium trace of the run, and the compositor's own report of each frame says when the frame carrying it left the
+ * renderer (after any raster its activation waited on) and when the display presented it. Every key must be drawn and
+ * traced to a frame, and the p95 to the frame leaving the renderer has the same bound; one PAINTED line logs per key
+ * the drawn, sent and presented times.
+ *
  * Each run also logs every key as one KEYS line (keyDump below), so a slow key can be read from a CI log: when it was
  * sent, taken and echoed, when Split View was clicked, and the page's long tasks. It only reads clocks the test
  * already handles and a passive long-task observer: no frame loop, no extra timer, and the keys go out as before.
@@ -38,6 +47,8 @@ import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { GPU_STUCK, type Win } from './helpers/gpuStuck'
+import type { TraceEvent } from './helpers/dragTrace'
+import { PAINT_TRACE, keyMeasure, paintedKeys } from './helpers/paintTrace'
 import { makeScratchHome, seedShellHistory, assertScratchHome, psReadLineHistoryPath } from './helpers/shellHistory'
 
 attachRendererLogOnFailure()
@@ -118,6 +129,9 @@ type Echo = {
    *  is the terminal's width then (-1 if unread) and `col` the cursor's column (the text up to the cursor, its wrapped
    *  rows full width, modulo cols): the row has cols - col cells left for the prediction. */
   pred0: { at: number; text: string; cols: number; col: number } | null; pred0Closed: boolean
+  /** Per key, performance.now() in the frame xterm drew its echo in while the pane was laid out (NaN until then); the
+   *  draws subscription's unsubscribe. */
+  drawn: number[]; offDrawn: (() => void) | null
 }
 type EchoWin = Win & {
   __typeEcho?: Echo; __termpolis_terminal_lines?: () => string[]
@@ -127,6 +141,8 @@ type EchoWin = Win & {
   __termpolis_cursor_prefix?: () => string | null
   /** The active terminal's grid (TerminalPane.tsx's readTerminalSize). */
   __termpolis_terminal_size?: () => { cols: number; rows: number } | null
+  /** Each draw of the active terminal (TerminalPane.tsx's onTerminalRender). */
+  __termpolis_on_render?: (cb: (d: { id: string; start: number; end: number; cursorY: number; shown: boolean }) => void) => (() => void) | null
 }
 
 /**
@@ -261,13 +277,38 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     d.stop = () => { for (const o of obs) o.disconnect() }
   })
 
+  // A trace of the burst, for when each key's echo is on the screen (helpers/paintTrace.ts): the page's measures and the
+  // compositor's frame reports only.
+  const trace = await page.context().newCDPSession(page)
+  const traced: TraceEvent[] = []
+  trace.on('Tracing.dataCollected', (e) => { traced.push(...(e.value as unknown as TraceEvent[])) })
+  // Whether the trace lost events (its buffer full): then a key's frame may be missing, which fails the run.
+  const traceDone = new Promise<boolean>((resolve) => trace.once('Tracing.tracingComplete', (e) => resolve(!!(e as { dataLossOccurred?: boolean }).dataLossOccurred)))
+  await trace.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: PAINT_TRACE } } as never)
+  const marker = `tp-echo-${Date.now()}`
+
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
   // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the text up to the
-  // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
-  await page.evaluate((win32) => {
+  // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter). Each draw
+  // of the terminal's cursor row while the pane is laid out stamps the keys the text up to the cursor then holds as
+  // drawn, and names each one's span from its keydown in the trace (keyMeasure).
+  await page.evaluate(([win32, names]) => {
     const w = window as unknown as EchoWin
-    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false }
+    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false, drawn: [], offDrawn: null }
     w.__typeEcho = s
+    s.offDrawn = w.__termpolis_on_render?.((d) => {
+      if (s.done || !d.shown || d.cursorY < d.start || d.cursorY > d.end) return
+      const typed = w.__termpolis_cursor_prefix?.() ?? null
+      if (typed === null) return
+      let seen = 0
+      for (let n = s.keys.length; n > 0; n--) if (typed.endsWith(s.keys.slice(0, n))) { seen = n; break }
+      const now = performance.now()
+      for (let i = 0; i < seen && i < names.length; i++) {
+        if (!Number.isNaN(s.drawn[i])) continue
+        s.drawn[i] = now
+        performance.measure(names[i], { start: s.down[i], end: now })
+      }
+    }) ?? null
     // Passive: the browser hands over the long tasks it times anyway; keyDump reads them back once.
     try {
       s.observer = new PerformanceObserver((list) => { for (const e of list.getEntries()) s.long.push([e.startTime, e.duration]) })
@@ -279,6 +320,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       s.down.push(e.timeStamp)
       s.taken.push(performance.now())
       s.echo.push(Number.NaN)
+      s.drawn.push(Number.NaN)
       s.keys += e.key
     }, true)
     const poll = (): void => {
@@ -304,7 +346,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       setTimeout(poll, 1)
     }
     poll()
-  }, process.platform === 'win32')
+  }, [process.platform === 'win32', [...KEYS].map((_, i) => keyMeasure(marker, i))] as const)
+  expect(await page.evaluate(() => typeof (window as unknown as EchoWin).__typeEcho?.offDrawn),
+    'the terminal\'s draws can be followed').toBe('function')
 
   // The keys are sent on a timer without waiting for the page to take each one, as a person types: a page frozen
   // meanwhile takes them late, and their timeStamps say when they were sent.
@@ -329,12 +373,22 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return s.echo.filter((t) => Number.isNaN(t)).length
   }), { timeout: 60_000, message: 'every key that reached the terminal shows on its line' }).toBe(0)
     .catch(async (err: unknown) => { await keyDump('unechoed'); throw err })
+  // Every echoed key is drawn in a frame while the pane is laid out; one that never is counts as never shown (below).
+  await page.waitForFunction(() => (window as unknown as EchoWin).__typeEcho!.drawn.every((t) => !Number.isNaN(t)), null, { timeout: 10_000 }).catch(() => undefined)
   const r = await page.evaluate(() => {
     const s = (window as unknown as EchoWin).__typeEcho!
     s.done = true
+    s.offDrawn?.()
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
-    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
+    return { down: s.down.slice(), echo: s.echo.slice(), drawn: s.drawn.map((t) => (Number.isNaN(t) ? null : t)), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
+  // The last frames' reports are written once each frame is presented: the trace runs on a while after the last draw.
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  await trace.send('Tracing.end')
+  const dataLoss = await traceDone
+  await trace.detach().catch(() => {})
+  const pk = paintedKeys(traced, marker, r.down.length)
+  console.log(`[typing while the probe is pending] PAINTED ${JSON.stringify({ v: 1, marker, pid: pk.pid, frames: pk.frames, named: pk.named, dataLoss, drawn: pk.drawn, submitted: pk.submitted, painted: pk.painted })}`)
   await keyDump('done')
   const runner = stopRunner?.() ?? null
   {
@@ -417,8 +471,15 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
   const n = lat.length
   const p95 = lat[Math.min(n - 1, Math.ceil(n * 0.95) - 1)]
+  // To the frame that shows it: a key never drawn, or not traced to a frame, counts as never shown.
+  const p95Of = (xs: Array<number | null>): number => {
+    const v = xs.map((x) => x ?? Number.POSITIVE_INFINITY).sort((a, b) => a - b)
+    return v.length ? v[Math.min(v.length - 1, Math.ceil(v.length * 0.95) - 1)] : Number.NaN
+  }
+  const sentP95 = p95Of(pk.submitted)
+  const shownP95 = p95Of(pk.painted)
   const pred = r.pred0 ? `at ${r.pred0.at} cols=${r.pred0.cols} col=${r.pred0.col} ${JSON.stringify(r.pred0.text)}` : 'none'
-  const summary = `samples=${n} of ${KEYS.length} keys sent, p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}, key 0 prediction ${pred}`
+  const summary = `samples=${n} of ${KEYS.length} keys sent, p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}, key 0 prediction ${pred}; to the frame drawn: ${r.drawn.filter((t) => t !== null).length} of ${n} drawn, ${pk.named} traced, p95 to the frame sent=${sentP95.toFixed(1)} ms, presented=${shownP95.toFixed(1)} ms`
   console.log(`[typing while the probe is pending] ${summary}`)
   test.info().annotations.push({ type: 'typing-while-pending', description: summary })
   // At the end of the burst the text up to the cursor is the command typed: 'echo ' and then exactly the keys.
@@ -442,6 +503,11 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   }
   expect(n, `too few keys reached the terminal: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
   expect(p95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
+  // On the screen: every key drawn in a frame, that frame found in a whole trace, and the p95 to it within the bound.
+  expect(dataLoss, 'the trace of the burst lost no events').toBe(false)
+  expect(r.drawn.filter((t) => t === null).length, `every key echoed is drawn while the pane is laid out: ${summary}`).toBe(0)
+  expect(pk.submitted.filter((t) => t === null).length, `every key drawn is traced to the frame that shows it: ${summary}`).toBe(0)
+  expect(sentP95, `p95 keystroke to the frame that shows it over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
 })
 
 /**

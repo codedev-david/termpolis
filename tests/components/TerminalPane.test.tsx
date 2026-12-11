@@ -648,6 +648,59 @@ describe('TerminalPane', () => {
       })
     })
 
+    describe('__termpolis_on_render', () => {
+      type Drawn = { id: string; start: number; end: number; cursorY: number; shown: boolean }
+      const onRender = (cb: (d: Drawn) => void, id?: string): (() => void) | null | 'HOOK-MISSING' => {
+        const sub = (window as unknown as { __termpolis_on_render?: (cb: (d: Drawn) => void, id?: string) => (() => void) | null }).__termpolis_on_render
+        return sub ? sub(cb, id) : 'HOOK-MISSING'
+      }
+      const active = mocks.mockTerminal.buffer.active as unknown as { cursorY: number }
+      const term = mocks.mockTerminal as unknown as { onRender?: unknown; element?: unknown }
+      const had = 'element' in term
+      const element = term.element
+      afterEach(() => { active.cursorY = 0; delete term.onRender; if (had) term.element = element; else delete term.element })
+
+      it('is installed in the one guarded block the cursor hooks are', () => {
+        const src = readFileSync(`${__dirname}/../../src/renderer/src/components/TerminalPane/TerminalPane.tsx`, 'utf8')
+        expect(src.split('.__termpolis_on_render = ').length - 1).toBe(1)
+        const blockOf = (name: string): string => {
+          const at = src.indexOf(`.${name} = `)
+          return src.slice(src.lastIndexOf('\nif (', at), src.indexOf('\n}', at))
+        }
+        expect(blockOf('__termpolis_on_render')).toBe(blockOf('__termpolis_cursor_line'))
+      })
+
+      it('passes each draw of the terminal with its rows, the cursor row and whether it is laid out at that draw, until unsubscribed', () => {
+        let fire: ((rows: { start: number; end: number }) => void) | undefined
+        const dispose = vi.fn()
+        term.onRender = vi.fn((cb: (rows: { start: number; end: number }) => void) => { fire = cb; return { dispose } })
+        mountPane()
+        const seen: Drawn[] = []
+        const off = onRender((d) => seen.push(d))
+        expect(typeof off).toBe('function')
+        let rects: object[] = [{}]
+        term.element = { getClientRects: () => rects }
+        active.cursorY = 3
+        fire!({ start: 2, end: 5 })
+        active.cursorY = 4
+        rects = []
+        fire!({ start: 4, end: 4 })
+        delete term.element
+        fire!({ start: 4, end: 4 })
+        expect(seen).toEqual([{ id: 'term-1', start: 2, end: 5, cursorY: 3, shown: true }, { id: 'term-1', start: 4, end: 4, cursorY: 4, shown: false }, { id: 'term-1', start: 4, end: 4, cursorY: 4, shown: false }])
+        expect(dispose).not.toHaveBeenCalled()
+        ;(off as () => void)()
+        expect(dispose).toHaveBeenCalledTimes(1)
+      })
+
+      it('is null with no terminal, and subscribes to nothing then', () => {
+        term.onRender = vi.fn(() => ({ dispose: vi.fn() }))
+        mountPane()
+        expect(onRender(() => {}, 'no-such-terminal')).toBeNull()
+        expect(term.onRender).not.toHaveBeenCalled()
+      })
+    })
+
     describe('__termpolis_terminal_lines', () => {
       const terminalLines = (id?: string): string[] | string =>
         (window as unknown as { __termpolis_terminal_lines?: (id?: string) => string[] }).__termpolis_terminal_lines?.(id) ?? 'HOOK-MISSING'
