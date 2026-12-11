@@ -31,11 +31,26 @@ import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { of24LoadWanted, startOf24Load, type Of24Load } from './helpers/of24load'
 import { quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceLine, QUIESCE_TARGET, SETTLE_WAIT_MS, type WorkerSample } from './helpers/of24quiesce'
 
 attachRendererLogOnFailure()
 
 let app: ElectronApplication
+
+// OF24-E2 (instrument branch only, never for main): CONFIRM-LOAD's sustained outside load (2 busy loops) beside test 5,
+// started before it (so before the quiesce's settle wait) and stopped after it. With the quiesce on, a 3-core runner
+// must still fail: Q1 times out and the 30% fallback asserts the unfiltered p95.
+let busyLoad: Of24Load | null = null
+// eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+test.beforeEach(async ({}, testInfo) => {
+  busyLoad = null
+  if (testInfo.title.startsWith('5. ') && of24LoadWanted()) busyLoad = startOf24Load(2)
+})
+test.afterEach(() => {
+  busyLoad?.stop()
+  busyLoad = null
+})
 let page: Page
 let userDataDir: string
 let project: string
