@@ -45,6 +45,13 @@
  * Before the app quits, the spec prints the app's launch warm-up line (OF-25: the models load once the launch has settled
  * and typing pauses, src/main/launchWarmup.ts) from the app log in its profile, waiting for it at most WARMUP_WAIT_MS
  * from launch, so a CI log shows when the warm-up finished on that runner. It asserts nothing about it.
+ *
+ * OF41-A0 (diag, never lands; LEAD ruling 2026-12-11): rules macOS App Nap and window occlusion in or out as the cause
+ * of the start-of-typing hold. App Nap is off from launch (a test-only powerSaveBlocker 'prevent-app-suspension'), the
+ * window is shown and focused (macOS: the app activated) before key 0, and one A0 line logs, before and after that,
+ * at key 0 and at the first draw after it: the page's visibilityState and hasFocus, and main's isVisible, isFocused,
+ * whether any window is focused (the app active) and app.isHidden; with every visibilitychange, focus and blur the page
+ * saw and every window and app activation event main saw since launch, with times (epoch ms). It asserts nothing.
  */
 import fs from 'fs'
 import path from 'path'
@@ -92,7 +99,46 @@ test.beforeAll(async () => {
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
+  // OF41-A0: App Nap off from launch; main records the window's and the app's activation events from here on, and the
+  // page its visibilitychange, focus and blur events.
+  a0Blocker = await app.evaluate(({ app: eapp, BrowserWindow, powerSaveBlocker }) => {
+    const clock = (): number => performance.timeOrigin + performance.now()
+    const id = powerSaveBlocker.start('prevent-app-suspension')
+    const ev: [number, string][] = []
+    ;(globalThis as unknown as { __of41a0?: A0Main }).__of41a0 = { ev, key0: null, samples: [], ticks: 0, maxGap: 0, stop: () => {} }
+    type On = { on: (n: string, f: () => void) => void }
+    const w = BrowserWindow.getAllWindows()[0] as unknown as On | undefined
+    for (const n of ['show', 'hide', 'focus', 'blur', 'minimize', 'restore']) w?.on(n, () => ev.push([clock(), `win:${n}`]))
+    for (const n of ['did-become-active', 'did-resign-active', 'browser-window-focus', 'browser-window-blur']) (eapp as unknown as On).on(n, () => ev.push([clock(), `app:${n}`]))
+    return { id, started: powerSaveBlocker.isStarted(id), at: clock(), windows: BrowserWindow.getAllWindows().length }
+  })
+  await page.evaluate(() => {
+    const clock = (): number => performance.timeOrigin + performance.now()
+    const a: A0Page = { ev: [], key0: null, frame: null, off: null }
+    ;(window as unknown as { __of41a0p?: A0Page }).__of41a0p = a
+    document.addEventListener('visibilitychange', () => a.ev.push([clock(), `vis:${document.visibilityState}`]))
+    window.addEventListener('focus', () => a.ev.push([clock(), 'focus']))
+    window.addEventListener('blur', () => a.ev.push([clock(), 'blur']))
+    a.ev.push([clock(), `start vis:${document.visibilityState} hasFocus:${document.hasFocus()}`])
+  })
 })
+
+/** OF41-A0: main's record. A snapshot is [epoch ms, isVisible, isFocused, a window focused (app active), app.isHidden]. */
+type A0Snap = [number, boolean, boolean, boolean, boolean | null]
+type A0Main = { ev: [number, string][]; key0: A0Snap | null; samples: A0Snap[]; ticks: number; maxGap: number; stop: () => void }
+/** OF41-A0: the page's record. A snapshot is [epoch ms, visibilityState, hasFocus]. */
+type A0Page = { ev: [number, string][]; key0: [number, string, boolean] | null; frame: [number, string, boolean] | null; off: (() => void) | null }
+let a0Blocker: { id: number; started: boolean; at: number; windows: number } | null = null
+
+/** OF41-A0: the window's and the app's state as main sees it, then the page's, each with its time (epoch ms). */
+async function a0State(): Promise<{ main: { t: number; visible: boolean; focused: boolean; minimized: boolean; active: boolean; hidden: boolean | null }; page: { t: number; vis: string; hasFocus: boolean } }> {
+  const main = await app.evaluate(({ app: eapp, BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0]
+    return { t: performance.timeOrigin + performance.now(), visible: w.isVisible(), focused: w.isFocused(), minimized: w.isMinimized(), active: BrowserWindow.getFocusedWindow() !== null, hidden: process.platform === 'darwin' ? eapp.isHidden() : null }
+  })
+  const pg = await page.evaluate(() => ({ t: performance.timeOrigin + performance.now(), vis: document.visibilityState as string, hasFocus: document.hasFocus() }))
+  return { main, page: pg }
+}
 
 /** How long after launch the spec waits for the warm-up line: its cap (WARM_MAX_WAIT_MS, 60 s) plus the steps' run. */
 const WARMUP_WAIT_MS = 90_000
@@ -283,6 +329,59 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     d.stop = () => { for (const o of obs) o.disconnect() }
   })
 
+  // OF41-A0: the state before; the window shown and focused (macOS: the app activated, stealing focus); the state once
+  // the window is key, waited for at most 5 s (logged, never asserted); the terminal's textarea focused again. Then main
+  // snapshots at the first letter it is sent (key 0) and every 20 ms while a value changes (its timer's ticks and largest
+  // gap counted), and the page at key 0's keydown and at the first draw after it.
+  const a0Pre = await a0State()
+  await app.evaluate(({ app: eapp, BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0]
+    w.show()
+    if (process.platform === 'darwin') eapp.focus({ steal: true })
+    w.focus()
+  })
+  const a0FocusFrom = Date.now()
+  let a0FocusOk = false
+  while (Date.now() - a0FocusFrom < 5000) {
+    const st = await a0State()
+    if (st.main.focused && st.page.hasFocus && st.page.vis === 'visible') { a0FocusOk = true; break }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  const a0FocusMs = Date.now() - a0FocusFrom
+  await page.locator('.xterm-helper-textarea').first().focus()
+  const a0Post = await a0State()
+  await app.evaluate(({ app: eapp, ipcMain, BrowserWindow }) => {
+    const a = (globalThis as unknown as { __of41a0: A0Main }).__of41a0
+    const clock = (): number => performance.timeOrigin + performance.now()
+    const snap = (): A0Snap => {
+      const w = BrowserWindow.getAllWindows()[0]
+      return [clock(), w.isVisible(), w.isFocused(), BrowserWindow.getFocusedWindow() !== null, process.platform === 'darwin' ? eapp.isHidden() : null]
+    }
+    const onWrite = (_e: unknown, p: { data?: unknown }): void => { if (!a.key0 && typeof p?.data === 'string' && /^[a-z]$/.test(p.data)) a.key0 = snap() }
+    ipcMain.on('terminal:write', onWrite)
+    let last = snap()
+    a.samples.push(last)
+    const timer = setInterval(() => {
+      const s = snap()
+      a.ticks++
+      a.maxGap = Math.max(a.maxGap, s[0] - last[0])
+      if (JSON.stringify(s.slice(1)) !== JSON.stringify(a.samples[a.samples.length - 1].slice(1))) a.samples.push(s)
+      last = s
+    }, 20)
+    a.stop = () => { clearInterval(timer); ipcMain.removeListener('terminal:write', onWrite) }
+  })
+  await page.evaluate(() => {
+    const w = window as unknown as EchoWin
+    // A page reloaded since launch has lost its record: a fresh one says so in its first event.
+    const g = window as unknown as { __of41a0p?: A0Page }
+    const a = g.__of41a0p ?? (g.__of41a0p = { ev: [[performance.timeOrigin + performance.now(), 'record lost: page reloaded since launch']], key0: null, frame: null, off: null })
+    const snap = (): [number, string, boolean] => [performance.timeOrigin + performance.now(), document.visibilityState, document.hasFocus()]
+    window.addEventListener('keydown', (e) => {
+      if (!a.key0 && /^[a-z]$/.test(e.key) && e.target instanceof Element && e.target.closest('.xterm')) a.key0 = snap()
+    }, true)
+    a.off = w.__termpolis_on_render?.((d) => { if (a.key0 && !a.frame && d.shown) a.frame = snap() }) ?? null
+  })
+
   // A trace of the burst, for when each key's echo is on the screen (helpers/paintTrace.ts): the page's measures and the
   // compositor's frame reports only.
   const trace = await page.context().newCDPSession(page)
@@ -418,6 +517,20 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     fs.mkdirSync(path.dirname(f), { recursive: true })
     fs.writeFileSync(f, JSON.stringify({ v: 1, marker, dataLoss, categories: PAINT_TRACE, events: traced }))
     console.log(`[typing while the probe is pending] TRACE ${JSON.stringify({ v: 1, file: path.relative(process.cwd(), f), events: traced.length, dataLoss })}`)
+  }
+  {
+    // OF41-A0: the line (epoch ms throughout).
+    const m = await app.evaluate(() => {
+      const a = (globalThis as unknown as { __of41a0: A0Main }).__of41a0
+      a.stop()
+      return { ev: a.ev, key0: a.key0, samples: a.samples, ticks: a.ticks, maxGap: Math.round(a.maxGap * 10) / 10 }
+    })
+    const p = await page.evaluate(() => {
+      const a = (window as unknown as { __of41a0p?: A0Page }).__of41a0p
+      a?.off?.()
+      return a ? { ev: a.ev, key0: a.key0, frame: a.frame } : { ev: [[0, 'no page record']] as [number, string][], key0: null, frame: null }
+    })
+    console.log(`[typing while the probe is pending] A0 ${JSON.stringify({ v: 1, blocker: a0Blocker, pre: a0Pre, post: a0Post, focusOk: a0FocusOk, focusMs: a0FocusMs, key0Page: p.key0, framePage: p.frame, key0Main: m.key0, mainSamples: m.samples, mainTicks: m.ticks, mainMaxGapMs: m.maxGap, mainEvents: m.ev, pageEvents: p.ev })}`)
   }
   const pk = paintedKeys(traced, marker, r.down.length)
   let instrEv: Array<number | null> = []
