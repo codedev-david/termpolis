@@ -24,7 +24,6 @@ import {
   KILL_SWITCH_ENV,
   createTypingTrace,
   openLoopDelay,
-  openEluReader,
   observeGc,
   startTypingTrace,
   stopTypingTrace,
@@ -122,7 +121,7 @@ interface Rig {
   clock: FakeClock
   loop: FakeLoop
   lines: string[]
-  calls: { elu: number; freemem: number; rss: number; heap: number }
+  calls: { freemem: number; rss: number; heap: number }
   emitGc: (kind: GcKind, ms: number) => void
   gcStops: { n: number }
   trace: ReturnType<typeof createTypingTrace>
@@ -132,7 +131,7 @@ function rig(over: Partial<TypingTraceDeps> = {}): Rig {
   const clock = new FakeClock()
   const loop = new FakeLoop(clock)
   const lines: string[] = []
-  const calls = { elu: 0, freemem: 0, rss: 0, heap: 0 }
+  const calls = { freemem: 0, rss: 0, heap: 0 }
   const gcStops = { n: 0 }
   let gcCb: ((kind: GcKind, ms: number) => void) | null = null
   const trace = createTypingTrace({
@@ -142,7 +141,6 @@ function rig(over: Partial<TypingTraceDeps> = {}): Rig {
     setInterval: clock.setInterval,
     clearInterval: clock.clearInterval,
     openLoopDelay: () => loop,
-    readElu: () => { calls.elu++; return { idle: clock.idle, active: clock.active } },
     observeGc: (cb) => { gcCb = cb; return () => { gcStops.n++ } },
     freemem: () => { calls.freemem++; return 3 * 1024 * 1024 * 1024 },
     rss: () => { calls.rss++; return 900 * 1024 * 1024 },
@@ -200,15 +198,25 @@ describe('typingTrace: loop delay', () => {
     expect(minute.over250).toBe(1)
   })
 
-  it('reports ELU as the busy share of each window', () => {
-    const r = rig()
-    r.trace.start()
-    r.clock.advance(2_500)
-    r.clock.block(2_500) // half of the 5 s window is spent running
-    r.clock.advance(1) // let the overdue sampler fire (late) at the end of the block
-    expect(r.trace.snapshot().elu).toBeCloseTo(0.5, 1)
-    r.clock.advance(5_000)
-    expect(r.trace.snapshot().elu).toBeLessThan(0.1)
+  it('OF-31: carries no event-loop utilization (it read 0 in every Electron process): no elu in the snapshot or the minute line, and no reading taken', () => {
+    const spy = vi.spyOn(performance, 'eventLoopUtilization')
+    try {
+      const r = rig()
+      r.trace.start()
+      const write = r.trace.traceTerminalWrite((_e: unknown, _p: unknown) => undefined)
+      write({}, { id: 't1', data: 'q', t: r.clock.wall() - 4 })
+      r.trace.noteTerminalOutput('t1')
+      r.clock.advance(2_500)
+      r.clock.block(2_500)
+      r.clock.advance(60_000)
+      expect('elu' in r.trace.snapshot()).toBe(false)
+      expect(r.lines.length).toBeGreaterThan(0)
+      for (const line of r.lines) expect(line).not.toMatch(/\belu=/)
+      r.trace.stop()
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 
@@ -218,11 +226,9 @@ describe('typingTrace: the sampler stays cheap', () => {
     const r = rig()
     r.trace.start()
     const timers = r.clock.timerCount
-    expect(r.calls.elu).toBe(1) // the baseline reading taken at start
     r.clock.advance(60_000)
     expect(r.loop.reads).toBe(12) // 1 histogram read per sample
     expect(r.loop.resets).toBe(12)
-    expect(r.calls.elu).toBe(1 + 12) // one reading per window
     expect(r.calls.freemem).toBe(6) // once per 10 s
     expect(r.calls.rss).toBe(6)
     expect(r.calls.heap).toBe(6)
@@ -242,8 +248,8 @@ describe('typingTrace: the sampler stays cheap', () => {
   it('does no sensor work per event: 10,000 writes and outputs read nothing', () => {
     const r = rig()
     r.trace.start()
-    const base = { ...r.calls } // start() takes one baseline ELU reading and nothing else
-    expect(base).toEqual({ elu: 1, freemem: 0, rss: 0, heap: 0 })
+    const base = { ...r.calls } // start() reads no sensor
+    expect(base).toEqual({ freemem: 0, rss: 0, heap: 0 })
     const write = r.trace.traceTerminalWrite((_e: unknown, _p: unknown) => undefined)
     for (let i = 0; i < 10_000; i++) {
       write({}, { id: 't1', data: 'a', t: r.clock.wall() - 2 })
@@ -340,7 +346,6 @@ describe('typingTrace: the feedback-loop check (v1.25.16)', () => {
     const windowsDuringStorm = r.loop.reads - readsBefore
     expect(windowsDuringStorm).toBeGreaterThanOrEqual(100)
     expect(r.loop.reads).toBe(r.loop.resets)
-    expect(r.calls.elu).toBe(r.loop.reads + 1) // one reading per window, plus the baseline at start
     expect(r.clock.timerCount).toBe(timersBefore)
     // Every sensor is read at its own fixed cadence, whatever the loop did: a stall buys no extra read.
     const ticks = r.loop.reads
@@ -683,7 +688,7 @@ describe('typingTrace: fails open and can be switched off', () => {
 
   it('survives every sensor throwing', () => {
     const boom = (): never => { throw new Error('sensor') }
-    const r = rig({ openLoopDelay: boom, readElu: boom, observeGc: boom, freemem: boom, rss: boom, heap: boom, log: boom })
+    const r = rig({ openLoopDelay: boom, observeGc: boom, freemem: boom, rss: boom, heap: boom, log: boom })
     expect(() => {
       r.trace.start()
       const write = r.trace.traceTerminalWrite((_e: unknown, _p: unknown) => undefined)
@@ -692,7 +697,6 @@ describe('typingTrace: fails open and can be switched off', () => {
     }).not.toThrow()
     const s = r.trace.snapshot()
     expect(s.memory).toBeNull()
-    expect(s.elu).toBeNull()
   })
 
   it('survives a histogram that throws on read', () => {
@@ -800,15 +804,6 @@ describe('typingTrace: the real Node adapters', () => {
 
   it('returns null when the histogram cannot be opened', () => {
     expect(openLoopDelay({ monitorEventLoopDelay: () => { throw new Error('no') } } as never)).toBeNull()
-  })
-
-  it('reads ELU as one absolute sample, or null when unavailable', () => {
-    const ph = { performance: { eventLoopUtilization: vi.fn(() => ({ idle: 10, active: 5, utilization: 0.33 })) } }
-    const read = openEluReader(ph as never)
-    expect(read()).toEqual({ idle: 10, active: 5 })
-    expect(ph.performance.eventLoopUtilization).toHaveBeenCalledTimes(1)
-    const broken = openEluReader({ performance: {} } as never)
-    expect(broken()).toBeNull()
   })
 
   it('maps GC kinds from entry.detail, falls back to the old entry.kind, and ignores unknown kinds', () => {
@@ -952,19 +947,6 @@ describe('typingTrace: the defaults and the edges', () => {
     r.emitGc('incremental', 9)
     r.emitGc('incremental', 3)
     expect(r.trace.snapshot().gc).toMatchObject({ majorCount: 2, majorMaxMs: 80, incrementalCount: 2, incrementalMaxMs: 9 })
-  })
-
-  it('ELU stays unknown until two readings exist, and when no time passed between them', () => {
-    let calls = 0
-    const readings: Array<{ idle: number; active: number } | null> = [null, { idle: 100, active: 50 }, { idle: 100, active: 50 }, { idle: 200, active: 150 }]
-    const r = rig({ readElu: () => readings[Math.min(calls++, readings.length - 1)] })
-    r.trace.start() // reading 0: null, so there is no baseline
-    r.clock.advance(5_000) // reading 1: becomes the baseline
-    expect(r.trace.snapshot().elu).toBeNull()
-    r.clock.advance(5_000) // reading 2: identical to the baseline, so no time elapsed
-    expect(r.trace.snapshot().elu).toBeNull()
-    r.clock.advance(5_000) // reading 3: 100 busy over 200 elapsed
-    expect(r.trace.snapshot().elu).toBe(0.5)
   })
 
   it('handlers with the same total time are listed by how often they ran', () => {

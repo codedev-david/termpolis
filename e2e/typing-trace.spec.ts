@@ -32,7 +32,6 @@ interface Typing {
   started: boolean
   uptimeMs: number
   loopDelay: { last: { count: number; max: number } | null; minute: { windows: number; max: number; over250: number; over1000: number } | null }
-  elu: number | null
   t1: { n: number; max: number }
   t2: { n: number; max: number }
   ipc: Record<string, { count: number; msSum: number; msMax: number }>
@@ -123,7 +122,7 @@ test.describe.serial('Typing trace in the real app', () => {
     expect(t.loopDelay.last).not.toBeNull()
     expect(t.loopDelay.last!.count).toBeGreaterThan(0)
     expect(t.memory!.rssMB).toBeGreaterThan(50) // an Electron main process is well past 50 MB
-    expect(t.elu === null || (t.elu >= 0 && t.elu <= 1)).toBe(true)
+    expect('elu' in t).toBe(false) // OF-31: the field is gone, not null
     // 1.54.5 merge, seam 3: the memory passes' counters and the brain's host mode ride in the same record (numbers only).
     const extra = (t as unknown as { extra?: { passes?: { v?: number }; memoryHost?: { mode?: number; hosted?: boolean; onMain?: boolean } } }).extra
     expect(extra?.passes?.v).toBe(1)

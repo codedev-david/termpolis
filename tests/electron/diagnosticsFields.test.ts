@@ -23,7 +23,7 @@ describe('collectDiagnostics: the typing block', () => {
     expect(d.typing).toBeDefined()
     const t = d.typing!
     expect(Object.keys(t).sort()).toEqual(
-      ['elu', 'enabled', 'extra', 'gc', 'ipc', 'loopDelay', 'memory', 'sampler', 't1', 't2', 'started', 'uptimeMs'].sort(),
+      ['enabled', 'extra', 'gc', 'ipc', 'loopDelay', 'memory', 'sampler', 't1', 't2', 'started', 'uptimeMs'].sort(),
     )
     expect(Object.keys(t.loopDelay).sort()).toEqual(['idleFloorMs', 'last', 'minute', 'net'])
     expect(Object.keys(t.gc).sort()).toEqual(['incrementalCount', 'incrementalMaxMs', 'majorCount', 'majorMaxMs', 'minorCount'])
