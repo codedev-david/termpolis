@@ -753,6 +753,164 @@ describe('watchdog: a block right after a sample (OF-40, the reset drops one tic
   })
 })
 
+// OF-40b: a block that ENDS after the sample is due is read by the sample before the histogram records it, whenever any
+// other JS timer fell due first (Node runs every expired JS timer, the sample included, before libuv reaches the
+// histogram's own timer). The read then resets the histogram and the block is gone; the sampler's lateness sees only
+// the part after its due time. Real histogram, real timers; three windows of 1 s, each with one 300 ms block that
+// starts 250 ms before the sample is due (lateness ~50 ms, under the 100 ms bar). Default thresholds otherwise.
+describe('watchdog: a block that ends after the sample is due (OF-40b, read before the histogram records)', () => {
+  const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+  const hold = (ms: number): void => { const until = Date.now() + ms; while (Date.now() < until) { /* hold the thread */ } }
+
+  const threeSlowWindows = async (companionInLast: boolean): Promise<{ shed: boolean; delays: number[] }> => {
+    let sample: (() => void) | null = null
+    const registry = createShedRegistry()
+    const handle = startLoopGovernor({
+      env: {},
+      registry,
+      log: () => undefined,
+      config: { sampleMs: 1000 },
+      setInterval: (fn) => { sample = fn; return {} },
+      clearInterval: () => undefined,
+      createHistogram: (res) => monitorEventLoopDelay({ resolution: res }),
+    })
+    const delays: number[] = []
+    try {
+      await pause(50)
+      await new Promise<void>((resolve) => setTimeout(() => { sample!(); resolve() }, 0))
+      for (let w = 0; w < 3; w++) {
+        const companion = companionInLast && w === 2
+        await new Promise<void>((resolve) => {
+          // Both armed at the window's start, as the real sampler's interval is: the sample is due at +1000 ms.
+          setTimeout(() => { sample!(); resolve() }, 1000)
+          setTimeout(() => {
+            if (companion) setTimeout(() => undefined, 1) // any short JS timer that falls due during the block
+            hold(300) // 750 -> 1050 ms: ends 50 ms after the sample is due
+          }, 750)
+        })
+        // a late sample decides once the histogram has recorded again (a few ms); wait for that decision
+        for (let i = 0; i < 500 && handle.snapshot().samples < w + 2; i++) await pause(1)
+        expect(handle.snapshot().samples).toBe(w + 2)
+        delays.push(handle.snapshot().lastDelayMs ?? -1)
+      }
+      return { shed: handle.snapshot().shed, delays }
+    } finally { handle.stop() }
+  }
+
+  it('CONTROL: three slow windows enter SHED when no other timer falls due during the last block', async () => {
+    const r = await threeSlowWindows(false)
+    expect(r.delays.every((d) => d > DEFAULT_GOVERNOR_CONFIG.enterDelayMs), JSON.stringify(r.delays)).toBe(true)
+    expect(r.shed).toBe(true)
+  }, 15_000)
+
+  it('the same three windows enter SHED when another timer falls due during the last block', async () => {
+    const r = await threeSlowWindows(true)
+    expect(r.delays[2], JSON.stringify(r.delays)).toBeGreaterThan(DEFAULT_GOVERNOR_CONFIG.enterDelayMs)
+    expect(r.shed).toBe(true)
+  }, 15_000)
+})
+
+describe('watchdog: a late sample waits for the histogram to record before it reads (OF-40b)', () => {
+  // A histogram WITH a count and fake watch timers: the poll, the clock and the count are all driven by hand.
+  const counted = () => {
+    let now = 1_000_000
+    const polls: Array<() => void> = []
+    const hist = { count: 0, value: 0, enable: vi.fn(), disable: vi.fn(), reset: vi.fn(), percentile: vi.fn((_p: number) => hist.value * 1e6) }
+    let tick: (() => void) | undefined
+    const registry = createShedRegistry()
+    const handle = startLoopGovernor({
+      env: {}, registry, log: () => undefined, platform: 'linux',
+      config: { idleFloorMs: 0, enterSamples: 1 },
+      createHistogram: () => hist,
+      setInterval: (fn) => { tick = fn; return {} },
+      clearInterval: () => undefined,
+      setTimeout: (fn) => { polls.push(fn); return polls.length },
+      clearTimeout: () => undefined,
+      now: () => now,
+    })
+    const poll = (): void => { const fn = polls.shift(); fn?.() }
+    return { hist, registry, handle, poll, polls, tick: (dtMs: number) => { now += dtMs; tick!() }, advance: (ms: number) => { now += ms } }
+  }
+
+  it('reads what the histogram records AFTER the late tick, not what it held at the tick', () => {
+    const r = counted()
+    r.hist.value = 10 // what the histogram holds when the late tick runs: the block is not recorded yet
+    r.tick(2000 + 50) // 50 ms late: under the 100 ms bar on its own
+    expect(r.hist.percentile).not.toHaveBeenCalled() // not read yet
+    expect(r.handle.snapshot().samples).toBe(0)
+    r.poll() // the histogram has not recorded: keep waiting
+    expect(r.handle.snapshot().samples).toBe(0)
+    r.hist.value = 300; r.hist.count++ // its own timer runs and records the block
+    r.poll()
+    expect(r.hist.percentile).toHaveBeenCalledTimes(1)
+    expect(r.hist.reset).toHaveBeenCalledTimes(1)
+    expect(r.handle.snapshot().lastDelayMs).toBe(300)
+    expect(r.registry.isShed()).toBe(true)
+  })
+
+  it('CONTROL: an on-time tick reads at once, with the same histogram', () => {
+    const r = counted()
+    r.hist.value = 300
+    r.tick(2000)
+    expect(r.hist.percentile).toHaveBeenCalledTimes(1)
+    expect(r.handle.snapshot().lastDelayMs).toBe(300)
+  })
+
+  it('a block during the wait counts in this sample (its poll gap), once', () => {
+    const r = counted()
+    r.tick(2000 + 50)
+    r.advance(250); r.poll() // a 250 ms gap before the first poll
+    r.hist.count++; r.poll()
+    expect(r.handle.snapshot().lastDelayMs).toBe(250)
+    r.hist.count++ // the post-reset watch sees the histogram record at once
+    r.poll()
+    r.tick(2000 - 250) // on time: 2 s after the late tick (the 250 ms went by during the wait)
+    expect(r.handle.snapshot().samples).toBe(2)
+    expect(r.handle.snapshot().lastDelayMs).toBe(0)
+  })
+
+  it('a histogram that never records is read after the watch gives up (20 polls and 100 ms)', () => {
+    const r = counted()
+    r.hist.value = 120
+    r.tick(2000 + 50)
+    for (let i = 0; i < 19; i++) { r.advance(10); r.poll() }
+    expect(r.handle.snapshot().samples).toBe(0)
+    r.advance(10); r.poll()
+    expect(r.handle.snapshot().samples).toBe(1)
+    expect(r.handle.snapshot().lastDelayMs).toBe(120)
+  })
+
+  it('the next tick decides a wait that is still open first, then its own', () => {
+    const r = counted()
+    r.hist.value = 150
+    r.tick(2000 + 50)
+    expect(r.handle.snapshot().samples).toBe(0)
+    r.tick(2000) // on time: the open one is read now, then this one
+    expect(r.handle.snapshot().samples).toBe(2)
+    expect(r.hist.percentile).toHaveBeenCalledTimes(2)
+    expect(r.hist.reset).toHaveBeenCalledTimes(2)
+  })
+
+  it('stop() during the wait: the wait never reads, and nothing is decided', () => {
+    const r = counted()
+    r.hist.value = 300
+    r.tick(2000 + 50)
+    r.handle.stop()
+    r.hist.count++
+    while (r.polls.length > 0) r.poll()
+    expect(r.hist.percentile).not.toHaveBeenCalled()
+    expect(r.handle.snapshot().samples).toBe(0)
+    expect(r.registry.isShed()).toBe(false)
+  })
+
+  it('a histogram without a count reads a late tick at once (the fakes above, and any histogram that has none)', () => {
+    const r = rig()
+    r.sample(SLOW, 2000 + 50)
+    expect(r.hist.percentile).toHaveBeenCalledTimes(1)
+    expect(r.handle.snapshot().samples).toBe(1)
+  })
+})
+
 describe('watchdog: logging', () => {
   it('a single suppressed transition is reported in the singular on the next line that is allowed', () => {
     const r = rig({ config: { enterSamples: 1, leaveHoldMs: 2000, logMaxPerWindow: 2, logWindowMs: 10_000 } })
