@@ -34,7 +34,7 @@ export type CpuRow = { t: number; p: { k: string; c: number }[]; e?: number[] }
 export type WorkerSample = [number, number]
 export type OutsideSample = { start: number; t: number; outside: number }
 /** One process in a ps sample: its parent and its CPU time so far (with -S, its exited children's too), in microseconds. */
-export type PsProc = { pid: number; ppid: number; us: number }
+export type PsProc = { pid: number; ppid: number; us: number; cmd?: string }
 export type PsSample = { t: number; procs: PsProc[] }
 /** The app's CPU outside getAppMetrics, cumulative microseconds: the whole tree under the app, and its non-Electron part. */
 export type AppTree = { whole: WorkerSample[]; outsideElectron: WorkerSample[] }
@@ -51,10 +51,10 @@ export function psTimeUs(s: string): number {
   return Math.round((Number(m[1] ?? 0) * 86_400 + sec) * 1e6)
 }
 
-/** `ps -S -A -o pid=,ppid=,time=` output as processes; a line that does not read as one is left out. */
+/** `ps -S -A -o pid=,ppid=,time=[,comm=]` output as processes; a line that does not read as one is left out. */
 export function parsePs(out: string): PsProc[] {
-  return out.split('\n').map((l) => l.trim().split(/\s+/)).filter((f) => f.length === 3)
-    .map(([a, b, c]) => ({ pid: Number(a), ppid: Number(b), us: psTimeUs(c) }))
+  return out.split('\n').map((l) => l.trim().split(/\s+/)).filter((f) => f.length >= 3)
+    .map(([a, b, c, ...rest]) => ({ pid: Number(a), ppid: Number(b), us: psTimeUs(c), ...(rest.length ? { cmd: rest.join(' ') } : {}) }))
     .filter((q) => Number.isInteger(q.pid) && q.pid > 0 && Number.isInteger(q.ppid) && Number.isFinite(q.us))
 }
 
@@ -186,8 +186,13 @@ export type Judgement = {
 }
 
 /** The keys pressed during the compiles (keydown at epoch ms D, echo latency ms) against the outside-load series. */
+/** Whether a key pressed at D falls in a sample window whose outside load is over the threshold. */
+export function setAsideAt(D: number, series: OutsideSample[]): boolean {
+  return series.some((s) => D > s.start && D <= s.t && s.outside > QUIESCE_THRESHOLD)
+}
+
 export function judgeKeys(keys: { D: number; ms: number }[], series: OutsideSample[]): Judgement {
-  const spike = (D: number): boolean => series.some((s) => D > s.start && D <= s.t && s.outside > QUIESCE_THRESHOLD)
+  const spike = (D: number): boolean => setAsideAt(D, series)
   const counted = keys.filter((k) => !spike(k.D)).map((k) => k.ms)
   const setAside = keys.length - counted.length
   const share = keys.length ? setAside / keys.length : 0
@@ -220,4 +225,40 @@ export function quiesceLine(j: Judgement, q1: { settled: string }): string {
   return `[typing while compiling, quiesce] on: threshold ${QUIESCE_THRESHOLD}% outside load; ${j.setAside} of ${j.total} keys set aside (${(100 * j.share).toFixed(1)}%); ` +
     `counted ${j.counted} p95 ${j.countedP95.toFixed(1)} ms; unfiltered p95 ${j.unfilteredP95.toFixed(1)} ms; ` +
     `fallback ${j.fallback ? `yes (${why})` : 'no'}; asserted ${j.fallback ? 'unfiltered' : 'counted'} p95 ${j.asserted.toFixed(1)} ms; Q1 ${q1.settled}`
+}
+
+/**
+ * Diagnosis only, never asserted (LEAD 12-11, after E1): in the windows whose outside load was over the threshold, the
+ * worker's CPU and the processes outside the app and the worker that used the most CPU, by name, in % of one core
+ * averaged over the ps intervals that overlap those windows.
+ */
+export function spikeReport(
+  series: OutsideSample[], worker: WorkerSample[], samples: PsSample[], appRoots: number[], workerPid: number, top = 5
+): { windows: number; of: number; meanOutside: number; workerPct: number; procs: { name: string; pct: number }[] } {
+  const hot = series.filter((s) => s.outside > QUIESCE_THRESHOLD)
+  const hotMs = hot.reduce((a, s) => a + (s.t - s.start), 0)
+  const meanOutside = hotMs ? hot.reduce((a, s) => a + s.outside * (s.t - s.start), 0) / hotMs : 0
+  const workerPct = hotMs ? hot.reduce((a, s) => a + (workerAt(worker, s.t) - workerAt(worker, s.start)), 0) / hotMs / 10 : 0
+  const byName = new Map<string, number>()
+  let spanMs = 0
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1]
+    const b = samples[i]
+    if (!hot.some((s) => s.start < b.t && s.t > a.t)) continue
+    spanMs += b.t - a.t
+    const skip = new Set([...treeOf(b.procs, appRoots), ...treeOf(b.procs, [workerPid])])
+    const prev = new Map(a.procs.map((q) => [q.pid, q]))
+    const now = new Set(b.procs.map((q) => q.pid))
+    for (const q of b.procs) {
+      if (skip.has(q.pid)) continue
+      const p = prev.get(q.pid)
+      const gone = a.procs.filter((c) => c.ppid === q.pid && !now.has(c.pid)).reduce((x, c) => x + c.us, 0)
+      const d = p && p.ppid === q.ppid ? Math.max(0, q.us - p.us - gone) : q.us
+      const name = (q.cmd ?? '?').split('/').pop() || '?'
+      if (d > 0) byName.set(name, (byName.get(name) ?? 0) + d)
+    }
+  }
+  const procs = [...byName].map(([name, us]) => ({ name, pct: spanMs ? us / spanMs / 10 : 0 }))
+    .sort((x, y) => y.pct - x.pct).slice(0, top)
+  return { windows: hot.length, of: series.length, meanOutside, workerPct, procs }
 }

@@ -33,7 +33,7 @@ import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { execFile } from 'child_process'
 import {
-  quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceVerdict, shellUnderMain, appTree, treeOf, startPsSamples, QUIESCE_TARGET, SETTLE_WAIT_MS,
+  quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceVerdict, shellUnderMain, spikeReport, setAsideAt, appTree, treeOf, startPsSamples, QUIESCE_TARGET, QUIESCE_THRESHOLD, SETTLE_WAIT_MS,
   type WorkerSample, type PsSampler, type CpuRow,
 } from './helpers/of24quiesce'
 
@@ -533,7 +533,7 @@ test.describe.serial('Lumopolis in the real app', () => {
     let settled = 'not run'
     if (quiesce) {
       ps = startPsSamples(realPs
-        ? () => new Promise<string>((res, rej) => execFile('ps', ['-S', '-A', '-o', 'pid=,ppid=,time='], { timeout: 5_000 }, (e, out) => (e ? rej(e) : res(out))))
+        ? () => new Promise<string>((res, rej) => execFile('ps', ['-S', '-A', '-o', 'pid=,ppid=,time=,comm='], { timeout: 5_000 }, (e, out) => (e ? rej(e) : res(out))))
         : async () => `${mainPid} 1 0:00.00\n${shellPid} ${mainPid} 0:00.00\n`)
       workerCpu()
       workerTimer = setInterval(workerCpu, 250)
@@ -710,7 +710,8 @@ test.describe.serial('Lumopolis in the real app', () => {
     }
     // The quiesce: the summary above is always the unfiltered one; this line says what was set aside and what is asserted.
     const tree = treeFor(diag.cpu)
-    const judged = judgeKeys(during.map((x) => ({ D: origin + x.d, ms: x.ms })), outsideSeries(diag.cpu, worker, tree))
+    const outside = outsideSeries(diag.cpu, worker, tree)
+    const judged = judgeKeys(during.map((x) => ({ D: origin + x.d, ms: x.ms })), outside)
     // If ps did not find the shell under main, the quiesce is off for this execution (LEAD 12-11).
     const underMain = shellUnderMain(ps?.samples ?? [], mainPid, shellPid)
     const verdict = quiesceVerdict(judged, { settled }, underMain)
@@ -728,6 +729,14 @@ test.describe.serial('Lumopolis in the real app', () => {
     const walls = (ps?.walls ?? []).slice().sort((x, y) => x - y)
     console.log(`[typing while compiling, quiesce tree] shell pid ${shellPid} (from $$; under main in every ps sample: ${underMain ? 'yes' : 'no'}); ps ${realPs ? 'real' : 'CANNED (not macOS CI)'}: ${smp.length} samples, ` +
       `median call ${walls.length ? walls[Math.floor(walls.length / 2)].toFixed(0) : 'n/a'} ms (booked as the worker's); app processes beside Electron's: ${beside.size}; their CPU during the compiles ${treePct.toFixed(1)}% of a core`)
+    // Diagnosis only (never asserted): where the set-aside keys fell (first compile or recompiles, quarter of the
+    // compile) and, in the windows over the threshold, the worker's CPU and the busiest processes outside the app.
+    const aside = during.filter((x) => setAsideAt(origin + x.d, outside))
+    const qOf = (x: (typeof during)[number]): number => { const w = r.runs[x.run]; return Math.min(3, Math.floor((4 * (x.d - w.start)) / Math.max(1, w.end - w.start))) }
+    const why = spikeReport(outside, worker, smp, roots, process.pid)
+    console.log(`[typing while compiling, quiesce why] ${aside.length} set aside: first compile ${aside.filter((x) => x.run === 0).length}, recompiles ${aside.filter((x) => x.run > 0).length}; ` +
+      `by quarter ${[0, 1, 2, 3].map((q) => aside.filter((x) => qOf(x) === q).length).join('/')}; windows over ${QUIESCE_THRESHOLD}%: ${why.windows} of ${why.of}, mean outside ${why.meanOutside.toFixed(0)}%; ` +
+      `in them the worker ${why.workerPct.toFixed(0)}% and outside the app and worker: ${why.procs.map((x) => `${x.name} ${x.pct.toFixed(0)}%`).join(', ') || 'none seen'} (% of one core)`)
     expect(verdict.asserted, `p95 keystroke echo over budget: ${summary}; ${qLine}`).toBeLessThan(P95_BUDGET_MS)
   })
 

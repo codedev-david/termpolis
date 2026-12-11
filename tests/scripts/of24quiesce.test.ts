@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   QUIESCE_THRESHOLD, SETTLE_LEVEL, SETTLE_SAMPLES, FALLBACK_SHARE, MIN_COUNTED, QUIESCE_TARGET,
-  quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceLine, psTimeUs, parsePs, treeOf, appTree, startPsSamples, shellUnderMain, quiesceVerdict,
+  quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceLine, psTimeUs, parsePs, treeOf, appTree, startPsSamples, shellUnderMain, quiesceVerdict, spikeReport, setAsideAt,
   type CpuRow, type WorkerSample, type PsSample,
 } from '../../e2e/helpers/of24quiesce'
 
@@ -156,6 +156,26 @@ describe('shell not found (LEAD 12-11): the quiesce is off, never outside load',
       asserted: 90,
       line: '[typing while compiling, quiesce] quiesce off: shell not found; nothing set aside; unfiltered p95 90.0 ms; asserted unfiltered p95 90.0 ms; Q1 at 0.5 s',
     })
+  })
+})
+
+describe('spikeReport (diagnosis only)', () => {
+  it('parsePs keeps a command with spaces', () => {
+    expect(parsePs(' 7 1 0:01.00 /usr/libexec/mds stores\n')).toEqual([{ pid: 7, ppid: 1, us: 1_000_000, cmd: '/usr/libexec/mds stores' }])
+  })
+
+  it('names the busiest processes outside the app and the worker in the hot windows, and the worker\'s share', () => {
+    const series = [{ start: 0, t: 500, outside: 150 }, { start: 500, t: 1000, outside: 20 }]
+    const worker: WorkerSample[] = [[0, 0], [1000, 400_000]]
+    const samples: PsSample[] = [
+      { t: 0, procs: [{ pid: 10, ppid: 1, us: 0, cmd: '/x/Electron' }, { pid: 50, ppid: 10, us: 0, cmd: 'zsh' }, { pid: 20, ppid: 1, us: 0, cmd: '/usr/libexec/mds_stores' }, { pid: 30, ppid: 1, us: 0, cmd: 'node' }, { pid: 31, ppid: 30, us: 0, cmd: 'ps' }, { pid: 40, ppid: 1, us: 0, cmd: 'XProtect' }] },
+      { t: 500, procs: [{ pid: 10, ppid: 1, us: 900_000, cmd: '/x/Electron' }, { pid: 50, ppid: 10, us: 300_000, cmd: 'zsh' }, { pid: 20, ppid: 1, us: 400_000, cmd: '/usr/libexec/mds_stores' }, { pid: 30, ppid: 1, us: 200_000, cmd: 'node' }, { pid: 40, ppid: 1, us: 100_000, cmd: 'XProtect' }] },
+      { t: 1000, procs: [{ pid: 10, ppid: 1, us: 900_000 }, { pid: 20, ppid: 1, us: 900_000, cmd: '/usr/libexec/mds_stores' }] },
+    ]
+    const r = spikeReport(series, worker, samples, [10], 30)
+    expect(r).toEqual({ windows: 1, of: 2, meanOutside: 150, workerPct: 40, procs: [{ name: 'mds_stores', pct: 80 }, { name: 'XProtect', pct: 20 }] })
+    expect(setAsideAt(250, series)).toBe(true)
+    expect(setAsideAt(750, series)).toBe(false)
   })
 })
 
