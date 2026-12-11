@@ -20,14 +20,21 @@
 // The os module is a parameter because vi.mock cannot replace a Node builtin (it is a silent no-op), so the
 // tests count calls through a fake. The default is the real module.
 import * as nodeOs from 'os'
+import * as nodeV8 from 'v8'
 
 export interface HostPriorityOs {
   setPriority(pid: number, priority: number): void
   constants: { priority?: { PRIORITY_BELOW_NORMAL?: number; PRIORITY_NORMAL?: number; PRIORITY_ABOVE_NORMAL?: number } }
 }
 
+export interface HostPriorityV8 {
+  setFlagsFromString(flags: string): void
+}
+
 export interface HostPriorityDeps {
   os?: HostPriorityOs
+  /** capWasmCompileThreads' V8 (a parameter for the same reason as `os`). */
+  v8?: HostPriorityV8
   env?: NodeJS.ProcessEnv
   /** The calling host's name ('memory', 'proc'), which TERMPOLIS_NO_HOST_PRIORITY can list to leave it alone. */
   host?: string
@@ -42,15 +49,20 @@ export function __setHostPriorityDepsForTests(deps: HostPriorityDeps | null): vo
   testDeps = deps
 }
 
+/** The kill switch: TERMPOLIS_NO_HOST_PRIORITY=1 (or true), or a comma list that names this host. */
+function switchedOff(d: HostPriorityDeps): boolean {
+  const off = (d.env ?? process.env).TERMPOLIS_NO_HOST_PRIORITY
+  if (off === '1' || off === 'true') return true
+  return Boolean(off && d.host && off.split(',').map((s) => s.trim()).includes(d.host))
+}
+
 /** The one setPriority call in src/main: this process (pid 0), at the named level. */
 function setOwnPriority(
   deps: HostPriorityDeps | undefined,
   level: 'PRIORITY_BELOW_NORMAL' | 'PRIORITY_NORMAL' | 'PRIORITY_ABOVE_NORMAL',
 ): 'set' | 'disabled' | 'failed' | 'unsupported' {
   const d: HostPriorityDeps = { ...testDeps, ...deps }
-  const off = (d.env ?? process.env).TERMPOLIS_NO_HOST_PRIORITY
-  if (off === '1' || off === 'true') return 'disabled'
-  if (off && d.host && off.split(',').map((s) => s.trim()).includes(d.host)) return 'disabled'
+  if (switchedOff(d)) return 'disabled'
   try {
     const os = d.os ?? nodeOs
     const value = os.constants?.priority?.[level]
@@ -89,4 +101,25 @@ export type HostPriorityRaise = 'raised' | 'disabled' | 'failed' | 'unsupported'
  *  and the host stays below normal, as before. */
 export function setLanePriority(interactive: boolean, deps?: HostPriorityDeps): 'set' | 'disabled' | 'failed' | 'unsupported' {
   return setOwnPriority(deps, interactive ? 'PRIORITY_NORMAL' : 'PRIORITY_BELOW_NORMAL')
+}
+
+/** The flag capWasmCompileThreads sets: V8 compiles (and tiers up) a wasm module on one background thread, not one per core. */
+export const WASM_COMPILE_CAP_FLAG = '--wasm-num-compilation-tasks=1'
+
+/** OF-25 D1b: the memory host caps V8's wasm compile threads for ITSELF, once, as it starts and before any worker exists.
+ *  Its embedder already runs ORT on one thread, so a steady embed is about one core; a cold start was measured (Node 24,
+ *  locally) at 2.7 to 5 cores, the extra being V8 compiling the model's wasm on a thread per core. Capped, the burst stays
+ *  near two cores and a steady embed costs the same; the first two or three embeds take about 1.5 to 2.5 s longer in all.
+ *  Priority alone does not give a busy 4-core machine a core back; this does. V8 flags are process-wide, so the rerank
+ *  worker and the host thread's own embeds compile under the same cap. Same rules as the priority calls: this process
+ *  only, best effort (never throws) and the same kill switch (TERMPOLIS_NO_HOST_PRIORITY=1, or a list naming the host). */
+export function capWasmCompileThreads(deps?: HostPriorityDeps): 'capped' | 'disabled' | 'failed' {
+  const d: HostPriorityDeps = { ...testDeps, ...deps }
+  if (switchedOff(d)) return 'disabled'
+  try {
+    ;(d.v8 ?? nodeV8).setFlagsFromString(WASM_COMPILE_CAP_FLAG)
+    return 'capped'
+  } catch {
+    return 'failed'
+  }
 }

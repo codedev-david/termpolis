@@ -272,7 +272,9 @@ interface FakePort { on: ReturnType<typeof vi.fn>; postMessage: ReturnType<typeo
 async function freshGraph(deps: HostPriorityDeps): Promise<void> {
   vi.resetModules()
   const fresh = await import('../../src/main/hostPriority')
-  fresh.__setHostPriorityDepsForTests(deps)
+  // The memory host also sets a V8 flag as it starts (capWasmCompileThreads, wasmCompileCap.test.ts): a fake, so these
+  // imports never change the vitest process's own flags.
+  fresh.__setHostPriorityDepsForTests({ v8: { setFlagsFromString: () => {} }, ...deps })
 }
 
 /** Import a host module as if `process.parentPort` existed, then undo every process-level side effect of doing so. */

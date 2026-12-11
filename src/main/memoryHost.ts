@@ -47,7 +47,7 @@ import {
 // where they read an adjacency Map that nothing ever fills — see noGhostBrainState.test.ts.
 import { graphStats, graphRelationStats, graphCreatorStats, edgeKeysIncident, exportGraphEdges, importGraphEdges } from './memoryGraph'
 import { setSafeStorage } from './secureKeyStore'
-import { lowerHostPriority, setLanePriority } from './hostPriority'
+import { lowerHostPriority, setLanePriority, capWasmCompileThreads } from './hostPriority'
 import { createHostLane, abortError, LANE_LINGER_MS, type HostLaneName } from './hostLane'
 import type { WeaveNeighbour } from './mnemeWeave'
 // v1.56.0: the per-message model router's classifier runs beside the embedder it uses.
@@ -543,6 +543,9 @@ if (parentPort) {
   // WPA: from here the interactive lane may put it back to normal while someone waits on a call (see `lane`). Under the
   // kill switch the lane's setLanePriority is switched off by the same switch, so a host that stayed normal stays normal.
   hostLowered = true
+  // OF-25 D1b: V8 compiles the embedder's wasm on one background thread, not one per core (hostPriority.ts). Here, before
+  // either worker spawner below is wired, since a worker that already compiled keeps its threads. Same kill switch.
+  capWasmCompileThreads({ host: 'memory' })
   // Search reranking runs its model on a worker_thread of this process (several WASM threads of its own), so a
   // rerank never blocks the thread that serves writes, the primer and every other memory call.
   setRerankWorkerSpawner(() => createRerankWorkerTransport())
