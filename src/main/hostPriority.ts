@@ -13,21 +13,39 @@
 // the proc hosts run, runs there, at normal, and puts itself at normal too (src/mcp-adapter/termpolis-console-list.cjs),
 // so a submit to an agent never waits on a below-normal process.
 //
-// Always the calling process (pid 0), never a number that came from somewhere else. Best effort: a refusal is
+// Always the calling process (pid 0), never a number that came from somewhere else. One exception, Linux only
+// (lowerHostThreads, OF-25 D1, LEAD ruling): a nice value there belongs to a thread, so pid 0 lowers only the calling
+// thread, and the memory host also lowers its OWN other threads, each a tid listed under /proc/self/task and checked to
+// belong to this process (Tgid == our pid) right before; still never another process. Best effort: a refusal is
 // swallowed. Kill switch: TERMPOLIS_NO_HOST_PRIORITY=1 (or true) restores today's behaviour for every host; a
 // comma list of host names (memory, proc) restores it for those alone.
 //
 // The os module is a parameter because vi.mock cannot replace a Node builtin (it is a silent no-op), so the
 // tests count calls through a fake. The default is the real module.
 import * as nodeOs from 'os'
+import * as nodeFs from 'fs'
 
 export interface HostPriorityOs {
   setPriority(pid: number, priority: number): void
   constants: { priority?: { PRIORITY_BELOW_NORMAL?: number; PRIORITY_NORMAL?: number; PRIORITY_ABOVE_NORMAL?: number } }
 }
 
+/** lowerHostThreads' view of /proc/self (a parameter for the same reason as `os`). */
+export interface HostThreadsFs {
+  /** The entries of /proc/self/task: one per thread of this process, named by its tid. */
+  tasks(): string[]
+  /** /proc/self/task/<tid>/status. */
+  status(tid: string): string
+  /** The calling thread's tid, or null when it cannot be read. */
+  selfTid(): string | null
+}
+
 export interface HostPriorityDeps {
   os?: HostPriorityOs
+  /** lowerHostThreads only: the platform (default process.platform), our pid (default process.pid) and /proc. */
+  platform?: NodeJS.Platform
+  pid?: number
+  threadsFs?: HostThreadsFs
   env?: NodeJS.ProcessEnv
   /** The calling host's name ('memory', 'proc'), which TERMPOLIS_NO_HOST_PRIORITY can list to leave it alone. */
   host?: string
@@ -42,15 +60,20 @@ export function __setHostPriorityDepsForTests(deps: HostPriorityDeps | null): vo
   testDeps = deps
 }
 
-/** The one setPriority call in src/main: this process (pid 0), at the named level. */
+/** The kill switch: TERMPOLIS_NO_HOST_PRIORITY=1 (or true), or a comma list that names this host. */
+function switchedOff(d: HostPriorityDeps): boolean {
+  const off = (d.env ?? process.env).TERMPOLIS_NO_HOST_PRIORITY
+  if (off === '1' || off === 'true') return true
+  return Boolean(off && d.host && off.split(',').map((s) => s.trim()).includes(d.host))
+}
+
+/** The pid-0 setPriority call in src/main: this process (pid 0), at the named level. */
 function setOwnPriority(
   deps: HostPriorityDeps | undefined,
   level: 'PRIORITY_BELOW_NORMAL' | 'PRIORITY_NORMAL' | 'PRIORITY_ABOVE_NORMAL',
 ): 'set' | 'disabled' | 'failed' | 'unsupported' {
   const d: HostPriorityDeps = { ...testDeps, ...deps }
-  const off = (d.env ?? process.env).TERMPOLIS_NO_HOST_PRIORITY
-  if (off === '1' || off === 'true') return 'disabled'
-  if (off && d.host && off.split(',').map((s) => s.trim()).includes(d.host)) return 'disabled'
+  if (switchedOff(d)) return 'disabled'
   try {
     const os = d.os ?? nodeOs
     const value = os.constants?.priority?.[level]
@@ -89,4 +112,59 @@ export type HostPriorityRaise = 'raised' | 'disabled' | 'failed' | 'unsupported'
  *  and the host stays below normal, as before. */
 export function setLanePriority(interactive: boolean, deps?: HostPriorityDeps): 'set' | 'disabled' | 'failed' | 'unsupported' {
   return setOwnPriority(deps, interactive ? 'PRIORITY_NORMAL' : 'PRIORITY_BELOW_NORMAL')
+}
+
+/** The real reader: /proc/self (Linux). Elsewhere each read throws, and selfTid answers null. */
+export const procThreadsFs: HostThreadsFs = {
+  tasks: () => nodeFs.readdirSync('/proc/self/task'),
+  status: (tid) => nodeFs.readFileSync(`/proc/self/task/${tid}/status`, 'utf8'),
+  selfTid: () => {
+    try { return nodeFs.readlinkSync('/proc/thread-self').split('/').pop() ?? null } catch { return null }
+  },
+}
+
+export type HostThreadsResult = { lowered: number; skipped: number; failed: number } | 'disabled' | 'unsupported' | 'failed'
+
+/** OF-25 D1 (Linux only): lower this process's OTHER threads to below-normal, once, right after lowerHostPriority.
+ *  On Linux a nice value is a thread's, so setPriority(0) lowered only the calling thread and what it starts later;
+ *  V8's platform threads, started with the process, stayed at nice 0 and were measured (D0, 48709257592, 8 of 8 copies)
+ *  carrying 39-59 % of the memory host's CPU while its embedder cold-loaded. Each tid comes from /proc/self/task and is
+ *  lowered only if its own status says Tgid == our pid, read right before; the calling thread is skipped. Windows and
+ *  macOS lower the whole process with pid 0, so there it does nothing. Best effort (never throws), same kill switch. */
+export function lowerHostThreads(deps?: HostPriorityDeps): HostThreadsResult {
+  const d: HostPriorityDeps = { ...testDeps, ...deps }
+  if (switchedOff(d)) return 'disabled'
+  if ((d.platform ?? process.platform) !== 'linux') return 'unsupported'
+  const os = d.os ?? nodeOs
+  const value = os.constants?.priority?.PRIORITY_BELOW_NORMAL
+  if (typeof value !== 'number') return 'unsupported'
+  const fs = d.threadsFs ?? procThreadsFs
+  const pid = d.pid ?? process.pid
+  let tids: string[]
+  let self: string | null
+  try {
+    self = fs.selfTid()
+    tids = fs.tasks()
+  } catch {
+    return 'failed'
+  }
+  const out = { lowered: 0, skipped: 0, failed: 0 }
+  for (const tid of tids) {
+    if (!/^\d+$/.test(tid)) continue
+    if (tid === self) { out.skipped++; continue }
+    try {
+      const tgid = /^Tgid:\s*(\d+)\s*$/m.exec(fs.status(tid))
+      if (!tgid || Number(tgid[1]) !== pid) { out.skipped++; continue }
+    } catch {
+      out.skipped++
+      continue
+    }
+    try {
+      os.setPriority(Number(tid), value)
+      out.lowered++
+    } catch {
+      out.failed++
+    }
+  }
+  return out
 }

@@ -47,7 +47,7 @@ import {
 // where they read an adjacency Map that nothing ever fills — see noGhostBrainState.test.ts.
 import { graphStats, graphRelationStats, graphCreatorStats, edgeKeysIncident, exportGraphEdges, importGraphEdges } from './memoryGraph'
 import { setSafeStorage } from './secureKeyStore'
-import { lowerHostPriority, setLanePriority } from './hostPriority'
+import { lowerHostPriority, lowerHostThreads, setLanePriority } from './hostPriority'
 import { createHostLane, abortError, LANE_LINGER_MS, type HostLaneName } from './hostLane'
 import type { WeaveNeighbour } from './mnemeWeave'
 // v1.56.0: the per-message model router's classifier runs beside the embedder it uses.
@@ -589,6 +589,9 @@ if (parentPort) {
   // The first thing a forked host does: lower its OWN priority (never another process's, never main's).
   // Kill switch TERMPOLIS_NO_HOST_PRIORITY=1. Inside this block, so main and the unit suite never run it.
   lowerHostPriority({ host: 'memory' })
+  // OF-25 D1: on Linux that lowered only this thread (a nice value is per thread there); V8's own threads, started with the
+  // process, are lowered too, each checked to be ours (hostPriority.ts). Windows and macOS: nothing to do. Same kill switch.
+  lowerHostThreads({ host: 'memory' })
   // WPA: from here the interactive lane may put it back to normal while someone waits on a call (see `lane`). Under the
   // kill switch the lane's setLanePriority is switched off by the same switch, so a host that stayed normal stays normal.
   hostLowered = true

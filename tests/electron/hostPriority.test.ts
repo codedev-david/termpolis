@@ -11,7 +11,9 @@
  * COUNTERS (the proof): calls to os.setPriority counted through an injected fake os module (vi.mock cannot
  * replace a Node builtin: it is a silent no-op, so the code takes the module as a parameter): exactly one call
  * per host, the pid argument is the literal 0 (the calling process), the priority is the below-normal constant,
- * and no other file in src/main can call setPriority at all.
+ * and no other file in src/main can call setPriority at all. OF-25 D1 (LEAD ruling) adds one more call in hostPriority.ts:
+ * lowerHostThreads, Linux only, lowers this process's own other threads by tid, each checked (Tgid == our pid) right before
+ * (hostThreads.test.ts); the fakes below give it an empty /proc/self/task, so these counts stay the pid-0 call alone.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'fs'
@@ -185,10 +187,10 @@ describe('nothing else can touch a process priority', () => {
     expect(setPriorityCalls('x.ts', 'os.getPriority(0)')).toEqual([])
   })
 
-  it('exactly one setPriority call exists in src/main, in hostPriority.ts, and its first argument is the literal 0', () => {
+  it('setPriority is called only in hostPriority.ts, twice: the literal 0 (lowerHostPriority) and an own-thread tid (lowerHostThreads)', () => {
     const all = sourceFiles(SRC_MAIN).flatMap((f) => setPriorityCalls(f))
-    expect(all.map((c) => relative(SRC_MAIN, c.file).split(sep).join('/'))).toEqual(['hostPriority.ts'])
-    expect(all[0].firstArg).toBe('0')
+    expect(all.map((c) => relative(SRC_MAIN, c.file).split(sep).join('/'))).toEqual(['hostPriority.ts', 'hostPriority.ts'])
+    expect(all.map((c) => c.firstArg)).toEqual(['0', 'Number(tid)'])
   })
 })
 
@@ -200,7 +202,7 @@ describe('nothing else can touch a process priority', () => {
 // (Windows), so its block opens with those two, and its one lowerHostPriority call is bootProcHostPriority's (procHostSplit.test.ts
 // pins what each role does; the dynamic test below, which forks it with no role, sees the background host's one call).
 const HOSTS: Array<{ name: string; file: string; host: string; first: string[]; load: () => Promise<unknown> }> = [
-  { name: 'memory host', file: 'memoryHost.ts', host: 'memory', first: ["lowerHostPriority({ host: 'memory' })"], load: () => import('../../src/main/memoryHost') },
+  { name: 'memory host', file: 'memoryHost.ts', host: 'memory', first: ["lowerHostPriority({ host: 'memory' })", "lowerHostThreads({ host: 'memory' })"], load: () => import('../../src/main/memoryHost') },
   { name: 'proc host', file: 'procHost.ts', host: 'proc', first: ['hostRole = procHostRoleFromArgv(process.argv)', 'bootProcHostPriority(hostRole)'], load: () => import('../../src/main/procHost') },
 ]
 
@@ -272,7 +274,9 @@ interface FakePort { on: ReturnType<typeof vi.fn>; postMessage: ReturnType<typeo
 async function freshGraph(deps: HostPriorityDeps): Promise<void> {
   vi.resetModules()
   const fresh = await import('../../src/main/hostPriority')
-  fresh.__setHostPriorityDepsForTests(deps)
+  // An empty /proc/self/task unless the test gives one: on Linux the memory host's lowerHostThreads would otherwise read
+  // the test runner's real threads and add a call per thread (hostThreads.test.ts counts those).
+  fresh.__setHostPriorityDepsForTests({ threadsFs: { tasks: () => [], status: () => '', selfTid: () => null }, ...deps })
 }
 
 /** Import a host module as if `process.parentPort` existed, then undo every process-level side effect of doing so. */
