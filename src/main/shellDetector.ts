@@ -1,3 +1,4 @@
+import { of25Wrap } from './of25Stamp' // OF32-DIAG (never lands)
 import { existsSync, promises as fsp } from 'fs'
 import * as os from 'os'
 import type { ShellInfo, ShellType } from './types'
@@ -61,7 +62,8 @@ let lastProbe: ShellInfo[] | null = null
  * existsSync per candidate path, on EVERY terminal creation, on the thread that echoes keystrokes.
  * Candidates are probed together; within one candidate the first path that exists wins, as before.
  */
-export async function detectAvailableShells(): Promise<ShellInfo[]> {
+export function detectAvailableShells(...a: Parameters<typeof detectAvailableShells__of32>): ReturnType<typeof detectAvailableShells__of32> { return of25Wrap('lt10:shells', () => detectAvailableShells__of32(...a)) }
+async function detectAvailableShells__of32(): Promise<ShellInfo[]> {
   if (!probeInFlight) {
     probeInFlight = (async () => {
       const candidates = candidatesForPlatform()

@@ -12,6 +12,7 @@
 // names, each resolved to a target symbol — same-file target preferred, else all same-named
 // symbols. It over-approximates rather than misses, which is the right bias for blast-radius.
 
+import { of25Wrap } from './of25Stamp' // OF32-DIAG (never lands)
 import * as fs from 'fs'
 import * as fsp from 'fs/promises'
 import * as path from 'path'
@@ -335,7 +336,8 @@ export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Pro
 
 /** Read one saved graph listed by initCodeGraph (as its load decides, above); a corrupt, missing or oversized file, or
  *  one no build wrote, is skipped. Only ever for the latest load: a later initCodeGraph drops what is still listed. */
-function loadGraphFile({ key, file }: { key: string; file: string }): void {
+function loadGraphFile(...a: Parameters<typeof loadGraphFile__of32>): ReturnType<typeof loadGraphFile__of32> { return of25Wrap('lt1:graphFile', () => loadGraphFile__of32(...a)) }
+function loadGraphFile__of32({ key, file }: { key: string; file: string }): void {
   try {
     // A code-graph JSON past the V8 string limit would fatal the process on read (uncatchably —
     // this try/catch could NOT save it); skip it as if corrupt, and a later re-index rebuilds it.
@@ -722,7 +724,8 @@ export function rebuildEdges(projectKey?: string): void {
   const st = graphs.get(projectKey ?? activeKey)
   if (st) edgesOf(st)
 }
-function edgesOf(st: GraphState): void {
+function edgesOf(...a: Parameters<typeof edgesOf__of32>): ReturnType<typeof edgesOf__of32> { return of25Wrap('lt11:edges', () => edgesOf__of32(...a)) }
+function edgesOf__of32(st: GraphState): void {
   st.callEdges = []
   const sameFile: string[] = []   // scratch, reused across every (symbol, ref) pair
   const other: string[] = []
@@ -1124,7 +1127,8 @@ export async function reindexWatchedChange(
  * its turn comes, so the newest graph is the last one written. Never rejects: a save that fails returns its error code,
  * and the graph rebuilds from source on the next full index.
  */
-export async function persistCodeGraph(projectKey?: string): Promise<SaveOutcome> {
+export function persistCodeGraph(...a: Parameters<typeof persistCodeGraph__of32>): ReturnType<typeof persistCodeGraph__of32> { return of25Wrap('lt11:persist', () => persistCodeGraph__of32(...a)) }
+async function persistCodeGraph__of32(projectKey?: string): Promise<SaveOutcome> {
   finishLoad()
   const key = projectKey ?? activeKey
   const root = roots.get(key)

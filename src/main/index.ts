@@ -361,6 +361,7 @@ import { sweepPause } from './sweepPause' // a code-graph sweep waits for the go
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
 import { of25Wrap } from './of25Stamp'
+import './of32Probe' // OF32-DIAG (never lands): main-thread gap probe from launch
 import { initCodeGraph, loadCodeGraphInBackground, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
@@ -4431,7 +4432,8 @@ async function installedForCatalog(explicit: boolean): Promise<Record<string, bo
 /** Read disk → re-probe if stale → persist. `force` skips the TTL check, which is what
  *  the explicit refresh does. Fully guarded: a model list must never be able to take
  *  down startup (the app-boot rule). */
-async function primeModelCatalog(force = false): Promise<void> {
+function primeModelCatalog(...a: Parameters<typeof primeModelCatalog__of32>): ReturnType<typeof primeModelCatalog__of32> { return of25Wrap('lt10:modelCatalog', () => primeModelCatalog__of32(...a)) }
+async function primeModelCatalog__of32(force = false): Promise<void> {
   try {
     let stored: ModelCatalog | null = null
     try {
@@ -4541,7 +4543,7 @@ ipcMain.on('startup:painted', (_e, report) => {
   launchNotice?.painted()
   deferredStart.trigger('painted')
   // The persisted code graphs load now that the window is on screen, one file per turn (see initCodeGraph).
-  void loadCodeGraphInBackground()
+  void of25Wrap('lt1:graphLoadAll', () => loadCodeGraphInBackground())
 })
 
 ipcMain.on('app-log:append', (_e, payload) => {
@@ -5806,9 +5808,9 @@ async function semanticPoolOptions(
     // the host's handshake, so this does not wait for the host; one whose host is unavailable fails and is logged.
     const launchedAt = Date.now()
     void runLaunchWarmup([
-      { name: 'embedder', run: () => warmProbeEmbeddings() },
-      { name: 'router seeds', run: () => routerWarm(app.getPath('userData')) },
-      { name: 're-reader', run: () => warmRerank() },
+      { name: 'embedder', run: () => of25Wrap('lt7:warm-embedder', () => warmProbeEmbeddings()) },
+      { name: 'router seeds', run: () => of25Wrap('lt7:warm-router', () => routerWarm(app.getPath('userData'))) },
+      { name: 're-reader', run: () => of25Wrap('lt7:warm-rerank', () => warmRerank()) },
     ], launchedAt, { log: (line) => console.log(`${line} (app up ${Math.round(process.uptime() * 1000)} ms)`) }) // to the app log (app.log in userData)
     // agy run homes a crash or a quit mid-run left in the temp folder. Async and late, off the startup path;
     // sweepStaleAgyHomes never throws.
@@ -5900,7 +5902,7 @@ async function semanticPoolOptions(
         if (await memoryIsLocked()) return { written: 0 }
         // Pick up entries other machines synced into the shared folder (no-op
         // when cross-machine sync is off).
-        try { await reloadMemoryFromSync() } catch { /* best effort */ }
+        try { await of25Wrap('lt4:syncReload', () => reloadMemoryFromSync()) } catch { /* best effort */ }
         // The chunk hashes of every delegated session the pass skips, for the linked-history
         // recheck below.
         const delegatedHashes = new Set<string>()
@@ -5915,7 +5917,7 @@ async function semanticPoolOptions(
         let notesWritten = 0
         let notesMore = false
         try {
-          const notes = await runClaudeNotesIngest(claudeNotesDeps())
+          const notes = await of25Wrap('lt3:notes', () => runClaudeNotesIngest(claudeNotesDeps()))
           warmNotesProjects()
           notesWritten = notes.chunksWritten
           notesMore = notes.truncated

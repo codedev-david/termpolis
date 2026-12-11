@@ -58,7 +58,7 @@ import { createRerankWorkerTransport } from './rerankWorker'
 import { setWorkerSpawner, runAsBackgroundEmbeds } from './localEmbedder'
 import { createWorkerTransport } from './embedWorker'
 import { offMainFiles } from './offMainFiles'
-import { of25Wrap, of25Now, of25Stamps } from './of25Stamp'
+import { of25Wrap, of25Now, of25Stamps, of32Open } from './of25Stamp'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
 // Discriminated on `kind` rather than "the first message is init, the rest are calls" — an ordering
@@ -505,7 +505,7 @@ const of25 = {
 export async function handleMessage(msg: HostRequest): Promise<HostResponse | null> {
   if (!msg || typeof msg !== 'object') return null
   if ((msg as { kind: string }).kind === 'of25dump') {
-    return { kind: 'of25', t0: performance.timeOrigin, msgs: of25.msgs.slice(), cpu: of25.cpu.slice(), stamps: of25Stamps() } as unknown as HostResponse
+    return { kind: 'of25', t0: performance.timeOrigin, msgs: of25.msgs.slice(), cpu: of25.cpu.slice(), stamps: [...of25Stamps(), ...of32Open().map(([n, a]) => [n, a, of25Now()])] } as unknown as HostResponse
   }
   const recv = of25Now()
   const id = msg.kind === 'call' ? msg.id : -1

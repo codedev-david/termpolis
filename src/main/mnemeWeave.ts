@@ -28,6 +28,7 @@
 // Every edge is upsert-idempotent, gated by a cosine floor, bounded per pass, and carries
 // weave provenance so it is auditable and prunable.
 
+import { of25Wrap } from './of25Stamp' // OF32-DIAG (never lands)
 import type { CodeRef } from './codeGraph'
 
 /** The minimal shape of a memory the miner reasons over (a projection of MemoryEntry). */
@@ -164,7 +165,8 @@ export function weaveAnchors(e: WeaveEntry): string[] {
  * Run one weave pass. Deterministic given its deps; safe to call repeatedly (idempotent edges).
  * Returns what it drew so the caller can surface weaveStats.
  */
-export function runWeave(deps: WeaveDeps, opts: WeaveOptions = {}): WeaveStats {
+export function runWeave(...a: Parameters<typeof runWeave__of32>): ReturnType<typeof runWeave__of32> { return of25Wrap('lt2:runWeave', () => runWeave__of32(...a)) }
+function runWeave__of32(deps: WeaveDeps, opts: WeaveOptions = {}): WeaveStats {
   const floor = opts.cosineFloor ?? WEAVE_COSINE_FLOOR
   const maxPerPass = Math.max(1, opts.maxPerPass ?? WEAVE_MAX_PER_PASS)
   const maxExplains = Math.max(1, opts.maxExplainsPerPass ?? WEAVE_MAX_EXPLAINS_PER_PASS)

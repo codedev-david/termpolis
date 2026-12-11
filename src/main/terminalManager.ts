@@ -1,3 +1,4 @@
+import { of25Wrap } from './of25Stamp' // OF32-DIAG (never lands)
 import * as pty from 'node-pty'
 import { homedir } from 'os'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
@@ -175,7 +176,8 @@ function toolProbe(cmd: string): string {
  * The three probes run in parallel here, in the host, rather than short-circuiting: off the main
  * thread the cost of asking all three is wall-clock free, and the answer is identical.
  */
-export function primeBundledToolsCheck(): Promise<boolean> {
+export function primeBundledToolsCheck(...a: Parameters<typeof primeBundledToolsCheck__of32>): ReturnType<typeof primeBundledToolsCheck__of32> { return of25Wrap('lt10:tools', () => primeBundledToolsCheck__of32(...a)) }
+function primeBundledToolsCheck__of32(): Promise<boolean> {
   if (bundledToolsNeeded !== null) return Promise.resolve(bundledToolsNeeded)
   // Single-flight (HP2-02): the start-up prime and every terminal created while it runs (a session restore, a
   // swarm opening N terminals) share ONE set of three probes instead of launching three each.

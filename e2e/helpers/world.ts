@@ -132,6 +132,8 @@ export const PROJECT_FILES: Record<string, string> = {
 }
 
 export interface WorldAppOptions {
+  /** OF32-DIAG (never lands): launch on this existing profile instead of a fresh one (a returning user's launch). */
+  userDataDir?: string
   /** Added to the app's environment (NODE_ENV=test and the world probe are always set). */
   env?: Record<string, string>
   /** Records a video of every window into this folder. */
@@ -180,7 +182,7 @@ export interface WorldApp {
 
 /** Launches the app on a fresh profile (no terminals, labelling off), with the onboarding tour skipped. */
 export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldApp> {
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-world-ud-'))
+  const userDataDir = opts.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-world-ud-'))
   fs.writeFileSync(
     path.join(userDataDir, 'session.json'),
     JSON.stringify({ terminals: [], workspaces: [], defaultShell: process.platform === 'win32' ? 'powershell' : 'bash', viewMode: 'tabs' }),

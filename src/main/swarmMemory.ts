@@ -2208,7 +2208,7 @@ async function ensureLexical(): Promise<void> {
   if (lexicalReady) return
   if (lexBuildLive) return lexicalBuildDone // a build is already in flight
   const gen = lexicalGen
-  lexicalBuildDone = (async () => {
+  lexicalBuildDone = of25Wrap('lt5:lexical', () => (async () => {
     // Snapshot ids+content up front: a mid-build write or trim must not shift the walk.
     const snapshot = entries.map((e) => ({ id: e.id, content: e.content }))
     const live = new Set(snapshot.map((d) => d.id))
@@ -2235,7 +2235,7 @@ async function ensureLexical(): Promise<void> {
     } finally {
       if (gen === lexicalGen) lexBuildLive = null
     }
-  })()
+  })())
   return lexicalBuildDone
 }
 

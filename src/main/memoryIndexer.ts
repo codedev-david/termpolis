@@ -24,6 +24,7 @@
 //   - every pass is counted (passCounters) and a pass that did something is logged with how many follow-ups
 //     of a drain it was, so nobody has to guess whether a drain is running.
 
+import { of25Wrap } from './of25Stamp' // OF32-DIAG (never lands)
 import { recordPass } from './passCounters'
 import { createShedGate, type ShedGate, type ShedRegistry } from './loopGovernor'
 
@@ -99,7 +100,8 @@ function isPaused(): boolean {
 }
 
 /** Run one ingestion pass of a tier. */
-async function runTier(tier: Tier): Promise<IndexRunResult> {
+function runTier(...a: Parameters<typeof runTier__of32>): ReturnType<typeof runTier__of32> { return of25Wrap('lt2:indexerPass', () => runTier__of32(...a)) }
+async function runTier__of32(tier: Tier): Promise<IndexRunResult> {
   const cfg = config
   if (!cfg) return { ranAt: Date.now(), written: 0, error: 'not started' }
   if (isPaused()) return { ranAt: Date.now(), written: 0, skipped: 'paused' }

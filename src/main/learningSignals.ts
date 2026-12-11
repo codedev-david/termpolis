@@ -23,6 +23,7 @@
 // Everything external is injected, so the whole module runs in plain Node with no
 // Electron, no clock and no git repo.
 
+import { of25Wrap } from './of25Stamp' // OF32-DIAG (never lands)
 import type { ReadBytes } from './workflow/triggers'
 import { asAsync, gitDirOfAsync, headRefAsync, resolveRefAsync, type AsyncFsLike } from './gitRefs'
 import type { FsLike } from './workflow/workflowStore'
@@ -239,7 +240,7 @@ export function startLearningSignals(d: LearningSignalDeps): void {
     // remembered sha. A poll already reading on the thread pool finishes by itself.
     if (gate?.skip()) return
     if (inFlight) return inFlight
-    inFlight = pollGitHeads(d).catch(() => { /* the next tick retries */ }).finally(() => { inFlight = null })
+    inFlight = of25Wrap('lt12:gitPoll', () => pollGitHeads(d)).catch(() => { /* the next tick retries */ }).finally(() => { inFlight = null })
     return inFlight
   }, every)
   stopTimer = () => clearTimer(handle)

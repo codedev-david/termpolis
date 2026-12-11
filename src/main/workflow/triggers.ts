@@ -17,6 +17,7 @@
 // Everything external is injected so the whole thing is testable without a
 // clock, a filesystem, or a git repo.
 
+import { of25Wrap } from '../of25Stamp' // OF32-DIAG (never lands)
 import { join } from 'path'
 import { readFileSync } from 'fs'
 import { forEachBufferLine } from '../fileLines'
@@ -274,7 +275,7 @@ export class TriggerSupervisor {
       // the app, so the whole pass is guarded and we always re-arm. The pass reads git on the thread pool, so the next
       // tick is armed when it has finished: two never overlap.
       let pass: Promise<void>
-      try { pass = Promise.resolve(this.tick()) } catch (e) { pass = Promise.reject(e) }
+      try { pass = Promise.resolve(of25Wrap('lt13:triggers', () => this.tick())) } catch (e) { pass = Promise.reject(e) }
       void pass
         .catch((e) => { this.log(`tick failed: ${(e as Error)?.message}`) })
         .finally(() => { this.scheduleTick() })
