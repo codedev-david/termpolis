@@ -20,6 +20,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
+import * as perfHooksReal from 'perf_hooks'
 import {
   KILL_SWITCH_ENV,
   createTypingTrace,
@@ -913,6 +914,81 @@ describe('typingTrace: a block right before the window close (OF-15)', () => {
   })
 })
 
+// The other side of the same reset (OF-15 one-tick drop): after reset() the histogram's NEXT tick only re-arms,
+// so a block that starts right after the reset, before that tick, is never recorded either. The histogram here is
+// the REAL one; its reset() is wrapped only to put a 300 ms block straight after it, with no loop turn between.
+describe('typingTrace: a block right AFTER the window close (OF-15 one-tick drop)', () => {
+  const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+  const hold = (ms: number): void => { const until = Date.now() + ms; while (Date.now() < until) { /* hold the thread */ } }
+  /** The real histogram, whose reset() is followed (once armed) by a block before the loop gets a turn. */
+  function blockAfterReset(): { hooks: Parameters<typeof openLoopDelay>[0]; arm: (ms: number) => void } {
+    let blockMs = 0
+    const hooks = {
+      monitorEventLoopDelay: (o: { resolution: number }) => {
+        const real = perfHooksReal.monitorEventLoopDelay(o)
+        return {
+          get count() { return real.count },
+          get max() { return real.max },
+          enable: () => real.enable(),
+          disable: () => real.disable(),
+          percentile: (p: number) => real.percentile(p),
+          reset: () => {
+            real.reset()
+            if (blockMs > 0) { const ms = blockMs; blockMs = 0; queueMicrotask(() => hold(ms)) } // after the caller's own work, before any timer
+          },
+        }
+      },
+    }
+    return { hooks: hooks as never, arm: (ms) => { blockMs = ms } }
+  }
+
+  it('the source: a block right after readAndReset() is in the NEXT reading', async () => {
+    const b = blockAfterReset()
+    const src = openLoopDelay(b.hooks)!
+    try {
+      await pause(60)
+      b.arm(300)
+      src.readAndReset()
+      await pause(150) // the block runs first, then the loop turns
+      expect(src.readAndReset().max).toBeGreaterThanOrEqual(250) // a lower bound only: the 300 ms block, less the period and jitter
+    } finally { src.stop() }
+  })
+
+  it('the trace: a block right after a window closes lands in the next window, once, and the window after is quiet', async () => {
+    const b = blockAfterReset()
+    let onTick: (() => void) | null = null
+    const trace = createTypingTrace({
+      env: {},
+      openLoopDelay: () => openLoopDelay(b.hooks),
+      setInterval: (fn) => { onTick = fn; return {} },
+      clearInterval: () => undefined,
+      readElu: () => null,
+      observeGc: () => null,
+      freemem: () => 0,
+      rss: () => 0,
+      heap: () => ({ used: 0, total: 0, limit: 0 }),
+      log: () => undefined,
+    })
+    trace.start()
+    try {
+      await pause(60)
+      b.arm(300)
+      onTick!() // this close resets the histogram, and the block follows at once
+      await pause(200)
+      expect(trace.snapshot().loopDelay.last!.max).toBeLessThan(250) // the block is not in the window that closed before it
+      onTick!()
+      await pause(150)
+      expect(trace.snapshot().loopDelay.last!.max).toBeGreaterThanOrEqual(250)
+      onTick!()
+      await pause(150)
+      const s = trace.snapshot().loopDelay
+      expect(s.last!.max).toBeLessThan(250) // NO DOUBLE COUNT: not again in the window after
+      expect(s.minute!.windows).toBe(3)
+      expect(s.minute!.over250).toBe(1)
+    } finally { trace.stop() }
+  })
+})
+
 describe('typingTrace: settle() and the deferred close, edge by edge', () => {
   /** A histogram whose count the test moves, and a hand-run timer queue for settle's polls. */
   function settleRig(noCount = false) {
@@ -985,6 +1061,42 @@ describe('typingTrace: settle() and the deferred close, edge by edge', () => {
     Object.defineProperty(b.h, 'count', { get: () => { throw new Error('gone') } })
     b.run()
     expect(done).toHaveBeenCalledTimes(2)
+  })
+
+  it('a block between the recording tick and the read is in the CLOSING window, from the poll gap (the histogram reset loses it)', () => {
+    const r = settleRig()
+    const done = vi.fn(() => r.src.readAndReset())
+    r.src.settle!(done)
+    r.advance(1); r.run() // a turn with no record
+    r.h.count = 6 // the histogram records ...
+    r.advance(300) // ... then a block before the poll that reads
+    r.run()
+    expect(done).toHaveBeenCalledTimes(1)
+    expect(done.mock.results[0].value.max).toBe(290) // the 300 ms gap, less the 10 ms period
+    expect(done.mock.results[0].value.p99).toBe(0) // percentiles stay the histogram's own
+  })
+
+  it('after a reset the watch runs until the histogram records, its gaps go to the NEXT reading only, and stop() cancels it', () => {
+    const r = settleRig()
+    r.h.reset = () => { r.h.count = 0 } // a reset empties the histogram, as Node's does
+    expect(r.src.readAndReset().max).toBe(0)
+    expect(r.queue).toHaveLength(1) // the watch
+    r.advance(120); r.run() // a block right after the reset
+    r.h.count = 1
+    r.advance(1); r.run()
+    expect(r.queue).toHaveLength(0) // recorded again: the watch is over
+    const next = r.src.readAndReset()
+    expect(next.max).toBe(110)
+    expect(r.src.readAndReset()).toEqual({ count: 0, p50: 0, p99: 0, max: 0 }) // taken once; a reading with no samples is empty
+    r.advance(50)
+    r.run() // the watch that read replaced: its timer fires, and does nothing
+    r.run() // the newest watch sees a block, though the histogram has no samples ...
+    expect(r.src.readAndReset()).toEqual({ count: 0, p50: 0, p99: 0, max: 40 }) // ... and the reading still carries it
+    r.src.stop() // cancels the watch that read started
+    r.advance(500)
+    while (r.queue.length > 0) r.run() // its timer fires anyway: no gap is taken, and no poll follows
+    expect(r.src.readAndReset().max).toBe(0)
+    expect(r.queue).toHaveLength(0) // a stopped source starts no watch
   })
 
   it('a timer handle without unref, or whose unref throws, is fine', () => {

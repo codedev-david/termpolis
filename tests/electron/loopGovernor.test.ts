@@ -23,6 +23,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import ts from 'typescript'
+import { monitorEventLoopDelay } from 'perf_hooks'
 import { readAppLog, clearAppLog } from '../../src/main/appLog'
 import {
   createShedRegistry,
@@ -563,7 +564,9 @@ describe('watchdog: the sensor', () => {
     expect(r.hist.reset).toHaveBeenCalledTimes(25)
     expect(r.hist.enable).toHaveBeenCalledTimes(1)
     const touched = new Set(r.histReads)
-    expect([...touched].sort()).toEqual(['enable', 'percentile', 'reset'])
+    // count is read once per sample, right after the reset, to start the OF-40 watch (this histogram has none: no watch)
+    expect([...touched].sort()).toEqual(['count', 'enable', 'percentile', 'reset'])
+    expect(r.histReads.filter((p) => p === 'count')).toHaveLength(25)
   })
 
   it('the clock is the only other input: one createHistogram, one interval, never a second timer, over 1,000 samples with many transitions', () => {
@@ -700,6 +703,53 @@ describe('watchdog: with every default (real histogram, real timers, real clock,
     expect(registry.isShed()).toBe(false)
     expect(handle.snapshot().transitions).toBe(0)
     handle.stop()
+  })
+})
+
+// OF-40: reset() zeroes the histogram's previous-tick marker, so its next tick only re-arms and a block that starts
+// right after a sample's reset, before that tick, is never recorded. If the block also ends before the next sample
+// is due, the sampler's lateness is 0 too, and the block was invisible. The histogram here is the REAL one; its
+// reset() is wrapped only to put a 300 ms block straight after it, with no loop turn between.
+describe('watchdog: a block right after a sample (OF-40, the reset drops one tick)', () => {
+  const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+  const hold = (ms: number): void => { const until = Date.now() + ms; while (Date.now() < until) { /* hold the thread */ } }
+
+  it('is in the NEXT sample\'s delay, once, and the sample after it is calm', async () => {
+    let blockMs = 0
+    let sample: (() => void) | null = null
+    const registry = createShedRegistry()
+    const handle = startLoopGovernor({
+      env: {},
+      registry,
+      log: () => undefined,
+      setInterval: (fn) => { sample = fn; return {} },
+      clearInterval: () => undefined,
+      createHistogram: (res) => {
+        const real = monitorEventLoopDelay({ resolution: res })
+        return {
+          get count() { return real.count },
+          enable: () => real.enable(),
+          disable: () => real.disable(),
+          percentile: (p: number) => real.percentile(p),
+          reset: () => {
+            real.reset()
+            if (blockMs > 0) { const ms = blockMs; blockMs = 0; queueMicrotask(() => hold(ms)) } // after the sample's own work, before any timer
+          },
+        }
+      },
+    })
+    try {
+      await pause(100)
+      blockMs = 300
+      sample!() // resets the histogram, and the block follows at once
+      await pause(200) // the block, then the loop turns; the next sample is called long before its 2 s are up
+      expect(handle.snapshot().lastDelayMs!).toBeLessThan(100) // the sample before the block did not see it
+      sample!()
+      expect(handle.snapshot().lastDelayMs!).toBeGreaterThanOrEqual(DEFAULT_GOVERNOR_CONFIG.enterDelayMs)
+      await pause(200)
+      sample!()
+      expect(handle.snapshot().lastDelayMs!).toBeLessThan(DEFAULT_GOVERNOR_CONFIG.enterDelayMs) // counted once
+    } finally { handle.stop() }
   })
 })
 

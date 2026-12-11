@@ -24,14 +24,18 @@
 //     an idle loop reports on this platform (31.25 ms on Windows at resolution 20, the resolution elsewhere).
 //   - histogram.reset() clears the histogram's previous-tick marker, so a stall that starts right after a reset
 //     is DROPPED by the histogram (a 300 ms block measured as a 35 ms max). The sampler's own lateness (how much
-//     later than 2 s it ran) still sees it. The sensor is therefore max(histogram delay, sampler lateness).
+//     later than 2 s it ran) sees it only if it pushed the next sample late; one that ends before the next sample
+//     is due was invisible (OF-40). After each reset a watch (loopDelayBridge.ts) polls with 1 ms timers until the
+//     histogram records again, and its worst gap, less the idle floor, counts in the next sample. The sensor is
+//     therefore max(histogram delay, sampler lateness, that watch's worst gap).
 //   - an empty histogram answers percentile(99) = 511 (nanoseconds), not 0: under 1 ms means "no data".
 //
 // COST AND SAFETY, because the v1.25.16 freeze detector WAS the freeze (a profiler wired into the loop that
 // reacted to it): per sample one histogram read, one reset and one clock read; os.freemem at most once per
 // 10 s, and only for the diagnostics block (free memory never decides SHED). No node:inspector, no profiler, no
 // per-process metrics, nothing that enumerates processes (tests/electron/loopGovernor.test.ts scans for all of
-// them). The governor creates no timer except its one unref'd sampling interval, and its transitions do nothing
+// them). The governor creates no timer except its one unref'd sampling interval and the short unref'd watch after
+// each reset (a handful of 1 ms polls, one clock and one count read each), and its transitions do nothing
 // heavier than call the registered hooks and write one rate-limited app-log line.
 //
 // FAIL OPEN. TERMPOLIS_NO_GOVERNOR=1 (or true) means no histogram, no timer and no SHED: behaviour identical
@@ -39,6 +43,7 @@
 // while shed resumes everything. A forced "max dwell" valve leaves SHED after 30 continuous minutes and stays
 // open for 5, so a measurement artifact can never starve the background jobs for good.
 import { monitorEventLoopDelay } from 'perf_hooks'
+import { watchUntilRecorded } from './loopDelayBridge'
 import { freemem as osFreemem } from 'os'
 import { logToApp } from './appLog'
 
@@ -207,6 +212,8 @@ export function whenNotShed(opts: { capMs?: number; registry?: ShedRegistry } = 
 
 /** What the governor needs of a Node event-loop-delay histogram (perf_hooks' IntervalHistogram has all of it). */
 export interface LoopHistogram {
+  /** Samples recorded since the last reset; Node's histogram has it. Without it there is no watch after a reset. */
+  readonly count?: number
   enable(): unknown
   disable(): unknown
   /** Nanoseconds. */
@@ -252,6 +259,9 @@ export interface GovernorDeps {
   createHistogram?: (resolutionMs: number) => LoopHistogram
   setInterval?: (fn: () => void, ms: number) => unknown
   clearInterval?: (handle: unknown) => void
+  /** The watch after each reset polls with these. */
+  setTimeout?: (fn: () => void, ms: number) => unknown
+  clearTimeout?: (handle: unknown) => void
   /** Milliseconds, monotonic. */
   now?: () => number
   /** Bytes. */
@@ -354,6 +364,11 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
   const freemem = deps.freemem ?? osFreemem
   const setTimer = deps.setInterval ?? ((fn: () => void, ms: number): unknown => setInterval(fn, ms))
   const clearTimer = deps.clearInterval ?? ((h: unknown): void => clearInterval(h as ReturnType<typeof setInterval>))
+  const watchTiming = {
+    now,
+    setTimeout: deps.setTimeout ?? ((fn: () => void, ms: number): unknown => setTimeout(fn, ms)),
+    clearTimeout: deps.clearTimeout ?? ((h: unknown): void => clearTimeout(h as ReturnType<typeof setTimeout>)),
+  }
 
   let hist: LoopHistogram
   try {
@@ -384,6 +399,10 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
   let lastP99Ms: number | null = null
   let lastDelayMs: number | null = null
   let maxDelayMs = 0
+  // The worst gap the watch after the last reset saw, beyond the idle floor (OF-40); the next sample takes it.
+  let watchedDelay = 0
+  let cancelWatch: (() => void) | null = null
+  const foldGap = (gapMs: number): void => { const d = gapMs - floor; if (d > watchedDelay) watchedDelay = d }
   const logTimes: number[] = []
   let suppressed = 0
   // The sampler's handle lives in an object: sample() (which can stop the governor) is created before it exists.
@@ -432,6 +451,8 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
     if (!running) return
     running = false
     try { clearTimer(loop.timer) } catch { /* already gone */ }
+    try { cancelWatch?.() } catch { /* already over */ }
+    cancelWatch = null
     try { hist.disable() } catch { /* already gone */ }
     if (shed) {
       shed = false
@@ -455,6 +476,9 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
       if (!Number.isFinite(rawMs)) rawMs = 0 // garbage reads as no data, never as calm or slow
       hist.reset()
       errorsInRow = 0
+      // The tick after a reset only re-arms the histogram: watch until it records again, for the next sample.
+      try { cancelWatch?.() } catch { /* already over */ }
+      cancelWatch = watchUntilRecorded(hist, { onGap: foldGap, stopped: () => !running }, watchTiming)
     } catch {
       errors++
       errorsInRow++
@@ -468,7 +492,9 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
     // How much later than its own period this very sample ran: sees the stalls the histogram dropped at reset().
     const lateness = Math.max(0, t - lastSampleAt - cfg.sampleMs)
     lastSampleAt = t
-    const delay = Math.max(histDelay, lateness)
+    const watched = watchedDelay
+    watchedDelay = 0
+    const delay = Math.max(histDelay, lateness, watched)
     lastP99Ms = round(rawMs, 1)
     lastDelayMs = round(delay, 2)
     if (delay > maxDelayMs) maxDelayMs = round(delay, 2)
