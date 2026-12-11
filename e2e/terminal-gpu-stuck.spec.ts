@@ -285,6 +285,11 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // Whether the trace lost events (its buffer full): then a key's frame may be missing, which fails the run.
   const traceDone = new Promise<boolean>((resolve) => trace.once('Tracing.tracingComplete', (e) => resolve(!!(e as { dataLossOccurred?: boolean }).dataLossOccurred)))
   await trace.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: PAINT_TRACE } } as never)
+  // OF41-PROF (diag only, never lands): a CPU profile of the RENDERER (this page's V8, never the main process) over the
+  // burst, to name the page's long tasks at and after the remount. 1 ms sampling.
+  await trace.send('Profiler.enable')
+  await trace.send('Profiler.setSamplingInterval', { interval: 1000 })
+  await trace.send('Profiler.start')
   const marker = `tp-echo-${Date.now()}`
 
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
@@ -382,6 +387,47 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
     return { down: s.down.slice(), echo: s.echo.slice(), drawn: s.drawn.map((t) => (Number.isNaN(t) ? null : t)), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
+  {
+    // OF41-PROF (diag only, never lands): stop the renderer profile, save it, and name what ran in each long task from
+    // just before the remount on (self time per function), on the page's clock through the keys' own spans.
+    type PNode = { id: number; callFrame: { functionName: string; url: string; lineNumber: number }; children?: number[] }
+    type Prof = { nodes: PNode[]; startTime: number; endTime: number; samples?: number[]; timeDeltas?: number[] }
+    const prof = (await trace.send('Profiler.stop').catch(() => null) as { profile?: Prof } | null)?.profile
+    const pg = await page.evaluate(() => {
+      const s = (window as unknown as EchoWin).__typeEcho!
+      for (const e of s.observer?.takeRecords() ?? []) s.long.push([e.startTime, e.duration])
+      return { rm: s.remountAt, long: s.long.slice() }
+    })
+    if (prof) {
+      fs.writeFileSync(test.info().outputPath('of41-renderer.cpuprofile'), JSON.stringify(prof))
+      const offs = traced.filter((e) => (e.ph === 'b' || e.ph === 'X') && e.name.startsWith(`${marker}:key:`))
+        .map((e) => e.ts / 1000 - r.down[Number(e.name.slice(`${marker}:key:`.length))]).filter(Number.isFinite).sort((x, y) => x - y)
+      const off = offs[Math.floor(offs.length / 2)] ?? Number.NaN
+      const byId = new Map(prof.nodes.map((n) => [n.id, n]))
+      const parent = new Map<number, number>()
+      for (const n of prof.nodes) for (const c of n.children ?? []) parent.set(c, n.id)
+      const name = (n: PNode): string => `${n.callFrame.functionName || '(anon)'} ${(n.callFrame.url.split('/').pop() ?? '')}:${n.callFrame.lineNumber + 1}`
+      const samples: Array<[number, number]> = []
+      let t = prof.startTime
+      for (let i = 0; i < (prof.samples?.length ?? 0); i++) { t += prof.timeDeltas?.[i] ?? 0; samples.push([t / 1000 - off, prof.samples![i]]) }
+      const top = (lo: number, hi: number) => {
+        const self = new Map<string, number>(); const incl = new Map<string, number>(); let n = 0
+        for (const [at, id] of samples) {
+          if (at < lo || at >= hi) continue
+          n++
+          const leaf = byId.get(id); if (!leaf) continue
+          self.set(name(leaf), (self.get(name(leaf)) ?? 0) + 1)
+          const seen = new Set<string>()
+          for (let c: number | undefined = id; c !== undefined; c = parent.get(c)) { const k = name(byId.get(c)!); if (!seen.has(k)) { seen.add(k); incl.set(k, (incl.get(k) ?? 0) + 1) } }
+        }
+        const best = (m: Map<string, number>, k: number) => [...m].sort((x, y) => y[1] - x[1]).slice(0, k)
+        return { samples: n, self: best(self, 12), incl: best(incl, 16) }
+      }
+      const tasks = pg.long.filter(([st, d]) => d >= 50 && st + d >= pg.rm - 50).map(([st, d]) => ({ at: Math.round(st - pg.rm), dur: Math.round(d), ...top(st, st + d) }))
+      console.log(`[typing while the probe is pending] RPROFILE ${JSON.stringify({ samples: samples.length, keysMapped: offs.length,
+        remountAt: Math.round(pg.rm), click: top(pg.rm - 20, pg.rm + 400), tasks })}`)
+    } else console.log('[typing while the probe is pending] RPROFILE {"error":"no profile"}')
+  }
   // The last frames' reports are written once each frame is presented: the trace runs on a while after the last draw.
   await new Promise((resolve) => setTimeout(resolve, 500))
   await trace.send('Tracing.end')
