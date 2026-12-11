@@ -1311,6 +1311,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     // frame (SOFTWARE_LOOP_MAX_MS, the longest a looping frame may take) of the last frame seen. DIAG-FLAT 48681731608
     // showed the change frames alone satisfy a plain "a frame within 5.5 s" check, so the sleep is waited for first.
     // Not held (a fast GPU), the ring is checked turning at Flat as below.
+    const testFrom = await page.evaluate(() => performance.now()) // DIAG-FLAT (never lands)
     const high = await look()
     console.log(`[world-visual] ring: the pace at the start ${JSON.stringify(high)}`)
     if (high?.loopsHeld) {
@@ -1373,6 +1374,24 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     } finally {
       // Back to High for the tests after this one (bloom, dust); a fail above is not hidden by one here.
       await quality('high').catch((e: unknown) => { if (!failed) throw e })
+      // DIAG-FLAT (never lands): every fence read in this test by the tier of the frame it timed, to a file and the log.
+      const log = await page.evaluate(() => (window as unknown as { __ringDiag?: Record<string, unknown>[] }).__ringDiag ?? [])
+      const dir = path.resolve('test-results/diag-ring')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, `ring-${Date.now()}.json`), JSON.stringify({ testFrom, log }))
+      const tierOf = new Map(log.filter((e) => e.k === 'frame').map((e) => [e.frame, e.tier]))
+      const by: Record<string, number[]> = {}
+      for (const e of log) {
+        if (e.k !== 'cost' || e.slept || (e.t as number) < testFrom) continue
+        const t = String(tierOf.get(e.frame) ?? '?')
+        ;(by[t] ??= []).push(e.cost as number)
+      }
+      for (const [t, c] of Object.entries(by)) {
+        const v = [...c].sort((x, y) => x - y)
+        const q = (f: number): number => Math.round(v[Math.min(v.length - 1, Math.floor(f * v.length))] * 10) / 10
+        console.log('[diag-flat]', JSON.stringify({ tier: t, reads: v.length, over100: v.filter((x) => x > 100).length, p5: q(0.05), p50: q(0.5), p95: q(0.95), max: q(1) }))
+      }
+      for (const e of log.filter((x) => (x.t as number) >= testFrom && (x.k !== 'frame' || x.first))) console.log('[diag-flat] e', JSON.stringify(e), String(tierOf.get(e.frame) ?? ''))
     }
   })
 
