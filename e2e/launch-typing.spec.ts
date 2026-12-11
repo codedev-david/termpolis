@@ -10,7 +10,12 @@
  *   168 files (bigFiles(14)), so the pane mount starts the code index as it would for a new user.
  * - RETURNING: a seed launch first builds and saves the code graphs of that repo and of this checkout (the app's own
  *   source, a multi-MB graph) through the app's own code-graph:build, then quits; the measured launch runs on the same
- *   profile, so it loads the saved graphs at launch as a returning user's does.
+ *   profile, so it loads the saved graphs at launch as a returning user's does. The profile also holds a returning
+ *   user's memory store (STORE_ENTRIES memories with their vectors, written before the seed launch in the store's own
+ *   line format); the seed launch loads it (and on a keychain platform encrypts it, as the app does to a plaintext
+ *   store), searches it once so the app builds its HNSW graph (the store is over the 50,000 the graph needs), and
+ *   quits only once the app has saved that graph. So the measured launch loads a big store, rebuilds its BM25 index,
+ *   and has a saved graph to load on its first search, as a returning user's launch does.
  *
  * Typing is deterministic and paced like a person: lines `echo <words>` from a fixed word list and a seeded PRNG,
  * 60-300 ms between keys (mean about 155 ms), Enter, the next prompt awaited (not timed), then about 700 ms before the
@@ -21,13 +26,16 @@
  * long animation frames with their scripts, every process's CPU every 250 ms, and the saved graphs' sizes. All times
  * are ms since main's timeOrigin. A copy with fewer than MIN_SAMPLES timed keys is void and fails as such.
  */
+import crypto from 'crypto'
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, bigFiles, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { makeScratchHome } from './helpers/shellHistory'
+import { projectKeyOf } from '../src/main/projectKey'
 
 attachRendererLogOnFailure()
 
@@ -39,6 +47,12 @@ const WINDOW_MS = 30_000
 const MIN_SAMPLES = 40
 const WORDS = ['the', 'quick', 'brown', 'fox', 'jumps', 'over', 'lazy', 'dog', 'git', 'status', 'build', 'notes', 'make', 'test', 'run', 'list', 'open', 'file', 'main', 'branch']
 const LINE_PAUSE_MS = 700
+/** The returning user's memory store: over the HNSW threshold (swarmMemory.ts hnswThreshold, 50,000), under the
+ *  ~90-107k of the heaviest real store measured (475 MB, swarmMemory.ts/memoryHost.ts notes). */
+const STORE_ENTRIES = 60_000
+const EMBED_DIM = 384
+/** How long the seed launch may take to build and save the HNSW graph (the save rides the indexer's 90 s pass). */
+const HNSW_SAVE_TIMEOUT_MS = 300_000
 const PREFIX = '[launch typing] '
 
 type Win = {
@@ -60,6 +74,56 @@ function prng(seed: number): () => number {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
+}
+
+/** Writes a returning user's memory store to `dir`/swarm-memory.jsonl in the store's own line format (MemoryEntry, `emb`
+ *  as base64 Float32, `hash` the sha256 contentHash gives this LF-only, trailing-space-free text, `projectKey` from
+ *  projectKey.ts). Vectors are unit length, drawn around 400 topics so neighbours exist as in a real store; texts are
+ *  50-600 words (mean about 1.5 KB), timestamps rise over 120 days. Deterministic. */
+function writeMemoryStore(dir: string, projects: string[]): { entries: number; bytes: number; ms: number } {
+  const started = Date.now()
+  const rnd = prng(0x32d5)
+  const vocab = [...WORDS, 'memory', 'index', 'graph', 'search', 'session', 'agent', 'commit', 'release', 'review', 'error', 'fix',
+    'config', 'renderer', 'process', 'window', 'terminal', 'prompt', 'cursor', 'token', 'cache', 'worker', 'thread', 'queue',
+    'latency', 'decision', 'because', 'when', 'then', 'with', 'from', 'that', 'this', 'into', 'after', 'before', 'never', 'always']
+  const topics = Array.from({ length: 400 }, () => Float32Array.from({ length: EMBED_DIM }, () => rnd() * 2 - 1))
+  const keyed = projects.map((p) => [path.basename(p), projectKeyOf(p)] as const)
+  const kinds = ['note', 'note', 'note', 'message', 'result', 'decision', 'fact'] as const
+  const file = path.join(dir, 'swarm-memory.jsonl')
+  const fd = fs.openSync(file, 'w')
+  const t0 = Date.now() - 120 * 86_400_000
+  let batch: string[] = []
+  try {
+    for (let n = 0; n < STORE_ENTRIES; n++) {
+      const topic = Math.floor(rnd() * topics.length)
+      const v = new Float32Array(EMBED_DIM)
+      let norm = 0
+      for (let i = 0; i < EMBED_DIM; i++) { const x = topics[topic][i] + (rnd() * 2 - 1) * 0.6; v[i] = x; norm += x * x }
+      norm = Math.sqrt(norm)
+      for (let i = 0; i < EMBED_DIM; i++) v[i] /= norm
+      const words = 50 + Math.floor(550 * Math.pow(rnd(), 1.5))
+      const lines: string[] = []
+      for (let w = 0; w < words; w += 12) {
+        const row: string[] = []
+        for (let k = w; k < Math.min(words, w + 12); k++) row.push(vocab[Math.floor(rnd() * vocab.length)])
+        lines.push(row.join(' '))
+      }
+      const content = lines.join('\n')
+      const [project, projectKey] = keyed[topic % keyed.length]
+      const ts = Math.floor(t0 + (n / STORE_ENTRIES) * 120 * 86_400_000)
+      batch.push(JSON.stringify({
+        id: `mem-${ts}-${n}-${Math.floor(rnd() * 0xffffff).toString(16).padStart(6, '0')}`, ts, agentId: 'claude', kind: kinds[n % kinds.length],
+        content, tags: [], source: 'claude', project, ...(projectKey ? { projectKey } : {}),
+        hash: crypto.createHash('sha256').update(content).digest('hex'), emb: Buffer.from(v.buffer).toString('base64'),
+        memoryType: n % 9 === 0 ? 'semantic' : 'episodic', importance: Math.round(rnd() * 100) / 100,
+      }))
+      if (batch.length === 1000) { fs.writeSync(fd, batch.join('\n') + '\n'); batch = [] }
+    }
+    if (batch.length) fs.writeSync(fd, batch.join('\n') + '\n')
+  } finally {
+    fs.closeSync(fd)
+  }
+  return { entries: STORE_ENTRIES, bytes: fs.statSync(file).size, ms: Date.now() - started }
 }
 
 /** Main's clock origin (epoch ms), and a 250 ms CPU sampler of every app process plus the machine, from now. */
@@ -188,8 +252,9 @@ async function dump(app: ElectronApplication, page: Page, arm: string, mainOrigi
   const pg = (t: number): number => r1(pd.origin + t - mainOrigin)
   const ep = (t: number): number => r1(t - mainOrigin)
   const graphs = fs.readdirSync(userDataDir).filter((f) => /^code-graph-[0-9a-f]{16}\.json$/.test(f)).map((f) => [f, fs.statSync(path.join(userDataDir, f)).size])
+  const storeFiles = fs.readdirSync(userDataDir).filter((f) => /^(swarm-memory.*\.jsonl|memory-hnsw\.json|memory-graph\.jsonl)$/.test(f)).map((f) => [f, fs.statSync(path.join(userDataDir, f)).size])
   const lt = {
-    v: 1, arm, os: process.platform, budgetMs: P95_BUDGET_MS, windowMs: WINDOW_MS, pageOrigin: r1(pd.origin - mainOrigin), ...extra, graphs,
+    v: 1, arm, os: process.platform, budgetMs: P95_BUDGET_MS, windowMs: WINDOW_MS, pageOrigin: r1(pd.origin - mainOrigin), ...extra, graphs, storeFiles,
     keys: pd.keys, line: pd.line, down: pd.down.map(pg), echo: pd.echo.map((t) => (t === null ? null : pg(t))), unread: pd.unread,
     // Spans still open when read end at the read (`open` lists them by name).
     stamps: [...md.stamps, ...md.open.map(([n, a]) => [n, a, md.at] as [string, number, number])].map(([n, a, b]) => [n, ep(a), ep(b)]),
@@ -248,27 +313,46 @@ test('FIRST-RUN: typing from the first prompt to 30 s after launch stays within 
   }
 })
 
-test('RETURNING: typing from the first prompt to 30 s after launch, with saved code graphs, stays within the bound', async () => {
-  test.setTimeout(600_000)
+test('RETURNING: typing from the first prompt to 30 s after launch, with saved code graphs and a big memory store, stays within the bound', async () => {
+  test.setTimeout(900_000)
   const project = makeRepo('lt32back', bigFiles(14))
   const home = process.platform === 'win32' ? makeScratchHome() : undefined
-  // The seed launch: the code graphs of the project and of this checkout, built and saved by the app itself.
-  const seed = await launchWorldApp({ ...(home ? { env: { USERPROFILE: home } } : {}) })
-  const userDataDir = seed.userDataDir
-  const built: Array<[string, unknown, number, number, number]> = []
-  try {
-    for (const root of [project, path.resolve('.')]) {
-      const t = Date.now()
-      const res = await seed.page.evaluate((r) => (window as unknown as { termpolis: { codeGraphBuild: (r: string) => Promise<{ success: boolean; error?: string; data?: { files?: number; symbols?: number } }> } }).termpolis.codeGraphBuild(r), root)
-      built.push([path.basename(root), res?.success ? 'ok' : res?.error ?? 'failed', Date.now() - t, res?.data?.files ?? -1, res?.data?.symbols ?? -1])
-    }
-  } finally {
-    await quitApp(seed.app)
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-world-ud-'))
+  type Api = {
+    codeGraphBuild: (r: string) => Promise<{ success: boolean; error?: string; data?: { files?: number; symbols?: number } }>
+    memorySearch: (o: { query: string; limit?: number }) => Promise<{ success: boolean; error?: string; data?: unknown[] }>
+    memorySyncStatus: () => Promise<{ success: boolean; error?: string; data?: { count?: number; encrypted?: boolean; locked?: boolean } }>
   }
-  console.log(`${PREFIX}seed builds ${JSON.stringify(built)}`)
   try {
+    const store = writeMemoryStore(userDataDir, [project, path.resolve('.'), path.join(os.tmpdir(), 'lt32-notes')])
+    // The seed launch: the code graphs of the project and of this checkout built and saved by the app itself, the store
+    // loaded (and encrypted where the app does that), searched once, and its HNSW graph saved by the app.
+    const seed = await launchWorldApp({ userDataDir, ...(home ? { env: { USERPROFILE: home } } : {}) })
+    const built: Array<[string, unknown, number, number, number]> = []
+    const mem: Record<string, unknown> = { store }
+    try {
+      for (const root of [project, path.resolve('.')]) {
+        const t = Date.now()
+        const res = await seed.page.evaluate((r) => (window as unknown as { termpolis: Api }).termpolis.codeGraphBuild(r), root)
+        built.push([path.basename(root), res?.success ? 'ok' : res?.error ?? 'failed', Date.now() - t, res?.data?.files ?? -1, res?.data?.symbols ?? -1])
+      }
+      let t = Date.now()
+      const found = await seed.page.evaluate(() => (window as unknown as { termpolis: Api }).termpolis.memorySearch({ query: 'git branch build notes', limit: 5 }))
+      mem.search = [found?.success ? found.data?.length ?? 0 : found?.error ?? 'failed', Date.now() - t]
+      const hnswFile = path.join(userDataDir, 'memory-hnsw.json')
+      t = Date.now()
+      await expect.poll(() => (fs.existsSync(hnswFile) ? fs.statSync(hnswFile).size : 0),
+        { timeout: HNSW_SAVE_TIMEOUT_MS, intervals: [1000], message: 'the seed launch saved the HNSW graph of the store' }).toBeGreaterThan(0)
+      mem.hnswWaitMs = Date.now() - t
+      const st = await seed.page.evaluate(() => (window as unknown as { termpolis: Api }).termpolis.memorySyncStatus())
+      mem.status = st?.success ? { count: st.data?.count, encrypted: st.data?.encrypted, locked: st.data?.locked } : st?.error ?? 'failed'
+    } finally {
+      await quitApp(seed.app)
+    }
+    console.log(`${PREFIX}seed builds ${JSON.stringify(built)} memory ${JSON.stringify(mem)}`)
     expect(built.every(([, ok]) => ok === 'ok'), `the seed launch built both graphs: ${JSON.stringify(built)}`).toBe(true)
-    await measured('RETURNING', project, userDataDir, home, 0x32b2, { seed: built })
+    expect((mem.status as { count?: number })?.count, `the seed launch loaded the whole store: ${JSON.stringify(mem)}`).toBeGreaterThanOrEqual(STORE_ENTRIES)
+    await measured('RETURNING', project, userDataDir, home, 0x32b2, { seed: built, memory: mem })
   } finally {
     removeDirs([userDataDir, project, home])
   }
