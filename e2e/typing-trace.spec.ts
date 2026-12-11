@@ -150,17 +150,50 @@ test.describe.serial('Typing trace in the real app', () => {
   })
 
   test('3. a real 1.5 s block of the main thread crosses one second in the next loop-delay window', async () => {
+    // OF15-DIAG (never lands): the test is unchanged; around it, one OF15 line says whether the block ran on main
+    // (its own clocks, a 20 ms gap probe, a second loop-delay histogram opened here) and what the trace's windows saw.
+    const d: Record<string, unknown> = { v: 1, os: process.platform, polls: [] as unknown[] }
+    const snap = (t: Typing): unknown => ({ at: Date.now(), last: t.loopDelay.last, minute: t.loopDelay.minute, sampler: (t as unknown as { sampler?: unknown }).sampler, elu: t.elu })
+    try {
+      d.probe = await app.evaluate(() => {
+        type H = { enable: () => void; max: number; count: number; percentile: (p: number) => number }
+        const ph = (process as unknown as { getBuiltinModule?: (m: string) => { monitorEventLoopDelay: (o: { resolution: number }) => H } | undefined }).getBuiltinModule?.('perf_hooks')
+        if (!ph) return 'no perf_hooks'
+        const h = ph.monitorEventLoopDelay({ resolution: 10 }); h.enable()
+        const s = { h, gaps: [] as number[][], prev: Date.now(), timer: null as unknown }
+        s.timer = setInterval(() => { const n = Date.now(); if (n - s.prev > 100) s.gaps.push([s.prev, n - s.prev]); s.prev = n }, 20)
+        ;(globalThis as unknown as { __of15: typeof s }).__of15 = s
+        return 'on'
+      })
+    } catch (e) { d.probe = 'threw: ' + (e as Error).message.slice(0, 200) }
     const before = await typing(page)
+    d.before = snap(before)
     const over1000Before = before.loopDelay.minute?.over1000 ?? 0
     // Playwright's app.evaluate runs in the MAIN process: this holds its event loop for 1.5 s.
     // On Linux CI Playwright can lose its main-process context as the stall ends ("Execution context
     // was destroyed"): the block has run by then, and the poll below is what checks it was seen.
-    await app.evaluate(() => { const end = Date.now() + 1500; while (Date.now() < end) { /* hold the thread */ } })
-      .catch((e: Error) => { if (!/Execution context was destroyed/.test(e.message)) throw e })
-    // The window the stall landed in closes on the next 5 s tick; poll rather than sleep.
-    await expect.poll(async () => (await typing(page)).loopDelay.minute?.over1000 ?? 0, { timeout: 20_000 }).toBeGreaterThan(over1000Before)
-    const after = await typing(page)
-    expect(after.loopDelay.minute!.max).toBeGreaterThanOrEqual(1_000)
+    d.callAt = Date.now()
+    await app.evaluate(() => { const start = Date.now(); const end = start + 1500; while (Date.now() < end) { /* hold the thread */ } return { start, end: Date.now() } })
+      .then((r) => { d.block = r })
+      .catch((e: Error) => { d.blockThrew = e.message.slice(0, 200); if (!/Execution context was destroyed/.test(e.message)) throw e })
+    d.backAt = Date.now()
+    try {
+      // The window the stall landed in closes on the next 5 s tick; poll rather than sleep.
+      await expect.poll(async () => { const t = await typing(page); (d.polls as unknown[]).push(snap(t)); return t.loopDelay.minute?.over1000 ?? 0 }, { timeout: 20_000 }).toBeGreaterThan(over1000Before)
+      const after = await typing(page)
+      expect(after.loopDelay.minute!.max).toBeGreaterThanOrEqual(1_000)
+    } finally {
+      try {
+        d.main = await app.evaluate(() => {
+          type H = { max: number; count: number; percentile: (p: number) => number }
+          const s = (globalThis as unknown as { __of15?: { h: H; gaps: number[][]; timer: unknown } }).__of15
+          if (!s) return 'no probe'
+          clearInterval(s.timer as ReturnType<typeof setInterval>)
+          return { now: Date.now(), histMaxMs: Math.round(s.h.max / 1e6), histCount: s.h.count, histP99Ms: Math.round(s.h.percentile(99) / 1e6), gaps: s.gaps }
+        })
+      } catch (e) { d.main = 'threw: ' + (e as Error).message.slice(0, 200) }
+      console.log(`[typing trace] OF15 ${JSON.stringify(d)}`)
+    }
   })
 })
 
