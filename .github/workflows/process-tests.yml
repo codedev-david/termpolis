@@ -59,6 +59,13 @@ jobs:
             npm cache clean --force || true
             sleep 10
           done
+      # Any process test that starts a REAL node-pty (as the OF-47 diag did) forks on macOS through node-pty's prebuilt
+      # spawn-helper, which npm can extract without +x, and every spawn then fails with "posix_spawnp failed". The same
+      # step as test.yml's unit job, e2e-macos and release.yml; Linux forks without a helper. -print leaves the evidence.
+      - name: Fix spawn-helper permissions (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
       # No --retry: a process test that only passes on its retry fails here. No coverage: a child's code is invisible to
       # it anyway, and the unit job's gate must not depend on these.
       - name: Process tests
