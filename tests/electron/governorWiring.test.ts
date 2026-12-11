@@ -171,7 +171,11 @@ describe('src/main/index.ts footprint', () => {
     const pauseArg = (builds[0].arguments[0] as ts.ObjectLiteralExpression).properties
       .find((p) => p.name?.getText() === 'pause')
     expect(pauseArg?.getText()).toBe('pause: () => sweepPause()')
-    expect(callsTo(text, 'sweepPause').map(ownerOf)).toEqual(['buildGraphFor'])
+    // OF-25: and the code index memory:ingest-code runs is handed it too, before each file's membership step and each write.
+    expect(callsTo(text, 'sweepPause').map(ownerOf).sort()).toEqual(['buildGraphFor', 'memory:ingest-code'])
+    const ingests = callsTo(text, 'runCodeIngest')
+    expect(ingests.map(ownerOf)).toEqual(['memory:ingest-code'])
+    expect(pausedWithSweepPause(ingests[0])).toBe(true)
     // ...and the ingest handler reaches that pause by building its graph through buildGraphFor, as code-graph:build does.
     expect(callsTo(text, 'buildGraphFor').map(ownerOf).sort()).toEqual(['code-graph:build', 'indexInBackground', 'memory:ingest-code'])
   })

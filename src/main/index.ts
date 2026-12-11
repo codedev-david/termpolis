@@ -2964,6 +2964,9 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
         // memoryPruneCodePath resolves to the number pruned; the dep is void-returning. AWAITED, not
         // dropped: ingestCode re-asks membership right after this, and it must see the post-prune store.
         prunePath: async (filePath) => { await memoryPruneCodePath(filePath) },
+        // OF-25: the index a terminal starts when it opens in a repo stands aside while the user types (the governor, then
+        // typing quiet: 500 ms, capped at 2 s), before each file's membership step and each write, as the graph sweep does.
+        pause: () => sweepPause(),
       },
       { repoRoot: opts.repoRoot },
     )
