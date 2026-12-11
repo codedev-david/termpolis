@@ -301,6 +301,32 @@ async function measured(arm: string, project: string, userDataDir: string | unde
 
 test.beforeAll(() => ensureE2eBuild())
 
+/** How many memories the app has archived in `dir`: one line of the archive file each (encrypted or not). */
+function archivedLines(dir: string): number {
+  let text: string
+  try { text = fs.readFileSync(path.join(dir, 'swarm-memory.archive.jsonl'), 'utf8') } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 0
+    throw e
+  }
+  return text.split('\n').filter((l) => l.trim() !== '').length
+}
+
+/** The consolidation passes the app recorded in its memory audit in `dir` (each says how many it archived). */
+function consolidationAudit(dir: string): string[] {
+  const out: string[] = []
+  for (const f of ['memory-audit-main.prev.jsonl', 'memory-audit-main.jsonl']) {
+    let text = ''
+    try { text = fs.readFileSync(path.join(dir, f), 'utf8') } catch { continue }
+    for (const line of text.split('\n')) {
+      try {
+        const r = JSON.parse(line) as { kind?: string; detail?: string }
+        if (r.kind === 'consolidate') out.push(String(r.detail))
+      } catch { /* not a record */ }
+    }
+  }
+  return out
+}
+
 test('FIRST-RUN: typing from the first prompt to 30 s after launch stays within the typing bound', async () => {
   test.setTimeout(240_000)
   const project = makeRepo('lt32first', bigFiles(14))
@@ -344,14 +370,30 @@ test('RETURNING: typing from the first prompt to 30 s after launch, with saved c
       await expect.poll(() => (fs.existsSync(hnswFile) ? fs.statSync(hnswFile).size : 0),
         { timeout: HNSW_SAVE_TIMEOUT_MS, intervals: [1000], message: 'the seed launch saved the HNSW graph of the store' }).toBeGreaterThan(0)
       mem.hnswWaitMs = Date.now() - t
-      const st = await seed.page.evaluate(() => (window as unknown as { termpolis: Api }).termpolis.memorySyncStatus())
+      // The app's idle consolidation pass may already have archived some of the store's cold entries (up to its forget
+      // cap of 200 a pass): an archived entry leaves the live count and is one line of the archive. The live count is
+      // read between two reads of the archive that agree, so no archive lands between them (an archive call takes the
+      // entry out of the live store and writes its line in one synchronous step).
+      let before = -1
+      let after = archivedLines(userDataDir)
+      let st: Awaited<ReturnType<Api['memorySyncStatus']>> | undefined
+      for (let i = 0; i < 20 && before !== after; i++) {
+        before = after
+        st = await seed.page.evaluate(() => (window as unknown as { termpolis: Api }).termpolis.memorySyncStatus())
+        after = archivedLines(userDataDir)
+      }
       mem.status = st?.success ? { count: st.data?.count, encrypted: st.data?.encrypted, locked: st.data?.locked } : st?.error ?? 'failed'
+      mem.archived = before === after ? after : [before, after]
     } finally {
       await quitApp(seed.app)
     }
+    mem.consolidation = consolidationAudit(userDataDir)
     console.log(`${PREFIX}seed builds ${JSON.stringify(built)} memory ${JSON.stringify(mem)}`)
     expect(built.every(([, ok]) => ok === 'ok'), `the seed launch built both graphs: ${JSON.stringify(built)}`).toBe(true)
-    expect((mem.status as { count?: number })?.count, `the seed launch loaded the whole store: ${JSON.stringify(mem)}`).toBeGreaterThanOrEqual(STORE_ENTRIES)
+    expect(typeof mem.archived, `the archive stopped growing while the live count was read: ${JSON.stringify(mem)}`).toBe('number')
+    // Every entry of the store is either live or archived: no more, no fewer.
+    expect(((mem.status as { count?: number })?.count ?? NaN) + (mem.archived as number),
+      `the seed launch loaded the whole store (live + archived): ${JSON.stringify(mem)}`).toBe(STORE_ENTRIES)
     await measured('RETURNING', project, userDataDir, home, 0x32b2, { seed: built, memory: mem })
   } finally {
     removeDirs([userDataDir, project, home])
