@@ -2539,6 +2539,29 @@ describe('killStuckProcesses', () => {
     expect(result).toEqual({ killed: [20], failed: [], skipped: [] })
   })
 
+  // kill(pid, 0) still answers for a process that died but is not reaped yet (macOS answers 0 on purpose, per
+  // POSIX). Such a process has ended: Kill must not wait out the grace on it or send it SIGKILL.
+  it('reads a process that died but is not reaped yet (a zombie) as ended: no wait, no SIGKILL', async () => {
+    const kill = vi.fn()
+    const wait = vi.fn(async (_ms: number) => {})
+    const zombies = vi.fn(async (pids: number[]) => new Set(pids.filter((pid) => pid === 20)))
+    const result = await killStuckProcesses([{ pid: 20, created: 5000 }], {
+      classify: async () => killCls(),
+      kill,
+      wait,
+      alive: () => true,
+      zombies,
+      platform: 'darwin',
+    })
+    expect(result).toEqual({ killed: [20], failed: [], skipped: [] })
+    expect(zombies).toHaveBeenCalledWith([20])
+    expect(wait).not.toHaveBeenCalled()
+    expect(kill.mock.calls).toEqual([
+      [20, 'SIGTERM'],
+      [20, 'SIGCONT'],
+    ])
+  })
+
   it('reports any other failure with its message', async () => {
     const kill = (pid: number): void => {
       if (pid === 10) throw new Error('weird')
