@@ -52,6 +52,7 @@ import { test, expect, type ElectronApplication, type Page } from '@playwright/t
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
+import zlib from 'zlib'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
@@ -219,7 +220,7 @@ test.beforeAll(async () => {
 })
 
 /** OF-35 DIAG ONLY (wip/looke-of35-diag, never lands): the threeRenderer hooks on window.__of35. */
-interface Of35Flags { record: boolean; timed: boolean; hideFog: boolean; noBloom: boolean }
+interface Of35Flags { record: boolean; timed: boolean; hideFog: boolean; noBloom: boolean; hideLabels: boolean; halfRes: boolean; empty: boolean }
 const COST_KEYS = ['update', 'render', 'labels', 'total', 'pass.scene', 'pass.bloom', 'pass.output', 'pass.grade'] as const
 
 /** Median, p95 and max of a list (null when empty). */
@@ -231,10 +232,11 @@ function spread(xs: number[]): { n: number; p50: number; p95: number; max: numbe
 }
 
 /**
- * OF-35 DIAG ONLY: after the bars (so none of them sees it), the runner's CPU and GL, then seven one-orbit windows on
- * the same world: the fog on every building in view (timed per pass; plain; its sprites hidden; no bloom), then the
- * fog lifted (timed per pass; plain; no bloom). Timed windows call gl.finish() around each pass, so their frame times
- * are not bar samples; the plain ones are the control for the ablations next to them.
+ * OF-35 DIAG ONLY: after the bars (so none of them sees it), the runner's CPU and GL, then one-orbit windows on the
+ * same world (diag 2, LEAD 12-11): the fog on every building in view (plain; labels hidden; half res), the fog lifted
+ * (plain; labels hidden; half res), the empty scene (full and half res), then one plain fog orbit under Chromium's
+ * tracing. Diag 1's timed, fog-sprite and bloom windows are answered (66dd9b0d0, run 48718307386) and not repeated.
+ * The plain windows are the control for the ablations next to them.
  */
 async function of35Diag(): Promise<Record<string, unknown>> {
   const cpus = os.cpus()
@@ -247,7 +249,7 @@ async function of35Diag(): Promise<Record<string, unknown>> {
   })
   console.log(`world-floor host ${JSON.stringify({ host, gl })}`)
   const set = (f: Partial<Of35Flags>): Promise<void> => page.evaluate((x) => { Object.assign((window as unknown as { __of35: Of35Flags }).__of35, x) }, f)
-  const off: Of35Flags = { record: false, timed: false, hideFog: false, noBloom: false }
+  const off: Of35Flags = { record: false, timed: false, hideFog: false, noBloom: false, hideLabels: false, halfRes: false, empty: false }
   // The Ask pulse test 6 left running ends first, so no window has it in some frames and not in others.
   const pulseAtStart = (await drawn()).visual.pulseHead !== null
   await expect.poll(async () => (await drawn()).visual.pulseHead, { timeout: 60_000 }).toBeNull().catch(() => undefined)
@@ -276,19 +278,92 @@ async function of35Diag(): Promise<Record<string, unknown>> {
   }
   const ids = (await page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.cameraRegion())).filter((id) => id.startsWith('b-'))
   await apply({ type: 'fog', ids })
-  await run('fog, timed', { timed: true })
   await run('fog', {})
-  await run('fog, sprites hidden', { hideFog: true })
-  await run('fog, no bloom', { noBloom: true })
+  await run('fog, labels hidden', { hideLabels: true })
+  await run('fog, half res', { halfRes: true })
   await apply({ type: 'fog', ids: [] })
-  await run('orbit, timed', { timed: true })
   await run('orbit', {})
-  await run('orbit, no bloom', { noBloom: true })
-  return { host, gl, fogged: ids.length, pulseAtStart, pulseAfterWait, windows }
+  await run('orbit, labels hidden', { hideLabels: true })
+  await run('orbit, half res', { halfRes: true })
+  // No buildings, fog or labels drawn: SwiftShader's clear and present and the compositor, the floor under any look.
+  await run('empty scene', { empty: true })
+  await run('empty scene, half res', { empty: true, halfRes: true })
+  // One plain fog orbit under Chromium's tracing: where a frame's time goes, thread by thread.
+  await apply({ type: 'fog', ids })
+  let trace: unknown
+  try {
+    trace = await of35Trace()
+  } catch (e) {
+    trace = { error: String(e) }
+  }
+  console.log(`world-floor trace ${JSON.stringify(trace)}`)
+  await apply({ type: 'fog', ids: [] })
+  return { host, gl, fogged: ids.length, pulseAtStart, pulseAfterWait, windows, trace }
+}
+
+/** A trace event as Chromium writes it (only the fields read here). */
+interface TraceEvent { ph: string; name: string; cat?: string; pid: number; tid: number; ts?: number; dur?: number; args?: { name?: string } }
+
+/**
+ * OF-35 DIAG 2: one plain fog orbit under Chromium's tracing (contentTracing in main), the trace kept gzipped in the
+ * results (test-results/world-floor/of35-trace.json.gz), and summed here: each thread's busy time (its toplevel tasks)
+ * and the events that took the most, by thread.
+ */
+async function of35Trace(): Promise<Record<string, unknown>> {
+  const file = path.join(OUT, 'of35-trace.json')
+  fs.mkdirSync(OUT, { recursive: true })
+  await app.evaluate(async ({ contentTracing }) => {
+    await contentTracing.startRecording({
+      included_categories: ['toplevel', 'benchmark', 'cc', 'viz', 'gpu', 'blink', 'renderer.scheduler', 'v8', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame'],
+      excluded_categories: ['*'],
+    })
+  })
+  await perfBegin()
+  await orbit()
+  const stats = await perfEnd()
+  const saved = await app.evaluate(async ({ contentTracing }, to) => contentTracing.stopRecording(to), file)
+  const raw = fs.readFileSync(saved, 'utf8')
+  fs.writeFileSync(`${saved}.gz`, zlib.gzipSync(raw))
+  fs.rmSync(saved, { force: true })
+  const parsed = JSON.parse(raw) as { traceEvents?: TraceEvent[] } | TraceEvent[]
+  const events = Array.isArray(parsed) ? parsed : parsed.traceEvents ?? []
+  const procs = new Map<number, string>()
+  const threads = new Map<string, string>()
+  for (const e of events) {
+    if (e.ph !== 'M') continue
+    if (e.name === 'process_name') procs.set(e.pid, e.args?.name ?? '')
+    if (e.name === 'thread_name') threads.set(`${e.pid}:${e.tid}`, e.args?.name ?? '')
+  }
+  const timed = events.filter((e) => e.ph === 'X' && typeof e.dur === 'number' && typeof e.ts === 'number')
+  let t0 = Infinity
+  let t1 = -Infinity
+  for (const e of timed) {
+    t0 = Math.min(t0, e.ts as number)
+    t1 = Math.max(t1, (e.ts as number) + (e.dur as number))
+  }
+  const who = (e: TraceEvent): string => `${procs.get(e.pid) ?? e.pid}/${threads.get(`${e.pid}:${e.tid}`) ?? e.tid}`
+  const busy = new Map<string, number>()
+  const byName = new Map<string, { ms: number; n: number }>()
+  for (const e of timed) {
+    const ms = (e.dur as number) / 1000
+    if (e.cat === 'toplevel') busy.set(who(e), (busy.get(who(e)) ?? 0) + ms)
+    const k = `${who(e)} ${e.name}`
+    const v = byName.get(k) ?? { ms: 0, n: 0 }
+    v.ms += ms
+    v.n++
+    byName.set(k, v)
+  }
+  const r1 = (x: number): number => Math.round(x * 10) / 10
+  return {
+    frames: stats.frames, p50: stats.p50, p95: stats.p95, worst: stats.worst, events: events.length,
+    windowMs: timed.length > 0 ? r1((t1 - t0) / 1000) : null,
+    threadsBusyMs: [...busy.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, v]) => [k, r1(v)]),
+    topEventsMs: [...byName.entries()].sort((a, b) => b[1].ms - a[1].ms).slice(0, 40).map(([k, v]) => [k, r1(v.ms), v.n]),
+  }
 }
 
 test.afterAll(async () => {
-  test.setTimeout(420_000)
+  test.setTimeout(600_000)
   if (page) {
     try {
       extra.of35 = await of35Diag()

@@ -376,9 +376,14 @@ export const EXTRAS: Readonly<Record<ThemeName, Readonly<Extras>>> = {
  * record: push one row per drawn frame. timed: gl.finish() around each composer pass (or the plain render) and time
  * it, so a row holds each pass's own raster time (the finish stalls the frame: timed scenarios are not bar samples).
  * hideFog: the fog sprites are not drawn (restored after the render). noBloom: the bloom pass is skipped.
+ * Diag 2: hideLabels: the label layer is display:none and not rendered (no label style, layout, paint or composite).
+ * halfRes: the drawing buffer at half the pixel ratio (a quarter of the pixels), the canvas the same size on screen.
+ * empty: nothing in the scene is drawn and the labels are hidden: the clear, the present and the compositor alone.
  */
-interface Of35Diag { record: boolean; timed: boolean; hideFog: boolean; noBloom: boolean; frames: Array<Record<string, number | string>> }
+interface Of35Diag { record: boolean; timed: boolean; hideFog: boolean; noBloom: boolean; hideLabels?: boolean; halfRes?: boolean; empty?: boolean; frames: Array<Record<string, number | string>> }
 const of35: Of35Diag = ((globalThis as unknown as { __of35?: Of35Diag }).__of35 ??= { record: false, timed: false, hideFog: false, noBloom: false, frames: [] })
+let of35Half = false
+let of35LabelsOff = false
 let of35Row: Record<string, number | string> = {}
 
 const STYLE_ID = 'lumopolis-world-style'
@@ -5677,6 +5682,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (fogWas) for (const f of fogSprites) f.visible = false
     const bloomWas = bloom?.enabled
     if (bloom && of35.noBloom) bloom.enabled = false
+    if ((of35.halfRes === true) !== of35Half) {
+      of35Half = of35.halfRes === true
+      const r = of35Half ? shown.ratio / 2 : shown.ratio
+      renderer.setPixelRatio(r)
+      composer?.setPixelRatio(r)
+    }
+    const shownWas = of35.empty === true ? scene.children.map((c) => c.visible) : null
+    if (shownWas) for (const c of scene.children) c.visible = false
     if (composer) composer.render()
     else if (of35.timed) {
       const gl = renderer.getContext()
@@ -5687,6 +5700,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       of35Row['pass.scene'] = performance.now() - t0
     } else renderer.render(scene, camera)
     of35Row.render = performance.now() - renderAt
+    if (shownWas) scene.children.forEach((c, i) => { c.visible = shownWas[i] })
     if (fogWas) fogSprites.forEach((f, i) => { f.visible = fogWas[i] })
     if (bloom && bloomWas !== undefined) bloom.enabled = bloomWas
     lastRenderMs = bench ? performance.now() - renderAt : 0
@@ -5717,7 +5731,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
     const labelsAt = performance.now()
-    labelRenderer.render(scene, camera)
+    const labelsOff = of35.hideLabels === true || of35.empty === true
+    if (labelsOff !== of35LabelsOff) {
+      of35LabelsOff = labelsOff
+      labelRenderer.domElement.style.display = labelsOff ? 'none' : ''
+    }
+    if (!labelsOff) labelRenderer.render(scene, camera)
     if (of35.record) {
       of35Row.labels = performance.now() - labelsAt
       of35Row.total = performance.now() - of35At
