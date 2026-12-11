@@ -207,6 +207,24 @@ function of41Trace(file: string): void {
     }
     const busyTop = [...busy.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => [k, r1(v)])
     console.log(`[OF-41] TRACE ${JSON.stringify({ events: ev.length, k0Found: !Number.isNaN(k0), remountMs: r1(rm - k0), big, busyTop })}`)
+    // OF41-DIAG2 (never lands): what the GPU process does inside the longest raster task after the remount: every event on
+    // any GPU-process thread inside it, by name (count, total ms), and the tiles the renderer rastered in the 400 ms after.
+    const gpuPid = [...proc.entries()].find(([, n]) => /gpu/i.test(n))?.[0]
+    const longest = ev.filter((e) => e.ph === 'X' && e.pid === gpuPid && e.name === 'RasterDecoderImpl::DoEndRasterCHROMIUM' && e.ts >= rm && e.ts <= rm + 600_000)
+      .sort((a, b) => (b.dur ?? 0) - (a.dur ?? 0))[0]
+    const inner = new Map<string, [number, number]>()
+    if (longest) {
+      const end = longest.ts + (longest.dur ?? 0)
+      for (const e of ev) {
+        if (e.pid !== gpuPid || e.ts < longest.ts || e.ts > end || e === longest) continue
+        const k = `${thr.get(`${e.pid}:${e.tid}`) ?? e.tid}|${e.ph}|${e.name}`
+        const v = inner.get(k) ?? [0, 0]; v[0]++; v[1] += e.dur ?? 0; inner.set(k, v)
+      }
+    }
+    const innerTop = [...inner.entries()].sort((a, b) => b[1][1] - a[1][1] || b[1][0] - a[1][0]).slice(0, 60).map(([k, v]) => [k, v[0], r1(v[1])])
+    const tiles = ev.filter((e) => e.name === 'RasterTask' && e.ts >= rm && e.ts <= rm + 400_000)
+      .map((e) => [r1(e.ts - rm), r1(e.dur ?? 0), JSON.stringify((e.args as { tileData?: unknown } | undefined)?.tileData ?? {}).slice(0, 160)])
+    console.log(`[OF-41] INNER ${JSON.stringify({ longest: longest ? [r1(longest.ts - rm), r1(longest.dur ?? 0)] : null, innerTop, tiles: tiles.slice(0, 40) })}`)
   } catch (e) { console.log(`[OF-41] TRACE {"error":${JSON.stringify(String(e))}}`) }
 }
 
@@ -391,7 +409,12 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     await contentTracing.startRecording({
       included_categories: ['toplevel', 'cc', 'gpu', 'viz', 'blink', 'input', 'benchmark', 'devtools.timeline',
         'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame', 'disabled-by-default-viz.gpu_composite_time',
-        'disabled-by-default-gpu.service', 'disabled-by-default-cc.debug.scheduler.frames', 'latencyInfo'],
+        'disabled-by-default-gpu.service', 'disabled-by-default-cc.debug.scheduler.frames', 'latencyInfo',
+        // OF41-DIAG2 (never lands): Skia and Dawn inside a raster task, the cc layers and the display lists (what is drawn).
+        'skia', 'disabled-by-default-skia', 'disabled-by-default-skia.gpu', 'disabled-by-default-skia.gpu.cache', 'skia.gpu',
+        'gpu.dawn', 'disabled-by-default-gpu.dawn', 'gpu.angle', 'disabled-by-default-gpu.decoder', 'shaders',
+        'disabled-by-default-cc.debug', 'disabled-by-default-cc.debug.display_items', 'disabled-by-default-devtools.timeline.picture',
+        'disabled-by-default-devtools.timeline.layers'],
       excluded_categories: ['*'], trace_buffer_size_in_kb: 300_000,
     } as unknown as Electron.TraceConfig)
     return true
