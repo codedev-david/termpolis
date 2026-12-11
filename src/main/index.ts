@@ -360,6 +360,7 @@ import { runLaunchWarmup } from './launchWarmup' // OF-25: the models load once 
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
+import { of25Wrap } from './of25Stamp'
 import { initCodeGraph, loadCodeGraphInBackground, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
@@ -2947,7 +2948,7 @@ ipcMain.handle('memory:ingest-conversations', async () => {
 // Index the working repo's git-tracked source into the shared memory so agents
 // can semantically recall the codebase. Secrets are never indexed (reuses the
 // sensitive-file denylist). repoRoot is the active project directory.
-ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
+ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => of25Wrap('ingest:handler', async () => {
   try {
     if (!opts?.repoRoot) return err('repoRoot required')
     if (await memoryIsLocked()) return err(MEMORY_LOCKED)
@@ -2957,7 +2958,7 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
     // hasHashES, not hasHash: the sync per-chunk predicate cannot be answered by an out-of-process
     // store, and an async one would report every chunk as already-indexed (a Promise is truthy) —
     // the repo would appear to index and nothing would be written.
-    const stats = await runCodeIngest(
+    const stats = await of25Wrap('ingest:code', () => runCodeIngest(
       {
         hasHashes: memoryKnownHashes,
         write: bulkWrite,
@@ -2969,7 +2970,7 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
         pause: () => sweepPause(),
       },
       { repoRoot: opts.repoRoot },
-    )
+    ))
     // Also (re)build the native STRUCTURAL code graph over the same repo — best-effort, so a
     // graph hiccup never fails the semantic ingest that already succeeded.
     let codeGraph
@@ -2979,7 +2980,7 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
       // only a microtask — Node drains those to completion WITHOUT running the event loop. That made
       // the whole repo sweep one unbroken 2.8s block: no PTY, no IPC, "(Not Responding)". A real
       // async read hits the threadpool and gives the main thread back between files.
-      codeGraph = await buildGraphFor(opts.repoRoot)
+      codeGraph = await of25Wrap('ingest:graph', () => buildGraphFor(opts.repoRoot))
       // Keep the graph FRESH: watch the repo and, on source-file changes (debounced), incrementally
       // re-index just the changed files (AST-first) with a full-sweep fallback — so edits show up in
       // seconds without re-parsing the whole tree. reindexWatchedChange owns the incremental-vs-full
@@ -2994,7 +2995,9 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
     void askPrimerWarm(opts.repoRoot, { force: true })
     return ok({ ...stats, codeGraph })
   } catch (e: any) { return err(e.message) }
-})
+}))
+// OF25-DIAG (never lands): the spec's code-search probe asks the graph as code-graph:search does, from main.
+;(globalThis as unknown as { __of25codeSearch?: (q: string) => number }).__of25codeSearch = (q) => codeSymbols(q, 5).length
 
 /** Indexes the project's files, pausing while the app sheds load and keeping reads inside the project. A `background`
  *  build (the rebuild a load schedules) never makes its project the active one (WP6 W6-1). */

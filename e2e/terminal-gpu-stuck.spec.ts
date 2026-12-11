@@ -179,6 +179,22 @@ async function readPsReadLine(): Promise<{ version: string; source: string; path
 
 test('a terminal pane mounted while the probe is pending takes typing within the typing bound', async () => {
   test.setTimeout(150_000)
+  // OF25-PROOF (never lands): the pane's mount time (epoch ms, just before the pane is created) and a main-side code
+  // search on this never-indexed repo every 250 ms (codeSymbols, as code-graph:search answers), until it first finds
+  // the fixture's buildIndex or 60 s pass. Its first hit is when code search starts to answer.
+  await app.evaluate(() => {
+    const g = globalThis as unknown as { __of25codeSearch?: (q: string) => number; __of25search?: { asked: number; hitAt: number; errors: number; stop: () => void } }
+    const clock = (): number => performance.timeOrigin + performance.now()
+    const st = { asked: 0, hitAt: -1, errors: 0, stop: () => {} }
+    g.__of25search = st
+    const born = clock()
+    const timer = setInterval(() => {
+      try { st.asked++; if ((g.__of25codeSearch?.('buildIndex') ?? 0) > 0) { st.hitAt = clock(); clearInterval(timer) } } catch { st.errors++ }
+      if (clock() - born > 60_000) clearInterval(timer)
+    }, 250)
+    st.stop = () => clearInterval(timer)
+  })
+  const mountAt = await page.evaluate(() => performance.timeOrigin + performance.now())
   await createTerminal(page, 'Stuck typing', project)
   // The shell is ready: its prompt is on the terminal's line.
   await expect.poll(() => page.evaluate(() => {
@@ -345,10 +361,14 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       // OF25-DIAG: which pid is which app process, so the runner sampler's pids get the app's own names.
       const pids = eapp.getAppMetrics().map((m) => [m.pid, `${m.type}${m.name ? ':' + m.name : ''}`] as [number, string])
       // OF25-DIAG: the memory host's own record (its messages, CPU every 100 ms, named spans), asked for after the burst.
-      type HostDump = { t0: number; msgs: [string, string, string, number, number, number][]; cpu: [number, number, number, string][]; stamps: [string, number, number][] } | null
+      type HostDump = { t0: number; msgs: [string, string, string, number, number, number][]; cpu: [number, number, number, string, number, number][]; stamps: [string, number, number][] } | null
       const dumpFn = (globalThis as unknown as { __of25hostDump?: () => Promise<HostDump> }).__of25hostDump
       const host: HostDump = dumpFn ? await dumpFn() : null
-      return { writes: s.writes, out: s.out, cpu: s.cpu, models, calls, pids, host }
+      // OF25-PROOF: main's own named spans (the ingest-code handler, its semantic ingest and its graph build) and the
+      // code-search probe's first hit.
+      const mainStamps = ((globalThis as unknown as { __of25stamps?: { stamps: [string, number, number][] } }).__of25stamps?.stamps ?? []).slice()
+      const search = (globalThis as unknown as { __of25search?: { asked: number; hitAt: number; errors: number } }).__of25search ?? null
+      return { writes: s.writes, out: s.out, cpu: s.cpu, models, calls, pids, host, mainStamps, search }
     })
     const rel = (t: number): number => Math.round((t - pd.origin) * 10) / 10
     const r1 = (x: number): number => Math.round(x * 10) / 10
@@ -363,10 +383,14 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       // OF25-DIAG: every memory call main made since launch (name, start, end in page ms, outcome:mode).
       calls: md.calls.map(([fn, a, b, how]) => [fn, rel(a), rel(b), how]),
       pids: md.pids,
+      // OF25-PROOF: pane mount, main's spans and the code-search probe, all in page ms.
+      mount: rel(mountAt),
+      mainStamps: md.mainStamps.map(([n, a, b]) => [n, rel(a), rel(b)]),
+      search: md.search && { asked: md.search.asked, errors: md.search.errors, hitAt: md.search.hitAt > 0 ? rel(md.search.hitAt) : null },
       host: md.host && {
         t0: rel(md.host.t0),
         msgs: md.host.msgs.map(([k, fn, lane, a, b, c]) => [k, fn, lane, rel(a), rel(b), rel(c)]),
-        cpu: md.host.cpu.map(([t, c, e, live]) => [rel(t), c, e, live]),
+        cpu: md.host.cpu.map(([t, c, th, live, blk, gap]) => [rel(t), c, th, live, blk, gap]),
         stamps: md.host.stamps.map(([n, a, b]) => [n, rel(a), rel(b)]),
       },
     })}`)
