@@ -2137,12 +2137,12 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     boxCanvas(r.canvas, 800, 600)
     r.draw(smallCity(), smallText(), false)
     h.frames.run(20)
-    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null, worstParts: null, frameParts: [], p95Parts: null })
+    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null, worstParts: null, frameParts: [], p95Parts: null, rungChanges: [] })
     r.perfBegin()
     h.frames.run(9)
     h.frames.step(30)
     // The 30 ms gap leads into the frame just drawn: the worst frame.
-    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30, firstUses: [], releases: [], worstFrame: r.drawnCounts().frames, worstParts: expect.any(Object), frameParts: expect.any(Array), p95Parts: expect.any(Object) })
+    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30, firstUses: [], releases: [], worstFrame: r.drawnCounts().frames, worstParts: expect.any(Object), frameParts: expect.any(Array), p95Parts: expect.any(Object), rungChanges: [] })
     // perf() is drawnCounts().perf, read alone.
     expect(r.perf()).toEqual(r.drawnCounts().perf)
     expect(r.perf().tier).toBe('high')
@@ -2358,6 +2358,33 @@ describe('threeRenderer quality ladder (OF-35)', () => {
     h.frames.run(30, 100) // nothing below rung 4
     expect(perf(r).rung).toBe(4)
     expect(perf(r).frames).toBe(n + 78) // a rung change breaks no chain: none of its frames go uncounted
+    r.dispose()
+  })
+
+  // LEAD 12-11 (c6): a rung switch is named in the perf window with the counted row it came after, its own cost and the
+  // buffer it made, so a slow row is tied to a switch by measure, not by inference.
+  it('the perf window names each rung switch: the counted rows before it, the new rung, its cost and the buffer it made', () => {
+    const r = running()
+    const full = rendererOf().domElement.width
+    r.perfBegin()
+    let k = 0
+    while (perf(r).rung === 0 && k < 40) { h.frames.step(100); k++ }
+    expect(perf(r).rung).toBe(1)
+    h.frames.run(3)
+    const w = r.perfEnd()
+    expect(w.rungChanges).toHaveLength(1)
+    const [c] = w.rungChanges
+    // The switch is taken on the k-th counted frame, after its row: frameParts[k] is the gap that draws the new rung.
+    expect(c.row).toBe(k)
+    expect(w.frameParts).toHaveLength(k + 3)
+    expect([c.rung, c.width, c.height]).toEqual([1, rendererOf().domElement.width, rendererOf().domElement.height])
+    expect(c.width).toBe(Math.floor(full * 0.75)) // the rung-1 buffer, made at the switch
+    expect(c.ms).toBeGreaterThanOrEqual(0)
+    // A window with no switch names none; a switch with no window open is named nowhere.
+    h.frames.run(12, 100)
+    r.perfBegin()
+    h.frames.run(3)
+    expect(r.perfEnd().rungChanges).toEqual([])
     r.dispose()
   })
 
