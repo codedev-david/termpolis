@@ -2033,8 +2033,8 @@ export const SIGKILL_UNCONFIRMED = 'not force-ended: could not confirm it is sti
 
 /**
  * The states and start times of `pids`, read in one go: Linux reads /proc/<pid>/stat; macOS and the other POSIX
- * systems ask ps once for all of them (separate -o flags: macOS's ps reads the header text after "=" up to the end
- * of the argument, commas too; the C locale, so lstart reads one way). A pid left out of the map was not running at
+ * systems ask ps once for all of them (one -o per column, the form no ps can misread, as shellAlone.ts asks; the C
+ * locale, so lstart reads one way). A pid left out of the map was not running at
  * the read. null: the read itself failed, so nothing can be said. Windows has no zombies and is never asked.
  */
 export async function procStates(
