@@ -34,7 +34,7 @@ import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { of24LoadWanted, startOf24Load, type Of24Load } from './helpers/of24load'
 import { execFile } from 'child_process'
 import {
-  quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceLine, appTree, treeOf, startPsSamples, QUIESCE_TARGET, SETTLE_WAIT_MS,
+  quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceVerdict, shellUnderMain, appTree, treeOf, startPsSamples, QUIESCE_TARGET, SETTLE_WAIT_MS,
   type WorkerSample, type PsSampler, type CpuRow,
 } from './helpers/of24quiesce'
 
@@ -726,22 +726,24 @@ test.describe.serial('Lumopolis in the real app', () => {
     // The quiesce: the summary above is always the unfiltered one; this line says what was set aside and what is asserted.
     const tree = treeFor(diag.cpu)
     const judged = judgeKeys(during.map((x) => ({ D: origin + x.d, ms: x.ms })), outsideSeries(diag.cpu, worker, tree))
-    const qLine = quiesceLine(judged, { settled })
+    // If ps did not find the shell under main, the quiesce is off for this execution (LEAD 12-11).
+    const underMain = shellUnderMain(ps?.samples ?? [], mainPid, shellPid)
+    const verdict = quiesceVerdict(judged, { settled }, underMain)
+    const qLine = verdict.line
     console.log(qLine)
     // What the app tree held: the shell's pid and whether ps placed it under main, how many processes beside Electron's
     // the tree had, their CPU during the compiles, and what the ps calls took.
     const smp = ps?.samples ?? []
     const electronPids = new Set(diag.cpu.flatMap((x) => x.e ?? []))
     const beside = new Set(smp.flatMap((x) => [...treeOf(x.procs, roots)].filter((pid) => !electronPids.has(pid))))
-    const underMain = smp.length > 0 && treeOf(smp[0].procs, [mainPid]).has(shellPid)
     const inRuns = r.runs.map((x) => [origin + x.start, origin + x.end])
     const cum = tree.outsideElectron
     const at = (t: number): number => { let v = 0; for (const [tt, c] of cum) if (tt <= t) v = c; return v }
     const treePct = inRuns.reduce((a, [x, y]) => a + (at(y) - at(x)), 0) / Math.max(1, inRuns.reduce((a, [x, y]) => a + (y - x), 0)) / 10
     const walls = (ps?.walls ?? []).slice().sort((x, y) => x - y)
-    console.log(`[typing while compiling, quiesce tree] shell pid ${shellPid} (from $$; under main in ps: ${underMain ? 'yes' : 'no'}); ps ${realPs ? 'real' : 'CANNED (not macOS CI)'}: ${smp.length} samples, ` +
+    console.log(`[typing while compiling, quiesce tree] shell pid ${shellPid} (from $$; under main in every ps sample: ${underMain ? 'yes' : 'no'}); ps ${realPs ? 'real' : 'CANNED (not macOS CI)'}: ${smp.length} samples, ` +
       `median call ${walls.length ? walls[Math.floor(walls.length / 2)].toFixed(0) : 'n/a'} ms (booked as the worker's); app processes beside Electron's: ${beside.size}; their CPU during the compiles ${treePct.toFixed(1)}% of a core`)
-    expect(judged.asserted, `p95 keystroke echo over budget: ${summary}; ${qLine}`).toBeLessThan(P95_BUDGET_MS)
+    expect(verdict.asserted, `p95 keystroke echo over budget: ${summary}; ${qLine}`).toBeLessThan(P95_BUDGET_MS)
   })
 
   test('6. the terminal stays visible and takes typing while Lumopolis is open', async () => {
