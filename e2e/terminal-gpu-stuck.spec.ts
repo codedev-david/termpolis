@@ -361,6 +361,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
         setTimeout(() => {
           const s = (window as unknown as EchoWin).__typeEcho
           if (s) s.remountAt = performance.now()
+          ;(window as unknown as { __nr0host?: Element | null }).__nr0host = document.querySelector('[data-terminal-host]')
           document.querySelector<HTMLElement>('button[title="Split View"]')?.click()
         }, 0)
       })
@@ -484,6 +485,16 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     new Promise((resolve) => setTimeout(() => resolve({ error: 'getGPUInfo did not answer in 10 s' }), 10_000)),
   ]).catch((e: unknown) => ({ error: String(e) }))
   console.log(`[typing while the probe is pending] GPUPATHS ${JSON.stringify(gpuPaths)}`)
+  // OF41-NR0 (diag only): the host the click found is the one shown now, it never left the layer, and it lies over its slot.
+  const nr0 = await page.evaluate(() => {
+    const was = (window as unknown as { __nr0host?: Element | null }).__nr0host ?? null
+    const hosts = [...document.querySelectorAll<HTMLElement>('[data-terminal-host]')]
+    const shown = hosts.find((h) => h.style.display !== 'none') ?? null
+    const slot = shown ? document.querySelector<HTMLElement>(`[data-terminal-slot="${shown.dataset.terminalHost}"]`) : null
+    const r = (e: Element | null) => { if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] }
+    return { same: was !== null && was === shown, inLayer: shown?.parentElement?.hasAttribute('data-terminal-parking') ?? false, host: r(shown), slot: r(slot), xterm: r(shown?.querySelector('.xterm') ?? null), hosts: hosts.length }
+  }).catch((e: unknown) => ({ error: String(e) }))
+  console.log(`[typing while the probe is pending] NR0 ${JSON.stringify(nr0)}`)
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)

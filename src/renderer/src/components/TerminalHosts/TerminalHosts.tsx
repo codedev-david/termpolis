@@ -32,6 +32,20 @@ const listeners = new Set<() => void>()
 let version = 0
 let placements = 0
 let parking: HTMLDivElement | null = null
+// OF41-NR0 (diag only): a host never moves. It lives in the layer for good and is laid over its slot with CSS anchor
+// positioning; a slot only lends it its box (anchor-name). Parked = display:none, inert, aria-hidden.
+const anchorIds = new Map<string, number>()
+let anchorSeq = 0
+function anchorFor(id: string): string {
+  let n = anchorIds.get(id)
+  if (n === undefined) { n = ++anchorSeq; anchorIds.set(id, n) }
+  return `--tp-slot-${n}`
+}
+function show(host: HTMLDivElement): void {
+  host.style.display = ''
+  host.removeAttribute('inert')
+  host.removeAttribute('aria-hidden')
+}
 
 function notify(): void {
   version++
@@ -48,16 +62,19 @@ function hostFor(id: string): HTMLDivElement {
   let host = hosts.get(id)
   if (!host) {
     host = document.createElement('div')
-    host.style.display = 'contents'
+    host.style.cssText = `position:absolute;position-anchor:${anchorFor(id)};top:anchor(top);left:anchor(left);right:anchor(right);bottom:anchor(bottom);will-change:transform`
     host.dataset.terminalHost = id
+    park(host)
     hosts.set(id, host)
+    if (parking) parking.appendChild(host)
   }
   return host
 }
 
 function park(host: HTMLDivElement): void {
-  if (parking) parking.appendChild(host)
-  else host.remove()
+  host.style.display = 'none'
+  host.setAttribute('inert', '')
+  host.setAttribute('aria-hidden', 'true')
 }
 
 interface SlotProps {
@@ -79,7 +96,10 @@ export function TerminalSlot({ terminalId, visible, split = false, onTerminalRea
   useLayoutEffect(() => {
     const el = ref.current as HTMLDivElement // set by the commit this layout effect runs in
     const host = hostFor(terminalId)
-    el.appendChild(host)
+    const prev = slots.get(terminalId)
+    if (prev && prev.el !== el) prev.el.style.removeProperty('anchor-name')
+    el.style.setProperty('anchor-name', anchorFor(terminalId))
+    show(host)
     slots.set(terminalId, { el, visible, split, placement: ++placements, onReady })
     const term = readyTerms.get(terminalId)
     if (term !== undefined) onReady.current?.(term)
@@ -87,9 +107,11 @@ export function TerminalSlot({ terminalId, visible, split = false, onTerminalRea
     return () => {
       if (slots.get(terminalId)?.el === el) {
         slots.delete(terminalId)
+        el.style.removeProperty('anchor-name')
         notify()
+        // A view switch drops the old slot and adds the new one in the same commit: park only if none took it.
+        queueMicrotask(() => { if (!slots.has(terminalId)) park(host) })
       }
-      if (host.parentElement === el) park(host)
     }
     // visible and split are kept current by the effect below; a placement is per slot element.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -103,7 +125,7 @@ export function TerminalSlot({ terminalId, visible, split = false, onTerminalRea
     notify()
   }, [terminalId, visible, split])
 
-  return <div ref={ref} data-terminal-slot={terminalId} style={{ display: 'contents' }} />
+  return <div ref={ref} data-terminal-slot={terminalId} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
 }
 
 const splitRight = new Map<string, () => void>()
@@ -142,7 +164,6 @@ export function TerminalHosts() {
 
   const parkingRef = useCallback((el: HTMLDivElement | null) => {
     if (el) {
-      el.setAttribute('inert', '')
       parking = el
       for (const host of hosts.values()) if (!host.parentElement) el.appendChild(host)
     } else {
@@ -170,7 +191,7 @@ export function TerminalHosts() {
 
   return (
     <>
-      <div ref={parkingRef} data-terminal-parking="" aria-hidden="true" style={{ display: 'none' }} />
+      <div ref={parkingRef} data-terminal-parking="" style={{ display: 'contents' }} />
       {terminals.filter(t => live.has(t.id)).map(t => {
         const slot = slots.get(t.id)
         const cb = callbacksFor(t.id)
