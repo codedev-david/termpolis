@@ -31,6 +31,7 @@ import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceLine, QUIESCE_TARGET, SETTLE_WAIT_MS, type WorkerSample } from './helpers/of24quiesce'
 
 attachRendererLogOnFailure()
 
@@ -253,7 +254,10 @@ test.describe.serial('Lumopolis in the real app', () => {
     // Measured at 19 to 31 s on a slow laptop (one long compile covers the keys there). On a fast
     // runner: setup, then at most the 60 s typing deadline (a first compile of 2 to 5 s and up to 24
     // recompiles of about 350 ms fit well inside it), then the tail.
-    test.setTimeout(90_000)
+    // OF-24 quiesce (macOS CI only, e2e/helpers/of24quiesce.ts): keys pressed while load from outside the app
+    // spiked are set aside, unless too many would be; up to 20 s more for its settle wait (Q1).
+    const quiesce = quiesceWanted()
+    test.setTimeout(quiesce ? 110_000 : 90_000)
     // Stop the tour (it may still be running) by closing its card, then close the pane. The tour may end between
     // the look and the click, taking its card with it; any other failure (two cards, a close that is not there) is
     // thrown with its own message (HOLD-B #106, landing m1).
@@ -488,6 +492,29 @@ test.describe.serial('Lumopolis in the real app', () => {
       s.stop = () => { clearInterval(lagTimer); clearInterval(cpuTimer); ipcMain.removeListener('terminal:write', onWrite); wc.send = send }
     })
 
+    // With the quiesce on, the worker's own CPU (cumulative, epoch ms as main stamps them) is sampled too, so
+    // outside load is the machine minus Electron minus this worker. Then Q1: wait up to 20 s for outside load to
+    // settle; printed, never scored, and the compiles start either way.
+    const worker: WorkerSample[] = []
+    const workerCpu = (): void => { const u = process.cpuUsage(); worker.push([performance.timeOrigin + performance.now(), u.user + u.system]) }
+    let workerTimer: ReturnType<typeof setInterval> | undefined
+    let settled = 'not run'
+    if (quiesce) {
+      workerCpu()
+      workerTimer = setInterval(workerCpu, 250)
+      workerTimer.unref()
+      const q1Start = performance.timeOrigin + performance.now()
+      const q1End = Date.now() + SETTLE_WAIT_MS
+      let at: number | null = null
+      while (at === null && Date.now() < q1End) {
+        await page.waitForTimeout(500)
+        const rows = await app.evaluate(() => (globalThis as unknown as { __mainDiag: { cpu: { t: number; p: { k: string; c: number }[] }[] } }).__mainDiag.cpu)
+        at = settledAt(outsideSeries(rows.filter((x) => x.t > q1Start), worker))
+      }
+      settled = at === null ? `timed out after ${SETTLE_WAIT_MS / 1000} s` : `settled after ${((at - q1Start) / 1000).toFixed(1)} s`
+      console.log(`[typing while compiling, settle] Q1 ${settled}`)
+    }
+
     // The load: main builds the bigger project's code graph, then its utility process compiles it.
     // As each compile ends the next starts at once (a forced recompile, world:relayout, the call
     // Re-layout makes), until MIN_SAMPLES keys fell inside a compile or MAX_COMPILES ran. The typing
@@ -513,7 +540,7 @@ test.describe.serial('Lumopolis in the real app', () => {
       }
       s.compiling = true
       run()
-    }, { root: loadProject, min: MIN_SAMPLES, max: MAX_COMPILES })
+    }, { root: loadProject, min: quiesce ? QUIESCE_TARGET : MIN_SAMPLES, max: MAX_COMPILES })
     await newLine()
     const compiling = (): Promise<boolean> => page.evaluate(() => (window as unknown as { __echo: { compiling: boolean } }).__echo.compiling)
     const deadline = Date.now() + 60_000
@@ -540,6 +567,7 @@ test.describe.serial('Lumopolis in the real app', () => {
       s.stop()
       return { lag: s.lag, cpu: s.cpu, writes: s.writes, out: s.out }
     })
+    if (workerTimer) { clearInterval(workerTimer); workerCpu() }
     const pageDiag = await page.evaluate(() => {
       const s = (window as unknown as { __pageDiag: { lag: number[][]; long: number[][]; frames: { t: number; d: number; render: number; blocking: number; scripts: [string, number][] }[]; raf: number[][]; stop: () => void } }).__pageDiag
       s.stop()
@@ -641,7 +669,15 @@ test.describe.serial('Lumopolis in the real app', () => {
     const summary = `samples=${n} (of ${r.down.length} keys, ${WARMUP_KEYS} warm-up) over ${r.runs.length} compiles [${runs}], p50=${p50?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms; by quarter of the compile: ${quarters}; ${firstVsRest}; no compile running: ${idleStats}`
     console.log(`[typing while compiling] ${summary}`)
     expect(n, `too few keys pressed during the compiles: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
-    expect(p95, `p95 keystroke echo over budget: ${summary}`).toBeLessThan(P95_BUDGET_MS)
+    if (!quiesce) {
+      expect(p95, `p95 keystroke echo over budget: ${summary}`).toBeLessThan(P95_BUDGET_MS)
+      return
+    }
+    // The quiesce: the summary above is always the unfiltered one; this line says what was set aside and what is asserted.
+    const judged = judgeKeys(during.map((x) => ({ D: origin + x.d, ms: x.ms })), outsideSeries(diag.cpu, worker))
+    const qLine = quiesceLine(judged, { settled })
+    console.log(qLine)
+    expect(judged.asserted, `p95 keystroke echo over budget: ${summary}; ${qLine}`).toBeLessThan(P95_BUDGET_MS)
   })
 
   test('6. the terminal stays visible and takes typing while Lumopolis is open', async () => {
