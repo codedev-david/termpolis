@@ -142,51 +142,19 @@ describe('App Lumopolis wiring', () => {
     expect(screen.queryByTestId('lumopolis-notice')).toBeNull()
   })
 
-  // HOLD-B #27 (F9): the "Code graph: N symbols indexed" banner came up on every first open of a project, over the
-  // terminals beside the pane, and took the eye from the pane's first impression. The pane shows that world itself.
-  const CODE_GRAPH = '🧭 Code graph: 6 symbols indexed in "My Project"'
-  const notice = () => useTerminalStore.getState().memoryNotice
-
-  it('opening the pane puts away a code graph banner already showing', async () => {
-    render(<App />)
-    await settle()
-    act(() => { useTerminalStore.getState().setMemoryNotice(CODE_GRAPH) })
-    expect(screen.getByText(CODE_GRAPH)).toBeInTheDocument()
-    act(() => { window.dispatchEvent(new CustomEvent('termpolis:openWorld')) })
-    await screen.findByTestId('world-view')
-    expect(screen.queryByText(CODE_GRAPH)).toBeNull()
-    expect(notice()).toBeNull()
-  })
-
-  it('a code graph banner that comes while the pane is open never shows, and does not come back when the pane closes', async () => {
-    render(<App />)
-    await settle()
-    act(() => { window.dispatchEvent(new CustomEvent('termpolis:openWorld')) })
-    await screen.findByTestId('world-view')
-    // Not even for one render: every node put in the page while the banner is set is looked at.
-    const drawn: string[] = []
-    const watch = new MutationObserver((records) => { for (const r of records) r.addedNodes.forEach((n) => drawn.push(n.textContent ?? '')) })
-    watch.observe(document.body, { childList: true, subtree: true })
-    act(() => { useTerminalStore.getState().setMemoryNotice(CODE_GRAPH) })
-    await settle()
-    watch.disconnect()
-    expect(drawn.some((t) => t.includes('Code graph'))).toBe(false)
-    expect(screen.queryByText(CODE_GRAPH)).toBeNull()
-    expect(notice()).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Close Lumopolis' }))
-    expect(screen.queryByText(CODE_GRAPH)).toBeNull()
-  })
-
-  it('other banners still show beside the pane, and a code graph banner shows while the pane is closed', async () => {
+  // HOLD-B #27 (F9) put the "Code graph: N symbols indexed" banner away while the pane was open. OF-25 (LEAD ruling
+  // 12-10) removed that banner: a code graph that was built and saved says nothing. Every notice left shows beside
+  // the pane, the code graph's save failure among them (the user can act on it).
+  it('notices still show beside the pane, a code graph save failure among them', async () => {
     render(<App />)
     await settle()
     act(() => { window.dispatchEvent(new CustomEvent('termpolis:openWorld')) })
     await screen.findByTestId('world-view')
     act(() => { useTerminalStore.getState().setMemoryNotice('🧠 Loaded 3 memories for "app"') })
     expect(screen.getByText('🧠 Loaded 3 memories for "app"')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Close Lumopolis' }))
-    act(() => { useTerminalStore.getState().setMemoryNotice(CODE_GRAPH) })
-    expect(screen.getByText(CODE_GRAPH)).toBeInTheDocument()
+    const unsaved = `Couldn't save the code graph of "app" (ENOSPC). Searches use the current graph for now; it will be saved again on the next update.`
+    act(() => { useTerminalStore.getState().setMemoryNotice(unsaved) })
+    expect(screen.getByText(unsaved)).toBeInTheDocument()
     act(() => { useTerminalStore.getState().setMemoryNotice(null) })
   })
 
