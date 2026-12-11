@@ -2,7 +2,7 @@
 // An idle city draws no frame; every change wakes the loop, which draws while anything moves and a few frames more
 // (SETTLE_FRAMES), then sleeps. The frame stepper drives performance.now, which THREE.Clock, the camera rig and the
 // change animator read.
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
 import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, p95PartsOf, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_PROBE_MS, SOFTWARE_LOOP_SHARE, TYPING_YIELD_MS, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
@@ -10,7 +10,7 @@ import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, makeHost, orb, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
-import { LADDER_LOCKOUT_DROPS, LADDER_SPAN_MS, LADDER_UP_HOLD_MS, SOFTWARE_START_RUNG } from '../../../src/renderer/src/world/engine/qualityGovernor'
+import { LADDER_LOCKOUT_DROPS, LADDER_SPAN_MS, LADDER_UP_HOLD_MS, RUNG_FLOOR_PX, SOFTWARE_START_RUNG } from '../../../src/renderer/src/world/engine/qualityGovernor'
 import * as THREE from 'three'
 import { PLATE_FOCUS } from '../../../src/renderer/src/world/engine/themes'
 
@@ -2300,6 +2300,8 @@ describe('sameLayout', () => {
 // its frames are counted, in the perf window and the governor's.
 describe('threeRenderer quality ladder (OF-35)', () => {
   const AUTO = { ...DEFAULT_OPTS, quality: 'auto' as const, ladder: true }
+  // A 1080p view: each rung's own share of the ratio is over RUNG_FLOOR_PX across (the floor has its own test below).
+  beforeEach(() => { resizeHost(h.host, 1920, 1080) })
   const perf = (r: ThreeRenderer) => r.drawnCounts().perf
   /** smallCity with its external fogged: a thick cloud of six sprites. */
   const fogCity = (): SceneModel => ({ ...smallCity(), orbs: [orb('x', [30, 0, 40], true)] })
@@ -2357,6 +2359,30 @@ describe('threeRenderer quality ladder (OF-35)', () => {
     expect(perf(r).rung).toBe(4)
     expect(perf(r).frames).toBe(n + 78) // a rung change breaks no chain: none of its frames go uncounted
     r.dispose()
+  })
+
+  it('a rung\'s share never takes the buffer under RUNG_FLOOR_PX across: an 800 px view draws 480 px at rungs 2 to 4, a 400 px one at the whole ratio', () => {
+    resizeHost(h.host, 800, 600)
+    const r = running()
+    const canvas = (): number => rendererOf().domElement.width
+    expect([perf(r).rung, ratio(), canvas()]).toEqual([0, 1, 800])
+    h.frames.run(12, 100)
+    expect([perf(r).rung, ratio(), canvas()]).toEqual([1, 0.75, 600])
+    for (const rung of [2, 3, 4]) {
+      h.frames.run(12, 100)
+      expect(perf(r).rung).toBe(rung)
+      expect(ratio()).toBeCloseTo(0.6, 12)
+      expect(canvas()).toBe(RUNG_FLOOR_PX)
+    }
+    r.dispose()
+    // A smaller pane: its whole buffer is under the floor, so it draws at the whole ratio at every rung.
+    resizeHost(h.host, 400, 300)
+    const small = running()
+    for (const rung of [0, 1, 2, 3, 4]) {
+      expect([perf(small).rung, ratio(), canvas()]).toEqual([rung, 1, 400])
+      h.frames.run(12, 100)
+    }
+    small.dispose()
   })
 
   it('fast frames step it back up after LADDER_UP_HOLD_MS: half the fog again at rung 3, all of it above', () => {
