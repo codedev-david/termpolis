@@ -361,7 +361,8 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       // OF25-DIAG: which pid is which app process, so the runner sampler's pids get the app's own names.
       const pids = eapp.getAppMetrics().map((m) => [m.pid, `${m.type}${m.name ? ':' + m.name : ''}`] as [number, string])
       // OF25-DIAG: the memory host's own record (its messages, CPU every 100 ms, named spans), asked for after the burst.
-      type HostDump = { t0: number; msgs: [string, string, string, number, number, number][]; cpu: [number, number, number, string, number, number][]; stamps: [string, number, number][] } | null
+      type HostDump = { t0: number; msgs: [string, string, string, number, number, number][]; cpu: [number, number, number, string, number, number][]; stamps: [string, number, number][];
+        pid: number; hostTid: number; tasks: [number, [number, string, number, number][]][]; worker: { tid: number; stamps: [string, number, number][] } | null } | null
       const dumpFn = (globalThis as unknown as { __of25hostDump?: () => Promise<HostDump> }).__of25hostDump
       const host: HostDump = dumpFn ? await dumpFn() : null
       // OF25-PROOF: main's own named spans (the ingest-code handler, its semantic ingest and its graph build) and the
@@ -392,6 +393,11 @@ test('a terminal pane mounted while the probe is pending takes typing within the
         msgs: md.host.msgs.map(([k, fn, lane, a, b, c]) => [k, fn, lane, rel(a), rel(b), rel(c)]),
         cpu: md.host.cpu.map(([t, c, th, live, blk, gap]) => [rel(t), c, th, live, blk, gap]),
         stamps: md.host.stamps.map(([n, a, b]) => [n, rel(a), rel(b)]),
+        // OF25-D0: the host's pid, its JS thread's tid, its threads every 100 ms (changed rows), the embedding worker.
+        pid: md.host.pid,
+        hostTid: md.host.hostTid,
+        tasks: (md.host.tasks ?? []).map(([t, rows]) => [rel(t), rows]),
+        worker: md.host.worker && { tid: md.host.worker.tid, stamps: md.host.worker.stamps.map(([n, a, b]) => [n, rel(a), rel(b)]) },
       },
     })}`)
     if (runner) {

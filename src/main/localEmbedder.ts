@@ -214,7 +214,7 @@ async function loadDefaultBackend__of25(): Promise<EmbedBackend | null> {
 
     const ort: OrtModule = injectedOrt ?? (await import(/* @vite-ignore */ ORT_WEB_MODULE))
     if (ort.env?.wasm) ort.env.wasm.numThreads = 1 // no extra worker spawn from main
-    const session = await ort.InferenceSession.create(modelPath)
+    const session = await of25Wrap('ort:sessionCreate', () => ort.InferenceSession.create(modelPath))
     const wantTypeIds = session.inputNames.includes('token_type_ids')
 
     const fn: EmbedBackend = async (texts) => {
@@ -228,7 +228,7 @@ async function loadDefaultBackend__of25(): Promise<EmbedBackend | null> {
         attention_mask: new ort.Tensor('int64', attn, [B, S]),
       }
       if (wantTypeIds) feeds.token_type_ids = new ort.Tensor('int64', new BigInt64Array(B * S), [B, S])
-      const result = await session.run(feeds)
+      const result = await of25Wrap('ort:run', () => session.run(feeds))
       const hidden = result.last_hidden_state ?? result[session.outputNames[0]]
       const H = hidden.dims[hidden.dims.length - 1]
       return meanPoolNormalize(hidden.data as Float32Array, enc.attentionMask, B, S, H)
