@@ -1514,13 +1514,15 @@ describe("M1b, the lead's survivor again-no-aim: the probe camera is aimed by it
     const ups = readdirSync(ENGINE).filter((f) => f.endsWith('.ts')).flatMap((f) => sites(f, /\.up\.(copy|set|applyQuaternion|applyAxisAngle|applyMatrix4|normalize|negate)\(|\.up\s*=[^=]/).map((s) => `${f} ${s}`))
     expect(ups, why).toEqual(['threeRenderer.ts endsHidden.aim: scout.up.copy(camera.up)'])
     // A search's steps: the run lineShot starts (in its own task) and the run under way (lookSlice), each through
-    // sliceOf; onePose steps the run it began, drain only a pick's scans.
+    // sliceOf; onePose steps the run it began, drain only a pick's scans: the ray's (rayHit), and a click's on open
+    // ground near a line (lineNear, OF-44 ruling 3), aimed through the click as rayHit's is.
     expect(sites('threeRenderer.ts', /\.next\(\)|(?<!function )\b(sliceOf|drain)[<(]|\blooking = /).sort(), why).toEqual([
       'dropLook: looking = null',
       'drain: const r = run.next()',
       'lineShot: const out = sliceOf(run, t0 + (recheck ? lookSliceMs : lookShotMs), 0)',
       'lineShot: looking = { e, key, run, best: !recheck && !best.shot ? best : null, paused: false, state }',
       'lookSlice: const out = sliceOf(l.run, start + lookSliceMs, 1)',
+      'lineNear: return drain(pickOf([{ distance: best.dist, point: best.at, object: best.o } as THREE.Intersection], aim))',
       'lookSlice: looking = null',
       'onePose: const r = run.next()',
       'rayHit: return drain(pickOf(ray.intersectObjects(objs, false), aim))',

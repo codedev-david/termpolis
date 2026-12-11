@@ -130,6 +130,14 @@ On the first open in a session, the world arrives in about 1.6 s:
 
 The spike's arrival took 3.6 s; this one is shorter. The arrival animates uniforms only: every object stands at its final position from frame one, so picking, `screenPoint` and the e2e checks work during it. A click or key press finishes it at once. It is skipped under reduced motion, at the Flat tier and on a restore after a context loss. `drawn().arrival` reports `'running' | 'done'`.
 
+### 3.9 The view never changes the world
+
+- **A frame depends only on the world and the view now**, never on the views before it. A draw, then resizes, then nothing, a restyle or a second draw, gives the whole scene (lines, pick tubes, packets, ribbons, grid, labels) that the same steps give drawn at the final view. Two anti-flap bands are the only exceptions, and the path tests may exclude only these, by name:
+  - `PORTRAIT_HOLD` (1.1): a view whose width-to-height lies in [1, 1.1) stays portrait if it was portrait, so a pane dragged across the square does not flip the overview back and forth;
+  - `LABEL_GAP` (6 px) / `LABEL_KEEP_GAP` (1 px): a label needs 6 px clear round it to appear, and one already shown stays while 1 px is clear, so labels do not blink as the view moves.
+- **The world's scale is the world's own** (OF-44, lead option B): the pick tubes, hover reach and packets are sized from the world's overview fitted in a fixed reference view, `SCALE_LENS` (800 by 600, no panels, `BASE_FOV` 55, landscape), as `max(1, sqrt(dist / PROTO_OVERVIEW))`, never from the pane. At the reference view the widths are the ones a fit in the view itself gave. A resize therefore never builds the world again; it only fits the camera and the grid again.
+- **A line takes a click or hover within `LINE_PICK_MIN_PX` (4 CSS px) of it on screen, in any pane** (OF-44, lead ruling 3): `max(LINE_PICK_REF_PX, 4)`. `LINE_PICK_REF_PX` (0.82 px) is what the reference view gives at the districts zoom, the half-width of the wide test city's thinnest pick tube; a 1.6 px target is too thin to aim at, so the 4 px floor rules. CSS pixels, so the reach is the same at any devicePixelRatio. A pick tube is sized by the world alone; where the click's ray meets nothing (open ground), the pick finds the line whose drawn path passes within 4 px of the click, the nearest when two are in reach, worked out at the pick from the view drawn now, so a resize still builds nothing. Hover picks the same way. In front of a building or slab only a line the ray really touches takes the click, as before, so the floor never takes a click from a building and the framing search's picks (`castSteps`, which cast the tubes alone) still hold at the click.
+
 ## 4. What maps to what data
 
 The 2.0 spec's rule #12 says every Look and conduit property derives from a doc field. WP-LOOK extends it to every **mark**. A mark is one of two kinds:

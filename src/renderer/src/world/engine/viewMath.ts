@@ -922,6 +922,19 @@ export function clampIntoView(x: number, y: number, w: number, h: number, w0: nu
 
 /** How near (client pixels) a click or hover that hits nothing may land to a building or orb and still pick it. */
 export const PICK_TOLERANCE_PX = 6
+/**
+ * What the reference view (SCALE_LENS: 800 by 600, no panels) gives a line at the districts zoom: the half-width on
+ * screen, in CSS pixels, of the wide test city's thinnest pick tube there (OF-44). Measured, not a standard: a 1.6 px
+ * target is too thin to aim at, so the floor below is wider.
+ */
+export const LINE_PICK_REF_PX = 0.82
+/**
+ * The least a line's pick reach is on screen, in CSS pixels each way from its course (OF-44, LEAD ruling 3): the
+ * reference's, or 4 px (an 8 px target) when that is wider, as it is. CSS pixels, so the same reach at any
+ * devicePixelRatio. A line in any pane takes a click or hover this near it over open ground; worked out at the pick,
+ * from the view drawn, so a resize builds nothing. Two lines in reach: the nearer takes it.
+ */
+export const LINE_PICK_MIN_PX = Math.max(LINE_PICK_REF_PX, 4)
 
 /** A building's or orb's footprint on screen: its projected bounding box, in client pixels. */
 export interface ScreenBox { id: string; l: number; t: number; r: number; b: number }
