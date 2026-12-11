@@ -1678,6 +1678,22 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       await expect(card()).toBeVisible()
       await waitForRest(page) // the flight lands
       const hover = await aimAtABuilding(ids.filter((id) => id !== sel))
+      // Every hover the viewer names from the move on, a frame at a time (test-only log: a hover lost before the shot
+      // shows here with what took its place).
+      await page.evaluate(() => {
+        const w = window as unknown as { __termpolis_world: { hovered(): string | null }; __hoverLog?: string[] }
+        const log: string[] = []
+        w.__hoverLog = log
+        const t0 = performance.now()
+        let last: string | null | undefined
+        const tick = (): void => {
+          if (w.__hoverLog !== log) return
+          const now = w.__termpolis_world.hovered()
+          if (now !== last) { log.push(`${Math.round(performance.now() - t0)}ms ${now}`); last = now }
+          requestAnimationFrame(tick)
+        }
+        tick()
+      })
       await page.mouse.move(hover.x, hover.y)
       await expect.poll(() => page.evaluate(() => (window as unknown as { __termpolis_world: { hovered(): string | null } }).__termpolis_world.hovered()), { timeout: 10_000 }).toBe(hover.id)
       await waitForRest(page)
@@ -1688,7 +1704,16 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       const seen = await shownNames()
       const m = await measure(`ladder-rung${rung}-canvas.png`)
       const after = await at()
-      console.log(`[world-visual] ladder rung ${rung}: before the shot ${JSON.stringify(before)}, after ${JSON.stringify(after)}; selected ${sel}, hovered ${hover.id}; names on show ${JSON.stringify(seen.names)}; buffer ${seen.buffer} box ${seen.box} dpr ${seen.dpr}; mean ${(m.mean - m.bgY).toFixed(1)} over the background, lit ${(m.lit * 100).toFixed(2)}%`)
+      // At the shot: the hovers named since the move, the pick at the aim point and the element under it.
+      const hov = await page.evaluate(({ x, y }) => {
+        const w = window as unknown as { __termpolis_world: Probe; __hoverLog?: string[] }
+        const log = w.__hoverLog ?? []
+        w.__hoverLog = undefined
+        const pick = w.__termpolis_world.pickAt(x, y)
+        const el = document.elementFromPoint(x, y)
+        return { log, pick: pick ? `${pick.kind}:${pick.id}` : 'none', under: el ? `${el.tagName.toLowerCase()}.${el.className}${el.textContent && el.textContent.length < 40 ? ` "${el.textContent}"` : ''}` : 'nothing' }
+      }, hover)
+      console.log(`[world-visual] ladder rung ${rung}: before the shot ${JSON.stringify(before)}, after ${JSON.stringify(after)}; selected ${sel}, hovered ${hover.id} at ${hover.x.toFixed(1)},${hover.y.toFixed(1)}; hovers since the move ${JSON.stringify(hov.log)}, pick there now ${hov.pick}, under it ${hov.under}; names on show ${JSON.stringify(seen.names)}; buffer ${seen.buffer} box ${seen.box} dpr ${seen.dpr}; mean ${(m.mean - m.bgY).toFixed(1)} over the background, lit ${(m.lit * 100).toFixed(2)}%`)
       expect([before.rung, after.rung], `the shot was not taken at rung ${rung}: ${JSON.stringify([before, after])}`).toEqual([rung, rung])
       // The selected and the hovered building are named, readably: the label cap keeps their names (labelKeep).
       const readable = seen.names.filter((n) => n.font >= MIN_LABEL_FONT_PX).map((n) => n.text)
