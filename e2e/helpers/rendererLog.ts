@@ -9,7 +9,9 @@
  * start: a worker runs several spec files in turn, and another file's lines are not this one's. Main's stdout and stderr
  * are kept the same way and attached as `main-log.txt` (DSN-F1).
  */
-import { test, type ElectronApplication, type Page } from '@playwright/test'
+import fs from 'fs'
+import path from 'path'
+import { test, type ElectronApplication, type Page, type TestInfo } from '@playwright/test'
 
 const lines: string[] = []
 /** Where the current spec file's launch began in `lines` (one worker runs one file at a time), and that file. */
@@ -100,12 +102,24 @@ export function attachRendererLogOnFailure(): void {
       `----- ${testInfo.title} started -----`,
       ...lines.slice(testStart),
     ]
-    await testInfo.attach('renderer-log.txt', { body: body.join('\n'), contentType: 'text/plain' })
+    await attachFile(testInfo, 'renderer-log.txt', body)
     const main = [
       ...mainLines.slice(mainFileStart, mainTestStart),
       `----- ${testInfo.title} started -----`,
       ...mainLines.slice(mainTestStart),
     ]
-    await testInfo.attach('main-log.txt', { body: main.join('\n'), contentType: 'text/plain' })
+    await attachFile(testInfo, 'main-log.txt', main)
   })
+}
+
+/**
+ * Attaches a log as a file in the test's output folder rather than as a body: the list reporter cuts a body to its
+ * first lines on the console, and only files under test-results reach the CI artifact, so a body's full text was
+ * nowhere (world-responsive's macOS boundary crash, LOOK-E 12-11).
+ */
+async function attachFile(testInfo: TestInfo, name: string, text: string[]): Promise<void> {
+  const file = testInfo.outputPath(name)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, text.join('\n'))
+  await testInfo.attach(name, { path: file, contentType: 'text/plain' })
 }
