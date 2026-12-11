@@ -2860,6 +2860,23 @@ describe('memory indexer passes', () => {
     expect(mem.memoryDelete).not.toHaveBeenCalled()
   })
 
+  // The audit line says how many the pass archived, so a store that shrank between two launches shows the
+  // reason in the record (the RETURNING launch test reads it). An archive that throws is not counted.
+  it('the consolidation audit line counts the memories the pass archived, not the ones that failed', async () => {
+    mneme.runConsolidation.mockImplementationOnce((deps: any) => {
+      for (const id of ['a1', 'bad', 'a2']) deps.forget(id)
+      return { mergedDuplicates: 0, decayedCold: 3 }
+    })
+    mem.memoryArchive.mockImplementation(async (id: string) => { if (id === 'bad') throw new Error('archive failed') })
+    try {
+      await indexerOpts().run()
+    } finally {
+      mem.memoryArchive.mockImplementation(async () => {})
+    }
+    expect(mem.memoryArchive.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a1', 'bad', 'a2'])
+    expect(mneme.auditMemory).toHaveBeenCalledWith({ event: 'learn', kind: 'consolidate', detail: 'idle consolidation + summarization pass: 2 archived' })
+  })
+
   it('the weave draws bounded cross-repo analogies and backfills code anchors', async () => {
     mneme.runWeave.mockImplementationOnce((deps: any, opts: any) => {
       expect(opts).toEqual({ maxPerPass: 200, neighbourK: 6 })

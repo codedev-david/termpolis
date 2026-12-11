@@ -6009,8 +6009,10 @@ async function semanticPoolOptions(
             forget: (id) => { toArchive.push(id) }, // COLLECT the decision — do not act in the planner
             now: cnow,
           })
+          // How many this pass archived, for its audit line: a store that shrank between two launches shows why.
+          let archived = 0
           for (const id of toArchive) {
-            try { await memoryArchive(id) } catch { /* best effort — one failure never aborts the pass */ }
+            try { await memoryArchive(id); archived++ } catch { /* best effort — one failure never aborts the pass */ }
           }
 
           // P2 (summaries): cluster near-duplicates in a bounded window and write a
@@ -6026,7 +6028,7 @@ async function semanticPoolOptions(
             now: cnow,
           })
           await sumEdges.flush()
-          auditMemory({ event: 'learn', kind: 'consolidate', detail: 'idle consolidation + summarization pass' }) // WP-E
+          auditMemory({ event: 'learn', kind: 'consolidate', detail: `idle consolidation + summarization pass: ${archived} archived` }) // WP-E
           // Same idle tick: persist reflection's transcript positions, so a crash costs at
           // most one pass rather than every open session's place in its transcript.
           try { flushSessionCursors() } catch { /* best effort */ }
