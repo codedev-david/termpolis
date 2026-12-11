@@ -33,7 +33,7 @@ import { abortError } from './hostLane'
 import { offMainFiles } from './offMainFiles'
 import type { CodeRef } from './codeGraph'
 import type { WeaveEntry, WeaveNeighbour } from './mnemeWeave'
-import { of25Wrap } from './of25Stamp'
+import { of25Wrap, of25Now, of25Span } from './of25Stamp'
 
 // Shared swarm memory — a lightweight RAG layer so agents can write facts,
 // decisions, and hand-offs once and have other agents retrieve them later
@@ -1549,6 +1549,7 @@ export function weaveNeighbours(id: string, k = 6): WeaveNeighbour[] {
 }
 
 export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
+  const of25a = of25Now() // OF25-PREBURST (never lands): the write's phases on the host thread
   if (!input || typeof input.content !== 'string' || !input.content.trim()) {
     throw new Error('memoryWrite: content required')
   }
@@ -1629,12 +1630,16 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
   // persisted at once without one; the vector is embedded later, while nobody types, and lands as an embPatch line.
   const deferVector = deferEmbeds && inBackgroundEmbeds() && embeddingsAvailable !== false
   // Opportunistic embedding — swallow any failure silently
+  const of25e = of25Now()
+  of25Span('mw:pre', of25a, of25e)
   if (!deferVector) {
     try {
       const emb = await embed(content, false)
       if (emb) entry.embedding = emb
     } catch { /* ignore */ }
   }
+  const of25p = of25Now()
+  of25Span('mw:embed', of25e, of25p)
 
   // F17: the dedup check above ran BEFORE the embed await yielded the event loop, so a
   // concurrent write of identical content could have interleaved. Re-check now (no await
@@ -1645,6 +1650,8 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
   }
 
   const durable = persist(entry) // disk gets the full entry incl. embedding, BEFORE we pack it
+  const of25i = of25Now()
+  of25Span('mw:persist', of25p, of25i)
 
   // Keep a lean copy in the hot window: its EMBED_DIM vector moves to the packed
   // store and the number[] is freed (the memory win). Return the ORIGINAL (with
@@ -1673,12 +1680,17 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
 
   bumpSearchGen() // a new entry invalidates cached searches
   if (deferVector) enqueueVector(stored)
+  const of25u = of25Now()
+  of25Span('mw:index', of25i, of25u)
   // WP-E: audit what the brain stored (secret-redacted preview; full content stays only in the store). No preview for a
   // row the product holds back from agents (a candidate lesson) or promises to take out whole (an imported note): the
   // audit file is plain text and would keep their words after the row is gone.
   if (durable) auditMemory({ event: 'write', id: stored.id, kind: stored.kind, agentId: stored.agentId, preview: isCandidate(stored) || isClaudeNote(stored) ? '' : redactPreview(stored.content) })
+  const of25l = of25Now()
+  of25Span('mw:audit', of25u, of25l)
 
   if (entry.embedding) linkNeighbours(entry, entry.embedding)
+  of25Span('mw:link', of25l, of25Now())
   if (!durable) entry.durable = false // F6: surface a non-durable write so the API doesn't lie
   if (truncated) { entry.truncated = true; entry.originalChars = input.content.length } // F14
   // WP-G: report the scrub on the RETURNED entry only (set after `stored` was copied and after
@@ -2045,9 +2057,12 @@ async function drainEmbedQueue(gen: number): Promise<void> {
     await whenTypingQuiet({ quietMs, maxWaitMs: Number.POSITIVE_INFINITY })
     if (queueGen !== gen) return
     let vec: number[] | null
+    const of25q = of25Now() // OF25-REPROOF (never lands): each deferred embed's span, and each stop, by entry id
     try {
       vec = await runAsDeferrableEmbeds(quietMs, () => embed(item.e.content, false))
+      of25Span(`vec:embed:${item.e.id}`, of25q, of25Now())
     } catch {
+      of25Span(`vec:kill:${item.e.id}`, of25q, of25Now())
       // embed() answers null for every failure and throws only EmbedDeferred: someone typed, so wait again
       item.kills++
       deferStats.kills++
@@ -2065,12 +2080,14 @@ async function drainEmbedQueue(gen: number): Promise<void> {
  *  applies it; compaction bakes it into the add line), then packed, searched and linked like an inline one. */
 function landVector(e: MemoryEntry, vec: number[]): void {
   if (!wantsVector(e)) return // deleted, evicted or given a vector while this one was embedded
+  const of25v = of25Now() // OF25-REPROOF (never lands): the vector landing (patch line, index, links), by entry id
   appendShardLine(JSON.stringify({ embPatch: { id: e.id, emb: encodeEmbedding(vec) } }), e.id)
   e.embedding = vec
   indexEntryVector(e)
   bumpSearchGen()
   linkNeighbours(e, vec)
   deferStats.landed++
+  of25Span(`vec:land:${e.id}`, of25v, of25Now())
 }
 
 /** localEmbedder's EmbedDeferred, told by its name (as an error is across any boundary that drops its prototype). */

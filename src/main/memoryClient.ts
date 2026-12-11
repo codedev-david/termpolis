@@ -72,6 +72,7 @@ import type { ConsolEntry } from './mnemeConsolidate'
 import type { WeaveEntry, WeaveNeighbour } from './mnemeWeave'
 import type { CodeRef } from './codeGraph'
 import { killUtility } from './utilityKill'
+import { of25Now, of25Span } from './of25Stamp'
 import { abortError, memoryTimeoutError, type HostLaneName } from './hostLane'
 import {
   resolveInprocGuard, measureMemoryStoreBytes, retryDelayMs, retryReadyTimeoutMs, RETRY_CAP_MS,
@@ -571,6 +572,7 @@ function onChildMessage(msg: HostResponse): void {
   if (!msg || typeof msg !== 'object') return
   if (msg.kind !== 'result') return // 'ready' / 'init-error' are consumed by the handshake below
   const p = pending.get(msg.id)
+  if (p?.fn === 'memoryWrite') { const t = of25Now(); of25Span('main:recv', t, t) } // OF25-PREBURST (never lands)
   if (!p) {
     // A late reply to a call we already timed out: its caller is gone, but what happened is said (WPA fix I4: a write that
     // timed out still lands, and the log is where that shows). Only the name and the outcome: never memory content.
@@ -984,6 +986,9 @@ let of25Reply: ((m: unknown) => void) | null = null
   try { t.postMessage({ kind: 'of25dump' } as unknown as HostRequest) } catch { resolve(null) }
 })
 
+/** OF25-PREBURST (never lands): how many calls main is waiting on the host for, for the spec's quiet wait. */
+;(globalThis as unknown as { __of25pending?: () => number }).__of25pending = () => pending.size
+
 /** OF25-DIAG (never lands): every memory call's name, start and end (epoch ms), the last 4000, for the gpu-stuck spec. */
 async function callRaw<T>(fn: string, args: unknown[] = [], route: CallRoute = {}): Promise<T> {
   const g = globalThis as unknown as { __of25calls?: [string, number, number, string][] }
@@ -1063,7 +1068,9 @@ async function callRawTraced<T>(fn: string, args: unknown[] = [], route: CallRou
       signal.addEventListener('abort', onAbort, { once: true })
     }
     try {
+      const of25a = fn === 'memoryWrite' ? of25Now() : -1 // OF25-PREBURST (never lands): main's send of a write
       t.postMessage(route.lane ? { kind: 'call', id, fn, args, lane: route.lane } : { kind: 'call', id, fn, args })
+      if (of25a >= 0) of25Span('main:post', of25a, of25Now())
     } catch (err) {
       pending.delete(id)
       clearTimeout(timer)

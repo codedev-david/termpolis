@@ -178,7 +178,9 @@ async function readPsReadLine(): Promise<{ version: string; source: string; path
 }
 
 test('a terminal pane mounted while the probe is pending takes typing within the typing bound', async () => {
-  test.setTimeout(150_000)
+  // OF25-PREBURST (never lands): +50 s for the quiet wait (at most 40 s) and the warm-up write (at most 10 s) added below.
+  // OF25-REPROOF (never lands): +90 s for the forced write's vector to land after the burst (at most 90 s).
+  test.setTimeout(290_000)
   // OF25-PROOF (never lands): the pane's mount time (epoch ms, just before the pane is created) and a main-side code
   // search on this never-indexed repo every 250 ms (codeSymbols, as code-graph:search answers), until it first finds
   // the fixture's buildIndex or 60 s pass. Its first hit is when code search starts to answer.
@@ -207,6 +209,35 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   expect(await page.evaluate(() => typeof (window as unknown as EchoWin).__termpolis_cursor_prefix?.()),
     'the text up to the cursor can be read').toBe('string')
 
+  // OF25-PREBURST (never lands): before the burst the memory host is made quiet: the pane's code index has finished (its
+  // handler's span is kept; or 15 s pass with none started) and main waits on no memory call for 1 s, at most 40 s in all.
+  // Then one warm-up write the same as the forced one (so the model is loaded and warm in every copy), and quiet again.
+  type Of25Force = { a: number; b: number; id: string; durable: boolean; err: string }
+  const quietWait = async (holdMs: number, capMs: number, needIngest: boolean): Promise<{ ms: number; ok: boolean; ingest: boolean }> => {
+    const t0 = Date.now()
+    let quietSince = -1
+    for (;;) {
+      const st = await app.evaluate(() => {
+        const g = globalThis as unknown as { __of25pending?: () => number; __of25stamps?: { stamps: [string, number, number][] } }
+        return { pending: g.__of25pending?.() ?? -1, ingest: (g.__of25stamps?.stamps ?? []).some(([n]) => n === 'ingest:handler') }
+      })
+      const now = Date.now()
+      const ingestOk = !needIngest || st.ingest || now - t0 > 15_000
+      if (st.pending === 0 && ingestOk) { if (quietSince < 0) quietSince = now; if (now - quietSince >= holdMs) return { ms: now - t0, ok: true, ingest: st.ingest } } else quietSince = -1
+      if (now - t0 > capMs) return { ms: now - t0, ok: false, ingest: st.ingest }
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+  }
+  const of25Seed = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  // A code chunk past the model's 512-token cap: the longest inference a code-index write can ask for.
+  const of25Text = (tag: string): string => Array.from({ length: 60 }, (_, i) =>
+    `export function preburst_${tag}_${i}(value: number, scale = ${i}): number { return value * scale + ${i * 7} } // ${of25Seed}`).join('\n')
+  const quiet1 = await quietWait(1000, 40_000, true)
+  await app.evaluate((_e, a) => { (globalThis as unknown as { __of25forceWrite: (c: string, p: string) => unknown }).__of25forceWrite(a.c, a.p) }, { c: of25Text('warm'), p: project })
+  await expect.poll(() => app.evaluate(() => ((globalThis as unknown as { __of25forces?: Of25Force[] }).__of25forces ?? [])[0]?.b ?? -1),
+    { timeout: 10_000, message: 'the warm-up write is answered' }).toBeGreaterThan(0)
+  const quiet2 = await quietWait(500, 10_000, false)
+
   const stopRunner = startRunnerSampler()
   // OF25-DIAG (never lands): passive stamps around the burst. Main: each typed letter's terminal:write arrival, each
   // terminal:data send to the page, every process's CPU (getAppMetrics) and the whole machine's busy share every 100 ms.
@@ -228,6 +259,11 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const ticks = (): [number, number] => (os ? os.cpus() : []).reduce<[number, number]>((a, c) => { const t = c.times; return [a[0] + t.idle, a[1] + t.user + t.nice + t.sys + t.idle + t.irq] }, [0, 0])
     let prev = ticks()
     eapp.getAppMetrics()
+    // OF25-PREBURST (never lands): main's event-loop lag, a 10 ms interval's lateness, kept when over 5 ms.
+    const lag: [number, number][] = []
+    ;(s as unknown as { lag: typeof lag }).lag = lag
+    let lagLast = clock()
+    const lagTimer = setInterval(() => { const t = clock(); if (t - lagLast - 10 > 5) lag.push([t, t - lagLast - 10]); lagLast = t }, 10)
     const timer = setInterval(() => {
       const now = ticks()
       const total = now[1] - prev[1]
@@ -236,16 +272,23 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       const per = eapp.getAppMetrics().map((m) => `${m.type}${m.name ? ':' + m.name : ''}=${m.cpu.percentCPUUsage.toFixed(0)}`).join(',')
       s.cpu.push([clock(), `machine=${machine.toFixed(0)},${per}`])
     }, 100)
-    s.stop = () => { clearInterval(timer); ipcMain.removeListener('terminal:write', onWrite); wc.send = send }
+    s.stop = () => { clearInterval(timer); clearInterval(lagTimer); ipcMain.removeListener('terminal:write', onWrite); wc.send = send }
   })
   await page.evaluate(() => {
-    const d = { loaf: [] as number[][], evt: [] as number[][], stop: () => {} }
+    const d = { loaf: [] as number[][], evt: [] as number[][], raf: [] as number[][], scripts: [] as (string | number)[][], stop: () => {} }
     ;(window as unknown as { __of25: typeof d }).__of25 = d
     const obs: PerformanceObserver[] = []
+    // OF25-PREBURST (never lands): every frame's start and its gap to the next, while the burst runs.
+    let rafOn = true, rafPrev = -1
+    const rafTick = (t: number): void => { if (rafPrev >= 0) d.raf.push([rafPrev, t - rafPrev]); rafPrev = t; if (rafOn) requestAnimationFrame(rafTick) }
+    requestAnimationFrame(rafTick)
     try {
+      type LoafScript = { invoker?: string; sourceFunctionName?: string; sourceURL?: string; startTime: number; duration: number; forcedStyleAndLayoutDuration?: number }
       const o = new PerformanceObserver((list) => {
-        for (const e of list.getEntries() as unknown as { startTime: number; duration: number; renderStart: number; blockingDuration?: number }[]) {
+        for (const e of list.getEntries() as unknown as { startTime: number; duration: number; renderStart: number; blockingDuration?: number; scripts?: LoafScript[] }[]) {
           d.loaf.push([e.startTime, e.duration, e.renderStart ? e.startTime + e.duration - e.renderStart : 0, e.blockingDuration ?? -1])
+          // OF25-PREBURST: the scripts the long frame ran (invoker, function, file, start, length, forced layout).
+          for (const sc of e.scripts ?? []) d.scripts.push([e.startTime, sc.invoker ?? '', sc.sourceFunctionName ?? '', (sc.sourceURL ?? '').split('/').pop() ?? '', sc.startTime, sc.duration, sc.forcedStyleAndLayoutDuration ?? -1])
         }
       })
       o.observe({ type: 'long-animation-frame', buffered: false }); obs.push(o)
@@ -258,7 +301,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       })
       o.observe({ type: 'event', durationThreshold: 16, buffered: false } as PerformanceObserverInit); obs.push(o)
     } catch { /* no event timing here */ }
-    d.stop = () => { for (const o of obs) o.disconnect() }
+    d.stop = () => { rafOn = false; for (const o of obs) o.disconnect() }
   })
 
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
@@ -306,6 +349,14 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     poll()
   }, process.platform === 'win32')
 
+  // OF25-PREBURST (never lands): the forced write starts in main (as the code index sends one), and the first key is sent
+  // 100 ms later by this process's clock; the real gap is read back (the write's start in main, key 0's keydown in the page).
+  const forceA = await app.evaluate((_e, a) => {
+    const f = (globalThis as unknown as { __of25forceWrite: (c: string, p: string) => { a: number } }).__of25forceWrite(a.c, a.p)
+    return f.a
+  }, { c: of25Text('force'), p: project })
+  { const wait = forceA + 100 - Date.now(); if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait)) }
+
   // The keys are sent on a timer without waiting for the page to take each one, as a person types: a page frozen
   // meanwhile takes them late, and their timeStamps say when they were sent.
   const sent: Promise<void>[] = []
@@ -336,16 +387,29 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
   await keyDump('done')
+  // OF25-PREBURST (never lands): the forced write is answered (durable, not dropped) before its record is read.
+  await expect.poll(() => app.evaluate(() => ((globalThis as unknown as { __of25forces?: { b: number }[] }).__of25forces ?? [])[1]?.b ?? -1),
+    { timeout: 30_000, message: 'the forced write is answered' }).toBeGreaterThan(0)
+  // OF25-REPROOF (never lands): the forced write was persisted without its vector; the vector is embedded from the deferred
+  // queue once typing stops and lands as an embPatch line, kept on the host as the span vec:land:<id>. Wait for it (90 s at
+  // most, the host's record read once a second); whether it came, and when, is printed and asserted after the dump.
+  const forcedId = await app.evaluate(() => ((globalThis as unknown as { __of25forces?: { id: string }[] }).__of25forces ?? [])[1]?.id ?? '')
+  let vecLanded = true
+  await expect.poll(() => app.evaluate(async (_e, id) => {
+    const dumpFn = (globalThis as unknown as { __of25hostDump?: () => Promise<{ stamps: [string, number, number][] } | null> }).__of25hostDump
+    const d = dumpFn ? await dumpFn() : null
+    return !!d && d.stamps.some(([n]) => n === `vec:land:${id}`)
+  }, forcedId), { timeout: 90_000, intervals: [1000], message: 'the forced write\'s vector lands' }).toBe(true).catch(() => { vecLanded = false })
   const runner = stopRunner?.() ?? null
   {
     // OF25-DIAG: every time in the page's own ms (main's epoch stamps minus the page's timeOrigin), as the KEYS line.
     const pd = await page.evaluate(() => {
-      const d = (window as unknown as { __of25: { loaf: number[][]; evt: number[][]; stop: () => void } }).__of25
+      const d = (window as unknown as { __of25: { loaf: number[][]; evt: number[][]; raf: number[][]; scripts: (string | number)[][]; stop: () => void } }).__of25
       d.stop()
-      return { origin: performance.timeOrigin, loaf: d.loaf, evt: d.evt, cores: navigator.hardwareConcurrency }
+      return { origin: performance.timeOrigin, loaf: d.loaf, evt: d.evt, raf: d.raf, scripts: d.scripts, cores: navigator.hardwareConcurrency }
     })
     const md = await app.evaluate(async ({ app: eapp }) => {
-      const s = (globalThis as unknown as { __of25: { writes: number[]; out: [number, number][]; cpu: [number, string][]; stop: () => void } }).__of25
+      const s = (globalThis as unknown as { __of25: { writes: number[]; out: [number, number][]; cpu: [number, string][]; lag: [number, number][]; stop: () => void } }).__of25
       s.stop()
       // The model folder as the app's own process sees it (cwd/resources/models, where localEmbedder and
       // crossEncoderRerank look outside a packaged build): file names and total bytes, for DIAG-AB's arm check.
@@ -362,14 +426,16 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       const pids = eapp.getAppMetrics().map((m) => [m.pid, `${m.type}${m.name ? ':' + m.name : ''}`] as [number, string])
       // OF25-DIAG: the memory host's own record (its messages, CPU every 100 ms, named spans), asked for after the burst.
       type HostDump = { t0: number; msgs: [string, string, string, number, number, number][]; cpu: [number, number, number, string, number, number][]; stamps: [string, number, number][];
-        pid: number; hostTid: number; tasks: [number, [number, string, number, number][]][]; worker: { tid: number; stamps: [string, number, number][] } | null } | null
+        pid: number; hostTid: number; tasks: [number, [number, string, number, number][]][]; worker: { tid: number; stamps: [string, number, number][] } | null;
+        defer?: { queued: number; kills: number; landed: number } } | null
       const dumpFn = (globalThis as unknown as { __of25hostDump?: () => Promise<HostDump> }).__of25hostDump
       const host: HostDump = dumpFn ? await dumpFn() : null
       // OF25-PROOF: main's own named spans (the ingest-code handler, its semantic ingest and its graph build) and the
       // code-search probe's first hit.
       const mainStamps = ((globalThis as unknown as { __of25stamps?: { stamps: [string, number, number][] } }).__of25stamps?.stamps ?? []).slice()
       const search = (globalThis as unknown as { __of25search?: { asked: number; hitAt: number; errors: number } }).__of25search ?? null
-      return { writes: s.writes, out: s.out, cpu: s.cpu, models, calls, pids, host, mainStamps, search }
+      const forces = ((globalThis as unknown as { __of25forces?: { a: number; b: number; id: string; durable: boolean; err: string }[] }).__of25forces ?? []).slice()
+      return { writes: s.writes, out: s.out, cpu: s.cpu, lag: s.lag, models, calls, pids, host, mainStamps, search, forces }
     })
     const rel = (t: number): number => Math.round((t - pd.origin) * 10) / 10
     const r1 = (x: number): number => Math.round(x * 10) / 10
@@ -387,6 +453,12 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       // OF25-PROOF: pane mount, main's spans and the code-search probe, all in page ms.
       mount: rel(mountAt),
       mainStamps: md.mainStamps.map(([n, a, b]) => [n, rel(a), rel(b)]),
+      // OF25-PREBURST: the quiet waits, the warm-up and forced writes, main's loop lag, the page's frames and long-frame scripts.
+      quiet: [quiet1, quiet2],
+      forces: md.forces.map((f) => ({ a: rel(f.a), b: f.b > 0 ? rel(f.b) : null, id: f.id, durable: f.durable, err: f.err })),
+      lag: md.lag.map(([t, v]) => [rel(t), r1(v)]),
+      raf: pd.raf.map((x) => x.map(r1)),
+      scripts: pd.scripts.map((x) => x.map((v) => (typeof v === 'number' ? r1(v) : v))),
       search: md.search && { asked: md.search.asked, errors: md.search.errors, hitAt: md.search.hitAt > 0 ? rel(md.search.hitAt) : null },
       host: md.host && {
         t0: rel(md.host.t0),
@@ -398,8 +470,20 @@ test('a terminal pane mounted while the probe is pending takes typing within the
         hostTid: md.host.hostTid,
         tasks: (md.host.tasks ?? []).map(([t, rows]) => [rel(t), rows]),
         worker: md.host.worker && { tid: md.host.worker.tid, stamps: md.host.worker.stamps.map(([n, a, b]) => [n, rel(a), rel(b)]) },
+        defer: md.host.defer ?? null,
       },
     })}`)
+    // OF25-REPROOF (never lands): the bars on the forced write. It is answered durable with no error before the dump; its
+    // vector lands (vec:land) and starts after typing stops (the last key's keydown, page ms).
+    const forced = md.forces[1]
+    const lastKey = Math.max(...r.down.filter((t) => Number.isFinite(t)))
+    const land = (md.host?.stamps ?? []).find(([n]) => n === `vec:land:${forcedId}`)
+    const vec = { id: forcedId, durable: forced?.durable ?? false, err: forced?.err ?? 'no record', landed: vecLanded && !!land,
+      landAt: land ? rel(land[1]) : null, lastKey: r1(lastKey), embeds: (md.host?.stamps ?? []).filter(([n]) => n.endsWith(`:${forcedId}`)).map(([n, a, b]) => [n.split(':')[1], rel(a), rel(b)]) }
+    console.log(`[typing while the probe is pending] OF25VEC ${JSON.stringify(vec)}`)
+    expect(vec.durable && vec.err === '', `the forced write is durable with no error before the dump: ${JSON.stringify(vec)}`).toBe(true)
+    expect(vec.landed, `the forced write's vector lands: ${JSON.stringify(vec)}`).toBe(true)
+    expect(vec.landAt!, `the forced write's vector lands after typing stops: ${JSON.stringify(vec)}`).toBeGreaterThan(lastKey)
     if (runner) {
       for (const [k, v] of [['PS0', runner.ps0], ['PS1', runner.ps1]] as const) console.log(`[typing while the probe is pending] OF25RUNNER ${k} ${JSON.stringify(v)}`)
       console.log(`[typing while the probe is pending] OF25RUNNER SAMPLES ${JSON.stringify(runner.samples.map(([t, v]) => [Math.round((t - pd.origin) * 10) / 10, v]))}`)
