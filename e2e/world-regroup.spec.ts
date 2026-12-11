@@ -38,6 +38,10 @@ import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/launch'
 import { waitForWorldDrawn } from './helpers/worldWait'
 import { regroupFiles } from './helpers/regroupFixtures'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+
+// The renderer's log on a failure, and a failure for React's update-depth error in it (OF-39 G1 addition).
+attachRendererLogOnFailure()
 
 /** How far the camera may drift (world units, on each coordinate of its position and target) and still count as still. */
 const EPSILON = 1e-3
