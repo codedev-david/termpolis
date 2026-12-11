@@ -197,6 +197,24 @@ export function judgeKeys(keys: { D: number; ms: number }[], series: OutsideSamp
   return { total: keys.length, setAside, share, counted: counted.length, unfilteredP95, countedP95, fallback, asserted: fallback ? unfilteredP95 : countedP95 }
 }
 
+/** The shell is in the app only if ps saw it under main in every sample (and there was a sample). */
+export function shellUnderMain(samples: PsSample[], mainPid: number, shellPid: number): boolean {
+  return shellPid > 0 && samples.length > 0 && samples.every((x) => treeOf(x.procs, [mainPid]).has(shellPid))
+}
+
+/**
+ * What test 5 asserts and prints (LEAD 12-11). If ps did not find the shell under main, the quiesce is off for the
+ * execution: the shell's CPU cannot be shown to be the app's, so nothing is set aside and the unfiltered p95 is asserted.
+ */
+export function quiesceVerdict(j: Judgement, q1: { settled: string }, shellFound: boolean): { asserted: number; line: string } {
+  if (shellFound) return { asserted: j.asserted, line: quiesceLine(j, q1) }
+  return {
+    asserted: j.unfilteredP95,
+    line: `[typing while compiling, quiesce] quiesce off: shell not found; nothing set aside; unfiltered p95 ${j.unfilteredP95.toFixed(1)} ms; ` +
+      `asserted unfiltered p95 ${j.unfilteredP95.toFixed(1)} ms; Q1 ${q1.settled}`,
+  }
+}
+
 export function quiesceLine(j: Judgement, q1: { settled: string }): string {
   const why = j.fallback === 'share' ? 'more than 30% set aside' : 'fewer than 60 keys counted'
   return `[typing while compiling, quiesce] on: threshold ${QUIESCE_THRESHOLD}% outside load; ${j.setAside} of ${j.total} keys set aside (${(100 * j.share).toFixed(1)}%); ` +

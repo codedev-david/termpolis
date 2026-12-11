@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   QUIESCE_THRESHOLD, SETTLE_LEVEL, SETTLE_SAMPLES, FALLBACK_SHARE, MIN_COUNTED, QUIESCE_TARGET,
-  quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceLine, psTimeUs, parsePs, treeOf, appTree, startPsSamples,
+  quiesceWanted, outsideSeries, settledAt, judgeKeys, quiesceLine, psTimeUs, parsePs, treeOf, appTree, startPsSamples, shellUnderMain, quiesceVerdict,
   type CpuRow, type WorkerSample, type PsSample,
 } from '../../e2e/helpers/of24quiesce'
 
@@ -128,6 +128,34 @@ describe('startPsSamples', () => {
     expect(ps.samples[0].procs).toEqual([{ pid: 1, ppid: 1, us: 10_000 }])
     expect(ps.spentUs()).toBeGreaterThanOrEqual(calls * 4_000)
     expect(ps.samples.every((x, i) => i === 0 || x.t > ps.samples[i - 1].t)).toBe(true)
+  })
+})
+
+describe('shell not found (LEAD 12-11): the quiesce is off, never outside load', () => {
+  const under = { t: 0, procs: [{ pid: 10, ppid: 1, us: 0 }, { pid: 30, ppid: 10, us: 0 }, { pid: 50, ppid: 30, us: 0 }] }
+  const elsewhere = { t: 500, procs: [{ pid: 10, ppid: 1, us: 0 }, { pid: 50, ppid: 1, us: 0 }] }
+  const missing = { t: 1000, procs: [{ pid: 10, ppid: 1, us: 0 }] }
+
+  it('finds the shell only when every sample has it under main', () => {
+    expect(shellUnderMain([under], 10, 50)).toBe(true)
+    expect(shellUnderMain([under, elsewhere], 10, 50)).toBe(false)
+    expect(shellUnderMain([under, missing], 10, 50)).toBe(false)
+    expect(shellUnderMain([], 10, 50)).toBe(false)
+    expect(shellUnderMain([under], 10, 0)).toBe(false)
+  })
+
+  // 100 keys, 20 of them in a spike: found, the counted p95 (10) is asserted; not found, the unfiltered p95 (90).
+  const keys = Array.from({ length: 100 }, (_, i) => ({ D: i < 20 ? 200 : 600, ms: i < 20 ? 90 : 10 }))
+  const series = [{ start: 0, t: 500, outside: 400 }, { start: 500, t: 1000, outside: 0 }]
+  const j = judgeKeys(keys, series)
+
+  it('asserts the unfiltered p95 and says so when the shell is not found', () => {
+    expect(j.asserted).toBe(10)
+    expect(quiesceVerdict(j, { settled: 'at 0.5 s' }, true)).toEqual({ asserted: 10, line: quiesceLine(j, { settled: 'at 0.5 s' }) })
+    expect(quiesceVerdict(j, { settled: 'at 0.5 s' }, false)).toEqual({
+      asserted: 90,
+      line: '[typing while compiling, quiesce] quiesce off: shell not found; nothing set aside; unfiltered p95 90.0 ms; asserted unfiltered p95 90.0 ms; Q1 at 0.5 s',
+    })
   })
 })
 
