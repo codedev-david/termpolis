@@ -440,28 +440,28 @@ describe('inputHolder on Unix: one ps for this terminal\'s tty alone', () => {
   const PS = (rows: string) => h.exec.mockResolvedValue({ stdout: rows, stderr: '' })
   const TTY = '/dev/pts/7'
 
-  it('is the shell where the terminal\'s foreground group is the shell\'s; it asks ps for this tty alone, six columns in the C locale', async () => {
-    PS(`  ${SHELL}     1   ${SHELL}   ${SHELL} Sun Nov 29 10:04:05 2026 bash\n`)
+  it('is the shell where the terminal\'s foreground group is the shell\'s; it asks ps for this tty alone, seven columns in the C locale', async () => {
+    PS(`  ${SHELL}     1   ${SHELL}   ${SHELL} Ss+  Sun Nov 29 10:04:05 2026 bash\n`)
     // The foreground group and the whole answer go with it (HOLD-C R8 H8-1, H8-3): the agent's proof reads a pid's row and start.
     expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toEqual({
       shell: true, fg: SHELL, rows: [{ pid: SHELL, ppid: 1, pgid: SHELL, tpgid: SHELL, start: 'Sun Nov 29 10:04:05 2026', comm: 'bash' }],
     })
     expect(h.exec).toHaveBeenCalledTimes(1)
-    expect(h.exec).toHaveBeenCalledWith('ps', ['-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'lstart=', '-o', 'comm=', '-t', 'pts/7'],
+    expect(h.exec).toHaveBeenCalledWith('ps', ['-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'stat=', '-o', 'lstart=', '-o', 'comm=', '-t', 'pts/7'],
       { timeout: 3000, env: expect.objectContaining({ LC_ALL: 'C' }) })
   })
 
   it('names the foreground leader: its pid, its program\'s base name, and whether the shell started it', async () => {
-    PS(`${SHELL} 1 ${SHELL} 250 -zsh\n250 ${SHELL} 250 250 /usr/local/bin/claude\n251 250 250 250 node\n`)
+    PS(`${SHELL} 1 ${SHELL} 250 Ss -zsh\n250 ${SHELL} 250 250 S+ /usr/local/bin/claude\n251 250 250 250 S+ node\n`)
     expect(await inputHolder(SHELL, '/bin/zsh', 'ttys004', 'darwin')).toMatchObject({ shell: false, leader: 250, comm: 'claude', child: true, group: [250, 251], fg: 250 })
     // A leader the shell did not start (a grandchild's group): not its child.
-    PS(`${SHELL} 1 ${SHELL} 300 bash\n300 299 300 300 less\n`)
+    PS(`${SHELL} 1 ${SHELL} 300 Ss bash\n300 299 300 300 S+ less\n`)
     expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toEqual({
       shell: false, leader: 300, comm: 'less', child: false, group: [300], fg: 300,
       rows: [{ pid: SHELL, ppid: 1, pgid: SHELL, tpgid: 300, comm: 'bash' }, { pid: 300, ppid: 299, pgid: 300, tpgid: 300, comm: 'less' }],
     })
     // The foreground group's leader has gone: a program, unnamed.
-    PS(`${SHELL} 1 ${SHELL} 400 bash\n401 400 400 400 sleep\n`)
+    PS(`${SHELL} 1 ${SHELL} 400 Ss bash\n401 400 400 400 S+ sleep\n`)
     expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toMatchObject({ shell: false, group: [401], fg: 400 })
     expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).not.toHaveProperty('leader')
   })
@@ -491,10 +491,11 @@ describe('inputHolder on Unix: one ps for this terminal\'s tty alone', () => {
   })
 
   it.each([
-    ['no row for the shell', `250 ${SHELL} 250 250 claude\n`],
-    ['the terminal\'s process is another program now (exec)', `${SHELL} 1 ${SHELL} ${SHELL} claude\n`],
-    ['no foreground group', `${SHELL} 1 ${SHELL} -1 bash\n`],
-    ['a zero foreground group', `${SHELL} 1 ${SHELL} 0 bash\n`],
+    ['no row for the shell', `250 ${SHELL} 250 250 S+ claude\n`],
+    ['the terminal\'s process is another program now (exec)', `${SHELL} 1 ${SHELL} ${SHELL} Ss+ claude\n`],
+    ['no foreground group', `${SHELL} 1 ${SHELL} -1 Ss bash\n`],
+    ['a zero foreground group', `${SHELL} 1 ${SHELL} 0 Ss bash\n`],
+    ['the shell has died itself', `${SHELL} 1 ${SHELL} ${SHELL} Z bash\n`],
     ['ps printed nothing', ''],
   ])("can't tell where %s", async (_case, rows) => {
     PS(rows)
@@ -542,19 +543,19 @@ describe('inputHolder on Windows: the console\'s processes, fresh', () => {
 })
 
 describe('parsePsRows', () => {
-  it('reads each five-column row, a program name with spaces whole, and skips what is not a row', () => {
-    expect(parsePsRows('  10  1  10  -1 bash\nnot a row\n20 10 20 20 Google Chrome Helper \n\n')).toEqual([
+  it('reads each six-column row, a program name with spaces whole, and skips what is not a row and a dead row (state Z)', () => {
+    expect(parsePsRows('  10  1  10  -1 Ss   bash\nnot a row\n20 10 20 20 S+ Google Chrome Helper \n30 10 20 20 Z <defunct>\n31 10 20 20 Z+ claude\n40 10 40 40 node\n\n')).toEqual([
       { pid: 10, ppid: 1, pgid: 10, tpgid: -1, comm: 'bash' },
       { pid: 20, ppid: 10, pgid: 20, tpgid: 20, comm: 'Google Chrome Helper' },
     ])
   })
 
-  it('reads the start time of a six-column row (HOLD-C R8 H8-3 (b)), its padded day made one space, the name after it whole', () => {
-    expect(parsePsRows('10 1 10 10 Sun Nov  1 09:04:05 2026 Google Chrome Helper\n11 10 10 10 Mon Nov 30 23:59:59 2026 -zsh\n')).toEqual([
+  it('reads the start time of a seven-column row (HOLD-C R8 H8-3 (b)), its padded day made one space, the name after it whole', () => {
+    expect(parsePsRows('10 1 10 10 S Sun Nov  1 09:04:05 2026 Google Chrome Helper\n11 10 10 10 Ss+ Mon Nov 30 23:59:59 2026 -zsh\n')).toEqual([
       { pid: 10, ppid: 1, pgid: 10, tpgid: 10, start: 'Sun Nov 1 09:04:05 2026', comm: 'Google Chrome Helper' },
       { pid: 11, ppid: 10, pgid: 10, tpgid: 10, start: 'Mon Nov 30 23:59:59 2026', comm: '-zsh' },
     ])
     // A program whose name only looks like a date's start is a name: no start where the row has none.
-    expect(parsePsRows('12 1 12 12 Sun Nov\n')).toEqual([{ pid: 12, ppid: 1, pgid: 12, tpgid: 12, comm: 'Sun Nov' }])
+    expect(parsePsRows('12 1 12 12 R Sun Nov\n')).toEqual([{ pid: 12, ppid: 1, pgid: 12, tpgid: 12, comm: 'Sun Nov' }])
   })
 })
