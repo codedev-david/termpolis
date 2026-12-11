@@ -14,7 +14,7 @@
 import { parentPort, Worker } from 'worker_threads'
 import { fileURLToPath } from 'url'
 import { embedText, type WorkerTransport } from './localEmbedder'
-import { of25Wrap, of25Stamps } from './of25Stamp'
+import { of25Wrap, of25Stamps, of25Span, of25Now } from './of25Stamp'
 import { of25SelfTid } from './of25Tasks'
 
 // ── Worker side ──────────────────────────────────────────────────────────────
@@ -57,6 +57,11 @@ export function createWorkerTransport(workerPath: string = resolveWorkerPath()):
       pending.set(id, resolve)
       worker.postMessage({ id, text })
     }),
-    dispose: () => { try { void worker.terminate() } catch { /* already gone */ } },
+    dispose: () => {
+      // OF25-REPROOF2 (never lands): the kill, from terminate to the thread's exit event
+      const killAt = of25Now()
+      worker.once('exit', () => of25Span('worker:kill->exit', killAt, of25Now()))
+      try { void worker.terminate() } catch { /* already gone */ }
+    },
   }
 }

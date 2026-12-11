@@ -25,7 +25,7 @@ import { AsyncLocalStorage } from 'async_hooks'
 import { BertTokenizer } from './bertTokenizer'
 import { BGE_QUERY_PREFIX } from '../shared/world/askIndex'
 import { msSinceTyping, whenTypingQuiet, QUIET_MS } from './typingQuiet'
-import { of25Wrap } from './of25Stamp'
+import { of25Wrap, of25Span, of25Now } from './of25Stamp'
 
 export const EMBED_DIM = 384
 
@@ -381,11 +381,15 @@ async function ensureWorker__of25(): Promise<WorkerTransport | null> {
     // anyway. A deferrable embed is deferred instead (its queue waits); a plain one waits here, then looks again, as another
     // embed may have started the worker meanwhile. An embed someone waits on starts it at once, as before.
     if (!inBackgroundEmbeds() || msSinceTyping() >= QUIET_MS) break
-    if (deferrableEmbeds.getStore() !== undefined) throw new EmbedDeferred()
+    if (deferrableEmbeds.getStore() !== undefined) { of25Span('worker:spawnDeferred', of25Now(), of25Now()); throw new EmbedDeferred() }
+    const gateAt = of25Now() // OF25-REPROOF2 (never lands): how long a spawn waited at the gate
     await whenTypingQuiet()
+    of25Span('worker:spawnGate', gateAt, of25Now())
   }
   workerTried = true
+  const spawnAt = of25Now() // OF25-REPROOF2 (never lands): every worker start, kept whatever its length
   try { workerTransport = workerSpawner ? workerSpawner() : null } catch { workerTransport = null }
+  of25Span('worker:spawn', spawnAt, of25Now())
   return workerTransport
 }
 
@@ -435,6 +439,8 @@ async function runOnWorker(w: WorkerTransport, text: string, timeoutMs: number):
   const quietMs = deferrableEmbeds.getStore()
   if (quietMs !== undefined && msSinceTyping() < quietMs) return WORKER_DEFERRED // typed while it waited its turn: not posted
   if (quietMs !== undefined || (inBackgroundEmbeds() && !warmWorkers.has(w))) killableInFlight = w
+  const cold = !warmWorkers.has(w) // OF25-REPROOF2 (never lands): a cold worker's first answer spans its model load
+  const postAt = of25Now()
   let timer: ReturnType<typeof setTimeout> | undefined
   let vec: number[] | null = null
   try {
@@ -448,6 +454,7 @@ async function runOnWorker(w: WorkerTransport, text: string, timeoutMs: number):
     clearTimeout(timer)
     if (killableInFlight === w) killableInFlight = null
   }
+  if (cold) of25Span(vec !== null ? 'worker:modelLoad' : 'worker:modelLoadStopped', postAt, of25Now())
   if (vec !== null) { warmWorkers.add(w); workerTimeouts = 0; return { ok: true, vec } }
   if (killedForTyping.has(w)) return WORKER_DEFERRED // stopped for typing: not a failure, not counted
   failWorker(w)
