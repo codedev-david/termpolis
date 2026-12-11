@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { useState } from 'react'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { CARD_CLICK_GRACE_MS, CARD_FADE_PX, WorldCard } from '../../../src/renderer/src/components/World/WorldCard'
 import { EvidenceView } from '../../../src/renderer/src/components/World/EvidenceView'
@@ -300,6 +301,49 @@ describe('WorldCard', () => {
       rects.card = { top: 0, bottom: 0 }
       rerender(<WorldCard html={html('<ul><li data-r="l1">x</li></ul>')} onClose={() => {}} onOpen={() => {}} onNeed={onNeed} {...noop} />)
       expect(onNeed).toHaveBeenLastCalledWith(0)
+    } finally {
+      spyR.mockRestore()
+      spyH.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a need that brings the card its own scrollbar and takes it away again settles: it is measured with the scrollbar on show (sweep after OF-39)', () => {
+    // In a narrow pane the card's cap is the need it reports (cardMaxHeight). Where a scrollbar takes room it narrows
+    // the body and wraps the second item a line lower. Measured as laid out, the need chased itself frame after frame:
+    // a cap too short brought the scrollbar, the item went lower, the cap grew, the body fit, the scrollbar went, the
+    // item came back up, the cap shrank. Here the body's content is 225 px tall unwrapped.
+    let fire = (): void => undefined
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { fire = cb }
+      observe(): void {}
+      disconnect(): void {}
+    })
+    const capPx = (): number => Number((/(\d+)px/.exec(screen.getByTestId('world-card').style.maxHeight) as RegExpExecArray)[1])
+    const barShown = (): boolean => screen.getByTestId('world-card-body').style.overflowY === 'scroll' || 225 > capPx()
+    const spyR = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const el = this as HTMLElement
+      const r = el.dataset.testid === 'world-card' ? { top: 100, bottom: 400 } : el.dataset.testid === 'world-card-body' ? { top: 113, bottom: 388 }
+        : el.dataset.r === 'l1' ? { top: 230, bottom: 262 } : el.dataset.r === 'l2' ? { top: 262, bottom: barShown() ? 300 : 281 } : { top: 0, bottom: 0 }
+      return { top: r.top, bottom: r.bottom, height: r.bottom - r.top, left: 0, right: 0, width: 0, x: 0, y: r.top, toJSON: () => ({}) } as DOMRect
+    })
+    const spyH = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === 'world-card' ? 300 : 0
+    })
+    const needs: number[] = []
+    const Pane = (): JSX.Element => {
+      const [need, setNeed] = useState(0)
+      return <WorldCard html={'<h3>Store</h3><h4>What it does</h4><ul><li data-r="l1">a</li><li data-r="l2">b</li></ul>'} maxHeight={Math.max(150, need)} onNeed={(n) => { needs.push(n); setNeed(n) }} onClose={() => {}} onOpen={() => {}} {...noop} />
+    }
+    try {
+      render(<Pane />)
+      for (let i = 0; i < 4; i++) act(() => fire())
+      // (300 - 100) to the second item's end with the scrollbar, the fade, then (400 - 388) of padding and border.
+      const settled = 200 + CARD_FADE_PX + 12
+      expect(needs).toEqual(needs.map(() => settled))
+      expect(capPx()).toBe(settled)
+      // The measuring leaves the body as it was: its scrollbar comes only when the content needs it.
+      expect(screen.getByTestId('world-card-body').style.overflowY).toBe('')
     } finally {
       spyR.mockRestore()
       spyH.mockRestore()
