@@ -867,12 +867,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fenceSlept = false
   }
   /** A fence after the frame just drawn (or the buffer just fitted), in place of the last one. */
+  // DIAG-RING (never lands): every drawn frame, every fence read, every probe, in window.__ringDiag.
+  const ringDiag = ((window as unknown as { __ringDiag?: unknown[] }).__ringDiag ??= [])
+  const diag = (e: Record<string, unknown>): void => { if (ringDiag.length < 50_000) ringDiag.push(e) }
+  let diagFrame = 0
+  let fenceFrame = 0
+  let diagAsleep = false
+  let diagWoke = true
   const putFence = (): void => {
     const gl = fences()
     if (typeof gl.fenceSync !== 'function') return
     dropFence(true)
     fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
     fencedAt = performance.now()
+    fenceFrame = diagFrame
   }
   /**
    * The pixel ratio for the view's size: the tier's share of the screen's (tierPixelRatio: High at most 2 inside a 4K
@@ -5185,11 +5193,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (!fence) return true
     const since = now - fencedAt
     const gl = fences()
-    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED && since < SOFTWARE_FENCE_MAX_MS) return false
+    const signalled = gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED
+    if (!signalled && since < SOFTWARE_FENCE_MAX_MS) return false
+    const heldBefore = pace.held
     if (!fenceSlept) {
       lastCost = since
       setPace(softwareLoopPace(pace, since))
     }
+    diag({ k: 'cost', t: now, frame: fenceFrame, cost: since, slept: fenceSlept, signalled, heldBefore, heldAfter: pace.held, slow: pace.slow, probe })
     dropFence(true)
     return true
   }
@@ -5235,6 +5246,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     probeTimer = null
     if (!pace.held || reduced || disposed || paused || lost || !started) return
     if (raf !== 0) return // the loop is drawing (a change): it arms again when it sleeps
+    diag({ k: 'probe', t: performance.now(), lastCost })
     probe = 'draw'
     // As a wake after a sleep: the last fence timed the sleep, and the time asleep is not a frame.
     breakChain()
@@ -5321,6 +5333,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
   function animate(): void {
+    if (diagAsleep) { diagAsleep = false; diagWoke = true }
+    animateInner()
+    if (raf === 0) diagAsleep = true
+  }
+  function animateInner(): void {
     raf = 0
     // A pane hidden (no size) draws nothing: the resize observer wakes it when it shows again.
     if (host.clientWidth === 0 || host.clientHeight === 0) return
@@ -5343,6 +5360,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       const busy = !lastDrawn(now)
       if (probe === 'read' && !busy) {
+        diag({ k: 'probe-read', t: now, cost: lastCost, heldAfter: pace.held, changed })
         // The probe's fence is read: still held and nothing changed, the loop sleeps until the next probe.
         probe = 'none'
         if (pace.held && !changed) {
@@ -5393,9 +5411,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
     drawing = true
     const frameAt = bench ? performance.now() : 0
+    const programsBefore = programsHeld()?.length ?? 0
+    const diagProbe = probe === 'draw'
+    const diagFirst = diagWoke
+    diagWoke = false
     try {
       motion = drawFrame()
     } finally {
+      diagFrame = frameNo
+      diag({ k: 'frame', t: now, frame: frameNo, gap, first: diagFirst, probe: diagProbe, motion, woken, built: (programsHeld()?.length ?? 0) - programsBefore, held: pace.held, tier: look, settleLeft, ms: performance.now() - now })
       lastDrawMs = bench ? performance.now() - frameAt : 0
       drawing = false
       loopOnly = motion === 'looping'
