@@ -1657,8 +1657,11 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     const ids = Object.keys(label)
     expect(ids.length).toBeGreaterThan(1)
     const sel = ids[0]
-    /** The building names on show (on the canvas, not faded out, not hidden), and the canvas's buffer and box. */
-    const shownNames = (): Promise<{ names: Array<{ text: string; font: number }>; buffer: [number, number]; box: [number, number]; dpr: number }> =>
+    /**
+     * The building names on show (on the canvas, not faded out, not hidden), the canvas's buffer and box, and the hover
+     * the viewer names, read in one task.
+     */
+    const shownNames = (): Promise<{ names: Array<{ text: string; font: number }>; buffer: [number, number]; box: [number, number]; dpr: number; hovered: string | null }> =>
       page.evaluate(() => {
         const cv = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement
         const c = cv.getBoundingClientRect()
@@ -1669,7 +1672,8 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
           const cs = getComputedStyle(el)
           return cs.display !== 'none' && cs.visibility === 'visible' && opacity > 0.05 && r.width > 0 && r.height > 0 && r.left >= c.left && r.right <= c.right && r.top >= c.top && r.bottom <= c.bottom
         }).map((el) => ({ text: el.textContent ?? '', font: parseFloat(getComputedStyle(el).fontSize) }))
-        return { names, buffer: [cv.width, cv.height], box: [c.width, c.height], dpr: window.devicePixelRatio }
+        const hovered = (window as unknown as { __termpolis_world: { hovered(): string | null } }).__termpolis_world.hovered()
+        return { names, buffer: [cv.width, cv.height], box: [c.width, c.height], dpr: window.devicePixelRatio, hovered }
       })
     /** Selects `sel`, hovers another building with the bare canvas under it, and checks and shoots the view at `rung`. */
     const shoot = async (rung: 2 | 3 | 4): Promise<void> => {
@@ -1718,10 +1722,20 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       await expect.poll(() => page.evaluate(() => (window as unknown as { __termpolis_world: { hovered(): string | null } }).__termpolis_world.hovered()), { timeout: 10_000 }).toBe(hover.id)
       await waitForRest(page)
       const before = await at()
-      const file = `ladder-rung${rung}.png`
-      const buf = await page.locator('[data-testid="world-stage"]').screenshot({ path: path.join(SHOTS, file) })
-      await test.info().attach(file, { body: buf, contentType: 'image/png' })
+      // The names are read with the pointer still on the building, before any shot: on Linux and Windows a Playwright
+      // screenshot of the Electron page has the page see the pointer leave the canvas for the window's middle (HOVDIAG2
+      // 48754850412: pointerout and pointerleave at 600,400, relatedTarget none, the hover cleared), which no person's
+      // pointer does. The hover is checked in the same task: still the building's.
       const seen = await shownNames()
+      const mark = (what: string): Promise<void> => page.evaluate((m) => {
+        const w = window as unknown as { __hoverLog?: string[] }
+        w.__hoverLog?.push(`${m} (hovered ${(window as unknown as { __termpolis_world: { hovered(): string | null } }).__termpolis_world.hovered()})`)
+      }, what)
+      const file = `ladder-rung${rung}.png`
+      await mark('shot start')
+      const buf = await page.locator('[data-testid="world-stage"]').screenshot({ path: path.join(SHOTS, file), caret: 'initial' })
+      await mark('shot end')
+      await test.info().attach(file, { body: buf, contentType: 'image/png' })
       const m = await measure(`ladder-rung${rung}-canvas.png`)
       const after = await at()
       // At the shot: the hovers named since the move, the pick at the aim point and the element under it.
@@ -1733,8 +1747,9 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
         const el = document.elementFromPoint(x, y)
         return { log, pick: pick ? `${pick.kind}:${pick.id}` : 'none', under: el ? `${el.tagName.toLowerCase()}.${el.className}${el.textContent && el.textContent.length < 40 ? ` "${el.textContent}"` : ''}` : 'nothing' }
       }, hover)
-      console.log(`[world-visual] ladder rung ${rung}: before the shot ${JSON.stringify(before)}, after ${JSON.stringify(after)}; selected ${sel}, hovered ${hover.id} at ${hover.x.toFixed(1)},${hover.y.toFixed(1)}; hovers since the move ${JSON.stringify(hov.log)}, pick there now ${hov.pick}, under it ${hov.under}; names on show ${JSON.stringify(seen.names)}; buffer ${seen.buffer} box ${seen.box} dpr ${seen.dpr}; mean ${(m.mean - m.bgY).toFixed(1)} over the background, lit ${(m.lit * 100).toFixed(2)}%`)
+      console.log(`[world-visual] ladder rung ${rung}: before the shot ${JSON.stringify(before)}, after ${JSON.stringify(after)}; selected ${sel}, hovered ${hover.id} at ${hover.x.toFixed(1)},${hover.y.toFixed(1)}; hovers since the move ${JSON.stringify(hov.log)}, pick there now ${hov.pick}, under it ${hov.under}; names on show ${JSON.stringify(seen.names)} with hovered ${seen.hovered}; buffer ${seen.buffer} box ${seen.box} dpr ${seen.dpr}; mean ${(m.mean - m.bgY).toFixed(1)} over the background, lit ${(m.lit * 100).toFixed(2)}%`)
       expect([before.rung, after.rung], `the shot was not taken at rung ${rung}: ${JSON.stringify([before, after])}`).toEqual([rung, rung])
+      expect(seen.hovered, `rung ${rung}: the hover of ${hover.id} was lost before the names were read`).toBe(hover.id)
       // The selected and the hovered building are named, readably: the label cap keeps their names (labelKeep).
       const readable = seen.names.filter((n) => n.font >= MIN_LABEL_FONT_PX).map((n) => n.text)
       expect(label[sel].some((t) => readable.includes(t)), `rung ${rung}: the selected building ${sel} has no readable name on show`).toBe(true)
@@ -1744,11 +1759,11 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       expect(m.lit, `rung ${rung}: too few pixels stand out from the background`).toBeGreaterThan(MIN_LIT_FRACTION)
       // Not stretched: the buffer has the box's shape (each side rounded on its own, half a pixel each), and it is the
       // rung's share of the pixel ratio at most (0.5 at rungs 2 and 3, 0.35 at 4, raised only as far as the buffer's
-      // long side needs to reach RUNG_FLOOR_PX: rungPixelRatio, of the device's whole ratio, the most a tier draws at),
+      // pixels in all need to reach RUNG_FLOOR_PIXELS: rungPixelRatio, of the device's whole ratio, the most a tier draws at),
       // so the lower resolution is what is drawn.
       const [bw, bh] = seen.buffer
       const [cw, ch] = seen.box
-      const share = rungPixelRatio(seen.dpr, rung, Math.max(cw, ch))
+      const share = rungPixelRatio(seen.dpr, rung, cw, ch)
       expect(Math.abs(bw - (bh * cw) / ch), `rung ${rung}: the buffer ${bw}x${bh} has not the box's ${cw}x${ch} shape`).toBeLessThanOrEqual(0.5 + (0.5 * cw) / ch + 0.01)
       expect(bw, `rung ${rung}: the buffer ${bw} wide is over ${share} of the box's ${cw}`).toBeLessThanOrEqual(Math.ceil(cw * share) + 1)
     }
