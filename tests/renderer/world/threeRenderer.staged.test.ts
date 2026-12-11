@@ -799,3 +799,115 @@ describe('a step that throws', () => {
     r.dispose()
   })
 })
+
+// ---------------- LEAD's ruling on the corners (2026-12-11, option A): a frame depends only on the view, never the path ----------------
+
+/** The frame round the world, as plain data: the ground grid (its lines and their reach), the fog, the camera, its planes and the stars. */
+function frameOf(r: ThreeRenderer): unknown {
+  const scene = sceneOf()
+  const grid = scene.children.find((c) => c instanceof THREE.GridHelper) as THREE.GridHelper | undefined
+  const pos = grid ? (grid.geometry.attributes.position as THREE.BufferAttribute) : null
+  let reach = 0
+  if (pos) for (let i = 0; i < pos.count; i++) reach = Math.max(reach, Math.abs(pos.getX(i)), Math.abs(pos.getZ(i)))
+  const cam = cameraOf()
+  const stars = scene.children.find((c) => c.type === 'Points') as THREE.Points | undefined
+  return {
+    grid: pos ? [pos.count, reach] : null,
+    fog: [hexOf((scene.fog as THREE.FogExp2).color), (scene.fog as THREE.FogExp2).density],
+    camera: r.getCamera(),
+    planes: [cam.far, cam.near, cam.aspect],
+    stars: stars ? [stars.scale.toArray(), (stars.material as THREE.PointsMaterial).size] : null,
+  }
+}
+/**
+ * `model` drawn after the view was resized through `before`, then the view resized through `after` (each size a frame
+ * shown) and `then` done (a restyle in place, a draw again): the frame's data at rest, and the whole scene's.
+ */
+function pathOf(model: () => SceneModel, before: Array<[number, number]>, after: Array<[number, number]>, then: (r: ThreeRenderer) => void): { frame: unknown; scene: unknown } {
+  const again = seeded()
+  const r = made()
+  const to = (w: number, hgt: number): void => {
+    resizeHost(h.host, w, hgt)
+    boxCanvas(r.canvas, w, hgt)
+    resized()
+    h.frames.step()
+  }
+  for (const [w, hgt] of before) to(w, hgt)
+  again()
+  r.draw(model(), smallText(), false)
+  h.frames.step()
+  for (const [w, hgt] of after) to(w, hgt)
+  then(r)
+  // At rest: the loop asleep (the fog eases to a resize's density, then is put on it), as a frame is judged.
+  for (let i = 0; i < 2000 && h.frames.pending() > 0; i++) h.frames.step()
+  expect(h.frames.pending(), 'the loop comes to rest').toBe(0)
+  const out = { frame: frameOf(r), scene: snapshot(r) }
+  r.dispose()
+  return out
+}
+/** The same world drawn fresh at the end of the same resizes: no draw before them. */
+const freshOf = (model: () => SceneModel, sizes: Array<[number, number]>): { frame: unknown; scene: unknown } => pathOf(model, sizes, [], () => {})
+/** wide() with building b's look changed: a restyle in place (OF-35 (1), a fog step), never a draw. */
+const wideFogged = (): SceneModel => {
+  const m = wide()
+  m.buildings = m.buildings.map((b) => (b.id === 'b' ? { ...b, look: 'fog' as const } : b))
+  return m
+}
+
+describe('a frame depends only on the view, never the path that came to it (the corners, LEAD option A)', () => {
+  const paths: Array<[string, Array<[number, number]>, Array<[number, number]>]> = [
+    ['drawn landscape, then narrowed (the grid must grow)', [], [[400, 600]]],
+    ['drawn in a tall narrow pane, then widened (the grid must shrink off the corners)', [[300, 900]], [[800, 600]]],
+    ['drawn in a tall narrow pane, then dragged wider in steps', [[240, 1000]], [[400, 900], [700, 700], [1100, 600]]],
+  ]
+  it.each(paths)('resized after the draw, the frame is the one a draw at the final view gives: %s', (_name, before, after) => {
+    const fresh = freshOf(wide, [...before, ...after])
+    const path = pathOf(wide, before, after, () => {})
+    expect(path.frame).toEqual(fresh.frame)
+    const stay = freshOf(wide, before.length ? before : [[800, 600]])
+    expect(stay.frame, 'the view the draw was made in frames it otherwise: the comparison means something').not.toEqual(fresh.frame)
+  })
+
+  it.each(paths)('resized after the draw and restyled in place, the frame is the one a draw at the final view gives: %s', (_name, before, after) => {
+    const fresh = freshOf(wideFogged, [...before, ...after])
+    let restyled = false
+    const path = pathOf(wide, before, after, (r) => { restyled = r.restyle(wideFogged(), smallText(), false) })
+    expect(restyled, 'restyled in place, not drawn again').toBe(true)
+    expect(path.frame).toEqual(fresh.frame)
+  })
+
+  it.each(paths)('resized after the draw and drawn again, the frame is the one a draw at the final view gives: %s', (_name, before, after) => {
+    const fresh = freshOf(wide, [...before, ...after])
+    const path = pathOf(wide, before, after, (r) => r.draw(wide(), smallText(), false))
+    expect(path.frame).toEqual(fresh.frame)
+  })
+  it('a resize sizes the grid again keeping its material (no program built again), and a view with no room keeps the size it had', () => {
+    const r = made()
+    r.draw(wide(), smallText(), false)
+    h.frames.step()
+    const gridOf = (): THREE.GridHelper => sceneOf().children.find((c) => c instanceof THREE.GridHelper) as THREE.GridHelper
+    const lines = (): number => (gridOf().geometry.attributes.position as THREE.BufferAttribute).count
+    const mat = gridOf().material
+    const at800 = lines()
+    const to = (w: number, hgt: number): void => {
+      resizeHost(h.host, w, hgt)
+      boxCanvas(r.canvas, w, hgt)
+      resized()
+      h.frames.step()
+    }
+    to(400, 600)
+    const at400 = lines()
+    expect(at400, 'a narrower view stands further back: a wider grid').toBeGreaterThan(at800)
+    expect(gridOf().material, 'the same material').toBe(mat)
+    to(1, 600)
+    expect(lines(), 'no room: the size kept').toBe(at400)
+    to(0, 0)
+    expect(lines(), 'hidden (0 by 0): the size kept').toBe(at400)
+    r.draw(wide(), smallText(), false)
+    h.frames.step()
+    expect(lines(), 'a draw with no room keeps it too').toBe(at400)
+    to(800, 600)
+    expect(lines(), 'room again: the view\'s grid').toBe(at800)
+    r.dispose()
+  })
+})

@@ -17,7 +17,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { deepEqual, restylable } from './restyleCheck'
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
-import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
+import { GRID_CELL, groundGridSize, zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { createLadder, labelKeep, RUNG_LOOK, rungPixelRatio, startRung, WINDOW_FRAMES, WINDOW_MS, type Ladder, type Rung } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -1797,7 +1797,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     /** The theme and motion it is built in: a build of another is stale (fresh). */
     theme: Theme; extras: typeof extras; reduced: boolean
     bank: Bank; steps: Array<{ units: number; run: () => void }>; at: number
-    /** The overview's distance at the first fit (the grid's size) and the points it fitted (overviewBase), for the draw. */
+    /** The overview's distance at the first fit (the world's scale) and the points it fitted (overviewBase), for the draw. */
     dist1: number; base: typeof overviewBase
     /** The view that first fit read (fitInputs), null before it: a draw in another view fits again (refit). */
     view: string | null
@@ -1837,8 +1837,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * Whether the build `s` is the world a draw would make in the view now: its first fit was made in the view of the
    * time, and a view that has changed since (a drag, a resize) is fitted again, in the empty world the first was fitted
-   * in. The grid's size and the points follow the new fit; a build of another scale (the lines, packets and fog are
-   * sized by it) is not the one to draw: false, and the caller builds it again.
+   * in. The points follow the new fit (the grid, the draw's last fit: fitGrid); a build of another scale (the lines,
+   * packets and fog are sized by it) is not the one to draw: false, and the caller builds it again.
    */
   function refit(s: Stage): boolean {
     if (s.view === null || s.view === fitInputs()) return true
@@ -2598,7 +2598,33 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       cam.near = far * NEAR_PER_FAR
       cam.updateProjectionMatrix()
     }
+    fitGrid()
   }
+  /**
+   * The ground grid follows the overview's last fit (the names measured, the panels' room and the view's size as they
+   * are now), on every fit: a draw's, a resize's and a panel's (LEAD's corners ruling, option A). A grid sized once, at
+   * the draw, kept the reach of the view the world was drawn in: drawn in a tall narrow pane and restyled in place after
+   * the pane widened, its far lines reached the picture's top corners. Only the lines change: the material is kept, so
+   * no program is built again. A view with no room keeps the size it had (noRoom).
+   */
+  function fitGrid(): void {
+    if (!grid || noRoom()) return
+    const size = groundGridSize(overviewDist)
+    if (grid.userData.size === size) return
+    const fresh = new THREE.GridHelper(size, size / GRID_CELL, extras.grid, extras.grid)
+    // The same geometry object takes the new lines: its buffers freed first (dispose), then three uploads the copied
+    // ones on the next frame. The grid is never picked; only pick geometry is reassigned, and only in movePose.
+    grid.geometry.dispose()
+    grid.geometry.copy(fresh.geometry)
+    fresh.geometry.dispose()
+    ;([] as THREE.Material[]).concat(fresh.material).forEach((m) => m.dispose())
+    grid.userData.size = size
+  }
+  /**
+   * A view with no room (1 pixel or less either way, as the fit read it): its overview stands absurdly far out, so the
+   * grid is not fitted to it; it keeps the size it had, and the next fit with room sizes it (OPENDIFF).
+   */
+  const noRoom = (): boolean => width <= 1 || height <= 1
 
   /** A district name's own half width (measured; the constant when it cannot be) and the height under its point. */
   function districtLabel(id: string): { w: number; h: number } | undefined {
@@ -2650,21 +2676,26 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fog.color.set(theme.background)
     bloomStrength = extras.bloom * Math.max(MIN_BLOOM, busy) // a busy city glows less
     if (bloom) bloom.strength = bloomStrength
-    // Its material freed once the next frame is drawn (retiredMats): the new grid takes its program.
-    if (grid) { scene.remove(grid); grid.geometry.dispose(); retiredMats.push(...([] as THREE.Material[]).concat(grid.material)) }
-    const gridSize = Math.max(700, Math.ceil((built.dist1 * 4) / 100) * 100)
-    grid = new THREE.GridHelper(gridSize, gridSize / 5, extras.grid, extras.grid)
+    // Its material freed once the next frame is drawn (retiredMats): the new grid takes its program. A draw in a view
+    // with no room keeps the grid's size (noRoom; the least, 700, before any grid).
+    const keptGridSize = grid ? (grid.userData.size as number) : groundGridSize(0)
+    if (grid) { scene.remove(grid); grid.geometry.dispose(); retiredMats.push(...([] as THREE.Material[]).concat(grid.material)); grid = null }
+
+    // Again, now the district names are in the page: the fit keeps their measured widths clear (from the points the
+    // build's first fit made of this same world).
+    if (built.base) overviewBase = { ...built.base, model }
+    fitOverview(model)
+    // The grid sized by that last fit, as every fit after sizes it (fitGrid): never by the build's first fit, made
+    // before the names were measured, so a frame's grid is the view's, whatever draw or resize came before.
+    const gridSize = noRoom() ? keptGridSize : groundGridSize(overviewDist)
+    grid = new THREE.GridHelper(gridSize, gridSize / GRID_CELL, extras.grid, extras.grid)
+    grid.userData.size = gridSize
     grid.position.y = -1.3
     const gm = grid.material as THREE.Material
     gm.transparent = true
     gm.opacity = extras.gridOpacity
     grid.renderOrder = BACKDROP_ORDER // shows through the platforms above it
     scene.add(grid)
-
-    // Again, now the district names are in the page: the fit keeps their measured widths clear (from the points the
-    // build's first fit made of this same world).
-    if (built.base) overviewBase = { ...built.base, model }
-    fitOverview(model)
     // A district drawn again under its name (a regroup redraws in place) keeps the name's place: a name on show stays on
     // the keep gap rather than competing as new, where one could drop. A renamed one, and every other key (the last
     // draw's labels by their turn), competes as new. Set after the swap, with what the draw records: a build that throws

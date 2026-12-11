@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, SOFTWARE_LOOP_HOLD_MS, SOFTWARE_LOOP_HOLD_FRAMES, SOFTWARE_LOOP_RESUME_MS, SOFTWARE_LOOP_PROBE_MS, softwareProbeGap, TYPING_YIELD_MS, SOFTWARE_FENCE_MAX_MS, LOOP_PACE, softwareLoopPace, type LoopPace, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio, groundTurns, poseMoved, POSE_STILL, stillWatch, TURN_STILL, ZOOM_STILL } from '../../../src/renderer/src/world/engine/viewMath'
+import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, SOFTWARE_LOOP_HOLD_MS, SOFTWARE_LOOP_HOLD_FRAMES, SOFTWARE_LOOP_RESUME_MS, SOFTWARE_LOOP_PROBE_MS, softwareProbeGap, TYPING_YIELD_MS, SOFTWARE_FENCE_MAX_MS, LOOP_PACE, softwareLoopPace, type LoopPace, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio, groundTurns, poseMoved, POSE_STILL, stillWatch, TURN_STILL, ZOOM_STILL, GRID_CELL, GRID_MAX_DIVISIONS, groundGridSize } from '../../../src/renderer/src/world/engine/viewMath'
 
 /** Where a point lands in the picture (-1..1 each way) for a camera at target + dir * dist. */
 function project(p: V3, target: V3, dir: V3, dist: number, fov: number, aspect: number): [number, number] {
@@ -1252,5 +1252,30 @@ describe('poseMoved (look plan A2.1 Round 15): the frame loop finds the camera m
 
   it('the thresholds, in world units, radians and a share of the zoom', () => {
     expect([POSE_STILL, TURN_STILL, ZOOM_STILL]).toEqual([1e-3, 1e-4, 1e-6])
+  })
+})
+
+describe('groundGridSize (the corners, LEAD option A: the grid sized on every fit)', () => {
+  it("is the draw's grid: four overview distances, in hundreds, never under 700", () => {
+    expect(groundGridSize(0)).toBe(700)
+    expect(groundGridSize(-50)).toBe(700)
+    expect(groundGridSize(175)).toBe(700)
+    expect(groundGridSize(175.01)).toBe(800)
+    expect(groundGridSize(284.7)).toBe(1200)
+    expect(groundGridSize(499.9)).toBe(2000)
+    expect(groundGridSize(2164.7)).toBe(8700)
+    for (let d = 0; d <= 4999; d += 7.3) expect(groundGridSize(d)).toBe(Math.max(700, Math.ceil((d * 4) / 100) * 100))
+  })
+
+  it('has no more than GRID_MAX_DIVISIONS cells across, and the most for a distance that is no number', () => {
+    const most = GRID_MAX_DIVISIONS * GRID_CELL
+    expect(GRID_CELL).toBe(5)
+    expect(GRID_MAX_DIVISIONS).toBe(4000)
+    expect(groundGridSize(4975)).toBe(19900)
+    expect(groundGridSize(5000)).toBe(most)
+    expect(groundGridSize(5000.01)).toBe(most)
+    expect(groundGridSize(4820975)).toBe(most)
+    expect(groundGridSize(Infinity)).toBe(most)
+    expect(groundGridSize(NaN)).toBe(most)
   })
 })
