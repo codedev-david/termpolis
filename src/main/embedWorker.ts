@@ -60,7 +60,23 @@ export function createWorkerTransport(workerPath: string = resolveWorkerPath()):
     dispose: () => {
       // OF25-REPROOF2 (never lands): the kill, from terminate to the thread's exit event
       const killAt = of25Now()
-      worker.once('exit', () => of25Span('worker:kill->exit', killAt, of25Now()))
+      // OF25-FINAL (never lands): this process's CPU (every thread, the killed one included) from the kill to the thread's
+      // exit, then over the next 250 ms and up to 1 s, as worker:killCpu:<phase>:<cpu ms> spans. The memory host is idle in
+      // the burst, so this is the killed worker's tail on every OS (Linux also has the per-thread ticks).
+      const cpu0 = process.cpuUsage()
+      const cpuMs = (from: NodeJS.CpuUsage): number => { const d = process.cpuUsage(from); return Math.round((d.user + d.system) / 1000) }
+      worker.once('exit', () => {
+        const exitAt = of25Now()
+        of25Span('worker:kill->exit', killAt, exitAt)
+        of25Span(`worker:killCpu:toExit:${cpuMs(cpu0)}`, killAt, exitAt)
+        const cpu1 = process.cpuUsage()
+        setTimeout(() => {
+          const at250 = of25Now()
+          of25Span(`worker:killCpu:exit+250:${cpuMs(cpu1)}`, exitAt, at250)
+          const cpu2 = process.cpuUsage()
+          setTimeout(() => of25Span(`worker:killCpu:250..1000:${cpuMs(cpu2)}`, at250, of25Now()), 750).unref?.()
+        }, 250).unref?.()
+      })
       try { void worker.terminate() } catch { /* already gone */ }
     },
   }
