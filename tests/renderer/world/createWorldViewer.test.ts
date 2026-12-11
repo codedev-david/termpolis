@@ -543,7 +543,7 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
   it('has no frame times in 2D: perfBegin does nothing, and perfEnd gives no frames', () => {
     const { viewer } = setup({ doc: minimal() })
     viewer.perfBegin()
-    expect(viewer.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null, worstParts: null })
+    expect(viewer.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null, worstParts: null, frameParts: [], p95Parts: null })
     expect(viewer.perf()).toEqual({ tier: 'flat', rung: 0, auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
   })
 

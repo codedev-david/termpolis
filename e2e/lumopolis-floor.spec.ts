@@ -106,7 +106,11 @@ const LOAF_KEEP = 5
 /** A frame of the window that built a shader program or sent a texture (the renderer's FirstUse). */
 interface FirstUse { frame: number; renderMs: number; programs: string[]; textures: number }
 /** A window's frame times, its first uses and the frame its worst gap led into (the renderer's PerfWindow). */
-interface Stats { frames: number; p50: number; p95: number; p99: number; worst: number; firstUses: FirstUse[]; releases: Array<{ frame: number; programs: string[] }>; worstFrame: number | null; worstParts: { frameMs: number; renderMs: number; freeMs: number; callsMs: number; restMs: number } | null }
+interface Stats { frames: number; p50: number; p95: number; p99: number; worst: number; firstUses: FirstUse[]; releases: Array<{ frame: number; programs: string[] }>; worstFrame: number | null; worstParts: Parts | null
+  /** Every counted frame's split, [gap, frame, render, free, calls, rest] (ms), and the mean split of the frames at or over the p95. */
+  frameParts: Array<[number, number, number, number, number, number]>; p95Parts: (Parts & { frames: number }) | null }
+/** What a gap was spent on (the renderer's WorstParts). */
+interface Parts { frameMs: number; renderMs: number; freeMs: number; callsMs: number; restMs: number }
 type Tier = 'high' | 'low' | 'flat'
 /** rung: the quality ladder's (OF-35), 0 the tier's own look. */
 interface Perf { tier: Tier; rung: number; auto: boolean; drops: number; firstFrameMs: number | null }

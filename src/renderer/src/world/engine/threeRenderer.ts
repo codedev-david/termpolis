@@ -694,8 +694,28 @@ function programName(p: HeldProgram): string {
  * by `named`); and the rest (the page's other work, a staged build's slices, the wait for the next frame).
  */
 export interface WorstParts { frameMs: number; renderMs: number; freeMs: number; callsMs: number; restMs: number }
-/** A perf window's frame times, its first uses and program releases, and the frame its worst gap led into (null with no frames). */
-export interface PerfWindow extends FrameStats { firstUses: FirstUse[]; releases: ProgramRelease[]; worstFrame: number | null; worstParts: WorstParts | null }
+/**
+ * One counted frame of a perf window, split as WorstParts splits the worst (OF-35, LEAD 12-11: every frame's split, so
+ * the p95 frames are explained, not only the worst): [gapMs, frameMs, renderMs, freeMs, callsMs, restMs], to 0.1 ms.
+ */
+export type FramePartsRow = [number, number, number, number, number, number]
+/**
+ * A perf window's frame times, its first uses and program releases, the frame its worst gap led into (null with no
+ * frames) and what that gap was spent on; every counted frame's split in order (frameParts), and the mean split of the
+ * frames at or over the window's p95 (p95Parts, `frames` of them; null with no frames).
+ */
+export interface PerfWindow extends FrameStats {
+  firstUses: FirstUse[]; releases: ProgramRelease[]; worstFrame: number | null; worstParts: WorstParts | null
+  frameParts: FramePartsRow[]; p95Parts: (WorstParts & { frames: number }) | null
+}
+
+/** The window's frames at or over its p95 gap, their parts' mean (PerfWindow.p95Parts), to 0.1 ms. */
+export function p95PartsOf(rows: readonly FramePartsRow[], p95: number): (WorstParts & { frames: number }) | null {
+  const slow = rows.filter((r) => r[0] >= p95)
+  if (slow.length === 0) return null
+  const mean = (k: number): number => Math.round((slow.reduce((t, r) => t + r[k], 0) / slow.length) * 10) / 10
+  return { frames: slow.length, frameMs: mean(1), renderMs: mean(2), freeMs: mean(3), callsMs: mean(4), restMs: mean(5) }
+}
 export interface RendererPerf extends FrameStats {
   tier: TierName
   /** The quality ladder's rung (OF-35): 0, the tier's own look, with the ladder off. */
@@ -1457,6 +1477,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let heldProgs: unknown[] | null = null
   let worstFrame: number | null = null
   let worstParts: WorstParts | null = null
+  /** Every counted frame's split since perfBegin (PerfWindow.frameParts), unrounded until perfEnd. */
+  let benchParts: FramePartsRow[] = []
   let worstGap = 0
   /** The last frame's drawFrame, its render and its freeing, and the renderer's calls since (ms; WorstParts). */
   let lastDrawMs = 0
@@ -2688,12 +2710,24 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
 
   function restyleBuilding(n: NodeRec, before: SceneBuilding, b: SceneBuilding, col: THREE.Color): void {
     const look = floorLook(b, col)
+    // A planned (wire) part and a removed (fading) one go into and out of the fog in place too (OF-35, restylable):
+    // what buildBuilding draws differently for them, the fill's depth, the ghost seams' pulse and the fading, follows.
+    const ghost = b.look === 'wire'
+    const wasGhost = before.look === 'wire'
+    const fading = b.look === 'fading'
     n.floors.forEach((_, k) => {
       const fill = n.mats[2 * k] as THREE.MeshStandardMaterial // per floor: its fill, then its seams (buildBuilding)
       fill.emissive.copy(look.glow)
       changes.setGlow(fill, look.glowAt) // a pulse under way goes on round the new glow
       fill.userData.base = look.opacity // applyFocus sets the opacity from it
-      ;(n.mats[2 * k + 1] as THREE.LineBasicMaterial).color.copy(look.seam)
+      fill.userData.depth = writesDepth(!ghost, 1, fading) // buildBuilding's depthWrite, which trackBase keeps; applyFocus sets it
+      const seam = n.mats[2 * k + 1] as THREE.LineBasicMaterial
+      seam.color.copy(look.seam)
+      if (ghost !== wasGhost) {
+        seam.userData.base = ghost ? 0.6 : 1
+        if (ghost) ghostMats.push(seam) // pulsed as a planned part's seams are (the loop), applyFocus no longer sets it
+        else ghostMats = ghostMats.filter((x) => x !== seam)
+      }
     })
     // What the slab shader reads per instance is buildBuilding's slabOf: the restyled building's hue, heat, look and glow
     // (its stack stays); the batches read it when applyFocus regroups them (LOOKB: the merge of A2.1's restyle with the hologram slabs).
@@ -2735,6 +2769,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         fogSprites = fogSprites.filter((x) => !veil.includes(x))
         veilOf.delete(b.id)
       }
+    }
+    // A fading part's materials, all of them, as buildBuilding leaves them: the loop pulses them out, none writes depth.
+    if ((before.look === 'fading') !== fading) {
+      for (const m of n.mats) if (fading) m.userData.fading = true; else delete m.userData.fading
+      if (fading) fadeMats.push(...n.mats)
+      else fadeMats = fadeMats.filter((m) => !n.mats.includes(m))
     }
   }
 
@@ -5447,12 +5487,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (gap > DROPPED_FRAME_MS) drops++
       if (bench) {
         // The gap is the frame before's time: it leads into the frame drawn next (frameNo + 1).
+        const restMs = Math.max(0, gap - lastDrawMs - calls)
         if (bench.length === 0 || gap > worstGap) {
           worstGap = gap
           worstFrame = frameNo + 1
-          worstParts = { frameMs: lastDrawMs, renderMs: lastRenderMs, freeMs: lastFreeMs, callsMs: calls, restMs: Math.max(0, gap - lastDrawMs - calls) }
+          worstParts = { frameMs: lastDrawMs, renderMs: lastRenderMs, freeMs: lastFreeMs, callsMs: calls, restMs }
         }
         bench.push(gap)
+        benchParts.push([gap, lastDrawMs, lastRenderMs, lastFreeMs, calls, restMs])
       }
     }
     chained = true
@@ -6199,12 +6241,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       heldProgs = programsHeld().slice()
       worstFrame = null
       worstParts = null
+      benchParts = []
       resizeWorstMs = 0 // a window's resizes are its own: the longest since it began
       resizeCount = 0
     },
     perfEnd: () => {
-      const st = { ...frameStats(bench ?? []), firstUses, releases, worstFrame, worstParts }
+      const stats = frameStats(bench ?? [])
+      const tenth = (x: number): number => Math.round(x * 10) / 10
+      const frameParts = benchParts.map((r) => r.map(tenth) as FramePartsRow)
+      const st = { ...stats, firstUses, releases, worstFrame, worstParts, frameParts, p95Parts: p95PartsOf(benchParts, stats.p95) }
       bench = null
+      benchParts = []
       firstUses = []
       releases = []
       heldProgs = null

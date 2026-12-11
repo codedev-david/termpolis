@@ -373,6 +373,33 @@ describe('ThreeRenderer.restyle: the world drawn in its new looks', () => {
     p.done()
   })
 
+  // OF-35 (LEAD 12-11): an answer's fog step restyles in place, a planned (wire) part or a removed (fading) one included:
+  // its fill's depth, its seams' ghost pulse and its fading go with the look, each frame the frame a draw would make.
+  const looked = (over: Record<string, SceneModel['buildings'][number]['look']>): SceneModel => {
+    const m = before()
+    for (const b of m.buildings) if (over[b.id] !== undefined) b.look = over[b.id]
+    return m
+  }
+  it.each([
+    ['the planned w into the fog', {}, { w: 'fog' }],
+    ['the planned w out of the fog', { w: 'fog' }, {}],
+    ['the removed c into the fog', { c: 'fading' }, { c: 'fog' }],
+    ['the removed c out of the fog', { c: 'fog' }, { c: 'fading' }],
+    ['all of d1 into the fog, the planned w among them', {}, { a: 'fog', b: 'fog', h: 'fog', o: 'fog', w: 'fog' }],
+  ] as const)('OF-35: %s, restyled, is the world a draw of it makes, at every tier', (_, from, to) => {
+    const p = pair(looked(from), looked(to))
+    p.at(0.5)
+    expect(p.a.restyle(looked(to), cityText(), false)).toBe(true)
+    p.settle()
+    p.same()
+    for (const r of [1, 0.2, 0.5]) {
+      p.at(r)
+      p.settle()
+      p.same()
+    }
+    p.done()
+  })
+
   it('a building with no ring put into the fog: its veil stands where a draw puts it, after its floors and before its name', () => {
     const into = (): SceneModel => {
       const m = before()
@@ -470,7 +497,7 @@ describe('ThreeRenderer.restyle: the world drawn in its new looks', () => {
     ['the buildings in another order', (m) => { m.buildings.reverse() }],
     ['a look to the planned wire', (m) => { m.buildings[1].look = 'wire' }],
     ['the planned wire to solid', (m) => { m.buildings[5].look = 'solid' }],
-    ['a look to fading', (m) => { m.buildings[2].look = 'fading' }],
+    ['a look to fading', (m) => { m.buildings[1].look = 'fading' }], // b, solid: a fogged one may go to fading (OF-35)
     ['a line of another colour', (m) => { m.conduits[0].color = '#f87171' }],
     ['a caption', (_, t) => { t.labels.a = 'Renamed' }],
   ]

@@ -1207,7 +1207,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         // No ids lifts the fog: the parser never yields that, so only the app asks for it.
         if (a.ids.length === 0) fogged.clear()
         else for (const id of a.ids) fogged.add(id)
-        redraw()
+        // Only the fogged parts' looks change: restyled in place, never the whole world drawn again (OF-35, LEAD 12-11).
+        redraw(true)
         return
       }
       case 'reset': {
@@ -1215,7 +1216,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         revealProposal = undefined
         fogged.clear()
         exploded = null
-        if (had) redraw()
+        if (had) redraw(true) // a lifted fog restyles in place; a proposal no longer revealed draws anew (restyle refuses it)
         deselect()
         if (r3) {
           r3.setExploded(null)
@@ -1450,7 +1451,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       cancelActions()
       deselect()
       exploded = null
-      if (fogged.size > 0) { fogged.clear(); redraw() }
+      if (fogged.size > 0) { fogged.clear(); redraw(true) } // restyled in place (OF-35)
       if (r3) {
         r3.setExploded(null)
         void r3.overview(reduced)
@@ -1478,7 +1479,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     perfBegin() {
       r3?.perfBegin()
     },
-    perfEnd: () => (r3 ? r3.perfEnd() : { ...frameStats([]), firstUses: [], releases: [], worstFrame: null, worstParts: null }),
+    perfEnd: () => (r3 ? r3.perfEnd() : { ...frameStats([]), firstUses: [], releases: [], worstFrame: null, worstParts: null, frameParts: [], p95Parts: null }),
     setTitle(t) {
       if (disposed || t === title) return
       title = t
