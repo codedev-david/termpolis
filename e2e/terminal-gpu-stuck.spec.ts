@@ -284,7 +284,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   trace.on('Tracing.dataCollected', (e) => { traced.push(...(e.value as unknown as TraceEvent[])) })
   // Whether the trace lost events (its buffer full): then a key's frame may be missing, which fails the run.
   const traceDone = new Promise<boolean>((resolve) => trace.once('Tracing.tracingComplete', (e) => resolve(!!(e as { dataLossOccurred?: boolean }).dataLossOccurred)))
-  await trace.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: PAINT_TRACE } } as never)
+  await trace.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: [...PAINT_TRACE, 'gpu'] /* OF41-AB (diag only): + the GPU's raster */ } } as never)
   const marker = `tp-echo-${Date.now()}`
 
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
@@ -388,6 +388,24 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const dataLoss = await traceDone
   await trace.detach().catch(() => {})
   const pk = paintedKeys(traced, marker, r.down.length)
+  {
+    // OF41-AB (diag only, never lands): the GPU process's raster (RasterDecoderImpl::DoEndRasterCHROMIUM) before the
+    // remount, in the 500 ms after it, and after that (steady), on the page's clock through the keys' own spans.
+    const offs = traced.filter((e) => (e.ph === 'b' || e.ph === 'X') && e.name.startsWith(`${marker}:key:`))
+      .map((e) => e.ts / 1000 - r.down[Number(e.name.slice(`${marker}:key:`.length))]).filter(Number.isFinite).sort((x, y) => x - y)
+    const off = offs[Math.floor(offs.length / 2)]
+    const ras = traced.filter((e) => e.ph === 'X' && e.name === 'RasterDecoderImpl::DoEndRasterCHROMIUM')
+      .map((e) => [e.ts / 1000 - off, (e.dur ?? 0) / 1000] as const)
+    const end = Math.max(...r.down.map((d, i) => d + (pk.painted[i] ?? 0)))
+    const stat = (lo: number, hi: number) => {
+      const v = ras.filter(([t]) => t >= lo && t < hi).map(([, d]) => d).sort((x, y) => x - y)
+      const q = (f: number) => (v.length ? Math.round(v[Math.min(v.length - 1, Math.ceil(v.length * f) - 1)] * 10) / 10 : null)
+      return { n: v.length, p50: q(0.5), p95: q(0.95), max: q(1), sum: Math.round(v.reduce((x, y) => x + y, 0) * 10) / 10 }
+    }
+    const rm = await page.evaluate(() => (window as unknown as EchoWin).__typeEcho?.remountAt ?? Number.NaN)
+    console.log(`[typing while the probe is pending] RASTER ${JSON.stringify({ found: ras.length, keysMapped: offs.length,
+      pre: stat(r.down[0] ?? 0, rm), window: stat(rm, rm + 500), steady: stat(rm + 500, end + 1) })}`)
+  }
   console.log(`[typing while the probe is pending] PAINTED ${JSON.stringify({ v: 1, marker, pid: pk.pid, frames: pk.frames, named: pk.named, dataLoss, drawn: pk.drawn, submitted: pk.submitted, painted: pk.painted })}`)
   await keyDump('done')
   const runner = stopRunner?.() ?? null
