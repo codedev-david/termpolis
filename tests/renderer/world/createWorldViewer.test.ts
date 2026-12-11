@@ -3030,3 +3030,63 @@ describe('the tier drawn, told to the host (look spec §3.7: the panels blur the
     viewer.dispose()
   })
 })
+
+// OF-27: a click on a district's slab framed nothing, the camera left 0.107 of the way. A newer world of the same project
+// (a watched change, labels that arrived) landing while the click's framing flies was loaded as an ordinary load:
+// cancelActions stopped the flight before the redraw, so the renderer's own re-ask of an open framing in the new world
+// (draw, LR13-4) found none, and the camera stayed where the world arrived. The view is kept, the flight to the kept
+// selection with it; what plays (a play, a tour) still stops, flight and all.
+describe('OF-27: a newer world of the same project landing while a click frames keeps the flight', () => {
+  function clicked() {
+    const s = setup3dWith(false, rich())
+    // The flight under way: it has not landed when the world arrives.
+    s.r.frame.mockImplementation(() => new Promise<void>(() => undefined))
+    const at = (type: string): void => { s.r.canvas.dispatchEvent(new MouseEvent(type, { clientX: 10, clientY: 10, bubbles: true })) }
+    return { ...s, at }
+  }
+  const newer = (): WorldDoc => { const d = rich(); d.generatedAt += 1; return d }
+
+  it('pointerdown, pointerup, click on a slab, then the newer world: the flight is not stopped, the world is drawn again, nothing else flies', () => {
+    const { r, aim, at, viewer, sels } = clicked()
+    aim({ kind: 'district', id: 'd1' })
+    at('pointerdown'); at('pointerup'); at('click')
+    expect(sels.pop()).toEqual({ kind: 'district', id: 'd1' })
+    expect(r.frame).toHaveBeenCalledTimes(1)
+    r.draw.mockClear()
+    r.stopFlight.mockClear()
+    r.overview.mockClear()
+    viewer.load(newer(), { animateFrom: rich() })
+    expect(r.stopFlight).not.toHaveBeenCalled()
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(r.overview).not.toHaveBeenCalled()
+    expect(r.frame).toHaveBeenCalledTimes(1)
+    expect(viewer.getSelection()).toEqual(['d1'])
+    viewer.dispose()
+  })
+
+  it('a play under way when the world lands still stops, flight and all', async () => {
+    const { r, aim, at, viewer } = clicked()
+    aim({ kind: 'district', id: 'd1' })
+    at('pointerdown'); at('pointerup'); at('click')
+    void viewer.play([{ type: 'focus', ids: ['b1'] }, { type: 'focus', ids: ['b2'] }])
+    await Promise.resolve()
+    r.stopFlight.mockClear()
+    viewer.load(newer(), { animateFrom: rich() })
+    expect(r.stopFlight).toHaveBeenCalledTimes(1)
+    viewer.dispose()
+  })
+
+  it('a newer world without the selected part stops the flight to it', () => {
+    const { r, aim, at, viewer } = clicked()
+    aim({ kind: 'edge', id: 'e1' })
+    at('pointerdown'); at('pointerup'); at('click')
+    expect(viewer.getSelection()).toEqual(['e1'])
+    r.stopFlight.mockClear()
+    const gone = newer()
+    gone.edges = gone.edges.filter((e) => e.id !== 'e1')
+    viewer.load(gone, { animateFrom: rich() })
+    expect(r.stopFlight).toHaveBeenCalledTimes(1)
+    expect(viewer.getSelection()).toEqual([])
+    viewer.dispose()
+  })
+})

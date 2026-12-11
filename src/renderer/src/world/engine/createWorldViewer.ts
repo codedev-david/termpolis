@@ -1345,7 +1345,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         if (selection) renderCard(cardFor(selection))
         return
       }
-      cancelActions()
+      // What plays stops (cancelActions, less the flight: whether it stops waits on the view kept, below).
+      const played = queue.busy()
+      queue.cancel()
+      endTour()
+      r3?.stopPulses()
       r3?.stopChanges()
       const diff = loadOpts.animateFrom ? diffWorlds(loadOpts.animateFrom, d) : null
       const motion = r3 !== null && !reduced ? diff : null
@@ -1365,6 +1369,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       const dropped = selection !== null && kept === null
       selection = kept
       if (dropped) emitSelect()
+      // A flight to the kept selection flies on: the redraw asks its framing again in the newer world (draw, LR13-4), so
+      // the camera lands on it there. Stopped here, before the redraw, it left the camera where the world arrived, part of
+      // the way (OF-27). A play's flight, one to a part gone, and any flight when the view is not kept stop.
+      if (played || kept === null || relaid) r3?.stopFlight()
       // The open card is drawn again from the newer world, so labels that arrived show at once.
       if (kept || dropped) renderCard(kept ? cardFor(kept) : null)
       // redraw() lights the kept selection again.
