@@ -94,11 +94,6 @@ export interface CodeIngestDeps {
   chunkOptions?: CodeChunkOptions
   /** Awaited between embeds so a bulk pass can't freeze the UI. Default: a setImmediate macrotask. */
   yield?: () => Promise<void>
-  /** OF-25: awaited before each store step: a file's membership step (the lookup, and for a changed file the prune and
-   *  the re-ask that follow it at once) and each write. The app wires sweepPause (the loop governor, then typing quiet:
-   *  500 ms after a keystroke, capped at 2 s), so a repo indexed when a terminal opens stands aside while the user types.
-   *  Fails open: a throw from it is ignored and the step goes ahead. A step already started is not stopped. */
-  pause?: () => Promise<unknown>
   /** Yield after this many writes (default 1 — breathe after every embed). */
   yieldEvery?: number
   /** Stop after writing this many new chunks this pass; sets `truncated` (default: unbounded). */
@@ -107,10 +102,6 @@ export interface CodeIngestDeps {
 
 export async function ingestCode(deps: CodeIngestDeps): Promise<CodeIngestStats> {
   const doYield = deps.yield ?? yieldToEventLoop
-  const pause = async (): Promise<void> => {
-    if (!deps.pause) return
-    try { await deps.pause() } catch { /* fail open */ }
-  }
   const yieldEvery = Math.max(1, deps.yieldEvery ?? 1)
   const maxChunks = deps.maxChunks ?? Infinity
   const stats: CodeIngestStats = { filesScanned: 0, filesSkipped: 0, chunksWritten: 0, chunksSkipped: 0, truncated: false }
@@ -137,7 +128,6 @@ export async function ingestCode(deps: CodeIngestDeps): Promise<CodeIngestStats>
     const hashes = fileChunks.map((c) => c.hash)
     // Wave2 (codeIngest-stale-chunks): if ANY chunk is new, the file changed (edits shift line
     // numbers → hashes) → prune its stale chunks before re-writing; else it's unchanged, skip.
-    await pause()
     let known = await knownHashes(deps, hashes)
     const changed = fileChunks.some((c) => !known.has(c.hash))
     if (!changed) { stats.chunksSkipped += fileChunks.length; continue }
@@ -155,7 +145,6 @@ export async function ingestCode(deps: CodeIngestDeps): Promise<CodeIngestStats>
         stats.chunksSkipped++
         continue
       }
-      await pause()
       try {
         await deps.write(chunk)
         stats.chunksWritten++
@@ -251,8 +240,6 @@ export interface CodeIngestMemory {
   write: (input: { agentId: string; kind: 'note'; content: string; source: string; hash: string; project?: string }) => Promise<unknown>
   /** Wave2: prune a file's stale code chunks before re-indexing it. */
   prunePath?: (filePath: string) => Promise<void> | void
-  /** OF-25: see CodeIngestDeps.pause. */
-  pause?: () => Promise<unknown>
 }
 
 /** Reads code only after resolving its path inside the project. */
@@ -272,7 +259,6 @@ export async function runCodeIngest(
     hasHash: memory.hasHash,
     hasHashes: memory.hasHashes,
     prunePath: memory.prunePath,
-    pause: memory.pause,
     write: async (chunk) => {
       await memory.write({ agentId: 'code-index', kind: 'note', content: chunk.text, source: 'code', hash: chunk.hash, project: opts.repoRoot })
     },

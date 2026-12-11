@@ -6,7 +6,6 @@ import { execFile, execFileSync } from 'child_process'
 import { promisify } from 'node:util'
 import { graphKeyForRoot, graphSnapshot, reindexRepoGraph } from '../../src/main/codeGraph'
 import { snapshotFromFiles } from '../../src/main/world/fileSnapshot'
-import { noteTyping, whenTypingQuiet } from '../../src/main/typingQuiet'
 import { confinedReader } from '../../src/main/world/folderSafety'
 import {
   isIndexableCodeFile,
@@ -197,102 +196,6 @@ describe('ingestCode', () => {
     const s = await ingestCode(deps) // exercises the setImmediate default
     expect(s.chunksWritten).toBe(1)
     expect(s.truncated).toBe(false)
-  })
-})
-
-// OF-25: the index a terminal starts when it opens in a repo landed its embeds on the user's first keystrokes (DIAG-FIX2:
-// in every red copy 5-8 code writes ran inside the typing burst). The pause (the app wires sweepPause: the governor, then
-// typing quiet) is awaited before each file's membership step and before each write.
-describe('ingestCode pause (OF-25)', () => {
-  const settle = async (): Promise<void> => { for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r)) }
-
-  it('(a) while the pause is pending (the user is typing), no hash lookup, prune or write starts', async () => {
-    const gates: Array<() => void> = []
-    const log: string[] = []
-    const run = ingestCode({
-      listFiles: async () => ['a.ts', 'b.ts'],
-      readFile: async () => 'export const x = 1\nexport const y = 2\nexport const z = 3',
-      hasHashes: (hs) => { log.push('lookup'); return [] },
-      prunePath: () => { log.push('prune') },
-      write: async () => { log.push('write') },
-      chunkOptions: { maxLines: 2 }, // two chunks a file
-      yield: async () => {},
-      pause: () => new Promise<void>((r) => { log.push('pause'); gates.push(r) }),
-    })
-    // Each pause is let go only after the test has checked that nothing started behind it.
-    const expected = [
-      'pause', 'lookup', 'prune', 'lookup', // a.ts membership step (new file: prune, then re-ask)
-      'pause', 'write', 'pause', 'write', // its two chunks
-      'pause', 'lookup', 'prune', 'lookup',
-      'pause', 'write', 'pause', 'write',
-    ]
-    for (let i = 0; i < 6; i++) { // 2 files x (one membership step + two writes)
-      await settle()
-      expect(log[log.length - 1]).toBe('pause') // held: nothing started behind the pending pause
-      expect(gates).toHaveLength(i + 1)
-      gates[i]()
-    }
-    await settle()
-    expect(log).toEqual(expected)
-    const s = await run
-    expect(s.chunksWritten).toBe(4)
-  })
-
-  it('(b) under nonstop typing the 2 s cap keeps it going: one membership step and one chunk per capped pause, never stalled', async () => {
-    let clock = 1_000_000
-    const sleep = async (ms: number): Promise<void> => {
-      clock += ms
-      noteTyping(clock) // a key arrives at every moment: never quiet
-    }
-    noteTyping(clock)
-    const writes: number[] = []
-    const lookups: number[] = []
-    try {
-      const s = await ingestCode({
-        listFiles: async () => ['a.ts', 'b.ts', 'c.ts'],
-        readFile: async (f) => (f === 'c.ts' ? 'export const x = 1\nexport const y = 2\nexport const z = 3' : 'export const x = 1'),
-        hasHashes: () => { lookups.push(clock); return [] },
-        prunePath: () => {},
-        write: async () => { writes.push(clock) },
-        chunkOptions: { maxLines: 1 }, // c.ts is three chunks
-        yield: async () => {},
-        pause: () => whenTypingQuiet({ now: () => clock, sleep }),
-      })
-      expect(s.chunksWritten).toBe(5) // every chunk written: the cap never lets typing stall it
-      const t0 = 1_000_000
-      // a.ts: lookup at 2 s, write at 4 s; b.ts: 6 s, 8 s; c.ts: lookup 10 s, writes 12, 14, 16 s.
-      expect(lookups.map((t) => t - t0)).toEqual([2000, 2000, 6000, 6000, 10000, 10000]) // re-ask follows the lookup at once
-      expect(writes.map((t) => t - t0)).toEqual([4000, 8000, 12000, 14000, 16000])
-    } finally {
-      noteTyping(Number.NEGATIVE_INFINITY)
-    }
-  })
-
-  it('a pause that throws fails open: the step goes ahead', async () => {
-    const s = await ingestCode({
-      listFiles: async () => ['a.ts'],
-      readFile: async () => 'export const x = 1',
-      hasHashes: () => [],
-      write: async () => {},
-      yield: async () => {},
-      pause: async () => { throw new Error('gate broke') },
-    })
-    expect(s.chunksWritten).toBe(1)
-  })
-
-  it('runCodeIngest hands the memory pause through to the sweep', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-pause-'))
-    try {
-      git(root, 'init', '-q')
-      write(root, 'a.ts')
-      git(root, 'add', '-A')
-      const pause = vi.fn(async () => {})
-      const s = await runCodeIngest({ hasHashes: () => [], write: async () => {}, pause }, { repoRoot: root })
-      expect(s.chunksWritten).toBe(1)
-      expect(pause).toHaveBeenCalledTimes(2) // the membership step and the one write
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true })
-    }
   })
 })
 
