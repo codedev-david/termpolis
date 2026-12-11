@@ -882,7 +882,24 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
       expect(opened, `${tag}: no line of ${w.edges.length} runs over open ground in view`).toBe(true)
       // From the overview a district is one slab: the pick there gives the district, and a click on
       // it focuses the district as choosing it in the tree does (no card; the camera frames its buildings).
+      // DIAG-OF27 (never lands, not a gate): a page-side sampler every 250 ms from just before the reset click to the
+      // poll's end: wall ms, camera target, the rig's flight, the rest, frames drawn, selection, hover.
+      await page.evaluate(() => {
+        const w = window as unknown as { __of27?: { t0: number; rows: string[]; id: number }; __termpolis_world?: { cameraState(): { target: number[] } | null; drawn(): Drawn; selection?: () => string[]; hovered?: () => string | null } }
+        const t0 = performance.now()
+        const rows: string[] = []
+        const id = window.setInterval(() => {
+          const pr = w.__termpolis_world
+          if (!pr) return
+          const c = pr.cameraState()
+          const d = pr.drawn() as unknown as { frames: number; visual: { flight: { active: boolean; t: number }; restHeld: string | null; framedAt: number | null; loopsHeld: boolean } }
+          rows.push(`${Math.round(performance.now() - t0)} tgt=${c ? c.target.map((v) => v.toFixed(3)).join(',') : 'none'} fl=${d.visual.flight.active ? d.visual.flight.t.toFixed(2) : '-'} rh=${d.visual.restHeld} fa=${d.visual.framedAt} fr=${d.frames} held=${d.visual.loopsHeld} sel=${(pr.selection?.() ?? []).join('|') || '-'} hov=${pr.hovered?.() ?? '-'}`)
+        }, 250)
+        w.__of27 = { t0, rows, id }
+      })
       await toOverview()
+      const of27Mark = async (what: string): Promise<void> => console.log(`[of27] ${tag} ${what} @${await page.evaluate(() => { const w = window as unknown as { __of27?: { t0: number } }; return Math.round(performance.now() - (w.__of27?.t0 ?? 0)) })}`)
+      await of27Mark('overview-wait-done (scan starts)')
       const slab = await page.evaluate(() => {
         const probe = (window as unknown as { __termpolis_world: Probe }).__termpolis_world
         const host = document.querySelector('[data-testid="world-canvas-host"] canvas') as HTMLCanvasElement
@@ -898,8 +915,18 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
       expect(slab, `${tag}: no district slab has the bare canvas over it at the overview`).not.toBeNull()
       const target = (): Promise<number[]> => page.evaluate(() => (window as unknown as { __termpolis_world: { cameraState(): { target: number[] } } }).__termpolis_world.cameraState().target)
       const before = await target()
+      await of27Mark(`scan-done slab ${slab!.id} at ${slab!.x},${slab!.y}; before ${before.map((v) => v.toFixed(3)).join(',')}`)
+      const preClick = await page.evaluate((p) => { const pr = (window as unknown as { __termpolis_world: Probe }).__termpolis_world; const h = pr.pickAt(p.x, p.y); return h ? `${h.kind}:${h.id}` : 'none' }, slab!)
+      await of27Mark(`pick just before the click: ${preClick}`)
       await page.mouse.click(slab!.x, slab!.y)
-      await expect.poll(async () => Math.hypot(...(await target()).map((v, k) => v - before[k])), { message: `${tag}: clicking the slab of ${slab!.id} did not frame the district`, timeout: 5000 }).toBeGreaterThan(0.5)
+      await of27Mark('clicked')
+      try {
+        await expect.poll(async () => Math.hypot(...(await target()).map((v, k) => v - before[k])), { message: `${tag}: clicking the slab of ${slab!.id} did not frame the district`, timeout: 5000 }).toBeGreaterThan(0.5)
+      } finally {
+        await of27Mark('poll-end')
+        const rows = await page.evaluate(() => { const w = window as unknown as { __of27?: { rows: string[]; id: number } }; if (w.__of27) window.clearInterval(w.__of27.id); return w.__of27?.rows ?? [] })
+        for (const r of rows) console.log(`[of27] ${tag} s ${r}`)
+      }
       await expect(card(), `${tag}: a district has no card`).toHaveCount(0)
     }
     await toOverview()
