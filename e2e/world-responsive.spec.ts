@@ -1495,7 +1495,25 @@ test.describe.serial('Lumopolis at every screen size', () => {
         w.__paintedDiag?.marks.push([`${c}(${b}) returned`, performance.now()])
       }, [call, on] as const)
       type Now = Awaited<ReturnType<typeof sceneNow>>
-      /** Shot n of the state `now` (atHeld's): no frame drawn while it is taken (tightening (c)), and the (d) diagnostic. */
+      /** When atHeld last read the scene (Date.now()): a shot's frame window starts there. */
+      let heldReadAt = 0
+      /**
+       * LEAD rulings 12-11 r4 (2), option C, for the coverage read and every shot: held and idle in software, the loop
+       * draws a probe frame each softwareProbeGap (SOFTWARE_LOOP_PROBE_MS or more), a by-design redraw of the unchanged
+       * scene, noted 'probe' as it is drawn. In frames `from` -> `to` (`ms` long) no frame is drawn that no note
+       * explains; the probe frames are logged, and are at most one a SOFTWARE_LOOP_PROBE_MS.
+       */
+      const onlyProbes = async (what: string, from: number, to: number, ms: number): Promise<void> => {
+        const probed = await page.evaluate(({ f, t }) => ((window as unknown as { __termpolis_world: Probe }).__termpolis_world.wakes?.() ?? [])
+          .filter((n) => n.what === 'probe' && n.frame > f && n.frame <= t).map((n) => n.frame), { f: from, t: to })
+        const unnoted = Array.from({ length: Math.max(0, to - from) }, (_, k) => from + 1 + k).filter((f) => !probed.includes(f))
+        console.log(`[world-responsive] painted ${what} ${v.name}: frames ${from} -> ${to} in ${ms} ms, probe-noted ${JSON.stringify(probed)}, unnoted ${JSON.stringify(unnoted)}`)
+        expect(to, `${what} at ${v.name}: the frame count never goes back`).toBeGreaterThanOrEqual(from)
+        expect(unnoted, `${what} at ${v.name} counts no frame but a noted probe's (frames ${from} -> ${to})`).toEqual([])
+        expect(probed.length, `the probe frames in ${what} at ${v.name}: at most one a ${SOFTWARE_LOOP_PROBE_MS} ms in ${ms} ms`).toBeLessThanOrEqual(Math.floor(ms / SOFTWARE_LOOP_PROBE_MS) + 1)
+      }
+      /** Shot n of the state `now` (atHeld's): no frame drawn while it is taken but a noted probe's (tightening (c), with
+       *  LEAD's option C ruling for the shots), and the (d) diagnostic. */
       const shoot = async (n: number, now: Now): Promise<Buffer> => {
         await waitForPaint(page, `shot ${n} at ${v.name}: the labels hidden`)
         // A clip of the page at CSS scale, as litShare takes it: an element shot of a 5K software frame can run out its time.
@@ -1508,7 +1526,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
         const sc = now.scene
         // (d), a diagnostic only: what the frame was drawn from, and what besides the frame times can step the tier.
         console.log(`[world-responsive] painted shot ${n} ${v.name}: lit ${(pngMetrics(buf).lit * 100).toFixed(2)}%, tier ${sc.perf.tier} (auto ${sc.perf.auto}), drops ${sc.perf.drops}, zoom ${sc.tier}, conduits ${sc.conduits}, processShells ${sc.processShells}, layers ${JSON.stringify(sc.layers)}, highlighted ${sc.highlighted.length}, hovered ${now.hovered}, changing ${sc.changing}, drawCalls ${sc.drawCalls}, triangles ${sc.triangles}, software ${sc.software}, paced ${now.paced}, bloom ${sc.visual.bloom}, frames ${sc.frames} -> ${framesAfter}`)
-        expect(framesAfter, `shot ${n} at ${v.name}: no frame was drawn while it was taken`).toBe(sc.frames)
+        await onlyProbes(`shot ${n} (no frame drawn while it was taken)`, sc.frames, framesAfter, Date.now() - heldReadAt)
         await reEmulate()
         return buf
       }
@@ -1532,6 +1550,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
         const atHeld = async (n: number): Promise<Now> => {
           expect(await probe((p) => p.loopState()), `shot ${n} at ${v.name}: the loops' clock, dust and turn exactly as held`).toEqual(held)
           expect(await camUnrest(), `shot ${n} at ${v.name}: the camera at rest`).toBeNull()
+          heldReadAt = Date.now()
           const now = await sceneNow()
           if (sig1 === null) sig1 = now.sig
           else expect(sigDiff(sig1, now.sig), `shot ${n} at ${v.name} is drawn from shot 1's scene: the signature fields that changed`).toEqual([])
@@ -1548,17 +1567,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
         const coverFrom = Date.now()
         since = await framesNow()
         cover = await probe((p) => p.coverage())
-        const coverTo = await framesNow()
-        const coverMs = Date.now() - coverFrom
-        // LEAD ruling 12-11 r4 (2), option C: held and idle in software, the loop draws a probe frame each
-        // softwareProbeGap (SOFTWARE_LOOP_PROBE_MS or more), noted 'probe' as it is drawn. Around the read no frame is
-        // drawn that no note explains; the probe frames are reported, and are at most one a SOFTWARE_LOOP_PROBE_MS.
-        const probed = await page.evaluate(({ from, to }) => ((window as unknown as { __termpolis_world: Probe }).__termpolis_world.wakes?.() ?? [])
-          .filter((n) => n.what === 'probe' && n.frame > from && n.frame <= to).map((n) => n.frame), { from: since, to: coverTo })
-        const unnoted = Array.from({ length: Math.max(0, coverTo - since) }, (_, k) => since + 1 + k).filter((f) => !probed.includes(f))
-        console.log(`[world-responsive] painted coverage read ${v.name}: frames ${since} -> ${coverTo} in ${coverMs} ms, probe-noted ${JSON.stringify(probed)}, unnoted ${JSON.stringify(unnoted)}`)
-        expect(unnoted, `the coverage read at ${v.name} counts no frame but a noted probe's (frames ${since} -> ${coverTo})`).toEqual([])
-        expect(probed.length, `the probe frames around the coverage read at ${v.name}: at most one a ${SOFTWARE_LOOP_PROBE_MS} ms in ${coverMs} ms`).toBeLessThanOrEqual(Math.floor(coverMs / SOFTWARE_LOOP_PROBE_MS) + 1)
+        await onlyProbes('the coverage read', since, await framesNow(), Date.now() - coverFrom)
         await ask('setBloom', true)
         await drawnThenQuiet(since, `bloom back on at ${v.name}`)
         shots.push(await shoot(3, await atHeld(3)))
