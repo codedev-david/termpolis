@@ -140,6 +140,13 @@ export interface RendererOptions {
    */
   frameFloorMs?: () => number
   /**
+   * Test only (the e2e harness, through WorldView under the worldProbe test flag; never set in use): the rung the
+   * quality ladder is held at, read at each frame (OF-35, LEAD 12-11: the rung shots only). While it names a rung
+   * (0 to 4) the ladder is set there and steps no further; anything else (null) leaves the ladder to its frames. The
+   * ladder off (a tier the person chose) is rung 0 whatever it says.
+   */
+  rungPin?: () => number | null
+  /**
    * Test only (never set in use): how many ms of the thread a look check's search takes at a time (LOOK_SLICE_MS when
    * unset). At 0 each slice tries one look, so a test can step a search through its slices.
    */
@@ -4506,6 +4513,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fitShrunk()
     for (const s of fogSprites) s.visible = fogShown(s)
   }
+  /** The rung opts.rungPin holds the ladder at, or null: a whole number of a rung only. */
+  function pinnedRung(): Rung | null {
+    const p = opts.rungPin?.()
+    return typeof p === 'number' && Number.isInteger(p) && p >= 0 && p < RUNG_LOOK.length ? (p as Rung) : null
+  }
   function setLadder(on: boolean): boolean {
     if (disposed || on === (ladder !== null)) return false
     ladder = on ? createLadder(startRung(software)) : null
@@ -5502,7 +5514,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const woken = changed
     changed = false
     if (counted) countWindow(gap)
-    if (counted && ladder) {
+    const pin = ladder ? pinnedRung() : null
+    if (ladder && pin !== null) {
+      if (pin !== ladder.rung()) ladder.reset(pin)
+      setRung(pin)
+    } else if (counted && ladder) {
       const r = ladder.frame(gap)
       if (r !== null) setRung(r)
     }
