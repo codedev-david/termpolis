@@ -213,7 +213,8 @@ async function aloneInForeground(pid: number, executable: string): Promise<boole
   const name = basename(executable)
   if (!hasJobControl(executable)) return null
   try {
-    // Two -o: macOS's ps reads the header text after "=" up to the end of the argument, commas too.
+    // Two -o, one per column, so no ps can read "x=,y=" as one header. (macOS's and Linux's ps on CI read the comma form per
+    // column too: Settings > Processes scan, run 48722164547.)
     const ps = await execCaptureOffThread('ps', ['-o', 'tpgid=', '-o', 'comm=', '-p', String(pid)], { timeout: 3000 })
     const m = /^\s*(-?\d+)\s+(.+?)\s*$/m.exec(ps.stdout)
     // macOS shows the path the shell was started by, "-zsh" for a login shell's.
@@ -288,7 +289,7 @@ async function holderInForeground(pid: number, executable: string, tty: string |
   if (!hasJobControl(executable) || !tty) return null
   const name = basename(executable)
   try {
-    // Seven -o: macOS's ps reads the header text after "=" up to the end of the argument, commas too. The C locale, so lstart reads one way.
+    // Seven -o, one per column, as aloneInForeground asks. The C locale, so lstart reads one way.
     const ps = await execCaptureOffThread('ps', ['-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'stat=', '-o', 'lstart=', '-o', 'comm=', '-t', tty.replace(/^\/dev\//, '')], {
       timeout: 3000,
       env: { ...process.env, LC_ALL: 'C' },
