@@ -391,11 +391,244 @@ describe('the queue against a changing store', () => {
     expect(_vectorStoreSizeForTests()).toBe(1)
   })
 
+  it('a drain that fails while a reload replaces the store leaves the reload\'s drain running: it lands the entry', async () => {
+    let reopened = false
+    const bad = new Array(384).fill(0)
+    Object.defineProperty(bad, 5, {
+      get() {
+        // the old drain is writing the patch when the store is reopened; it then fails
+        if (!reopened) { reopened = true; _setEmbedFnForTests(async (t) => vecOf(t)); initSwarmMemory(dir) }
+        throw new Error('unreadable vector')
+      },
+    })
+    _setEmbedFnForTests(async () => bad)
+    const e = await bg(() => memoryWrite({ agentId: 'ingest', kind: 'message', content: 'failing at reopen' }))
+    await until(() => reopened)
+    await new Promise((r) => setTimeout(r, 20)) // the old drain's failure is reported
+    expect(vi.mocked(recordSwarmError)).toHaveBeenCalledWith('swarmMemory.deferredEmbed.failed', expect.any(Error), {})
+    await _drainEmbedQueueForTests() // the reload's drain: still the one on record, so the test helper can wait on it
+    expect(lines().filter((l) => l.embPatch)).toEqual([{ embPatch: { id: e.id, emb: encodeEmbedding(vecOf('failing at reopen')) } }])
+    expect(_vectorStoreSizeForTests()).toBe(1)
+  })
+
   it('a loaded entry of a kind the graph does not link gets its vector and no edge', async () => {
     fs.writeFileSync(storeFile(), JSON.stringify({ id: 'mem-odd', ts: 1, agentId: 'a', kind: 'odd', content: 'an odd kind', hash: 'h-odd' }) + '\n')
     await freshStore(true, async () => vecOf('shared'))
     await _drainEmbedQueueForTests()
     expect(deferredEmbedStats().landed).toBe(1)
     expect(edgesFrom('mem-odd')).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------
+// LEAD condition (b): a store with embPatch lines, read by the loader as it stood before OF-25 (c27e3bf01). Vendored
+// verbatim from c27e3bf01 src/main/swarmMemory.ts: classifyShardLine (lines 547-591) with its encrypted-line branch cut
+// (the store here is plaintext; that branch decrypts and is unchanged by OF-25), the per-line switch of reloadFromImpl
+// (lines 658-717) and its merge of adds (lines 750-770), with the shard-ownership and clock-skew parts that need module
+// state cut. Nothing else is changed. If either function changes how it treats an unknown object line, this copy is the
+// one that matters: it is what an install that has not updated yet runs.
+type OldShardLineClass =
+  | { t: 'add'; entry: OldEntry }
+  | { t: 'delete'; id: string }
+  | { t: 'deleteHash'; hash: string }
+  | { t: 'clear'; before: number }
+  | { t: 'clearIds'; ids: string[] }
+  | { t: 'reinforce'; deltas: Array<{ id: string; used: number; ts: number }> }
+  | { t: 'patch'; hash: string; project: string; projectKey?: string }
+  | { t: 'codeRefsPatch'; id: string; codeRefs: unknown[] }
+  | { t: 'locked' }
+  | { t: 'corrupt' }
+  | { t: 'skip' }
+type OldEntry = { id: string; ts?: number; content: string; hash?: string; emb?: string; embedding?: number[] }
+function oldClassifyShardLine(line: string): OldShardLineClass {
+  const s = line.trim()
+  if (!s) return { t: 'skip' }
+  const plain: string = s
+  let obj: { id?: unknown; content?: unknown; deleted?: unknown; deletedHash?: unknown; clearedBefore?: unknown; clearedIds?: unknown; reinforce?: unknown; patch?: unknown; codeRefsPatch?: unknown }
+  try { obj = JSON.parse(plain) } catch { return { t: 'corrupt' } }
+  if (!obj || typeof obj !== 'object') return { t: 'skip' }
+  if (typeof obj.deleted === 'string') return { t: 'delete', id: obj.deleted }
+  if (typeof obj.deletedHash === 'string') return { t: 'deleteHash', hash: obj.deletedHash }
+  if (obj.codeRefsPatch && typeof obj.codeRefsPatch === 'object') {
+    const p = obj.codeRefsPatch as { id?: unknown; codeRefs?: unknown }
+    if (typeof p.id === 'string' && Array.isArray(p.codeRefs)) {
+      return { t: 'codeRefsPatch', id: p.id, codeRefs: p.codeRefs as unknown[] }
+    }
+    return { t: 'skip' }
+  }
+  if (obj.patch && typeof obj.patch === 'object') {
+    const p = obj.patch as { hash?: unknown; project?: unknown; projectKey?: unknown }
+    if (typeof p.hash === 'string' && typeof p.project === 'string') {
+      return { t: 'patch', hash: p.hash, project: p.project, projectKey: typeof p.projectKey === 'string' ? p.projectKey : undefined }
+    }
+    return { t: 'skip' }
+  }
+  if (Array.isArray(obj.clearedIds)) return { t: 'clearIds', ids: (obj.clearedIds as unknown[]).filter((x): x is string => typeof x === 'string') }
+  if (typeof obj.clearedBefore === 'number') return { t: 'clear', before: obj.clearedBefore }
+  if (Array.isArray(obj.reinforce)) {
+    const deltas: Array<{ id: string; used: number; ts: number }> = []
+    for (const r of obj.reinforce as Array<{ id?: unknown; used?: unknown; ts?: unknown }>) {
+      if (r && typeof r.id === 'string' && typeof r.used === 'number') deltas.push({ id: r.id, used: r.used, ts: typeof r.ts === 'number' ? r.ts : 0 })
+    }
+    return { t: 'reinforce', deltas }
+  }
+  if (obj.id && typeof obj.content === 'string') return { t: 'add', entry: obj as unknown as OldEntry }
+  return { t: 'skip' }
+}
+/** The c27e3bf01 load of one plaintext shard: what reached the hot window, and the lines it counted as corrupt. */
+function oldLoad(file: string): { entries: OldEntry[]; corrupt: number; kinds: Record<string, number> } {
+  const adds: OldEntry[] = []
+  const tombstones = new Set<string>()
+  const tombstonedHashes = new Set<string>()
+  let clearEpoch = 0
+  let corruptLinesSkipped = 0
+  const kinds: Record<string, number> = {}
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    const c = oldClassifyShardLine(line)
+    kinds[c.t] = (kinds[c.t] ?? 0) + 1
+    switch (c.t) {
+      case 'add': adds.push(c.entry); break
+      case 'delete': tombstones.add(c.id); break
+      case 'deleteHash': tombstonedHashes.add(c.hash); break
+      case 'clearIds': for (const id of c.ids) tombstones.add(id); break
+      case 'clear': if (c.before > clearEpoch && c.before > 0) clearEpoch = c.before; break
+      case 'corrupt': corruptLinesSkipped++; break
+      default: break
+    }
+  }
+  adds.sort((a, b) => (a.ts || 0) - (b.ts || 0))
+  const entries: OldEntry[] = []
+  const seenIds = new Set<string>()
+  const seenHashes = new Set<string>()
+  for (const e of adds) {
+    if (seenIds.has(e.id)) continue
+    if (tombstones.has(e.id)) continue
+    if (e.hash && tombstonedHashes.has(e.hash)) continue
+    if ((e.ts || 0) <= clearEpoch) continue
+    if (e.hash && seenHashes.has(e.hash)) continue
+    seenIds.add(e.id)
+    entries.push(e)
+    if (e.hash) seenHashes.add(e.hash)
+  }
+  return { entries, corrupt: corruptLinesSkipped, kinds }
+}
+
+describe('an install before OF-25 reading a store written after it (LEAD condition b)', () => {
+  it('the c27e3bf01 loader reads a store with embPatch lines: no error, no corrupt line, the right entries, the patches skipped', async () => {
+    const { memoryDelete } = await import('../../src/main/swarmMemory')
+    _setEmbedFnForTests(async (t) => vecOf(t))
+    const kept = await bg(() => memoryWrite({ agentId: 'ingest', kind: 'message', content: 'a background passage' }))
+    const inline = await memoryWrite({ agentId: 'user', kind: 'note', content: 'an interactive note' })
+    const gone = await bg(() => memoryWrite({ agentId: 'ingest', kind: 'message', content: 'deleted after its vector landed' }))
+    await _drainEmbedQueueForTests()
+    memoryDelete(gone.id)
+    expect(lines().filter((l) => l.embPatch)).toHaveLength(2)
+
+    let got!: ReturnType<typeof oldLoad>
+    expect(() => { got = oldLoad(storeFile()) }).not.toThrow()
+    expect(got.corrupt).toBe(0)
+    expect(got.kinds.skip).toBeGreaterThanOrEqual(2) // the two embPatch lines (and the trailing blank)
+    expect(got.entries.map((e) => e.id).sort()).toEqual([kept.id, inline.id].sort())
+    const byId = new Map(got.entries.map((e) => [e.id, e]))
+    expect(byId.get(kept.id)?.content).toBe('a background passage')
+    expect(byId.get(kept.id)?.emb).toBeUndefined() // the old install has this one keyword-only, as for any vectorless entry
+    expect(typeof byId.get(inline.id)?.emb).toBe('string')
+  })
+})
+
+describe('every vectorless entry gets its vector (LEAD condition c)', () => {
+  const N = 450
+  function seedVectorless(n: number): string[] {
+    const ids: string[] = []
+    const out: string[] = []
+    for (let i = 0; i < n; i++) {
+      const id = `mem-old-${i}`
+      ids.push(id)
+      out.push(JSON.stringify({ id, ts: 1_000 + i, agentId: 'a', kind: 'message', content: `outage passage ${i}`, hash: `h-${i}` }))
+    }
+    fs.writeFileSync(storeFile(), out.join('\n') + '\n')
+    return ids
+  }
+
+  it('the load queues the newest 200; each time the queue runs dry the next batch follows, until all have one (entry 201 included)', async () => {
+    const ids = seedVectorless(N)
+    const order: string[] = []
+    const peakQueued: number[] = []
+    await freshStore(true, async (t) => { order.push(t); peakQueued.push(deferredEmbedStats().queued); return vecOf(t) })
+    expect(deferredEmbedStats().queued).toBe(200) // a bounded batch, not the whole backlog
+    await _drainEmbedQueueForTests()
+    expect(Math.max(...peakQueued)).toBeLessThanOrEqual(200)
+    expect(order).toHaveLength(N)
+    expect(order[0]).toBe(`outage passage ${N - 1}`) // newest first
+    expect(order[200]).toBe(`outage passage ${N - 201}`) // entry 201 opens the second batch
+    expect(new Set(lines().filter((l) => l.embPatch).map((l) => (l.embPatch as { id: string }).id))).toEqual(new Set(ids))
+    expect(_vectorStoreSizeForTests()).toBe(N)
+    expect(deferredEmbedStats()).toMatchObject({ queued: 0, landed: N })
+  })
+
+  it('progress survives a restart: the next load embeds only what is still without a vector', async () => {
+    seedVectorless(N)
+    let n = 0
+    // 260 land, then the user types "forever" and the app quits with the rest waiting
+    await freshStore(true, async (t) => { if (++n === 260) noteTyping(Date.now() + 3_600_000); return vecOf(t) })
+    await until(() => n >= 260)
+    await new Promise((r) => setTimeout(r, 20))
+    const landedBefore = lines().filter((l) => l.embPatch).length
+    expect(landedBefore).toBe(260)
+    const second: string[] = []
+    await freshStore(true, async (t) => { second.push(t); return vecOf(t) })
+    expect(_vectorStoreSizeForTests()).toBe(260) // the landed ones load with their vectors
+    await _drainEmbedQueueForTests()
+    expect(second).toHaveLength(N - 260)
+    expect(lines().filter((l) => l.embPatch)).toHaveLength(N) // one patch per entry, never two
+    expect(_vectorStoreSizeForTests()).toBe(N)
+  })
+
+  it('a passage that embeds to nothing is not retried by the same sweep (no loop); the sweep ends; the next load tries it again', async () => {
+    seedVectorless(5)
+    const first = vi.fn(async (t: string) => (t === 'outage passage 2' ? null : vecOf(t)))
+    await freshStore(true, first)
+    await _drainEmbedQueueForTests()
+    expect(first).toHaveBeenCalledTimes(5)
+    expect(_vectorStoreSizeForTests()).toBe(4)
+    const second = vi.fn(async (t: string) => vecOf(t))
+    await freshStore(true, second)
+    await _drainEmbedQueueForTests()
+    expect(second.mock.calls.map((c) => c[0])).toEqual(['outage passage 2'])
+    expect(_vectorStoreSizeForTests()).toBe(5)
+  })
+})
+
+describe('the store does not grow without bound (LEAD condition d)', () => {
+  it('one patch per entry for life, each no bigger than the inline vector plus its id; the compaction gate folds them in by itself', async () => {
+    const embedFn = vi.fn(async (t: string) => vecOf(t))
+    _setEmbedFnForTests(embedFn)
+    const N = 100
+    for (let i = 0; i < N; i++) await bg(() => memoryWrite({ agentId: 'ingest', kind: 'message', content: `chunk ${i} of an ingest` }))
+    await _drainEmbedQueueForTests()
+    const patches = (): string[] => fs.readFileSync(storeFile(), 'utf8').split('\n').filter((l) => l.includes('"embPatch"'))
+    expect(patches()).toHaveLength(N)
+    for (const l of patches()) {
+      const p = (JSON.parse(l) as { embPatch: { id: string; emb: string } }).embPatch
+      // exactly the vector's bytes plus the id and the fixed wrapper {"embPatch":{"id":"","emb":""}} (31 bytes)
+      expect(Buffer.byteLength(l)).toBe(p.emb.length + p.id.length + 31)
+    }
+    // reloads (each re-reads the patches) add none: an entry with a vector is never queued again
+    for (let k = 0; k < 3; k++) {
+      await freshStore(true, embedFn)
+      await _drainEmbedQueueForTests()
+    }
+    expect(embedFn).toHaveBeenCalledTimes(N)
+    expect(patches()).toHaveLength(N)
+    // N adds + N patches = 2N lines, half of them foldable: the gate's own dead-weight rule (no force) compacts
+    const r = compactSelfShard()
+    expect(r).toMatchObject({ compacted: true, before: 2 * N, after: N })
+    expect(patches()).toHaveLength(0)
+    const adds = lines().filter((l) => typeof l.content === 'string')
+    expect(adds).toHaveLength(N)
+    expect(adds.every((l) => typeof l.emb === 'string')).toBe(true)
+    // and the vectors are the ones that landed
+    await freshStore(false, null, false)
+    expect(_vectorStoreSizeForTests()).toBe(N)
   })
 })

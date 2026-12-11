@@ -829,8 +829,9 @@ function reloadFromImpl(paths: string[]): void {
   if (corruptLinesSkipped > 0) recordAnomaly('corrupt-lines', `${corruptLinesSkipped} unparseable shard line(s) skipped on reload`)
   if (unreadableShards.length > 0) recordAnomaly('unreadable-shard', `${unreadableShards.length} shard file(s) could not be read on reload — their memories are NOT loaded`)
   bumpSearchGen() // Wave2: a reload can add/drop entries (peer sync) — don't serve stale cached results
-  // OF-25: a background write whose vector never landed (the app quit or crashed first) is embedded now, when quiet.
-  if (deferEmbeds) memoryBackfillVectors()
+  // OF-25: every entry with no vector (a background write whose vector never landed because the app quit first, or a
+  // write made while the model was out) gets one, BACKFILL_BATCH at a time and only at idle (see vectorSweep).
+  if (deferEmbeds) { vectorSweep = true; queueVectorless(BACKFILL_BATCH) }
 }
 
 // v1.26: an at-rest key handed in by the CALLER, already unwrapped. The memory store now runs in
@@ -1943,8 +1944,15 @@ async function backfillVectorIfMissing(entry: MemoryEntry): Promise<void> {
 
 /** F18 / OF-25: queue the newest `max` hot-window entries that have no vector (written during a model outage, or a
  *  background write whose vector never landed because the app quit first) to be embedded while nobody types, each
- *  vector persisted as an embPatch line. Returns how many it queued. The memory host runs it at every load. */
-export function memoryBackfillVectors(max = 200): number {
+ *  vector persisted as an embPatch line. Returns how many it queued. One bounded batch: the sweep that takes every such
+ *  entry in batches is the one a load starts (vectorSweep). */
+export function memoryBackfillVectors(max = BACKFILL_BATCH): number {
+  noVector = new WeakSet() // an explicit pass tries again the entries an earlier pass got no vector for
+  return queueVectorless(max)
+}
+
+/** Queue up to `max` of the newest entries with no vector, skipping the ones this sweep already got no vector for. */
+function queueVectorless(max: number): number {
   if (embeddingsAvailable === false) return 0
   let queued = 0
   for (let i = entries.length - 1; i >= 0 && queued < max; i--) {
@@ -1962,6 +1970,14 @@ export function memoryBackfillVectors(max = 200): number {
 const DEFER_QUIET_MS = 500
 const DEFER_LONG_QUIET_MS = 2_000
 const DEFER_KILLS_BEFORE_LONG_QUIET = 3
+// The sweep at load queues this many vectorless entries, newest first, and the next batch each time the queue runs dry,
+// until none is left. Every entry gets its vector, one embed at a time and each after the quiet period, so a long backlog
+// (a model outage of weeks) costs idle time only. Progress survives a restart: a landed vector is an embPatch line that
+// the next load applies, so that load's sweep starts from the entries still without one. An entry whose embed answers
+// no vector is not queued again by this sweep (no retry loop on one bad passage); the next load tries it again.
+const BACKFILL_BATCH = 200
+let vectorSweep = false
+let noVector = new WeakSet<MemoryEntry>()
 let deferEmbeds = false
 const embedQueue: Array<{ e: MemoryEntry; kills: number }> = []
 const queuedEntries = new Set<MemoryEntry>()
@@ -1985,7 +2001,7 @@ function wantsVector(e: MemoryEntry): boolean {
 }
 
 function enqueueVector(e: MemoryEntry): boolean {
-  if (embeddingsAvailable === false || queuedEntries.has(e) || !wantsVector(e)) return false
+  if (embeddingsAvailable === false || queuedEntries.has(e) || noVector.has(e) || !wantsVector(e)) return false
   embedQueue.push({ e, kills: 0 })
   queuedEntries.add(e)
   startDrainer()
@@ -2009,13 +2025,20 @@ function dropEmbedQueue(): void {
   queuedEntries.clear()
   queueGen++
   drainer = null
+  vectorSweep = false
+  noVector = new WeakSet()
 }
 
 async function drainEmbedQueue(gen: number): Promise<void> {
   for (;;) {
     if (queueGen !== gen) return // dropped: a newer drainer (if any) owns the queue
     if (embeddingsAvailable === false) { embedQueue.length = 0; queuedEntries.clear() }
-    if (embedQueue.length === 0) { drainer = null; return }
+    if (embedQueue.length === 0) {
+      if (vectorSweep && queueVectorless(BACKFILL_BATCH) > 0) continue // the next batch (this drainer is running, so none starts)
+      vectorSweep = false
+      drainer = null
+      return
+    }
     const item = embedQueue[0]
     if (!wantsVector(item.e)) { embedQueue.shift(); queuedEntries.delete(item.e); continue }
     const quietMs = item.kills >= DEFER_KILLS_BEFORE_LONG_QUIET ? DEFER_LONG_QUIET_MS : DEFER_QUIET_MS
@@ -2024,9 +2047,9 @@ async function drainEmbedQueue(gen: number): Promise<void> {
     let vec: number[] | null
     try {
       vec = await runAsDeferrableEmbeds(quietMs, () => embed(item.e.content, false))
-    } catch (err) {
-      if (!isEmbedDeferred(err)) throw err // embed() answers null for every failure; anything else is a bug: reported
-      item.kills++ // someone typed: wait again
+    } catch {
+      // embed() answers null for every failure and throws only EmbedDeferred: someone typed, so wait again
+      item.kills++
       deferStats.kills++
       continue
     }
@@ -2034,6 +2057,7 @@ async function drainEmbedQueue(gen: number): Promise<void> {
     embedQueue.shift()
     queuedEntries.delete(item.e)
     if (vec && vec.length === EMBED_DIM) landVector(item.e, vec)
+    else noVector.add(item.e)
   }
 }
 
