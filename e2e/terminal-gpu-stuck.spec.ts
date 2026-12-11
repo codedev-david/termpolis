@@ -466,6 +466,24 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // writes, asked of the shell itself once the burst is over, so a reading can be reproduced.
   const psrl = process.platform === 'win32' ? await readPsReadLine() : null
   if (psrl) console.log(`[typing while the probe is pending] PSREADLINE v=${psrl.version} src=${psrl.source} path=${psrl.path}`)
+  // OF41-AB (diag only, never lands): which GPU paths this run took, read after the burst so it times nothing. The feature
+  // status (gpu_compositing, rasterization, ...) and every field of the complete GPU info whose name or value names Skia,
+  // Graphite, Ganesh, Dawn, raster or a backend.
+  const gpuPaths = await Promise.race([
+    app.evaluate(async ({ app: a }) => {
+      const hits: Array<[string, unknown]> = []
+      const walk = (v: unknown, at: string, depth: number): void => {
+        if (hits.length >= 80 || depth > 6) return
+        if (v && typeof v === 'object') { for (const [k, x] of Object.entries(v as Record<string, unknown>)) walk(x, at ? `${at}.${k}` : k, depth + 1); return }
+        if (/skia|graphite|ganesh|dawn|raster|backend|angle|gl_?impl/i.test(at) || (typeof v === 'string' && /graphite|ganesh|dawn|skia/i.test(v))) hits.push([at, v])
+      }
+      const info = await a.getGPUInfo('complete')
+      walk(info, '', 0)
+      return { status: a.getGPUFeatureStatus(), hits }
+    }),
+    new Promise((resolve) => setTimeout(() => resolve({ error: 'getGPUInfo did not answer in 10 s' }), 10_000)),
+  ]).catch((e: unknown) => ({ error: String(e) }))
+  console.log(`[typing while the probe is pending] GPUPATHS ${JSON.stringify(gpuPaths)}`)
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
