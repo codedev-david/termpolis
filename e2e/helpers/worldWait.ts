@@ -58,11 +58,16 @@ export async function waitForPaint(page: Page, what = 'the page painted', timeou
 interface RestSeen { at: number | null; held: string | null; frames: number; flight: boolean; hovered: string | null }
 
 /**
- * The framing at rest, as the renderer reads it (motionState's framedAt): no flight, look, settle, change or arrival
- * under way, the names placed (restHeld 'names' holds the rest off while the last frame moved them), any glide or ease
- * ended, and a frame presented since that found it so. `hoverGone`: the probe's hover is none too (the pointer left
- * the map). The 2D map reports a rest at once (framedAt 0). Two page frames first, so the action before the call has
- * landed (a click's flight, a reset's) and a rest from before it is not read.
+ * The framing at rest, as the renderer reads it (motionState): framedAt set AND restHeld null. framedAt is
+ * framingQuiet() ? restAt : null (no flight, look, settle or change, and a frame drawn since that found the framing
+ * quiet with nothing moving: glides, eases and names placing make a frame moving); restHeld null adds no arrival
+ * running. `hoverGone`: the probe's hover is none too (the pointer left the map). The 2D map reports a rest at once
+ * (framedAt 0, restHeld null).
+ * No stale rest: every start of a flight, look, settle or change, and every drag (controls 'start'), wheel or key,
+ * ends the rest in the act's own task (wake() sets restAt null; a flight's start makes rig.flying() true), pinned by
+ * the renderer's unit tables (threeRenderer.r13 "the start sites, pinned", r15wake, createWorldViewer's wake rows).
+ * The two page frames first let an act that reaches the renderer a task later (a React effect, a ResizeObserver's
+ * settle) land before the rest is read.
  */
 export async function waitForRest(page: Page, opts: { hoverGone?: boolean; what?: string; timeout?: number } = {}): Promise<void> {
   const what = opts.what ?? (opts.hoverGone ? 'the framing at rest and the hover gone' : 'the framing at rest')
@@ -76,7 +81,7 @@ export async function waitForRest(page: Page, opts: { hoverGone?: boolean; what?
       const v = d.visual
       return { at: v ? v.framedAt : null, held: v ? v.restHeld : 'no visual state', frames: d.frames, flight: v?.flight?.active === true, hovered: p.hovered ? p.hovered() : null }
     }),
-    (s) => s !== null && s.at !== null && (!opts.hoverGone || s.hovered === null),
+    (s) => s !== null && s.at !== null && s.held === null && (!opts.hoverGone || s.hovered === null),
     (s) => (s ? `framedAt ${s.at}, held off by ${s.held ?? 'nothing'}, flight ${s.flight ? 'active' : 'none'}, frame ${s.frames}, hovered ${s.hovered ?? 'none'}` : 'no world probe (no world drawn)'),
     opts.timeout,
   )
