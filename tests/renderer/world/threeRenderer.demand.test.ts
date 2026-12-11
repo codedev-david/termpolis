@@ -4,7 +4,7 @@
 // change animator read.
 import { describe, expect, it, vi } from 'vitest'
 import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
-import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, p95PartsOf, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_PROBE_MS, SOFTWARE_LOOP_SHARE, TYPING_YIELD_MS, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
@@ -2137,12 +2137,12 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     boxCanvas(r.canvas, 800, 600)
     r.draw(smallCity(), smallText(), false)
     h.frames.run(20)
-    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null, worstParts: null })
+    expect(r.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, firstUses: [], releases: [], worstFrame: null, worstParts: null, frameParts: [], p95Parts: null })
     r.perfBegin()
     h.frames.run(9)
     h.frames.step(30)
     // The 30 ms gap leads into the frame just drawn: the worst frame.
-    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30, firstUses: [], releases: [], worstFrame: r.drawnCounts().frames, worstParts: expect.any(Object) })
+    expect(r.perfEnd()).toEqual({ frames: 10, p50: 16, p95: 30, p99: 30, worst: 30, firstUses: [], releases: [], worstFrame: r.drawnCounts().frames, worstParts: expect.any(Object), frameParts: expect.any(Array), p95Parts: expect.any(Object) })
     // perf() is drawnCounts().perf, read alone.
     expect(r.perf()).toEqual(r.drawnCounts().perf)
     expect(r.perf().tier).toBe('high')
@@ -2177,6 +2177,15 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       expect(w.worstFrame).toBe(slow)
       expect(w.worst).toBe(16 + 40 + 25)
       expect(w.worstParts).toEqual({ frameMs: 40, renderMs: 40, freeMs: 0, callsMs: 25, restMs: 16 })
+      // Every counted frame is split as the worst is (OF-35, LEAD 12-11), in order: the worst among them, its gap first.
+      expect(w.frameParts).toHaveLength(w.frames)
+      expect(w.frameParts).toContainEqual([16 + 40 + 25, 40, 40, 0, 25, 16])
+      for (const [gap, frame, render, free, calls, rest] of w.frameParts) {
+        expect(render + free).toBeLessThanOrEqual(frame + 0.1)
+        expect(Math.abs(rest - Math.max(0, gap - frame - calls))).toBeLessThanOrEqual(0.2)
+      }
+      // The frames at or over the p95: here the one slow frame alone (7 frames, the p95 rank the worst).
+      expect(w.p95Parts).toEqual({ frames: 1, frameMs: 40, renderMs: 40, freeMs: 0, callsMs: 25, restMs: 16 })
       r.dispose()
     } finally {
       delete proto.compile
@@ -2184,6 +2193,14 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       delete proto.setRenderTarget
       gpu.onRender = null
     }
+  })
+
+  it('p95PartsOf: the mean split of the frames at or over the p95 gap, to 0.1 ms; null with none', () => {
+    expect(p95PartsOf([], 0)).toBeNull()
+    expect(p95PartsOf([[16, 4, 3, 0, 1, 11]], 20)).toBeNull()
+    expect(p95PartsOf([[16, 4, 3, 0, 1, 11], [30, 10, 9, 1, 5, 15], [40, 20, 18, 2, 0, 20]], 30))
+      .toEqual({ frames: 2, frameMs: 15, renderMs: 13.5, freeMs: 1.5, callsMs: 2.5, restMs: 17.5 })
+    expect(p95PartsOf([[30, 1 / 3, 0, 0, 0, 0], [30, 0, 0, 0, 0, 0], [30, 0, 0, 0, 0, 0]], 30)?.frameMs).toBe(0.1)
   })
 
   it('perfEnd lists the frames of the window that built a shader program or sent a texture, and what each built', () => {

@@ -1,5 +1,5 @@
 // LOOK-A2.1 (Round 16, M6): which world a renderer may restyle in place (restylable). An allow-list: a building's look
-// between solid, amber and fog, its ring and its heat may differ; every other difference of the model or the text, a
+// between solid, amber and fog (and into or out of the fog from any look, OF-35), its ring and its heat may differ; every other difference of the model or the text, a
 // field nobody adds until next year included, is a world drawn anew. Each class of difference a restyle may not take is
 // its own case here, and each returns false (threeRenderer.restyle.test.ts shows the renderer then changes nothing, and
 // createWorldViewer.test.ts that the viewer then draws the world anew).
@@ -55,6 +55,13 @@ describe('restylable: what a restyle may change', () => {
         expect(restylable(prev, next, text(), text()), `${from} to ${to}`).toBe(true)
       }
     }
+    // OF-35: into or out of the fog from any look, a planned (wire) or removed (fading) part's too.
+    for (const other of ['solid', 'amber', 'wire', 'fading'] as const) {
+      const prev = changed((m) => { at(m, 'd').look = other })
+      const next = changed((m) => { at(m, 'd').look = 'fog' })
+      expect(restylable(prev, next, text(), text()), `${other} to fog`).toBe(true)
+      expect(restylable(next, prev, text(), text()), `fog to ${other}`).toBe(true)
+    }
     const all = changed((m) => {
       at(m, 'a').ring = false
       at(m, 'a').look = 'fog'
@@ -71,7 +78,7 @@ describe('restylable: what a restyle may change', () => {
 
 // Each case one class of difference the restyle may not take. The model's own cases each change one thing; restylable
 // is asked both ways round, since a restyle runs from whichever world was drawn.
-const notRestylable: Array<[string, (m: SceneModel) => void]> = [
+const notRestylable: Array<[string, (m: SceneModel) => void, ((m: SceneModel) => void)?]> = [
   // ids and order
   ['a building\'s id', (m) => { at(m, 'b').id = 'b2' }],
   ['the buildings\' order', (m) => { m.buildings.reverse() }],
@@ -86,13 +93,14 @@ const notRestylable: Array<[string, (m: SceneModel) => void]> = [
   ['a building\'s process shell', (m) => { at(m, 'b').processShell = 'p2' }],
   ['a building\'s process shell gone', (m) => { delete at(m, 'b').processShell }],
   ['a building\'s tag', (m) => { at(m, 'c').tag = 'v3' }],
-  // the looks a restyle never draws: a planned (wire) part, a removed (fading) one
+  // the looks a restyle never draws but into or out of the fog: a planned (wire) part, a removed (fading) one
+  ['a planned building turned solid', (m) => { at(m, 'a').look = 'wire' }, (m) => { at(m, 'a').look = 'solid' }],
+  ['a fading building turned amber', (m) => { at(m, 'a').look = 'fading' }, (m) => { at(m, 'a').look = 'amber' }],
+  ['a planned building turned fading', (m) => { at(m, 'a').look = 'wire' }, (m) => { at(m, 'a').look = 'fading' }],
   ['a solid building turned wire', (m) => { at(m, 'a').look = 'wire' }],
   ['an amber building turned wire', (m) => { at(m, 'b').look = 'wire' }],
-  ['a fogged building turned wire', (m) => { at(m, 'c').look = 'wire' }],
   ['a solid building turned fading', (m) => { at(m, 'a').look = 'fading' }],
   ['an amber building turned fading', (m) => { at(m, 'b').look = 'fading' }],
-  ['a fogged building turned fading', (m) => { at(m, 'c').look = 'fading' }],
   // the lines, districts and orbs
   ['a line\'s colour', (m) => { m.conduits[0].color = '#f59e0b' }],
   ['a line\'s end', (m) => { m.conduits[0].to = [6, 6, 5] }],
@@ -113,10 +121,12 @@ const notRestylable: Array<[string, (m: SceneModel) => void]> = [
 ]
 
 describe('restylable: every other difference is a world drawn anew', () => {
-  it.each(notRestylable)('%s', (_what, change) => {
-    const next = changed(change)
-    expect(restylable(model(), next, text(), text())).toBe(false)
-    expect(restylable(next, model(), text(), text())).toBe(false)
+  // A case with two changes compares the world after the first with the world after the second.
+  it.each(notRestylable)('%s', (_what, change, from) => {
+    const prev = from ? changed(change) : model()
+    const next = changed(from ?? change)
+    expect(restylable(prev, next, text(), text())).toBe(false)
+    expect(restylable(next, prev, text(), text())).toBe(false)
   })
 
   it.each<[string, (t: SceneText) => void]>([

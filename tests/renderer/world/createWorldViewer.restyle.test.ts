@@ -11,6 +11,7 @@ import { createWorldViewer } from '../../../src/renderer/src/world/engine/create
 import type { ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { WorldDoc } from '../../../src/shared/world/types'
 import { boxCanvas, sceneOf, withHarness, withData } from './threeHarness'
+import { LINE_ORDER } from '../../../src/renderer/src/world/engine/batching'
 import { building, rich } from './helpers'
 
 const { made } = vi.hoisted(() => ({ made: [] as ThreeRenderer[] }))
@@ -121,6 +122,63 @@ describe('A2.1 M6: a statusOnly load restyles the scene in place, never rebuildi
     // The rise ends on its own, as it would have without the statusOnly load.
     h.frames.run(60)
     expect(n1.scale.y).toBe(1)
+    viewer.dispose()
+  })
+})
+
+// OF-35, LEAD's fog ruling (12-11): the fog an answer runs cost a frame 100 ms of calls on the software floor, because
+// viewer.apply(fog) drew the whole world again (redraw: threeRenderer's draw, every building, line and label made anew).
+// A fog step changes only what the fog touches: the fogged buildings' looks (fill, seams, slab), their veils, and the
+// slab of a district all in the fog. So each step, putting parts into the fog, a planned part among them, lifting it
+// (an empty fog, reset, resetView), restyles the world in place: no draw, and every object of the world it had is kept.
+describe('OF-35: a fog step restyles the world in place, never drawing it again', () => {
+  it('counts no draw over every fog step, and keeps every object of the world but the veils it adds and takes', async () => {
+    made.length = 0
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((type: string) => (type === '2d' ? null : { getExtension: () => null })) as never)
+    const viewer = createWorldViewer(h.host, { reducedMotion: true })
+    boxCanvas(h.host.querySelector('canvas') as HTMLCanvasElement, 800, 600)
+    viewer.load(rich())
+    h.frames.run(30)
+    expect(made).toHaveLength(1)
+    const r = made[0]
+    expect(viewer.drawn().wireframes).toEqual(['b4']) // the planned part, drawn as a wireframe
+    const draw = vi.spyOn(r, 'draw')
+    const restyle = vi.spyOn(r, 'restyle')
+    // A fogged part wears no seal ring (sceneModel): the fog takes it and gives a new one back, as it adds and takes veils.
+    // A district's slab (its hexagon batch and outline, drawn from far away) is built again when the look it shows changes
+    // (rebuildSlabs: the slabs are batched by look); every building, floor, line and label stays the object it was.
+    const ring = (o: THREE.Object3D): boolean => (o as THREE.Mesh).geometry?.type === 'TorusGeometry'
+    const slab = (o: THREE.Object3D): boolean => o.parent === worldGroup() && o.renderOrder === LINE_ORDER / 2
+    const objects = new Set([...objectsOf(worldGroup())].filter((o) => !ring(o) && !slab(o)))
+    expect(objects.size).toBeGreaterThan(50)
+    const sprites = (): number => [...objectsOf(worldGroup())].filter((o) => (o as THREE.Sprite).isSprite).length
+    const rings = (): number => [...objectsOf(worldGroup())].filter(ring).length
+    const veils = sprites()
+    const sealed = rings()
+    const kept = (): void => {
+      const now = objectsOf(worldGroup())
+      expect([...objects].filter((o) => !now.has(o)).map((o) => (o as THREE.Mesh).geometry?.type ?? o.type), 'objects of the world a fog step dropped').toEqual([])
+    }
+    const steps: Array<[string, () => Promise<void> | void, number]> = [
+      ['two built parts into the fog', () => viewer.apply({ type: 'fog', ids: ['b1', 'b2'] }), 6],
+      ['the planned part into the fog', () => viewer.apply({ type: 'fog', ids: ['b4'] }), 9],
+      ['an empty fog lifts it', () => viewer.apply({ type: 'fog', ids: [] }), 0],
+      ['a built part into the fog again', () => viewer.apply({ type: 'fog', ids: ['b3'] }), 3],
+      ['reset lifts it', () => viewer.apply({ type: 'reset' }), 0],
+      ['and the planned part into the fog again', () => viewer.apply({ type: 'fog', ids: ['b4'] }), 3],
+      ['resetView lifts it', () => viewer.resetView(), 0],
+    ]
+    for (const [what, step, added] of steps) {
+      await step()
+      h.frames.run(4)
+      expect(draw, `${what}: the world drawn again`).not.toHaveBeenCalled()
+      expect(sprites() - veils, `${what}: the veils`).toBe(added)
+      kept()
+    }
+    expect(restyle).toHaveBeenCalledTimes(steps.length)
+    expect(rings()).toBe(sealed)
+    expect(viewer.drawn().fogged).toEqual([])
+    expect(viewer.drawn().wireframes).toEqual(['b4']) // out of the fog, the planned part is a wireframe again
     viewer.dispose()
   })
 })
