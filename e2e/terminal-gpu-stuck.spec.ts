@@ -34,7 +34,9 @@
  * (a MutationObserver on the page; main has no onRender hook); sent and presented, the frame carrying that draw left
  * the renderer and was presented (helpers/paintTrace.ts on a CDP trace of PAINT_TRACE only); poll, the spec's own
  * measure. Main's times are put on the page's clock as epoch ms minus the page's timeOrigin. xterm's parse has no hook
- * on main (onWriteParsed is product code), so it is not timed: it lies between mainOut and min(drawn, poll).
+ * on main (onWriteParsed is product code), so it is not timed: it lies between mainOut and min(drawn, poll). Every
+ * hook only pushes its time (and the string it already holds) during the burst; keys are matched afterwards. One CLOCK
+ * per run: main's and the page's epoch clocks compared through the runner, logged with its bound in the L0 line.
  */
 import fs from 'fs'
 import path from 'path'
@@ -104,8 +106,9 @@ type Echo = {
    *  is the terminal's width then (-1 if unread) and `col` the cursor's column (the text up to the cursor, its wrapped
    *  rows full width, modulo cols): the row has cols - col cells left for the prediction. */
   pred0: { at: number; text: string; cols: number; col: number } | null; pred0Closed: boolean
-  /** OF49-L0: per key, when the cursor's row was drawn with it while the pane was laid out (NaN until then). */
-  drawn: number[]; mo?: MutationObserver
+  /** OF49-L0: each write of a terminal's rows by the DOM renderer: when, and the text up to the cursor then (null when
+   *  that terminal sat in the parking div, display:none). Matched to the keys only after the burst. */
+  draws: Array<[number, string | null]>; mo?: MutationObserver
 }
 type EchoWin = Win & {
   __typeEcho?: Echo; __termpolis_terminal_lines?: () => string[]
@@ -213,28 +216,19 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
   await page.evaluate(([win32, names]) => {
     const w = window as unknown as EchoWin
-    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false, drawn: [] }
+    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false, draws: [] }
     w.__typeEcho = s
-    // OF49-L0: each write of a terminal's rows by the DOM renderer while its pane is laid out stamps the keys the text
-    // up to the cursor then holds as drawn, and names each one's span from its keydown in the trace (keyMeasure).
+    // OF49-L0 (LEAD condition 1): each write of a terminal's rows by the DOM renderer only pushes its time and the text up
+    // to the cursor then (a read of xterm's buffer, as the poll makes; no layout: whether the pane is parked is read from
+    // the DOM, the parking div being main's only hidden slot). No matching, no measure, no logging during the burst.
     s.mo = new MutationObserver((recs) => {
       if (s.done) return
-      let shown = false
       for (const m of recs) {
         const el = m.target instanceof Element ? m.target : m.target.parentElement
-        const term = el?.closest('.xterm-rows') ? el.closest('.xterm') : null
-        if (term && term.getClientRects().length > 0) { shown = true; break }
-      }
-      if (!shown) return
-      const typed = w.__termpolis_cursor_prefix?.() ?? null
-      if (typed === null) return
-      let seen = 0
-      for (let n = s.keys.length; n > 0; n--) if (typed.endsWith(s.keys.slice(0, n))) { seen = n; break }
-      const now = performance.now()
-      for (let i = 0; i < seen && i < names.length; i++) {
-        if (!Number.isNaN(s.drawn[i])) continue
-        s.drawn[i] = now
-        performance.measure(names[i], { start: s.down[i], end: now })
+        if (!el?.closest('.xterm-rows')) continue
+        const parked = el.closest('[data-terminal-parking]') !== null || !el.isConnected
+        s.draws.push([performance.now(), parked ? null : (w.__termpolis_cursor_prefix?.() ?? null)])
+        return
       }
     })
     s.mo.observe(document.body, { childList: true, subtree: true, characterData: true })
@@ -249,7 +243,6 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       s.down.push(e.timeStamp)
       s.taken.push(performance.now())
       s.echo.push(Number.NaN)
-      s.drawn.push(Number.NaN)
       s.keys += e.key
     }, true)
     const poll = (): void => {
@@ -300,15 +293,29 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return s.echo.filter((t) => Number.isNaN(t)).length
   }), { timeout: 60_000, message: 'every key that reached the terminal shows on its line' }).toBe(0)
     .catch(async (err: unknown) => { await keyDump('unechoed'); throw err })
-  // OF49-L0: every echoed key drawn while the pane is laid out, waited on at most 10 s (one never drawn logs as null).
-  await page.waitForFunction(() => (window as unknown as EchoWin).__typeEcho!.drawn.every((t) => !Number.isNaN(t)), null, { timeout: 10_000 }).catch(() => undefined)
-  const r = await page.evaluate(() => {
+  // OF49-L0: until a draw of a laid-out pane shows every key, at most 10 s (one never drawn logs as null), polled every
+  // 50 ms (no frame loop).
+  await page.waitForFunction(() => {
+    const s = (window as unknown as EchoWin).__typeEcho!
+    return s.draws.some(([, typed]) => typed !== null && typed.endsWith(s.keys))
+  }, null, { timeout: 10_000, polling: 50 }).catch(() => undefined)
+  const r = await page.evaluate(([names]) => {
     const s = (window as unknown as EchoWin).__typeEcho!
     s.done = true
     s.mo?.disconnect()
+    // OF49-L0: each key drawn at the first draw of a laid-out pane whose text up to the cursor ends with the keys up to
+    // it; its span from the keydown named in the trace now, after the burst, with both ends given (keyMeasure).
+    const drawn: Array<number | null> = s.down.map(() => null)
+    for (const [t, typed] of s.draws) {
+      if (typed === null) continue
+      let seen = 0
+      for (let n = s.keys.length; n > 0; n--) if (typed.endsWith(s.keys.slice(0, n))) { seen = n; break }
+      for (let i = 0; i < seen; i++) if (drawn[i] === null && t >= s.down[i]) drawn[i] = t
+    }
+    drawn.forEach((t, i) => { if (t !== null && i < names.length) performance.measure(names[i], { start: s.down[i], end: t }) })
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
-    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0, drawn: s.drawn.map((t) => (Number.isNaN(t) ? null : t)), origin: performance.timeOrigin }
-  })
+    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0, drawn, draws: s.draws.length, origin: performance.timeOrigin }
+  }, [[...KEYS].map((_, i) => keyMeasure(marker, i))] as const)
   {
     // OF49-L0 (diag, never lands): the frames' reports are written once each frame is presented, so the trace runs on a
     // while after the last draw; then main's record, and one L0 line, before any assertion.
@@ -320,6 +327,24 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     fs.mkdirSync(path.dirname(f), { recursive: true })
     fs.writeFileSync(f, JSON.stringify({ v: 1, marker, dataLoss, categories: PAINT_TRACE, events: traced }))
     const pk = paintedKeys(traced, marker, r.down.length)
+    // OF49-L0 (LEAD condition 2): one clock. Every stamp is epoch ms, performance.timeOrigin + performance.now() in its
+    // own process (the page's keydown timeStamp and draws plus the page's timeOrigin). How far main's and the page's
+    // epoch clocks disagree is measured here: 5 round trips each, bracketed by the test runner's own epoch clock; the
+    // tightest gives each process's offset to the runner +- half its round trip.
+    const runnerNow = (): number => performance.timeOrigin + performance.now()
+    const bracket = async (ask: () => Promise<number>): Promise<{ off: number; half: number }> => {
+      let best = { off: Number.NaN, half: Number.POSITIVE_INFINITY }
+      for (let k = 0; k < 5; k++) {
+        const a = runnerNow()
+        const x = await ask()
+        const b = runnerNow()
+        if ((b - a) / 2 < best.half) best = { off: x - (a + b) / 2, half: (b - a) / 2 }
+      }
+      return best
+    }
+    const mc = await bracket(() => app.evaluate(() => performance.timeOrigin + performance.now()))
+    const pc = await bracket(() => page.evaluate(() => performance.timeOrigin + performance.now()))
+    const clock = { mainMinusPage: Math.round((mc.off - pc.off) * 100) / 100, bound: Math.round((mc.half + pc.half) * 100) / 100 }
     const m = await app.evaluate(() => {
       const st = (globalThis as unknown as { __of49?: { inp: Array<[number, string]>; out: Array<[number, string]>; wrapped: number; stop: () => void } }).__of49
       if (!st) return null
@@ -354,6 +379,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       v: 1, marker, renderer: await page.evaluate(() => (document.querySelector('.xterm .xterm-screen canvas') ? 'webgl' : 'dom')),
       wrapped: m?.wrapped ?? null, inRecs: m?.inp.length ?? null, outRecs: m?.out.length ?? null, dataLoss, pid: pk.pid, frames: pk.frames, named: pk.named,
       mainIn: fromDown(inAt), mainOut: m ? fromDown(firstSeen(m.out)) : null,
+      clock, draws: r.draws,
       drawn: r.down.map((d, i) => r1(r.drawn[i] === null ? null : (r.drawn[i] as number) - d)),
       sent: pk.submitted, presented: pk.painted, poll: r.down.map((d, i) => r1(r.echo[i] - d)),
       trace: path.relative(process.cwd(), f),
