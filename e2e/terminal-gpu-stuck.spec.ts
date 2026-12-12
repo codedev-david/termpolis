@@ -1,4 +1,9 @@
 /**
+ * OF25-WINLOAF (diag, never lands; DSN 12-12): OF25-MAINFB's head plus a page-side long-animation-frame observer (with each
+ * frame's script attribution) next to the long-task one, and the moment the terminals switch to the DOM renderer. No CDP,
+ * no profiler, nothing attached to the main process: it reads what the browser already times, to name what runs in the
+ * 92-360 ms long task a Windows copy shows.
+ *
  * OPENHANG (OF-3), the terminals' half: with the GPU process stuck, a terminal pane that mounts while the page's probe
  * worker has not answered must take typing at once. The pane once made a WebGL context on the page's main thread at
  * each mount (hasHardwareWebgl), a synchronous round trip to the GPU process: with that process stuck, every key
@@ -100,6 +105,8 @@ type Echo = {
   down: number[]; taken: number[]; echo: number[]; keys: string; done: boolean
   /** performance.now() when the typing began and when Split View was clicked (NaN until then); the long tasks seen. */
   t0: number; remountAt: number; long: Array<[number, number]>; observer?: PerformanceObserver
+  /** OF25-WINLOAF: the long animation frames (>= 50 ms) with their scripts, and the observer that collects them. */
+  loaf: unknown[]; loafObserver?: PerformanceObserver
   /** Polls that found no terminal to read the cursor of (a pane between two mounts). */
   unread: number
   /** The text after the cursor (PSReadLine's inline prediction) once key 0 shows: `at` keys shown then. Read only from
@@ -183,15 +190,40 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
   // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the text up to the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
+  // OF25-WINLOAF: stamp (on the page's clock) the moment the terminals switch to the DOM renderer (the probe's 3000 ms
+  // give-up), to say whether a long frame is that switch.
+  await page.evaluate(() => {
+    const w = window as unknown as { __domAt?: number[] }
+    w.__domAt = []
+    const orig = console.info
+    console.info = (...a: unknown[]): void => { if (String(a[0]).includes('terminals render on the DOM')) w.__domAt!.push(performance.now()); orig.apply(console, a) }
+  })
   await page.evaluate((win32) => {
     const w = window as unknown as EchoWin
-    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false }
+    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], loaf: [], unread: 0, pred0: null, pred0Closed: false }
     w.__typeEcho = s
     // Passive: the browser hands over the long tasks it times anyway; keyDump reads them back once.
     try {
       s.observer = new PerformanceObserver((list) => { for (const e of list.getEntries()) s.long.push([e.startTime, e.duration]) })
       s.observer.observe({ type: 'longtask', buffered: true })
     } catch { /* no long-task timing here: the dump's long is [] */ }
+    // OF25-WINLOAF: long animation frames, each with the scripts that ran in it (source, function, invoker, time, forced layout).
+    try {
+      type Scr = { invoker?: string; invokerType?: string; sourceURL?: string; sourceFunctionName?: string; sourceCharPosition?: number; duration: number; executionStart?: number; forcedStyleAndLayoutDuration?: number; pauseDuration?: number }
+      type Loaf = { startTime: number; duration: number; blockingDuration?: number; renderStart?: number; styleAndLayoutStart?: number; firstUIEventTimestamp?: number; scripts?: Scr[] }
+      const r1 = (x: number | undefined): number | null => (x === undefined ? null : Math.round(x * 10) / 10)
+      const take = (list: PerformanceObserverEntryList | PerformanceEntryList): void => {
+        for (const e of ('getEntries' in list ? list.getEntries() : list) as unknown as Loaf[]) {
+          s.loaf.push({
+            start: r1(e.startTime), dur: r1(e.duration), blocking: r1(e.blockingDuration), renderStart: r1(e.renderStart), styleStart: r1(e.styleAndLayoutStart), firstUI: r1(e.firstUIEventTimestamp),
+            scripts: (e.scripts ?? []).map((x) => ({ inv: x.invoker, type: x.invokerType, src: x.sourceURL ? x.sourceURL.replace(/^.*\//, '') : '', fn: x.sourceFunctionName, pos: x.sourceCharPosition, dur: r1(x.duration), exec: r1(x.executionStart), forced: r1(x.forcedStyleAndLayoutDuration), pause: r1(x.pauseDuration) })),
+          })
+        }
+      }
+      s.loafObserver = new PerformanceObserver((list) => take(list))
+      s.loafObserver.observe({ type: 'long-animation-frame', buffered: true })
+      ;(s as unknown as { loafTake: typeof take }).loafTake = take
+    } catch { /* no long-animation-frame timing here: the LOAF line says so */ }
     window.addEventListener('keydown', (e) => {
       if (!/^[a-z]$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return
       if (!(e.target instanceof Element) || !e.target.closest('.xterm')) return
@@ -255,6 +287,21 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
   await keyDump('done')
+  {
+    // OF25-WINLOAF: one LOAF line: the long animation frames that ended after the typing began (>= 50 ms each, as the browser
+    // times them), each with its scripts, and the DOM-renderer stamps, all on the page's clock; supported says whether the
+    // browser has the entry type at all (so "no frames" and "no support" are told apart).
+    const out = await page.evaluate(() => {
+      const s = (window as unknown as EchoWin).__typeEcho as (Echo & { loafTake?: (l: PerformanceEntryList) => void }) | undefined
+      if (!s) return null
+      if (s.loafObserver && s.loafTake) s.loafTake(s.loafObserver.takeRecords())
+      const supported = PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')
+      const dom = (window as unknown as { __domAt?: number[] }).__domAt ?? []
+      const frames = (s.loaf as Array<{ start: number; dur: number }>).filter((f) => f.start + f.dur >= s.t0)
+      return { v: 1, supported, t0: Math.round(s.t0 * 10) / 10, domAt: dom.map((x) => Math.round(x * 10) / 10), frames }
+    }).catch(() => null)
+    console.log('[typing while the probe is pending] LOAF ' + JSON.stringify(out))
+  }
   await page.keyboard.press('Enter')
   if (home) {
     // The shell saves the line typed to the scratch history: the run used the seeded file, not the user's own.
