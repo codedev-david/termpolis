@@ -1,8 +1,9 @@
 // The arrival (look spec §3.8, plan Task 17): the pure timeline of the world's first open. It lives in themes.ts with the
 // shaders that draw it (LB-1: the holo modules are themes.ts's), so the renderer cluster gains no module (GROUPCAP).
 import { describe, expect, it } from 'vitest'
+import * as THREE from 'three'
 import {
-  ARRIVAL, ARRIVE_LINES, arrivalAt, arrivalEase, arriveGrow, districtArrive, DISC_FRAG, discUniforms, glf, ORB_FRAG, orbUniforms,
+  ARRIVAL, ARRIVE_LINES, arrivalAt, arrivingLines, arrivalEase, arriveGrow, districtArrive, DISC_FRAG, discUniforms, glf, ORB_FRAG, orbUniforms,
   RIBBON_FRAG, ribbonUniforms, SLAB_FRAG, SLAB_VERT, slabUniforms, type StageMark,
 } from '../../../src/renderer/src/world/engine/themes'
 
@@ -91,5 +92,32 @@ describe('the arrival', () => {
     expect(discUniforms(disc, 'high').uDraw.value).toBe(1)
     // Unwritten, a slab's delay is 0: at the done time it has grown in full.
     expect(arriveGrow(ARRIVAL.end, 0)).toBe(1)
+  })
+
+  it('a time past the end draws what the end draws: the last district is whole by the end, and every grow clamps to 1', () => {
+    // The renderer clamps its clock to ARRIVAL.end when it shows the arrival (showArrival). That clamp changes nothing seen
+    // only while no district starts later than ARRIVAL.end - ARRIVAL.build, and while every grow clamps to 1: pinned here, so
+    // a later change to a constant cannot break it unseen (LEAD ruling 12-12, MUT-E clock-unclamped).
+    const latest = ARRIVAL.buildFrom + ARRIVAL.buildSpread
+    expect(latest + ARRIVAL.build).toBeLessThanOrEqual(ARRIVAL.end)
+    for (const count of [2, 5, 12, 100]) expect(districtArrive(count - 1, count) + ARRIVAL.build).toBeLessThanOrEqual(ARRIVAL.end)
+    for (const t of [ARRIVAL.end, ARRIVAL.end + 0.5, 3, 60]) {
+      expect(arriveGrow(t, latest), `t ${t}`).toBe(1)
+      expect(arrivalAt(t, 3, 4)).toEqual(DONE)
+    }
+    // Both shaders' grows clamp to 1 (the slabs', and the lines' that grow with them).
+    for (const src of [SLAB_VERT, ARRIVE_LINES]) expect(src).toContain('clamp((now - delay) /')
+  })
+
+  it('a line material grown by the arrival: the grow follows the vertex start, on the arrival clock, in every shader it is built into', () => {
+    const clock = { value: 0.7 }
+    const m = arrivingLines(new THREE.LineBasicMaterial(), clock)
+    const shader = { uniforms: {} as Record<string, { value: number }>, vertexShader: 'a\n#include <common>\nb\n#include <begin_vertex>\nc' }
+    ;(m.onBeforeCompile as (s: typeof shader) => void)(shader)
+    expect(shader.uniforms.uArrive).toBe(clock) // the very uniform the renderer moves
+    expect(shader.vertexShader).toContain(`#include <common>\n${ARRIVE_LINES}`)
+    expect(shader.vertexShader).toContain('#include <begin_vertex>\n  transformed.y *= holoGrow(uArrive, aArrive);')
+    expect(shader.vertexShader.indexOf('holoGrow(uArrive')).toBeGreaterThan(shader.vertexShader.indexOf('#include <begin_vertex>'))
+    expect(m.customProgramCacheKey()).toBe('lw-arrive-lines')
   })
 })

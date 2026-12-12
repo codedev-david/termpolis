@@ -9,7 +9,7 @@ import {
   bldg, boxCanvas, cameraOf, DEFAULT_OPTS, district, emptyText, floorsOf, makeHost, orb, packetBatches, rendererOf, sceneOf,
   smallCity, smallText, stagePart, withHarness, withData, worldOf,
 } from './threeHarness'
-import { ARRIVAL, arrivalAt, linearRgb, MOTION_HZ, PALETTES, SELECT_PULSE_SCALE, selectPulse } from '../../../src/renderer/src/world/engine/themes'
+import { ARRIVAL, arrivalAt, districtArrive, linearRgb, MOTION_HZ, PALETTES, SELECT_PULSE_SCALE, selectPulse } from '../../../src/renderer/src/world/engine/themes'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -874,6 +874,91 @@ describe('threeRenderer arrival (look spec §3.8)', () => {
       else r.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
       expect(r.drawnCounts().arrival, turn).toBe('done')
       expect(layers(), turn).toEqual(WHOLE)
+      r.dispose()
+    }
+  })
+
+  it('the frame loop ends it at ARRIVAL.end itself: the frame whose time is up rests the world, with no read of drawnCounts to do it', () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true })
+    r.draw(smallCity(), smallText(), false)
+    h.frames.step(500) // the first frame: the clock has not started
+    h.frames.step(16) // the clock starts here
+    for (let t = 0; t < 1.5; t += 0.1) h.frames.step(100) // 1.5 s in by frames alone
+    expect(r.motionState().restHeld).toBe('arrival')
+    h.frames.step(100) // 1.6 s: up
+    h.frames.step(100) // 1.7 s: a frame after it (the stepper's frames are not exactly on the second)
+    expect(r.motionState().restHeld, 'read through motionState, which does not end it as drawnCounts does').not.toBe('arrival')
+    expect(layers()).toEqual(WHOLE)
+    expect(r.drawnCounts().arrival).toBe('done')
+    r.dispose()
+  })
+
+  it('each district starts its own growth: the slabs carry their district\'s start (districtArrive), in order', () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true })
+    const city = smallCity() // d1, d2
+    r.draw(city, smallText(), false)
+    h.frames.step()
+    const starts = new Map<string, number>()
+    sceneOf().traverse((o) => {
+      const ids = o.userData.slabIds as string[] | undefined
+      const g = (o as THREE.InstancedMesh).geometry as THREE.BufferGeometry | undefined
+      if (!ids || !g) return
+      ids.forEach((id, j) => starts.set(id, g.attributes.aArrive.getX(j)))
+    })
+    expect([...starts.keys()].sort()).toEqual(['d1', 'd2'])
+    city.districts.forEach((d, i) => expect(starts.get(d.id), d.id).toBeCloseTo(districtArrive(i, city.districts.length), 6))
+    expect(starts.get('d1')).toBeLessThan(starts.get('d2') as number)
+    r.dispose()
+  })
+
+  it('a click or a key before the first world finishes the arrival for good: the world drawn after it is not run through it', () => {
+    for (const finish of ['click', 'key'] as const) {
+      const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true })
+      r.canvas.setPointerCapture = vi.fn()
+      r.canvas.releasePointerCapture = vi.fn()
+      if (finish === 'click') r.canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, pointerType: 'mouse', clientX: 400, clientY: 300, bubbles: true }))
+      else h.host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }))
+      r.draw(smallCity(), smallText(), false)
+      expect(r.drawnCounts().arrival, finish).toBe('done')
+      h.frames.run(3)
+      expect(layers(), finish).toEqual(WHOLE)
+      r.dispose()
+    }
+  })
+
+  it('a world drawn after the arrival\'s time is up, before a frame ends it, is shown at the end, never past it', () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true })
+    r.draw(smallCity(), smallText(), false)
+    h.frames.step(500)
+    h.frames.step(16)
+    h.frames.step(100)
+    h.frames.advance(3000) // 3 s of the arrival's clock, no frame drawn
+    r.draw(smallCity(), smallText(), true) // a new world, drawn mid-arrival: showArrival(arrivalTime)
+    expect(layers().clock).toBeLessThanOrEqual(ARRIVAL.end)
+    expect(layers().clock).toBe(ARRIVAL.end)
+    r.dispose()
+  })
+
+  it('ending the arrival outside a frame wakes the loop: one that stopped for a hidden pane asks for a frame again', () => {
+    for (const finish of ['click', 'key', 'time'] as const) {
+      const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, arrival: true })
+      r.draw(smallCity(), smallText(), false)
+      h.frames.run(4)
+      expect(r.drawnCounts().arrival, finish).toBe('running')
+      const w = (h.host as unknown as { _w: number })._w
+      ;(h.host as unknown as { _w: number })._w = 0 // the pane is hidden: the next frame draws nothing and asks for none
+      h.frames.step()
+      expect(h.frames.pending(), `${finish}: the loop slept`).toBe(0)
+      r.canvas.setPointerCapture = vi.fn()
+      r.canvas.releasePointerCapture = vi.fn()
+      if (finish === 'click') r.canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, pointerType: 'mouse', clientX: 400, clientY: 300, bubbles: true }))
+      else if (finish === 'key') h.host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }))
+      else { h.frames.advance(2000); expect(r.drawnCounts().arrival).toBe('done') }
+      expect(r.drawnCounts().arrival, finish).toBe('done')
+      expect(h.frames.pending(), `${finish}: the end asked for a frame`).toBeGreaterThan(0)
+      ;(h.host as unknown as { _w: number })._w = w
+      h.frames.run(3)
+      expect(layers(), finish).toEqual(WHOLE)
       r.dispose()
     }
   })

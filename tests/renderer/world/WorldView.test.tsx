@@ -239,6 +239,7 @@ describe('WorldView', () => {
     const { createWorldViewer } = await import('../../../src/renderer/src/world/engine')
     expect(createWorldViewer).toHaveBeenCalledTimes(1)
     expect((createWorldViewer as unknown as { mock: { calls: [HTMLElement, WorldViewerOptions][] } }).mock.calls[0][1].rightReserve).toBe(108) // the legend chip's footprint: the default pane is narrow
+    expect((createWorldViewer as unknown as { mock: { calls: [HTMLElement, WorldViewerOptions][] } }).mock.calls[0][1].arrival).toBe(true) // the world arrives on its first open (look spec §3.8)
     expect(viewer().host).toBe(screen.getByTestId('world-canvas-host'))
     expect(viewer().load).toHaveBeenLastCalledWith(first)
 

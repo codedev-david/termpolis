@@ -71,6 +71,17 @@ describe('themes, section 6: Stage', () => {
     s.dispose()
   })
 
+  it('the arrival draws the disc round: asked after the disc is built, the built disc is drawn that far', () => {
+    const s = createHoloStage(dot, stageMarks(TABLE, P, 'high'))
+    s.build(stageMarks(TABLE, P, 'high'), [20], 'high')
+    const disc = (): THREE.ShaderMaterial => (s.group.children.find((c) => c.userData.stage === 'disc') as THREE.Mesh).material as THREE.ShaderMaterial
+    for (const draw of [0.25, 0.6, 0]) {
+      s.arrive(draw)
+      expect(disc().uniforms.uDraw.value).toBe(draw)
+    }
+    s.dispose()
+  })
+
   it('the dust rises, wraps at its top, and stands at its first places again when it rests', () => {
     const s = createHoloStage(dot, stageMarks(TABLE, P, 'high'))
     s.build(stageMarks(TABLE, P, 'high'), [20], 'high')
