@@ -1,4 +1,7 @@
 /**
+ * OF25-WINPROF (diag, never lands; DSN 12-12): OF25-MAINFB's head plus a CPU profile of the RENDERER only (a CDP Profiler
+ * session on the page; nothing is attached to the main process), to name the 92-360 ms long task a Windows copy shows.
+ *
  * OPENHANG (OF-3), the terminals' half: with the GPU process stuck, a terminal pane that mounts while the page's probe
  * worker has not answered must take typing at once. The pane once made a WebGL context on the page's main thread at
  * each mount (hasHardwareWebgl), a synchronous round trip to the GPU process: with that process stuck, every key
@@ -183,6 +186,20 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
   // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the text up to the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
+  // OF25-WINPROF: the renderer's CPU profile over the typing, 500 us sampling. profPnow0 (the page's clock read just after
+  // the profiler started) maps the profile's clock to performance.now(), to a few ms. The page also stamps the moment the
+  // terminals switch to the DOM renderer (the probe's 3000 ms give-up), to say whether a long task is that switch.
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Profiler.enable')
+  await cdp.send('Profiler.setSamplingInterval', { interval: 500 })
+  await cdp.send('Profiler.start')
+  const profPnow0 = await page.evaluate(() => {
+    const w = window as unknown as { __domAt?: number[] }
+    w.__domAt = []
+    const orig = console.info
+    console.info = (...a: unknown[]): void => { if (String(a[0]).includes('terminals render on the DOM')) w.__domAt!.push(performance.now()); orig.apply(console, a) }
+    return performance.now()
+  })
   await page.evaluate((win32) => {
     const w = window as unknown as EchoWin
     const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false }
@@ -255,6 +272,42 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
   await keyDump('done')
+  {
+    // OF25-WINPROF: stop the renderer profile and log, per busy run of 50 ms or more (every sample that is not idle), when it
+    // began on the page's clock, how long it ran and its top self-time frames; and the top frames over the whole window.
+    type Frame = { functionName: string; url: string; lineNumber: number }
+    type PNode = { id: number; callFrame: Frame }
+    const prof = (await cdp.send('Profiler.stop')).profile as unknown as { nodes: PNode[]; samples: number[]; timeDeltas: number[]; startTime: number; endTime: number }
+    const byId = new Map(prof.nodes.map((n) => [n.id, n.callFrame] as const))
+    const label = (id: number): string => {
+      const f = byId.get(id)
+      if (!f) return '?'
+      const u = f.url ? f.url.replace(/^.*\//, '') : ''
+      return `${f.functionName || '(anonymous)'}${u ? ` ${u}:${f.lineNumber}` : ''}`
+    }
+    const idleId = new Set(prof.nodes.filter((n) => n.callFrame.functionName === '(idle)').map((n) => n.id))
+    const top = (ids: number[], dts: number[], n: number): Array<[string, number]> => {
+      const m = new Map<string, number>()
+      ids.forEach((id, i) => m.set(label(id), (m.get(label(id)) ?? 0) + dts[i] / 1000))
+      return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => [k, Math.round(v * 10) / 10] as [string, number])
+    }
+    let t = 0
+    const at: number[] = []
+    prof.samples.forEach((_, i) => { t += prof.timeDeltas[i]; at.push(profPnow0 + (t - prof.timeDeltas[0]) / 1000) })
+    const runs: Array<{ start: number; ms: number; top: Array<[string, number]> }> = []
+    let from = -1
+    const close = (to: number): void => {
+      if (from < 0) return
+      const ms = at[to] - at[from]
+      if (ms >= 50) runs.push({ start: Math.round(at[from] * 10) / 10, ms: Math.round(ms * 10) / 10, top: top(prof.samples.slice(from, to + 1), prof.timeDeltas.slice(from, to + 1), 8) })
+      from = -1
+    }
+    prof.samples.forEach((id, i) => { if (idleId.has(id)) close(i - 1); else if (from < 0) from = i })
+    close(prof.samples.length - 1)
+    const dom = await page.evaluate(() => (window as unknown as { __domAt?: number[] }).__domAt ?? []).catch(() => [] as number[])
+    console.log('[typing while the probe is pending] PROFLONG ' + JSON.stringify({ v: 1, pnow0: Math.round(profPnow0 * 10) / 10, samples: prof.samples.length, domAt: dom.map((x) => Math.round(x * 10) / 10), runs, window: top(prof.samples.filter((id) => !idleId.has(id)), prof.timeDeltas.filter((_, i) => !idleId.has(prof.samples[i])), 14) }))
+    await test.info().attach('renderer.cpuprofile', { body: JSON.stringify(prof), contentType: 'application/json' })
+  }
   await page.keyboard.press('Enter')
   if (home) {
     // The shell saves the line typed to the scratch history: the run used the seeded file, not the user's own.
