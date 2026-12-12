@@ -51,6 +51,7 @@
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import path from 'path'
 import fs from 'fs'
+import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
@@ -203,6 +204,34 @@ async function orbit(): Promise<void> {
   await page.mouse.move(2, 400)
 }
 
+/**
+ * Host line for a floor red (OF-35 class, c6): where a floor window's time goes outside the app's own frame. The host
+ * (CPU model, cores, load) and a fixed spin of this Node process (iterations in SPIN_MS, on the idle host before the app
+ * starts and again after the bars), and, for the windows that are not about keys, Electron's per-process CPU TIME
+ * (app.getAppMetrics: an app-level counter, no profiler, no inspector) read once before the window and once after it,
+ * never inside it: a read every second inside the windows moved the typing windows (B3 'no frame but a change's' and
+ * the first frame after the keys failed in 17 of 20 copies). The typing windows are not read at all: a call before
+ * 'after typing' would sit between the last key and its first-frame clock. Nothing here asserts or changes a bar.
+ */
+const SPIN_MS = 400
+const spin = (): number => { const t0 = Date.now(); let n = 0; while (Date.now() - t0 < SPIN_MS) { for (let i = 0; i < 1000; i++) n += Math.sqrt(i); } return Math.round(n / 1e6) }
+const hostNow = (): Record<string, unknown> => ({ loadavg: os.loadavg().map((x) => Math.round(x * 100) / 100), freeMemMb: Math.round(os.freemem() / 1048576) })
+type CpuTime = Array<{ pid: number; type: string; sec: number | null }>
+const cpuTimeNow = (): Promise<CpuTime> =>
+  app.evaluate(({ app: a }) => a.getAppMetrics().map((m) => ({ pid: m.pid, type: m.type, sec: m.cpu.cumulativeCPUUsage ?? null })))
+const metricRows: Record<string, Record<string, number>> = {}
+/** CPU seconds per wall second (percent), per process type, of the processes present at both reads. */
+function cpuShare(name: string, from: CpuTime, to: CpuTime, wallMs: number): void {
+  const out: Record<string, number> = {}
+  for (const t of to) {
+    const f = from.find((x) => x.pid === t.pid)
+    if (!f || f.sec === null || t.sec === null) continue
+    out[t.type] = Math.round(((out[t.type] ?? 0) + ((t.sec - f.sec) / (wallMs / 1000)) * 100) * 10) / 10
+  }
+  metricRows[name] = out
+  console.log(`world-floor c6 metrics ${name} ${JSON.stringify(out)} over ${Math.round(wallMs)} ms`)
+}
+
 /** Times `body` as one scenario: the counted frames between begin and end, and the tier at each end. */
 async function measure(name: string, body: () => Promise<string | void>): Promise<Scenario> {
   const before = await drawn()
@@ -211,9 +240,14 @@ async function measure(name: string, body: () => Promise<string | void>): Promis
   const sizeStart = await canvasSize()
   const t0 = Date.now()
   const from = await pageNow()
+  const keys = name === 'typing' || name === 'after typing'
+  const cpu0 = keys ? null : await cpuTimeNow().catch(() => null)
+  const w0 = Date.now()
   await perfBegin()
   const note = await body()
   const stats = await perfEnd()
+  const w1 = Date.now()
+  if (cpu0) { const cpu1 = await cpuTimeNow().catch(() => null); if (cpu1) cpuShare(name, cpu0, cpu1, w1 - w0) }
   const loaf = await loafsBetween(from, await pageNow())
   const after = await drawn()
   const size = { start: sizeStart, end: await canvasSize() }
@@ -227,6 +261,11 @@ test.beforeAll(async () => {
   test.setTimeout(420_000)
   ensureE2eBuild()
   fs.mkdirSync(OUT, { recursive: true })
+  {
+    const cpus = os.cpus()
+    extra.c6host = { cpu: cpus[0]?.model ?? null, cores: cpus.length, mhz: cpus[0]?.speed ?? null, totalMemMb: Math.round(os.totalmem() / 1048576), start: hostNow(), spinBefore: spin() }
+    console.log(`world-floor c6 host ${JSON.stringify(extra.c6host)}`)
+  }
   bigDir = makeRepo('floor-big', bigFiles(14))
   ;({ app, page, userDataDir } = await launchWorldApp({ worldSettings: { quality: 'auto' } }))
   await page.setViewportSize(VIEWPORT)
@@ -236,10 +275,11 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   const log = page ? await floorLog().catch(() => null) : null
+  if (extra.c6host) Object.assign(extra.c6host as object, { end: hostNow(), spinAfter: spin() })
   const result = {
     os: OS_NAME, software, hardwareRun: HW, viewport: VIEWPORT, settleQuietMs: SETTLE_QUIET_MS,
     settledAt, tiers: log?.seen.map((s) => ({ tier: s.tier, at: log.first === null ? null : Math.round(s.at - log.first) })) ?? null,
-    scenarios, ...extra,
+    scenarios, ...extra, c6metrics: metricRows,
   }
   fs.mkdirSync(OUT, { recursive: true })
   fs.writeFileSync(path.join(OUT, `${OS_NAME}${HW ? '-hw' : ''}.json`), `${JSON.stringify(result, null, 2)}\n`)
