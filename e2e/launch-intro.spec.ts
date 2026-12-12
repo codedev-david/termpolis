@@ -88,11 +88,20 @@ const WARM_UP_SLACK_MS = 3000
 test.beforeAll(async () => {
   ensureE2eBuild()
   const env: Record<string, string> = { ...(process.env as Record<string, string>), NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', TERMPOLIS_TEST_LAUNCH_INTRO: '1', ...HOLD_LOAD_ENV }
+  const tLaunch = Date.now()
   const warm = await electron.launch({ args: [...e2eLaunchArgs('intro-warm-up'), '--force-device-scale-factor=1'], env })
+  const tLaunched = Date.now()
+  // DIAG (flake 459, no assertion): gaps of the main process's own event loop while the warm-up runs.
+  await warm.evaluate(() => {
+    const g = globalThis as unknown as { __loopGaps: Array<[number, number]> }
+    g.__loopGaps = []
+    let last = Date.now()
+    setInterval(() => { const n = Date.now(); if (n - last > 300) g.__loopGaps.push([last, n - last]); last = n }, 100)
+  }).catch(() => {})
   try {
     // In the document from its first byte, so an intro that comes and goes before the page is
     // reachable is still seen.
-    const page = await firstWindowWithInitScripts(warm, [WATCH_SCRIPT, SPAN_SCRIPT], (p) => p.setViewportSize({ width: VIEW_W, height: VIEW_H }))
+    const page = await firstWindowWithInitScripts(warm, [WATCH_SCRIPT, SPAN_SCRIPT, DIAG_SCRIPT], (p) => p.setViewportSize({ width: VIEW_W, height: VIEW_H }))
     // The window opens and the page mounts in their own time on a cold runner; the intro's own time
     // is bounded below.
     await page.waitForFunction(() => (window as unknown as { __introSpan?: IntroSpan }).__introSpan?.detachedAt != null, undefined, { timeout: 60_000 })
@@ -100,6 +109,10 @@ test.beforeAll(async () => {
     const attached = span.attachedAt as number
     const detached = span.detachedAt as number
     const toFrame = span.firstFrameAt === null ? null : span.firstFrameAt - attached
+    const tDetachedSeen = Date.now()
+    const diag = await page.evaluate(() => (window as unknown as { __introDiag?: unknown }).__introDiag).catch(() => null)
+    const gaps = await warm.evaluate(() => (globalThis as unknown as { __loopGaps?: unknown }).__loopGaps).catch(() => null)
+    console.log(`intro warm-up DIAG: launch ${tLaunched - tLaunch} ms, window+detach seen ${tDetachedSeen - tLaunched} ms later (wall ${tLaunch}); page ${JSON.stringify(diag)}; main loop gaps ${JSON.stringify(gaps)}`)
     console.log(`intro warm-up: in the page for ${(detached - attached).toFixed(1)} ms, its first frame ${toFrame === null ? 'never came' : `${toFrame.toFixed(1)} ms after the mount`}`)
     expect(await page.evaluate(() => (window as unknown as { __introSeen?: boolean }).__introSeen)).toBe(true)
     if (span.firstFrameAt === null || span.firstFrameAt > detached) {
@@ -125,6 +138,21 @@ const WATCH_SCRIPT = `(() => {
   new MutationObserver(() => {
     if (document.querySelector('${INTRO}')) window.__introSeen = true
   }).observe(document, { childList: true, subtree: true })
+})()`
+
+/**
+ * DIAG (flake 459, no assertion): what the page's main thread was doing. Long tasks and long animation
+ * frames (with the scripts that ran in them), and every gap of a 50 ms heartbeat over 250 ms, each
+ * stamped with performance.now() and the page's mount (the first attach of the overlay).
+ */
+const DIAG_SCRIPT = `(() => {
+  const d = window.__introDiag = { t0: performance.now(), long: [], loaf: [], gaps: [], vis: [] }
+  try { new PerformanceObserver((l) => { for (const e of l.getEntries()) d.long.push([Math.round(e.startTime), Math.round(e.duration)]) }).observe({ type: 'longtask', buffered: true }) } catch (e) { d.long.push(String(e)) }
+  try { new PerformanceObserver((l) => { for (const e of l.getEntries()) d.loaf.push({ at: Math.round(e.startTime), dur: Math.round(e.duration), block: Math.round(e.blockingDuration || 0), start: Math.round(e.renderStart || 0), scripts: (e.scripts || []).slice(0, 4).map((x) => ({ src: String(x.sourceURL || '').split('/').slice(-2).join('/'), fn: x.sourceFunctionName || x.invoker || '', dur: Math.round(x.duration), type: x.invokerType })) }) } }).observe({ type: 'long-animation-frame', buffered: true }) } catch (e) { d.loaf.push(String(e)) }
+  let last = performance.now()
+  setInterval(() => { const n = performance.now(); if (n - last > 250) d.gaps.push([Math.round(last), Math.round(n - last)]); last = n }, 50)
+  document.addEventListener('visibilitychange', () => d.vis.push([Math.round(performance.now()), document.visibilityState]))
+  d.vis.push([0, document.visibilityState])
 })()`
 
 interface IntroSpan { attachedAt: number | null; firstFrameAt: number | null; detachedAt: number | null }
@@ -457,8 +485,13 @@ test.describe('launch intro', () => {
   })
 
   test('typing during the intro lands in the terminal once', async () => {
+    const tStart = Date.now()
+    const tl: Array<[string, number]> = []
+    const mark = (what: string): void => { tl.push([what, Date.now() - tStart]) }
     const page = await launch('intro-typing')
+    mark('launched')
     await expect(page.locator(INTRO)).toBeAttached({ timeout: 15_000 })
+    mark('intro attached')
     // A terminal has to exist while the intro is up, and clicking the UI would end it. So open the
     // shell the way the app's own remote-open path does: the PTY through the real IPC, then the
     // event that puts it in the sidebar as an ordinary terminal.
@@ -468,24 +501,47 @@ test.describe('launch intro', () => {
       const res = await api.createTerminal(tid, shell, cwd)
       if (!res.success) throw new Error('could not create the terminal')
     }, { tid: id, shell: SHELL, cwd: os.homedir() })
+    mark('createTerminal returned')
     await app!.evaluate(({ BrowserWindow }, data) => {
       BrowserWindow.getAllWindows()[0].webContents.send('mcp:terminal-created', data)
     }, { id, name: 'intro-typing', shell: SHELL, cwd: os.homedir(), remote: true })
     const textarea = page.locator('.xterm-helper-textarea').first()
     await textarea.waitFor({ state: 'attached', timeout: 10_000 })
+    mark('textarea attached')
+    // DIAG: the terminal's lines every 100 ms from here, to say whether the keys beat the first prompt.
+    let sampling = true
+    let lastSeen = ''
+    const sampler = (async () => {
+      while (sampling) {
+        const l = await terminalLines(page, id).catch(() => null)
+        const now = l === null ? 'n/a' : JSON.stringify(l.filter((x) => x !== ''))
+        if (now !== lastSeen) { lastSeen = now; mark(`lines ${now.slice(0, 300)}`) }
+        await new Promise((r) => setTimeout(r, 100))
+      }
+    })()
     // Focus by script: neither a key nor a click, so the intro keeps playing.
     await textarea.focus()
     expect(await page.locator(INTRO).count(), 'the intro must still be up when the typing starts').toBe(1)
+    mark('typing')
     await page.keyboard.type('echo intro-ok')
     await page.keyboard.press('Enter')
+    mark('typed and Enter')
     // Focus never moved to the overlay.
     expect(await page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea'))).toBe(true)
-    await expect.poll(async () => {
-      const lines = await terminalLines(page, id)
-      return lines.filter((l) => l === 'intro-ok').length
-    }, { timeout: 20_000 }).toBe(1)
-    // And it stays one: not doubled by a late repeat.
-    await page.waitForTimeout(1000)
+    try {
+      await expect.poll(async () => {
+        const lines = await terminalLines(page, id)
+        return lines.filter((l) => l === 'intro-ok').length
+      }, { timeout: 20_000 }).toBe(1)
+      mark('output seen')
+      // And it stays one: not doubled by a late repeat.
+      await page.waitForTimeout(1000)
+    } finally {
+      sampling = false
+      await sampler
+      const gone = await page.locator(INTRO).count().catch(() => -1)
+      console.log(`intro typing DIAG: intro count now ${gone}; timeline ${JSON.stringify(tl)}`)
+    }
     const lines = await terminalLines(page, id)
     expect(typedOnceProblem(lines), lines.join('\n')).toBeNull()
     // The check itself: the Linux runner's typed-ahead transcript and a PowerShell one pass, and every
