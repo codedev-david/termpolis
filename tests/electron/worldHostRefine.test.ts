@@ -540,7 +540,36 @@ describe('the e2e typing stats (testHostDeps)', () => {
       await gate.turn() // the first turn of a spell starts its slice and returns at once
       expect(gate.stats().pulses).toBe(2)
       await new Promise((r) => setTimeout(r, 250))
-      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ pulses: 2, waits: 0, waitedMs: 0, workedMs: 0 })
+      const first = JSON.parse(readFileSync(file, 'utf8')) as { samples: number[][] }
+      expect(first).toMatchObject({ pulses: 2, waits: 0, waitedMs: 0, workedMs: 0 })
+      // OF-24 bar (b'): one sample per turn as it is called, [wall clock ms, work booked so far, time rested so far], so a
+      // compile's own work can be read off its window. A turn that books nothing still leaves a sample.
+      expect(first.samples).toHaveLength(1)
+      expect(first.samples[0].slice(1)).toEqual([0, 0])
+      expect(first.samples[0][0]).toBeGreaterThan(performance.timeOrigin)
+      // 250 ms went by since the last turn, an idle gap: this turn starts a new slice. The next one, after a slice of real
+      // work, books it: its sample, taken as it is called, carries the work (and the rest it owes is not yet taken).
+      gate.pulse()
+      await gate.turn()
+      const spin = performance.now() + 40
+      while (performance.now() < spin) { /* a slice of work the gate must book */ }
+      const calledAt = performance.timeOrigin + performance.now()
+      await gate.turn()
+      await new Promise((r) => setTimeout(r, 250))
+      const second = JSON.parse(readFileSync(file, 'utf8')) as { workedMs: number; waitedMs: number; samples: number[][] }
+      expect(second.workedMs).toBeGreaterThanOrEqual(40)
+      expect(second.samples).toHaveLength(3)
+      expect(second.samples[2][1]).toBe(second.workedMs) // booked when the turn is called, not when its rest ends
+      expect(second.samples[2][2]).toBe(0) // the rest it owes is not yet taken at that moment
+      expect(Math.abs(second.samples[2][0] - calledAt)).toBeLessThan(250)
+      expect(second.samples[2][0]).toBeGreaterThanOrEqual(second.samples[1][0])
+      expect(second.waitedMs).toBeGreaterThan(0) // and the rest was taken by the time the file was written
+      // The log is bounded: a test that turns more often than the cap keeps the first 20 000 samples and the totals go on counting.
+      const many = testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_TYPING_STATS: join(dir, 'many.json') }).typingGate!
+      many.pulse()
+      for (let i = 0; i < 20_050; i++) await many.turn()
+      await new Promise((r) => setTimeout(r, 250))
+      expect((JSON.parse(readFileSync(join(dir, 'many.json'), 'utf8')) as { samples: number[][] }).samples).toHaveLength(20_000)
       // A file that cannot be written (here a folder) loses its counters and never fails the gate.
       const lost = testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_TYPING_STATS: dir }).typingGate!
       lost.pulse()

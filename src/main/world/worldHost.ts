@@ -1943,6 +1943,9 @@ export function startWorldHost(port: ParentPortLike, deps?: WorldHostDeps): Worl
 // `process.parentPort` exists only inside a forked utilityProcess, so importing this module from
 // main or from the unit suite starts nothing.
 const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike }).parentPort
+/** The most gate turns the test stats file logs (a test runs far fewer). */
+const TYPING_SAMPLES_MAX = 20_000
+
 /**
  * e2e only: with NODE_ENV=test, TERMPOLIS_TEST_REFINE_DELAY_MS holds each post-pass that long before its first slice, so
  * a spec can start an answer or a tour before the regrouped world arrives (e2e/world-regroup.spec.ts). The real solver
@@ -1955,7 +1958,10 @@ const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike })
  *
  * TERMPOLIS_TEST_TYPING_STATS names a file the typing gate's counters (typingGate.ts stats(): pulses, rests, time rested,
  * work booked) are written to as one JSON object, about 100 ms after each pulse or turn, so the typing spec can hold the
- * gate's duty, workedMs / (workedMs + waitedMs), to its bound (OF-24 bar c'). The gate is the real one.
+ * gate's duty, workedMs / (workedMs + waitedMs), to its bound (OF-24 bar c'). The gate is the real one. The object also
+ * carries `samples`, one [wall clock ms (timeOrigin + now, the clock the page stamps with), work booked so far, time rested
+ * so far] per turn, taken as the turn is called (the gate books the slice's work then), so the spec can read the work booked
+ * inside each recompile's own window (OF-24 bar b'). At most TYPING_SAMPLES_MAX samples are kept; later turns are not logged.
  */
 export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
   if (env.NODE_ENV !== 'test') return {}
@@ -1983,11 +1989,12 @@ export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
   const statsFile = env.TERMPOLIS_TEST_TYPING_STATS
   if (statsFile) {
     const gate = createTypingGate()
+    const samples: [number, number, number][] = []
     let saving: ReturnType<typeof setTimeout> | null = null
     const save = (): void => {
       saving ??= setTimeout(() => {
         saving = null
-        void fsp.writeFile(statsFile, JSON.stringify(gate.stats())).catch(() => undefined)
+        void fsp.writeFile(statsFile, JSON.stringify({ ...gate.stats(), samples })).catch(() => undefined)
       }, 100)
     }
     deps.typingGate = {
@@ -1995,7 +2002,14 @@ export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
         gate.pulse()
         save()
       },
-      turn: () => gate.turn().finally(save),
+      turn: () => {
+        const turn = gate.turn() // books the slice's work now, before it rests
+        if (samples.length < TYPING_SAMPLES_MAX) {
+          const s = gate.stats()
+          samples.push([performance.timeOrigin + performance.now(), s.workedMs, s.waitedMs])
+        }
+        return turn.finally(save)
+      },
       stats: () => gate.stats(),
     }
   }

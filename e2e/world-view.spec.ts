@@ -37,6 +37,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { TYPING_ACTIVE_MS, TYPING_HOST_SHARE, TYPING_MAX_REST_MS, TYPING_MAX_STRETCH } from '../src/main/world/typingGate'
+import { compileChecks, type GateSample } from './helpers/typingGateStats'
 
 attachRendererLogOnFailure()
 
@@ -68,11 +69,11 @@ const LINE_KEYS = 20
 const MARGIN_COLS = 10
 /** OF-24 bar (c') (LEAD ruling 2026-12-11, replaces bar (c)): the typing gate's own duty while keys arrive,
  *  workedMs / (workedMs + waitedMs) from typingGate.stats(), is at most TYPING_HOST_SHARE plus this many points. Bar (c),
- *  the host's window-average CPU against its quiet CPU, was withdrawn: it contradicts bar (b) by construction (only the
+ *  the host's window-average CPU against its quiet CPU, was withdrawn: it contradicts the stretch bar by construction (only the
  *  host's part of the work stretches, so its CPU over the typed window falls as 1/(1 + 2f) while the window stretches
  *  by (1 + 2f)). The raw host CPU is still printed, and not asserted. */
 const DUTY_SHARE_NOISE_POINTS = 5
-/** The quiet recompiles run for the baseline of bar (b): its median, so one slow run cannot set the bound. */
+/** The quiet recompiles run for the old bar (b), kept as a printed line: the median of them, so one slow run cannot set it. */
 const QUIET_RUNS = 3
 /** How long the typing runs at most while the compiles run: a compile under typing rests between short slices, so it
  *  takes up to TYPING_MAX_STRETCH times its quiet time (typingGate.ts), and the deadline leaves room for that. */
@@ -558,7 +559,7 @@ test.describe.serial('Lumopolis in the real app', () => {
     })
 
     // The gate's counters before the load: work booked and rests taken while keys arrive count from here.
-    const gateStats = async (): Promise<{ pulses: number; waits: number; waitedMs: number; workedMs: number }> => {
+    const gateStats = async (): Promise<{ pulses: number; waits: number; waitedMs: number; workedMs: number; samples: GateSample[] }> => {
       for (let i = 0; i < 10; i++) {
         try {
           return JSON.parse(fs.readFileSync(typingStatsFile, 'utf8'))
@@ -566,7 +567,7 @@ test.describe.serial('Lumopolis in the real app', () => {
           await page.waitForTimeout(100) // not written yet, or caught mid-write
         }
       }
-      return { pulses: 0, waits: 0, waitedMs: 0, workedMs: 0 }
+      return { pulses: 0, waits: 0, waitedMs: 0, workedMs: 0, samples: [] }
     }
     await page.waitForTimeout(300) // the host's last write for the warm-up keys lands within 100 ms
     const gateBefore = await gateStats()
@@ -774,18 +775,25 @@ test.describe.serial('Lumopolis in the real app', () => {
     const duty = worked / (worked + waited)
     const dutyMax = TYPING_HOST_SHARE + DUTY_SHARE_NOISE_POINTS / 100
     const dutyLine = `typing gate duty: ${(100 * duty).toFixed(1)}% (worked ${worked.toFixed(0)} ms, rested ${waited.toFixed(0)} ms in ${gateAfter.waits - gateBefore.waits} rests, ${gateAfter.pulses - gateBefore.pulses} pulses); bound ${(100 * dutyMax).toFixed(1)}% (1/${TYPING_MAX_STRETCH} + ${DUTY_SHARE_NOISE_POINTS} points)`
-    // OF-24 bar (b) (LEAD ruling: 3x): no starvation. Every recompile under typing ends within TYPING_MAX_STRETCH times the
-    // quiet recompile (the median of QUIET_RUNS of them), plus the one rest, TYPING_MAX_REST_MS at most, the gate may add
-    // on the way out.
+    // OF-24 bar (b') (LEAD ruling after OF24C): no stretch past what the gate promises. Every recompile under typing takes
+    // at most TYPING_MAX_STRETCH times the gate work booked inside that same compile (its own window, from the host's
+    // per-turn samples), plus TYPING_MAX_REST_MS for the one rest and the hand-offs the gate does not hold. The compile is
+    // measured against its own work, not against another run's wall time: that wall varies by 10 to 30 percent run to run,
+    // and the gate's stretch is exactly 3x of the work it books, so the old bound (3x the median quiet recompile + 100 ms)
+    // missed 4 of 64 on OF24C with the gate within 3.00x in every one.
     const quietErr = quiets.find((q) => q.error !== null)
     expect(quietErr?.error ?? null, 'a quiet recompile failed').toBeNull()
     const quietRuns = quiets.map((q) => q.end - q.start)
     const quietMs = quietRuns.slice().sort((a, b) => a - b)[Math.floor(QUIET_RUNS / 2)]
-    const typedMs = r.runs.slice(1).map((w) => w.end - w.start)
-    const stretchLine = `recompiles under typing [${typedMs.map((m) => m.toFixed(0)).join(', ')}] ms, quiet [${quietRuns.map((m) => m.toFixed(0)).join(', ')}] ms median ${quietMs.toFixed(0)} ms, worst ${(Math.max(...typedMs) / quietMs).toFixed(1)}x (bound ${TYPING_MAX_STRETCH}x + ${TYPING_MAX_REST_MS} ms)`
-    console.log(`[typing while compiling, OF-24] ${hostLine}; ${dutyLine}; ${stretchLine}`)
-    expect(typedMs.length, `no recompile ran under typing: ${stretchLine}`).toBeGreaterThan(0)
-    expect(Math.max(...typedMs), stretchLine).toBeLessThanOrEqual(TYPING_MAX_STRETCH * quietMs + TYPING_MAX_REST_MS)
+    const typedRuns = r.runs.slice(1)
+    const typedMs = typedRuns.map((w) => w.end - w.start)
+    const checks = compileChecks(typedRuns, gateAfter.samples, origin, TYPING_MAX_STRETCH, TYPING_MAX_REST_MS)
+    const checkLine = `per recompile under typing (wall, booked work, limit ${TYPING_MAX_STRETCH}x work + ${TYPING_MAX_REST_MS} ms): ${checks.map((c) => `${c.wallMs.toFixed(0)}/${c.workedMs.toFixed(0)}/${c.limitMs.toFixed(0)}${c.ok ? '' : ' OVER'}`).join(', ')}; ${gateAfter.samples.length} gate samples`
+    // The old bar (b), printed for every execution, not asserted: the worst typed recompile against the median quiet one.
+    const stretchLine = `old bar b, not asserted: recompiles under typing [${typedMs.map((m) => m.toFixed(0)).join(', ')}] ms, quiet [${quietRuns.map((m) => m.toFixed(0)).join(', ')}] ms median ${quietMs.toFixed(0)} ms, worst ${(Math.max(...typedMs) / quietMs).toFixed(1)}x of it (3x + ${TYPING_MAX_REST_MS} ms)`
+    console.log(`[typing while compiling, OF-24] ${hostLine}; ${dutyLine}; ${checkLine}; ${stretchLine}`)
+    expect(typedMs.length, `no recompile ran under typing: ${checkLine}`).toBeGreaterThan(0)
+    expect(checks.filter((c) => !c.ok), checkLine).toEqual([])
     expect(worked + waited, `the typing gate booked no work while keys arrived (pulses did not reach the host, or it ran no turn): ${dutyLine}`).toBeGreaterThan(0)
     expect(duty, dutyLine).toBeLessThanOrEqual(dutyMax)
   })
