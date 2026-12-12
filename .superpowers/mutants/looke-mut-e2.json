@@ -1,0 +1,110 @@
+[
+ {
+  "id": "lines-no-grow",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "'#include <begin_vertex>\\n  transformed.y *= holoGrow(uArrive, aArrive);'",
+  "replace": "'#include <begin_vertex>'",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "stage-arrive-not-set",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "if (discMat) discMat.uniforms.uDraw.value = disc",
+  "replace": "if (discMat) discMat.uniforms.uDraw.value = 1",
+  "tests": [
+   "tests/renderer/world/themes.stage.test.ts",
+   "-t",
+   "asked after the disc is built"
+  ]
+ },
+ {
+  "id": "asked-kept-after-finish",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "arrivalAsked = false // asked for and not yet started",
+  "replace": "void 0 // asked for and not yet started",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "before the first world finishes"
+  ]
+ },
+ {
+  "id": "frame-end-late",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (t >= ARRIVAL.end) {\n      endArrival()",
+  "replace": "if (t >= ARRIVAL.end + 0.5) {\n      endArrival()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "the frame loop ends it"
+  ]
+ },
+ {
+  "id": "clock-unclamped",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "hologram.uniforms.uArrive.value = Math.min(t, ARRIVAL.end)",
+  "replace": "hologram.uniforms.uArrive.value = t",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "after the arrival"
+  ]
+ },
+ {
+  "id": "finish-no-wake",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    showArrival(ARRIVAL.end)\n    wake()\n",
+  "replace": "    showArrival(ARRIVAL.end)\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "wakes the loop"
+  ]
+ },
+ {
+  "id": "districts-all-at-once",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "districtArrive(i, model.districts.length)",
+  "replace": "districtArrive(0, model.districts.length)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "each district starts its own growth"
+  ]
+ },
+ {
+  "id": "view-no-arrival",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "      arrival: true,\n",
+  "replace": "      arrival: false,\n",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "-t",
+   "mounts viewer and loads doc"
+  ]
+ },
+ {
+  "id": "control-themes-comment",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "/** The arrival's ease, the smoothstep cubic",
+  "replace": "/** The arrival's ease: the smoothstep cubic",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ],
+  "expect": "survive"
+ },
+ {
+  "id": "control-renderer-comment",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "// any key finishes the arrival",
+  "replace": "// a key finishes the arrival",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ],
+  "expect": "survive"
+ }
+]
