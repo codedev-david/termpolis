@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compileChecks, compileSplits, unbookedMisses, workedAt, workedBetween, type CompileSplit, type GateSample, type HostEvent } from '../../e2e/helpers/typingGateStats'
+import { compileChecks, compileSplits, idleGapChecks, unbookedMisses, workedAt, workedBetween, type CompileSplit, type GateSample, type HostEvent } from '../../e2e/helpers/typingGateStats'
 
 // OF-24 bar (b'): a typed compile's wall time against the gate work booked inside that same compile.
 const S: GateSample[] = [
@@ -131,5 +131,41 @@ describe('bar b-second: unbooked host time per compile (OF-24)', () => {
   })
   it('does not count an idle slice against the allowance (it is reported on its own)', () => {
     expect(unbookedMisses([split({ spanUnbookedMs: 400, idleLostMs: 390, idleSlices: 1, residualMs: 10 })], 18)).toEqual([])
+  })
+})
+
+describe('the idle-gap check (OF-24 forced-gap diagnostic)', () => {
+  // two compiles: the first's last turn at 1100 (rest 20 ms after it), then a forced gap, the second's call in at 1500
+  const samples: GateSample[] = [
+    [1000, 0, 0],
+    [1100, 40, 0],
+    [1520, 40, 20],
+    [1540, 60, 20],
+  ]
+  const events: HostEvent[] = [
+    [990, 'in', 1, 'compile'],
+    [1150, 'out', 1],
+    [1500, 'in', 2, 'relayout'],
+    [1600, 'out', 2],
+  ]
+
+  it('reads the gate gap less the rest taken, the work booked at the first turn and the age of the last key', () => {
+    const [c] = idleGapChecks([{ start: 450 }], samples, events, 1000, [100, 480, 600], 200, 300)
+    expect(c).toEqual({ gapMs: 400, bookedMs: 0, keyAgoMs: 40, exercised: true })
+  })
+
+  it('is not exercised when the gap is short of the edge, the last key is old, or no key came before', () => {
+    expect(idleGapChecks([{ start: 450 }], samples, events, 1000, [480], 401, 300)[0].exercised).toBe(false)
+    expect(idleGapChecks([{ start: 450 }], samples, events, 1000, [100], 200, 300)[0]).toMatchObject({ keyAgoMs: 420, exercised: false })
+    expect(idleGapChecks([{ start: 450 }], samples, events, 1000, [600], 200, 300)[0]).toMatchObject({ keyAgoMs: null, exercised: false })
+  })
+
+  it('reports work booked across the gap, and nulls when no call, no sample, or no sample before the first turn is found', () => {
+    const booked: GateSample[] = [[1000, 0, 0], [1100, 40, 0], [1520, 440, 20]]
+    expect(idleGapChecks([{ start: 450 }], booked, events, 1000, [480], 200, 300)[0].bookedMs).toBe(400)
+    const none = { gapMs: null, bookedMs: null, keyAgoMs: null, exercised: false }
+    expect(idleGapChecks([{ start: 700 }], samples, events, 1000, [480], 200, 300)[0]).toEqual(none)
+    expect(idleGapChecks([{ start: 450 }], [[1000, 0, 0]], events, 1000, [480], 200, 300)[0]).toEqual(none)
+    expect(idleGapChecks([{ start: -20 }], samples, events, 1000, [480], 200, 300)[0]).toEqual(none)
   })
 })

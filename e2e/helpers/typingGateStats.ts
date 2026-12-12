@@ -180,3 +180,40 @@ export function unbookedMisses(splits: readonly CompileSplit[], allowanceMs: num
   })
   return out
 }
+
+// OF-24 idle-gap diagnostic (LEAD 12-12): the spec waits a forced gap between one recompile under typing and the next while
+// keys go on arriving, so the gate's first turn in the next compile comes TYPING_IDLE_GAP_MS or more after its last one. The
+// gate must book none of that gap as work (typingGate.ts: the idle branch starts a new slice and returns before booking).
+
+export interface IdleGapCheck {
+  /** the gate's own gap before the compile's first turn: time since the turn before it, less the rest that turn took */
+  gapMs: number | null
+  /** work the gate booked at that first turn (its sample minus the one before); 0 when the gap was taken as idle */
+  bookedMs: number | null
+  /** how long before that first turn the last key went down; null with no key before it */
+  keyAgoMs: number | null
+  /** the gap is past the idle edge by minGapMs and a key was recent enough that the gate was still in its typing spell */
+  exercised: boolean
+}
+
+/**
+ * Per compile (start on the page's clock, `origin` its timeOrigin): the first gate sample after the first call to reach the
+ * host from that start, against the sample before it. keysDown are the page's keydown stamps. A compile whose first turn cannot
+ * be found (no call, no sample, or no sample before it) has nulls and is not exercised.
+ */
+export function idleGapChecks(runs: readonly { start: number }[], samples: readonly GateSample[], events: readonly HostEvent[], origin: number, keysDown: readonly number[], minGapMs: number, maxKeyAgoMs: number): IdleGapCheck[] {
+  return runs.map((r) => {
+    const from = origin + r.start
+    const callIn = events.find((e) => e[1] === 'in' && e[0] >= from)?.[0]
+    const i = callIn === undefined ? -1 : samples.findIndex((s) => s[0] >= callIn)
+    if (i < 1) return { gapMs: null, bookedMs: null, keyAgoMs: null, exercised: false }
+    const first = samples[i]
+    const prev = samples[i - 1]
+    const gapMs = first[0] - prev[0] - (first[2] - prev[2])
+    const bookedMs = first[1] - prev[1]
+    let lastKey: number | null = null
+    for (const d of keysDown) if (origin + d <= first[0] && (lastKey === null || d > lastKey)) lastKey = d
+    const keyAgoMs = lastKey === null ? null : first[0] - (origin + lastKey)
+    return { gapMs, bookedMs, keyAgoMs, exercised: gapMs >= minGapMs && keyAgoMs !== null && keyAgoMs <= maxKeyAgoMs }
+  })
+}
