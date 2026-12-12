@@ -1,4 +1,12 @@
 /**
+ * OF25-WINTRACE2 (diag, never lands; DSN 12-12): OF25-WINTRACE's head with wider trace categories (invalidation tracking,
+ * toplevel, async, frame, fonts) and a TRACELONG v2 line: for each renderer main-thread task of 30 ms or more, the args of
+ * every event inside it (layout roots and node counts, style-recalc element counts, resource/font loads, the function calls
+ * with script and line) and, from the 400 ms before it, the style and layout invalidations that led to it (node names,
+ * reasons, selectors) and the tasks that ran. Two FACTS lines (at the start of the typing and after it): the DOM terminals'
+ * rows, spans and text, the font stack, the page's font faces and whether the code-graph banner is on the page. All reads
+ * happen outside the typing window. Same OF25-MAINFB assertions and bars. Below, the OF25-WINTRACE note:
+ *
  * OF25-WINTRACE (diag, never lands; DSN 12-12): OF25-MAINFB's head plus an Electron contentTracing recording over the typing,
  * started and stopped from the spec through app.evaluate (narrow categories: devtools.timeline, v8.execute, blink,
  * disabled-by-default-devtools.timeline). No app code, nothing in the page, no V8 inspector or CPU profiler on main. The
@@ -192,10 +200,26 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
   // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the text up to the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
+  // OF25-WINTRACE2: what the page holds, read outside the typing (a few DOM reads, no observer, nothing kept running).
+  const readFacts = (): Promise<Record<string, unknown>> => page.evaluate(() => {
+    const all = (s: string): Element[] => Array.from(document.querySelectorAll(s))
+    const x = all('.xterm')
+    const faces: string[] = []
+    document.fonts.forEach((f) => { faces.push(`${f.family}|${f.weight}|${f.status}`) })
+    const box = (e: Element | undefined): number[] | null => (e instanceof HTMLElement ? [e.offsetWidth, e.offsetHeight] : null)
+    return {
+      v: 1, at: Math.round(performance.now()), xterm: x.length, rowDivs: all('.xterm-rows > div').length, spans: all('.xterm-rows span').length,
+      chars: all('.xterm-rows').reduce((n, e) => n + (e.textContent?.length ?? 0), 0), box: box(x[0]),
+      ff: x[0] ? getComputedStyle(x[0]).fontFamily : null, fs: x[0] ? getComputedStyle(x[0]).fontSize : null,
+      codeGraphBanner: (document.body.textContent ?? '').includes('Code graph:'), faces: faces.slice(0, 24), hosts: all('.xterm-screen').length,
+      canvases: all('.xterm canvas').length,
+    }
+  })
+  console.log('[typing while the probe is pending] FACTS-START ' + JSON.stringify(await readFacts()))
   // OF25-WINTRACE: record the browser's own timeline over the typing (started from here, stopped after the dump).
   const tracePath = path.join(os.tmpdir(), `tp-wintrace-${process.pid}-${Date.now()}.json`)
   await app.evaluate(async ({ contentTracing }) => {
-    await contentTracing.startRecording({ included_categories: ['devtools.timeline', 'v8.execute', 'blink', 'disabled-by-default-devtools.timeline'], excluded_categories: [] })
+    await contentTracing.startRecording({ included_categories: ['devtools.timeline', 'v8.execute', 'blink', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.invalidationTracking', 'disabled-by-default-devtools.timeline.frame', 'devtools.timeline.async', 'blink.user_timing', 'toplevel', 'fonts'], excluded_categories: [] })
   })
   await page.evaluate((win32) => {
     const w = window as unknown as EchoWin
@@ -270,43 +294,76 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   })
   await keyDump('done')
   {
-    // OF25-WINTRACE: stop the recording, find the renderer main thread (the one that dispatches the keydowns), and log the events
-    // of 30 ms or more on it with what ran inside each (timer fires, function calls with their script and line, layouts,
-    // style recalcs), as ms after the first keydown dispatch. One TRACELONG line; the trace itself is attached gzipped.
-    type Ev = { name?: string; ph?: string; ts?: number; dur?: number; pid?: number; tid?: number; cat?: string; args?: { data?: Record<string, unknown> } & Record<string, unknown> }
+    // OF25-WINTRACE2: stop the recording, find the renderer main thread (the one that dispatches the keydowns), and log, for each
+    // task of 30 ms or more on it (not inside another one), the args of what ran inside it and the invalidations and tasks of the
+    // 400 ms before it, as ms after the first keydown dispatch. One TRACELONG line (v2); the trace itself is attached gzipped.
+    type Ev = { name?: string; ph?: string; ts?: number; dur?: number; pid?: number; tid?: number; cat?: string; args?: Record<string, unknown> }
     let line: unknown
     try {
       const file = await app.evaluate(async ({ contentTracing }, out) => await contentTracing.stopRecording(out), tracePath)
       const raw = fs.readFileSync(file, 'utf8')
       const parsed = JSON.parse(raw) as Ev[] | { traceEvents: Ev[] }
       const evs = (Array.isArray(parsed) ? parsed : parsed.traceEvents).filter((e) => typeof e.ts === 'number')
-      const keyd = evs.filter((e) => e.name === 'EventDispatch' && e.args?.data?.type === 'keydown' && e.dur !== undefined)
+      const keyd = evs.filter((e) => e.name === 'EventDispatch' && (e.args?.data as Record<string, unknown> | undefined)?.type === 'keydown' && e.dur !== undefined)
       const rend = keyd[0]
-      if (!rend) line = { v: 1, error: 'no keydown EventDispatch in the trace', events: evs.length, names: [...new Set(evs.map((e) => e.name))].slice(0, 40) }
+      if (!rend) line = { v: 2, error: 'no keydown EventDispatch in the trace', events: evs.length, names: [...new Set(evs.map((e) => e.name))].slice(0, 40) }
       else {
         const t0 = rend.ts as number
-        const mine = evs.filter((e) => e.pid === rend.pid && e.tid === rend.tid && e.ph === 'X' && e.dur !== undefined)
+        const thread = evs.filter((e) => e.pid === rend.pid && e.tid === rend.tid)
+        const mine = thread.filter((e) => e.ph === 'X' && e.dur !== undefined)
         const ms = (us: number): number => Math.round(us / 100) / 10
-        const brief = (e: Ev): Record<string, unknown> => {
-          const d = e.args?.data ?? {}
-          return { n: e.name, at: ms((e.ts as number) - t0), ms: ms(e.dur as number), fn: d.functionName, url: typeof d.url === 'string' ? d.url.replace(/^.*\//, '') : undefined, line: d.lineNumber, col: d.columnNumber, timer: d.timerId, type: d.type, nodes: d.dirtyObjects ?? d.elementCount }
+        const clip = (v: unknown, n: number): string | undefined => {
+          if (v === undefined) return undefined
+          const s = typeof v === 'string' ? v : JSON.stringify(v)
+          return s.length > n ? s.slice(0, n) + '~' : s
         }
-        const big = mine.filter((e) => (e.dur as number) >= 30_000 && (e.ts as number) >= t0 - 200_000)
+        const row = (e: Ev, n = 240): Record<string, unknown> => ({ n: e.name, at: ms((e.ts as number) - t0), ms: e.dur === undefined ? undefined : ms(e.dur), a: clip(e.args, n) })
+        const isInval = (e: Ev): boolean => /Invalidation|ScheduleStyle/.test(e.name ?? '')
+        const wanted = /^(Layout|UpdateLayoutTree|Resource.*|.*Font.*|FunctionCall|TimerFire|TimerInstall|FireAnimationFrame|RunMicrotasks|EvaluateScript|ParseHTML|HitTest|ResizeObserver.*|IntersectionObserver.*|UpdateLayer.*|ScheduleStyleRecalculation|StyleRecalcInvalidationTracking|LayoutShift|Paint|PrePaint)$/
+        const bigAll = mine.filter((e) => (e.dur as number) >= 30_000 && (e.ts as number) >= t0 - 200_000)
+        const big = bigAll.filter((e) => !bigAll.some((o) => o !== e && (o.ts as number) <= (e.ts as number) && (o.ts as number) + (o.dur as number) >= (e.ts as number) + (e.dur as number) && ((o.dur as number) > (e.dur as number) || (o.ts as number) < (e.ts as number))))
         const parts = big.map((e) => {
-          const end = (e.ts as number) + (e.dur as number)
-          const inside = mine.filter((c) => c !== e && (c.ts as number) >= (e.ts as number) && (c.ts as number) + (c.dur as number) <= end && (c.dur as number) >= 5_000)
-          return { ...brief(e), inside: inside.sort((a, b) => (a.ts as number) - (b.ts as number)).slice(0, 14).map(brief) }
+          const s = e.ts as number
+          const end = s + (e.dur as number)
+          const inside = thread.filter((c) => c !== e && (c.ts as number) >= s && (c.ts as number) <= end && (c.ph !== 'X' || (c.ts as number) + (c.dur as number) <= end + 1))
+            .filter((c) => (c.dur !== undefined && c.dur >= 1_000) || wanted.test(c.name ?? '') || isInval(c))
+          const before = thread.filter((c) => (c.ts as number) >= s - 400_000 && (c.ts as number) < s)
+          const seen = new Map<string, { n: string; k: string; c: number }>()
+          for (const c of [...before, ...inside].filter(isInval)) {
+            const d = (c.args?.data ?? {}) as Record<string, unknown>
+            const k = [d.nodeName, d.reason, d.selector ?? d.extraData ?? d.invalidationList ?? ''].map((v) => clip(v, 90) ?? '').join('|')
+            const key = (c.name ?? '') + '|' + k
+            const have = seen.get(key)
+            if (have) have.c++
+            else seen.set(key, { n: c.name ?? '', k, c: 1 })
+          }
+          const tasks = before.filter((c) => c.name === 'RunTask' && c.ph === 'X' && (c.dur as number) >= 2_000).slice(-12).map((c) => {
+            const kids: Record<string, number> = {}
+            for (const k of before.filter((q) => q !== c && q.ph === 'X' && (q.ts as number) >= (c.ts as number) && (q.ts as number) + (q.dur as number) <= (c.ts as number) + (c.dur as number) && (q.dur as number) >= 1_000)) kids[k.name ?? '?'] = (kids[k.name ?? '?'] ?? 0) + 1
+            return { at: ms((c.ts as number) - t0), ms: ms(c.dur as number), kids: Object.entries(kids).sort((a, b2) => b2[1] - a[1]).slice(0, 4) }
+          })
+          return {
+            ...row(e, 160),
+            inside: inside.sort((a, b2) => (a.ts as number) - (b2.ts as number)).slice(0, 70).map((c) => row(c)),
+            invalidations: Array.from(seen.values()).sort((a, b2) => b2.c - a.c).slice(0, 30),
+            tasksBefore: tasks,
+          }
         })
         const counts: Record<string, number> = {}
         for (const e of mine) counts[e.name ?? '?'] = (counts[e.name ?? '?'] ?? 0) + 1
-        line = { v: 1, events: evs.length, onThread: mine.length, firstKeydownTs: t0, spanMs: ms(Math.max(...mine.map((e) => (e.ts as number) + (e.dur as number))) - t0), nBig: parts.length, big: parts, names: Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 16) }
+        const fontish = thread.filter((e) => /font/i.test(e.name ?? '') || /font/i.test(e.cat ?? '')).slice(0, 20).map((e) => row(e, 160))
+        line = {
+          v: 2, events: evs.length, onThread: mine.length, firstKeydownTs: t0, spanMs: ms(Math.max(...mine.map((e) => (e.ts as number) + (e.dur as number))) - t0),
+          nBig: parts.length, big: parts, fontish, names: Object.entries(counts).sort((a, b2) => b2[1] - a[1]).slice(0, 14),
+        }
       }
       await test.info().attach('timeline.json.gz', { body: zlib.gzipSync(raw), contentType: 'application/gzip' })
       fs.rmSync(file, { force: true })
     } catch (err) {
-      line = { v: 1, error: String((err as Error)?.message ?? err).slice(0, 300) }
+      line = { v: 2, error: String((err as Error)?.message ?? err).slice(0, 300) }
     }
     console.log('[typing while the probe is pending] TRACELONG ' + JSON.stringify(line))
+    console.log('[typing while the probe is pending] FACTS-END ' + JSON.stringify(await readFacts()))
   }
   await page.keyboard.press('Enter')
   if (home) {
