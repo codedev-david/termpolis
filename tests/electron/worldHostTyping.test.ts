@@ -132,4 +132,20 @@ describe('world host typing pulse (OF-24)', () => {
     await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap('/repo'), HEAD] })
     expect(h.out.find((m) => m.kind === 'result')).toMatchObject({ ok: true })
   })
+
+  it('hostTrace (e2e diagnostic) hears each call arrive with its fn, and each result posted, a failed one too', async () => {
+    const trace: [string, number, string | undefined][] = []
+    const h = harness({ hostTrace: (ev, id, fn) => void trace.push([ev, id, fn]) })
+    await h.send({ kind: 'typing' }) // not a call
+    await h.send({ kind: 'call', id: 1, fn: 'compile', args: [] }) // before init: answers an error
+    await h.send({ kind: 'init', userDataPath: dir, labelling: false })
+    await h.send({ kind: 'call', id: 2, fn: 'nope', args: [] })
+    await h.send({ kind: 'call', id: 3, fn: 'compile', args: ['k1', snap('/repo'), HEAD] })
+    expect(trace).toEqual([
+      ['in', 1, 'compile'], ['out', 1, undefined],
+      ['in', 2, 'nope'], ['out', 2, undefined],
+      ['in', 3, 'compile'], ['out', 3, undefined],
+    ])
+    expect(h.out.filter((m) => m.kind === 'result')).toHaveLength(3)
+  })
 })

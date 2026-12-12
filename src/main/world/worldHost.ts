@@ -533,6 +533,8 @@ export interface WorldHostDeps {
   refineDelay?: () => Promise<void>
   /** OF-24: the gate main's typing pulses feed (default: createTypingGate()). */
   typingGate?: TypingGate
+  /** e2e only (see testHostDeps): told when a call arrives ('in', with its fn) and when its result is posted ('out'). */
+  hostTrace?: (ev: 'in' | 'out', id: number, fn?: string) => void
 }
 
 /**
@@ -704,7 +706,14 @@ interface HostState {
   carried: Map<string, string[]>
 }
 
-export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: WorldHostDeps = {}): WorldHost {
+export function createWorldHost(send: (msg: WorldHostResponse) => void, deps: WorldHostDeps = {}): WorldHost {
+  const trace = deps.hostTrace
+  const post = trace
+    ? (m: WorldHostResponse): void => {
+        if (m.kind === 'result') trace('out', m.id)
+        send(m)
+      }
+    : send
   const plain = deps.compile
   const staged = deps.compileStaged ?? compileWorldStaged
   const compile = async (input: StagedInput, d: CompileDeps): Promise<{ doc: WorldDoc; cache: StageCache | null }> =>
@@ -1897,6 +1906,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         return
       }
       if (msg.kind !== 'call') return
+      trace?.('in', msg.id, String(msg.fn))
       if (!state) return fail(msg.id, `worldHost: not initialised (fn "${String(msg.fn)}")`)
       const table = handlers(state)
       const handler = Object.hasOwn(table, msg.fn) ? table[msg.fn] : undefined
@@ -1945,6 +1955,8 @@ export function startWorldHost(port: ParentPortLike, deps?: WorldHostDeps): Worl
 const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike }).parentPort
 /** The most gate turns the test stats file logs (a test runs far fewer). */
 const TYPING_SAMPLES_MAX = 20_000
+/** The most call arrivals and result posts the test stats file logs. */
+const HOST_EVENTS_MAX = 2000
 
 /**
  * e2e only: with NODE_ENV=test, TERMPOLIS_TEST_REFINE_DELAY_MS holds each post-pass that long before its first slice, so
@@ -1962,6 +1974,10 @@ const TYPING_SAMPLES_MAX = 20_000
  * carries `samples`, one [wall clock ms (timeOrigin + now, the clock the page stamps with), work booked so far, time rested
  * so far] per turn, taken as the turn is called (the gate books the slice's work then), so the spec can read the work booked
  * inside each recompile's own window (OF-24 bar b'). At most TYPING_SAMPLES_MAX samples are kept; later turns are not logged.
+ * It also carries `events`, [wall clock ms, 'in', call id, fn] as each call reaches the host and [wall clock ms, 'out',
+ * call id] as its result is posted (at most HOST_EVENTS_MAX), so the spec can split each recompile's time into what the
+ * page waited on outside the host (main, the IPC hops), what the host did before its first and after its last gate turn,
+ * and what lies between turns (OF-24 diagnostic: where the time the gate does not book goes).
  */
 export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
   if (env.NODE_ENV !== 'test') return {}
@@ -1990,11 +2006,12 @@ export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
   if (statsFile) {
     const gate = createTypingGate()
     const samples: [number, number, number][] = []
+    const events: ([number, 'in', number, string] | [number, 'out', number])[] = []
     let saving: ReturnType<typeof setTimeout> | null = null
     const save = (): void => {
       saving ??= setTimeout(() => {
         saving = null
-        void fsp.writeFile(statsFile, JSON.stringify({ ...gate.stats(), samples })).catch(() => undefined)
+        void fsp.writeFile(statsFile, JSON.stringify({ ...gate.stats(), samples, events })).catch(() => undefined)
       }, 100)
     }
     deps.typingGate = {
@@ -2011,6 +2028,13 @@ export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
         return turn.finally(save)
       },
       stats: () => gate.stats(),
+    }
+    deps.hostTrace = (ev, id, fn) => {
+      if (events.length < HOST_EVENTS_MAX) {
+        const t = performance.timeOrigin + performance.now()
+        events.push(ev === 'in' ? [t, 'in', id, fn ?? ''] : [t, 'out', id])
+      }
+      save()
     }
   }
   return deps

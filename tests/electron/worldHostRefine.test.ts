@@ -570,6 +570,21 @@ describe('the e2e typing stats (testHostDeps)', () => {
       for (let i = 0; i < 20_050; i++) await many.turn()
       await new Promise((r) => setTimeout(r, 250))
       expect((JSON.parse(readFileSync(join(dir, 'many.json'), 'utf8')) as { samples: number[][] }).samples).toHaveLength(20_000)
+      // OF-24 diagnostic: the same file lists the calls the host served, [wall clock ms, 'in', id, fn] and [wall clock ms, 'out', id],
+      // bounded like the samples. Only a stats file turns it on.
+      expect(testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_REFINE_DELAY_MS: '5' }).hostTrace).toBeUndefined()
+      const traced = testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_TYPING_STATS: join(dir, 'events.json') }).hostTrace!
+      traced('in', 4, 'relayout')
+      traced('out', 4)
+      traced('in', 5) // no fn named
+      await new Promise((r) => setTimeout(r, 250))
+      const ev = (JSON.parse(readFileSync(join(dir, 'events.json'), 'utf8')) as { events: [number, string, number, string?][] }).events
+      expect(ev.map((e) => e.slice(1))).toEqual([['in', 4, 'relayout'], ['out', 4], ['in', 5, '']])
+      expect(ev[0][0]).toBeGreaterThan(performance.timeOrigin)
+      expect(ev[1][0]).toBeGreaterThanOrEqual(ev[0][0])
+      for (let i = 0; i < 2100; i++) traced('in', i, 'x')
+      await new Promise((r) => setTimeout(r, 250))
+      expect((JSON.parse(readFileSync(join(dir, 'events.json'), 'utf8')) as { events: unknown[] }).events).toHaveLength(2000)
       // A file that cannot be written (here a folder) loses its counters and never fails the gate.
       const lost = testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_TYPING_STATS: dir }).typingGate!
       lost.pulse()

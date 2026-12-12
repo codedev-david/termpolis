@@ -37,7 +37,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { TYPING_ACTIVE_MS, TYPING_HOST_SHARE, TYPING_MAX_REST_MS, TYPING_MAX_STRETCH } from '../src/main/world/typingGate'
-import { compileChecks, type GateSample } from './helpers/typingGateStats'
+import { compileChecks, compileSplits, type GateSample, type HostEvent } from './helpers/typingGateStats'
 
 attachRendererLogOnFailure()
 
@@ -559,7 +559,7 @@ test.describe.serial('Lumopolis in the real app', () => {
     })
 
     // The gate's counters before the load: work booked and rests taken while keys arrive count from here.
-    const gateStats = async (): Promise<{ pulses: number; waits: number; waitedMs: number; workedMs: number; samples: GateSample[] }> => {
+    const gateStats = async (): Promise<{ pulses: number; waits: number; waitedMs: number; workedMs: number; samples: GateSample[]; events: HostEvent[] }> => {
       for (let i = 0; i < 10; i++) {
         try {
           return JSON.parse(fs.readFileSync(typingStatsFile, 'utf8'))
@@ -567,7 +567,7 @@ test.describe.serial('Lumopolis in the real app', () => {
           await page.waitForTimeout(100) // not written yet, or caught mid-write
         }
       }
-      return { pulses: 0, waits: 0, waitedMs: 0, workedMs: 0, samples: [] }
+      return { pulses: 0, waits: 0, waitedMs: 0, workedMs: 0, samples: [], events: [] }
     }
     await page.waitForTimeout(300) // the host's last write for the warm-up keys lands within 100 ms
     const gateBefore = await gateStats()
@@ -792,6 +792,13 @@ test.describe.serial('Lumopolis in the real app', () => {
     // The old bar (b), printed for every execution, not asserted: the worst typed recompile against the median quiet one.
     const stretchLine = `old bar b, not asserted: recompiles under typing [${typedMs.map((m) => m.toFixed(0)).join(', ')}] ms, quiet [${quietRuns.map((m) => m.toFixed(0)).join(', ')}] ms median ${quietMs.toFixed(0)} ms, worst ${(Math.max(...typedMs) / quietMs).toFixed(1)}x of it (3x + ${TYPING_MAX_REST_MS} ms)`
     console.log(`[typing while compiling, OF-24] ${hostLine}; ${dutyLine}; ${checkLine}; ${stretchLine}`)
+    // OF-24 diagnostic, printed and never asserted: where each recompile's time outside the gate's booked work goes. Per
+    // recompile: wall | outside the host (main and the IPC hops: wall minus the host's in-to-out; head+tail, a negative one is
+    // clock skew) | host before its first gate turn / after its last | between first and last turn: span, booked work, rest,
+    // unbooked, of which slices after an idle gap (count:ms) and the residual (short slices, hand-offs).
+    const splits = compileSplits(typedRuns, gateAfter.samples, gateAfter.events, origin)
+    const f = (n: number | null): string => (n === null ? '-' : n.toFixed(0))
+    console.log(`[typing while compiling, OF-24 split] ${splits.map((c, i) => `#${i + 1} wall ${f(c.wallMs)} | outside ${f(c.outsideMs)} (head ${f(c.headMs)}, tail ${f(c.tailMs)}) | host ${f(c.hostMs)}: pre ${f(c.preTurnMs)}, post ${f(c.postTurnMs)}, span ${f(c.spanMs)} = work ${f(c.workedMs)} + rest ${f(c.restedMs)} + unbooked ${f(c.spanUnbookedMs)} (idle ${c.idleSlices}:${f(c.idleLostMs)}, residual ${f(c.residualMs)}) in ${c.turns} turns`).join('; ')}`)
     expect(typedMs.length, `no recompile ran under typing: ${checkLine}`).toBeGreaterThan(0)
     expect(checks.filter((c) => !c.ok), checkLine).toEqual([])
     expect(worked + waited, `the typing gate booked no work while keys arrived (pulses did not reach the host, or it ran no turn): ${dutyLine}`).toBeGreaterThan(0)
