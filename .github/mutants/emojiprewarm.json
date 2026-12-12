@@ -1,0 +1,14 @@
+[
+  { "id": "app-call-removed", "file": "src/renderer/src/App.tsx",
+    "find": "useEffect(() => scheduleEmojiPrewarm(), [])", "replace": "useEffect(() => () => {}, [])",
+    "tests": ["tests/components/AppEmojiPrewarm.test.tsx"] },
+  { "id": "app-cleanup-dropped", "file": "src/renderer/src/App.tsx",
+    "find": "useEffect(() => scheduleEmojiPrewarm(), [])", "replace": "useEffect(() => { scheduleEmojiPrewarm() }, [])",
+    "tests": ["tests/components/AppEmojiPrewarm.test.tsx"] },
+  { "id": "helper-no-layout-read", "file": "src/renderer/src/lib/emojiPrewarm.ts",
+    "find": "void holder.offsetWidth", "replace": "void holder.id",
+    "tests": ["tests/lib/emojiPrewarm.test.ts"] },
+  { "id": "helper-not-once", "file": "src/renderer/src/lib/emojiPrewarm.ts",
+    "find": "if (done ||", "replace": "if (false ||",
+    "tests": ["tests/lib/emojiPrewarm.test.ts"] }
+]
