@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compileChecks, compileSplits, workedAt, workedBetween, type GateSample, type HostEvent } from '../../e2e/helpers/typingGateStats'
+import { compileChecks, compileSplits, unbookedMisses, workedAt, workedBetween, type CompileSplit, type GateSample, type HostEvent } from '../../e2e/helpers/typingGateStats'
 
 // OF-24 bar (b'): a typed compile's wall time against the gate work booked inside that same compile.
 const S: GateSample[] = [
@@ -97,5 +97,39 @@ describe('the per-compile split of unbooked time (OF-24 diagnostic)', () => {
     const s: GateSample[] = [[1200, 0, 0], [1300, 40, 60]]
     const [c] = compileSplits([{ start: 1100, end: 1500 }], s, [[1150, 'in', 1, 'x'], [1400, 'out', 1]], 0)
     expect(c).toMatchObject({ idleSlices: 0, idleLostMs: 0, spanMs: 100, spanUnbookedMs: 0, residualMs: 0 })
+  })
+})
+
+describe('the gate books at the start and end of a compile (OF-24 bar b-second printout)', () => {
+  const ev: HostEvent[] = [[1150, 'in', 1, 'x'], [1900, 'out', 1]]
+  it('reads rested - (stretch - 1) x worked at the first and last turn, from the start of the typed window', () => {
+    // Before the window the counters stood at worked 100, rested 50. At the first turn 130 and 50: rest owed on 30 ms of work, 60.
+    // At the last turn 330 and 600: 600 - 50 - 2 x (330 - 100) = 90 of rest ahead of the books (a late sleep).
+    const s: GateSample[] = [[1200, 130, 50], [1800, 330, 600]]
+    const [c] = compileSplits([{ start: 1100, end: 2000 }], s, ev, 0, { maxStretch: 3, workedMs: 100, restedMs: 50 })
+    expect(c).toMatchObject({ creditStartMs: -60, creditEndMs: 90, debtInMs: 60 })
+  })
+
+  it('has no debt when the compile starts with rest ahead of the books, and nothing when no turn ran', () => {
+    const [a] = compileSplits([{ start: 1100, end: 2000 }], [[1200, 10, 80], [1800, 20, 100]], ev, 0)
+    expect(a).toMatchObject({ creditStartMs: 60, debtInMs: 0 })
+    const [b] = compileSplits([{ start: 1100, end: 2000 }], [], ev, 0)
+    expect(b).toMatchObject({ creditStartMs: null, creditEndMs: null, debtInMs: null })
+  })
+})
+
+describe('bar b-second: unbooked host time per compile (OF-24)', () => {
+  const split = (over: Partial<CompileSplit>): CompileSplit => ({ wallMs: 1000, hostMs: 800, outsideMs: 200, headMs: 100, tailMs: 100, preTurnMs: 5, postTurnMs: 5, spanMs: 790, turns: 40, workedMs: 250, restedMs: 530, spanUnbookedMs: 10, idleLostMs: 0, idleSlices: 0, residualMs: 10, creditStartMs: 0, creditEndMs: 0, debtInMs: 0, ...over })
+  it('passes a compile whose unbooked time is within the allowance, however much rest it paid or ran late', () => {
+    expect(unbookedMisses([split({}), split({ residualMs: 18 }), split({ residualMs: -98 }), split({ creditStartMs: -296, debtInMs: 296, creditEndMs: 94 })], 18)).toEqual([])
+  })
+  it('fails one over it, and one with no host call matched', () => {
+    expect(unbookedMisses([split({}), split({ residualMs: 18.5 }), split({ hostMs: null, residualMs: 0 })], 18)).toEqual([
+      '#2: 18.5 ms unbooked after the idle slices, over 18 ms',
+      '#3: no host call matched this compile'
+    ])
+  })
+  it('does not count an idle slice against the allowance (it is reported on its own)', () => {
+    expect(unbookedMisses([split({ spanUnbookedMs: 400, idleLostMs: 390, idleSlices: 1, residualMs: 10 })], 18)).toEqual([])
   })
 })

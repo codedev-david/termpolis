@@ -77,6 +77,21 @@ export interface CompileSplit {
   idleSlices: number
   /** the rest of it: slices under 16 ms, clock hand-offs */
   residualMs: number
+  /**
+   * The gate's books at the first and last turn, as rested - (stretch - 1) x worked, counted from the start of the typed window (printed, never
+   * asserted): below 0 at the start is rest still owed from earlier work (debtInMs, paid in this compile), above 0 at the end is a late sleep not yet
+   * taken off the next rest. The gate resets its own books after a quiet spell and these counters do not, so they are exact only while keys keep arriving.
+   */
+  creditStartMs: number | null
+  creditEndMs: number | null
+  debtInMs: number | null
+}
+
+/** Where the gate's books stood when the typed window began (its cumulative counters then), and the stretch it promises. */
+export interface GateBooks {
+  maxStretch: number
+  workedMs: number
+  restedMs: number
 }
 
 /** The call whose in-to-out window overlaps [from, to] the most, each call used once. */
@@ -101,7 +116,8 @@ function pickCall(events: readonly HostEvent[], from: number, to: number, used: 
   return best
 }
 
-export function compileSplits(runs: readonly { start: number; end: number }[], samples: readonly GateSample[], events: readonly HostEvent[], origin: number): CompileSplit[] {
+export function compileSplits(runs: readonly { start: number; end: number }[], samples: readonly GateSample[], events: readonly HostEvent[], origin: number, books: GateBooks = { maxStretch: 3, workedMs: 0, restedMs: 0 }): CompileSplit[] {
+  const credit = (x: GateSample): number => x[2] - books.restedMs - (books.maxStretch - 1) * (x[1] - books.workedMs)
   const used = new Set<number>()
   return runs.map((r) => {
     const from = origin + r.start
@@ -141,6 +157,26 @@ export function compileSplits(runs: readonly { start: number; end: number }[], s
       idleLostMs,
       idleSlices,
       residualMs: spanUnbookedMs - idleLostMs,
+      creditStartMs: first ? credit(first) : null,
+      creditEndMs: last ? credit(last) : null,
+      debtInMs: first ? Math.max(0, -credit(first)) : null,
     }
   })
+}
+
+/**
+ * OF-24 bar (b''), the gate's accounting and nothing else. Between a compile's first and last gate turn the host spent
+ * span = booked work + rest + unbooked, and the gate leaves unbooked only what it says it does: a slice that began after an idle
+ * gap (counted apart, idleLostMs) and the one trailing slice shorter than TYPING_SLICE_MS, which books nothing. So what is left after
+ * the idle slices (residualMs) may not exceed allowanceMs. A compile with no host call matched cannot be checked and counts as a miss.
+ * It does not bound how late a rest ran (rest is booked as it was taken) or how much rest was owed from earlier work: those are
+ * printed only. Returns the 1-based compiles that miss, with why.
+ */
+export function unbookedMisses(splits: readonly CompileSplit[], allowanceMs: number): string[] {
+  const out: string[] = []
+  splits.forEach((c, i) => {
+    if (c.hostMs === null) out.push(`#${i + 1}: no host call matched this compile`)
+    else if (c.residualMs > allowanceMs) out.push(`#${i + 1}: ${c.residualMs.toFixed(1)} ms unbooked after the idle slices, over ${allowanceMs} ms`)
+  })
+  return out
 }
