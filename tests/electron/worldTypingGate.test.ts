@@ -203,6 +203,19 @@ describe('createTypingGate', () => {
     await expect(g2.turn()).resolves.toBeUndefined()
   })
 
+  it('a clock that answers NaN is a clock lost: the work goes on and nothing rests', async () => {
+    let t: number = 1_000_000
+    const slept: number[] = []
+    const gate = createTypingGate({ now: () => t, sleep: async (ms) => void slept.push(ms) })
+    gate.pulse()
+    t = Number.NaN
+    await expect(gate.turn()).resolves.toBeUndefined()
+    gate.pulse() // a lost reading is no pulse either
+    await gate.turn()
+    expect(slept).toEqual([])
+    expect(gate.stats().waits).toBe(0)
+  })
+
   it('a rest that ran far over is credited: the next slice owes nothing and does not rest', async () => {
     const k = clock()
     const sleeps: number[] = []

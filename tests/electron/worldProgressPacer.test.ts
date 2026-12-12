@@ -72,6 +72,18 @@ describe('createProgressPacer', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('a typing clock that throws is nobody typing: every push goes at once', () => {
+    const sent: P[] = []
+    const p = createProgressPacer<P>((e) => void sent.push(e), {
+      msSinceTyping: () => {
+        throw new Error('no clock')
+      },
+    })
+    for (let i = 0; i < 5; i++) p.push(ev('k', i))
+    expect(sent).toHaveLength(5)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('a send that throws (a window gone) breaks nothing', () => {
     const p = createProgressPacer<P>(() => {
       throw new Error('destroyed')

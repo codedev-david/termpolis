@@ -83,6 +83,19 @@ describe('createTypingHold', () => {
     expect(seen).toEqual([true])
   })
 
+  it('dispose twice is the same as once, and a key on a target that is not an element holds nothing', () => {
+    const seen: boolean[] = []
+    const t = createTypingHold(document, world, (on) => seen.push(on))
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true })) // the target is the document
+    expect(t.held()).toBe(false)
+    key(input)
+    expect(t.held()).toBe(true)
+    t.dispose()
+    expect(() => t.dispose()).not.toThrow()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(seen).toEqual([true])
+  })
+
   it('a listener that throws breaks nothing', () => {
     const t = createTypingHold(document, world, () => {
       throw new Error('renderer gone')
