@@ -94,7 +94,8 @@ export async function openRelayRig(extraEnv: Record<string, string> = {}): Promi
   })
   const page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
-  await page.waitForTimeout(1500)
+  // The app has mounted when its test hook exists (the onboarding dialog, if shown, mounts with it).
+  await page.waitForFunction(() => typeof (window as any).__termpolis_test_state === 'function')
   await page.evaluate(() => {
     try {
       localStorage.setItem('termpolis.onboarding.seen.v1', '1')
@@ -160,7 +161,6 @@ export async function openRelayRig(extraEnv: Record<string, string> = {}): Promi
       expect(isReady, JSON.stringify(isReady)).toMatchObject({ ok: true })
 
       await page.locator('button:has-text("+ Add Terminal")').first().click()
-      await page.waitForTimeout(400)
       await page.locator('h2:has-text("New Terminal")').locator('..').locator('input').first().fill('relay')
       await page.getByRole('button', { name: 'Create', exact: true }).click()
       term = await page.evaluate(async () => {

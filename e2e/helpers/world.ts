@@ -224,7 +224,8 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
     const page = opts.init?.length ? await firstWindowWithInitScripts(app, opts.init) : await app.firstWindow()
     opts.onPage?.(page)
     await page.waitForLoadState('domcontentloaded')
-    await page.waitForTimeout(1500)
+    // The app has mounted when its test hook exists (the onboarding dialog, if shown, mounts with it).
+    await page.waitForFunction(() => typeof (window as any).__termpolis_test_state === 'function')
     await page.evaluate(() => {
       try {
         localStorage.setItem('termpolis.onboarding.seen.v1', '1')
@@ -262,13 +263,17 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
 
 /** Adds a terminal whose working folder is `cwd` (the Add Terminal dialog's folder field). */
 export async function createTerminal(page: Page, name: string, cwd: string): Promise<void> {
+  const before = await page.evaluate(() => ((window as any).__termpolis_test_state?.()?.terminals || []).length)
   await page.locator('button:has-text("+ Add Terminal")').first().click()
   const dialog = page.locator('h2:has-text("New Terminal")').locator('..')
   await expect(dialog).toBeVisible()
   await dialog.locator('input').first().fill(name)
   await dialog.locator('input[placeholder="Home directory"]').fill(cwd)
   await page.getByRole('button', { name: 'Create', exact: true }).click()
-  await page.waitForTimeout(1500)
+  // Created: the store holds one more terminal, and its pane is mounted.
+  await expect.poll(() => page.evaluate(() => ((window as any).__termpolis_test_state?.()?.terminals || []).length), { timeout: 20_000 }).toBe(before + 1)
+  const id = await page.evaluate(() => { const ts = (window as any).__termpolis_test_state().terminals; return ts[ts.length - 1].id as string })
+  await page.locator(`[data-terminal-id="${id}"] .xterm-helper-textarea`).waitFor({ state: 'attached', timeout: 20_000 })
 }
 
 /** Opens the command palette (with the focus outside any terminal, which would take Ctrl+K itself) and types `text`. */
