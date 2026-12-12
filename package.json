@@ -263,7 +263,7 @@
     "@typescript-eslint/parser": "8.71.1",
     "@vitejs/plugin-react": "4.7.0",
     "@vitest/coverage-v8": "4.1.11",
-    "electron": "43.7.9",
+    "electron": "43.8.1",
     "electron-builder": "26.15.3",
     "electron-vite": "5.0.0",
     "eslint": "8.57.1",
