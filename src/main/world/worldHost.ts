@@ -1952,6 +1952,10 @@ const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike })
  * "<ms the turn began> <ms it ended>" on the wall clock (performance.timeOrigin + now, as the page and main stamp keys),
  * so a slice is the time from one line's end to the next line's start. The typing spec reads it to tell, for each slow key,
  * whether a slice was running. The turn itself is the default one (setImmediate); lines are written about every 100 ms.
+ *
+ * TERMPOLIS_TEST_TYPING_STATS names a file the typing gate's counters (typingGate.ts stats(): pulses, rests, time rested,
+ * work booked) are written to as one JSON object, about 100 ms after each pulse or turn, so the typing spec can hold the
+ * gate's duty, workedMs / (workedMs + waitedMs), to its bound (OF-24 bar c'). The gate is the real one.
  */
 export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
   if (env.NODE_ENV !== 'test') return {}
@@ -1974,6 +1978,25 @@ export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
       await new Promise<void>((res) => setImmediate(res))
       lines.push(`${began.toFixed(1)} ${wall().toFixed(1)}\n`)
       flushing ??= setTimeout(flush, 100)
+    }
+  }
+  const statsFile = env.TERMPOLIS_TEST_TYPING_STATS
+  if (statsFile) {
+    const gate = createTypingGate()
+    let saving: ReturnType<typeof setTimeout> | null = null
+    const save = (): void => {
+      saving ??= setTimeout(() => {
+        saving = null
+        void fsp.writeFile(statsFile, JSON.stringify(gate.stats())).catch(() => undefined)
+      }, 100)
+    }
+    deps.typingGate = {
+      pulse: () => {
+        gate.pulse()
+        save()
+      },
+      turn: () => gate.turn().finally(save),
+      stats: () => gate.stats(),
     }
   }
   return deps

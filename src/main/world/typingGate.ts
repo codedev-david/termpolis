@@ -14,7 +14,8 @@
 // the next rest, and work that reaches a turn late (one long file read) owes a longer rest, paid at most
 // TYPING_MAX_REST_MS at a time. That bounds both sides: while typing, the host takes TYPING_HOST_SHARE of wall time, and
 // work never takes more than TYPING_MAX_STRETCH times as long as it would (no starvation). A new spell starts a new
-// account, so nothing owed is carried past a pause in the typing.
+// account, so nothing owed is carried past a pause in the typing. Idle time between two compiles (TYPING_IDLE_GAP_MS or
+// more between turns) is not work and is never booked.
 //
 // It only ever delays, and fails open: with no clock reading or a throwing sleep the work goes ahead.
 
@@ -30,6 +31,9 @@ export const TYPING_HOST_SHARE = 1 / TYPING_MAX_STRETCH
 export const TYPING_SLICE_MS = 16
 /** The rest after one full slice: what leaves the host exactly its share. */
 export const TYPING_PAUSE_MS = TYPING_SLICE_MS * (TYPING_MAX_STRETCH - 1)
+/** Two turns this far apart or more have idle time between them (the keys go on, the work does not): the gap is not
+ *  work, so it books nothing and owes no rest. Under it the host was working, or at least was meant to be. */
+export const TYPING_IDLE_GAP_MS = 150
 /** The longest single rest; more owed (after one long stretch of work) is paid at the next turns. */
 export const TYPING_MAX_REST_MS = 100
 
@@ -70,6 +74,8 @@ export function createTypingGate(opts: TypingGateOptions = {}): TypingGate {
   const sleep = opts.sleep ?? realSleep
   let lastPulse = Number.NEGATIVE_INFINITY
   let sliceStart: number | null = null
+  // when the last turn ran (or its rest ended): a longer wait than TYPING_IDLE_GAP_MS since then was idle, not work
+  let lastTurn: number | null = null
   // this typing spell's account: work done and time rested since it began
   let worked = 0
   let rested = 0
@@ -94,11 +100,16 @@ export function createTypingGate(opts: TypingGateOptions = {}): TypingGate {
       const t = read()
       if (t === null || t - lastPulse >= TYPING_ACTIVE_MS) {
         sliceStart = null
+        lastTurn = null
         worked = 0
         rested = 0
         return DONE
       }
-      if (sliceStart === null) {
+      // Time between compiles is not work: the keys go on but nothing runs, so a gap books nothing and a new slice starts.
+      // (Booked as work it was repaid at 2x as rests in the next compile: 3.8x after 400 ms, 5.5x after 800 ms.)
+      const idle = lastTurn !== null && t - lastTurn >= TYPING_IDLE_GAP_MS
+      lastTurn = t
+      if (sliceStart === null || idle) {
         sliceStart = t
         return DONE
       }
@@ -126,6 +137,7 @@ export function createTypingGate(opts: TypingGateOptions = {}): TypingGate {
           stats.waitedMs += took
           rested += took
           sliceStart = after
+          lastTurn = after
           resting = null
         })
       return resting

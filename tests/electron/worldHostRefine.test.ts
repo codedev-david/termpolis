@@ -523,6 +523,35 @@ describe('the e2e post-pass trace (testHostDeps)', () => {
   })
 })
 
+describe('the e2e typing stats (testHostDeps)', () => {
+  it('writes the real gate\'s counters to TERMPOLIS_TEST_TYPING_STATS only under NODE_ENV=test, after a pulse and after a turn', async () => {
+    const { mkdtempSync, readFileSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = mkdtempSync(join(tmpdir(), 'tp-tstats-'))
+    try {
+      const file = join(dir, 'typing.json')
+      expect(testHostDeps({ NODE_ENV: 'production', TERMPOLIS_TEST_TYPING_STATS: file })).toEqual({})
+      expect(testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_TYPING_STATS: '' })).toEqual({})
+      const gate = testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_TYPING_STATS: file }).typingGate!
+      expect(gate.stats()).toEqual({ pulses: 0, waits: 0, waitedMs: 0, workedMs: 0 })
+      gate.pulse()
+      gate.pulse()
+      await gate.turn() // the first turn of a spell starts its slice and returns at once
+      expect(gate.stats().pulses).toBe(2)
+      await new Promise((r) => setTimeout(r, 250))
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ pulses: 2, waits: 0, waitedMs: 0, workedMs: 0 })
+      // A file that cannot be written (here a folder) loses its counters and never fails the gate.
+      const lost = testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_TYPING_STATS: dir }).typingGate!
+      lost.pulse()
+      await expect(lost.turn()).resolves.toBeUndefined()
+      await new Promise((r) => setTimeout(r, 250))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 // LOOK-B: the pane's get says whether a post-pass is still owed for the world it shows (`refinePending`, set only on a
 // pane get, never stored), so the e2e that reads the map's labels can wait for the in-place regroup (ls11) instead of
 // meeting it mid-read. Owed = running, queued, being loaded for its turn, or stopped by another world's open and not

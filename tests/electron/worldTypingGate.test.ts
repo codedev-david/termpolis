@@ -10,6 +10,7 @@ import {
   createTypingGate,
   TYPING_ACTIVE_MS,
   TYPING_HOST_SHARE,
+  TYPING_IDLE_GAP_MS,
   TYPING_MAX_STRETCH,
   TYPING_MAX_REST_MS,
   TYPING_PAUSE_MS,
@@ -169,7 +170,7 @@ describe('createTypingGate', () => {
     const gate = createTypingGate({ now: k.now, sleep: k.sleep })
     gate.pulse()
     await gate.turn()
-    k.t += 500 // one long stretch of work while keys arrive: owes 1000 ms, pays at most TYPING_MAX_REST_MS of it
+    k.t += 140 // one long stretch of work while keys arrive: owes 280 ms, pays at most TYPING_MAX_REST_MS of it
     await gate.turn()
     expect(k.sleeps).toEqual([TYPING_MAX_REST_MS])
     k.t += TYPING_ACTIVE_MS // nobody types any more
@@ -179,6 +180,61 @@ describe('createTypingGate', () => {
     k.t += TYPING_SLICE_MS
     await gate.turn()
     expect(k.sleeps).toEqual([TYPING_MAX_REST_MS, TYPING_PAUSE_MS])
+  })
+
+  it('an idle gap between two turns books nothing: TYPING_IDLE_GAP_MS or more is time the host did not work', async () => {
+    expect(TYPING_IDLE_GAP_MS).toBe(150)
+    expect(TYPING_IDLE_GAP_MS).toBeGreaterThan(TYPING_MAX_REST_MS)
+    expect(TYPING_IDLE_GAP_MS).toBeLessThan(TYPING_PULSE_MS)
+    for (const gap of [TYPING_IDLE_GAP_MS, 400, 800]) {
+      const k = clock()
+      const gate = createTypingGate({ now: k.now, sleep: k.sleep })
+      gate.pulse()
+      await gate.turn() // a compile ends with its last turn
+      k.t += gap // typing goes on, nothing runs
+      gate.pulse()
+      await gate.turn() // the next compile's first turn: the gap is not work, so no rest is owed for it
+      expect(k.sleeps).toEqual([])
+      expect(gate.stats().workedMs).toBe(0)
+      // the new slice then runs the ordinary duty cycle
+      k.t += TYPING_SLICE_MS
+      await gate.turn()
+      expect(k.sleeps).toEqual([TYPING_PAUSE_MS])
+      expect(gate.stats().workedMs).toBe(TYPING_SLICE_MS)
+    }
+  })
+
+  it('a gap just under TYPING_IDLE_GAP_MS is still work: it is booked and rested (capped at TYPING_MAX_REST_MS)', async () => {
+    const k = clock()
+    const gate = createTypingGate({ now: k.now, sleep: k.sleep })
+    gate.pulse()
+    await gate.turn()
+    k.t += TYPING_IDLE_GAP_MS - 1
+    await gate.turn()
+    expect(k.sleeps).toEqual([TYPING_MAX_REST_MS])
+    expect(gate.stats().workedMs).toBe(TYPING_IDLE_GAP_MS - 1)
+  })
+
+  it('idle gaps between compiles do not stretch the next compile: 3x holds with 400 ms and 800 ms gaps', async () => {
+    for (const gap of [0, 150, 400, 800]) {
+      const k = clock()
+      const gate = createTypingGate({ now: k.now, sleep: k.sleep })
+      const WORK_MS = 600
+      const walls: number[] = []
+      for (let compile = 0; compile < 4; compile++) {
+        gate.pulse()
+        const start = k.t
+        for (let done = 0; done < WORK_MS; done += 2) {
+          k.t += 2 // 2 ms of work between turns
+          if (done % 100 === 0) gate.pulse() // a key at least every 250 ms
+          await gate.turn()
+        }
+        walls.push(k.t - start)
+        k.t += gap // the keys go on, the compile has ended
+        gate.pulse()
+      }
+      for (const w of walls) expect(w).toBeLessThanOrEqual(TYPING_MAX_STRETCH * WORK_MS + TYPING_MAX_REST_MS)
+    }
   })
 
   it('fails open: a throwing sleep or clock lets the work go on', async () => {

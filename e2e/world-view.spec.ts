@@ -33,6 +33,9 @@ import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { waitForRest, waitForSelected } from './helpers/worldWait'
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { TYPING_ACTIVE_MS, TYPING_HOST_SHARE, TYPING_MAX_REST_MS, TYPING_MAX_STRETCH } from '../src/main/world/typingGate'
 
 attachRendererLogOnFailure()
@@ -42,6 +45,8 @@ let page: Page
 let userDataDir: string
 let project: string
 let loadProject: string
+/** The world host writes the typing gate's counters here (TERMPOLIS_TEST_TYPING_STATS, worldHost.ts testHostDeps). */
+const typingStatsFile = path.join(os.tmpdir(), `termpolis-typing-stats-${process.pid}-${Date.now()}.json`)
 const consoleErrors: string[] = []
 
 const P95_BUDGET_MS = 50
@@ -61,10 +66,14 @@ const LINE_KEYS = 20
  *  is wrapped by the shell or by xterm, and the key at the edge may never show on the cursor line
  *  (a CI prompt is 56 to 58 columns, user@host:/tmp/termpolis-world-notes-XXXXXX$). */
 const MARGIN_COLS = 10
-/** OF-24 cause check (LEAD ruling, replaces the ill-posed 5% bar): the world host's median CPU while keys arrive is at
- *  most TYPING_HOST_SHARE of its median CPU in the quiet recompile of the same execution, plus this many points of
- *  noise (% of one core, Electron's metric). */
+/** OF-24 bar (c') (LEAD ruling 2026-12-11, replaces bar (c)): the typing gate's own duty while keys arrive,
+ *  workedMs / (workedMs + waitedMs) from typingGate.stats(), is at most TYPING_HOST_SHARE plus this many points. Bar (c),
+ *  the host's window-average CPU against its quiet CPU, was withdrawn: it contradicts bar (b) by construction (only the
+ *  host's part of the work stretches, so its CPU over the typed window falls as 1/(1 + 2f) while the window stretches
+ *  by (1 + 2f)). The raw host CPU is still printed, and not asserted. */
 const DUTY_SHARE_NOISE_POINTS = 5
+/** The quiet recompiles run for the baseline of bar (b): its median, so one slow run cannot set the bound. */
+const QUIET_RUNS = 3
 /** How long the typing runs at most while the compiles run: a compile under typing rests between short slices, so it
  *  takes up to TYPING_MAX_STRETCH times its quiet time (typingGate.ts), and the deadline leaves room for that. */
 const TYPING_DEADLINE_MS = 120_000
@@ -141,6 +150,7 @@ test.beforeAll(async () => {
   loadProject = makeRepo('load', loadFiles())
 
   const launched = await launchWorldApp({
+    env: { TERMPOLIS_TEST_TYPING_STATS: typingStatsFile },
     onPage: (p) => {
       p.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
       p.on('pageerror', (e) => consoleErrors.push(`pageerror: ${e.message}`))
@@ -154,6 +164,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await quitApp(app)
   removeDirs([userDataDir, project, loadProject])
+  fs.rmSync(typingStatsFile, { force: true })
 })
 
 /** Adds a terminal whose working folder is `cwd` (the Add Terminal dialog's folder field). */
@@ -546,6 +557,19 @@ test.describe.serial('Lumopolis in the real app', () => {
       s.stop = () => { clearInterval(lagTimer); clearInterval(cpuTimer); ipcMain.removeListener('terminal:write', onWrite); wc.send = send }
     })
 
+    // The gate's counters before the load: work booked and rests taken while keys arrive count from here.
+    const gateStats = async (): Promise<{ pulses: number; waits: number; waitedMs: number; workedMs: number }> => {
+      for (let i = 0; i < 10; i++) {
+        try {
+          return JSON.parse(fs.readFileSync(typingStatsFile, 'utf8'))
+        } catch {
+          await page.waitForTimeout(100) // not written yet, or caught mid-write
+        }
+      }
+      return { pulses: 0, waits: 0, waitedMs: 0, workedMs: 0 }
+    }
+    await page.waitForTimeout(300) // the host's last write for the warm-up keys lands within 100 ms
+    const gateBefore = await gateStats()
     // The load: main builds the bigger project's code graph, then its utility process compiles it.
     // As each compile ends the next starts at once (a forced recompile, world:relayout, the call
     // Re-layout makes), until MIN_SAMPLES keys fell inside a compile or MAX_COMPILES ran. The typing
@@ -601,14 +625,18 @@ test.describe.serial('Lumopolis in the real app', () => {
     // OF-24, no starvation: the same recompile with no key typed (the gate lets go TYPING_ACTIVE_MS after the last
     // pulse), for the recompiles under typing to be held against.
     await page.waitForTimeout(TYPING_ACTIVE_MS + 900)
-    const quiet = await page.evaluate(async (root) => {
-      const w = window as unknown as { termpolis: { worldRelayout: (r: string) => Promise<{ success: boolean; error?: string }> } }
-      const start = performance.now()
-      const res = await w.termpolis.worldRelayout(root)
-      return { start, end: performance.now(), error: res.success ? null : (res.error ?? 'failed') }
-    }, loadProject)
-    // Main's samples run on through the quiet recompile: the duty-share bar holds the host's CPU while typing against
-    // its CPU in that quiet run, both from this one execution.
+    const gateAfter = await gateStats()
+    // Bar (b)'s baseline (LEAD ruling): the median of QUIET_RUNS quiet recompiles, one after the other.
+    const quiets: { start: number; end: number; error: string | null }[] = []
+    for (let i = 0; i < QUIET_RUNS; i++) {
+      quiets.push(await page.evaluate(async (root) => {
+        const w = window as unknown as { termpolis: { worldRelayout: (r: string) => Promise<{ success: boolean; error?: string }> } }
+        const start = performance.now()
+        const res = await w.termpolis.worldRelayout(root)
+        return { start, end: performance.now(), error: res.success ? null : (res.error ?? 'failed') }
+      }, loadProject))
+    }
+    // Main's samples run on through the quiet recompiles, for the raw host CPU line (printed, not asserted).
     const diag = await app.evaluate(() => {
       const s = (globalThis as unknown as { __mainDiag: { lag: number[][]; cpu: { t: number; p: { k: string; c: number }[] }[]; writes: number[]; out: [number, string][]; stop: () => void } }).__mainDiag
       s.stop()
@@ -632,7 +660,7 @@ test.describe.serial('Lumopolis in the real app', () => {
     // The page's clock as epoch ms: its timeOrigin + now(), the same monotonic clock main stamps with.
     const { origin, cores } = await page.evaluate(() => ({ origin: performance.timeOrigin, cores: navigator.hardwareConcurrency }))
     const inRun = (t: number): boolean => r.runs.some((w) => t >= origin + w.start && t < origin + w.end)
-    const inQuiet = (t: number): boolean => t >= origin + quiet.start && t < origin + quiet.end
+    const inQuiet = (t: number): boolean => quiets.some((q) => t >= origin + q.start && t < origin + q.end)
     const lagOf = (xs: number[]): string => {
       if (!xs.length) return 'none'
       const v = xs.slice().sort((a, b) => a - b)
@@ -712,13 +740,12 @@ test.describe.serial('Lumopolis in the real app', () => {
     const firstVsRest = `first compile ${worst(during.filter((x) => x.run === 0))}, recompiles ${worst(during.filter((x) => x.run > 0))}`
     const summary = `samples=${n} (of ${r.down.length} keys, ${WARMUP_KEYS} warm-up) over ${r.runs.length} compiles [${runs}], p50=${p50?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms; by quarter of the compile: ${quarters}; ${firstVsRest}; no compile running: ${idleStats}`
     console.log(`[typing while compiling] ${summary}`)
-    expect(n, `too few keys pressed during the compiles: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
-    expect(p95, `p95 keystroke echo over budget: ${summary}`).toBeLessThan(P95_BUDGET_MS)
-
-    // OF-24: the runner's processes outside the app, during the compiles (the quiet one too: it reads the same files)
-    // and with none running. A process tracks the file reads when it works at least twice as hard during them.
+    // OF-24: the runner's processes outside the app, during the compiles (the quiet ones too: they read the same files)
+    // and with none running. A process tracks the file reads when it works at least twice as hard during them. A
+    // diagnostic only, printed before the p95 assertion so a bar (a) failure comes with it (LEAD ruling: a busy runner
+    // does not excuse a failure).
     if (outsideRows) {
-      const reads = [...r.runs.map((w) => [origin + w.start, origin + w.end]), [origin + quiet.start, origin + quiet.end]]
+      const reads = [...r.runs.map((w) => [origin + w.start, origin + w.end]), ...quiets.map((q) => [origin + q.start, origin + q.end])]
       const inReads = (t: number): boolean => reads.some(([a, b]) => t - 250 >= a && t - 250 < b)
       const ours = /electron|termpolis|^ps$/i
       const mean = (rows: typeof outsideRows, k: string): number => rows.reduce((a, x) => a + (x.p.get(k) ?? 0), 0) / Math.max(1, rows.length)
@@ -729,28 +756,38 @@ test.describe.serial('Lumopolis in the real app', () => {
       console.log(`[typing while compiling, runner] ${process.platform}, ${during.length} samples during the compiles, ${idleRows.length} with none; top 5 outside the app: ${top.map((x) => `${x.k} ${x.d.toFixed(0)}% (none running ${x.i.toFixed(0)}%${x.d >= 2 * x.i + 2 ? ', tracks the reads' : ''})`).join(', ')}`)
     }
 
-    // OF-24 cause check (duty share): the world host's median CPU while the keys are typed is at most TYPING_HOST_SHARE
-    // of its median CPU in the quiet recompile, plus DUTY_SHARE_NOISE_POINTS.
+    expect(n, `too few keys pressed during the compiles: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
+    expect.soft(p95, `p95 keystroke echo over budget: ${summary}`).toBeLessThan(P95_BUDGET_MS)
+
+    // OF-24 raw host CPU, printed and not asserted (bar (c) was withdrawn, LEAD ruling): the world host's median CPU while
+    // the keys are typed and in the quiet recompiles, from main's per-process samples.
     const hostOf = (keep: (t: number) => boolean): number[] => diag.cpu.filter((x) => keep(x.t - 125)).map((x) => x.p.find((q) => /lumopolis/i.test(q.k))?.c).filter((c): c is number => c !== undefined).sort((a, b) => a - b)
     const med = (v: number[]): number => (v.length ? v[Math.floor(v.length / 2)] : NaN)
     const hostCpu = hostOf(inRun)
     const quietCpu = hostOf(inQuiet)
     const hostMedian = med(hostCpu)
     const quietMedian = med(quietCpu)
-    const shareMax = TYPING_HOST_SHARE * quietMedian + DUTY_SHARE_NOISE_POINTS
-    const hostLine = `world host CPU while typing: median ${hostMedian.toFixed(1)}% over ${hostCpu.length} samples; quiet recompile median ${quietMedian.toFixed(1)}% over ${quietCpu.length} samples; bound ${shareMax.toFixed(1)}% (1/${TYPING_MAX_STRETCH} of quiet + ${DUTY_SHARE_NOISE_POINTS})`
-    // OF-24 bar (LEAD ruling: 3x): no starvation. Every recompile under typing ends within TYPING_MAX_STRETCH times the
-    // quiet one (and the one rest, TYPING_MAX_REST_MS at most, the gate may add on the way out).
-    expect(quiet.error, 'the quiet recompile failed').toBeNull()
-    const quietMs = quiet.end - quiet.start
+    const hostLine = `world host CPU while typing: median ${hostMedian.toFixed(1)}% over ${hostCpu.length} samples; quiet recompile median ${quietMedian.toFixed(1)}% over ${quietCpu.length} samples (raw, not asserted)`
+    // OF-24 bar (c'): the gate's duty while keys arrived, from its own counters over the typed window.
+    const worked = gateAfter.workedMs - gateBefore.workedMs
+    const waited = gateAfter.waitedMs - gateBefore.waitedMs
+    const duty = worked / (worked + waited)
+    const dutyMax = TYPING_HOST_SHARE + DUTY_SHARE_NOISE_POINTS / 100
+    const dutyLine = `typing gate duty: ${(100 * duty).toFixed(1)}% (worked ${worked.toFixed(0)} ms, rested ${waited.toFixed(0)} ms in ${gateAfter.waits - gateBefore.waits} rests, ${gateAfter.pulses - gateBefore.pulses} pulses); bound ${(100 * dutyMax).toFixed(1)}% (1/${TYPING_MAX_STRETCH} + ${DUTY_SHARE_NOISE_POINTS} points)`
+    // OF-24 bar (b) (LEAD ruling: 3x): no starvation. Every recompile under typing ends within TYPING_MAX_STRETCH times the
+    // quiet recompile (the median of QUIET_RUNS of them), plus the one rest, TYPING_MAX_REST_MS at most, the gate may add
+    // on the way out.
+    const quietErr = quiets.find((q) => q.error !== null)
+    expect(quietErr?.error ?? null, 'a quiet recompile failed').toBeNull()
+    const quietRuns = quiets.map((q) => q.end - q.start)
+    const quietMs = quietRuns.slice().sort((a, b) => a - b)[Math.floor(QUIET_RUNS / 2)]
     const typedMs = r.runs.slice(1).map((w) => w.end - w.start)
-    const stretchLine = `recompiles under typing [${typedMs.map((m) => m.toFixed(0)).join(', ')}] ms, quiet ${quietMs.toFixed(0)} ms, worst ${(Math.max(...typedMs) / quietMs).toFixed(1)}x (bound ${TYPING_MAX_STRETCH}x)`
-    console.log(`[typing while compiling, OF-24] ${hostLine}; ${stretchLine}`)
-    expect(hostCpu.length, `the world compile's process was not in the metrics: ${hostLine}`).toBeGreaterThan(0)
-    expect(quietCpu.length, `the quiet recompile has no CPU samples: ${hostLine}`).toBeGreaterThan(0)
-    expect(hostMedian, hostLine).toBeLessThanOrEqual(shareMax)
+    const stretchLine = `recompiles under typing [${typedMs.map((m) => m.toFixed(0)).join(', ')}] ms, quiet [${quietRuns.map((m) => m.toFixed(0)).join(', ')}] ms median ${quietMs.toFixed(0)} ms, worst ${(Math.max(...typedMs) / quietMs).toFixed(1)}x (bound ${TYPING_MAX_STRETCH}x + ${TYPING_MAX_REST_MS} ms)`
+    console.log(`[typing while compiling, OF-24] ${hostLine}; ${dutyLine}; ${stretchLine}`)
     expect(typedMs.length, `no recompile ran under typing: ${stretchLine}`).toBeGreaterThan(0)
     expect(Math.max(...typedMs), stretchLine).toBeLessThanOrEqual(TYPING_MAX_STRETCH * quietMs + TYPING_MAX_REST_MS)
+    expect(worked + waited, `the typing gate booked no work while keys arrived (pulses did not reach the host, or it ran no turn): ${dutyLine}`).toBeGreaterThan(0)
+    expect(duty, dutyLine).toBeLessThanOrEqual(dutyMax)
   })
 
   test('6. the terminal stays visible and takes typing while Lumopolis is open', async () => {
