@@ -9,6 +9,6 @@
     "find": "void holder.offsetWidth", "replace": "void holder.id",
     "tests": ["tests/lib/emojiPrewarm.test.ts"] },
   { "id": "helper-not-once", "file": "src/renderer/src/lib/emojiPrewarm.ts",
-    "find": "if (done ||", "replace": "if (false ||",
+    "find": "if (done || !doc?.body)", "replace": "if (!doc?.body)",
     "tests": ["tests/lib/emojiPrewarm.test.ts"] }
 ]
