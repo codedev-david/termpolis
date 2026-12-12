@@ -1,4 +1,10 @@
 /**
+ * OF25-WINTRACE (diag, never lands; DSN 12-12): OF25-MAINFB's head plus an Electron contentTracing recording over the typing,
+ * started and stopped from the spec through app.evaluate (narrow categories: devtools.timeline, v8.execute, blink,
+ * disabled-by-default-devtools.timeline). No app code, nothing in the page, no V8 inspector or CPU profiler on main. The
+ * trace is summarised in one TRACELONG line (the renderer main thread's events of 30 ms or more, with the timer callbacks,
+ * layouts and style recalcs inside them, as ms after the first keydown) and attached gzipped.
+ *
  * OPENHANG (OF-3), the terminals' half: with the GPU process stuck, a terminal pane that mounts while the page's probe
  * worker has not answered must take typing at once. The pane once made a WebGL context on the page's main thread at
  * each mount (hasHardwareWebgl), a synchronous round trip to the GPU process: with that process stuck, every key
@@ -34,6 +40,9 @@
  * and bars are unchanged, so a copy's pass or fail is main's :154 verdict on the user-faithful launch.
  */
 import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import zlib from 'zlib'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
@@ -183,6 +192,11 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
   // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the text up to the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
+  // OF25-WINTRACE: record the browser's own timeline over the typing (started from here, stopped after the dump).
+  const tracePath = path.join(os.tmpdir(), `tp-wintrace-${process.pid}-${Date.now()}.json`)
+  await app.evaluate(async ({ contentTracing }) => {
+    await contentTracing.startRecording({ included_categories: ['devtools.timeline', 'v8.execute', 'blink', 'disabled-by-default-devtools.timeline'], excluded_categories: [] })
+  })
   await page.evaluate((win32) => {
     const w = window as unknown as EchoWin
     const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false }
@@ -255,6 +269,45 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
   await keyDump('done')
+  {
+    // OF25-WINTRACE: stop the recording, find the renderer main thread (the one that dispatches the keydowns), and log the events
+    // of 30 ms or more on it with what ran inside each (timer fires, function calls with their script and line, layouts,
+    // style recalcs), as ms after the first keydown dispatch. One TRACELONG line; the trace itself is attached gzipped.
+    type Ev = { name?: string; ph?: string; ts?: number; dur?: number; pid?: number; tid?: number; cat?: string; args?: { data?: Record<string, unknown> } & Record<string, unknown> }
+    let line: unknown
+    try {
+      const file = await app.evaluate(async ({ contentTracing }, out) => await contentTracing.stopRecording(out), tracePath)
+      const raw = fs.readFileSync(file, 'utf8')
+      const parsed = JSON.parse(raw) as Ev[] | { traceEvents: Ev[] }
+      const evs = (Array.isArray(parsed) ? parsed : parsed.traceEvents).filter((e) => typeof e.ts === 'number')
+      const keyd = evs.filter((e) => e.name === 'EventDispatch' && e.args?.data?.type === 'keydown' && e.dur !== undefined)
+      const rend = keyd[0]
+      if (!rend) line = { v: 1, error: 'no keydown EventDispatch in the trace', events: evs.length, names: [...new Set(evs.map((e) => e.name))].slice(0, 40) }
+      else {
+        const t0 = rend.ts as number
+        const mine = evs.filter((e) => e.pid === rend.pid && e.tid === rend.tid && e.ph === 'X' && e.dur !== undefined)
+        const ms = (us: number): number => Math.round(us / 100) / 10
+        const brief = (e: Ev): Record<string, unknown> => {
+          const d = e.args?.data ?? {}
+          return { n: e.name, at: ms((e.ts as number) - t0), ms: ms(e.dur as number), fn: d.functionName, url: typeof d.url === 'string' ? d.url.replace(/^.*\//, '') : undefined, line: d.lineNumber, col: d.columnNumber, timer: d.timerId, type: d.type, nodes: d.dirtyObjects ?? d.elementCount }
+        }
+        const big = mine.filter((e) => (e.dur as number) >= 30_000 && (e.ts as number) >= t0 - 200_000)
+        const parts = big.map((e) => {
+          const end = (e.ts as number) + (e.dur as number)
+          const inside = mine.filter((c) => c !== e && (c.ts as number) >= (e.ts as number) && (c.ts as number) + (c.dur as number) <= end && (c.dur as number) >= 5_000)
+          return { ...brief(e), inside: inside.sort((a, b) => (a.ts as number) - (b.ts as number)).slice(0, 14).map(brief) }
+        })
+        const counts: Record<string, number> = {}
+        for (const e of mine) counts[e.name ?? '?'] = (counts[e.name ?? '?'] ?? 0) + 1
+        line = { v: 1, events: evs.length, onThread: mine.length, firstKeydownTs: t0, spanMs: ms(Math.max(...mine.map((e) => (e.ts as number) + (e.dur as number))) - t0), nBig: parts.length, big: parts, names: Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 16) }
+      }
+      await test.info().attach('timeline.json.gz', { body: zlib.gzipSync(raw), contentType: 'application/gzip' })
+      fs.rmSync(file, { force: true })
+    } catch (err) {
+      line = { v: 1, error: String((err as Error)?.message ?? err).slice(0, 300) }
+    }
+    console.log('[typing while the probe is pending] TRACELONG ' + JSON.stringify(line))
+  }
   await page.keyboard.press('Enter')
   if (home) {
     // The shell saves the line typed to the scratch history: the run used the seeded file, not the user's own.
