@@ -1,0 +1,647 @@
+[
+ {
+  "id": "arr-end-2.4",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "orbs: [1.2, 1.6], end: 1.6,",
+  "replace": "orbs: [1.2, 1.6], end: 2.4,",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "arr-orbs-late",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "orbs: [1.2, 1.6], end",
+  "replace": "orbs: [1.2, 1.8], end",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "arr-orbs-before-conduits",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "orbs: [1.2, 1.6], end",
+  "replace": "orbs: [0.8, 1.6], end",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "arr-conduits-before-buildings",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "conduits: [0.9, 1.4], orbs",
+  "replace": "conduits: [0.2, 1.4], orbs",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "arr-disc-after-buildings",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "disc: [0, 0.4], buildFrom",
+  "replace": "disc: [0.3, 0.4], buildFrom",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "arr-build-long",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "buildSpread: 0.45, build: 0.5,",
+  "replace": "buildSpread: 0.45, build: 0.9,",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "arr-spread-0",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "buildSpread: 0.45,",
+  "replace": "buildSpread: 0,",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "ease-linear",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "return x * x * (3 - 2 * x)",
+  "replace": "return x",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "ease-no-top-clamp",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "const x = Math.min(1, Math.max(0, g))",
+  "replace": "const x = Math.max(0, g)",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "ease-no-bottom-clamp",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "const x = Math.min(1, Math.max(0, g))",
+  "replace": "const x = Math.min(1, g)",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "span-over-to",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "arrivalEase((t - from) / (to - from))",
+  "replace": "arrivalEase((t - from) / to)",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "district-no-clamp",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "Math.min(count - 1, Math.max(0, i)) / (count - 1)",
+  "replace": "i / (count - 1)",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "district-one-divides",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "const k = count > 1 ?",
+  "replace": "const k = count > 0 ?",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "grow-no-delay",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "arrivalEase((t - delay) / ARRIVAL.build)",
+  "replace": "arrivalEase(t / ARRIVAL.build)",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "at-buildings-first-district",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "arriveGrow(t, districtArrive(districtIndex, count))",
+  "replace": "arriveGrow(t, districtArrive(0, count))",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "glsl-grow-linear",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "  return g * g * (3.0 - 2.0 * g);",
+  "replace": "  return g;",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "glsl-grow-over-1",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "float g = clamp((now - delay) / ${glf(ARRIVAL.build)}, 0.0, 1.0);",
+  "replace": "float g = clamp((now - delay) / 1.0, 0.0, 1.0);",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "slab-rest-not-done",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "uArrive: { value: ARRIVAL.end }",
+  "replace": "uArrive: { value: 0 }",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "slab-vgrow-1",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "vGrow = holoGrow(uArrive, aArrive);",
+  "replace": "vGrow = 1.0;",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "slab-write-no-arrive",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": ".setX(k, s.arrive ?? 0)",
+  "replace": ".setX(k, 0)",
+  "tests": [
+   "tests/renderer/world/themes.slabs.test.ts"
+  ]
+ },
+ {
+  "id": "lines-no-grow",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "'#include <begin_vertex>\\n  transformed.y *= holoGrow(uArrive, aArrive);'",
+  "replace": "'#include <begin_vertex>'",
+  "tests": [
+   "tests/renderer/world"
+  ]
+ },
+ {
+  "id": "ribbon-no-discard",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "if (vT > uDraw) discard;",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "disc-no-discard",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "if (a > uDraw) discard;",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "orb-no-show",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "* uGain * uShow *",
+  "replace": "* uGain *",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ]
+ },
+ {
+  "id": "stage-arrive-before-disc-lost",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "    arrive: (disc) => {\n      discDrawn = disc\n",
+  "replace": "    arrive: (disc) => {\n",
+  "tests": [
+   "tests/renderer/world/themes.stage.test.ts"
+  ]
+ },
+ {
+  "id": "stage-arrive-not-set",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "if (discMat) discMat.uniforms.uDraw.value = disc",
+  "replace": "if (discMat) discMat.uniforms.uDraw.value = 1",
+  "tests": [
+   "tests/renderer/world/themes.stage.test.ts"
+  ]
+ },
+ {
+  "id": "click-no-finish",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "endArrival() // a click during the arrival",
+  "replace": "void 0 // a click during the arrival",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "key-no-finish",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "endArrival() // any key finishes the arrival",
+  "replace": "void 0 // any key finishes the arrival",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "runs-under-reduced",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (!reduced && look !== 'flat') arrival = ",
+  "replace": "if (look !== 'flat') arrival = ",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "runs-at-flat",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (!reduced && look !== 'flat') arrival = ",
+  "replace": "if (!reduced) arrival = ",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "reduced-mid-no-finish",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "endArrival() // the world stands arrived\n",
+  "replace": "void 0 // the world stands arrived\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "flat-mid-no-finish",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (t === 'flat') endArrival()",
+  "replace": "if (t === 'flat') void 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "lost-no-finish",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "endArrival() // and the world stands arrived: the restore",
+  "replace": "void 0 // and the world stands arrived: the restore",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "asked-kept-after-first-world",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      arrivalAsked = false\n      if (!reduced",
+  "replace": "      if (!reduced",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "asked-kept-after-finish",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "arrivalAsked = false // asked for and not yet started",
+  "replace": "void 0 // asked for and not yet started",
+  "tests": [
+   "tests/renderer/world"
+  ]
+ },
+ {
+  "id": "clock-on-first-frame",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (a.from === null && a.drawn) a.from = performance.now()",
+  "replace": "if (a.from === null) a.from = performance.now()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "clock-never-starts",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    a.drawn = true\n    const t = arrivalTime(a)",
+  "replace": "    const t = arrivalTime(a)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "clock-twice-as-fast",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "(performance.now() - a.from) / 1000",
+  "replace": "(performance.now() - a.from) / 500",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "hold-ignored",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (opts.arrivalHold !== undefined) return opts.arrivalHold",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "frame-end-late",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (t >= ARRIVAL.end) {\n      endArrival()",
+  "replace": "if (t >= ARRIVAL.end + 0.5) {\n      endArrival()",
+  "tests": [
+   "tests/renderer/world"
+  ]
+ },
+ {
+  "id": "read-not-done-when-up",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (arrival !== null && arrival.from !== null && arrivalTime(arrival) >= ARRIVAL.end) endArrival()",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "clock-unclamped",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "hologram.uniforms.uArrive.value = Math.min(t, ARRIVAL.end)",
+  "replace": "hologram.uniforms.uArrive.value = t",
+  "tests": [
+   "tests/renderer/world"
+  ]
+ },
+ {
+  "id": "disc-drawn-whole",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "holo.arrive(at.disc)",
+  "replace": "holo.arrive(1)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "conduits-drawn-whole",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "for (const r of ribbons) r.u.uDraw.value = at.conduits",
+  "replace": "for (const r of ribbons) r.u.uDraw.value = 1",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "orbs-shown-whole",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "for (const o of orbPools) o.u.uShow.value = at.orbs",
+  "replace": "for (const o of orbPools) o.u.uShow.value = 1",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "packets-always",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "packetsShown = at.conduits >= 1",
+  "replace": "packetsShown = true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "finish-no-wake",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    showArrival(ARRIVAL.end)\n    wake()\n",
+  "replace": "    showArrival(ARRIVAL.end)\n",
+  "tests": [
+   "tests/renderer/world"
+  ]
+ },
+ {
+  "id": "new-world-not-placed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (arrival) showArrival(arrivalTime(arrival))",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/world"
+  ]
+ },
+ {
+  "id": "reported-done",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "arrival: arrival === null ? 'done' : 'running'",
+  "replace": "arrival: 'done'",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "rest-not-held",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (arrival !== null) return 'arrival'",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ]
+ },
+ {
+  "id": "districts-all-at-once",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "districtArrive(i, model.districts.length)",
+  "replace": "districtArrive(0, model.districts.length)",
+  "tests": [
+   "tests/renderer/world"
+  ]
+ },
+ {
+  "id": "viewer-every-time",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "const arrives = opts.arrival === true && !arrivalAsked",
+  "replace": "const arrives = opts.arrival === true",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "arrival"
+  ]
+ },
+ {
+  "id": "viewer-never-asks",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(arrives ? { arrival: true } : {}),",
+  "replace": "...({}),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "arrival"
+  ]
+ },
+ {
+  "id": "viewer-hold-dropped",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.arrivalHold !== undefined ? { arrivalHold: opts.arrivalHold } : {}),",
+  "replace": "...({}),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "arrival"
+  ]
+ },
+ {
+  "id": "view-no-arrival",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "      arrival: true,\n",
+  "replace": "      arrival: false,\n",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/AppWorld.test.tsx"
+  ]
+ },
+ {
+  "id": "hz-beam-over-3",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "beam: 0.95,",
+  "replace": "beam: 3.5,",
+  "tests": [
+   "tests/renderer/world/flashRate.test.ts"
+  ]
+ },
+ {
+  "id": "hz-grain-over-3",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "grain: 2.5,",
+  "replace": "grain: 3.2,",
+  "tests": [
+   "tests/renderer/world/flashRate.test.ts"
+  ]
+ },
+ {
+  "id": "hz-packet-spread-over-3",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "packetLap: 0.11,",
+  "replace": "packetLap: 2.5,",
+  "tests": [
+   "tests/renderer/world/flashRate.test.ts"
+  ]
+ },
+ {
+  "id": "hz-fog-rad-as-hz",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "fogTurn: 0.1 / (2 * Math.PI),",
+  "replace": "fogTurn: 0.1,",
+  "tests": [
+   "tests/renderer/world/flashRate.test.ts"
+  ]
+ },
+ {
+  "id": "hz-shader-bare-beam",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "uTime * HOLO_TAU * ${glf(MOTION_HZ.beam)}",
+  "replace": "uTime * HOLO_TAU * 0.95",
+  "tests": [
+   "tests/renderer/world/flashRate.test.ts"
+  ]
+ },
+ {
+  "id": "hz-pulse-4",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "Math.sin(2 * Math.PI * MOTION_HZ.selectPulse * t)",
+  "replace": "Math.sin(2 * Math.PI * 4 * t)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "the selection pulse is 0.5 Hz"
+  ]
+ },
+ {
+  "id": "hz-loop-bare-wire",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "Math.sin(t * Math.PI * 2 * MOTION_HZ.wirePulse)",
+  "replace": "Math.sin(t * 2.2)",
+  "tests": [
+   "tests/renderer/world/flashRate.test.ts"
+  ]
+ },
+ {
+  "id": "hz-loop-bare-ring",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "selRing.rotation.z += mdt * Math.PI * 2 * MOTION_HZ.selRingTurn",
+  "replace": "selRing.rotation.z += mdt * 0.5",
+  "tests": [
+   "tests/renderer/world/flashRate.test.ts"
+  ]
+ },
+ {
+  "id": "hz-loop-bare-seal",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "s.rotation.z += mdt * Math.PI * 2 * MOTION_HZ.sealTurn",
+  "replace": "s.rotation.z += mdt * 0.8",
+  "tests": [
+   "tests/renderer/world/flashRate.test.ts"
+  ]
+ },
+ {
+  "id": "control-themes-comment",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "/** The arrival's ease, the smoothstep cubic",
+  "replace": "/** The arrival's ease: the smoothstep cubic",
+  "tests": [
+   "tests/renderer/world/arrival.test.ts"
+  ],
+  "expect": "survive"
+ },
+ {
+  "id": "control-renderer-comment",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "// any key finishes the arrival",
+  "replace": "// a key finishes the arrival",
+  "tests": [
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "-t",
+   "threeRenderer arrival"
+  ],
+  "expect": "survive"
+ }
+]
