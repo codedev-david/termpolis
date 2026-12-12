@@ -217,3 +217,43 @@ export function idleGapChecks(runs: readonly { start: number }[], samples: reado
     return { gapMs, bookedMs, keyAgoMs, exercised: gapMs >= minGapMs && keyAgoMs !== null && keyAgoMs <= maxKeyAgoMs }
   })
 }
+
+// OF24-IDLEGAP follow-up (A) (LEAD 12-12): where did the forced wait before a recompile go? The gate gap before recompile #1's
+// first turn was 0 to 97 ms on 24 of 24 real executions though 400 ms was forced. Per run after the first, what the page and the
+// host did between the previous run's end and this run's start, so the lost gap reads as the harness (the wait that elapsed is
+// short) or the app (the wait elapsed, but the host took calls or turns in it).
+
+export interface GapWindow {
+  /** the wait that elapsed on the page clock: this run's start less the previous run's end */
+  waitMs: number
+  /** calls that reached the host inside the window, as 'fn@ms after the previous end' */
+  calls: string[]
+  /** gate turns (samples) inside the window */
+  turns: number
+  /** work booked and rest taken by the gate inside the window (last sample in it less the one before it) */
+  workedMs: number
+  restedMs: number
+  /** the last gate turn at or before this run's start, as ms before that start; null with none */
+  lastTurnAgoMs: number | null
+}
+
+/** Per run after the first (starts and ends on the page's clock, `origin` its timeOrigin): the window from the run before ending up to, not including, this run's own start (its own call is not part of the wait). */
+export function gapWindows(runs: readonly { start: number; end: number }[], samples: readonly GateSample[], events: readonly HostEvent[], origin: number): GapWindow[] {
+  return runs.slice(1).map((r, i) => {
+    const from = origin + runs[i].end
+    const to = origin + r.start
+    const inside = samples.filter((s) => s[0] >= from && s[0] < to)
+    const before = samples.filter((s) => s[0] < to)
+    const last = before.length > 0 ? before[before.length - 1] : undefined
+    const anchor = inside.length > 0 ? samples[samples.indexOf(inside[0]) - 1] ?? inside[0] : undefined
+    const end = inside.length > 0 ? inside[inside.length - 1] : undefined
+    return {
+      waitMs: r.start - runs[i].end,
+      calls: events.filter((e): e is Extract<HostEvent, [number, 'in', number, string]> => e[1] === 'in' && e[0] >= from && e[0] < to).map((e) => `${e[3]}@${(e[0] - from).toFixed(0)}`),
+      turns: inside.length,
+      workedMs: anchor && end ? end[1] - anchor[1] : 0,
+      restedMs: anchor && end ? end[2] - anchor[2] : 0,
+      lastTurnAgoMs: last ? to - last[0] : null,
+    }
+  })
+}

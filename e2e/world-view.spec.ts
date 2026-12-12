@@ -37,7 +37,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { TYPING_ACTIVE_MS, TYPING_HOST_SHARE, TYPING_IDLE_GAP_MS, TYPING_MAX_REST_MS, TYPING_MAX_STRETCH, TYPING_PULSE_MS, TYPING_SLICE_MS } from '../src/main/world/typingGate'
-import { compileChecks, compileSplits, idleGapChecks, unbookedMisses, type GateSample, type HostEvent } from './helpers/typingGateStats'
+import { compileChecks, compileSplits, gapWindows, idleGapChecks, unbookedMisses, type GateSample, type HostEvent } from './helpers/typingGateStats'
 
 attachRendererLogOnFailure()
 
@@ -88,6 +88,9 @@ const QUIET_RUNS = 3
 const FORCED_GAPS_MS = [400, 800]
 /** A gap counts as exercising the edge only this far past it (the gate reads Date.now, the samples performance.now). */
 const IDLE_EDGE_MARGIN_MS = 50
+/** OF24-IDLEGAP follow-up (B): run until this many recompiles under typing have ended, so recompile #2 (the 800 ms forced gap, which reached the
+ *  idle edge every time it ran, 16 of 16) is always there for the check; the first compile is not one of them. */
+const MIN_TYPED_RECOMPILES = 2
 /** ...and only with a key this recent before the first turn: its pulse (at most one per TYPING_PULSE_MS) then reached the host
  *  inside TYPING_ACTIVE_MS, so the turn took the typing branch, not the quiet one that also books nothing. */
 const IDLE_KEY_MAX_AGO_MS = TYPING_ACTIVE_MS - TYPING_PULSE_MS - 50
@@ -589,9 +592,9 @@ test.describe.serial('Lumopolis in the real app', () => {
     const gateBefore = await gateStats()
     // The load: main builds the bigger project's code graph, then its utility process compiles it.
     // As each compile ends the next starts after a forced gap (FORCED_GAPS_MS, the idle-gap diagnostic; a forced recompile, world:relayout, the call
-    // Re-layout makes), until MIN_SAMPLES keys fell inside a compile or MAX_COMPILES ran. The typing
+    // Re-layout makes), until MIN_SAMPLES keys fell inside a compile and MIN_TYPED_RECOMPILES recompiles ended, or MAX_COMPILES ran. The typing
     // runs at a steady pace until the last one has ended.
-    await page.evaluate(({ root, min, max, gaps }) => {
+    await page.evaluate(({ root, min, max, gaps, minRuns }) => {
       type Res = Promise<{ success: boolean; error?: string }>
       interface Api { worldCompile: (r: string) => Res; worldRelayout: (r: string) => Res }
       const w = window as unknown as { termpolis: Api; __echo: { down: number[]; compiling: boolean; runs: { start: number; end: number }[]; compileError?: string } }
@@ -607,13 +610,13 @@ test.describe.serial('Lumopolis in the real app', () => {
         ).finally(() => {
           cur.end = performance.now()
           // a recompile under typing too (OF-24: its stretch is checked against a quiet one), after a forced gap (the idle-gap diagnostic)
-          if (s.compileError === undefined && (inside() < min || s.runs.length < 2) && s.runs.length < max) setTimeout(run, gaps[(s.runs.length - 1) % gaps.length])
+          if (s.compileError === undefined && (inside() < min || s.runs.length < minRuns) && s.runs.length < max) setTimeout(run, gaps[(s.runs.length - 1) % gaps.length])
           else s.compiling = false
         })
       }
       s.compiling = true
       run()
-    }, { root: loadProject, min: MIN_SAMPLES, max: MAX_COMPILES, gaps: FORCED_GAPS_MS })
+    }, { root: loadProject, min: MIN_SAMPLES, max: MAX_COMPILES, gaps: FORCED_GAPS_MS, minRuns: MIN_TYPED_RECOMPILES + 1 })
     await newLine()
     const compiling = (): Promise<boolean> => page.evaluate(() => (window as unknown as { __echo: { compiling: boolean } }).__echo.compiling)
     const deadline = Date.now() + TYPING_DEADLINE_MS
@@ -824,6 +827,10 @@ test.describe.serial('Lumopolis in the real app', () => {
     const bookedBad = gaps.map((g, i) => (g.exercised && g.bookedMs !== 0 ? `#${i + 1}: ${f(g.bookedMs)} ms booked across a ${f(g.gapMs)} ms gap` : '')).filter((x) => x)
     const gapLine = `[typing while compiling, OF-24 idle-gap] forced gaps ${FORCED_GAPS_MS.join('/')} ms; ${exercised.length} of ${gaps.length} recompiles exercised the edge (gap >= ${TYPING_IDLE_GAP_MS + IDLE_EDGE_MARGIN_MS} ms, last key <= ${IDLE_KEY_MAX_AGO_MS} ms before); ${gateAfter.samples.length} gate samples; ${gaps.map((g, i) => `#${i + 1} gap ${f(g.gapMs)} booked ${f(g.bookedMs)} key ${f(g.keyAgoMs)}${g.exercised ? '' : ' (not exercised)'}`).join(', ')}`
     console.log(gapLine)
+    // OF24-IDLEGAP follow-up (A): the wait that elapsed before each recompile (page clock) against the one forced, and what the host did in it:
+    // calls that reached it, gate turns taken and the work and rest they booked, and how long before the recompile's start its last turn was.
+    const waits = gapWindows(r.runs, gateAfter.samples, gateAfter.events, origin)
+    console.log(`[typing while compiling, OF-24 idle-gap, waits] ${waits.map((w, i) => `#${i + 1} forced ${FORCED_GAPS_MS[i % FORCED_GAPS_MS.length]} elapsed ${f(w.waitMs)} ms: host calls [${w.calls.join(' ')}], ${w.turns} turns (work ${f(w.workedMs)}, rest ${f(w.restedMs)}), last turn ${f(w.lastTurnAgoMs)} ms before the start`).join('; ')}`)
     expect(typedMs.length, `no recompile ran under typing: ${checkLine}`).toBeGreaterThan(0)
     expect(exercised.length, `idle-gap edge not exercised: ${gapLine}`).toBeGreaterThan(0)
     expect(bookedBad, `idle-gap edge: work booked across an idle gap while keys arrived: ${gapLine}`).toEqual([])

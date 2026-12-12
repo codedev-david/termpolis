@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compileChecks, compileSplits, idleGapChecks, unbookedMisses, workedAt, workedBetween, type CompileSplit, type GateSample, type HostEvent } from '../../e2e/helpers/typingGateStats'
+import { compileChecks, compileSplits, idleGapChecks, gapWindows, unbookedMisses, workedAt, workedBetween, type CompileSplit, type GateSample, type HostEvent } from '../../e2e/helpers/typingGateStats'
 
 // OF-24 bar (b'): a typed compile's wall time against the gate work booked inside that same compile.
 const S: GateSample[] = [
@@ -167,5 +167,26 @@ describe('the idle-gap check (OF-24 forced-gap diagnostic)', () => {
     expect(idleGapChecks([{ start: 700 }], samples, events, 1000, [480], 200, 300)[0]).toEqual(none)
     expect(idleGapChecks([{ start: 450 }], [[1000, 0, 0]], events, 1000, [480], 200, 300)[0]).toEqual(none)
     expect(idleGapChecks([{ start: -20 }], samples, events, 1000, [480], 200, 300)[0]).toEqual(none)
+  })
+})
+
+describe('the wait window before a recompile (OF24-IDLEGAP follow-up A)', () => {
+  const runs = [{ start: 0, end: 100 }, { start: 500, end: 600 }]
+
+  it('reads a quiet wait: it elapsed whole, the host took no call and no turn in it, the last turn was before it', () => {
+    const samples: GateSample[] = [[1000, 0, 0], [1090, 40, 0], [1520, 40, 20]]
+    const events: HostEvent[] = [[990, 'in', 1, 'compile'], [1095, 'out', 1], [1500, 'in', 2, 'relayout']]
+    expect(gapWindows(runs, samples, events, 1000)).toEqual([{ waitMs: 400, calls: [], turns: 0, workedMs: 0, restedMs: 0, lastTurnAgoMs: 410 }])
+  })
+
+  it('reads a wait the host filled: calls and turns inside the window, with the work and rest they booked', () => {
+    const samples: GateSample[] = [[1000, 0, 0], [1090, 40, 0], [1150, 60, 0], [1250, 90, 30], [1495, 90, 30]]
+    const events: HostEvent[] = [[1120, 'in', 7, 'ingest'], [1130, 'out', 7], [1300, 'in', 8, 'listing']]
+    expect(gapWindows(runs, samples, events, 1000)).toEqual([{ waitMs: 400, calls: ['ingest@20', 'listing@200'], turns: 3, workedMs: 50, restedMs: 30, lastTurnAgoMs: 5 }])
+  })
+
+  it('reads a wait the harness cut short, and has nothing for a single run', () => {
+    expect(gapWindows([{ start: 0, end: 100 }, { start: 130, end: 200 }], [[1050, 0, 0]], [], 1000)[0]).toMatchObject({ waitMs: 30, turns: 0, lastTurnAgoMs: 80 })
+    expect(gapWindows([{ start: 0, end: 100 }], [[1050, 0, 0]], [], 1000)).toEqual([])
   })
 })
