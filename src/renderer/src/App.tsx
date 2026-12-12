@@ -93,6 +93,7 @@ import { SwarmRestartOffers } from './components/Accounts/SwarmRestartOffers'
 import { splitActivePane, exportActivePane, toggleRecordingActivePane } from './lib/paneCommands'
 import { useSwarmCompleteDialog } from './lib/swarmCompleteDialog'
 import { isCodeGraphNotice } from './lib/codeGraphNotice'
+import { scheduleEmojiPrewarm } from './lib/emojiPrewarm'
 import { WorldAsk } from './components/World/WorldAsk'
 import { defaultBuildAgent } from './components/World/buildAgent'
 import type { BuildItResult } from '../../shared/world/types'
@@ -209,6 +210,10 @@ export default function App() {
   // memory brain (cheap — the code index is content-hash deduped). Reads the
   // open terminals' cwds at each tick; opt-out via Settings → Auto-index.
   useEffect(() => startRepoResweep(() => useTerminalStore.getState().terminals.map(t => t.cwd)), [])
+
+  // Load the emoji fallback font once, in an idle moment after the first mount: the first emoji Blink shapes (the code-graph
+  // banner's) loads "Segoe UI Emoji" inside the layout that adds it, a 100 ms main-thread task that landed in the typing window.
+  useEffect(() => scheduleEmojiPrewarm(), [])
 
   // Restore session on mount (guard against StrictMode double-fire)
   useEffect(() => {
