@@ -32,7 +32,7 @@ function fakeRenderer(host: HTMLElement) {
     drawnCounts: vi.fn(() => ({ processShells: 0, conduits: 0, changing: 0, tier: 'floors' as const, drawCalls: 0, triangles: 0, buildings: 0, districts: 0, slabs: 0, slabLooks: [], frames: 0, software: false, presented: 0, contextLost: false, perf })),
     perf: vi.fn(() => perf), setTier: vi.fn(), perfBegin: vi.fn(), perfEnd: vi.fn(() => ({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0 })),
     motionState: vi.fn(() => ({})),
-    keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
+    keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setTypingHold: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
     dispose: vi.fn(() => { canvas.remove() }),
   }
   return { r, readies, aim: (h: RenderPick | null): void => { hit = h } }

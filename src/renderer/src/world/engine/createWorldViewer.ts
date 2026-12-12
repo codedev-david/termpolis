@@ -22,6 +22,7 @@ import type { TierName } from './tierBudget'
 import { DEFAULT_THEME, normalizeTheme, THEMES, type ThemeName, type SlabBlend, PALETTES } from './themes'
 import { loseOnRestore, registerWebglMember, type WebglHandle } from '../../lib/webglBudget'
 import type { Rect, ZoomTier } from './viewMath'
+import { createTypingHold } from './typingHold'
 
 export type SelectionKind = 'building' | 'edge' | 'district' | 'tech'
 export interface WorldSelection { kind: SelectionKind; id: string }
@@ -1250,6 +1251,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     r3?.setReducedMotion(reduced)
   }
   if (motionQuery && typeof motionQuery.addEventListener === 'function') motionQuery.addEventListener('change', onMotionChange)
+  // OF-24: keys typed in a terminal beside the world come first. The page's own keydown, so one behaviour on every OS.
+  const typingHold = r3 ? createTypingHold(container.ownerDocument, container, (on) => r3?.setTypingHold(on)) : null
 
   /**
    * Stops what is playing: the queue, a tour (its caption and highlight cleared), a pulse, and the camera flight under
@@ -1518,6 +1521,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       cancelActions()
       unwireCanvas()
       if (motionQuery && typeof motionQuery.removeEventListener === 'function') motionQuery.removeEventListener('change', onMotionChange)
+      typingHold?.dispose()
       container.removeEventListener('click', onFallbackClick)
       container.removeEventListener('keydown', onKeyDown)
       selectCbs.clear()

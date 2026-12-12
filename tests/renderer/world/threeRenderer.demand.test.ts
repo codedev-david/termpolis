@@ -4,7 +4,7 @@
 // change animator read.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
-import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, p95PartsOf, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, p95PartsOf, sameLayout, sameRects, SETTLE_FRAMES, TYPING_FRAME_MS, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_PROBE_MS, SOFTWARE_LOOP_SHARE, TYPING_YIELD_MS, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
@@ -907,6 +907,37 @@ describe('threeRenderer drawn in software', () => {
       expect(settle(h.frames)).toBeLessThan(2000)
       expect(frames(r) - n).toBeGreaterThan(1)
       expect(r.motionState().loopsHeld).toBe(true)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // OF-24 on top of the probe: a person typing beside the world holds it as the pace's hold does, so no probe frame is
+  // drawn (one due when the typing began fires and draws nothing; none is armed when a change's frames end), and the
+  // probes go on once the typing stops.
+  it('a probe due while a person types draws nothing, none is armed meanwhile, and the probes go on once the typing stops (OF-24)', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      gpu.gpuName = SWIFTSHADER
+      gpu.fences.on = true
+      gpu.fences.signalAfter = 600
+      const r = idle(DEFAULT_OPTS) // held and asleep, a probe armed
+      expect(r.motionState().loopsHeld).toBe(true)
+      const n = frames(r)
+      r.setTypingHold(true)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS * 2) // the armed probe fires: it draws nothing
+      expect(frames(r)).toBe(n)
+      r.setHovered('a') // a change is drawn, and the loop sleeps again: no probe is armed under the typing
+      expect(settle(h.frames)).toBeLessThan(2000)
+      const m = frames(r)
+      expect(m).toBeGreaterThan(n)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS * 3)
+      expect(frames(r)).toBe(m)
+      r.setTypingHold(false) // let go: still held by the pace, the loop wakes and sleeps, and the probes come again
+      expect(r.motionState().loopsHeld).toBe(true)
+      framesAndTimers(SOFTWARE_LOOP_PROBE_MS * 3)
+      expect(frames(r)).toBeGreaterThan(m + 1)
       r.dispose()
     } finally {
       vi.useRealTimers()
@@ -2327,6 +2358,66 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     expect(perf(r).frames).toBe(n)
     expect(perf(r).worst).toBeLessThan(SOFTWARE_LOOP_MS)
     r.dispose()
+  })
+})
+
+// OF-24 P2: a key typed in a terminal beside the open world holds the world (typingHold.ts): the looping motions stand
+// where they are, changes are drawn at most once every TYPING_FRAME_MS, and none of those frames reach the quality
+// ladder, so typing never steps the tier down. Let go, the motions move on from where they stood.
+describe('threeRenderer typing hold (OF-24)', () => {
+  it('holds the looping motions where they stand and lets the loop sleep, then moves them on once let go', () => {
+    expect(TYPING_FRAME_MS).toBe(100)
+    const r = idle(DEFAULT_OPTS) // loops forever: the dust, the lines, the opening turn
+    expect(h.frames.pending()).toBe(1)
+    r.setTypingHold(true)
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(settle(h.frames)).toBeLessThan(2000)
+    const { ringAngle: ring, wirePulse: pulse } = r.motionState()
+    const n = frames(r)
+    h.frames.run(300)
+    expect(frames(r)).toBe(n)
+    expect(r.motionState()).toMatchObject({ ringAngle: ring, wirePulse: pulse })
+    r.setTypingHold(false)
+    expect(r.motionState().loopsHeld).toBe(false)
+    expect(h.frames.pending()).toBe(1)
+    h.frames.run(30)
+    expect(frames(r)).toBeGreaterThan(n + 20)
+    expect(r.motionState().ringAngle).not.toBe(ring)
+    r.dispose()
+  })
+
+  it('draws a change while held at most once every TYPING_FRAME_MS, and counts none of its frames', () => {
+    const r = idle(DEFAULT_OPTS)
+    r.setTypingHold(true)
+    settle(h.frames)
+    const counted = r.perf().frames
+    const drops = r.perf().drops
+    const at: number[] = []
+    r.setHovered('a')
+    for (let k = 0; k < 400 && h.frames.pending() > 0; k++) {
+      const before = frames(r)
+      h.frames.step()
+      if (frames(r) > before) at.push(performance.now())
+    }
+    expect(at.length).toBeGreaterThan(1) // the change and its settle frames are drawn, slower
+    for (let i = 1; i < at.length; i++) expect(at[i] - at[i - 1]).toBeGreaterThanOrEqual(TYPING_FRAME_MS)
+    expect(r.perf().frames).toBe(counted)
+    // Let go: the first frame after the hold is no dropped frame (the gap is the hold's, not a frame's).
+    r.setTypingHold(false)
+    h.frames.run(60)
+    expect(r.perf().drops).toBe(drops)
+    r.dispose()
+  })
+
+  it('setting the same hold twice, or after dispose, does nothing', () => {
+    const r = idle(DEFAULT_OPTS)
+    r.setTypingHold(false)
+    expect(r.motionState().loopsHeld).toBe(false)
+    r.setTypingHold(true)
+    r.setTypingHold(true)
+    expect(r.motionState().loopsHeld).toBe(true)
+    r.dispose()
+    expect(() => r.setTypingHold(false)).not.toThrow()
   })
 })
 

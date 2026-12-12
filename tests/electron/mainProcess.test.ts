@@ -79,6 +79,24 @@ vi.mock('electron', () => ({
 // ---------------------------------------------------------------------------
 // Mock sentry (imported first in index.ts)
 // ---------------------------------------------------------------------------
+// OF-24: the real world client, with its typing pulse watched (terminal:write tells a running world host keys arrive).
+const worldTyping = vi.hoisted(() => ({ calls: [] as number[] }))
+vi.mock('../../src/main/world/worldClient', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/world/worldClient')>()
+  return {
+    ...real,
+    createWorldClient: (...a: Parameters<typeof real.createWorldClient>) => {
+      const client = real.createWorldClient(...a)
+      const note = client.noteTyping.bind(client)
+      client.noteTyping = (at?: number) => {
+        worldTyping.calls.push(at ?? Date.now())
+        note(at)
+      }
+      return client
+    },
+  }
+})
+
 vi.mock('../../src/main/sentry', () => ({
   initMainSentry: vi.fn(),
 }))
@@ -584,12 +602,22 @@ describe('terminal:write', () => {
     expect(tq.msSinceTyping()).toBeGreaterThanOrEqual(0)
   })
 
+  // OF-24: the same write tells the world client keys arrive (it pulses a running world host, throttled, and never
+  // starts one). The direct typing line's copies reach this same handler (directTyping.ts, `typed`), so every OS does.
+  it('tells the world client that keys arrive', () => {
+    worldTyping.calls.length = 0
+    invokeOnHandler('terminal:write', { id: 'term-1', data: 'x' })
+    expect(worldTyping.calls).toHaveLength(1)
+  })
+
   // NEGATIVE CONTROL: only a write counts as typing; a resize does not.
   it('control: a resize is not typing', async () => {
     const tq = await import('../../src/main/typingQuiet')
     tq.resetTypingQuiet()
+    worldTyping.calls.length = 0
     invokeOnHandler('terminal:resize', { id: 'term-1', cols: 100, rows: 30 })
     expect(tq.msSinceTyping()).toBe(Number.POSITIVE_INFINITY)
+    expect(worldTyping.calls).toEqual([])
   })
 })
 

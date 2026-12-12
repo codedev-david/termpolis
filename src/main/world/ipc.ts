@@ -60,6 +60,8 @@ import type { WorldClient } from './worldClient'
 import { MAX_QUESTION_CHARS, cleanQuestion, questionFits } from '../../shared/world/askLimits'
 import { isShownAsIs, windowMessage } from './windowError'
 import { isWorldQuality, type WorldSettings, type WorldSettingsStore } from './worldSettings'
+import { createProgressPacer } from './progressPacer'
+import { msSinceTyping } from '../typingQuiet'
 
 export interface WorldIpcMain {
   handle(channel: string, listener: (event: unknown, args?: unknown) => unknown): void
@@ -439,14 +441,18 @@ export function registerWorldIpc(
   if (sources) registerSourceHandlers(ipc, sources, client)
 
   // A closed or reloading window must never break the host's event stream.
-  const offProgress = client.onProgress((e) => {
+  // OF-24 P3: while keys arrive, at most 4 progress pushes a second reach the page (the newest of each project).
+  const pacer = createProgressPacer<Parameters<Parameters<WorldIpcClient['onProgress']>[0]>[0]>((e) => {
     try {
       win()?.webContents.send('world:progress', e)
     } catch {
       // window gone
     }
-  })
+  }, { msSinceTyping: () => msSinceTyping() })
+  const offProgress = client.onProgress((e) => pacer.push(e))
   const offUpdated = client.onUpdated((e) => {
+    // No progress may follow the world it ended in.
+    pacer.flush()
     try {
       win()?.webContents.send('world:updated', e)
     } catch {
@@ -456,6 +462,7 @@ export function registerWorldIpc(
   return () => {
     offProgress()
     offUpdated()
+    pacer.dispose()
   }
 }
 

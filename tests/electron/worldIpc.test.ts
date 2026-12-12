@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ANNOTATE_FAILED, DESIGN_FAILED, SETTINGS_FAILED, SETTINGS_LOAD_FAILED, registerWorldIpc, type WorldAsker, type WorldDesigner, type WorldIpcClient } from '../../src/main/world/ipc'
 import { DESIGN_CHANGED, DESIGN_NOT_FOUND, DESIGN_REPLACED, DESIGN_SAVE_FAILED, DesignFailure } from '../../src/main/world/designer'
 import { NO_PART } from '../../src/main/world/annotations'
@@ -375,6 +375,36 @@ describe('registerWorldIpc', () => {
     s.off()
     expect(s.progress.size).toBe(0)
     expect(s.updated.size).toBe(0)
+  })
+})
+
+describe('registerWorldIpc progress while typing (OF-24 P3)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  it('paces progress while keys arrive, and sends what waits before an updated push', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(5_000_000)
+    const tq = await import('../../src/main/typingQuiet')
+    const send = vi.fn()
+    const s = setup(() => ({ webContents: { send } }))
+    const p = (pct: number): WorldProgressEvent => ({ root: 'C:/repo', projectKey: 'k', stage: 'layout', pct })
+    tq.noteTyping(Date.now())
+    for (let i = 1; i <= 10; i++) for (const cb of s.progress) cb(p(i))
+    expect(send.mock.calls).toEqual([['world:progress', p(1)]])
+    for (const cb of s.updated) cb({ root: 'C:/repo', projectKey: 'k' })
+    expect(send.mock.calls).toEqual([
+      ['world:progress', p(1)],
+      ['world:progress', p(10)],
+      ['world:updated', { root: 'C:/repo', projectKey: 'k' }],
+    ])
+    // off() leaves no timer behind
+    tq.noteTyping(Date.now())
+    for (const cb of s.progress) cb(p(11))
+    for (const cb of s.progress) cb(p(12))
+    s.off()
+    expect(vi.getTimerCount()).toBe(0)
+    tq.resetTypingQuiet()
   })
 })
 

@@ -50,6 +50,7 @@ import { resolveGitBin } from '../binPath'
 import { LABEL_ANSWER_LIMIT_MS, type LabelDeps } from './label'
 import { createWorldStore, WORLD_READ_FAILED, WORLD_SAVE_FAILED, WorldReadError, WorldSavedByNewerError, worldFileName, type WorldStore } from './worldStore'
 import { retryLocked, sleepMs } from './storeFiles'
+import { createTypingGate, type TypingGate } from './typingGate'
 import { isNewerWorld, migrateWorld, validateWorld } from '../../shared/world/validate'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
@@ -131,7 +132,13 @@ export interface WorldAnnotationsResultMsg {
   id: number
   answer: AnnotationAnswer
 }
+/**
+ * OF-24: keys are arriving in a terminal (main sends at most one per TYPING_PULSE_MS, typingGate.ts, and never says what
+ * was typed). The host's loops rest between short slices while they come. Nothing is answered.
+ */
+export interface WorldTypingMsg { kind: 'typing' }
 export type WorldHostRequest =
+  | WorldTypingMsg
   | WorldAnnotationsResultMsg
   | WorldInitMsg
   | WorldCallMsg
@@ -524,6 +531,8 @@ export interface WorldHostDeps {
   yieldSlice?: () => Promise<void>
   /** e2e only (see testHostDeps): awaited once before a post-pass's first slice. */
   refineDelay?: () => Promise<void>
+  /** OF-24: the gate main's typing pulses feed (default: createTypingGate()). */
+  typingGate?: TypingGate
 }
 
 /**
@@ -702,6 +711,15 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     plain ? { doc: await plain(input, d), cache: null } : staged(input, d)
   const solve = deps.refineSteps ?? solveSteps
   const yieldSlice = deps.yieldSlice ?? ((): Promise<void> => new Promise<void>((res) => setImmediate(res)))
+  // OF-24: every loop of the host's takes this gate's turn, so it rests between short slices while keys arrive.
+  const typing = deps.typingGate ?? createTypingGate()
+  const typingTurn = async (): Promise<void> => {
+    try {
+      await typing.turn()
+    } catch {
+      // the gate only ever delays
+    }
+  }
   const createStore = deps.createStore ?? createWorldStore
   // DSN R9 (D9-4): every read of a host's notes, like every write, is main's, in main's queue.
   const createAnnotations = deps.createAnnotations ?? (() => annotationClient(askAnnotations))
@@ -1127,6 +1145,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       for (;;) {
         // A turn first, so the save that asked for the pass returns before the first slice runs.
         await yieldSlice()
+        await typingTurn()
         if (stale()) return
         const r = gen.next()
         if (r.done === true) return applyRefine(st, run, r.value.moves)
@@ -1320,7 +1339,8 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       ...(cloned ? {} : { transcriptRuns: askTranscripts(projectKey, root), ciRuns: askCi(projectKey, head) }),
       annotations: () => st.annotations.list(projectKey),
       copyAnnotations: async (renames) => st.annotations.copyRenamed(projectKey, renames),
-      onProgress: (stage, pct) => postProgress(projectKey, stage, pct)
+      onProgress: (stage, pct) => postProgress(projectKey, stage, pct),
+      turn: typingTurn
     }
   }
 
@@ -1643,6 +1663,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         const beat = reads
         const work = snapshotFromFiles(root, {
           read: stop ? (p: string) => cutBy(stop, () => read(p), null) : read,
+          turn: typingTurn, // OF-24: the reads rest while keys arrive
           ...(deps.listFiles ? { listFiles: deps.listFiles } : {}),
           onText: (rel, text) => void scans.set(rel, scanFile(rel, text)),
           ...(early !== null && stop && beat
@@ -1805,6 +1826,10 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     },
     async handle(msg) {
       if (!msg || typeof msg !== 'object') return
+      if (msg.kind === 'typing') {
+        typing.pulse()
+        return
+      }
       if (msg.kind === 'init') {
         try {
           if (!isStr(msg.userDataPath) || msg.userDataPath === '') throw new Error('worldHost: userDataPath required')

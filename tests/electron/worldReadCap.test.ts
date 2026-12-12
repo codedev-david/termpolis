@@ -678,3 +678,72 @@ describe('compileWorldStaged reads and progress (WP4a)', () => {
     expect(prev.doc.layout.positions).toEqual(plain.doc.layout.positions)
   })
 })
+
+describe('compileWorldStaged yields to typing (OF-24)', () => {
+  it('takes a turn before each file it reads and at each later stage, and reads nothing while a turn is held', async () => {
+    const log: string[] = []
+    let held: (() => void) | null = null
+    let holdNext = true
+    const d = deps({
+      turn: () => {
+        log.push('turn')
+        if (!holdNext) return Promise.resolve()
+        holdNext = false
+        return new Promise<void>((r) => (held = r))
+      },
+      readSource: async (p) => {
+        log.push(`read ${p.slice(ROOT.length + 1)}`)
+        return 'export const x = 1\n'
+      },
+    })
+    const run = compile(d)
+    for (let i = 0; i < 5 && held === null; i++) await new Promise((r) => setTimeout(r, 0))
+    // The first turn is held: no file has been read yet.
+    expect(held).not.toBeNull()
+    expect(log.filter((l) => l.startsWith('read '))).toEqual([])
+    ;(held as unknown as () => void)()
+    await run
+    const reads = log.filter((l) => l.startsWith('read ')).length
+    expect(reads).toBeGreaterThan(0)
+    // Every read follows a turn of its own, and the stages after the reads take turns too.
+    expect(log.filter((l) => l === 'turn').length).toBeGreaterThanOrEqual(reads + 3)
+    for (let i = 0; i < log.length; i++) if (log[i].startsWith('read ')) expect(log.slice(0, i).filter((l) => l === 'turn').length).toBeGreaterThan(log.slice(0, i).filter((l) => l.startsWith('read ')).length)
+  })
+
+  it('a turn that rejects does not fail the compile', async () => {
+    const d = deps({ turn: () => Promise.reject(new Error('gate broke')) })
+    await expect(compile(d)).resolves.toBeTruthy()
+  })
+})
+
+describe('snapshotFromFiles yields to typing (OF-24)', () => {
+  it('takes a turn before each file it reads, outside the read: a read that throws still ends the pass', async () => {
+    const files = Array.from({ length: 6 }, (_, i) => `f${i}.ts`)
+    const log: string[] = []
+    const turn = async (): Promise<void> => void log.push('turn')
+    await snapshotFromFiles(ROOT, {
+      listFiles: async () => files,
+      concurrency: 1,
+      turn,
+      read: async (p) => {
+        log.push(`read ${p.slice(ROOT.length + 1)}`)
+        return 'export const x = 1\n'
+      },
+    })
+    expect(log).toEqual(files.flatMap((f) => ['turn', `read ${f}`]))
+    // A read that throws (not one that rejects, which reads as absent) ends the pass, with turns as without.
+    const reads: string[] = []
+    const failing = snapshotFromFiles(ROOT, {
+      listFiles: async () => files,
+      concurrency: 1,
+      turn,
+      read: (p) => {
+        reads.push(p)
+        if (reads.length === 2) throw new Error('disk gone')
+        return Promise.resolve('export const x = 1\n')
+      },
+    })
+    await expect(failing).rejects.toThrow('disk gone')
+    expect(reads).toHaveLength(2)
+  })
+})

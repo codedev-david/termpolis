@@ -220,6 +220,11 @@ export interface FileSnapshotDeps {
   onText?: (rel: string, text: Exclude<SourceText, null>) => void
   /** Reads done out of the reads there are, after each read. */
   onRead?: (done: number, total: number) => void
+  /**
+   * OF-24: awaited before each file is read, so the reads rest while keys arrive in a terminal (typingGate.ts). Taken
+   * before the read, not inside it: a read that throws still ends the pass, and one that rejects still reads as absent.
+   */
+  turn?: () => Promise<void>
   /** Why a folder with no file to map has none (default: whyNoFiles). */
   whyNoFiles?: (root: string) => Promise<NoFilesReason>
 }
@@ -290,6 +295,7 @@ export async function snapshotFromFiles(root: string, deps: FileSnapshotDeps): P
   // main.py in a new project) is not a folder Lumopolis can't read.
   let readAny = false
   await eachLimit(toRead, deps.concurrency ?? READ_CONCURRENCY, async (rel, i) => {
+    if (deps.turn) await deps.turn()
     const content = await deps.read(`${base}/${rel}`).catch(() => null)
     deps.onRead?.(++done, toRead.length)
     if (content === null) return

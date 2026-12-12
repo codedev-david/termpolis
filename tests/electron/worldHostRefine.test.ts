@@ -714,3 +714,21 @@ describe('regroupedFiles', () => {
     expect(regroupedFiles(before, doc('k1'))).toEqual({ files: [], buildings: 0, newIds: 0 })
   })
 })
+
+describe('the post-pass yields to typing (OF-24)', () => {
+  it('each slice takes the typing gate\'s turn before it runs', async () => {
+    const order: string[] = []
+    const s = setup({
+      typingGate: { pulse: () => undefined, turn: async () => void order.push('turn'), stats: () => ({ pulses: 0, waits: 0, waitedMs: 0, workedMs: 0 }) },
+    })
+    const yieldSlice = s.g.yieldSlice
+    s.world.slices = 3
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.settle()
+    expect(s.world.yields).toBe(3)
+    // One turn per slice the pass ran (and the one that found it done).
+    expect(order.length).toBeGreaterThanOrEqual(s.world.yields + 1)
+    void yieldSlice
+  })
+})

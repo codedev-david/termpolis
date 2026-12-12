@@ -14,7 +14,7 @@
  *      from the key's keydown to the moment the echoed character is on xterm's cursor line. A
  *      compile of the load project takes a few seconds on a fast runner, so compiles run back to
  *      back (the first a compile, then forced recompiles, as Re-layout does) until 60 keys fell
- *      inside one, at most MAX_COMPILES of them and within a 60 s typing deadline; only keys whose keydown falls inside a compile
+ *      inside one, at most MAX_COMPILES of them and within the typing deadline (TYPING_DEADLINE_MS); only keys whose keydown falls inside a compile
  *      count, so the warm-up keys before the first one never do.
  *   6. Last, over the whole session (compiles, clicks, tour, typing): the renderer logged no console
  *      error and threw no page error.
@@ -32,6 +32,8 @@ import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal,
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { waitForRest, waitForSelected } from './helpers/worldWait'
+import { execFile } from 'node:child_process'
+import { TYPING_ACTIVE_MS, TYPING_HOST_SHARE, TYPING_MAX_REST_MS, TYPING_MAX_STRETCH } from '../src/main/world/typingGate'
 
 attachRendererLogOnFailure()
 
@@ -49,7 +51,7 @@ const WARMUP_KEYS = 10
 const MIN_SAMPLES = 60
 /** The most compiles run back to back to gather MIN_SAMPLES keys. A forced recompile reuses the
  *  code graph and takes about 350 ms on a CI runner (3 to 6 keys), so a fast runner needs many;
- *  the 60 s typing deadline is the hard stop. */
+ *  the typing deadline (TYPING_DEADLINE_MS) is the hard stop. */
 const MAX_COMPILES = 25
 /** A steady typist: one key every 50 ms. */
 const KEY_GAP_MS = 50
@@ -59,6 +61,60 @@ const LINE_KEYS = 20
  *  is wrapped by the shell or by xterm, and the key at the edge may never show on the cursor line
  *  (a CI prompt is 56 to 58 columns, user@host:/tmp/termpolis-world-notes-XXXXXX$). */
 const MARGIN_COLS = 10
+/** OF-24 cause check (LEAD ruling, replaces the ill-posed 5% bar): the world host's median CPU while keys arrive is at
+ *  most TYPING_HOST_SHARE of its median CPU in the quiet recompile of the same execution, plus this many points of
+ *  noise (% of one core, Electron's metric). */
+const DUTY_SHARE_NOISE_POINTS = 5
+/** How long the typing runs at most while the compiles run: a compile under typing rests between short slices, so it
+ *  takes up to TYPING_MAX_STRETCH times its quiet time (typingGate.ts), and the deadline leaves room for that. */
+const TYPING_DEADLINE_MS = 120_000
+
+/**
+ * OF-24 diagnostic, on the CI runner only (macOS and Linux CI: a fresh VM; never Windows, never a developer's
+ * machine): every process's CPU time, from `ps` every 500 ms, as the share of one core each process name used since the
+ * sample before. It tells whether processes outside the app (Spotlight's mds, fseventsd, git) work harder while the
+ * compile reads the project's files. Nothing is asserted on it.
+ */
+function runnerCpu(): { stop: () => { t: number; p: Map<string, number> }[] } | null {
+  if (!process.env.CI || process.platform === 'win32') return null
+  const rows: { t: number; p: Map<string, number> }[] = []
+  let prev = new Map<string, number>()
+  let prevAt = 0
+  let busy = false
+  // ps's cumulative CPU time: [[dd-]hh:]mm:ss[.cc]
+  const secs = (v: string): number => {
+    const [d, rest] = v.includes('-') ? v.split('-') : ['0', v]
+    return rest.split(':').reduce((a, x) => a * 60 + Number(x), 0) + Number(d) * 86_400
+  }
+  const sample = (): void => {
+    if (busy) return
+    busy = true
+    execFile('ps', ['-A', '-o', 'pid=,time=,comm='], { maxBuffer: 4 << 20 }, (err, out) => {
+      busy = false
+      if (err) return
+      const at = performance.timeOrigin + performance.now()
+      const now = new Map<string, number>()
+      const by = new Map<string, number>()
+      for (const line of out.split('\n')) {
+        const m = /^\s*(\d+)\s+(\S+)\s+(.+)$/.exec(line)
+        if (!m) continue
+        const cpu = secs(m[2])
+        if (!Number.isFinite(cpu)) continue
+        now.set(m[1], cpu)
+        const was = prev.get(m[1])
+        if (prevAt === 0 || was === undefined) continue
+        const name = m[3].trim().split('/').pop() ?? m[3]
+        by.set(name, (by.get(name) ?? 0) + (100 * (cpu - was) * 1000) / (at - prevAt))
+      }
+      if (prevAt !== 0) rows.push({ t: at, p: by })
+      prev = now
+      prevAt = at
+    })
+  }
+  sample()
+  const timer = setInterval(sample, 500)
+  return { stop: () => { clearInterval(timer); return rows } }
+}
 
 /** A bigger project for the typing measurement: 2,040 files, about 3 s for the first compile on a
  *  CI runner (2,400 took 3.5 to 4 s there, and 21 to 28 s on a slow laptop). The keys come from
@@ -252,9 +308,9 @@ test.describe.serial('Lumopolis in the real app', () => {
 
   test('5. typing stays quick while a project compiles (p95 keystroke echo < 50 ms)', async () => {
     // Measured at 19 to 31 s on a slow laptop (one long compile covers the keys there). On a fast
-    // runner: setup, then at most the 60 s typing deadline (a first compile of 2 to 5 s and up to 24
+    // runner: setup, then at most the typing deadline (a first compile of 2 to 5 s and up to 24
     // recompiles of about 350 ms fit well inside it), then the tail.
-    test.setTimeout(90_000)
+    test.setTimeout(200_000)
     // Stop the tour (it may still be running) by closing its card, then close the pane. The tour may end between
     // the look and the click, taking its card with it; any other failure (two cards, a close that is not there) is
     // thrown with its own message (HOLD-B #106, landing m1).
@@ -415,6 +471,7 @@ test.describe.serial('Lumopolis in the real app', () => {
     const focusAfter = `${await focusState()}, page ${await page.evaluate(() => `${document.visibilityState} focus ${document.hasFocus()}`)}`
     console.log(`[typing while compiling, focus] before: ${focusBefore}; after bringing the app to the front: ${focusAfter}`)
 
+    const outside = runnerCpu()
     // Warm-up, before any load: typed and echoed, and not counted.
     await page.keyboard.type(marker, { delay: KEY_GAP_MS })
     await until('the marker', markerShown)
@@ -508,7 +565,7 @@ test.describe.serial('Lumopolis in the real app', () => {
           (e: unknown) => { s.compileError = String(e) },
         ).finally(() => {
           cur.end = performance.now()
-          if (s.compileError === undefined && inside() < min && s.runs.length < max) run()
+          if (s.compileError === undefined && (inside() < min || s.runs.length < 2) && s.runs.length < max) run() // a recompile under typing too (OF-24: its stretch is checked against a quiet one)
           else s.compiling = false
         })
       }
@@ -517,7 +574,7 @@ test.describe.serial('Lumopolis in the real app', () => {
     }, { root: loadProject, min: MIN_SAMPLES, max: MAX_COMPILES })
     await newLine()
     const compiling = (): Promise<boolean> => page.evaluate(() => (window as unknown as { __echo: { compiling: boolean } }).__echo.compiling)
-    const deadline = Date.now() + 60_000
+    const deadline = Date.now() + TYPING_DEADLINE_MS
     let onLine = 0
     const lineKey = async (): Promise<void> => {
       if (onLine === lineKeys) { await newLine(); onLine = 0 }
@@ -536,16 +593,29 @@ test.describe.serial('Lumopolis in the real app', () => {
       s.done = true
       return { down: s.down, echo: s.echo, compiling: s.compiling, runs: s.runs, compileError: s.compileError }
     })
-    const diag = await app.evaluate(() => {
-      const s = (globalThis as unknown as { __mainDiag: { lag: number[][]; cpu: { t: number; p: { k: string; c: number }[] }[]; writes: number[]; out: [number, string][]; stop: () => void } }).__mainDiag
-      s.stop()
-      return { lag: s.lag, cpu: s.cpu, writes: s.writes, out: s.out }
-    })
     const pageDiag = await page.evaluate(() => {
       const s = (window as unknown as { __pageDiag: { lag: number[][]; long: number[][]; frames: { t: number; d: number; render: number; blocking: number; scripts: [string, number][] }[]; raf: number[][]; stop: () => void } }).__pageDiag
       s.stop()
       return { lag: s.lag, long: s.long, frames: s.frames, raf: s.raf }
     })
+    // OF-24, no starvation: the same recompile with no key typed (the gate lets go TYPING_ACTIVE_MS after the last
+    // pulse), for the recompiles under typing to be held against.
+    await page.waitForTimeout(TYPING_ACTIVE_MS + 900)
+    const quiet = await page.evaluate(async (root) => {
+      const w = window as unknown as { termpolis: { worldRelayout: (r: string) => Promise<{ success: boolean; error?: string }> } }
+      const start = performance.now()
+      const res = await w.termpolis.worldRelayout(root)
+      return { start, end: performance.now(), error: res.success ? null : (res.error ?? 'failed') }
+    }, loadProject)
+    // Main's samples run on through the quiet recompile: the duty-share bar holds the host's CPU while typing against
+    // its CPU in that quiet run, both from this one execution.
+    const diag = await app.evaluate(() => {
+      const s = (globalThis as unknown as { __mainDiag: { lag: number[][]; cpu: { t: number; p: { k: string; c: number }[] }[]; writes: number[]; out: [number, string][]; stop: () => void } }).__mainDiag
+      s.stop()
+      return { lag: s.lag, cpu: s.cpu, writes: s.writes, out: s.out }
+    })
+    await page.waitForTimeout(1_000) // idle samples for the runner's processes after it
+    const outsideRows = outside?.stop() ?? null
     const pageIn = (t: number): boolean => r.runs.some((w) => t >= w.start && t < w.end)
     const longOf = (during: boolean): string => {
       const xs = pageDiag.long.filter((x) => pageIn(x[0]) === during)
@@ -562,13 +632,14 @@ test.describe.serial('Lumopolis in the real app', () => {
     // The page's clock as epoch ms: its timeOrigin + now(), the same monotonic clock main stamps with.
     const { origin, cores } = await page.evaluate(() => ({ origin: performance.timeOrigin, cores: navigator.hardwareConcurrency }))
     const inRun = (t: number): boolean => r.runs.some((w) => t >= origin + w.start && t < origin + w.end)
+    const inQuiet = (t: number): boolean => t >= origin + quiet.start && t < origin + quiet.end
     const lagOf = (xs: number[]): string => {
       if (!xs.length) return 'none'
       const v = xs.slice().sort((a, b) => a - b)
       return `p50 ${v[Math.floor(v.length / 2)].toFixed(0)} p95 ${v[Math.min(v.length - 1, Math.ceil(v.length * 0.95) - 1)].toFixed(0)} max ${v[v.length - 1].toFixed(0)} ms`
     }
     const cpuOf = (during: boolean): string => {
-      const rows = diag.cpu.filter((x) => inRun(x.t - 125) === during)
+      const rows = diag.cpu.filter((x) => inRun(x.t - 125) === during && !inQuiet(x.t - 125))
       const sum: Record<string, number> = {}
       let machine = 0
       for (const x of rows) for (const q of x.p) { if (q.k === 'machine') machine += q.c; else sum[q.k] = (sum[q.k] ?? 0) + q.c }
@@ -610,8 +681,8 @@ test.describe.serial('Lumopolis in the real app', () => {
     }
     console.log(`[typing while compiling, frames] page frames during compiles ${rafOf(true)}; with none running ${rafOf(false)}`)
     console.log(`[typing while compiling, page] page timer lateness during compiles ${lagOf(pageDiag.lag.filter((x) => pageIn(x[0])).map((x) => x[1]))}, with none running ${lagOf(pageDiag.lag.filter((x) => !pageIn(x[0])).map((x) => x[1]))}; during ${compileMs.toFixed(0)} ms of compiles ${longOf(true)}; with none running ${longOf(false)}; during compiles ${framesOf(true)}; with none running ${framesOf(false)}`)
-    console.log(`[typing while compiling, main] ${cores} cores; main timer lateness during compiles ${lagOf(diag.lag.filter((x) => inRun(x[0])).map((x) => x[1]))}, with none running ${lagOf(diag.lag.filter((x) => !inRun(x[0])).map((x) => x[1]))}; Electron CPU during compiles ${cpuOf(true)}; with none running ${cpuOf(false)}`)
-    expect(r.compiling, 'the compiles were still running after 60 s of typing').toBe(false)
+    console.log(`[typing while compiling, main] ${cores} cores; main timer lateness during compiles ${lagOf(diag.lag.filter((x) => inRun(x[0])).map((x) => x[1]))}, with none running ${lagOf(diag.lag.filter((x) => !inRun(x[0]) && !inQuiet(x[0])).map((x) => x[1]))}; Electron CPU during compiles ${cpuOf(true)}; with none running ${cpuOf(false)}`)
+    expect(r.compiling, `the compiles were still running after ${TYPING_DEADLINE_MS / 1000} s of typing`).toBe(false)
     expect(r.compileError ?? null).toBeNull()
     // Only keys pressed while a compile ran count: that leaves out the warm-up, the gaps between
     // compiles and the tail.
@@ -643,6 +714,43 @@ test.describe.serial('Lumopolis in the real app', () => {
     console.log(`[typing while compiling] ${summary}`)
     expect(n, `too few keys pressed during the compiles: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
     expect(p95, `p95 keystroke echo over budget: ${summary}`).toBeLessThan(P95_BUDGET_MS)
+
+    // OF-24: the runner's processes outside the app, during the compiles (the quiet one too: it reads the same files)
+    // and with none running. A process tracks the file reads when it works at least twice as hard during them.
+    if (outsideRows) {
+      const reads = [...r.runs.map((w) => [origin + w.start, origin + w.end]), [origin + quiet.start, origin + quiet.end]]
+      const inReads = (t: number): boolean => reads.some(([a, b]) => t - 250 >= a && t - 250 < b)
+      const ours = /electron|termpolis|^ps$/i
+      const mean = (rows: typeof outsideRows, k: string): number => rows.reduce((a, x) => a + (x.p.get(k) ?? 0), 0) / Math.max(1, rows.length)
+      const during = outsideRows.filter((x) => inReads(x.t))
+      const idleRows = outsideRows.filter((x) => !inReads(x.t))
+      const names = new Set(outsideRows.flatMap((x) => [...x.p.keys()]).filter((k) => !ours.test(k)))
+      const top = [...names].map((k) => ({ k, d: mean(during, k), i: mean(idleRows, k) })).sort((a, b) => b.d - a.d).slice(0, 5)
+      console.log(`[typing while compiling, runner] ${process.platform}, ${during.length} samples during the compiles, ${idleRows.length} with none; top 5 outside the app: ${top.map((x) => `${x.k} ${x.d.toFixed(0)}% (none running ${x.i.toFixed(0)}%${x.d >= 2 * x.i + 2 ? ', tracks the reads' : ''})`).join(', ')}`)
+    }
+
+    // OF-24 cause check (duty share): the world host's median CPU while the keys are typed is at most TYPING_HOST_SHARE
+    // of its median CPU in the quiet recompile, plus DUTY_SHARE_NOISE_POINTS.
+    const hostOf = (keep: (t: number) => boolean): number[] => diag.cpu.filter((x) => keep(x.t - 125)).map((x) => x.p.find((q) => /lumopolis/i.test(q.k))?.c).filter((c): c is number => c !== undefined).sort((a, b) => a - b)
+    const med = (v: number[]): number => (v.length ? v[Math.floor(v.length / 2)] : NaN)
+    const hostCpu = hostOf(inRun)
+    const quietCpu = hostOf(inQuiet)
+    const hostMedian = med(hostCpu)
+    const quietMedian = med(quietCpu)
+    const shareMax = TYPING_HOST_SHARE * quietMedian + DUTY_SHARE_NOISE_POINTS
+    const hostLine = `world host CPU while typing: median ${hostMedian.toFixed(1)}% over ${hostCpu.length} samples; quiet recompile median ${quietMedian.toFixed(1)}% over ${quietCpu.length} samples; bound ${shareMax.toFixed(1)}% (1/${TYPING_MAX_STRETCH} of quiet + ${DUTY_SHARE_NOISE_POINTS})`
+    // OF-24 bar (LEAD ruling: 3x): no starvation. Every recompile under typing ends within TYPING_MAX_STRETCH times the
+    // quiet one (and the one rest, TYPING_MAX_REST_MS at most, the gate may add on the way out).
+    expect(quiet.error, 'the quiet recompile failed').toBeNull()
+    const quietMs = quiet.end - quiet.start
+    const typedMs = r.runs.slice(1).map((w) => w.end - w.start)
+    const stretchLine = `recompiles under typing [${typedMs.map((m) => m.toFixed(0)).join(', ')}] ms, quiet ${quietMs.toFixed(0)} ms, worst ${(Math.max(...typedMs) / quietMs).toFixed(1)}x (bound ${TYPING_MAX_STRETCH}x)`
+    console.log(`[typing while compiling, OF-24] ${hostLine}; ${stretchLine}`)
+    expect(hostCpu.length, `the world compile's process was not in the metrics: ${hostLine}`).toBeGreaterThan(0)
+    expect(quietCpu.length, `the quiet recompile has no CPU samples: ${hostLine}`).toBeGreaterThan(0)
+    expect(hostMedian, hostLine).toBeLessThanOrEqual(shareMax)
+    expect(typedMs.length, `no recompile ran under typing: ${stretchLine}`).toBeGreaterThan(0)
+    expect(Math.max(...typedMs), stretchLine).toBeLessThanOrEqual(TYPING_MAX_STRETCH * quietMs + TYPING_MAX_REST_MS)
   })
 
   test('6. the terminal stays visible and takes typing while Lumopolis is open', async () => {

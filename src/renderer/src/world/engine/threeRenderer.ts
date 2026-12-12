@@ -380,6 +380,12 @@ export interface ThreeRenderer {
    * something moves or has just changed (an idle city draws nothing).
    */
   setPaused(paused: boolean): void
+  /**
+   * OF-24: a key was typed in a terminal beside the world (on), or the typing stopped (off). Held, the looping motions
+   * stand where they are (as softwareLoopPace holds them), a change is drawn at most once every TYPING_FRAME_MS, and no
+   * frame is counted (the quality ladder never steps down for the typing). Let go, they move on from where they stood.
+   */
+  setTypingHold(on: boolean): void
   /** The frame times alone, as drawnCounts().perf gives them, without the rest of its count (a cheap read for the readout). */
   perf(): RendererPerf
   /**
@@ -703,6 +709,11 @@ const EASED = 1e-3
  * Frames drawn after the last thing moved, before the loop sleeps until the next change: a label measured or moved
  * on one frame settles on the next (placeLabels keeps the ones shown), and the batches refill once a change ends.
  */
+/**
+ * OF-24: while a person types in a terminal beside the open world (typingHold.ts), the world draws a change at most
+ * once every TYPING_FRAME_MS (10 frames a second), so the page's thread is free for the typed keys.
+ */
+export const TYPING_FRAME_MS = 100
 export const SETTLE_FRAMES = 6
 /** A counted frame gap over this missed a 60 Hz frame (1.5 times its 16.7 ms): a dropped frame (look spec §6.1). */
 export const DROPPED_FRAME_MS = 25
@@ -992,6 +1003,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   window.addEventListener('keydown', onTyped, true)
   undo.push(() => { window.removeEventListener('keydown', onTyped, true) })
+  let typing = false // OF-24: setTypingHold
+  /** The looping motions are held: drawn in software too dear (pace), a person typing beside the world, or a test's hold. */
+  const held = (): boolean => pace.held || heldByTest || typing
   /** The context, with its WebGL 2 fences where it has them. */
   const fences = (): WebGL2RenderingContext => renderer.getContext() as WebGL2RenderingContext
   /** Forgets the fence (deleted while the context is there to delete it). */
@@ -1233,15 +1247,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /** Whether the slow opening turn runs: not under reduced motion, once ended, or while the looping motions are held. */
   function turns(): boolean {
-    return !reduced && !turnEnded && !pace.held && !heldByTest
+    return !reduced && !turnEnded && !held()
   }
   /**
    * The looping motions' pace drawn in software (softwareLoopPace). Held, they stand where they are, the opening turn
    * with them, and only changes are drawn; let go, they move on from there.
    */
   function setPace(p: LoopPace): void {
-    const turning = controls.autoRotate
     pace = p
+    holdChanged()
+  }
+  /** The hold (held()) may have changed: the opening turn follows it. */
+  function holdChanged(): void {
+    const turning = controls.autoRotate
     controls.autoRotate = turns()
     if (!turning || controls.autoRotate) return
     turnStopped()
@@ -5596,7 +5614,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * motion, which holds nothing; not paused, lost or disposed, each of which ends the timer or wakes the loop itself).
    */
   function armProbe(): void {
-    if (probeTimer !== null || !software || reduced || !pace.held || disposed || paused || lost) return
+    if (probeTimer !== null || !software || reduced || !pace.held || typing || disposed || paused || lost) return
     probeTimer = setTimeout(probeNow, softwareProbeGap(lastCost))
   }
   function dropProbe(): void {
@@ -5631,7 +5649,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   function probeNow(): void {
     probeTimer = null
-    if (!pace.held || reduced || disposed || paused || lost || !started) return
+    if (!pace.held || typing || reduced || disposed || paused || lost || !started) return
     if (raf !== 0) return // the loop is drawing (a change): it arms again when it sleeps
     probe = 'draw'
     // As a wake after a sleep: the last fence timed the sleep, and the time asleep is not a frame.
@@ -5732,7 +5750,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // change wakes it. A change whose frame was drawn looping, just before its fence brought the hold, keeps its
     // settle frames (drawn held, at once): a hold never cuts a change short.
     const now = performance.now()
-    if (software) {
+    // Held while a person types (OF-24), in either renderer: the looping motions alone draw nothing, and a change is
+    // drawn at most once every TYPING_FRAME_MS.
+    if (software || typing) {
       // Keys are being typed outside the view: no frame but a change's (the looping motions, a probe, a pulse and a
       // change's settling frames wait), so the page's echo never waits on the GPU process for one of the world's.
       if (!changed && now - typedAt < TYPING_YIELD_MS) {
@@ -5748,12 +5768,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
           return
         }
       }
-      const loopsAlone = probe !== 'draw' && loopOnly && !changed && !(pace.held && settleLeft > 0)
-      if (!busy && loopsAlone && pace.held) {
+      const loopsAlone = probe !== 'draw' && loopOnly && !changed && !(held() && settleLeft > 0)
+      if (!busy && loopsAlone && held()) {
         armProbe()
         return
       }
-      if (busy || (loopsAlone && now - drawnAt < pace.gap)) {
+      if (busy || (loopsAlone && now - drawnAt < pace.gap) || (typing && now - drawnAt < TYPING_FRAME_MS)) {
         // A wait for the GPU is part of the next frame's time; a frame held back to the pace's gap is not a slow one.
         if (!busy) chained = false
         // A panel opened, moved or shut over the map meanwhile: the names keep off it now, as the page lays them out
@@ -5771,7 +5791,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lastFrameAt = now
     const calls = callsMs
     callsMs = 0
-    const counted = sampler.add(gap, chained)
+    const counted = !typing && sampler.add(gap, chained) // a held frame is the typing's pace, not the GPU's
     if (counted) {
       if (gap > DROPPED_FRAME_MS) drops++
       if (bench) {
@@ -5895,7 +5915,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // Reduced motion reads a frozen clock and a zero step: the rings, the fog and the wireframe pulse stand still at
     // rest. Held (softwareLoopPace), the looping motions' own clock stops where it is, and they stand there.
     framePaced = pace.held
-    const still = reduced || pace.held || heldByTest
+    const still = reduced || held()
     const mdt = still ? 0 : dt
     loopTime += mdt
     const t = reduced ? 0 : loopTime
@@ -6004,11 +6024,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fog.density += (fogTarget - fog.density) * easeShare(FOG_RATE, dt)
       moving = true
     }
-    holo.tick(dt, working, reduced, pace.held || heldByTest) // held (softwareLoopPace), the stage's clocks stand where they are, as every looping motion does
+    holo.tick(dt, working, reduced, held()) // held (softwareLoopPace, typing, or a test's hold), the stage's clocks stand where they are, as every looping motion does
     if (arrival && stepArrival(arrival)) moving = true // the arrival runs on the wall clock, as a change does
     // The grain's pattern steps MOTION_HZ.grain times a second, never per frame, and holds still under reduced motion.
     // Held (softwareLoopPace) it stands at the seed it had, as every looping motion does.
-    if (grade && !pace.held && !heldByTest) grade.uniforms.uSeed.value = reduced ? 0 : Math.floor(clock.elapsedTime * MOTION_HZ.grain)
+    if (grade && !held()) grade.uniforms.uSeed.value = reduced ? 0 : Math.floor(clock.elapsedTime * MOTION_HZ.grain)
     // The slow opening turn (it loops until a hand, a key or a flight ends it), or the glide after a hand lets go (damping).
     // The turn takes the frame's time, so it keeps its speed at any frame rate (the 60 fps turn of one call before).
     // So does the glide: OrbitControls spends a share of what is left of it on each update, and that share is the time
@@ -6294,6 +6314,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     wake() // the pause is not a frame: nothing jumps on the first frame back (wake resets the clock)
     return true
   }
+  function setTypingHold(on: boolean): boolean {
+    if (disposed || on === typing) return false
+    typing = on
+    holdChanged()
+    // Let go, the loop draws again from where the motions stood; the gap since the last frame is the hold's, not a
+    // frame's, so it is not counted (breakChain).
+    if (!on) {
+      breakChain()
+      wake()
+    }
+    return true
+  }
   /** A flight asked by the API (`what`), noted as a change when one is under way after it or the camera moved. */
   function noteFlight(what: string, go: () => Promise<void>): Promise<void> {
     let f: Promise<void> = Promise.resolve()
@@ -6474,7 +6506,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         restHeld: restHeld(),
         restAt,
         lineLabels,
-        loopsHeld: pace.held,
+        loopsHeld: held(),
         discAngle: stageMotion.discAngle,
         sweep: stageMotion.sweep,
         dustDrift: stageMotion.dustDrift,
@@ -6617,6 +6649,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       return st
     },
     setPaused(p) { named('setPaused', () => setPaused(p)) },
+    setTypingHold(on) { named('setTypingHold', () => setTypingHold(on)) },
     dispose() {
       if (disposed) return
       disposed = true

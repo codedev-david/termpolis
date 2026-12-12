@@ -2000,3 +2000,30 @@ describe('DSN R7 (D7-5): an annotate that gets no answer asks main for its op by
     expect(trackedAnnotationOps()).toBeLessThanOrEqual(before)
   })
 })
+
+describe('worldClient.noteTyping (OF-24)', () => {
+  it('pulses a running host at most once per TYPING_PULSE_MS, and never starts one', async () => {
+    const idle = setup()
+    for (let i = 0; i < 20; i++) idle.client.noteTyping(1_000 + i * 50)
+    expect(idle.spawned).toHaveLength(0)
+
+    const { client, spawned } = setup()
+    await client.compile(ROOT)
+    const t = spawned[0]
+    const pulses = () => t.posted.filter((m) => m.kind === 'typing').length
+    // keys every 50 ms for one second: a pulse at 0, 250, 500, 750 and 1000 ms
+    for (let i = 0; i <= 20; i++) client.noteTyping(10_000 + i * 50)
+    expect(pulses()).toBe(5)
+    expect(t.posted.filter((m) => m.kind === 'typing')).toEqual(Array(5).fill({ kind: 'typing' }))
+    // A clock that goes back (a changed system time) does not stop the pulses.
+    client.noteTyping(5_000)
+    expect(pulses()).toBe(6)
+  })
+
+  it('a host that cannot take the message is left alone', async () => {
+    const { client, spawned } = setup()
+    await client.compile(ROOT)
+    spawned[0].throwOnPost = true
+    expect(() => client.noteTyping(1)).not.toThrow()
+  })
+})

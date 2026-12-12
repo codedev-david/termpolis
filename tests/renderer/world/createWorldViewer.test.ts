@@ -665,7 +665,7 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     loopState: vi.fn(() => ({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })),
     coverage: vi.fn(() => ({ css: [800, 600] as [number, number], buffer: [400, 300] as [number, number], bits: 'AQ==' })),
     lineReach: vi.fn(() => ({ id: 'e1', near: { x: 10, y: 20 }, far: { x: 10, y: 30 }, px: 3.6 })),
-    keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
+    keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setTypingHold: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
     dispose: vi.fn(() => { canvas.remove() }),
   } satisfies ThreeRenderer
   return { r, aim: (h: RenderPick | null): void => { hit = h } }
@@ -1248,6 +1248,28 @@ describe('WebGL path (stand-in renderer)', () => {
     r.setPaused.mockClear()
     viewer.setPaused(true)
     expect(r.setPaused).not.toHaveBeenCalled()
+  })
+
+  it('a key typed in a terminal holds the renderer (OF-24, every OS), the pointer on the world does not, and dispose stops it', () => {
+    const { r, viewer, host } = setup3d()
+    const term = document.createElement('div')
+    term.className = 'xterm'
+    const input = document.createElement('textarea')
+    term.appendChild(input)
+    document.body.appendChild(term)
+    try {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+      expect(r.setTypingHold).toHaveBeenLastCalledWith(true)
+      host.dispatchEvent(new PointerEvent('pointerenter'))
+      expect(r.setTypingHold).toHaveBeenLastCalledWith(false)
+      host.dispatchEvent(new PointerEvent('pointerleave'))
+      viewer.dispose()
+      r.setTypingHold.mockClear()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true }))
+      expect(r.setTypingHold).not.toHaveBeenCalled()
+    } finally {
+      term.remove()
+    }
   })
 
   it('apply drives the renderer: focus frames, highlight lights, flow pulses, draftProposal redraws', async () => {

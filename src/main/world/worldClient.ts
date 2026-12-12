@@ -25,6 +25,7 @@ import { WORLD_SAVE_FAILED, worldFileName } from './worldStore'
 import { createLlmGate, GATE_SETTLE_GRACE_MS, type LlmGate } from './llmGate'
 import { LABEL_ANSWER_LIMIT_MS, LABEL_CALL_TIMEOUT_MS } from './label'
 import { linkedPlanStamp, planStamp } from '../../shared/world/reconcile'
+import { TYPING_PULSE_MS } from './typingGate'
 
 /** SIGNED OFF 2026-11-27 (signoff-decisions.md) (M6): what a call says when the world host exited, did not start or did not answer in time. Which of
  *  them, and the exit code or the call, goes to the log only. */
@@ -213,6 +214,8 @@ export function createWorldClient(
   const refreshFailed = new Map<string, { head: string; at: number }>()
   /** Worlds removed since they were last asked for: no labelling request of theirs starts a CLI (cancelLabelling). */
   const removed = new Set<string>()
+  /** OF-24: when the last typing pulse went to the host (TYPING_PULSE_MS apart at most once). */
+  let lastPulse = Number.NEGATIVE_INFINITY
   /** Tells the host which worlds were removed, so their label runs stop asking (worldHost `labelling-stopped`). */
   const tellRemoved = (): void => {
     try {
@@ -778,6 +781,22 @@ export function createWorldClient(
         tr.postMessage({ kind: 'settings', labelling: labelling() !== false, ...labellerOf() })
       } catch {
         // the host is going away; the next one reads the setting in its init
+      }
+    },
+    /**
+     * OF-24: a key reached a terminal (main's terminal-write handler, for typed and direct-line keys alike). A running
+     * host is sent a `typing` pulse, at most one per TYPING_PULSE_MS, so its loops rest between short slices
+     * (typingGate.ts). Never starts a host, never says what was typed, and costs one comparison between pulses.
+     */
+    noteTyping(at: number = Date.now()): void {
+      const tr = current
+      if (!tr) return
+      if (at - lastPulse < TYPING_PULSE_MS && at >= lastPulse) return
+      lastPulse = at
+      try {
+        tr.postMessage({ kind: 'typing' })
+      } catch {
+        // the host is going away; a new one starts with nobody typing
       }
     },
     /**

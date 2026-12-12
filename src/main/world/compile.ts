@@ -63,6 +63,11 @@ export interface CompileDeps {
    * once: a scan, or null when the text was read but has nothing to scan. Undefined: not scanned, so it is read here.
    */
   scanned?: (file: string) => StageFile | null | undefined
+  /**
+   * OF-24: a yield point (typingGate.ts). Taken before each file read and at each later stage; while keys arrive it
+   * rests between short slices of work. A rejection is ignored. Absent: no rests.
+   */
+  turn?: () => Promise<void>
 }
 
 export interface CompileInput {
@@ -1019,6 +1024,15 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
     deps.onProgress?.(stage, pct)
   }
   let ranOut = false
+  // OF-24: a yield to typing that never fails the compile.
+  const turn = async (): Promise<void> => {
+    if (!deps.turn) return
+    try {
+      await deps.turn()
+    } catch {
+      // the gate only ever delays
+    }
+  }
   progress('structure', 0)
   const prior = isStageCache(input.cache) ? input.cache : null
 
@@ -1067,6 +1081,7 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   const readsShown = readProgress((pct) => progress('boundaries', pct), 5)
   try {
     await eachLimit(toRead, READ_CONCURRENCY, async (f, i) => {
+      await turn()
       const before = prior && Object.hasOwn(prior.files, f) ? prior.files[f] : undefined
       // The same text as last time: the old scan stands.
       const pre = deps.scanned?.(f)
@@ -1104,6 +1119,7 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
 
   // The graph's tree-sitter path keeps no import specifiers; the text's own fill the gap.
   snap = withImports(snap, scanned)
+  await turn()
   progress('grouping', 45)
   const structureHash = structureHashOf(snap, files, entries)
   // ls11: a finished post-pass's moves regroup the same structure (the files and their links are what the pass solved).
@@ -1130,6 +1146,7 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   if (renames.size > 0) previous = renameDoc(previous as WorldDoc, renames)
   if (carried.size > 0) await deps.copyAnnotations?.(Object.fromEntries(carried))
 
+  await turn()
   progress('status', 55)
   const [inTime, found] = await beating(Promise.all([listingSeen, runsFound]),
     (n) => progress('status', Math.min(STATUS_BEAT_TOP, round2(55 + n * STATUS_BEAT_STEP))))
@@ -1166,9 +1183,11 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   const statusById = new Map(g.buildings.map((b) => [b.id, statusOf(b)]))
   progress('status', 64)
 
+  await turn()
   progress('labelling', 65)
   const labels = await beating(labelAll(g, previous, changed, deps.label, relabel), (n) => progress('labelling', Math.min(LABEL_BEAT_TOP, 65 + n)))
 
+  await turn()
   progress('layout', 85)
   const glossary: Record<string, string> = { ...labels.glossary, ...BUILTIN_GLOSSARY }
   // Technology chips: what the code shows (extensions, imported packages) first, then the model's

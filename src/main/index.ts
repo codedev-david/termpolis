@@ -1511,6 +1511,9 @@ ipcMain.on('terminal:write', traceTerminalWrite((_, { id, data, key }: { id: str
  */
 function handleTerminalWrite(id: string, data: string, key: string | undefined, written = false): void {
   noteTyping() // background work (conversation ingest, the indexer) stands aside for 500 ms after this
+  // OF-24: a running world host rests between short slices while keys arrive (throttled; never starts one). The direct
+  // line's keys come here too, as copies, so this is one behaviour on every OS.
+  try { worldClient.noteTyping() } catch { /* not built yet at startup: nothing to pulse */ }
   if (process.env.NODE_ENV === 'test') __testTerminalWrites.push({ id, data })
   // A switch is typing into it itself (accountSwitch.ts, R7): nothing else may meanwhile. The model
   // picker's own writes carry the key of its hold (§7.5). xterm's answers to a query (the cursor
