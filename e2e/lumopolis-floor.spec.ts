@@ -207,40 +207,29 @@ async function orbit(): Promise<void> {
 /**
  * C6 DIAG ONLY (never lands; LEAD 12-12): where a floor window's time goes outside the app's own frame. The host (CPU
  * model, cores, load) and a fixed spin of this Node process (iterations in SPIN_MS, on the idle host before the app
- * starts and again after the bars), and, for every window, Electron's per-process CPU (app.getAppMetrics: an app-level
- * counter, no profiler, no inspector) sampled every METRIC_EVERY_MS, summed per process type.
+ * starts and again after the bars), and, for the windows that are not about keys, Electron's per-process CPU TIME
+ * (app.getAppMetrics: an app-level counter, no profiler, no inspector) read once before the window and once after it,
+ * never inside it: v1 (run 48927702670) read it every second inside every window and moved the typing windows (B3
+ * 'no frame but a change's' and the first frame after the keys failed in 17 of 20 copies). The typing windows are not
+ * read at all: a call before 'after typing' would sit between the last key and its first-frame clock.
  */
 const SPIN_MS = 400
-const METRIC_EVERY_MS = 1000
 const spin = (): number => { const t0 = Date.now(); let n = 0; while (Date.now() - t0 < SPIN_MS) { for (let i = 0; i < 1000; i++) n += Math.sqrt(i); } return Math.round(n / 1e6) }
 const hostNow = (): Record<string, unknown> => ({ loadavg: os.loadavg().map((x) => Math.round(x * 100) / 100), freeMemMb: Math.round(os.freemem() / 1048576) })
-const metricNow = (): Promise<Array<{ type: string; cpu: number }>> =>
-  app.evaluate(({ app: a }) => a.getAppMetrics().map((m) => ({ type: m.type, cpu: m.cpu.percentCPUUsage })))
-const metricRows: Record<string, Record<string, { n: number; mean: number; max: number }>> = {}
-async function withMetrics<T>(name: string, body: () => Promise<T>): Promise<T> {
-  await metricNow().catch(() => null)
-  const samples: Array<Array<{ type: string; cpu: number }>> = []
-  let live = true
-  const loop = (async (): Promise<void> => {
-    while (live) {
-      await new Promise((r) => setTimeout(r, METRIC_EVERY_MS))
-      if (!live) break
-      const m = await metricNow().catch(() => null)
-      if (m) samples.push(m)
-    }
-  })()
-  try { return await body() } finally {
-    live = false
-    await loop
-    const per: Record<string, number[]> = {}
-    for (const m of samples) {
-      const by: Record<string, number> = {}
-      for (const p of m) by[p.type] = (by[p.type] ?? 0) + p.cpu
-      for (const [t, v] of Object.entries(by)) (per[t] ??= []).push(v)
-    }
-    metricRows[name] = Object.fromEntries(Object.entries(per).map(([t, v]) => [t, { n: v.length, mean: Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 10) / 10, max: Math.round(Math.max(...v) * 10) / 10 }]))
-    console.log(`world-floor c6 metrics ${name} ${JSON.stringify(metricRows[name])}`)
+type CpuTime = Array<{ pid: number; type: string; sec: number | null }>
+const cpuTimeNow = (): Promise<CpuTime> =>
+  app.evaluate(({ app: a }) => a.getAppMetrics().map((m) => ({ pid: m.pid, type: m.type, sec: m.cpu.cumulativeCPUUsage ?? null })))
+const metricRows: Record<string, Record<string, number>> = {}
+/** CPU seconds per wall second (percent), per process type, of the processes present at both reads. */
+function cpuShare(name: string, from: CpuTime, to: CpuTime, wallMs: number): void {
+  const out: Record<string, number> = {}
+  for (const t of to) {
+    const f = from.find((x) => x.pid === t.pid)
+    if (!f || f.sec === null || t.sec === null) continue
+    out[t.type] = Math.round(((out[t.type] ?? 0) + ((t.sec - f.sec) / (wallMs / 1000)) * 100) * 10) / 10
   }
+  metricRows[name] = out
+  console.log(`world-floor c6 metrics ${name} ${JSON.stringify(out)} over ${Math.round(wallMs)} ms`)
 }
 
 /** Times `body` as one scenario: the counted frames between begin and end, and the tier at each end. */
@@ -251,9 +240,14 @@ async function measure(name: string, body: () => Promise<string | void>): Promis
   const sizeStart = await canvasSize()
   const t0 = Date.now()
   const from = await pageNow()
+  const keys = name === 'typing' || name === 'after typing'
+  const cpu0 = keys ? null : await cpuTimeNow().catch(() => null)
+  const w0 = Date.now()
   await perfBegin()
-  const note = await withMetrics(name, body)
+  const note = await body()
   const stats = await perfEnd()
+  const w1 = Date.now()
+  if (cpu0) { const cpu1 = await cpuTimeNow().catch(() => null); if (cpu1) cpuShare(name, cpu0, cpu1, w1 - w0) }
   const loaf = await loafsBetween(from, await pageNow())
   const after = await drawn()
   const size = { start: sizeStart, end: await canvasSize() }
