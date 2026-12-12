@@ -925,6 +925,9 @@ async function cardEdgeProblems(): Promise<string[]> {
     const body = document.querySelector<HTMLElement>('[data-testid="world-card-body"]')
     if (!body) return []
     const edge = body.getBoundingClientRect().bottom
+    // The fade is `fade` px in the card's own pixels; the pane draws it zoomed (1.5 at 4K), and where Chromium reports a
+    // zoomed box's rects in screen pixels the fade is that much deeper in them. 1 where rects are in own pixels, and at zoom 1.
+    const reach = fade * (body.offsetHeight > 0 ? body.getBoundingClientRect().height / body.offsetHeight : 1)
     const out: string[] = []
     let below = false
     const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, { acceptNode: (n) => ((n.textContent ?? '').trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP) })
@@ -935,8 +938,8 @@ async function cardEdgeProblems(): Promise<string[]> {
         if (r.height < 1) continue
         if (r.bottom > edge + 0.5) below = true
         // A line the edge cuts starts above it and ends below it; it must start inside the fade.
-        if (r.top < edge - 0.5 && r.bottom > edge + 0.5 && r.top < edge - fade - 0.5) {
-          out.push(`"${(n.textContent ?? '').trim().slice(0, 30)}" is cut at the edge ${Math.round(edge - r.top)} px into it, above the ${fade} px fade`)
+        if (r.top < edge - 0.5 && r.bottom > edge + 0.5 && r.top < edge - reach - 0.5) {
+          out.push(`"${(n.textContent ?? '').trim().slice(0, 30)}" is cut at the edge ${Math.round(edge - r.top)} px into it, above the ${Math.round(reach)} px fade`)
         }
       }
     }
