@@ -5,6 +5,7 @@ import {
   prewarmEmojiFont, scheduleEmojiPrewarm, emojiPrewarmDone, resetEmojiPrewarm,
   PREWARM_GLYPHS, PREWARM_FALLBACK_MS, PREWARM_IDLE_TIMEOUT_MS,
 } from '../../src/renderer/src/lib/emojiPrewarm'
+import { __setPlatformForTests } from '../../src/renderer/src/lib/platform'
 
 type Read = { connected: boolean; text: string | null; holderHidden: string | null }
 const reads: Read[] = []
@@ -22,12 +23,14 @@ function watchLayoutReads(mode: 'zero' | 'throw' = 'zero'): void {
 }
 
 beforeEach(() => {
+  __setPlatformForTests('win32') // the prewarm is Windows only; the tests below that name another platform set it themselves
   resetEmojiPrewarm()
   reads.length = 0
   document.body.innerHTML = ''
 })
 afterEach(() => {
   vi.useRealTimers()
+  __setPlatformForTests(null)
   if (realWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', realWidth)
   else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth
 })
@@ -125,5 +128,45 @@ describe('scheduleEmojiPrewarm', () => {
     const ric = vi.fn(() => 1)
     scheduleEmojiPrewarm({ document, requestIdleCallback: ric } as unknown as Window)
     expect(ric).not.toHaveBeenCalled()
+  })
+})
+
+describe('Windows only (LEAD ruling R1)', () => {
+  it.each(['darwin', 'linux', '', 'freebsd'])('does nothing on %j: no element, no layout read, not marked done', (platform) => {
+    __setPlatformForTests(platform)
+    watchLayoutReads()
+    expect(prewarmEmojiFont()).toBe(false)
+    expect(reads).toHaveLength(0)
+    expect(document.body.children).toHaveLength(0)
+    expect(emojiPrewarmDone()).toBe(false)
+  })
+
+  it.each(['darwin', 'linux'])('schedules nothing on %j: no idle callback, no timer', (platform) => {
+    __setPlatformForTests(platform)
+    vi.useFakeTimers()
+    watchLayoutReads()
+    const ric = vi.fn(() => 1)
+    const cancel = scheduleEmojiPrewarm({ document, requestIdleCallback: ric } as unknown as Window)
+    scheduleEmojiPrewarm({ document } as unknown as Window)
+    vi.advanceTimersByTime(PREWARM_FALLBACK_MS * 8)
+    expect(ric).not.toHaveBeenCalled()
+    expect(reads).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(() => cancel()).not.toThrow()
+  })
+
+  it('reads the platform from the preload bridge when nothing forces it', () => {
+    __setPlatformForTests(null)
+    const w = window as unknown as { termpolis?: unknown }
+    w.termpolis = { platformInfo: { platform: 'win32' } }
+    watchLayoutReads()
+    try {
+      expect(prewarmEmojiFont()).toBe(true)
+      resetEmojiPrewarm()
+      w.termpolis = { platformInfo: { platform: 'darwin' } }
+      expect(prewarmEmojiFont()).toBe(false)
+    } finally {
+      delete w.termpolis
+    }
   })
 })

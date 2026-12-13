@@ -68,11 +68,11 @@ import * as prewarm from '../../src/renderer/src/lib/emojiPrewarm'
 const realMatchMedia = (window as { matchMedia?: unknown }).matchMedia
 const realIdle = (window as { requestIdleCallback?: unknown }).requestIdleCallback
 
-function bridge(): void {
+function bridge(platform = 'win32'): void {
   const api: Record<string, unknown> = {
     loadSession: vi.fn(async () => ({ success: true, data: { terminals: [], workspaces: [] } })),
     saveSession: vi.fn(),
-    platformInfo: { platform: 'win32', windowsPty: { backend: 'conpty', buildNumber: 22631 } },
+    platformInfo: { platform, windowsPty: { backend: 'conpty', buildNumber: 22631 } },
   }
   ;(window as unknown as { termpolis: unknown }).termpolis = new Proxy(api, {
     get(target, prop) {
@@ -131,6 +131,16 @@ describe('App loads the emoji fallback font once after the first mount (OF25)', 
   it('cancels the prewarm when App unmounts before it runs', async () => {
     render(<App />)
     cleanup()
+    await settle(prewarm.PREWARM_FALLBACK_MS + 200)
+    expect(prewarm.emojiPrewarmDone()).toBe(false)
+  })
+})
+
+describe('App does nothing about the emoji font off Windows (OF25, LEAD ruling R1)', () => {
+  it.each(['darwin', 'linux'])('on %j the mount effect runs but loads nothing and leaves no element', async (platform) => {
+    bridge(platform)
+    render(<App />)
+    expect(prewarm.scheduleEmojiPrewarm).toHaveBeenCalledTimes(1)
     await settle(prewarm.PREWARM_FALLBACK_MS + 200)
     expect(prewarm.emojiPrewarmDone()).toBe(false)
   })
