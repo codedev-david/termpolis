@@ -3,7 +3,8 @@ import type { CSSProperties } from 'react'
 import logoSvg from '/logo-termpolis.svg?url'
 import { INTRO_ART } from '../../assets/intro/introManifest'
 import type { IntroImg } from '../../assets/intro/introManifest'
-import { INTRO_HARD_CAP_MS, INTRO_RULE_WIDTH, INTRO_TOTAL_MS, NOT_DRAWING_RECHECK_MS, NOT_PAINTED_MS, NO_FRAME_LIMIT_MS, ON_TIME_SLACK_MS, introEnabled, introScale, introSteps } from '../../lib/launchIntro'
+import { holdsLaunchIntro } from '../../lib/testAgents'
+import { INTRO_HARD_CAP_MS, INTRO_HOLD_RELEASE_EVENT, INTRO_RULE_WIDTH, INTRO_TOTAL_MS, NOT_DRAWING_RECHECK_MS, NOT_PAINTED_MS, NO_FRAME_LIMIT_MS, ON_TIME_SLACK_MS, introEnabled, introScale, introSteps } from '../../lib/launchIntro'
 
 // The two-second launch intro: pre-rendered lettering from the film's title cards, animated with the
 // Web Animations API over the starting app. It is a non-interactive overlay: it never takes focus,
@@ -25,6 +26,8 @@ const { pad } = INTRO_ART
 interface Props {
   play?: boolean
   reducedMotion?: boolean
+  /** E2E only: the intro's own timers do not end it until INTRO_HOLD_RELEASE_EVENT. Follows the preload's test flag when not given. */
+  hold?: boolean
   now?: () => number
 }
 
@@ -85,11 +88,13 @@ function viewportScale(): number {
   return introScale({ width: window.innerWidth, height: window.innerHeight })
 }
 
-export function LaunchIntro({ play, reducedMotion, now = defaultNow }: Props) {
+export function LaunchIntro({ play, reducedMotion, hold, now = defaultNow }: Props) {
   // Decided once per mount: a late change of the setting never starts an intro half-way.
   // A page hidden at mount never shows it: nobody would see it, and it would be stale when shown.
   const [active] = useState(() => (play ?? (window.termpolis?.launchIntro === true && introEnabled())) && canAnimate() && !pageHidden())
   const [reduced] = useState(() => reducedMotion ?? prefersReducedMotion())
+  // E2E only, decided once like `active`: the intro's own end waits for a release.
+  const [held] = useState(() => hold ?? holdsLaunchIntro())
   const [done, setDone] = useState(false)
   const [scale, setScale] = useState(viewportScale)
 
@@ -115,6 +120,12 @@ export function LaunchIntro({ play, reducedMotion, now = defaultNow }: Props) {
       disposed = true
       setDone(true)
     }
+    // A held intro (E2E only) does not end by its own timers until released; if they ran out meanwhile it ends then.
+    let holding = held
+    let lapsed = false
+    const lapse = (): void => { if (holding) lapsed = true; else end() }
+    const release = (): void => { holding = false; if (lapsed) end() }
+    if (held) window.addEventListener(INTRO_HOLD_RELEASE_EVENT, release)
     // Any key or click ends it at once, from mount. Nothing here stops or alters an event.
     const opts = { capture: true, passive: true } as const
     window.addEventListener('keydown', end, opts)
@@ -164,7 +175,7 @@ export function LaunchIntro({ play, reducedMotion, now = defaultNow }: Props) {
       }, NOT_PAINTED_MS))
       // Backstop: gone by the latest start that can play plus the timeline, from that first frame
       // (which a start reported late puts in the past), whatever the clock reports.
-      timers.push(setTimeout(end, Math.min(INTRO_HARD_CAP_MS, Math.max(0, INTRO_HARD_CAP_MS - late))))
+      timers.push(setTimeout(lapse, Math.min(INTRO_HARD_CAP_MS, Math.max(0, INTRO_HARD_CAP_MS - late))))
     }
     frames.push(requestAnimationFrame(() => firstFrame(now())))
     // No frame at all NOT_PAINTED_MS after mount, with a main thread free to run this timer on time,
@@ -202,7 +213,7 @@ export function LaunchIntro({ play, reducedMotion, now = defaultNow }: Props) {
       if (startedAt - (firstFrameAt as number) > NOT_PAINTED_MS) { end(); return }
       // The timeline shares performance.now()'s clock. It ends one frame inside 4000 ms, so this
       // removal lands by 4000 ms from the first frame even when the timer runs a frame late.
-      timers.push(setTimeout(end, Math.max(0, INTRO_TOTAL_MS - (t - startedAt))))
+      timers.push(setTimeout(lapse, Math.max(0, INTRO_TOTAL_MS - (t - startedAt))))
     }).catch(() => { /* cancelled before it started */ })
 
     return () => {
@@ -210,6 +221,7 @@ export function LaunchIntro({ play, reducedMotion, now = defaultNow }: Props) {
       window.removeEventListener('keydown', end, opts)
       window.removeEventListener('pointerdown', end, opts)
       window.removeEventListener('resize', onResize)
+      window.removeEventListener(INTRO_HOLD_RELEASE_EVENT, release)
       for (const timer of timers) clearTimeout(timer)
       for (const f of frames) cancelAnimationFrame(f)
       for (const a of animations) a.cancel()

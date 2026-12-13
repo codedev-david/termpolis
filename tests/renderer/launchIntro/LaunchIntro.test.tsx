@@ -3,7 +3,7 @@ import { render, act, screen } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { LaunchIntro } from '../../../src/renderer/src/components/LaunchIntro/LaunchIntro'
 import { INTRO_ART } from '../../../src/renderer/src/assets/intro/introManifest'
-import { INTRO_HARD_CAP_MS, INTRO_TOTAL_MS, NOT_DRAWING_RECHECK_MS, NOT_PAINTED_MS, NO_FRAME_LIMIT_MS, ON_TIME_SLACK_MS, introSteps } from '../../../src/renderer/src/lib/launchIntro'
+import { INTRO_HARD_CAP_MS, INTRO_HOLD_RELEASE_EVENT, INTRO_TOTAL_MS, NOT_DRAWING_RECHECK_MS, NOT_PAINTED_MS, NO_FRAME_LIMIT_MS, ON_TIME_SLACK_MS, introSteps } from '../../../src/renderer/src/lib/launchIntro'
 
 // A stand-in for a Web Animation: play-pending (startTime null) until the test starts it, the way a
 // real one waits for the next frame the browser commits.
@@ -191,6 +191,73 @@ describe('LaunchIntro', () => {
     expect(intro()).toBeNull()
     expect(calls.every((c) => c.anim.cancel.mock.calls.length === 1)).toBe(true)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  describe('the E2E hold (its own timers wait for a release; a key or click does not)', () => {
+    const release = (): void => { act(() => { window.dispatchEvent(new Event(INTRO_HOLD_RELEASE_EVENT)) }) }
+    afterEach(() => { delete (globalThis as { termpolisTestFlags?: unknown }).termpolisTestFlags })
+
+    it('stays up past the timeline end and the hard cap, however long setup takes, and ends on release', async () => {
+      render(<LaunchIntro play hold now={now} />)
+      await startAll(0)
+      advance(INTRO_HARD_CAP_MS * 5)
+      expect(intro()).not.toBeNull()
+      expect(calls.every((c) => c.anim.cancel.mock.calls.length === 0)).toBe(true)
+      release()
+      expect(intro()).toBeNull()
+      expect(calls.every((c) => c.anim.cancel.mock.calls.length === 1)).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a release BEFORE the timers run out ends nothing, and they end it as usual', async () => {
+      render(<LaunchIntro play hold now={now} />)
+      await startAll(0)
+      advance(INTRO_TOTAL_MS - 1)
+      release()
+      expect(intro()).not.toBeNull()
+      advance(1)
+      expect(intro()).toBeNull()
+    })
+
+    it('without the hold the same wait removes it (NEGATIVE CONTROL: the hold is what keeps it up)', async () => {
+      render(<LaunchIntro play now={now} />)
+      await startAll(0)
+      advance(INTRO_TOTAL_MS)
+      expect(intro()).toBeNull()
+    })
+
+    it('a key and a pointerdown still end a held intro at once', () => {
+      const area = document.createElement('textarea')
+      document.body.appendChild(area)
+      area.focus()
+      const view = render(<LaunchIntro play hold />)
+      act(() => { area.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true })) })
+      expect(intro()).toBeNull()
+      view.unmount()
+      render(<LaunchIntro play hold />)
+      expect(intro()).not.toBeNull()
+      act(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+      expect(intro()).toBeNull()
+      area.remove()
+    })
+
+    it('follows the preload test flag when not given, and is off without it', async () => {
+      ;(globalThis as { termpolisTestFlags?: unknown }).termpolisTestFlags = { introHold: true }
+      render(<LaunchIntro play now={now} />).unmount()
+      render(<LaunchIntro play now={now} />)
+      await startAll(0)
+      advance(INTRO_HARD_CAP_MS * 2)
+      expect(intro()).not.toBeNull()
+    })
+
+    it('removes its release listener on unmount', async () => {
+      const view = render(<LaunchIntro play hold now={now} />)
+      await startAll(0)
+      advance(INTRO_HARD_CAP_MS)
+      view.unmount()
+      expect(() => release()).not.toThrow()
+      expect(vi.getTimerCount()).toBe(0)
+    })
   })
 
   it("runs the clock from the stage animation's real start, not from mount", async () => {
