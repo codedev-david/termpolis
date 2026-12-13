@@ -1,4 +1,18 @@
 /**
+ * OF25-WINTRACE2 (diag, never lands; DSN 12-12): OF25-WINTRACE's head with wider trace categories (invalidation tracking,
+ * toplevel, async, frame, fonts) and a TRACELONG v2 line: for each renderer main-thread task of 30 ms or more, the args of
+ * every event inside it (layout roots and node counts, style-recalc element counts, resource/font loads, the function calls
+ * with script and line) and, from the 400 ms before it, the style and layout invalidations that led to it (node names,
+ * reasons, selectors) and the tasks that ran. Two FACTS lines (at the start of the typing and after it): the DOM terminals'
+ * rows, spans and text, the font stack, the page's font faces and whether the code-graph banner is on the page. All reads
+ * happen outside the typing window. Same OF25-MAINFB assertions and bars. Below, the OF25-WINTRACE note:
+ *
+ * OF25-WINTRACE (diag, never lands; DSN 12-12): OF25-MAINFB's head plus an Electron contentTracing recording over the typing,
+ * started and stopped from the spec through app.evaluate (narrow categories: devtools.timeline, v8.execute, blink,
+ * disabled-by-default-devtools.timeline). No app code, nothing in the page, no V8 inspector or CPU profiler on main. The
+ * trace is summarised in one TRACELONG line (the renderer main thread's events of 30 ms or more, with the timer callbacks,
+ * layouts and style recalcs inside them, as ms after the first keydown) and attached gzipped.
+ *
  * OPENHANG (OF-3), the terminals' half: with the GPU process stuck, a terminal pane that mounts while the page's probe
  * worker has not answered must take typing at once. The pane once made a WebGL context on the page's main thread at
  * each mount (hasHardwareWebgl), a synchronous round trip to the GPU process: with that process stuck, every key
@@ -26,8 +40,17 @@
  * Each run also logs every key as one KEYS line (keyDump below), so a slow key can be read from a CI log: when it was
  * sent, taken and echoed, when Split View was clicked, and the page's long tasks. It only reads clocks the test
  * already handles and a passive long-task observer: no frame loop, no extra timer, and the keys go out as before.
+ *
+ * OF25-MAINFB (diag, never lands; DSN 12-12): main's spec as is, launched as a user is: TERMPOLIS_PERF_HW=1 for this
+ * one launch, so launchWorldApp passes no GPU switch (no forced SwiftShader) and Chromium picks the GPU itself. After
+ * the burst (it times nothing) one GPUPATHS line (feature status, backend fields, the GPU switches main holds) and one
+ * HWINFO line (GPU device, OS, displays, window and idle state), as OF41-FB and OF41-HW log them. main's assertions
+ * and bars are unchanged, so a copy's pass or fail is main's :154 verdict on the user-faithful launch.
  */
 import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import zlib from 'zlib'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
@@ -65,7 +88,16 @@ test.beforeAll(async () => {
   ensureE2eBuild()
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  // OF25-MAINFB (diag only): no GPU switch from the harness for this launch (launchWorldApp reads it at launch only).
+  const hwBefore = process.env.TERMPOLIS_PERF_HW
+  process.env.TERMPOLIS_PERF_HW = '1'
+  let launched: Awaited<ReturnType<typeof launchWorldApp>>
+  try {
+    launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  } finally {
+    if (hwBefore === undefined) delete process.env.TERMPOLIS_PERF_HW
+    else process.env.TERMPOLIS_PERF_HW = hwBefore
+  }
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
@@ -168,6 +200,27 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
   // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the text up to the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
+  // OF25-WINTRACE2: what the page holds, read outside the typing (a few DOM reads, no observer, nothing kept running).
+  const readFacts = (): Promise<Record<string, unknown>> => page.evaluate(() => {
+    const all = (s: string): Element[] => Array.from(document.querySelectorAll(s))
+    const x = all('.xterm')
+    const faces: string[] = []
+    document.fonts.forEach((f) => { faces.push(`${f.family}|${f.weight}|${f.status}`) })
+    const box = (e: Element | undefined): number[] | null => (e instanceof HTMLElement ? [e.offsetWidth, e.offsetHeight] : null)
+    return {
+      v: 1, at: Math.round(performance.now()), xterm: x.length, rowDivs: all('.xterm-rows > div').length, spans: all('.xterm-rows span').length,
+      chars: all('.xterm-rows').reduce((n, e) => n + (e.textContent?.length ?? 0), 0), box: box(x[0]),
+      ff: x[0] ? getComputedStyle(x[0]).fontFamily : null, fs: x[0] ? getComputedStyle(x[0]).fontSize : null,
+      codeGraphBanner: (document.body.textContent ?? '').includes('Code graph:'), faces: faces.slice(0, 24), hosts: all('.xterm-screen').length,
+      canvases: all('.xterm canvas').length,
+    }
+  })
+  console.log('[typing while the probe is pending] FACTS-START ' + JSON.stringify(await readFacts()))
+  // OF25-WINTRACE: record the browser's own timeline over the typing (started from here, stopped after the dump).
+  const tracePath = path.join(os.tmpdir(), `tp-wintrace-${process.pid}-${Date.now()}.json`)
+  await app.evaluate(async ({ contentTracing }) => {
+    await contentTracing.startRecording({ included_categories: ['devtools.timeline', 'v8.execute', 'blink', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.invalidationTracking', 'disabled-by-default-devtools.timeline.frame', 'devtools.timeline.async', 'blink.user_timing', 'toplevel', 'fonts'], excluded_categories: [] })
+  })
   await page.evaluate((win32) => {
     const w = window as unknown as EchoWin
     const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false }
@@ -240,6 +293,78 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
   await keyDump('done')
+  {
+    // OF25-WINTRACE2: stop the recording, find the renderer main thread (the one that dispatches the keydowns), and log, for each
+    // task of 30 ms or more on it (not inside another one), the args of what ran inside it and the invalidations and tasks of the
+    // 400 ms before it, as ms after the first keydown dispatch. One TRACELONG line (v2); the trace itself is attached gzipped.
+    type Ev = { name?: string; ph?: string; ts?: number; dur?: number; pid?: number; tid?: number; cat?: string; args?: Record<string, unknown> }
+    let line: unknown
+    try {
+      const file = await app.evaluate(async ({ contentTracing }, out) => await contentTracing.stopRecording(out), tracePath)
+      const raw = fs.readFileSync(file, 'utf8')
+      const parsed = JSON.parse(raw) as Ev[] | { traceEvents: Ev[] }
+      const evs = (Array.isArray(parsed) ? parsed : parsed.traceEvents).filter((e) => typeof e.ts === 'number')
+      const keyd = evs.filter((e) => e.name === 'EventDispatch' && (e.args?.data as Record<string, unknown> | undefined)?.type === 'keydown' && e.dur !== undefined)
+      const rend = keyd[0]
+      if (!rend) line = { v: 2, error: 'no keydown EventDispatch in the trace', events: evs.length, names: [...new Set(evs.map((e) => e.name))].slice(0, 40) }
+      else {
+        const t0 = rend.ts as number
+        const thread = evs.filter((e) => e.pid === rend.pid && e.tid === rend.tid)
+        const mine = thread.filter((e) => e.ph === 'X' && e.dur !== undefined)
+        const ms = (us: number): number => Math.round(us / 100) / 10
+        const clip = (v: unknown, n: number): string | undefined => {
+          if (v === undefined) return undefined
+          const s = typeof v === 'string' ? v : JSON.stringify(v)
+          return s.length > n ? s.slice(0, n) + '~' : s
+        }
+        const row = (e: Ev, n = 240): Record<string, unknown> => ({ n: e.name, at: ms((e.ts as number) - t0), ms: e.dur === undefined ? undefined : ms(e.dur), a: clip(e.args, n) })
+        const isInval = (e: Ev): boolean => /Invalidation|ScheduleStyle/.test(e.name ?? '')
+        const wanted = /^(Layout|UpdateLayoutTree|Resource.*|.*Font.*|FunctionCall|TimerFire|TimerInstall|FireAnimationFrame|RunMicrotasks|EvaluateScript|ParseHTML|HitTest|ResizeObserver.*|IntersectionObserver.*|UpdateLayer.*|ScheduleStyleRecalculation|StyleRecalcInvalidationTracking|LayoutShift|Paint|PrePaint)$/
+        const bigAll = mine.filter((e) => (e.dur as number) >= 30_000 && (e.ts as number) >= t0 - 200_000)
+        const big = bigAll.filter((e) => !bigAll.some((o) => o !== e && (o.ts as number) <= (e.ts as number) && (o.ts as number) + (o.dur as number) >= (e.ts as number) + (e.dur as number) && ((o.dur as number) > (e.dur as number) || (o.ts as number) < (e.ts as number))))
+        const parts = big.map((e) => {
+          const s = e.ts as number
+          const end = s + (e.dur as number)
+          const inside = thread.filter((c) => c !== e && (c.ts as number) >= s && (c.ts as number) <= end && (c.ph !== 'X' || (c.ts as number) + (c.dur as number) <= end + 1))
+            .filter((c) => (c.dur !== undefined && c.dur >= 1_000) || wanted.test(c.name ?? '') || isInval(c))
+          const before = thread.filter((c) => (c.ts as number) >= s - 400_000 && (c.ts as number) < s)
+          const seen = new Map<string, { n: string; k: string; c: number }>()
+          for (const c of [...before, ...inside].filter(isInval)) {
+            const d = (c.args?.data ?? {}) as Record<string, unknown>
+            const k = [d.nodeName, d.reason, d.selector ?? d.extraData ?? d.invalidationList ?? ''].map((v) => clip(v, 90) ?? '').join('|')
+            const key = (c.name ?? '') + '|' + k
+            const have = seen.get(key)
+            if (have) have.c++
+            else seen.set(key, { n: c.name ?? '', k, c: 1 })
+          }
+          const tasks = before.filter((c) => c.name === 'RunTask' && c.ph === 'X' && (c.dur as number) >= 2_000).slice(-12).map((c) => {
+            const kids: Record<string, number> = {}
+            for (const k of before.filter((q) => q !== c && q.ph === 'X' && (q.ts as number) >= (c.ts as number) && (q.ts as number) + (q.dur as number) <= (c.ts as number) + (c.dur as number) && (q.dur as number) >= 1_000)) kids[k.name ?? '?'] = (kids[k.name ?? '?'] ?? 0) + 1
+            return { at: ms((c.ts as number) - t0), ms: ms(c.dur as number), kids: Object.entries(kids).sort((a, b2) => b2[1] - a[1]).slice(0, 4) }
+          })
+          return {
+            ...row(e, 160),
+            inside: inside.sort((a, b2) => (a.ts as number) - (b2.ts as number)).slice(0, 70).map((c) => row(c)),
+            invalidations: Array.from(seen.values()).sort((a, b2) => b2.c - a.c).slice(0, 30),
+            tasksBefore: tasks,
+          }
+        })
+        const counts: Record<string, number> = {}
+        for (const e of mine) counts[e.name ?? '?'] = (counts[e.name ?? '?'] ?? 0) + 1
+        const fontish = thread.filter((e) => /font/i.test(e.name ?? '') || /font/i.test(e.cat ?? '')).slice(0, 20).map((e) => row(e, 160))
+        line = {
+          v: 2, events: evs.length, onThread: mine.length, firstKeydownTs: t0, spanMs: ms(Math.max(...mine.map((e) => (e.ts as number) + (e.dur as number))) - t0),
+          nBig: parts.length, big: parts, fontish, names: Object.entries(counts).sort((a, b2) => b2[1] - a[1]).slice(0, 14),
+        }
+      }
+      await test.info().attach('timeline.json.gz', { body: zlib.gzipSync(raw), contentType: 'application/gzip' })
+      fs.rmSync(file, { force: true })
+    } catch (err) {
+      line = { v: 2, error: String((err as Error)?.message ?? err).slice(0, 300) }
+    }
+    console.log('[typing while the probe is pending] TRACELONG ' + JSON.stringify(line))
+    console.log('[typing while the probe is pending] FACTS-END ' + JSON.stringify(await readFacts()))
+  }
   await page.keyboard.press('Enter')
   if (home) {
     // The shell saves the line typed to the scratch history: the run used the seeded file, not the user's own.
@@ -253,6 +378,50 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // writes, asked of the shell itself once the burst is over, so a reading can be reproduced.
   const psrl = process.platform === 'win32' ? await readPsReadLine() : null
   if (psrl) console.log(`[typing while the probe is pending] PSREADLINE v=${psrl.version} src=${psrl.source} path=${psrl.path}`)
+  // OF41-AB, as OF25-MAINFB logs it (diag only, never lands): which GPU paths this run took, read after the burst so it times nothing. The feature
+  // status (gpu_compositing, rasterization, ...) and every field of the complete GPU info whose name or value names Skia,
+  // Graphite, Ganesh, Dawn, raster or a backend.
+  const gpuPaths = await Promise.race([
+    app.evaluate(async ({ app: a }) => {
+      const hits: Array<[string, unknown]> = []
+      const walk = (v: unknown, at: string, depth: number): void => {
+        if (hits.length >= 80 || depth > 6) return
+        if (v && typeof v === 'object') { for (const [k, x] of Object.entries(v as Record<string, unknown>)) walk(x, at ? `${at}.${k}` : k, depth + 1); return }
+        if (/skia|graphite|ganesh|dawn|raster|backend|angle|gl_?impl/i.test(at) || (typeof v === 'string' && /graphite|ganesh|dawn|skia/i.test(v))) hits.push([at, v])
+      }
+      const info = await a.getGPUInfo('complete')
+      walk(info, '', 0)
+      const sw = (n: string): string | boolean => (a.commandLine.hasSwitch(n) ? a.commandLine.getSwitchValue(n) || true : false)
+      const switches = Object.fromEntries(['use-angle', 'use-gl', 'enable-unsafe-swiftshader', 'ignore-gpu-blocklist', 'disable-gpu', 'disable-software-rasterizer', 'disable-skia-graphite'].map((n) => [n, sw(n)]))
+      return { status: a.getGPUFeatureStatus(), hits, switches, disableGpuEnv: process.env.TERMPOLIS_DISABLE_GPU ?? null }
+    }),
+    new Promise((resolve) => setTimeout(() => resolve({ error: 'getGPUInfo did not answer in 10 s' }), 10_000)),
+  ]).catch((e: unknown) => ({ error: String(e) }))
+  console.log(`[typing while the probe is pending] GPUPATHS ${JSON.stringify(gpuPaths)}`)
+  // OF41-HW, as OF25-MAINFB logs it (diag only, never lands): which machine, GPU and display this run had, read after the burst (header).
+  const hwInfo = await Promise.race([
+    app.evaluate(async ({ app: a, screen, BrowserWindow, powerMonitor }) => {
+      // Electron's own APIs only: the evaluated function has no require or import in the main process.
+      const g = (await a.getGPUInfo('complete')) as { gpuDevice?: unknown; machineModelName?: unknown; machineModelVersion?: unknown; auxAttributes?: Record<string, unknown> }
+      const aux = g.auxAttributes ?? {}
+      const pick = (k: string): unknown => aux[k] ?? null
+      const win = BrowserWindow.getAllWindows()[0]
+      return {
+        gpuDevice: g.gpuDevice ?? null,
+        driver: { glRenderer: pick('glRenderer'), glVendor: pick('glVendor'), glVersion: pick('glVersion'), driverVendor: pick('driverVendor'), driverVersion: pick('driverVersion') },
+        machine: { model: g.machineModelName ?? null, modelVersion: g.machineModelVersion ?? null },
+        os: { platform: process.platform, systemVersion: process.getSystemVersion(), arch: process.arch, memGB: Math.round(process.getSystemMemoryInfo().total / 2 ** 20) },
+        displays: screen.getAllDisplays().map((d) => ({ id: d.id, label: d.label, internal: d.internal, size: d.size, scaleFactor: d.scaleFactor, displayFrequency: d.displayFrequency, colorDepth: d.colorDepth })),
+        primary: screen.getPrimaryDisplay().id,
+        window: win ? { visible: win.isVisible(), focused: win.isFocused(), minimized: win.isMinimized(), bounds: win.getBounds(), display: screen.getDisplayMatching(win.getBounds()).id } : null,
+        idleState: powerMonitor.getSystemIdleState(60),
+        onBattery: powerMonitor.isOnBatteryPower(),
+      }
+    }),
+    new Promise((resolve) => setTimeout(() => resolve({ error: 'HWINFO did not answer in 10 s' }), 10_000)),
+  ]).catch((e: unknown) => ({ error: String(e) }))
+  const pageVisibility = await page.evaluate(() => document.visibilityState).catch((e: unknown) => `error: ${String(e)}`)
+  console.log(`[typing while the probe is pending] HWINFO ${JSON.stringify({ ...(hwInfo as object), pageVisibility })}`)
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)

@@ -1,0 +1,76 @@
+[
+  {
+    "id": "app-call-removed",
+    "file": "src/renderer/src/App.tsx",
+    "find": "useEffect(() => scheduleEmojiPrewarm(), [])",
+    "replace": "useEffect(() => () => {}, [])",
+    "tests": [
+      "tests/components/AppEmojiPrewarm.test.tsx"
+    ]
+  },
+  {
+    "id": "app-cleanup-dropped",
+    "file": "src/renderer/src/App.tsx",
+    "find": "useEffect(() => scheduleEmojiPrewarm(), [])",
+    "replace": "useEffect(() => { scheduleEmojiPrewarm() }, [])",
+    "tests": [
+      "tests/components/AppEmojiPrewarm.test.tsx"
+    ]
+  },
+  {
+    "id": "helper-no-layout-read",
+    "file": "src/renderer/src/lib/emojiPrewarm.ts",
+    "find": "void holder.offsetWidth",
+    "replace": "void holder.id",
+    "tests": [
+      "tests/lib/emojiPrewarm.test.ts"
+    ]
+  },
+  {
+    "id": "helper-not-once",
+    "file": "src/renderer/src/lib/emojiPrewarm.ts",
+    "find": "if (done || !doc?.body)",
+    "replace": "if (!doc?.body)",
+    "tests": [
+      "tests/lib/emojiPrewarm.test.ts"
+    ]
+  },
+  {
+    "id": "win-guard-removed-in-prewarm",
+    "file": "src/renderer/src/lib/emojiPrewarm.ts",
+    "find": "if (done || !doc?.body || !emojiPrewarmApplies()) return false",
+    "replace": "if (done || !doc?.body) return false",
+    "tests": [
+      "tests/lib/emojiPrewarm.test.ts"
+    ]
+  },
+  {
+    "id": "win-guard-removed-in-schedule",
+    "file": "src/renderer/src/lib/emojiPrewarm.ts",
+    "find": "if (done || !win || !emojiPrewarmApplies()) return () => {}",
+    "replace": "if (done || !win) return () => {}",
+    "tests": [
+      "tests/lib/emojiPrewarm.test.ts",
+      "tests/components/AppEmojiPrewarm.test.tsx"
+    ]
+  },
+  {
+    "id": "win-guard-inverted",
+    "file": "src/renderer/src/lib/emojiPrewarm.ts",
+    "find": "return hostPlatform() === 'win32'",
+    "replace": "return hostPlatform() !== 'win32'",
+    "tests": [
+      "tests/lib/emojiPrewarm.test.ts"
+    ]
+  },
+  {
+    "id": "win-guard-always-true",
+    "file": "src/renderer/src/lib/emojiPrewarm.ts",
+    "find": "return hostPlatform() === 'win32'",
+    "replace": "return true",
+    "tests": [
+      "tests/lib/emojiPrewarm.test.ts",
+      "tests/components/AppEmojiPrewarm.test.tsx"
+    ]
+  }
+]
