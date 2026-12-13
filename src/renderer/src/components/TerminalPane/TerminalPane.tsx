@@ -1454,6 +1454,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     /* v8 ignore next -- the placeholder is replaced before the effect returns, and an IPC message cannot be delivered in between */
     let outputHandler: (id: string, data: string, end?: number) => void = () => undefined
     const unsub = subscribeTerminalOutput(window.termpolis, terminalId, (id, data, end) => outputHandler(id, data, end))
+    // GSL-DIAG (never lands): when this mount asked for its replay, for the REPLAY line of terminal-gpu-stuck.spec.ts.
+    const gslAskedAt = performance.now()
     const replayRequest = window.termpolis.readTerminalBuffer(terminalId)
     let replayPending = true
     const earlyLive: Array<{ data: string; end?: number }> = []
@@ -2159,6 +2161,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       doFit()
     }
     const landReplay = (reply: ReplayReply | undefined): void => {
+      ;((window as unknown as { __gslReplay?: unknown[] }).__gslReplay ??= []).push([Math.round(gslAskedAt * 10) / 10, Math.round(performance.now() * 10) / 10, earlyLive.length, replayPending, !!reply, reply?.output?.length ?? -1])
       // Every exit below releases the mount's hold on fits (releaseSizeHold is a no-op once released).
       if (!replayPending) { releaseSizeHold(); return }
       replayPending = false

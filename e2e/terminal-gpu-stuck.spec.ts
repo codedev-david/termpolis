@@ -301,6 +301,8 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       return { v: 1, supported, t0: Math.round(s.t0 * 10) / 10, domAt: dom.map((x) => Math.round(x * 10) / 10), frames }
     }).catch(() => null)
     console.log('[typing while the probe is pending] LOAF ' + JSON.stringify(out))
+    // GSL-DIAG: per pane mount [asked, landed, early chunks, replayPending, reply ok, reply length] on the page's clock.
+    console.log('[typing while the probe is pending] REPLAY ' + JSON.stringify(await page.evaluate(() => (window as unknown as { __gslReplay?: unknown[] }).__gslReplay ?? null).catch(() => null)))
   }
   await page.keyboard.press('Enter')
   if (home) {
