@@ -165,14 +165,31 @@ test.describe.serial('a kept-alive pane scrolls from where it is', () => {
     const order = () => page.locator('[data-pane]').evaluateAll((els) => els.map((e) => e.getAttribute('data-pane')))
     const before = await order()
 
-    // Scroll KeepScroll's pane back, well away from both ends.
+    // Scroll KeepScroll's pane back, well away from both ends. "Scrolled back" is what xterm's buffer says (what the pane
+    // draws), and the scroll element has to agree with it: a wheel turn the element took without xterm taking it (xterm
+    // 5.5 drops one scroll event after it writes the offset itself) leaves the element back and the pane drawn at the end,
+    // and the swap then, rightly, keeps the pane at the end. Such a turn is undone with a wheel to the end and made again.
     const box = await page.locator(`[data-pane="${termId}"] .xterm-screen`).boundingBox()
     expect(box, 'the KeepScroll pane in Split View').not.toBeNull()
     await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2)
-    await page.mouse.wheel(0, -900)
-    await page.waitForTimeout(800)
-    const back = await scroll(termId)
-    console.log(`[keepscroll e2e] ${process.platform} scrolled back in Split View: ${JSON.stringify(back)}`)
+    const view = (): Promise<{ viewportY: number; baseY: number } | null> => page.evaluate((id) => (window as any).__termpolis_terminal_view?.(id) ?? null, termId)
+    const agrees = (s: Scroll, v: { viewportY: number; baseY: number } | null): boolean =>
+      v !== null && s.rowHeight > 0 && v.baseY - v.viewportY >= 10 && Math.abs(s.top - v.viewportY * s.rowHeight) <= s.rowHeight
+    let back!: Scroll
+    let backView: { viewportY: number; baseY: number } | null = null
+    const tries: string[] = []
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await page.mouse.wheel(0, -900)
+      await page.waitForTimeout(800)
+      back = await scroll(termId)
+      backView = await view()
+      tries.push(JSON.stringify({ back, backView }))
+      if (agrees(back, backView)) break
+      await page.mouse.wheel(0, 20_000) // to the end, which the element and the buffer then share
+      await page.waitForTimeout(800)
+    }
+    console.log(`[keepscroll e2e] ${process.platform} scrolled back in Split View: ${JSON.stringify(back)} buffer ${JSON.stringify(backView)}; tries ${tries.length}`)
+    expect(agrees(back, backView), `the scroll element and xterm's buffer agree that the pane is scrolled back: ${tries.join(' | ')}`).toBe(true)
     expect(back.rowHeight, `a row height ${JSON.stringify(back)}`).toBeGreaterThan(0)
     expect(back.top, `scrolled back from the end ${JSON.stringify(back)}`).toBeLessThan(back.max - 10 * back.rowHeight)
     expect(back.top, `and not to the top ${JSON.stringify(back)}`).toBeGreaterThan(back.max / 2)
@@ -202,7 +219,10 @@ test.describe.serial('a kept-alive pane scrolls from where it is', () => {
     await expect(page.locator('[data-pane-drop]')).toHaveCount(0)
     await page.waitForTimeout(800)
     const swapped = await scroll(termId)
-    console.log(`[keepscroll e2e] ${process.platform} after the swap: ${JSON.stringify(swapped)}`)
+    const swappedView = await view()
+    console.log(`[keepscroll e2e] ${process.platform} after the swap: ${JSON.stringify(swapped)} buffer ${JSON.stringify(swappedView)}`)
+    // What the pane draws is where it was: xterm's buffer shows the same line (the swap must not move it, whatever the element says).
+    expect(swappedView?.viewportY, `the pane draws the same lines ${JSON.stringify({ backView, swappedView })}`).toBe(backView?.viewportY)
     // Where it was: the scroll element within a row of where it stood (xterm puts it on a whole row), the same lines drawn.
     expect(Math.abs(swapped.top - back.top), `the scroll element is where it was ${JSON.stringify({ back, swapped })}`).toBeLessThanOrEqual(back.rowHeight)
     if (swapped.renderer === 'dom') expect(swapped.last, `the same lines are on screen ${JSON.stringify({ back, swapped })}`).toBe(back.last)

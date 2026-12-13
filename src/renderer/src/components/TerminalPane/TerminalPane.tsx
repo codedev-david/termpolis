@@ -322,6 +322,16 @@ function readTerminalSize(terminalId?: string): { cols: number; rows: number } |
   return term ? { cols: term.cols, rows: term.rows } : null
 }
 
+/** Where xterm's own buffer is scrolled to: the absolute line at the top of the viewport and the last line it can
+ *  start at (the bottom). The buffer is what the screen draws, whatever the scroll element's offset says, so an e2e
+ *  spec asking "is this pane scrolled back" reads it here. */
+function readTerminalView(terminalId?: string): { viewportY: number; baseY: number } | null {
+  const term = (terminalId ? liveTerminals.get(terminalId) : activeTerminal())?.term
+  if (!term) return null
+  const buf = term.buffer.active
+  return { viewportY: buf.viewportY, baseY: buf.baseY }
+}
+
 /** The logical line the cursor is on (its wrapped rows joined), from xterm's buffer: what an e2e
  *  spec polls for a keystroke's echo, a few rows instead of the whole buffer. */
 function readCursorLine(terminalId?: string): string {
@@ -374,6 +384,7 @@ function readTerminalLines(terminalId?: string): string[] {
 if (typeof window !== 'undefined') {
   ;(window as unknown as { __termpolis_terminal_lines?: typeof readTerminalLines }).__termpolis_terminal_lines = readTerminalLines
   ;(window as unknown as { __termpolis_terminal_size?: typeof readTerminalSize }).__termpolis_terminal_size = readTerminalSize
+  ;(window as unknown as { __termpolis_terminal_view?: typeof readTerminalView }).__termpolis_terminal_view = readTerminalView
   ;(window as unknown as { __termpolis_cursor_line?: typeof readCursorLine }).__termpolis_cursor_line = readCursorLine
   ;(window as unknown as { __termpolis_cursor_prefix?: typeof readCursorPrefix }).__termpolis_cursor_prefix = readCursorPrefix
   // Read-only test inspection hook — used by e2e terminal tests.

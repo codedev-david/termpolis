@@ -648,6 +648,36 @@ describe('TerminalPane', () => {
       })
     })
 
+    describe('__termpolis_terminal_view', () => {
+      const view = (id?: string): { viewportY: number; baseY: number } | null | 'HOOK-MISSING' => {
+        const read = (window as unknown as { __termpolis_terminal_view?: (id?: string) => { viewportY: number; baseY: number } | null }).__termpolis_terminal_view
+        return read ? read(id) : 'HOOK-MISSING'
+      }
+      const active = mocks.mockTerminal.buffer.active as unknown as { baseY: number; viewportY: number }
+      afterEach(() => { active.baseY = 0; active.viewportY = 0 })
+
+      it("reports the line xterm's buffer shows at the top and the line that is the bottom, by id and for the active terminal", () => {
+        active.baseY = 289
+        active.viewportY = 213
+        mountPane()
+        expect(view('term-1')).toEqual({ viewportY: 213, baseY: 289 })
+        expect(view()).toEqual({ viewportY: 213, baseY: 289 })
+        active.viewportY = 289 // scrolled to the end: the two meet
+        expect(view('term-1')).toEqual({ viewportY: 289, baseY: 289 })
+      })
+
+      it('is null with no such terminal, and is assigned in the one guarded block the other hooks are', () => {
+        mountPane()
+        expect(view('no-such-terminal')).toBeNull()
+        const src = readFileSync(`${__dirname}/../../src/renderer/src/components/TerminalPane/TerminalPane.tsx`, 'utf8')
+        expect(src.split('.__termpolis_terminal_view = ').length - 1).toBe(1)
+        const at = src.indexOf('.__termpolis_terminal_view = ')
+        const open = src.lastIndexOf('\nif (', at)
+        expect(src.slice(open, at).includes("typeof window !== 'undefined'")).toBe(true)
+        expect(src.slice(at, src.indexOf('\n}', at)).includes('__termpolis_cursor_line')).toBe(true)
+      })
+    })
+
     describe('__termpolis_terminal_lines', () => {
       const terminalLines = (id?: string): string[] | string =>
         (window as unknown as { __termpolis_terminal_lines?: (id?: string) => string[] }).__termpolis_terminal_lines?.(id) ?? 'HOOK-MISSING'
