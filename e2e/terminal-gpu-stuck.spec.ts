@@ -26,6 +26,12 @@
  * Each run also logs every key as one KEYS line (keyDump below), so a slow key can be read from a CI log: when it was
  * sent, taken and echoed, when Split View was clicked, and the page's long tasks. It only reads clocks the test
  * already handles and a passive long-task observer: no frame loop, no extra timer, and the keys go out as before.
+ *
+ * OF25-MAINFB (diag, never lands; DSN 12-12): main's spec as is, launched as a user is: TERMPOLIS_PERF_HW=1 for this
+ * one launch, so launchWorldApp passes no GPU switch (no forced SwiftShader) and Chromium picks the GPU itself. After
+ * the burst (it times nothing) one GPUPATHS line (feature status, backend fields, the GPU switches main holds) and one
+ * HWINFO line (GPU device, OS, displays, window and idle state), as OF41-FB and OF41-HW log them. main's assertions
+ * and bars are unchanged, so a copy's pass or fail is main's :154 verdict on the user-faithful launch.
  */
 import fs from 'fs'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
@@ -65,7 +71,16 @@ test.beforeAll(async () => {
   ensureE2eBuild()
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  // OF25-MAINFB (diag only): no GPU switch from the harness for this launch (launchWorldApp reads it at launch only).
+  const hwBefore = process.env.TERMPOLIS_PERF_HW
+  process.env.TERMPOLIS_PERF_HW = '1'
+  let launched: Awaited<ReturnType<typeof launchWorldApp>>
+  try {
+    launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  } finally {
+    if (hwBefore === undefined) delete process.env.TERMPOLIS_PERF_HW
+    else process.env.TERMPOLIS_PERF_HW = hwBefore
+  }
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
@@ -253,6 +268,50 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // writes, asked of the shell itself once the burst is over, so a reading can be reproduced.
   const psrl = process.platform === 'win32' ? await readPsReadLine() : null
   if (psrl) console.log(`[typing while the probe is pending] PSREADLINE v=${psrl.version} src=${psrl.source} path=${psrl.path}`)
+  // OF41-AB, as OF25-MAINFB logs it (diag only, never lands): which GPU paths this run took, read after the burst so it times nothing. The feature
+  // status (gpu_compositing, rasterization, ...) and every field of the complete GPU info whose name or value names Skia,
+  // Graphite, Ganesh, Dawn, raster or a backend.
+  const gpuPaths = await Promise.race([
+    app.evaluate(async ({ app: a }) => {
+      const hits: Array<[string, unknown]> = []
+      const walk = (v: unknown, at: string, depth: number): void => {
+        if (hits.length >= 80 || depth > 6) return
+        if (v && typeof v === 'object') { for (const [k, x] of Object.entries(v as Record<string, unknown>)) walk(x, at ? `${at}.${k}` : k, depth + 1); return }
+        if (/skia|graphite|ganesh|dawn|raster|backend|angle|gl_?impl/i.test(at) || (typeof v === 'string' && /graphite|ganesh|dawn|skia/i.test(v))) hits.push([at, v])
+      }
+      const info = await a.getGPUInfo('complete')
+      walk(info, '', 0)
+      const sw = (n: string): string | boolean => (a.commandLine.hasSwitch(n) ? a.commandLine.getSwitchValue(n) || true : false)
+      const switches = Object.fromEntries(['use-angle', 'use-gl', 'enable-unsafe-swiftshader', 'ignore-gpu-blocklist', 'disable-gpu', 'disable-software-rasterizer', 'disable-skia-graphite'].map((n) => [n, sw(n)]))
+      return { status: a.getGPUFeatureStatus(), hits, switches, disableGpuEnv: process.env.TERMPOLIS_DISABLE_GPU ?? null }
+    }),
+    new Promise((resolve) => setTimeout(() => resolve({ error: 'getGPUInfo did not answer in 10 s' }), 10_000)),
+  ]).catch((e: unknown) => ({ error: String(e) }))
+  console.log(`[typing while the probe is pending] GPUPATHS ${JSON.stringify(gpuPaths)}`)
+  // OF41-HW, as OF25-MAINFB logs it (diag only, never lands): which machine, GPU and display this run had, read after the burst (header).
+  const hwInfo = await Promise.race([
+    app.evaluate(async ({ app: a, screen, BrowserWindow, powerMonitor }) => {
+      // Electron's own APIs only: the evaluated function has no require or import in the main process.
+      const g = (await a.getGPUInfo('complete')) as { gpuDevice?: unknown; machineModelName?: unknown; machineModelVersion?: unknown; auxAttributes?: Record<string, unknown> }
+      const aux = g.auxAttributes ?? {}
+      const pick = (k: string): unknown => aux[k] ?? null
+      const win = BrowserWindow.getAllWindows()[0]
+      return {
+        gpuDevice: g.gpuDevice ?? null,
+        driver: { glRenderer: pick('glRenderer'), glVendor: pick('glVendor'), glVersion: pick('glVersion'), driverVendor: pick('driverVendor'), driverVersion: pick('driverVersion') },
+        machine: { model: g.machineModelName ?? null, modelVersion: g.machineModelVersion ?? null },
+        os: { platform: process.platform, systemVersion: process.getSystemVersion(), arch: process.arch, memGB: Math.round(process.getSystemMemoryInfo().total / 2 ** 20) },
+        displays: screen.getAllDisplays().map((d) => ({ id: d.id, label: d.label, internal: d.internal, size: d.size, scaleFactor: d.scaleFactor, displayFrequency: d.displayFrequency, colorDepth: d.colorDepth })),
+        primary: screen.getPrimaryDisplay().id,
+        window: win ? { visible: win.isVisible(), focused: win.isFocused(), minimized: win.isMinimized(), bounds: win.getBounds(), display: screen.getDisplayMatching(win.getBounds()).id } : null,
+        idleState: powerMonitor.getSystemIdleState(60),
+        onBattery: powerMonitor.isOnBatteryPower(),
+      }
+    }),
+    new Promise((resolve) => setTimeout(() => resolve({ error: 'HWINFO did not answer in 10 s' }), 10_000)),
+  ]).catch((e: unknown) => ({ error: String(e) }))
+  const pageVisibility = await page.evaluate(() => document.visibilityState).catch((e: unknown) => `error: ${String(e)}`)
+  console.log(`[typing while the probe is pending] HWINFO ${JSON.stringify({ ...(hwInfo as object), pageVisibility })}`)
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
