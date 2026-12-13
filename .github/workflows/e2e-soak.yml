@@ -234,11 +234,13 @@ jobs:
           # skip_heavy: Tests' e2e-windows shards 1-4 set this, so a test's shard and its neighbours there are only
           # reproduced with it set. Empty is off (playwright.config.ts reads only '1').
           TERMPOLIS_E2E_SKIP_HEAVY: ${{ inputs.skip_heavy && '1' || '' }}
+          # The json reporter's file, for the "Soak ran tests" job below (it counts what each shard ran).
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/soak-report.json
         run: |
           # --retries=0: a soak counts every failure. playwright.config.ts retries once, which let a break pass as
           # success on its retry (A2.1 r3, copy (1,3)). It and --reporter go BEFORE the specs: a specs input that ends
           # in "--" (to drop the --shard below) makes Playwright read everything after it as file filters.
-          run=(npx playwright test --retries=0 --reporter=list ${{ inputs.specs }} --shard=${{ matrix.shard }}/4)
+          run=(npx playwright test --retries=0 --reporter=list,json ${{ inputs.specs }} --shard=${{ matrix.shard }}/4)
           if [ "$RUNNER_OS" = Linux ] && [ "${{ inputs.display }}" = wayland ]; then
             # No DISPLAY: if Electron fell back to X11 it could not start at all.
             env -u DISPLAY WAYLAND_DISPLAY=wayland-e2e XDG_SESSION_TYPE=wayland "${run[@]}"
@@ -267,6 +269,32 @@ jobs:
           path: test-results/world-perf/
           if-no-files-found: ignore
           retention-days: 30
+
+  # A soak whose spec filter matches nothing used to pass: every shard ran 0 tests and exited 0. Sum what the shards
+  # ran and fail a run where no test ran at all, or (with specs named) where nothing PASSED, so a typo in the
+  # filter, or a spec renamed since the plan was written, cannot read as a clean soak. One shard with no tests is
+  # normal (a one-spec filter lands in one of four); only the sum counts.
+  ran-tests:
+    if: ${{ !cancelled() && inputs.suite != 'export-page' }}
+    needs: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: soak-${{ inputs.os }}-shard*
+          path: reports
+      - name: Sum the tests that ran
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          files=(reports/**/soak-report.json)
+          echo "report files: ${#files[@]}"
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::no shard left a soak-report.json: no test ran"; exit 1; }
+          read -r expected unexpected flaky <<<"$(jq -s '[ (map(.stats.expected)|add), (map(.stats.unexpected)|add), (map(.stats.flaky)|add) ] | @tsv' -r "${files[@]}")"
+          echo "ran across all shards: $expected passed, $unexpected failed, $flaky flaky" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$((expected + unexpected + flaky))" -gt 0 ] || { echo "::error::the spec filter matched no tests"; exit 1; }
+          if [ -n "${{ inputs.specs }}" ] && [ "$expected" -eq 0 ]; then echo "::error::specs were named and no test passed"; exit 1; fi
 
   # Tests' export-page job, with the browsers it runs on this runner, each copy with no retry (--retries=0).
   export-page:
