@@ -29,8 +29,8 @@
   {
     "id": "helper-not-once",
     "file": "src/renderer/src/lib/emojiPrewarm.ts",
-    "find": "if (done || !doc?.body)",
-    "replace": "if (!doc?.body)",
+    "find": "if (done || !doc?.body || !emojiPrewarmApplies())",
+    "replace": "if (!doc?.body || !emojiPrewarmApplies())",
     "tests": [
       "tests/lib/emojiPrewarm.test.ts"
     ]
