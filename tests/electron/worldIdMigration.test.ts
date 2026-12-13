@@ -430,3 +430,76 @@ describe('idRenames: a building that keeps most of its files under a new id (FLO
     })
   })
 })
+
+// NOTESRENAME (D4): the files git or a content hash say moved (compile.ts renameDetect.ts) are read as their new paths on
+// the old side, so a building whose every file moved pairs through the same majority rule a partly renamed one does.
+describe('idRenames with moved files (NOTESRENAME)', () => {
+  const prev = doc({
+    districts: [D('d-src-util', ['b-src-util-foo']), D('d-src-api', ['b-src-api-server'])],
+    buildings: [B('b-src-util-foo', 'd-src-util', ['src/util/foo.ts']), B('b-src-api-server', 'd-src-api', ['src/api/server.ts'])]
+  })
+  const moved = (pairs: Array<[string, string]>): { moved: ReadonlyMap<string, string> } => ({ moved: new Map(pairs) })
+
+  it('pairs a building whose only file was renamed with the building that file is now, and labels it again', () => {
+    const g = grouping([
+      { id: 'b-src-util-bar', districtId: 'd-src-util', members: ['src/util/bar.ts'] },
+      { id: 'b-src-api-server', districtId: 'd-src-api', members: ['src/api/server.ts'] }
+    ])
+    // The control: with no move told, the two ids share no file, so nothing is paired and the notes are lost.
+    expect(idRenames(prev, g, noExt, orbKey).size).toBe(0)
+    const relabel = new Set<string>()
+    const got = idRenames(prev, g, noExt, orbKey, relabel, moved([['src/util/foo.ts', 'src/util/bar.ts']]))
+    expect(Object.fromEntries(got)).toEqual({ 'b-src-util-foo': 'b-src-util-bar' })
+    expect([...relabel]).toEqual(['b-src-util-bar'])
+  })
+
+  it('pairs through a move into another district, and leaves the district it left alone (an old id the new map still has)', () => {
+    const g = grouping([
+      { id: 'b-src-api-foo', districtId: 'd-src-api', members: ['src/api/foo.ts'] },
+      { id: 'b-src-api-server', districtId: 'd-src-api', members: ['src/api/server.ts'] }
+    ])
+    const got = idRenames(prev, g, noExt, orbKey, undefined, moved([['src/util/foo.ts', 'src/api/foo.ts']]))
+    expect(Object.fromEntries(got)).toEqual({ 'b-src-util-foo': 'b-src-api-foo' })
+  })
+
+  it('pairs a district whose folder was renamed, as it pairs the building', () => {
+    const g = grouping([
+      { id: 'b-src-tools-foo', districtId: 'd-src-tools', members: ['src/tools/foo.ts'] },
+      { id: 'b-src-api-server', districtId: 'd-src-api', members: ['src/api/server.ts'] }
+    ])
+    const got = idRenames(prev, g, noExt, orbKey, undefined, moved([['src/util/foo.ts', 'src/tools/foo.ts']]))
+    expect(Object.fromEntries(got)).toEqual({ 'b-src-util-foo': 'b-src-tools-foo', 'd-src-util': 'd-src-tools' })
+  })
+
+  it('renaming one file of a building of several gives the same answer with or without the move (the majority rule still wins)', () => {
+    const many = doc({ districts: [D('d-s', ['b-s-a'])], buildings: [B('b-s-a', 'd-s', ['s/a.ts', 's/b.ts', 's/c.ts'])] })
+    const g = grouping([{ id: 'b-s-b2', districtId: 'd-s', members: ['s/b2.ts', 's/b.ts', 's/c.ts'] }])
+    const plain = idRenames(many, g, noExt, orbKey)
+    expect(Object.fromEntries(plain)).toEqual({ 'b-s-a': 'b-s-b2' })
+    expect(idRenames(many, g, noExt, orbKey, undefined, moved([['s/a.ts', 's/b2.ts']]))).toEqual(plain)
+  })
+
+  it('each of two renamed single-file buildings finds its own, and a map that sends two old files to one new file pairs neither', () => {
+    const two = doc({ buildings: [B('b-a', 'd', ['a.ts']), B('b-b', 'd', ['b.ts'])] })
+    const g = grouping([{ id: 'b-x', districtId: 'd', members: ['x.ts'] }, { id: 'b-y', districtId: 'd', members: ['y.ts'] }])
+    expect(Object.fromEntries(idRenames(two, g, noExt, orbKey, undefined, moved([['a.ts', 'x.ts'], ['b.ts', 'y.ts']])))).toEqual({ 'b-a': 'b-x', 'b-b': 'b-y' })
+    // Not one to one: both old files read as x.ts, so no building can claim it alone.
+    expect(idRenames(two, g, noExt, orbKey, undefined, moved([['a.ts', 'x.ts'], ['b.ts', 'x.ts']])).size).toBe(0)
+  })
+
+  it('never gives two parts one new id, whatever the move map says (a tie pairs neither)', () => {
+    const two = doc({ buildings: [B('b-a', 'd', ['a.ts']), B('b-b', 'd', ['b.ts'])] })
+    const g = grouping([{ id: 'b-x', districtId: 'd', members: ['x.ts', 'y.ts'] }])
+    const got = idRenames(two, g, noExt, orbKey, undefined, moved([['a.ts', 'x.ts'], ['b.ts', 'y.ts']]))
+    // Two old parts each hold half of the new one: no strict majority, so neither takes its id (as without a move).
+    expect(got.size).toBe(0)
+  })
+
+  it('a move that names a file no old building held changes nothing', () => {
+    const g = grouping([
+      { id: 'b-src-util-foo', districtId: 'd-src-util', members: ['src/util/foo.ts'] },
+      { id: 'b-src-api-server', districtId: 'd-src-api', members: ['src/api/server.ts'] }
+    ])
+    expect(idRenames(prev, g, noExt, orbKey, undefined, moved([['nowhere.ts', 'src/util/foo.ts']])).size).toBe(0)
+  })
+})

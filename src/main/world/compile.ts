@@ -22,6 +22,7 @@ import { isIndexableCodeFile } from '../codeFileFilter'
 import { languageForFile } from '../codeGraphExtract'
 import { isCompiledClaim, mergeAnnotations } from './annotations'
 import { absorbedIds, idRenames, renameClaims, renameDoc } from './idMigration'
+import { movedFiles, type GitRenames } from './renameDetect'
 import type { CapMove } from './refine'
 import { relativeImports, withImports } from './imports'
 import { goModulePath, resolveLangImports, scanLangImports, type GoModule } from './langImports'
@@ -68,6 +69,12 @@ export interface CompileDeps {
    * rests between short slices of work. A rejection is ignored. Absent: no rests.
    */
   turn?: () => Promise<void>
+  /**
+   * NOTESRENAME (D4): git's rename list between a commit (the previous compile's) and the index, as [old, new] paths relative
+   * to the folder; null: git has no answer (no repository, no git, a failure, too slow). Asked only when a file vanished and
+   * another appeared, and only with a full commit id. A rejection counts as null. Absent: the content hash alone pairs files.
+   */
+  renamedSince?: GitRenames
 }
 
 export interface CompileInput {
@@ -876,6 +883,10 @@ function regroupLines(g: Grouping, prior: StageCache, entries: Map<string, Stage
 
 const OVERSIZED_SCAN: StageFile = { hash: 'oversized', boundaries: [], imports: [] }
 
+const EMPTY_HASH = contentHash('')
+/** A file's hash as evidence that two paths are one file moved: not that of an empty or an oversized file (any two share it). */
+const movable = (hash: string | undefined): string | undefined => (hash === OVERSIZED_SCAN.hash || hash === EMPTY_HASH ? undefined : hash)
+
 /** The scan of a file, a size marker if it is too large, or null if it could not be read. */
 export function scanFile(f: string, text: SourceText): StageFile | null {
   if (text === null) return null
@@ -1138,7 +1149,19 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   // anything reads it by id. One the majority rule paired (`relabel`) is labelled again. A regroup also pairs a building
   // the pass renamed (its anchor file moved out) with the one holding most of its files, and labels that one again too.
   const relabel = new Set<string>()
-  const renames = previous ? idRenames(previous, g, ext, orbKey, relabel, { regrouped: regroup }) : new Map<string, string>()
+  // NOTESRENAME (D4): a file that vanished while another appeared may be one file renamed or moved (git's rename list, else the
+  // same content). The old parts read it by its new path, so a single-file building keeps its notes, names and position.
+  const moved = previous
+    ? await movedFiles({
+        before: previous.buildings.flatMap((b) => b.members),
+        after: files,
+        head: previous.sourceRevision.head,
+        hashBefore: (f) => movable(prior?.files[f]?.hash),
+        hashAfter: (f) => movable(entries.get(f)?.hash),
+        gitRenames: deps.renamedSince
+      })
+    : undefined
+  const renames = previous ? idRenames(previous, g, ext, orbKey, relabel, { regrouped: regroup, moved }) : new Map<string, string>()
   // A building the pass emptied has no id to move to: the person's notes on it (and on its lines) go to the building that
   // took most of its files. Notes only (copyAnnotations, renameClaims), never renameDoc: many old ids can name one survivor.
   const absorbed = regroup && previous ? absorbedIds(previous, g, renames) : new Map<string, string>()

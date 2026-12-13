@@ -2553,6 +2553,15 @@ describe('annotate', () => {
     expect(await ann.list('k1')).toEqual({ 'b-old': [person('Follows the rename')], 'b-new': [person('Follows the rename')] })
     expect(await ann.list('k2')).toEqual({ 'b-old': [person('Another project')] })
   })
+  // NOTESRENAME (D4): the compile may ask git for a rename list; a folder that is no repository has none (null, never a failure).
+  it('a compile can ask git for its rename list, and a folder that is no repository answers null', async () => {
+    const compile = vi.fn(async (input: CompileInput) => doc(input.projectKey))
+    const h = harness({ compile })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap('/no/such/folder'), HEAD] })
+    const deps = compile.mock.calls[0][1] as CompileDeps
+    expect(await deps.renamedSince?.('a'.repeat(40))).toBeNull()
+  })
 })
 
 describe('filterWorld: where a test result came from', () => {

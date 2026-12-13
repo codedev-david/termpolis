@@ -22,7 +22,7 @@ import { cardText } from './cardText'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type Proposal, type WorldDoc, type WorldQuery, type WorldReadResult } from '../../shared/world/types'
 import { addClaim, annotationClient, cleanClaim, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationAnswer, type AnnotationIntent, type AnnotationList, type AnnotationStore } from './annotations'
 import { compileWorld, compileWorldStaged, createRecompileScheduler, firstMap, readProgress, scanFile, type CompileDeps, type CompileStage, type StagedInput } from './compile'
-import { snapshotFromFiles, type FileListing } from './fileSnapshot'
+import { gitRenamedSince, snapshotFromFiles, type FileListing } from './fileSnapshot'
 import type { StageCache, StageFile } from './stageCache'
 import { BUILDING_FILES_MAX } from './group'
 import { refineSteps as solveSteps, type CapInput, type CapMove } from './refine'
@@ -562,7 +562,7 @@ const cutBy = <T>(stop: Stop, start: () => Promise<T>, none: T): Promise<T> =>
 /** The compile's deps once the person stops it: no file is read, no search or test source is waited for, nothing is
  *  reported or copied. What the compile still builds from what it got is never saved (the handler checks before). */
 export const stoppable = (d: CompileDeps, stop: Stop): CompileDeps => {
-  const { readSource, transcriptRuns, ciRuns, copyAnnotations, onProgress } = d
+  const { readSource, transcriptRuns, ciRuns, copyAnnotations, onProgress, renamedSince } = d
   return {
     ...d,
     readFile: (p) => cutBy(stop, () => d.readFile(p), null),
@@ -570,6 +570,7 @@ export const stoppable = (d: CompileDeps, stop: Stop): CompileDeps => {
     glob: (root, patterns, o) => cutBy(stop, () => d.glob(root, patterns, o), []),
     ...(transcriptRuns ? { transcriptRuns: () => cutBy(stop, transcriptRuns, null) } : {}),
     ...(ciRuns ? { ciRuns: () => cutBy(stop, ciRuns, null) } : {}),
+    ...(renamedSince ? { renamedSince: (head: string) => cutBy(stop, () => renamedSince(head), null) } : {}),
     ...(copyAnnotations ? { copyAnnotations: async (renames: Record<string, string>) => (stop.stopped() ? undefined : copyAnnotations(renames)) } : {}),
     ...(onProgress ? { onProgress: (stage: CompileStage, pct: number) => (stop.stopped() ? undefined : onProgress(stage, pct)) } : {})
   }
@@ -1357,6 +1358,8 @@ export function createWorldHost(send: (msg: WorldHostResponse) => void, deps: Wo
       now,
       // A cloned repository's own transcripts and CI are not this machine's: no runs from main for it.
       ...(cloned ? {} : { transcriptRuns: askTranscripts(projectKey, root), ciRuns: askCi(projectKey, head) }),
+      // Git's own rename list, for a single-file building whose file was renamed (NOTESRENAME); null where git cannot say.
+      renamedSince: (since) => gitRenamedSince(root, since),
       annotations: () => st.annotations.list(projectKey),
       copyAnnotations: async (renames) => st.annotations.copyRenamed(projectKey, renames),
       onProgress: (stage, pct) => postProgress(projectKey, stage, pct),

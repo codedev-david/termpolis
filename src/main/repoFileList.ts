@@ -5,6 +5,7 @@
 // program, no hooks, no file transport, no symlinks), so neither caller can start git without them.
 import { posix, win32 } from 'node:path'
 import { safetyFlags } from './world/gitLogin'
+import { displayFlags, noTransportFlags } from './gitSafety'
 
 /** Folders whose code no world shows and no read needs: dependencies, virtual environments, build and test output. */
 export const IGNORED_DIRS: ReadonlySet<string> = new Set([
@@ -100,6 +101,19 @@ export function lsSubmoduleArgs(root: string, isWindows: boolean = onWindows()):
 /** The git folder `root` shares with every worktree of its repository, spelled in full (git 2.31 is the floor). */
 export function commonDirArgs(root: string, isWindows: boolean = onWindows()): string[] {
   return [...safetyFlags(isWindows), '-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir']
+}
+
+/**
+ * The files git sees renamed between the commit `head` and the index (NOTESRENAME): `R<score> NUL old NUL new NUL`, paths
+ * relative to `root`, unquoted. The index, not the worktree: nothing is read from disk, no clean filter runs, and a staged
+ * `git mv` shows up beside the committed renames. `head` is a full commit id the caller checked (world/renameDetect.ts), so
+ * it cannot be an option. Rename detection is git's own (-M, its similarity threshold).
+ */
+export function renamedArgs(root: string, isWindows: boolean = onWindows(), head: string): string[] {
+  return [
+    ...safetyFlags(isWindows), ...noTransportFlags(), '-c', 'core.quotepath=false', '-C', root,
+    'diff', '--cached', '-M', '--name-status', '-z', '--diff-filter=R', '--relative', ...displayFlags('diff'), head, '--'
+  ]
 }
 
 const ESCAPES: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '"': 34, '\\': 92 }

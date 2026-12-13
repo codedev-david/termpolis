@@ -16,7 +16,7 @@ import type { GraphSnapshot } from '../codeGraph'
 import { isIndexableCodeFile } from '../codeFileFilter'
 import { extractFile, languageForFile } from '../codeGraphExtract'
 import { binInsideFolder, resolveGitBin } from '../binPath'
-import { listRepo, MAP_FILE_CAP, type NestedWalk, type RepoListing } from '../repoFileList'
+import { listRepo, MAP_FILE_CAP, renamedArgs, type NestedWalk, type RepoListing } from '../repoFileList'
 import { isIgnored, isToolingPath, toolingFolderCount } from './group'
 import { access, opendir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -99,6 +99,36 @@ export async function gitListFiles(
   // isWindows names git's safety flags (the Windows hooks path); folders compare case folded where this platform folds.
   // A nested repository the world leaves out whole (under a top-level tooling folder) is never listed (review M-2).
   return listRepo(root, { git, exists: has, isFile, readText, walk, isWindows, skipNested: isIgnored })
+}
+
+/** Git's rename list is a few lines: its wait and its output are bounded far below a listing's. */
+export const RENAME_TIMEOUT_MS = 15_000
+export const MAX_RENAME_BYTES = 4 * 1024 * 1024
+
+/**
+ * NOTESRENAME: the files git sees renamed between the commit `head` (a full commit id: the caller checked it) and the index,
+ * as [old, new] paths relative to `root`. Null when git has no answer: not a repository, no git, git inside the folder (never
+ * run), a git that failed (the commit is gone, a shallow clone), or no pair at all is an empty list, not null. Read-only, with
+ * the same flags as every other world git run (renamedArgs), no login, and by git's full path.
+ */
+export async function gitRenamedSince(
+  root: string,
+  head: string,
+  exec: CaptureFn = captureExec,
+  isWindows: boolean = process.platform === 'win32',
+  gitBin: () => Promise<string | null> = resolveGitBin,
+  insideRepo: (root: string) => Promise<boolean> = insideGitRepo
+): Promise<Array<[string, string]> | null> {
+  if (!(await insideRepo(root))) return null
+  const bin = await gitBin()
+  if (bin === null || (await binInsideFolder(bin, root))) return null
+  const args = renamedArgs(root, isWindows, head)
+  const r = await exec(bin, args, { timeout: RENAME_TIMEOUT_MS, maxBytes: MAX_RENAME_BYTES })
+  if (r.missing || r.code !== 0) return null
+  const parts = r.stdout.split('\0')
+  const out: Array<[string, string]> = []
+  for (let i = 0; i + 2 < parts.length; i += 3) out.push([parts[i + 1], parts[i + 2]])
+  return out
 }
 
 /** Whether `root` sits in a git repository: a `.git` (folder, or the file a worktree or submodule has) in it or above it. */

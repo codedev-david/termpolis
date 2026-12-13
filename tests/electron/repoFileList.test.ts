@@ -34,11 +34,11 @@ describe('repoFileList: the git file listing every map reads', () => {
   })
 
   it('every argument builder carries the safety flags (no fsmonitor program, no hooks, no file transport, no symlinks), on every platform', () => {
-    const builders = Object.entries(repoFileList).filter(([name, v]) => name.endsWith('Args') && typeof v === 'function') as [string, (root: string, isWindows?: boolean) => string[]][]
-    expect(builders.map(([name]) => name).sort()).toEqual(['commonDirArgs', 'lsFilesArgs', 'lsSubmoduleArgs', 'toplevelArgs'])
+    const builders = Object.entries(repoFileList).filter(([name, v]) => name.endsWith('Args') && typeof v === 'function') as [string, (root: string, isWindows?: boolean, head?: string) => string[]][]
+    expect(builders.map(([name]) => name).sort()).toEqual(['commonDirArgs', 'lsFilesArgs', 'lsSubmoduleArgs', 'renamedArgs', 'toplevelArgs'])
     for (const [name, build] of builders) {
       for (const isWindows of [false, true]) {
-        const args = build('/r', isWindows)
+        const args = build('/r', isWindows, 'c'.repeat(40))
         expect(args.slice(0, 8), `${name} on ${isWindows ? 'Windows' : 'POSIX'}`).toEqual(safetyFlags(isWindows))
         for (const flag of ['core.fsmonitor=false', 'protocol.file.allow=never', 'core.symlinks=false']) expect(args, `${name}: ${flag}`).toContain(flag)
         expect(args).toContain(isWindows ? 'core.hooksPath=NUL' : 'core.hooksPath=/dev/null')

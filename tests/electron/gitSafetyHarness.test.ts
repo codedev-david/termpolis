@@ -28,7 +28,7 @@ import { filterScanArgs } from '../../src/main/gitSafety'
 import { scanPushRange, scanStagedDiff } from '../../src/main/commitScan'
 import { createLabelContext } from '../../src/main/world/labelContext'
 import { createWorldRuns } from '../../src/main/world/worldRuns'
-import { gitListFiles } from '../../src/main/world/fileSnapshot'
+import { gitListFiles, gitRenamedSince } from '../../src/main/world/fileSnapshot'
 import { runExec } from '../../src/main/procHost'
 import { resolveGitBin } from '../../src/main/binPath'
 
@@ -192,6 +192,8 @@ async function driveDisplayPaths(dir: string, file: string): Promise<Record<stri
   got['CI lookup git'] = ciGitErrors.length === 0 ? { ok: true, out: null } : { ok: false, error: ciGitErrors.join('\n') }
   // The code map's listing (repoFileList.ts builders).
   got['code map listing'] = await settle(gitListFiles(dir))
+  // The rename list the world compile asks for (NOTESRENAME): a diff of the index against the commit.
+  got['rename detection'] = await settle(gitRenamedSince(dir, sha))
   return got
 }
 
@@ -224,6 +226,8 @@ function expectDisplayPaths(v: Vector, got: Record<string, Outcome>, file: strin
   expect(ci.length, 'CI lookup found HEAD\'s files').toBeGreaterThan(0)
   for (const run of ci) expect(run).toEqual(expect.objectContaining({ source: 'ci', passed: true, file: expect.any(String) }))
   expect((out('code map listing') as { files?: string[] } | null)?.files).toContain('a.txt')
+  // No rename in these repositories; a partial clone's missing object is refused rather than fetched, so git answers nothing.
+  expect([[], null]).toContainEqual(out('rename detection'))
 }
 
 beforeAll(() => {

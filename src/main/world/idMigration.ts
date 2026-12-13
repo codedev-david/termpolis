@@ -142,6 +142,12 @@ export interface RenameOptions {
    * one that holds most of its files (pairByOverlap).
    */
   regrouped?: boolean
+  /**
+   * NOTESRENAME (D4): files that moved, old path → new path (renameDetect.ts movedFiles, one to one). The old parts' files are
+   * read as their new paths before pairing, so a building whose only file was renamed or moved pairs with the building that
+   * file is now (the majority rule), and its notes, names and position follow. Absent: files pair by path alone.
+   */
+  moved?: ReadonlyMap<string, string>
 }
 
 /**
@@ -164,6 +170,8 @@ export function idRenames(
   opts: RenameOptions = {}
 ): Map<string, string> {
   const out = new Map<string, string>()
+  const moveOf = (f: string): string => opts.moved?.get(f) ?? f
+  const asMoved = (m: ReadonlyMap<string, readonly string[]>): Map<string, string[]> => new Map([...m].map(([id, files]) => [id, files.map(moveOf)]))
   const keys = (m: ReadonlyMap<string, readonly string[]>): Map<string, string> => new Map([...m].map(([id, files]) => [id, filesKey([...files])]))
   const pairParts = (old: ReadonlyMap<string, readonly string[]>, now: ReadonlyMap<string, readonly string[]>): void => {
     const found = new Map<string, string>()
@@ -172,10 +180,10 @@ export function idRenames(
     if (opts.regrouped === true) pairByOverlap(old, now, found, relabel)
     for (const [from, to] of found) out.set(from, to)
   }
-  pairParts(new Map(previous.buildings.map((b) => [b.id, b.members])), new Map(g.buildings.map((b) => [b.id, b.members])))
+  pairParts(asMoved(new Map(previous.buildings.map((b) => [b.id, b.members]))), new Map(g.buildings.map((b) => [b.id, b.members])))
   const districtFiles = (ds: { id: string }[], bs: { districtId: string; members: string[] }[]): Map<string, string[]> =>
     new Map(ds.map((d) => [d.id, bs.filter((b) => b.districtId === d.id).flatMap((b) => b.members)]))
-  pairParts(districtFiles(previous.districts, previous.buildings), districtFiles(g.districts, g.buildings))
+  pairParts(asMoved(districtFiles(previous.districts, previous.buildings)), districtFiles(g.districts, g.buildings))
   pairUp(new Map(previous.externals.map((x) => [x.id, orbKey(x)])), new Map(ext.externals.map((x) => [x.id, orbKey(x)])), () => true, out)
   if (out.size === 0) return out
   const m = (id: string): string => out.get(id) ?? id
