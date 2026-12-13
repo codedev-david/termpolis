@@ -60,9 +60,39 @@ async function rowIdsToNames(): Promise<Record<string, string>> {
   return out
 }
 
+type Box = { x: number; y: number; width: number; height: number }
+
+/** Both rows' boxes once three reads 100 ms apart agree, so nothing is still moving the list. */
+async function stableBoxes(name: string, target: string): Promise<[Box, Box]> {
+  const reads: string[] = []
+  for (let i = 0; i < 30; i++) {
+    const boxes = [await row(name).boundingBox(), await row(target).boundingBox()]
+    reads.push(JSON.stringify(boxes))
+    if (boxes[0] && boxes[1] && reads.length >= 3 && reads.slice(-3).every(r => r === reads[reads.length - 1])) return boxes as [Box, Box]
+    await page.waitForTimeout(100)
+  }
+  throw new Error(`the boxes of ${name} and ${target} did not settle in 3 s: ${reads.join(' ')}`)
+}
+
+/**
+ * dragTo presses on the source, then scrolls the target into view if it is not, then moves and releases. A
+ * scroll while the button is down moves another row under the press point, and Chromium starts the drag
+ * from whatever is under that point when the drag begins: on macOS (a shorter sidebar) Charlie was below
+ * the sidebar's scroll region, the region scrolled ~75 px mid-drag, and dragstart named Charlie, which
+ * dropped on itself. So both rows are brought into view first, and the drag starts only when both sit
+ * wholly inside the region, where dragTo has nothing to scroll.
+ */
 async function dragRow(name: string, target: string, where: 'above' | 'below'): Promise<void> {
-  const box = await row(target).boundingBox()
-  if (!box) throw new Error(`no box for ${target}`)
+  await row(target).scrollIntoViewIfNeeded()
+  await row(name).scrollIntoViewIfNeeded()
+  const [from, box] = await stableBoxes(name, target)
+  const region = await page.getByTestId('sidebar-scroll').boundingBox()
+  if (!region) throw new Error('no box for the sidebar scroll region')
+  const inside = (b: Box) => b.y >= region.y && b.y + b.height <= region.y + region.height
+  if (!inside(from) || !inside(box)) {
+    throw new Error(`${name} and ${target} do not both fit in the sidebar scroll region, so the drag would scroll it: `
+      + JSON.stringify({ region, [name]: from, [target]: box }))
+  }
   await row(name).dragTo(row(target), {
     targetPosition: { x: Math.min(40, box.width / 2), y: where === 'above' ? 3 : box.height - 3 },
   })
@@ -88,7 +118,13 @@ test.describe.serial('terminal reorder (1.65.0)', () => {
       path.join(e2eUserDataDir(LABEL), 'session.json'),
       JSON.stringify({ terminals: [], workspaces: [], defaultShell: 'powershell', viewMode: 'tabs' }),
     )
+    // The Lumopolis first-run hint sits above the list in the same scroll region; seen as dismissed, it never shows
+    // and the region has its height for the rows.
+    fs.writeFileSync(path.join(e2eUserDataDir(LABEL), 'world-settings.json'), JSON.stringify({ worldHintDismissed: true }))
     await launchApp()
+    // The New badge shows once the Lumopolis settings have answered: from then on the entry's height is final.
+    await expect(page.getByTestId('sidebar-lumopolis-new')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('sidebar-lumopolis-hint')).toHaveCount(0)
     for (const n of NAMES) await createTerminal(n)
     await expect.poll(listOrder).toEqual(NAMES)
   })
