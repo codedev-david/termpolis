@@ -104,6 +104,22 @@ const until = async (ok: () => boolean, ms = 15_000): Promise<void> => {
   }
 }
 
+/** The real clock and timer, taken before any test fakes them: a wait on real I/O while fake timers hold the beats. */
+const realNow = Date.now
+const realSetTimeout = setTimeout
+/**
+ * Waits on the real clock for `ok`, moving no fake time, and fails the test when it never comes. For what fake time
+ * cannot move: a snapshot from files first resolves its folder's real path (worldHost refuseClonedAlias, fs.realpath on
+ * libuv's thread pool), so how many turns of the event loop that takes depends on how busy the pool is.
+ */
+const untilReal = async (ok: () => boolean, what: string, ms = 15_000): Promise<void> => {
+  const end = realNow() + ms
+  while (!ok()) {
+    if (realNow() > end) throw new Error(`untilReal: ${what} still not true after ${ms} ms`)
+    await new Promise((r) => realSetTimeout(r, 1))
+  }
+}
+
 const early = (head: unknown = HEAD, projectKey: unknown = 'k1') => ({ projectKey, head })
 /** What a pane on a first map is told when the run that drew it never compiled (fix round 2, m3). */
 const UNFINISHED = 'The map was not finished.'
@@ -293,8 +309,10 @@ describe('the first map of a big project (WP4a)', () => {
     try {
       const listed = gate()
       const stuck = gate()
+      let listing = false
       const h = setup({
         listFiles: async () => {
+          listing = true
           await listed.wait
           return FILES
         },
@@ -307,6 +325,10 @@ describe('the first map of a big project (WP4a)', () => {
       await h.init()
       const boundaries = (): number[] => h.progress().filter((p) => p.stage === 'boundaries').map((p) => p.pct)
       const snapshot = h.call('snapshotFromFiles', '/r', early())
+      // The snapshot resolves the folder's real path (real I/O) before it starts its beat and asks for the listing: wait
+      // for the ask on the real clock, so the beat runs through every step below. Advancing fake time does not wait for
+      // that I/O; on a busy thread pool (macOS CI) one advance after the gate opened found the listing not yet asked for.
+      await untilReal(() => listing, 'the snapshot asking for its listing')
       // Still listing: no read has posted, so no beat does.
       await vi.advanceTimersByTimeAsync(STATUS_BEAT_MS * 2)
       expect(boundaries()).toEqual([])
