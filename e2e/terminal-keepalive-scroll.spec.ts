@@ -60,11 +60,16 @@ test.describe.serial('a kept-alive pane scrolls from where it is', () => {
   let termId = ''
 
   const write = (data: string) => page.evaluate(({ id, d }) => (window as any).termpolis.writeToTerminal(id, d), { id: termId, d: data })
-  /** The visible pane's (or the split pane `paneId`'s) scroll element: where it is, where its end is; and the last row the DOM renderer drew. */
+  /** The visible pane's (or the split pane `paneId`'s) scroll element: where it is, where its end is; the last row the DOM renderer drew;
+   *  and the height of one row. The row height is the screen's height over the terminal's row count: xterm's DOM renderer and the WebGL
+   *  addon both size `.xterm-screen` to rows x the cell height, while the DOM row divs and the `.xterm-char-measure-element` spans
+   *  exist only under the DOM renderer (xterm 5.5 measures the cell on an OffscreenCanvas, so WebGL leaves no DOM element a row tall). */
   const scroll = (paneId?: string): Promise<Scroll> => page.evaluate((pane) => {
     const scope = pane ? `[data-pane="${pane}"] .xterm` : '.xterm'
     const xt = Array.from(document.querySelectorAll<HTMLElement>(scope)).find((e) => e.checkVisibility({ visibilityProperty: true }))
     const vp = xt?.querySelector<HTMLElement>('.xterm-viewport')
+    const screen = xt?.querySelector<HTMLElement>('.xterm-screen')
+    const grid: { rows: number } | null = (window as any).__termpolis_terminal_size?.(pane) ?? null
     const rows = xt?.querySelectorAll('.xterm-rows > div')
     const drawn = rows ? Array.from(rows).map((r) => (r.textContent ?? '').trim()).filter((t) => t.startsWith('KEEPSCROLL-')) : []
     return {
@@ -73,7 +78,7 @@ test.describe.serial('a kept-alive pane scrolls from where it is', () => {
       height: vp ? vp.clientHeight : -1,
       renderer: rows && rows.length > 0 ? 'dom' : 'webgl',
       last: drawn[drawn.length - 1] ?? '',
-      rowHeight: (rows && rows.length > 0 ? rows[0] : xt?.querySelector('.xterm-char-measure-element'))?.getBoundingClientRect().height ?? 0,
+      rowHeight: screen && grid && grid.rows > 0 ? screen.getBoundingClientRect().height / grid.rows : 0,
     }
   }, paneId)
   /** Turns the wheel down over the visible pane, then reads where it is. At the bottom this changes nothing. */
