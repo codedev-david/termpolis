@@ -392,6 +392,13 @@ jobs:
       # afterPack verifier requires world-export/world-export.js from it: without this step packaging fails.
       - name: Build the world viewer and the export runtime
         run: npm run build:world-viewer
+      # The third model-backed World test: the fixture exported through the real embedder, runtime, wasm and model to a
+      # real page, whose size must match the default estimate. It needs the build above, so it cannot join the Ask gate
+      # step. TERMPOLIS_REQUIRE_MODEL makes a missing file a failure here instead of a skip.
+      - name: Lumopolis export size against a real smart page (real bge)
+        env:
+          TERMPOLIS_REQUIRE_MODEL: '1'
+        run: npx vitest run tests/electron/worldExport.test.ts -t "the defaults match a real smart page" --reporter=verbose
       - name: Build app
         run: npx electron-vite build
       # The built main entries are ESM and electron-vite leaves real dependencies as

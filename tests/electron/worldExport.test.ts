@@ -797,13 +797,16 @@ describe('estimateExportBytes', () => {
   // runtime, wasm and model, to a real file, is within 2% of the default estimate.
   const real = resolveExportAssets({ appPath: join(__dirname, '..', '..') })
   const realAssets = 'missing' in real ? undefined : real.assets
-  it.skipIf(realAssets === undefined)('the defaults match a real smart page built from the real files', async () => {
+  // CI's package-verify job sets TERMPOLIS_REQUIRE_MODEL=1, so there missing files fail this test instead of skipping it.
+  const mustRun = process.env.TERMPOLIS_REQUIRE_MODEL === '1'
+  it.skipIf(realAssets === undefined && !mustRun)('the defaults match a real smart page built from the real files', async () => {
+    if (realAssets === undefined) throw new Error('The export runtime, wasm or bge-small model is missing from this checkout')
     const dir = mkdtempSync(join(tmpdir(), 'world-export-real-'))
     try {
       const target = join(dir, 'Termpolis - Lumopolis.html')
       const r = await exportWorld(
         { doc: fixture(), ctx: CTX, title: 'Termpolis', smart: true, target, exportedOn: '2026-11-21' },
-        { assets: realAssets as ExportAssets, embed: (t) => embedBatch(t), fs: fsp, signal: new AbortController().signal, progress: () => undefined },
+        { assets: realAssets, embed: (t) => embedBatch(t), fs: fsp, signal: new AbortController().signal, progress: () => undefined },
       )
       expect(r.ok).toBe(true)
       const bytes = statSync(target).size
