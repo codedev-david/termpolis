@@ -65,7 +65,20 @@ test.beforeAll(async () => {
   ensureE2eBuild()
   project = makeRepo('gpustuckterm', PROJECT_FILES)
   if (process.platform === 'win32') home = makeScratchHome()
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  // Linux: the launch every user gets (OF-GPUSTUCK-LINUX). The harness otherwise forces SwiftShader software GL
+  // (helpers/world.ts), which on a CPU-bound runner competes with the page and put the p95 over the bar in about 1 run
+  // in 5 (3 of 16 red, median p95 ~31 ms, against 0 of 16 and 16.5-20.4 ms on the same source with no switch). This spec
+  // times typing while the probe is pending, not the cost of SwiftShader WebGL, so the bar stays and the launch is the
+  // user's. macOS and Windows keep the harness launch (macOS reads red on either; Windows was not measured without it).
+  const hwBefore = process.env.TERMPOLIS_PERF_HW
+  if (process.platform === 'linux') process.env.TERMPOLIS_PERF_HW = '1'
+  let launched: Awaited<ReturnType<typeof launchWorldApp>>
+  try {
+    launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+  } finally {
+    if (hwBefore === undefined) delete process.env.TERMPOLIS_PERF_HW
+    else process.env.TERMPOLIS_PERF_HW = hwBefore
+  }
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
