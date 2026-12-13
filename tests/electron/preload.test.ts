@@ -370,7 +370,46 @@ describe('preload: termpolisTestFlags', () => {
   it('ferries the E2E switches across, since the renderer has no process of its own', () => {
     expect(exposed.termpolisTestFlags).toBeDefined()
     // Plain booleans, both off in a normal (non-E2E) run.
-    expect(exposed.termpolisTestFlags).toEqual({ agents: false, timing: false, promptTrace: false, worldProbe: false, echoNudgeProbe: false, worldHang: false, webglProbe: false })
+    expect(exposed.termpolisTestFlags).toEqual({ agents: false, timing: false, promptTrace: false, worldProbe: false, echoNudgeProbe: false, worldHang: false, webglProbe: false, introHold: false })
+  })
+
+  describe('the launch intro hold switch', () => {
+    const reloadHold = async (env: { NODE_ENV?: string; TERMPOLIS_TEST_INTRO_HOLD?: string }): Promise<unknown> => {
+      const first = { ...exposed }
+      const saved = { NODE_ENV: process.env.NODE_ENV, TERMPOLIS_TEST_INTRO_HOLD: process.env.TERMPOLIS_TEST_INTRO_HOLD }
+      try {
+        for (const [k, v] of Object.entries(env)) {
+          if (v === undefined) delete process.env[k]
+          else process.env[k] = v
+        }
+        vi.resetModules()
+        vi.doMock('electron', () => ({
+          webUtils: { getPathForFile: vi.fn() },
+          contextBridge: { exposeInMainWorld: (key: string, api: unknown) => { exposed[key] = api } },
+          ipcRenderer: { invoke: vi.fn(), send: vi.fn(), sendSync: vi.fn(), on: vi.fn(), removeListener: vi.fn() },
+        }))
+        await import('../../src/preload/index')
+        return exposed.termpolisTestFlags.introHold
+      } finally {
+        vi.doUnmock('electron')
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k]
+          else process.env[k] = v
+        }
+        Object.assign(exposed, first)
+      }
+    }
+
+    it('is on only in a test run that asks for it', async () => {
+      expect(await reloadHold({ NODE_ENV: 'test', TERMPOLIS_TEST_INTRO_HOLD: '1' })).toBe(true)
+      expect(await reloadHold({ NODE_ENV: 'test', TERMPOLIS_TEST_INTRO_HOLD: undefined })).toBe(false)
+      expect(await reloadHold({ NODE_ENV: 'test', TERMPOLIS_TEST_INTRO_HOLD: 'true' })).toBe(false)
+    })
+
+    it('is off outside a test run, even when asked for', async () => {
+      expect(await reloadHold({ NODE_ENV: 'production', TERMPOLIS_TEST_INTRO_HOLD: '1' })).toBe(false)
+      expect(await reloadHold({ NODE_ENV: undefined, TERMPOLIS_TEST_INTRO_HOLD: '1' })).toBe(false)
+    })
   })
 
   describe('the Lumopolis hang switch', () => {

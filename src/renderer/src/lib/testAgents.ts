@@ -14,6 +14,7 @@ const TEST_FLAG_ENV = {
   worldHang: 'TERMPOLIS_TEST_WORLD_HANG',
   echoNudgeProbe: 'TERMPOLIS_TEST_ECHO_NUDGE_PROBE',
   webglProbe: 'TERMPOLIS_TEST_WEBGL_PROBE',
+  introHold: 'TERMPOLIS_TEST_INTRO_HOLD',
 } as const
 
 /**
@@ -51,6 +52,11 @@ export function exposesEchoNudgeProbe(): boolean {
 /** E2E only: hold the first load of the Lumopolis chunk forever (OF-3; see components/World/worldChunk.ts). */
 export function hangsWorldLoad(): boolean {
   return testFlag('worldHang')
+}
+
+/** E2E only: the launch intro's own end waits for INTRO_HOLD_RELEASE_EVENT (see components/LaunchIntro). */
+export function holdsLaunchIntro(): boolean {
+  return testFlag('introHold')
 }
 
 /** E2E only: expose the WebGL context budget's books (window.__termpolis_webgl, set by App). */

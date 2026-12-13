@@ -50,6 +50,13 @@ export const INTRO_TIMELINE = {
   fadeOut: [3734, INTRO_TOTAL_MS],
 } as const
 
+/**
+ * E2E only (a hold is on only when the preload says so, which it does only under NODE_ENV=test): a window event that
+ * lets a held intro end the way it would have. Until then its own timers (the timeline's end and the hard cap) do not
+ * remove it; a key or a click still does. Lets a test do slow setup against an intro that is up, however slow the runner.
+ */
+export const INTRO_HOLD_RELEASE_EVENT = 'termpolis:launch-intro-release'
+
 export const INTRO_LETTER_COUNT = 9
 /** The film's rule at its final width (stage px). */
 export const INTRO_RULE_WIDTH = 900

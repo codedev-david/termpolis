@@ -328,16 +328,20 @@ function opacityAtRemoval(m: Timing): number {
 interface LaunchOptions {
   introSwitch?: boolean
   init?: string[]
+  /** The intro's own timers wait for a release (a key still ends it): setup time cannot race the intro. */
+  hold?: boolean
 }
 
 /** One userData folder per label, and per retry: a retried test must not inherit what the failed attempt stored. */
 const labelFor = (base: string): string => `${base}-${test.info().retry}`
 
-async function launch(base: string, { introSwitch = true, init = [] }: LaunchOptions = {}): Promise<Page> {
+async function launch(base: string, { introSwitch = true, init = [], hold = false }: LaunchOptions = {}): Promise<Page> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1' }
   if (introSwitch) env.TERMPOLIS_TEST_LAUNCH_INTRO = '1'
   else delete env.TERMPOLIS_TEST_LAUNCH_INTRO
   if (init.length) Object.assign(env, HOLD_LOAD_ENV)
+  if (hold) env.TERMPOLIS_TEST_INTRO_HOLD = '1'
+  else delete env.TERMPOLIS_TEST_INTRO_HOLD
   // Device scale factor 1 whatever the display: on a machine whose window opens at another scale
   // (a laptop with mixed-scale monitors reported devicePixelRatio 0.99999998 and innerWidth 1281 for
   // a 1280 viewport), the stage lands a fraction of a pixel off, and every image of the artwork is
@@ -457,7 +461,10 @@ test.describe('launch intro', () => {
   })
 
   test('typing during the intro lands in the terminal once', async () => {
-    const page = await launch('intro-typing')
+    // Held: setup (launch, the shell, the terminal's textarea) takes as long as a loaded runner makes it, and
+    // the intro's own 4 s must not run out under it (LAND-8: the intro was already gone when typing began,
+    // so nothing was typed). A key still ends a held intro, which is what this test is about.
+    const page = await launch('intro-typing', { hold: true })
     await expect(page.locator(INTRO)).toBeAttached({ timeout: 15_000 })
     // A terminal has to exist while the intro is up, and clicking the UI would end it. So open the
     // shell the way the app's own remote-open path does: the PTY through the real IPC, then the
@@ -475,6 +482,9 @@ test.describe('launch intro', () => {
     await textarea.waitFor({ state: 'attached', timeout: 10_000 })
     // Focus by script: neither a key nor a click, so the intro keeps playing.
     await textarea.focus()
+    // Proof that the hold works in the real app, on any runner: a held intro outlives its own hard cap.
+    // Without the hold this wait removes it, and the check below fails however fast the setup was.
+    await page.waitForTimeout(INTRO_HARD_CAP_MS + UPPER_SLACK_MS)
     expect(await page.locator(INTRO).count(), 'the intro must still be up when the typing starts').toBe(1)
     await page.keyboard.type('echo intro-ok')
     await page.keyboard.press('Enter')

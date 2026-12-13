@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { exposesEchoNudgeProbe, exposesWebglProbe, exposesWorldProbe, hangsWorldLoad, resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
+import { exposesEchoNudgeProbe, exposesWebglProbe, exposesWorldProbe, hangsWorldLoad, holdsLaunchIntro, resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
 
 describe('resolveAgentCommand', () => {
   const origEnv = process.env.TERMPOLIS_TEST_AGENTS
@@ -111,6 +111,30 @@ describe('preload bridge (renderer has no process.env of its own)', () => {
       if (saved === undefined) delete process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE
       else process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE = saved
     }
+  })
+})
+
+describe('holdsLaunchIntro', () => {
+  const origEnv = process.env.TERMPOLIS_TEST_INTRO_HOLD
+  afterEach(() => {
+    delete (globalThis as any).termpolisTestFlags
+    if (origEnv === undefined) delete process.env.TERMPOLIS_TEST_INTRO_HOLD
+    else process.env.TERMPOLIS_TEST_INTRO_HOLD = origEnv
+  })
+
+  it('reads the intro-hold switch off the bridge, and only that one', () => {
+    ;(globalThis as any).termpolisTestFlags = { agents: false, timing: false, promptTrace: false, worldProbe: false, introHold: true }
+    expect(holdsLaunchIntro()).toBe(true)
+    expect(hangsWorldLoad()).toBe(false)
+    ;(globalThis as any).termpolisTestFlags = { agents: true, timing: true, promptTrace: true, worldProbe: true, worldHang: true }
+    expect(holdsLaunchIntro()).toBe(false)
+  })
+
+  it('is off unless TERMPOLIS_TEST_INTRO_HOLD=1', () => {
+    delete process.env.TERMPOLIS_TEST_INTRO_HOLD
+    expect(holdsLaunchIntro()).toBe(false)
+    process.env.TERMPOLIS_TEST_INTRO_HOLD = '1'
+    expect(holdsLaunchIntro()).toBe(true)
   })
 })
 
