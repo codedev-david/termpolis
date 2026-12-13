@@ -333,7 +333,8 @@ const RUNTIME_INSTALL_RES = [
 /** Windows: `exe` is a general-purpose Node.js, Python or uv install (RUNTIME_INSTALL_RES). An unknown path is not. */
 function runtimeInstall(exe: string | undefined): boolean {
   if (!exe) return false
-  const p = exe.toLowerCase().replace(/\\/g, '/')
+  // A `\\?\` or `\\.\` long-path prefix names the same file, so it goes before matching (once, and only at the start).
+  const p = exe.replace(/^\\\\[?.]\\/, '').toLowerCase().replace(/\\/g, '/')
   return RUNTIME_INSTALL_RES.some((re) => re.test(p))
 }
 const PTY_HOSTS = new Set(['openconsole', 'winpty-agent'])

@@ -1871,6 +1871,15 @@ describe('orphaned runtimes (Windows)', () => {
     expect(row(cls, 940).mcp).toBeUndefined()
   })
 
+  it.each([
+    String.raw`\\?\C:\Program Files\nodejs\node.exe`,
+    String.raw`\\.\C:\Program Files\nodejs\node.exe`,
+    String.raw`\\?\C:\Program Files\Python312\python.exe`,
+  ])('treats a long-path prefixed install as the install: %s', (exe) => {
+    const cls = classify([...base(), ...orphan({ exe })])
+    expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', stuck: true })
+  })
+
   it('marks one stuck at exactly an hour old', () => {
     expect(row(classify([...base(), ...orphan({ created: NOW - 60 * MIN })]), 940).stuck).toBe(true)
   })
@@ -1964,9 +1973,9 @@ describe('orphaned runtimes (Windows)', () => {
     String.raw`C:\hostedtoolcache\windows\node\22.11.0\x64\node.exe`,
     String.raw`C:\Program Files\nodejs\tools\node.exe`,
     String.raw`C:\Apps\Program Files\nodejs\node.exe`,
-    // A prefixed form WMI does not report for an install: the Program Files patterns are anchored at the drive.
-    String.raw`\\?\C:\Program Files\nodejs\node.exe`,
-    String.raw`\\?\C:\Program Files\Python312\python.exe`,
+    // The prefix is stripped before matching, so only a path that is not an install under it stays unmarked.
+    String.raw`\\?\C:\Program Files\VendorApp\resources\node.exe`,
+    String.raw`\\?\UNC\host\share\Program Files\nodejs\node.exe`,
     String.raw`C:\Program Files\VendorApp\python\python.exe`,
     String.raw`C:\Users\Dev\AppData\Local\Programs\VendorApp\python\python.exe`,
     String.raw`C:\Users\Dev\AppData\Local\VendorApp\.local\bin\node.exe`,
