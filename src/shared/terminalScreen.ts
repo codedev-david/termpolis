@@ -261,6 +261,16 @@ export class TerminalScreen {
       const line = from(r, 0)
       if (line.text.startsWith(head)) return line
     }
+    // The mark can also come AFTER the prompt's text: ConPTY passes the mark through at once and paints the text in its own frame, so
+    // on a loaded machine the prompt is already drawn when the mark lands, and the mark's cell is the prompt's end (on the row of
+    // its last line, the cursor right behind it on an empty line). The line starts where `head` ends at the mark: the cells before the
+    // mark are exactly `head`. Tried last, so a mark that precedes its prompt reads as before and a prompt drawn again below an old
+    // mark is not read as one line; across rows it stays not one logical line (`from` counts every non-wrapped row break).
+    const w = [...head].length
+    if (mark.x >= w) {
+      const before = from(top, mark.x - w)
+      if (before.text.startsWith(head)) return before
+    }
     return none
   }
 
