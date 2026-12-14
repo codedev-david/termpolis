@@ -2596,6 +2596,23 @@ describe('threeRenderer quality ladder (OF-35)', () => {
     r.dispose()
   })
 
+  it('the six sprites of a thick cloud share one material (one set of state per cloud in a software frame), tinted and faint as before', () => {
+    const r = running()
+    const mats = new Set<THREE.Material>()
+    let sprites = 0
+    sceneOf().traverse((o) => {
+      const sp = o as THREE.Sprite
+      if (sp.isSprite && sp.material.map) { sprites++; mats.add(sp.material) }
+    })
+    expect(sprites).toBe(6)
+    expect(mats.size).toBe(1)
+    const m = [...mats][0] as THREE.SpriteMaterial
+    expect(m.opacity).toBe(0.2)
+    expect(m.transparent).toBe(true)
+    expect(m.depthWrite).toBe(false)
+    r.dispose()
+  })
+
   it('a fog cloud made at rung 3 shows every other sprite, one made at rung 4 none', () => {
     const r = running()
     h.frames.run(36, 100)
