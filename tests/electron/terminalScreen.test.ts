@@ -371,6 +371,24 @@ describe('promptLine(head): the line read where the prompt was drawn (HOLD-C R8 
     expect(marked(`out${T(HEAD)}${E}[2;1H${HEAD}${'a'.repeat(15)}`).promptLine(HEAD)).toEqual({ text: HEAD + 'a'.repeat(15), oneLine: true, soft: true, joined: true, after: '' })
   })
 
+  // ConPTY passes the mark through at once and paints the text in its own frame: on a loaded machine the prompt is drawn before the
+  // mark lands (the Windows flake of an exited agent's prompt read as 'screen-mismatch' for ever). The cells right before the mark's
+  // cell are then exactly the head, and the line starts there.
+  it('the prompt already painted when the mark lands: the cells before the mark are the head, and the line starts there', () => {
+    const one = (text: string) => ({ text, oneLine: true, soft: true, joined: true, after: '' })
+    expect(marked(`${HEAD}${T(HEAD)}`).promptLine(HEAD)).toEqual(one(HEAD))
+    expect(marked(`${HEAD}${T(HEAD)}ls`).promptLine(HEAD)).toEqual(one(`${HEAD}ls`))
+    // A prompt whose last line follows other rows (a two-row prompt), the mark after its last row.
+    expect(marked(`user@host ~\r\n${HEAD}${T(HEAD)}ls`).promptLine(HEAD)).toEqual(one(`${HEAD}ls`))
+    // Not the head before the mark: no such place (the old reading), whatever follows.
+    const none = { text: '', oneLine: false, soft: false, joined: false, after: '' }
+    expect(marked(`${'z'.repeat(HEAD.length)}${T(HEAD)}ls`).promptLine(HEAD)).toEqual(none)
+    // The prompt on a row above the mark's: two rows are not one logical line.
+    expect(marked(`${HEAD}\r\n    ${T(HEAD)}ls`).promptLine(HEAD)!.oneLine).toBe(false)
+    // The mark that precedes its prompt still reads where it always did.
+    expect(marked(`${T(HEAD)}${HEAD}ls`).promptLine(HEAD)).toEqual(one(`${HEAD}ls`))
+  })
+
   it('no place the head starts, or the prompt drawn twice below its mark: not one line, which no rule accepts', () => {
     const none = { text: '', oneLine: false, soft: false, joined: false, after: '' }
     expect(marked(`${T(HEAD)}${E}[2;1Hsomething else`).promptLine(HEAD)).toEqual(none)

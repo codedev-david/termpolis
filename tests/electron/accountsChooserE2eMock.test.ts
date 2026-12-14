@@ -35,7 +35,7 @@ import { shellAlone } from '../../src/main/shellAlone'
 import type { InputHolder } from '../../src/main/shellAlone'
 import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
 import { AGENT_CLAIM, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
-import { lineEntered, promptRule } from '../../src/main/switchGate'
+import { lineEntered, markLatest, promptRule } from '../../src/main/switchGate'
 import { TerminalScreen } from '../../src/shared/terminalScreen'
 import { BUFFER_CHORD, BUFFER_CHORD_KEYS, PROMPT_MARK_HEAD, lastBufferMark, lastPromptMark } from '../../src/main/shellIntegration'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
@@ -132,6 +132,28 @@ async function untilBox(t: RealTerminal, what: string): Promise<void> {
   await t.until(() => atIdleBox(t.io(), ID) !== null, 30_000, what)
 }
 
+/** Waits for the turn `prompt` started to END: the mock paints '● Done.' in the same paint that clears its busy flag, and while it is
+ *  busy it DROPS every key typed (mock-agents.cjs onInput), so a key typed on a guess (a sleep) is lost on a slow machine. */
+async function untilTurnDone(t: RealTerminal): Promise<void> {
+  await t.until(() => /● Done\./.test(t.screen()) && atIdleBox(t.io(), ID) !== null, 30_000, 'the mock turn to end')
+}
+
+/** Waits for the shell's own verified prompt mark printed since the output offset `from` (where '/exit' went out), the prompt current
+ *  on the screen: the engine's word that the shell is back (switchGate.markLatest). The mock's exit hint comes first and the shell's
+ *  prompt after the process is gone, so on a slow machine a fixed pause after the hint can end before it. */
+async function untilShellPrompt(t: RealTerminal, from: number): Promise<void> {
+  await t.until(() => markLatest(t.io(), ID, from), 30_000, "the shell's verified prompt after the exit")
+}
+
+/** The same for a shell with no integration (no marks at all): a prompt-looking last row UNDER the exit hint's resume line. */
+async function untilBarePrompt(t: RealTerminal): Promise<void> {
+  await t.until(() => {
+    const rows = t.screen().trimEnd().split('\n')
+    const hint = rows.map((r) => /claude --resume /.test(r)).lastIndexOf(true)
+    return hint >= 0 && hint < rows.length - 1 && /[$#>%]\s*$/.test(rows[rows.length - 1])
+  }, 30_000, 'the shell\'s prompt under the exit hint')
+}
+
 /** Types a prompt and notes it as main's terminal:write watch does. */
 function prompt(t: RealTerminal, start: LiveStart, text: string): void {
   noteEnteredLine(t.io(), ID, start, text, t.total, Date.now())
@@ -166,7 +188,7 @@ async function pathC(shell: ShellSpec, open: (h: ChooserHome) => Promise<RealTer
   const start = launch(t, built.line, 'codex')
   await untilBox(t, 'the mock Codex composer')
   prompt(t, start, 'a first turn')
-  await sleep(2500)
+  await untilTurnDone(t)
   const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
     io: ioOf(t, h), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
   })
@@ -509,7 +531,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const start = launch(t, built.line, 'claude')
         await untilBox(t, 'the mock Claude Code box')
         prompt(t, start, 'a task from the conductor')
-        await sleep(2500)
+        await untilTurnDone(t)
         const projectsA = join(h.home, '.claude', 'projects')
         const projectsB = join(h.claudeSide, 'projects')
         // The lock, sampled while the switch runs: a conductor's write is refused in a worker's words.
@@ -565,10 +587,11 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const start = launch(t, built.line, 'claude')
         await untilBox(t, 'the mock Claude Code box')
         prompt(t, start, 'a first turn')
-        await sleep(2500)
+        await untilTurnDone(t)
+        const exitAt = t.total
         t.write('/exit\r')
         await t.until(() => /Resume this session with:/.test(t.screen()) && t.screen().trimEnd().split('\n').length > 3, 20_000, 'the exit hint')
-        await sleep(1500)
+        await untilShellPrompt(t, exitAt)
         const writes: string[] = []
         const projectsA = join(h.home, '.claude', 'projects')
         const projectsB = join(h.claudeSide, 'projects')
@@ -577,7 +600,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
           hasTranscript: (id) => findTranscript([projectsA, projectsB], id) !== null,
           carry: (id) => ({ carried: carryTranscript([projectsA], projectsB, id, Date.now()).kind === 'carried' }),
         })
-        expect(outcome, debug(t)).toMatchObject({ kind: 'switched', resumed: true })
+        expect(outcome, `${JSON.stringify(outcome)} writes ${JSON.stringify(writes)}\n${debug(t)}`).toMatchObject({ kind: 'switched', resumed: true })
         // Not one key to an agent that is gone: the shell's line is cleared, the account line typed.
         expect(writes.join('')).not.toContain('/exit')
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
@@ -594,10 +617,11 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const start = launch(t, built.line, 'claude')
         await untilBox(t, 'the mock Claude Code box')
         prompt(t, start, 'a first turn')
-        await sleep(2500)
+        await untilTurnDone(t)
+        const exitAt = t.total
         t.write('/exit\r')
         await t.until(() => /Resume this session with:/.test(t.screen()) && t.screen().trimEnd().split('\n').length > 3, 20_000, 'the exit hint')
-        await sleep(1500)
+        await untilBarePrompt(t)
         const writes: string[] = []
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.claudeSide.id, shellType: shell.shellType }, {
           io: t.io(writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
@@ -615,7 +639,8 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const start = launch(t, built.line, 'claude')
         await untilBox(t, 'the mock Claude Code box')
         prompt(t, start, 'a first turn')
-        await sleep(2500)
+        await untilTurnDone(t)
+        const exitAt = t.total
         t.write('/exit\r')
         await t.until(() => /Resume this session with:/.test(t.screen()), 20_000, 'the exit hint')
         await sleep(1200)

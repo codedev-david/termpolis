@@ -845,7 +845,10 @@ describe('typingTrace: the real Node adapters', () => {
     await new Promise((r) => setTimeout(r, 40))
     const until = Date.now() + 100
     while (Date.now() < until) { /* hold the thread */ }
-    await new Promise((r) => setTimeout(r, 40))
+    // Read the way the 5 s close does (OF-15): wait for the histogram to RECORD past the block (settle), not for a guessed 40 ms.
+    // Node runs every expired JS timer before libuv reaches the histogram's own timer, so after the block a fixed pause can end
+    // first and the read sees an empty histogram (count 0, max 0): the Windows flake that passed only on retry.
+    await new Promise<void>((r) => src!.settle!(r))
     const first = src!.readAndReset()
     expect(first.count).toBeGreaterThan(0)
     expect(first.max).toBeGreaterThanOrEqual(60) // a lower bound only: a timer cannot fire during the block
