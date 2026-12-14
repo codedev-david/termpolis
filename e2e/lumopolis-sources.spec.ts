@@ -50,6 +50,12 @@ let pickFile: string
 let emptyDir: string
 let notesDir: string
 const consoleErrors: string[] = []
+// The step times main prints for world:build-it (stepTiming.ts, on because TERMPOLIS_TEST_TIMING is set below).
+const buildItTimings: string[] = []
+let timingsPrinted = 0
+function printBuildItTimings(): void {
+  for (; timingsPrinted < buildItTimings.length; timingsPrinted++) console.log(buildItTimings[timingsPrinted])
+}
 const DESCRIPTION = 'A small pet shop'
 
 /** Writes `files` under a new temp folder and makes it a git repository with every file staged. */
@@ -121,6 +127,12 @@ exit $LASTEXITCODE
       TERMPOLIS_TEST_TIMING: '1',
       MOCK_CLAUDE_WORLD_ANSWER: '1',
     },
+  })
+  let stdoutTail = ''
+  app.process().stdout?.on('data', (chunk: Buffer) => {
+    const lines = (stdoutTail + chunk.toString()).split(/\r?\n/)
+    stdoutTail = lines.pop() ?? ''
+    for (const line of lines) if (line.startsWith('[timing] world:build-it')) buildItTimings.push(line)
   })
   page = await app.firstWindow()
   page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
@@ -344,8 +356,14 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     await dialog.getByRole('button', { name: 'Choose folder…' }).click()
     await expect(dialog).toContainText(path.basename(buildDir))
     await expect(dialog).not.toContainText("This folder isn't empty")
+    const clickedAt = Date.now()
     await dialog.getByRole('button', { name: 'Build it', exact: true }).click()
-    await expect(dialog).toHaveCount(0)
+    // The dialog closes after main has linked the folder (world:build-it) and the renderer has acted on its answer. On a
+    // loaded runner that took longer than Playwright's 5 s default (reds 49056394388, 49066572712: the build had
+    // completed), so it gets the 30 s the build's own result below gets; the 5 s was a default, not a designed bar.
+    await expect(dialog).toHaveCount(0, { timeout: 30_000 })
+    console.log(`[sources:4] Build it click to dialog closed: ${Date.now() - clickedAt} ms`)
+    printBuildItTimings()
 
     // The pane is on the build folder's world: the linked plan alone, every part still a wireframe.
     await expect(projectName()).toHaveText(path.basename(buildDir), { timeout: 30_000 })
@@ -358,6 +376,7 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     // The agent terminal opened with the build prompt (typed on its launch line).
     // Nothing in it is dropped by the launcher's shell-safety pass: the gateway call arrives whole.
     await expect.poll(terminalText, { timeout: 60_000 }).toContain('ReadtheLumopolisdesignfirst')
+    printBuildItTimings()
     expect(await terminalText()).toMatch(/callgateway_callwithtoollumopolis\/world_readandarguments\{designKey:design:[A-Za-z0-9._-]+\}/)
 
     const wireAt = await position('payments')
