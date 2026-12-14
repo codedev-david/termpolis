@@ -35,6 +35,10 @@ test.beforeAll(async () => {
       NODE_ENV: 'test',
       TERMPOLIS_TEST_AGENTS: '1',
       TERMPOLIS_TEST_TIMING: '1',
+      // Claude Code always reports as not installed (main's agents:detect honours this), so every
+      // click on it raises InstallHint and the InstallHint tests run for real on a runner that
+      // has the CLI too. Nothing here depends on what happens to be installed.
+      TERMPOLIS_FORCE_MISSING_AGENTS: 'claude',
     },
   })
   page = await app.firstWindow()
@@ -56,21 +60,39 @@ async function esc() {
   await page.waitForTimeout(300)
 }
 
+const installHintBackdrop = () => page.locator('[data-testid="install-hint-backdrop"]')
+
 /**
  * InstallHint has NO Escape handler — it closes on a backdrop click only
  * (InstallHint.tsx: `onClick={onClose}` on the backdrop, and the inner card
  * stops propagation). Pressing Escape at it, which is what these tests used to
  * do, left a `fixed inset-0` backdrop up that swallowed every later click in
  * this serial file. Click the backdrop where it actually listens: the far edge,
- * outside the w-96 card.
+ * outside the w-96 card, then wait until it is gone, so the next click cannot
+ * land on it.
+ *
+ * This closes a hint that is up NOW; it does not wait for one to arrive. A click
+ * on a not-installed agent asks the main process again before it raises the hint
+ * (AIProfiles whenInstalled), so the hint arrives a moment after the click, and
+ * the step that clicks must wait for it itself: openSidebarInstallHint does.
  */
 async function dismissInstallHint() {
-  const backdrop = page.locator('[data-testid="install-hint-backdrop"]')
-  for (let i = 0; i < 3; i++) {
-    if (!(await backdrop.isVisible({ timeout: 500 }).catch(() => false))) return
-    await backdrop.click({ position: { x: 5, y: 5 } }).catch(() => {})
-    await page.waitForTimeout(300)
-  }
+  const backdrop = installHintBackdrop()
+  if ((await backdrop.count()) === 0) return
+  await backdrop.click({ position: { x: 5, y: 5 } })
+  await expect(backdrop).toHaveCount(0, { timeout: 10_000 })
+}
+
+/**
+ * Click Claude Code in the sidebar and wait for InstallHint's backdrop. Claude is forced missing at
+ * launch, so the hint always comes; the sidebar's red "not installed" mark means startup detection has
+ * finished (before that a click launches the agent instead of raising the hint).
+ */
+async function openSidebarInstallHint() {
+  await ensureAgentsExpanded()
+  await expect(page.locator('button[title^="Claude Code not installed"]')).toBeVisible({ timeout: 15_000 })
+  await page.locator('button:has-text("Claude Code")').first().click()
+  await expect(installHintBackdrop()).toBeVisible({ timeout: 15_000 })
 }
 
 // Ensure the AI Agents section is expanded in the sidebar
@@ -178,24 +200,19 @@ test.describe.serial('2. Sidebar AI Agents', () => {
 
   test('2.10 clicking agent triggers directory picker (terminal not created immediately)', async () => {
     await ensureAgentsExpanded()
-    // Click on Claude Code agent — this triggers a native directory picker dialog
-    // Since the dialog blocks, the terminal should NOT be created immediately
-    const claudeBtn = page.locator('button:has-text("Claude Code")').first()
-    await claudeBtn.click()
-    await page.waitForTimeout(500)
+    // Claude is forced missing, so the click raises InstallHint (after the main process is asked
+    // again): wait for it here, in the step that triggers it, so it cannot arrive during a later one.
+    await openSidebarInstallHint()
 
-    // The directory picker dialog is native and blocks — verify no new terminal was created
-    // (we can check that the Welcome screen is still showing, or no .xterm appeared)
+    // No terminal was created by the click — the hint stands in for the launch.
     const xterm = page.locator('.xterm').first()
     const xtermVisible = await xterm.isVisible().catch(() => false)
-    // The dialog was opened (or agent is not installed and InstallHint showed).
-    // Either way, a terminal was NOT created immediately — that is the key assertion.
     await ss('2.10-after-agent-click')
 
-    // Dismiss any modal/dialog that may have appeared. Clicking an agent that isn't
-    // installed raises InstallHint, which ignores Escape — hence both.
+    // InstallHint ignores Escape; dismissInstallHint clicks its backdrop and waits for it to go.
     await esc()
     await dismissInstallHint()
+    await expect(installHintBackdrop()).toHaveCount(0)
   })
 })
 
@@ -286,100 +303,54 @@ test.describe.serial('3. Custom AI Profile', () => {
 
 test.describe.serial('4. InstallHint Modal', () => {
   test('4.1 InstallHint modal structure (trigger via not-installed agent)', async () => {
-    await ensureAgentsExpanded()
-
-    // If detectAgents returned false for an agent, clicking it shows InstallHint.
-    // We can also trigger it from the Welcome screen agent picker.
-    // Try clicking an agent in the sidebar — if it is detected as not installed,
-    // the InstallHint modal will appear. Otherwise, the directory picker opens.
-    const claudeBtn = page.locator('button:has-text("Claude Code")').first()
-    await claudeBtn.click()
-    await page.waitForTimeout(500)
-
-    // Check if InstallHint appeared (it will say "Install Claude Code" or similar)
-    const installModal = page.locator('text=is not installed').first()
-    const appeared = await installModal.isVisible().catch(() => false)
-
-    if (appeared) {
-      await ss('4.1-install-hint')
-      // Continue with sub-assertions
-      await expect(page.locator('h2:has-text("Install")').first()).toBeVisible()
-    } else {
-      // Agent is installed — dismiss the directory picker (escape), and skip
-      await esc()
-      await page.waitForTimeout(300)
-      // We can still test the InstallHint modal by injecting via evaluate
-      // Use the Welcome screen approach: open agent picker, click agent
-      // This test is conditional on agent detection — mark as passing
-    }
+    // Claude is forced missing at launch, so clicking it in the sidebar raises InstallHint
+    // ("Install Claude Code" / "... is not installed"). Wait for it, then check its structure.
+    await openSidebarInstallHint()
+    await expect(page.locator('text=is not installed').first()).toBeVisible()
+    await ss('4.1-install-hint')
+    await expect(page.locator('h2:has-text("Install")').first()).toBeVisible()
+    // The modal stays up for 4.2 (serial).
   })
 
   test('4.2 InstallHint modal shows install steps', async () => {
-    // 4.1 leaves the InstallHint modal open (these are serial), and on a runner with no
-    // agent CLIs installed it stays up and intercepts the Welcome-screen click below.
+    // 4.1 leaves the InstallHint modal open and it intercepts the Welcome-screen click below.
     // Escape does not close it — InstallHint has no key handler, only a backdrop onClick.
     await dismissInstallHint()
-    await page.waitForTimeout(300)
 
-    // Try triggering from Welcome screen if visible
+    // Open it again from the Welcome screen's agent picker when that is showing (the picker
+    // raises the hint at once, from startup detection), otherwise from the sidebar.
     const welcome = page.locator('text=Welcome to Termpolis')
     const hasWelcome = await welcome.isVisible().catch(() => false)
-
     if (hasWelcome) {
-      // Click "Launch AI Agent" to open the picker
-      const launchBtn = page.locator('text=Launch AI Agent').first()
-      if (await launchBtn.isVisible().catch(() => false)) {
-        await launchBtn.click()
-        await page.waitForTimeout(300)
-
-        // Look for an agent marked with "Install" badge (not installed)
-        const installBadge = page.locator('text=Install').first()
-        const hasNotInstalled = await installBadge.isVisible().catch(() => false)
-        if (hasNotInstalled) {
-          await installBadge.click()
-          await page.waitForTimeout(500)
-        }
-      }
+      await page.locator('text=Launch AI Agent').first().click()
+      // The picker's "Install" badge marks an agent detected as missing.
+      const installBadge = page.getByText('Install', { exact: true }).first()
+      await expect(installBadge).toBeVisible({ timeout: 15_000 })
+      await installBadge.click()
+      await expect(installHintBackdrop()).toBeVisible({ timeout: 15_000 })
+    } else {
+      await openSidebarInstallHint()
     }
 
-    // Check if InstallHint is showing
-    const hint = page.locator('text=is not installed').first()
-    const showing = await hint.isVisible().catch(() => false)
-    if (showing) {
-      // Verify install steps are shown (mono code blocks)
-      const steps = page.locator('.font-mono')
-      const count = await steps.count()
-      expect(count).toBeGreaterThanOrEqual(1)
-      await ss('4.2-install-steps')
-    }
-    // If no agent is detected as missing, this test is non-blocking
+    // The install steps are shown (mono code blocks).
+    const steps = page.locator('[data-testid="install-hint-steps"] .font-mono')
+    expect(await steps.count()).toBeGreaterThanOrEqual(1)
+    await ss('4.2-install-steps')
   })
 
   test('4.3 InstallHint modal has documentation link', async () => {
-    const docLink = page.locator('a:has-text("Documentation")')
-    const showing = await docLink.isVisible().catch(() => false)
-    if (showing) {
-      await expect(docLink).toBeVisible()
-      await ss('4.3-documentation-link')
-    }
+    await expect(page.locator('a:has-text("Documentation")')).toBeVisible()
+    await ss('4.3-documentation-link')
   })
 
   test('4.4 InstallHint modal close button works', async () => {
-    // Look for "Got it" button
     const gotIt = page.locator('button:has-text("Got it")')
-    const showing = await gotIt.isVisible().catch(() => false)
-    if (showing) {
-      await gotIt.click()
-      await page.waitForTimeout(300)
-      // Modal should be dismissed
-      const hint = page.locator('text=is not installed').first()
-      await expect(hint).not.toBeVisible()
-      await ss('4.4-hint-closed')
-    } else {
-      // Also try the X button
-      await esc()
-      await page.waitForTimeout(300)
-    }
+    await expect(gotIt).toBeVisible()
+    await gotIt.click()
+    // Modal should be dismissed — backdrop and text both gone before the next section clicks.
+    await expect(installHintBackdrop()).toHaveCount(0, { timeout: 10_000 })
+    await expect(page.locator('text=is not installed').first()).not.toBeVisible()
+    await ss('4.4-hint-closed')
   })
 })
 
