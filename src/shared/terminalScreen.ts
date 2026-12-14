@@ -266,7 +266,7 @@ export class TerminalScreen {
     // its last line, the cursor right behind it on an empty line). The line starts where `head` ends at the mark: the cells before the
     // mark are exactly `head`. Tried last, so a mark that precedes its prompt reads as before and a prompt drawn again below an old
     // mark is not read as one line; across rows it stays not one logical line (`from` counts every non-wrapped row break).
-    const w = [...head].length
+    const w = cellsOf(head) // cells, not code points: a wide glyph takes two, a combining mark none
     if (mark.x >= w) {
       const before = from(top, mark.x - w)
       if (before.text.startsWith(head)) return before

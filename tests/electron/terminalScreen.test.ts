@@ -389,6 +389,14 @@ describe('promptLine(head): the line read where the prompt was drawn (HOLD-C R8 
     expect(marked(`${T(HEAD)}${HEAD}ls`).promptLine(HEAD)).toEqual(one(`${HEAD}ls`))
   })
 
+  it('the prompt painted before its mark counts cells, not code points: a wide glyph or a combining mark in the head', () => {
+    const one = (text: string) => ({ text, oneLine: true, soft: true, joined: true, after: '' })
+    const wide = 'PS C:\\\u4e2d> '
+    const combining = 'cafe\u0301> '
+    expect(marked(`${wide}${T(wide)}`).promptLine(wide)).toEqual(one(wide))
+    expect(marked(`${combining}${T(combining)}ls`).promptLine(combining)).toEqual(one(`${combining}ls`))
+  })
+
   it('no place the head starts, or the prompt drawn twice below its mark: not one line, which no rule accepts', () => {
     const none = { text: '', oneLine: false, soft: false, joined: false, after: '' }
     expect(marked(`${T(HEAD)}${E}[2;1Hsomething else`).promptLine(HEAD)).toEqual(none)
