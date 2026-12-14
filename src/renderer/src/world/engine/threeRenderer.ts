@@ -2257,8 +2257,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const count = thick ? 6 : 3
     const made: THREE.Sprite[] = []
     const color = new THREE.Color(extras.fogTint).multiplyScalar(thick ? 0.8 : 0.6)
+    // One material for the whole cloud: its sprites are alike in every property that is drawn (map, tint, opacity, no depth write),
+    // so three sets the material's state and uniforms once for them instead of once per sprite, a draw call each in the fog window
+    // (T20-FLOOR 7: a software frame's cost is its draw calls and their state). The pixels are the same.
+    const mat = new THREE.SpriteMaterial({ map: fogTex, color, transparent: true, opacity: thick ? 0.2 : 0.1, depthWrite: false })
     for (let i = 0; i < count; i++) {
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: fogTex, color, transparent: true, opacity: thick ? 0.2 : 0.1, depthWrite: false }))
+      const s = new THREE.Sprite(mat)
       const a = (i / count) * Math.PI * 2
       const r = thick ? 4 : 5
       s.position.set(Math.cos(a) * r, h * 0.5 + Math.random() * 3, Math.sin(a) * r)
@@ -2942,10 +2946,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         veilOf.set(b.id, veil)
       } else {
         const veil = veilOf.get(b.id) as THREE.Sprite[]
-        for (const s of veil) {
-          n.group.remove(s)
-          retiredMats.push(s.material) // its map is the shared fog texture
-        }
+        for (const s of veil) n.group.remove(s)
+        for (const m of new Set(veil.map((s) => s.material))) retiredMats.push(m) // one for the cloud; its map is the shared fog texture
         fogSprites = fogSprites.filter((x) => !veil.includes(x))
         veilOf.delete(b.id)
       }
