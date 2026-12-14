@@ -13,7 +13,7 @@ import { join } from 'path'
 import { describe, it, expect, afterEach, afterAll, beforeAll, vi } from 'vitest'
 import { _resetProcClientForTests, execCaptureOffThread } from '../../src/main/procClient'
 import { runExec, type ProcOptions, type RunOutcome } from '../../src/main/procHost'
-import { endProcessTree, taskkillPath } from '../../src/main/processTree'
+import { endProcessTree, taskkillPath, TREE_KILL_GRACE_MS } from '../../src/main/processTree'
 import { isAlive } from './_liveness'
 
 let dir = ''
@@ -214,6 +214,12 @@ describe('a labelling exec with tree, on real processes', () => {
       expect(r.error).toMatchObject({ message: 'stdout maxBuffer length exceeded', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })
       labellerDead = await waitDead(pids.labeller)
       grandchildDead = await waitDead(pids.grandchild)
+      // A near miss leaves its evidence too (OF-43): the grandchild died, so the test passes, but later than the
+      // grace and a second after the cut, which is where the one macOS failure began. The bound is unchanged.
+      const diedAfterCut = Date.now() - t0 - answeredAt
+      if (labellerDead && grandchildDead && diedAfterCut > TREE_KILL_GRACE_MS + 1_000) {
+        console.warn(dump(`near miss, the grandchild died ${diedAfterCut} ms after the cut (grace ${TREE_KILL_GRACE_MS} ms + 1000 ms)`))
+      }
       if (!labellerDead || !grandchildDead) {
         failure = dump('at the deadline')
         if (process.platform !== 'win32') {
