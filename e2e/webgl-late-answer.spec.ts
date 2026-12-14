@@ -14,6 +14,9 @@
  * pane is shot every ~50 ms from the release until at least 6 shots on the canvas and 1 s after it attached, and every
  * shot must show the text (at least half the median text pixels of the shots before the release). A copy whose swap
  * neither the frame log nor the shots saw is void.
+ *
+ * DIAG (branch wip/webgldiag, never lands): logs `DIAG ...` lines and saves diag-*.png (test-results) for the half-ink
+ * GL frame; no assertion is changed.
  */
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'fs'
@@ -126,6 +129,112 @@ function textPixels(png: Buffer): number {
   return text
 }
 
+// ---- DIAG (wip/webgldiag, never lands): the half-ink GL frame (soak 49110703777, macOS shard 4: GL shots fell from
+// ~12.5k to 6654 text pixels ~1 s after the canvas attached). Logging and saved PNGs only; no assertion changes.
+
+/** DIAG: textPixels' count split into 8 horizontal bands (top to bottom) and 8 vertical bands (left to right). */
+function diagBands(png: Buffer): { w: number; h: number; total: number; rows: number[]; cols: number[] } {
+  const img = PNG.sync.read(png)
+  const counts = new Map<number, number>()
+  for (let i = 0; i < img.data.length; i += 4) {
+    const key = (img.data[i] << 16) | (img.data[i + 1] << 8) | img.data[i + 2]
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  let bg = 0
+  let most = -1
+  for (const [key, n] of counts) if (n > most) { most = n; bg = key }
+  const [br, bgG, bb] = [(bg >> 16) & 255, (bg >> 8) & 255, bg & 255]
+  const rows = new Array<number>(8).fill(0)
+  const cols = new Array<number>(8).fill(0)
+  let total = 0
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      const i = (y * img.width + x) * 4
+      if (Math.abs(img.data[i] - br) + Math.abs(img.data[i + 1] - bgG) + Math.abs(img.data[i + 2] - bb) > 60) {
+        total++
+        rows[Math.min(7, Math.floor((y * 8) / img.height))]++
+        cols[Math.min(7, Math.floor((x * 8) / img.width))]++
+      }
+    }
+  }
+  return { w: img.width, h: img.height, total, rows, cols }
+}
+
+function diagBandsText(b: ReturnType<typeof diagBands>): string {
+  return `${b.w}x${b.h} ink=${b.total} rows=[${b.rows.join(',')}] cols=[${b.cols.join(',')}]`
+}
+
+/** DIAG: the pane's canvases (backing store vs CSS size), devicePixelRatio, the .xterm-screen box, xterm's grid. */
+async function diagGeom(page: Page, id: string): Promise<string> {
+  return page.evaluate((tid) => {
+    const pane = document.querySelector(`[data-terminal-id="${tid}"]`)
+    const screen = pane?.querySelector('.xterm-screen')
+    const box = screen?.getBoundingClientRect()
+    const canvases = screen ? Array.from(screen.querySelectorAll('canvas')) : []
+    const cv = canvases.map((c) => `${c.className || 'gl'}:${c.width}x${c.height}/client ${c.clientWidth}x${c.clientHeight}/style ${c.style.width}x${c.style.height}`).join(';')
+    const size = (window as unknown as { __termpolis_terminal_size?: (id?: string) => { cols: number; rows: number } | null }).__termpolis_terminal_size?.(tid)
+    const b = box ? `${box.x.toFixed(1)},${box.y.toFixed(1)} ${box.width.toFixed(1)}x${box.height.toFixed(1)}` : 'none'
+    return `dpr=${window.devicePixelRatio} screen=${b} grid=${size ? `${size.cols}x${size.rows}` : '?'} canvases=[${cv}]`
+  }, id)
+}
+
+/**
+ * DIAG control arm: the WebGL canvas read back with toDataURL. xterm's WebglAddon is built with preserveDrawingBuffer
+ * false (TerminalPane.tsx `new WebglAddon()`), so a read after the frame is composited gets a cleared buffer. The read
+ * is therefore made in a microtask right after xterm's next draw call on that context (inside the same rAF task,
+ * before compositing): drew=true means the PNG is the frame xterm just drew, drew=false (no draw within 500 ms) means
+ * it was read without a fresh draw and is likely blank. Only the unclassed canvas in .xterm-screen is asked for its
+ * webgl2 context (the 2D layers carry an xterm-*-layer class), so no new context is ever made here.
+ */
+async function diagReadback(page: Page, id: string): Promise<{ png: Buffer | null; drew: boolean; note: string }> {
+  const r = await page.evaluate((tid) => new Promise<{ url: string | null; drew: boolean; note: string }>((resolve) => {
+    const screen = document.querySelector(`[data-terminal-id="${tid}"] .xterm-screen`)
+    const canvas = screen ? Array.from(screen.querySelectorAll('canvas')).find((c) => !/-layer\b/.test(c.className)) : undefined
+    if (!canvas) { resolve({ url: null, drew: false, note: 'no gl canvas' }); return }
+    const gl = canvas.getContext('webgl2') as (WebGL2RenderingContext & Record<string, unknown>) | null
+    if (!gl) { resolve({ url: null, drew: false, note: 'no webgl2 context on the canvas' }); return }
+    const names = ['drawElementsInstanced', 'drawArraysInstanced', 'drawElements', 'drawArrays'] as const
+    let done = false
+    const restore = (): void => { for (const n of names) delete gl[n] }
+    const read = (drew: boolean, note: string): void => {
+      if (done) return
+      done = true
+      restore()
+      try { resolve({ url: canvas.toDataURL('image/png'), drew, note: `${note} attrs.pdb=${gl.getContextAttributes()?.preserveDrawingBuffer} lost=${gl.isContextLost()}` }) } catch (e) { resolve({ url: null, drew, note: `toDataURL threw: ${String(e)}` }) }
+    }
+    for (const n of names) {
+      const proto = Object.getPrototypeOf(gl) as Record<string, (...a: unknown[]) => unknown>
+      const fn = proto[n]
+      gl[n] = function (this: unknown, ...args: unknown[]) {
+        const out = fn.apply(gl, args)
+        queueMicrotask(() => read(true, `after ${n}`))
+        return out
+      }
+    }
+    setTimeout(() => read(false, 'no draw in 500 ms'), 500)
+  }), id)
+  return { png: r.url ? Buffer.from(r.url.slice(r.url.indexOf(',') + 1), 'base64') : null, drew: r.drew, note: r.note }
+}
+
+/** DIAG: geometry, bands and the read-back control for one shot; saves both PNGs when `save` names them. */
+async function diagShot(page: Page, id: string, png: Buffer, save: string | null): Promise<string> {
+  const geom = await diagGeom(page, id)
+  const rb = await diagReadback(page, id)
+  if (save) {
+    const shotPath = test.info().outputPath(`diag-${save}-shot.png`)
+    fs.writeFileSync(shotPath, png)
+    await test.info().attach(`diag-${save}-shot`, { path: shotPath, contentType: 'image/png' })
+    if (rb.png) {
+      const rbPath = test.info().outputPath(`diag-${save}-readback.png`)
+      fs.writeFileSync(rbPath, rb.png)
+      await test.info().attach(`diag-${save}-readback`, { path: rbPath, contentType: 'image/png' })
+    }
+  }
+  const rbText = rb.png ? diagBandsText(diagBands(rb.png)) : 'none'
+  return `shot{${diagBandsText(diagBands(png))}} ${geom} readback{drew=${rb.drew} ${rb.note} ${rbText}}${save ? ` saved=diag-${save}` : ''}`
+}
+// ---- end DIAG helpers
+
 function median(xs: number[]): number {
   const sorted = [...xs].sort((a, b) => a - b)
   return sorted[Math.floor(sorted.length / 2)]
@@ -178,12 +287,22 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
     // The text pixels of the pane on the DOM, streaming: the baseline every shot through the swap is held to.
     const clip = await screenBox(page, id)
     const baseline: number[] = []
+    let diagBaselinePng: Buffer | null = null // DIAG
     for (let i = 0; i < 10; i++) {
-      baseline.push(textPixels(await page.screenshot({ clip })))
+      const shot = await page.screenshot({ clip }) // DIAG: kept (was passed straight to textPixels; same count)
+      baseline.push(textPixels(shot))
+      if (i === 9) diagBaselinePng = shot // DIAG
       await page.waitForTimeout(50)
     }
     const floor = median(baseline) / 2
     console.log(`text pixels before the release: ${baseline.join(' ')} (floor ${floor})`)
+    // DIAG: the DOM baseline's bands and geometry, to set against the GL shots' (its PNG saved as diag-baseline-shot).
+    if (diagBaselinePng) {
+      const p = test.info().outputPath('diag-baseline-shot.png')
+      fs.writeFileSync(p, diagBaselinePng)
+      await test.info().attach('diag-baseline-shot', { path: p, contentType: 'image/png' })
+      console.log(`DIAG baseline: clip=${JSON.stringify(clip)} shot{${diagBandsText(diagBands(diagBaselinePng))}} ${await diagGeom(page, id)}`)
+    }
     expect(median(baseline), 'the pane shows text before the release').toBeGreaterThan(0)
 
     const before = await terminalLines(page, id)
@@ -201,16 +320,39 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
     const shots: { ms: number; text: number; gl: boolean }[] = []
     let attachedAt: number | null = null
     const enough = (): boolean => attachedAt !== null && Date.now() - attachedAt >= 1000 && shots.filter((x) => x.gl).length >= 6
+    const diagLines: string[] = [] // DIAG
+    let diagSaved = 0 // DIAG: PNG pairs saved (first GL shot + every below-floor shot, at most 8)
     while (Date.now() - released < 20_000 && !enough()) {
       const started = Date.now()
       const gl = (await glPanes(page)).includes(id)
-      const text = textPixels(await page.screenshot({ clip }))
+      const shot = await page.screenshot({ clip }) // DIAG: kept (was passed straight to textPixels; same count)
+      const text = textPixels(shot)
       if (gl && attachedAt === null) attachedAt = started
       shots.push({ ms: started - released, text, gl })
+      // DIAG: every GL shot gets geometry, bands and the read-back control; the first and every below-floor one is saved.
+      if (gl) {
+        const save = diagSaved < 8 && (diagSaved === 0 || text < floor) ? `swap-${shots.length - 1}-${started - released}ms${text < floor ? '-DARK' : ''}` : null
+        if (save) diagSaved++
+        diagLines.push(`${started - released}ms ink=${text}${text < floor ? ' DARK' : ''} ${await diagShot(page, id, shot, save)}`)
+      }
       const wait = 50 - (Date.now() - started)
       if (wait > 0) await page.waitForTimeout(wait)
     }
     const frameLog = await stopFrameLog(page)
+    // DIAG: 3 s more of shots after the asserted window and after the frame log stopped (so neither the shots nor the
+    // frame log the assertions read cover more than before), logged only: whether a half-ink state stays or clears.
+    const diagPostFrom = Date.now()
+    while (Date.now() - diagPostFrom < 3000) {
+      const started = Date.now()
+      const shot = await page.screenshot({ clip })
+      const text = textPixels(shot)
+      const save = diagSaved < 8 && text < floor ? `post-${started - released}ms-DARK` : null
+      if (save) diagSaved++
+      diagLines.push(`post ${started - released}ms ink=${text}${text < floor ? ' DARK' : ''} ${await diagShot(page, id, shot, save)}`)
+      const wait = 150 - (Date.now() - started)
+      if (wait > 0) await page.waitForTimeout(wait)
+    }
+    console.log(`DIAG floor=${floor} attachedAt=${attachedAt === null ? 'never' : attachedAt - released}ms\n${diagLines.map((l) => `DIAG ${l}`).join('\n')}`)
     console.log(`shots through the swap (ms:text:gl): ${shots.map((x) => `${x.ms}:${x.text}:${x.gl ? 1 : 0}`).join(' ')}`)
     const t0 = frameLog.runs.length ? frameLog.runs[0][0] : 0
     console.log(`frame log through the swap (${frameLog.frames} frames; ms from its start:state x frames): ${frameLog.runs.map((r) => `${(r[0] - t0).toFixed(0)}:${r[1]}x${r[2]}`).join(' ')}`)
