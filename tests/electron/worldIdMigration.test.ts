@@ -502,4 +502,51 @@ describe('idRenames with moved files (NOTESRENAME)', () => {
     ])
     expect(idRenames(prev, g, noExt, orbKey, undefined, moved([['nowhere.ts', 'src/util/foo.ts']])).size).toBe(0)
   })
+
+  // A part's old id goes to ONE new part. When moved files split an old building between two new ones, both hold the same
+  // number of its files; the one that kept files where they were takes the id (then the larger moved share, then the id order).
+  describe('a tie the moved files make', () => {
+    const split = doc({ buildings: [B('x-old', 'd', ['widget.ts', 'util.ts'])] })
+    const pair = (...parts: Array<[string, string[]]>): Grouping => grouping(parts.map(([id, members]) => ({ id, districtId: 'd', members })))
+    const target = (g: Grouping, o?: { moved: ReadonlyMap<string, string> }): Record<string, string> => Object.fromEntries(idRenames(split, g, noExt, orbKey, undefined, o))
+
+    it('the building that kept a file in place wins over the one that only received a moved file, even when its id sorts later', () => {
+      const g = pair(['a-gadget', ['gadget.ts']], ['z-util', ['util.ts']])
+      const wid = { moved: new Map([['widget.ts', 'gadget.ts']]) }
+      expect(target(g)).toEqual({ 'x-old': 'z-util' })
+      expect(target(g, wid)).toEqual({ 'x-old': 'z-util' })
+    })
+
+    it('and the mirror: the one that kept the file wins when its id sorts first, so it is not just the later (or earlier) id', () => {
+      const g = pair(['a-util', ['util.ts']], ['z-gadget', ['gadget.ts']])
+      const wid = { moved: new Map([['widget.ts', 'gadget.ts']]) }
+      expect(target(g)).toEqual({ 'x-old': 'a-util' })
+      expect(target(g, wid)).toEqual({ 'x-old': 'a-util' })
+    })
+
+    it('when neither kept a file, the larger moved share wins: a part made only of moved files over one that also holds a new file', () => {
+      const both = { moved: new Map([['widget.ts', 'gadget.ts'], ['util.ts', 'tool.ts']]) }
+      expect(target(pair(['a-one', ['gadget.ts', 'extra.ts']], ['z-two', ['tool.ts']]), both)).toEqual({ 'x-old': 'z-two' })
+      expect(target(pair(['a-two', ['tool.ts']], ['z-one', ['gadget.ts', 'extra.ts']]), both)).toEqual({ 'x-old': 'a-two' })
+    })
+
+    it('and with all of that equal, the lowest new id wins (the existing order)', () => {
+      const both = { moved: new Map([['widget.ts', 'gadget.ts'], ['util.ts', 'tool.ts']]) }
+      expect(target(pair(['z-one', ['gadget.ts']], ['a-two', ['tool.ts']]), both)).toEqual({ 'x-old': 'a-two' })
+      expect(target(pair(['a-one', ['gadget.ts']], ['z-two', ['tool.ts']]), both)).toEqual({ 'x-old': 'a-one' })
+    })
+
+    it('kept files break a count tie, and the count still comes first', () => {
+      const three = doc({ buildings: [B('x-old', 'd', ['a.ts', 'b.ts', 'c.ts', 'w.ts'])] })
+      const g = pair(['m-moved', ['g1.ts', 'g2.ts']], ['n-kept', ['a.ts', 'b.ts']])
+      const mv = { moved: new Map([['c.ts', 'g1.ts'], ['w.ts', 'g2.ts']]) }
+      // Two files each: a tie on count; the kept pair wins.
+      expect(Object.fromEntries(idRenames(three, g, noExt, orbKey, undefined, mv))).toEqual({ 'x-old': 'n-kept' })
+      // Three moved files against one kept: the larger count wins, kept or not.
+      const g2 = pair(['m-moved', ['g1.ts', 'g2.ts', 'g3.ts']], ['n-kept', ['a.ts']])
+      const big = doc({ buildings: [B('x-old', 'd', ['a.ts', 'c.ts', 'w.ts', 'v.ts'])] })
+      const mv2 = { moved: new Map([['c.ts', 'g1.ts'], ['w.ts', 'g2.ts'], ['v.ts', 'g3.ts']]) }
+      expect(Object.fromEntries(idRenames(big, g2, noExt, orbKey, undefined, mv2))).toEqual({ 'x-old': 'm-moved' })
+    })
+  })
 })

@@ -2562,6 +2562,32 @@ describe('annotate', () => {
     const deps = compile.mock.calls[0][1] as CompileDeps
     expect(await deps.renamedSince?.('a'.repeat(40))).toBeNull()
   })
+
+  // The real wiring: the dep the host hands the compile runs real git in the project's folder and answers [old, new, score].
+  // Skipped, visibly, where git is missing; a CI run without git fails instead (worldGitRenamed.test.ts has the same switch).
+  const gitHere = ((): boolean => { try { execFileSync('git', ['--version'], { stdio: 'ignore' }); return true } catch { return false } })()
+  it.runIf(Boolean(process.env.CI) && !gitHere)('git is installed on a CI runner (the world host rename test)', () => {
+    throw new Error('git is not on the PATH of this CI run: the real-git rename test cannot run')
+  })
+  it.skipIf(!gitHere)('a compile\'s renamedSince answers git\'s real rename list for the project folder, and null for a commit it does not have', async () => {
+    const repo = join(dir, 'renamed-repo')
+    await mkdir(repo, { recursive: true })
+    const git = (...a: string[]): string => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' }).trim()
+    git('init', '-q')
+    await writeFile(join(repo, 'a.ts'), Array.from({ length: 30 }, (_, i) => `export const a${i} = ${i}`).join('\n') + '\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'one')
+    const since = git('rev-parse', 'HEAD')
+    git('mv', 'a.ts', 'b.ts')
+    const compile = vi.fn(async (input: CompileInput) => doc(input.projectKey))
+    const h = harness({ compile })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(repo), HEAD] })
+    const deps = compile.mock.calls[0][1] as CompileDeps
+    expect(await deps.renamedSince?.(since)).toEqual([['a.ts', 'b.ts', 100]])
+    expect(await deps.renamedSince?.('c'.repeat(40))).toBeNull()
+    expect(await deps.renamedSince?.('HEAD')).toBeNull()
+  })
 })
 
 describe('filterWorld: where a test result came from', () => {

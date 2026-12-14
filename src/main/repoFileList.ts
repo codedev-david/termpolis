@@ -103,13 +103,24 @@ export function commonDirArgs(root: string, isWindows: boolean = onWindows()): s
   return [...safetyFlags(isWindows), '-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir']
 }
 
+/** A full commit id (sha-1 or sha-256). */
+export const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
+
 /**
  * The files git sees renamed between the commit `head` and the index (NOTESRENAME): `R<score> NUL old NUL new NUL`, paths
  * relative to `root`, unquoted. The index, not the worktree: nothing is read from disk, no clean filter runs, and a staged
  * `git mv` shows up beside the committed renames. `head` is a full commit id the caller checked (world/renameDetect.ts), so
- * it cannot be an option. Rename detection is git's own (-M, its similarity threshold).
+ * it cannot be an option (renamedArgs checks it too). Rename detection is git's own (-M, its similarity threshold).
+ *
+ * Not through guardGitArgs (gitSafety.ts): that guard treats a diff as a read that can run a filter and refuses one without
+ * the filter scan. This diff runs none: `--cached` compares the index with a commit (no worktree file is cleaned, no clean
+ * filter runs), and the display flags turn off textconv and external diff. The list carries the same safety, transport and
+ * display flags guardGitArgs would add (worldGitRenamed.test.ts pins that), and gitSafetyHarness.test.ts runs it against
+ * every hostile repository.
  */
 export function renamedArgs(root: string, isWindows: boolean = onWindows(), head: string): string[] {
+  // The commit is the one thing a caller chooses: only a full commit id goes in, so it can never be read as an option or a ref.
+  if (!COMMIT_ID.test(head)) throw new Error('renamedArgs: head must be a full commit id (40 or 64 hex digits)')
   return [
     ...safetyFlags(isWindows), ...noTransportFlags(), '-c', 'core.quotepath=false', '-C', root,
     'diff', '--cached', '-M', '--name-status', '-z', '--diff-filter=R', '--relative', ...displayFlags('diff'), head, '--'

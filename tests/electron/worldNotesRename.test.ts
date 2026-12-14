@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GraphSnapshot } from '../../src/main/codeGraph'
+import { MAP_FILE_CAP } from '../../src/main/repoFileList'
 import { compileWorldStaged, type CompileDeps } from '../../src/main/world/compile'
 import { MAX_DETECT_FILE_CHARS } from '../../src/main/world/detectors'
 import { createAnnotationStore } from '../../src/main/world/annotations'
@@ -35,11 +36,11 @@ const BASE: Record<string, string> = {
 
 interface Run { doc: WorldDoc; cache: StageCache; reads: string[] }
 
-function snapOf(files: Record<string, string>): GraphSnapshot {
-  return { root: ROOT, files: Object.keys(files).sort(), symbols: [], callEdges: [], fileImports: {} }
+function snapOf(files: Record<string, string>, extra: Partial<GraphSnapshot> = {}): GraphSnapshot {
+  return { root: ROOT, files: Object.keys(files).sort(), symbols: [], callEdges: [], fileImports: {}, ...extra }
 }
 
-async function compile(files: Record<string, string>, from: Run | null, over: Partial<CompileDeps> = {}, changed?: string[], head = SHA): Promise<Run> {
+async function compile(files: Record<string, string>, from: Run | null, over: Partial<CompileDeps> = {}, changed?: string[], head = SHA, snapExtra: Partial<GraphSnapshot> = {}): Promise<Run> {
   const reads: string[] = []
   const store = createAnnotationStore(dir)
   const deps: CompileDeps = {
@@ -56,7 +57,7 @@ async function compile(files: Record<string, string>, from: Run | null, over: Pa
     ...over
   }
   const r = await compileWorldStaged(
-    { snap: snapOf(files), projectKey: KEY, head: { head, dirty: false }, previous: from?.doc ?? null, cache: from?.cache ?? null, ...(changed ? { changed } : {}) },
+    { snap: snapOf(files, snapExtra), projectKey: KEY, head: { head, dirty: false }, previous: from?.doc ?? null, cache: from?.cache ?? null, ...(changed ? { changed } : {}) },
     deps
   )
   const v = validateWorld(r.doc)
@@ -158,19 +159,20 @@ describe('a single-file building whose file is renamed keeps its notes (the exac
     }
   })
 
-  it('a case-only rename keeps the building and its notes', async () => {
-    const next = without(BASE, 'src/util/foo.ts', ['Src/Util/Foo.ts', BASE['src/util/foo.ts']])
+  it('follows a rename that changes the case of its folder and its name (a building id is lower case, so the new one differs)', async () => {
+    const next = without(BASE, 'src/util/foo.ts', ['Src/Tools/Bar.ts', BASE['src/util/foo.ts']])
     const { first, second } = await renamed(next)
-    expect(building(second, 'b-src-util-foo')?.members).toEqual(['Src/Util/Foo.ts'])
-    expect(second.doc.layout.positions['b-src-util-foo']).toEqual(NUDGED(first))
-    expect(building(second, 'b-src-util-foo')?.claims.map((c) => c.text)).toContain('the foo helper is load-bearing')
+    const now = second.doc.buildings.find((b) => b.members.includes('Src/Tools/Bar.ts'))!
+    expect(now.id).not.toBe('b-src-util-foo')
+    expect(second.doc.layout.positions[now.id]).toEqual(NUDGED(first))
+    expect(await notesOf(now.id)).toEqual(['the foo helper is load-bearing'])
   })
 
   it('renaming one file of a building of several keeps the notes by the majority rule, with or without a detected move', async () => {
     // A building of several files (files of one folder sharing their leading name word are one building).
     const multi = { ...BASE, 'src/api/userList.ts': code('userList'), 'src/api/userEdit.ts': code('userEdit'), 'src/api/userView.ts': code('userView') }
     const results: string[][] = []
-    for (const over of [{}, { renamedSince: async () => [['src/api/userView.ts', 'src/api/userShow.ts']] as Array<[string, string]> }]) {
+    for (const over of [{}, { renamedSince: async () => [['src/api/userView.ts', 'src/api/userShow.ts', 100]] as Array<[string, string, number]> }]) {
       rmSync(dir, { recursive: true, force: true })
       dir = mkdtempSync(join(tmpdir(), 'tp-notes-rename-'))
       const first = await compile(multi, null)
@@ -190,7 +192,7 @@ describe('git first: the rename list from the commit the previous compile was ma
   const edited = `${BASE['src/util/foo.ts']}export const added = 1\n`
 
   it('pairs a rename with an edit that the hash cannot see, and asks git with the previous commit', async () => {
-    const ask = vi.fn(async (_head: string): Promise<Array<[string, string]> | null> => [['src/util/foo.ts', 'src/util/bar.ts']])
+    const ask = vi.fn(async (_head: string): Promise<Array<[string, string, number]> | null> => [['src/util/foo.ts', 'src/util/bar.ts', 93]])
     const { first, second } = await renamed(without(BASE, 'src/util/foo.ts', ['src/util/bar.ts', edited]), { renamedSince: ask })
     expect(ask).toHaveBeenCalledTimes(1)
     expect(ask).toHaveBeenCalledWith(SHA)
@@ -199,7 +201,7 @@ describe('git first: the rename list from the commit the previous compile was ma
   })
 
   it('is not asked when no file vanished or no file appeared, or when the previous commit is unknown', async () => {
-    const ask = vi.fn(async (_head: string): Promise<Array<[string, string]> | null> => [])
+    const ask = vi.fn(async (_head: string): Promise<Array<[string, string, number]> | null> => [])
     const first = await compile(BASE, null)
     await compile({ ...BASE, 'src/util/new.ts': code('new') }, first, { renamedSince: ask })
     await compile(without(BASE, 'src/util/foo.ts'), first, { renamedSince: ask })
@@ -216,5 +218,64 @@ describe('git first: the rename list from the commit the previous compile was ma
       await compile(next, first, { renamedSince })
       expect(await notesOf('b-src-util-bar')).toEqual(['kept'])
     }
+  })
+})
+
+describe('git pairs obey the same safety rules as the hash (through a compile)', () => {
+  const body = BASE['src/util/foo.ts']
+  const edited = `${body}export const added = 1\n`
+  const nextWith = (text: string): Record<string, string> => without(BASE, 'src/util/foo.ts', ['src/util/bar.ts', text])
+  const git = (score: number) => ({ renamedSince: async () => [['src/util/foo.ts', 'src/util/bar.ts', score]] as Array<[string, string, number]> })
+
+  it('a rename with an edit follows when git rates it at the floor or above, and does not below it', async () => {
+    await renamed(nextWith(edited), git(70))
+    expect(await notesOf('b-src-util-bar')).toEqual(['the foo helper is load-bearing'])
+    rmSync(dir, { recursive: true, force: true })
+    dir = mkdtempSync(join(tmpdir(), 'tp-notes-rename-'))
+    await renamed(nextWith(edited), git(69))
+    expect(await notesOf('b-src-util-bar')).toEqual([])
+  })
+
+  it('git pairing an empty file is no evidence: the pair is dropped', async () => {
+    const files = { ...BASE, 'src/util/foo.ts': '' }
+    const first = await compile(files, null)
+    await createAnnotationStore(dir).add(KEY, 'b-src-util-foo', note('empty one'))
+    await compile(nextWith(''), first, git(100))
+    expect(await notesOf('b-src-util-bar')).toEqual([])
+  })
+
+  it('git picking one of two identical sources is no evidence: nothing pairs', async () => {
+    const dup = { ...BASE, 'src/util/foo2.ts': body }
+    const first = await compile(dup, null)
+    await createAnnotationStore(dir).add(KEY, 'b-src-util-foo', note('which copy?'))
+    await compile(without(dup, 'src/util/foo.ts', ['src/util/bar.ts', body]), first, git(100))
+    expect(await notesOf('b-src-util-bar')).toEqual([])
+  })
+
+  describe('a capped file list turns the hash pass off (git pairs still stand)', () => {
+    it('a listing cut at the cap (filesCapped, or the nested repositories alone: nestedCapped)', async () => {
+      for (const cut of [{ filesCapped: 5 }, { nestedCapped: MAP_FILE_CAP }]) {
+        rmSync(dir, { recursive: true, force: true })
+        dir = mkdtempSync(join(tmpdir(), 'tp-notes-rename-'))
+        const first = await compile(BASE, null, {}, undefined, SHA, cut)
+        await createAnnotationStore(dir).add(KEY, 'b-src-util-foo', note('capped'))
+        await compile(nextWith(body), first, {}, undefined, SHA, cut)
+        expect(await notesOf('b-src-util-bar'), JSON.stringify(cut)).toEqual([])
+        // Git's own pair, rated like an exact rename, still pairs.
+        await compile(nextWith(body), first, git(100), undefined, SHA, cut)
+        expect(await notesOf('b-src-util-bar'), JSON.stringify(cut)).toEqual(['capped'])
+      }
+    })
+
+    it('more files than the read cap (some have no hash): the same', async () => {
+      const filler = Object.fromEntries(Array.from({ length: MAP_FILE_CAP }, (_, i) => [`gen/d${i % 10}/f${i}.ts`, `export const f${i} = ${i}\n`]))
+      const first = await compile({ ...BASE, ...filler }, null)
+      await createAnnotationStore(dir).add(KEY, 'b-src-util-foo', note('past the cap'))
+      const next = { ...filler, ...nextWith(body) }
+      await compile(next, first)
+      expect(await notesOf('b-src-util-bar')).toEqual([])
+      await compile(next, first, git(100))
+      expect(await notesOf('b-src-util-bar')).toEqual(['past the cap'])
+    }, 120_000)
   })
 })

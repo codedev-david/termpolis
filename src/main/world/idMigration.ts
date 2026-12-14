@@ -51,39 +51,53 @@ function holders(parts: ReadonlyMap<string, readonly string[]>): Map<string, num
  * that old id is gone (an old part still there kept its id, and what left it is a new part). Ties between old parts are
  * impossible under this strict majority: two old ids each holding `most` files means survived >= 2*most, so
  * most*2 > survived fails and neither is taken. Do not add an old-id tie-break; it can never be reached. An old id goes
- * to one new part only, the one holding most of its files (ties: the lowest new id). A file counts for an old part only
- * when exactly one old part and one new part hold it. Each new id paired here goes in `relabel`.
+ * to one new part only, the one holding most of its files. A file counts for an old part only when exactly one old part
+ * and one new part hold it. Each new id paired here goes in `relabel`.
+ *
+ * Two NEW parts can tie for one old id, though, once moved files are read as their new paths (NOTESRENAME: `arrived`
+ * holds those paths): a building [widget, util] whose widget moved to its own building and whose util stayed holds one
+ * file in each. The tie goes, in this order, to the part that kept more of the old part's files where they were (not
+ * `arrived`: the building that stayed is the old one), then to the larger share of its files that arrived by a move (a part
+ * made of what moved over one that also took new files), then to the lowest new id. Without moved files `arrived` is
+ * empty, the first two keys are equal for every claim, and the order is the old one (count, then lowest new id).
  */
 function pairByMost(
   old: ReadonlyMap<string, readonly string[]>,
   now: ReadonlyMap<string, readonly string[]>,
   out: Map<string, string>,
-  relabel: Set<string> | undefined
+  relabel: Set<string> | undefined,
+  arrived: ReadonlySet<string>
 ): void {
   const taken = new Set(out.values())
   const oldHeld = holders(old)
   const nowHeld = holders(now)
   const owner = new Map<string, string>()
   for (const [id, files] of old) for (const f of files) if (oldHeld.get(f) === 1) owner.set(f, id)
-  const claims: { from: string; to: string; count: number }[] = []
+  const claims: { from: string; to: string; count: number; kept: number; share: [number, number] }[] = []
   for (const [to, files] of now) {
     if (old.has(to) || taken.has(to)) continue
     let survived = 0
     const count = new Map<string, number>()
+    const kept = new Map<string, number>()
     for (const f of files) {
       if (!oldHeld.has(f)) continue
       survived++
       const from = owner.get(f)
-      if (from !== undefined && nowHeld.get(f) === 1) count.set(from, (count.get(from) ?? 0) + 1)
+      if (from === undefined || nowHeld.get(f) !== 1) continue
+      count.set(from, (count.get(from) ?? 0) + 1)
+      if (!arrived.has(f)) kept.set(from, (kept.get(from) ?? 0) + 1)
     }
     let best: string | undefined
     let most = 0
     // No tie-break: two old ids tied at `most` mean survived >= 2*most, which fails the strict majority test below.
     for (const [from, c] of count) if (c > most) [best, most] = [from, c]
-    if (best !== undefined && most * 2 > survived && !now.has(best) && !out.has(best)) claims.push({ from: best, to, count: most })
+    if (best !== undefined && most * 2 > survived && !now.has(best) && !out.has(best)) {
+      const stayed = kept.get(best) ?? 0
+      claims.push({ from: best, to, count: most, kept: stayed, share: [most - stayed, files.length] })
+    }
   }
-  // Each new id claims once, so two claims never share `to`.
-  claims.sort((a, b) => b.count - a.count || (a.to < b.to ? -1 : 1))
+  // Each new id claims once, so two claims never share `to`. Order: see the tie rule above.
+  claims.sort((a, b) => b.count - a.count || b.kept - a.kept || b.share[0] * a.share[1] - a.share[0] * b.share[1] || (a.to < b.to ? -1 : 1))
   const used = new Set<string>()
   for (const c of claims) {
     if (used.has(c.from)) continue
@@ -171,12 +185,13 @@ export function idRenames(
 ): Map<string, string> {
   const out = new Map<string, string>()
   const moveOf = (f: string): string => opts.moved?.get(f) ?? f
+  const arrived = new Set(opts.moved?.values())
   const asMoved = (m: ReadonlyMap<string, readonly string[]>): Map<string, string[]> => new Map([...m].map(([id, files]) => [id, files.map(moveOf)]))
   const keys = (m: ReadonlyMap<string, readonly string[]>): Map<string, string> => new Map([...m].map(([id, files]) => [id, filesKey([...files])]))
   const pairParts = (old: ReadonlyMap<string, readonly string[]>, now: ReadonlyMap<string, readonly string[]>): void => {
     const found = new Map<string, string>()
     pairUp(keys(old), keys(now), shapedPair, found)
-    pairByMost(old, now, found, relabel)
+    pairByMost(old, now, found, relabel, arrived)
     if (opts.regrouped === true) pairByOverlap(old, now, found, relabel)
     for (const [from, to] of found) out.set(from, to)
   }

@@ -570,7 +570,16 @@ export const stoppable = (d: CompileDeps, stop: Stop): CompileDeps => {
     glob: (root, patterns, o) => cutBy(stop, () => d.glob(root, patterns, o), []),
     ...(transcriptRuns ? { transcriptRuns: () => cutBy(stop, transcriptRuns, null) } : {}),
     ...(ciRuns ? { ciRuns: () => cutBy(stop, ciRuns, null) } : {}),
-    ...(renamedSince ? { renamedSince: (head: string) => cutBy(stop, () => renamedSince(head), null) } : {}),
+    // The git run ends with the stop (its signal kills the process tree), not only the wait for it.
+    ...(renamedSince
+      ? {
+          renamedSince: (head: string) => {
+            const run = new AbortController()
+            void stop.when.then(() => run.abort())
+            return cutBy(stop, () => renamedSince(head, run.signal), null)
+          }
+        }
+      : {}),
     ...(copyAnnotations ? { copyAnnotations: async (renames: Record<string, string>) => (stop.stopped() ? undefined : copyAnnotations(renames)) } : {}),
     ...(onProgress ? { onProgress: (stage: CompileStage, pct: number) => (stop.stopped() ? undefined : onProgress(stage, pct)) } : {})
   }
@@ -1359,7 +1368,7 @@ export function createWorldHost(send: (msg: WorldHostResponse) => void, deps: Wo
       // A cloned repository's own transcripts and CI are not this machine's: no runs from main for it.
       ...(cloned ? {} : { transcriptRuns: askTranscripts(projectKey, root), ciRuns: askCi(projectKey, head) }),
       // Git's own rename list, for a single-file building whose file was renamed (NOTESRENAME); null where git cannot say.
-      renamedSince: (since) => gitRenamedSince(root, since),
+      renamedSince: (since, signal) => gitRenamedSince(root, since, undefined, undefined, undefined, undefined, signal),
       annotations: () => st.annotations.list(projectKey),
       copyAnnotations: async (renames) => st.annotations.copyRenamed(projectKey, renames),
       onProgress: (stage, pct) => postProgress(projectKey, stage, pct),

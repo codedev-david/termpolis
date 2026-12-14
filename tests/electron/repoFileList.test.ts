@@ -44,7 +44,8 @@ describe('repoFileList: the git file listing every map reads', () => {
         expect(args).toContain(isWindows ? 'core.hooksPath=NUL' : 'core.hooksPath=/dev/null')
       }
       // With no platform named, the builder asks the one it runs on.
-      expect(build('/r')).toEqual(build('/r', process.platform === 'win32'))
+      const head = 'c'.repeat(40)
+      expect(build('/r', undefined, head)).toEqual(build('/r', process.platform === 'win32', head))
     }
   })
 

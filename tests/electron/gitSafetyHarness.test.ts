@@ -226,8 +226,12 @@ function expectDisplayPaths(v: Vector, got: Record<string, Outcome>, file: strin
   expect(ci.length, 'CI lookup found HEAD\'s files').toBeGreaterThan(0)
   for (const run of ci) expect(run).toEqual(expect.objectContaining({ source: 'ci', passed: true, file: expect.any(String) }))
   expect((out('code map listing') as { files?: string[] } | null)?.files).toContain('a.txt')
-  // No rename in these repositories; a partial clone's missing object is refused rather than fetched, so git answers nothing.
-  expect([[], null]).toContainEqual(out('rename detection'))
+  // No rename in these repositories. A repository whose index diff is refused (a partial clone's missing blob: lazy fetching is
+  // off, so git fails rather than fetches) answers null; every other one answers an empty list, not null (null would hide a
+  // failing run) and not a pair. renamedArgs does not go through guardGitArgs on purpose (repoFileList.ts says why; the
+  // worldGitRenamed test pins its flags); this run, with every vector's planted programs watching, is what keeps that safe.
+  const diffRefused = 'diff --cached --numstat -z' in refused
+  expect(out('rename detection'), 'rename detection').toEqual(diffRefused ? null : [])
 }
 
 beforeAll(() => {

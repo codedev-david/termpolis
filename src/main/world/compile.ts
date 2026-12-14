@@ -70,9 +70,10 @@ export interface CompileDeps {
    */
   turn?: () => Promise<void>
   /**
-   * NOTESRENAME (D4): git's rename list between a commit (the previous compile's) and the index, as [old, new] paths relative
-   * to the folder; null: git has no answer (no repository, no git, a failure, too slow). Asked only when a file vanished and
-   * another appeared, and only with a full commit id. A rejection counts as null. Absent: the content hash alone pairs files.
+   * NOTESRENAME (D4): git's rename list between a commit (the previous compile's) and the index, as [old, new, similarity]
+   * paths relative to the folder (similarity: git's R<nnn>, 0 to 100; renameDetect.ts SIMILARITY_FLOOR); null: git has no answer (no repository, no git, a failure, too slow). Asked only when a file vanished and
+   * another appeared, and only with a full commit id. A rejection counts as null. The second argument (the stop signal) is
+   * supplied by the world host's stoppable wrapper, not by the compile. Absent: the content hash alone pairs files.
    */
   renamedSince?: GitRenames
 }
@@ -884,8 +885,11 @@ function regroupLines(g: Grouping, prior: StageCache, entries: Map<string, Stage
 const OVERSIZED_SCAN: StageFile = { hash: 'oversized', boundaries: [], imports: [] }
 
 const EMPTY_HASH = contentHash('')
-/** A file's hash as evidence that two paths are one file moved: not that of an empty or an oversized file (any two share it). */
-const movable = (hash: string | undefined): string | undefined => (hash === OVERSIZED_SCAN.hash || hash === EMPTY_HASH ? undefined : hash)
+/**
+ * A file's hash as evidence that two paths are one file moved (renameDetect.ts): null for an empty or an oversized file (any two
+ * share it, and git must not pair one by its text either), undefined for a file that was not read (no entry).
+ */
+const movable = (hash: string | undefined): string | null | undefined => (hash === OVERSIZED_SCAN.hash || hash === EMPTY_HASH ? null : hash)
 
 /** The scan of a file, a size marker if it is too large, or null if it could not be read. */
 export function scanFile(f: string, text: SourceText): StageFile | null {
@@ -1158,7 +1162,10 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
         head: previous.sourceRevision.head,
         hashBefore: (f) => movable(prior?.files[f]?.hash),
         hashAfter: (f) => movable(entries.get(f)?.hash),
-        gitRenames: deps.renamedSince
+        gitRenames: deps.renamedSince,
+        // A listing cut at a cap, or files past the read cap (no stage entry): a file may be missing or unhashed, so "no other
+        // file holds this text" is unproven and the hash pass is off (git's own pairs still stand).
+        capped: traced !== null || snap.filesCapped !== undefined || snap.nestedCapped !== undefined
       })
     : undefined
   const renames = previous ? idRenames(previous, g, ext, orbKey, relabel, { regrouped: regroup, moved }) : new Map<string, string>()

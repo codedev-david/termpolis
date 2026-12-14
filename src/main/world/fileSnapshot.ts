@@ -16,7 +16,7 @@ import type { GraphSnapshot } from '../codeGraph'
 import { isIndexableCodeFile } from '../codeFileFilter'
 import { extractFile, languageForFile } from '../codeGraphExtract'
 import { binInsideFolder, resolveGitBin } from '../binPath'
-import { listRepo, MAP_FILE_CAP, renamedArgs, type NestedWalk, type RepoListing } from '../repoFileList'
+import { COMMIT_ID, listRepo, MAP_FILE_CAP, renamedArgs, type NestedWalk, type RepoListing } from '../repoFileList'
 import { isIgnored, isToolingPath, toolingFolderCount } from './group'
 import { access, opendir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -42,7 +42,7 @@ export interface CaptureResult {
   missing: boolean
 }
 
-export type CaptureFn = (cmd: string, args: string[], opts: { timeout: number; maxBytes: number }) => Promise<CaptureResult>
+export type CaptureFn = (cmd: string, args: string[], opts: { timeout: number; maxBytes: number; signal?: AbortSignal }) => Promise<CaptureResult>
 
 /**
  * Runs a program without a shell and collects its stdout; never rejects. Output past `maxBytes`, or a run
@@ -53,7 +53,7 @@ export type CaptureFn = (cmd: string, args: string[], opts: { timeout: number; m
 export const captureExec: CaptureFn = async (cmd, args, opts) => {
   const none = { mode: 'none' } as const
   const env = { ...inheritedEnv(process.env), ...configEnv(loginConfig(none)), ...loginEnv(none) }
-  const r = await nodeExecFile(cmd, args, { env, timeout: opts.timeout, stdoutMax: opts.maxBytes })
+  const r = await nodeExecFile(cmd, args, { env, timeout: opts.timeout, stdoutMax: opts.maxBytes, ...(opts.signal ? { signal: opts.signal } : {}) })
   return { code: r.code, stdout: r.stdout as string, missing: r.missing as boolean }
 }
 
@@ -107,7 +107,8 @@ export const MAX_RENAME_BYTES = 4 * 1024 * 1024
 
 /**
  * NOTESRENAME: the files git sees renamed between the commit `head` (a full commit id: the caller checked it) and the index,
- * as [old, new] paths relative to `root`. Null when git has no answer: not a repository, no git, git inside the folder (never
+ * as [old, new, similarity] (git's R<nnn>, 0 to 100) paths relative to `root`; `head` that is not a full commit id is null and
+ * runs nothing. `signal` ends the git run (the process tree) when the compile is stopped. Null when git has no answer: not a repository, no git, git inside the folder (never
  * run), a git that failed (the commit is gone, a shallow clone), or no pair at all is an empty list, not null. Read-only, with
  * the same flags as every other world git run (renamedArgs), no login, and by git's full path.
  */
@@ -117,17 +118,19 @@ export async function gitRenamedSince(
   exec: CaptureFn = captureExec,
   isWindows: boolean = process.platform === 'win32',
   gitBin: () => Promise<string | null> = resolveGitBin,
-  insideRepo: (root: string) => Promise<boolean> = insideGitRepo
-): Promise<Array<[string, string]> | null> {
-  if (!(await insideRepo(root))) return null
+  insideRepo: (root: string) => Promise<boolean> = insideGitRepo,
+  signal?: AbortSignal
+): Promise<Array<[string, string, number]> | null> {
+  if (!COMMIT_ID.test(head) || !(await insideRepo(root))) return null
   const bin = await gitBin()
   if (bin === null || (await binInsideFolder(bin, root))) return null
   const args = renamedArgs(root, isWindows, head)
-  const r = await exec(bin, args, { timeout: RENAME_TIMEOUT_MS, maxBytes: MAX_RENAME_BYTES })
+  const r = await exec(bin, args, { timeout: RENAME_TIMEOUT_MS, maxBytes: MAX_RENAME_BYTES, ...(signal ? { signal } : {}) })
   if (r.missing || r.code !== 0) return null
   const parts = r.stdout.split('\0')
-  const out: Array<[string, string]> = []
-  for (let i = 0; i + 2 < parts.length; i += 3) out.push([parts[i + 1], parts[i + 2]])
+  const out: Array<[string, string, number]> = []
+  // `R<score>` NUL old NUL new NUL: the score is git's similarity in percent; a field that is no number counts as 0.
+  for (let i = 0; i + 2 < parts.length; i += 3) out.push([parts[i + 1], parts[i + 2], Number.parseInt(parts[i].slice(1), 10) || 0])
   return out
 }
 

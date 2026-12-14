@@ -7,7 +7,7 @@ const SHA = 'a'.repeat(40)
 
 /** A compile's input: `before`/`after` are the file lists, `hashes` names each file's content (two files share a hash when they
  *  share a content), and git is whatever the test hands in. */
-function run(over: Partial<MovedInput> & { hashes?: Record<string, string> } = {}): Promise<Record<string, string>> {
+function run(over: Partial<MovedInput> & { hashes?: Record<string, string | null> } = {}): Promise<Record<string, string>> {
   const { hashes = {}, ...rest } = over
   return movedFiles({
     before: ['a.ts', 'keep.ts'],
@@ -18,7 +18,9 @@ function run(over: Partial<MovedInput> & { hashes?: Record<string, string> } = {
     ...rest
   }).then((m) => Object.fromEntries(m))
 }
-const git = (pairs: Array<[string, string]> | null): GitRenames & ReturnType<typeof vi.fn> => vi.fn(async () => pairs) as never
+/** What git lists: `[old, new, score]`, the score (git's R<nnn>) 100 unless a test gives one. */
+const git = (pairs: Array<[string, string, number?]> | null): GitRenames & ReturnType<typeof vi.fn> =>
+  vi.fn(async () => (pairs === null ? null : pairs.map(([a, b, n]) => [a, b, n ?? 100] as const))) as never
 
 describe('movedFiles: git first', () => {
   it('takes the pairs git lists whose old path vanished and whose new path appeared, and asks with the previous commit', async () => {
@@ -60,6 +62,64 @@ describe('movedFiles: git first', () => {
     // git says a -> d; c and d share a hash, but d is taken, so c stays unpaired; x (same text as a) is not a's partner now.
     const got = await run({ before: ['a.ts', 'c.ts'], after: ['d.ts', 'x.ts'], hashes, gitRenames: git([['a.ts', 'd.ts']]) })
     expect(got).toEqual({ 'a.ts': 'd.ts' })
+  })
+})
+
+describe('movedFiles: git pairs obey the hash path\'s safety rules and a similarity floor', () => {
+  it('never pairs an empty or an oversized file by git (their hash says nothing), whichever side', async () => {
+    const ask = git([['a.ts', 'b.ts']])
+    expect(await run({ gitRenames: ask, hashes: { 'a.ts': null, 'b.ts': null } })).toEqual({})
+    expect(await run({ gitRenames: ask, hashes: { 'a.ts': null, 'b.ts': 'h1' } })).toEqual({})
+    expect(await run({ gitRenames: ask, hashes: { 'a.ts': 'h1', 'b.ts': null } })).toEqual({})
+  })
+
+  it('two identical sources and one new file: git picks one, the pair is no evidence and stays unpaired', async () => {
+    const hashes = { 'a.ts': 'h1', 'c.ts': 'h1', 'b.ts': 'h1' }
+    const two = { before: ['a.ts', 'c.ts'], after: ['b.ts'], hashes }
+    expect(await run({ ...two, gitRenames: git([['a.ts', 'b.ts']]) })).toEqual({})
+    expect(await run({ ...two, gitRenames: git([['c.ts', 'b.ts']]) })).toEqual({})
+    // The same on the new side: one source, two identical new files.
+    expect(await run({ before: ['a.ts'], after: ['b.ts', 'b2.ts'], hashes: { ...hashes, 'b2.ts': 'h1' }, gitRenames: git([['a.ts', 'b.ts']]) })).toEqual({})
+    // A copy that stayed counts as well (the hash is held by a file that did not move).
+    expect(await run({ before: ['a.ts', 'keep.ts'], after: ['b.ts', 'keep.ts'], hashes: { ...hashes, 'keep.ts': 'h1' }, gitRenames: git([['a.ts', 'b.ts']]) })).toEqual({})
+  })
+
+  it('one source, one new file, the same content: git\'s pair stands (the unique case)', async () => {
+    expect(await run({ hashes: { 'a.ts': 'h1', 'b.ts': 'h1' }, gitRenames: git([['a.ts', 'b.ts']]) })).toEqual({ 'a.ts': 'b.ts' })
+  })
+
+  it('a pair whose content differs (a rename with an edit) needs git\'s similarity at or above the floor of 70', async () => {
+    const hashes = { 'a.ts': 'h1', 'b.ts': 'h2' }
+    expect(await run({ hashes, gitRenames: git([['a.ts', 'b.ts', 69]]) })).toEqual({})
+    expect(await run({ hashes, gitRenames: git([['a.ts', 'b.ts', 70]]) })).toEqual({ 'a.ts': 'b.ts' })
+    expect(await run({ hashes, gitRenames: git([['a.ts', 'b.ts', 100]]) })).toEqual({ 'a.ts': 'b.ts' })
+  })
+
+  it('the same floor holds when a side has no hash (not read): the score alone decides', async () => {
+    expect(await run({ gitRenames: git([['a.ts', 'b.ts', 69]]) })).toEqual({})
+    expect(await run({ gitRenames: git([['a.ts', 'b.ts', 70]]) })).toEqual({ 'a.ts': 'b.ts' })
+    expect(await run({ hashes: { 'a.ts': 'h1' }, gitRenames: git([['a.ts', 'b.ts', 69]]) })).toEqual({})
+    expect(await run({ hashes: { 'b.ts': 'h1' }, gitRenames: git([['a.ts', 'b.ts', 69]]) })).toEqual({})
+  })
+
+  it('a rejected git pair leaves both files free for the hash path', async () => {
+    const hashes = { 'a.ts': 'h1', 'b.ts': 'h1' }
+    // Git says a -> b at 10 percent: the hashes are equal and unique, so the pair is accepted on the text, not the score.
+    expect(await run({ hashes, gitRenames: git([['a.ts', 'b.ts', 10]]) })).toEqual({ 'a.ts': 'b.ts' })
+  })
+})
+
+describe('movedFiles: a capped file list', () => {
+  const hashes = { 'a.ts': 'h1', 'b.ts': 'h1' }
+  it('turns the hash pass off (a file past the cap has no hash, so "unique" proves nothing); git pairs still stand', async () => {
+    expect(await run({ hashes, capped: true })).toEqual({})
+    expect(await run({ hashes, capped: false })).toEqual({ 'a.ts': 'b.ts' })
+    expect(await run({ hashes })).toEqual({ 'a.ts': 'b.ts' })
+    expect(await run({ hashes: { 'a.ts': 'h1', 'b.ts': 'h2' }, capped: true, gitRenames: git([['a.ts', 'b.ts', 90]]) })).toEqual({ 'a.ts': 'b.ts' })
+  })
+  it('a git pair over a capped list still honours the floor and the empty-file rule', async () => {
+    expect(await run({ capped: true, gitRenames: git([['a.ts', 'b.ts', 69]]) })).toEqual({})
+    expect(await run({ capped: true, hashes: { 'a.ts': null }, gitRenames: git([['a.ts', 'b.ts']]) })).toEqual({})
   })
 })
 
