@@ -62,6 +62,7 @@ import { isShownAsIs, windowMessage } from './windowError'
 import { isWorldQuality, type WorldSettings, type WorldSettingsStore } from './worldSettings'
 import { createProgressPacer } from './progressPacer'
 import { msSinceTyping } from '../typingQuiet'
+import { stepTimer } from './stepTiming'
 
 export interface WorldIpcMain {
   handle(channel: string, listener: (event: unknown, args?: unknown) => unknown): void
@@ -683,26 +684,34 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     if (!absolute(root)) return err('root required')
     if (typeof agent !== 'string' || !AGENT_RE.test(agent)) return err('agent required')
     if (confirm !== undefined && typeof confirm !== 'boolean') return err('confirmNonEmpty must be a boolean')
+    // Step times, printed only in an e2e run that sets TERMPOLIS_TEST_TIMING (stepTiming.ts): a slow Build it
+    // then says which step was slow. A refusal that returns early prints nothing.
+    const timer = stepTimer('world:build-it', process.env)
     const refused = await forbidden(root)
     if (refused) return err(refused)
+    timer.mark('forbidden')
     let title: string
     try {
       // Only a folder the user chose in the dialog (or one already in the home): never one the renderer names.
       if (!(await knownFolder(root))) return err(NOT_PICKED)
+      timer.mark('knownFolder')
       const entry = await registry.get(key)
       if (!entry || entry.source.kind !== 'design') return err(DESIGN_NOT_FOUND)
       title = entry.title
+      timer.mark('registryGet')
     } catch {
       return err(SOURCES_FAILED)
     }
     try {
       if (!(await deps.isEmpty(root)) && confirm !== true) return err(NOT_EMPTY)
+      timer.mark('isEmpty')
     } catch {
       return err(FOLDER_FAILED)
     }
     let folderEntryKey: string
     try {
       folderEntryKey = (await registry.upsert({ kind: 'folder', root, linkedDesign: key })).key
+      timer.mark('upsert')
     } catch {
       return err(SOURCES_FAILED)
     }
@@ -711,6 +720,8 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     } catch {
       // the world still opens; it refreshes on the next open instead of live
     }
+    timer.mark('watch')
+    timer.done()
     const res: BuildItResult = { root, key, title, prompt: BUILD_PROMPT(title, key) }
     return ok(res)
   })
