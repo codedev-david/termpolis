@@ -61,20 +61,37 @@ let home: string | undefined
 /** The size of the seeded history file, for this run. */
 let seeded = 0
 
-test.beforeAll(async () => {
+/**
+ * MACGPU (diagnostic, wip/macgpu, never lands): the same test under three launches, in ONE job so the arms share a runner,
+ * counterbalanced (harness, soft, hw, then hw, soft, harness). Only the app's launch differs; the bar, the keys, the
+ * Split View remount and every assertion are main's.
+ *   harness = main's launch for this spec (macOS/Windows: the harness's forced SwiftShader ANGLE switches; Linux: no switch).
+ *   soft    = no harness switch + TERMPOLIS_DISABLE_GPU=1: the product's own escape hatch (gpuPolicy.ts), i.e.
+ *             app.disableHardwareAcceleration() + --disable-gpu: software compositing, no GPU process work for the page.
+ *   hw      = no switch at all (TERMPOLIS_PERF_HW=1): what a user launches, on the runner's own (paravirtual) GPU.
+ * Each arm logs one MACGPU line (JSON) before its assertions, so a red arm still reports.
+ */
+type ArmName = 'harness' | 'soft' | 'hw'
+type Arm = { name: ArmName; round: number }
+const ARMS: Arm[] = [
+  { name: 'harness', round: 1 }, { name: 'soft', round: 1 }, { name: 'hw', round: 1 },
+  { name: 'hw', round: 2 }, { name: 'soft', round: 2 }, { name: 'harness', round: 2 },
+]
+const MACGPU_PREFIX = '[MACGPU] '
+
+async function launchArm(arm: Arm): Promise<void> {
   ensureE2eBuild()
-  project = makeRepo('gpustuckterm', PROJECT_FILES)
-  if (process.platform === 'win32') home = makeScratchHome()
-  // Linux: the launch every user gets (OF-GPUSTUCK-LINUX). The harness otherwise forces SwiftShader software GL
-  // (helpers/world.ts), which on a CPU-bound runner competes with the page and put the p95 over the bar in about 1 run
-  // in 5 (3 of 16 red, median p95 ~31 ms, against 0 of 16 and 16.5-20.4 ms on the same source with no switch). This spec
-  // times typing while the probe is pending, not the cost of SwiftShader WebGL, so the bar stays and the launch is the
-  // user's. macOS and Windows keep the harness launch (macOS reads red on either; Windows was not measured without it).
+  project = makeRepo(`gpustuckterm-${arm.name}${arm.round}`, PROJECT_FILES)
+  home = process.platform === 'win32' ? makeScratchHome() : undefined
+  // harness: main's launch (Linux: the user's launch, OF-GPUSTUCK-LINUX; elsewhere the harness's forced SwiftShader).
+  // soft and hw: no harness switch; soft adds the product's TERMPOLIS_DISABLE_GPU=1 escape hatch.
   const hwBefore = process.env.TERMPOLIS_PERF_HW
-  if (process.platform === 'linux') process.env.TERMPOLIS_PERF_HW = '1'
+  if (arm.name !== 'harness' || process.platform === 'linux') process.env.TERMPOLIS_PERF_HW = '1'
+  else delete process.env.TERMPOLIS_PERF_HW
+  const env: Record<string, string> = { TERMPOLIS_DISABLE_GPU: arm.name === 'soft' ? '1' : '0', ...(home ? { USERPROFILE: home } : {}) }
   let launched: Awaited<ReturnType<typeof launchWorldApp>>
   try {
-    launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
+    launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, env })
   } finally {
     if (hwBefore === undefined) delete process.env.TERMPOLIS_PERF_HW
     else process.env.TERMPOLIS_PERF_HW = hwBefore
@@ -82,12 +99,7 @@ test.beforeAll(async () => {
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
-})
-
-test.afterAll(async () => {
-  await quitApp(app)
-  removeDirs([userDataDir, project, home])
-})
+}
 
 // Every run starts from the same history: written afresh before the run opens its terminal (whose shell reads it).
 test.beforeEach(() => {
@@ -147,6 +159,96 @@ async function keyDump(why: string): Promise<void> {
   console.log(KEY_DUMP_PREFIX + JSON.stringify(dump))
 }
 
+/** MACGPU: settles to null after `ms`, or on any error: an instrument never fails or holds the test. */
+async function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([p.catch(() => null), new Promise<null>((done) => { timer = setTimeout(() => done(null), ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+type LoopHist = { enable(): void; disable(): void; percentile(p: number): number; max: number; count?: number }
+/** MACGPU: Node's own event-loop-delay histogram in the MAIN process (off Windows every key and its echo cross it:
+ *  renderer -> main -> ptyHost and back; directTyping.ts is win32 only), enabled just before the keys are sent and read once after the last echo. No JS timer callback. */
+async function startMainLoop(): Promise<boolean> {
+  const ok = await within(app.evaluate(() => {
+    const proc = process as unknown as { getBuiltinModule?: (n: string) => { monitorEventLoopDelay?: (o: { resolution: number }) => LoopHist } | undefined }
+    const ph = proc.getBuiltinModule?.('node:perf_hooks')
+    if (!ph?.monitorEventLoopDelay) return false
+    const h = ph.monitorEventLoopDelay({ resolution: 10 })
+    h.enable()
+    ;(globalThis as unknown as { __macgpuLoop?: LoopHist }).__macgpuLoop = h
+    return true
+  }), 5_000)
+  return ok === true
+}
+async function stopMainLoop(started: boolean): Promise<{ n: number; p50: number; p99: number; max: number } | null> {
+  if (!started) return null
+  return within(app.evaluate(() => {
+    const g = globalThis as unknown as { __macgpuLoop?: LoopHist }
+    const h = g.__macgpuLoop
+    if (!h) return null
+    h.disable()
+    delete g.__macgpuLoop
+    // The histogram records the interval between its own 10 ms firings (ns): the lateness is the excess.
+    const late = (ns: number): number => Math.round((ns / 1e6 - 10) * 10) / 10
+    return { n: h.count ?? -1, p50: late(h.percentile(50)), p99: late(h.percentile(99)), max: late(h.max) }
+  }), 5_000)
+}
+
+const r1 = (x: number): number => Math.round(x * 10) / 10
+const pctl = (xs: number[], q: number): number => {
+  const a = xs.filter((x) => Number.isFinite(x)).sort((m, n) => m - n)
+  return a.length ? a[Math.min(a.length - 1, Math.ceil(a.length * q) - 1)] : Number.NaN
+}
+
+/** MACGPU: the arm's one machine-readable line, logged before the test's assertions so a red arm still reports. */
+async function armLine(arm: Arm, n: number, lat: number[], p95: number, mainLoop: Awaited<ReturnType<typeof stopMainLoop>>): Promise<void> {
+  // Where each key's time went: sent -> the page's keydown listener ran (input), then taken -> echo up to the cursor
+  // (renderer -> main -> ptyHost -> shell -> back -> xterm's buffer). Long tasks are the page's own (>= 50 ms).
+  const page1 = await within(page.evaluate(() => {
+    const s = (window as unknown as EchoWin).__typeEcho
+    if (!s) return null
+    for (const e of s.observer?.takeRecords() ?? []) s.long.push([e.startTime, e.duration])
+    const long = s.long.filter(([start, dur]) => start + dur >= s.t0)
+    return {
+      input: s.down.map((d, i) => s.taken[i] - d),
+      after: s.taken.map((t, i) => s.echo[i] - t),
+      longN: long.length, longMax: long.reduce((m, [, d]) => Math.max(m, d), 0),
+      renderer: document.querySelector('.xterm .xterm-screen canvas') ? 'webgl' : 'dom',
+    }
+  }), 5_000)
+  // What Chromium actually did with the launch: the arm is valid only if this says so.
+  const gpu = await within(app.evaluate(({ app: a }) => a.getGPUFeatureStatus() as unknown as Record<string, string>), 5_000)
+  const info = await within(app.evaluate(async ({ app: a }) => {
+    const i = (await a.getGPUInfo('basic')) as { auxAttributes?: Record<string, unknown>; gpuDevice?: Array<Record<string, unknown>> }
+    const aux = i.auxAttributes ?? {}
+    return { glRenderer: aux.glRenderer ?? null, glImpl: aux.glImplementationParts ?? null, devices: (i.gpuDevice ?? []).map((d) => `${d.vendorId}:${d.deviceId}${d.active ? '*' : ''}`) }
+  }), 8_000)
+  // The product's own typing trace (typingTrace.ts, on by default): T1 renderer -> main and T2 pty write -> first
+  // output, for 1 printable key in 10, cumulative since launch (only 'echo ' and the burst were typed).
+  const trace = await within(page.evaluate(async () => {
+    const api = (window as unknown as { termpolis?: { collectDiagnostics?: () => Promise<{ data?: { typing?: { t1?: unknown; t2?: unknown } } }> } }).termpolis
+    const d = await api?.collectDiagnostics?.()
+    const t = d?.data?.typing
+    return t ? { t1: t.t1 ?? null, t2: t.t2 ?? null } : null
+  }), 20_000)
+  const line = {
+    v: 1, spec: 'gpu-stuck', arm: arm.name, round: arm.round, os: process.platform, runner: process.env.RUNNER_NAME ?? null,
+    samples: n, keys: KEYS.length, p50: r1(lat[Math.floor(n / 2)]), p95: r1(p95), max: r1(lat[n - 1]),
+    pass: n >= MIN_SAMPLES && p95 < P95_BUDGET_MS, budgetMs: P95_BUDGET_MS,
+    inputP95: page1 ? r1(pctl(page1.input, 0.95)) : null, inputMax: page1 ? r1(pctl(page1.input, 1)) : null,
+    afterTakenP95: page1 ? r1(pctl(page1.after, 0.95)) : null, afterTakenMax: page1 ? r1(pctl(page1.after, 1)) : null,
+    longN: page1?.longN ?? null, longMax: page1 ? r1(page1.longMax) : null, renderer: page1?.renderer ?? null,
+    mainLoop, trace,
+    gpu: gpu ? { compositing: gpu.gpu_compositing ?? null, webgl: gpu.webgl ?? null, raster: gpu.rasterization ?? null } : null,
+    gpuInfo: info,
+  }
+  console.log(MACGPU_PREFIX + JSON.stringify(line))
+}
+
 /** The PSReadLine the terminal's shell runs, asked of the shell with one command line; its output line is the one that
  *  starts with the mark (the command's own line starts with the prompt). Null if no such line shows in 30 s. */
 async function readPsReadLine(): Promise<{ version: string; source: string; path: string } | null> {
@@ -164,8 +266,7 @@ async function readPsReadLine(): Promise<{ version: string; source: string; path
   return m ? { version: m[1], source: m[2], path: m[3].trim() } : null
 }
 
-test('a terminal pane mounted while the probe is pending takes typing within the typing bound', async () => {
-  test.setTimeout(150_000)
+async function typingBurst(arm: Arm): Promise<void> {
   await createTerminal(page, 'Stuck typing', project)
   // The shell is ready: its prompt is on the terminal's line.
   await expect.poll(() => page.evaluate(() => {
@@ -223,6 +324,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     poll()
   }, process.platform === 'win32')
 
+  const loopStarted = await startMainLoop()
   // The keys are sent on a timer without waiting for the page to take each one, as a person types: a page frozen
   // meanwhile takes them late, and their timeStamps say when they were sent.
   const sent: Promise<void>[] = []
@@ -252,6 +354,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
+  const mainLoop = await stopMainLoop(loopStarted)
   await keyDump('done')
   await page.keyboard.press('Enter')
   if (home) {
@@ -275,6 +378,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const summary = `samples=${n} of ${KEYS.length} keys sent, p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}, key 0 prediction ${pred}`
   console.log(`[typing while the probe is pending] ${summary}`)
   test.info().annotations.push({ type: 'typing-while-pending', description: summary })
+  await armLine(arm, n, lat, p95, mainLoop)
   // At the end of the burst the text up to the cursor is the command typed: 'echo ' and then exactly the keys.
   expect(r.atEnd, 'the text up to the cursor can be read at the end of the burst').not.toBeNull()
   const cmdAt = (r.atEnd ?? '').lastIndexOf('echo ')
@@ -296,4 +400,18 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   }
   expect(n, `too few keys reached the terminal: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
   expect(p95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
-})
+}
+
+for (const arm of ARMS) {
+  test.describe(`[${arm.name} ${arm.round}]`, () => {
+    test.beforeAll(async () => { await launchArm(arm) })
+    test.afterAll(async () => {
+      await quitApp(app)
+      removeDirs([userDataDir, project, home])
+    })
+    test(`[${arm.name} ${arm.round}] a terminal pane mounted while the probe is pending takes typing within the typing bound`, async () => {
+      test.setTimeout(150_000)
+      await typingBurst(arm)
+    })
+  })
+}

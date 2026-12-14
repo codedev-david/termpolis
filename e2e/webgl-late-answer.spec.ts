@@ -37,7 +37,16 @@ const STREAM = WIN
 
 let app: ElectronApplication | null = null
 
-async function launch(label: string): Promise<{ page: Page; pageErrors: string[]; notes: string[] }> {
+/**
+ * MACGPU (diagnostic, wip/macgpu, never lands): the same test under two launches in one job, counterbalanced
+ * (harness, swcomp, swcomp, harness). harness = main's launch (forced SwiftShader ANGLE). swcomp = the same plus
+ * --disable-gpu-compositing: WebGL stays (the test's subject), the page is composited in software. Each arm logs one
+ * MACGPU line (JSON) before the assertions.
+ */
+type WArm = { name: 'harness' | 'swcomp'; round: number }
+const WARMS: WArm[] = [{ name: 'harness', round: 1 }, { name: 'swcomp', round: 1 }, { name: 'swcomp', round: 2 }, { name: 'harness', round: 2 }]
+
+async function launch(label: string, extraArgs: string[] = []): Promise<{ page: Page; pageErrors: string[]; notes: string[] }> {
   const userData = e2eUserDataDir(label)
   fs.writeFileSync(path.join(userData, 'session.json'), JSON.stringify({
     terminals: [],
@@ -50,7 +59,7 @@ async function launch(label: string): Promise<{ page: Page; pageErrors: string[]
   fs.writeFileSync(path.join(userData, 'world-settings.json'), JSON.stringify({ worldLabelling: false }))
   const launchedAt = performance.now()
   app = await electron.launch({
-    args: [...e2eLaunchArgs(label), '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    args: [...e2eLaunchArgs(label), '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', ...extraArgs],
     env: {
       ...(process.env as Record<string, string>),
       NODE_ENV: 'test',
@@ -147,8 +156,8 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
     await quitApp(app); app = null
   })
 
-  test('OF-34: a pane on the DOM with scrollback and streaming output moves to the WebGL canvas, keeps every line, never shows blank, and still echoes', async () => {
-    const launched = await launch(`webgl-late-${test.info().retry}`)
+  for (const arm of WARMS) test(`[${arm.name} ${arm.round}] OF-34: a pane on the DOM with scrollback and streaming output moves to the WebGL canvas, keeps every line, never shows blank, and still echoes`, async () => {
+    const launched = await launch(`webgl-late-${arm.name}${arm.round}-${test.info().retry}`, arm.name === 'swcomp' ? ['--disable-gpu-compositing'] : [])
     const { page, pageErrors } = launched
     notes = launched.notes
 
@@ -215,6 +224,25 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
     const t0 = frameLog.runs.length ? frameLog.runs[0][0] : 0
     console.log(`frame log through the swap (${frameLog.frames} frames; ms from its start:state x frames): ${frameLog.runs.map((r) => `${(r[0] - t0).toFixed(0)}:${r[1]}x${r[2]}`).join(' ')}`)
 
+    {
+      // MACGPU: the arm's line, before any assertion on the swap.
+      const gpu = await Promise.race([
+        app!.evaluate(({ app: a }) => a.getGPUFeatureStatus() as unknown as Record<string, string>).catch(() => null),
+        new Promise<null>((done) => setTimeout(() => done(null), 5_000)),
+      ])
+      const glShots = shots.filter((x) => x.gl)
+      const line = {
+        v: 1, spec: 'webgl-late', arm: arm.name, round: arm.round, os: process.platform, runner: process.env.RUNNER_NAME ?? null,
+        floor, baselineMedian: median(baseline), shots: shots.length, glShots: glShots.length,
+        dark: shots.filter((x) => x.text < floor).length, darkGl: glShots.filter((x) => x.text < floor).length,
+        minGlText: glShots.length ? Math.min(...glShots.map((x) => x.text)) : null,
+        medianGlText: glShots.length ? median(glShots.map((x) => x.text)) : null,
+        blankFrames: frameLog.runs.filter((r) => r[1] === 'blank').reduce((m, r) => m + r[2], 0), frames: frameLog.frames,
+        attachedMs: attachedAt === null ? null : attachedAt - released,
+        gpu: gpu ? { compositing: gpu.gpu_compositing ?? null, webgl: gpu.webgl ?? null, raster: gpu.rasterization ?? null } : null,
+      }
+      console.log('[MACGPU] ' + JSON.stringify(line))
+    }
     await expect.poll(() => glPanes(page), { message: 'the pane moves to the WebGL canvas', timeout: 20_000 }).toContain(id)
     // A copy whose swap neither the frame log nor the shots saw is VOID, never a pass.
     const logCovers = frameLogCoversSwap(frameLog.runs)
