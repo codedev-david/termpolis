@@ -732,25 +732,21 @@ export async function exitConfirmed(io: SwitchIO, id: string, agent: AccountAgen
 
 /** Where a typed line shows: inside the agent's box (it is live), on the screen's last rows outside
  *  every box (the shell has it), or nowhere. A wrapped line is matched by its first 40 characters,
- *  and the shell's copy only once its echo is in what was written since it was typed (`echo`): a
- *  line typed before with the same start, still on the screen, is no echo of this one. */
-function landed(l: Look, line: string, echo: string): 'box' | 'shell' | null {
+ *  and the shell's copy only once its echo is in what was written since it was typed (`echo`, the
+ *  output since `typedAt`, read as shellDrew reads it): a line typed before with the same start, still
+ *  on the screen, is no echo of this one. */
+function landed(l: Look, line: string, echo: string, typedAt: number, typedSize: ScreenSize | null): 'box' | 'shell' | null {
   const key = bare(line.slice(0, 40))
   const box = inputBoxRows(l.lines)
   if (box && bare(box.join('')).includes(key)) return 'box'
-  return bare(plain(echo)).includes(key) && bare(l.lines.slice(-6).join('')).includes(key) ? 'shell' : null
+  return shellDrew(l, key, echo, typedAt, typedSize) ? 'shell' : null
 }
 
 /** Is the whole of `line` drawn at the shell: the end of it, as well as the start `landed` read? A
  *  shell that reads slowly draws it all at once, but one that draws as it reads shows the start while
- *  the rest is still on its way. The end is read in the echo as the terminal drew it (echoDrawn), never
- *  in its bytes: zsh redraws a row's first character at the right margin (HOLD-C R8 path c). It is drawn
- *  at the pane's size, so only while that is the size it had when the line was typed (`typedSize`): a pane
- *  resized since may have had the echo printed at either size, or part at each, and is refused. */
+ *  the rest is still on its way. The end is read as shellDrew reads it. */
 function lineShown(l: Look, line: string, echo: string, typedAt: number, typedSize: ScreenSize | null): boolean {
-  if (l.cols !== (typedSize?.cols || undefined) || l.rows !== (typedSize?.rows || undefined)) return false
-  const key = bare(line.slice(-24))
-  if (!(bare(echoDrawn(l, echo, typedAt)).includes(key) && bare(l.lines.slice(-6).join('')).includes(key))) return false
+  if (!shellDrew(l, bare(line.slice(-24)), echo, typedAt, typedSize)) return false
   // And the whole of it, not only its two ends: a character dropped in the middle (a path) would be caught
   // here and not by them. The rows it can take up on this width, and the prompt's, are the window read.
   const window = Math.ceil(line.length / (l.cols ?? 80)) + 3
@@ -758,6 +754,16 @@ function lineShown(l: Look, line: string, echo: string, typedAt: number, typedSi
   // to compare, and they showed (SWITCH-R1 G1).
   if (l.rows !== undefined && window > l.rows) return true
   return bare(l.lines.slice(-window).join('')).includes(bare(line))
+}
+
+/** Does the shell's echo (`echo`, the output since `typedAt`) draw `key` (bare), and do the screen's last rows show it? The echo is read
+ *  as the terminal drew it (echoDrawn), never in its bytes: zsh redraws a row's first character at the right margin (HOLD-C R8 path c),
+ *  so a character typed there is in the bytes twice and on the screen once, whether it falls in the first part `landed` reads or in the
+ *  end `lineShown` reads. It is drawn at the pane's size, so only while that is the size it had when the line was typed (`typedSize`): a
+ *  pane resized since may have had the echo printed at either size, or part at each, and is refused. */
+function shellDrew(l: Look, key: string, echo: string, typedAt: number, typedSize: ScreenSize | null): boolean {
+  if (l.cols !== (typedSize?.cols || undefined) || l.rows !== (typedSize?.rows || undefined)) return false
+  return bare(echoDrawn(l, echo, typedAt)).includes(key) && bare(l.lines.slice(-6).join('')).includes(key)
 }
 
 /** What the echo (the output since `typedAt`) drew, and only that: the output before it replayed, so the echo starts at the cursor the
@@ -891,8 +897,9 @@ async function typeLine(
   // Backspaces and nothing more (SW3-8).
   if (!sacrifice) {
     const at = io.end(id)
+    const atSize = io.size(id)
     if (!(await key('shell', probe))) return refused()
-    const where = await waitFor(io, wait(Math.max(ECHO_MS + probe.length * ECHO_SLOW_CHAR_MS, silentFor)), () => landed(look(io, id), probe, io.outputFrom(id, at)))
+    const where = await waitFor(io, wait(Math.max(ECHO_MS + probe.length * ECHO_SLOW_CHAR_MS, silentFor)), () => landed(look(io, id), probe, io.outputFrom(id, at), at, atSize))
     if (where === 'box') return inTheBox()
     if (where === 'shell') {
       // The line was proven empty before the first part was typed: Backspaces take that part back out, and nothing else
@@ -938,7 +945,7 @@ async function typeLine(
   let seenEnd = io.end(id)
   let movedAt = io.now()
   const first = await waitFor(io, wait(ECHO_MAX_MS), () => {
-    const at = landed(look(io, id), probe, io.outputFrom(id, typedAt))
+    const at = landed(look(io, id), probe, io.outputFrom(id, typedAt), typedAt, typedSize)
     if (at) return at
     const end = io.end(id)
     if (end !== seenEnd) {

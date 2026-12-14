@@ -1517,14 +1517,14 @@ describe('what on the screen is not this switch\'s own evidence', () => {
     const PROMPT = 'runnervm3lb7s% '
     const CODEX_LINE = "export CODEX_HOME='/tmp/termpolis-chooser-home-MV63nF/.codex-b' && codex resume c003930c-005b-4697-b9f6-6178962f0a7e"
     const MARGIN_ECHO = "e\bexport CODEX_HOME='/tmp/termpolis-chooser-home-MV63nF/.codex-b' && codex resume c003930c-005b-4 \r\x1b[K6\r697-b9f6-6178962f0a7e"
-    /** A zsh at its prompt that echoes `echo`: the first part's share as the first part goes out, the rest with the rest. `before` is
-     *  what the screen held above the prompt. */
-    function zshEchoing(echo: string, before = '', resizeTo: number | null = null): { io: SwitchIO; writes: string[]; at: number } {
-      let raw = `${before}\r\x1b[0m\x1b[27m\x1b[24m\x1b[J${PROMPT}\x1b[K\x1b[?1h\x1b=\x1b[?2004h`
+    /** A zsh at its prompt that echoes `echo`: the first part's share (its first `first` characters) as the first part goes out, the
+     *  rest with the rest. `before` is what the screen held above the prompt; `prompt` and `width` the prompt and the pane's columns;
+     *  `resizeOnFirst` resizes the pane once the first part is echoed, before it is looked at, rather than once the rest is. */
+    function zshEchoing(echo: string, before = '', resizeTo: number | null = null, { prompt = PROMPT, width = 110, first = 2 + ECHO_PROBE_CHARS, resizeOnFirst = false } = {}): { io: SwitchIO; writes: string[]; at: number } {
+      let raw = `${before}\r\x1b[0m\x1b[27m\x1b[24m\x1b[J${prompt}\x1b[K\x1b[?1h\x1b=\x1b[?2004h`
       let clock = 0
-      let cols = 110
+      let cols = width
       const writes: string[] = []
-      const first = 2 + ECHO_PROBE_CHARS
       const io: SwitchIO = {
         output: () => ({ raw, end: raw.length }),
         outputFrom: (_id, from) => raw.slice(Math.max(0, from)),
@@ -1536,8 +1536,10 @@ describe('what on the screen is not this switch\'s own evidence', () => {
         // `resizeTo`: the pane is resized once the rest is echoed, before the line is looked at.
         write: (_id, data) => {
           writes.push(data)
-          if (data === CODEX_LINE.slice(0, ECHO_PROBE_CHARS)) raw += echo.slice(0, first)
-          else if (data === CODEX_LINE.slice(ECHO_PROBE_CHARS)) {
+          if (data === CODEX_LINE.slice(0, ECHO_PROBE_CHARS)) {
+            raw += echo.slice(0, first)
+            if (resizeTo !== null && resizeOnFirst) cols = resizeTo
+          } else if (data === CODEX_LINE.slice(ECHO_PROBE_CHARS)) {
             raw += echo.slice(first)
             if (resizeTo !== null) cols = resizeTo
           }
@@ -1593,6 +1595,77 @@ describe('what on the screen is not this switch\'s own evidence', () => {
       // The margin redraw, resized: refused.
       const m = zshEchoing(MARGIN_ECHO, '', 120)
       expect((await typeAt(m.io, 't1', 'posix', CODEX_LINE, m.at)).outcome).toBe('didnt-start')
+    })
+
+    // The same redraw inside the first part (macOS e2e run 49110703777, account-chooser.spec.ts): an 80-column prompt row in an 88-column
+    // pane leaves 8 columns, fewer than the 16 characters of the first part, so the first part's own 9th character (the O) is the one zsh
+    // redraws, and it is in the bytes twice. `landed` read the bytes, never matched, took the first part back and said the line never showed.
+    describe('inside the first part (an 80-column prompt in an 88-column pane)', () => {
+      const PROMPT80 = `${'runnervm3lb7s:/Users/runner/work/termpolis/termpolis/e2e/account-chooser'.padEnd(78, '-')}% `
+      const FIRST_ECHO = "e\bexport C \r\x1b[KO\rODEX_HOM"
+      const PROBE_MARGIN_ECHO = FIRST_ECHO + CODEX_LINE.slice(ECHO_PROBE_CHARS)
+      const narrow = (echo: string, before = '', resizeTo: number | null = null): ReturnType<typeof zshEchoing> =>
+        zshEchoing(echo, before, resizeTo, { prompt: PROMPT80, width: 88, first: FIRST_ECHO.length })
+
+      it('pin: the fixture puts the margin inside the first part, whose 9th character is in the bytes twice and on the screen once', () => {
+        expect(PROMPT80.length).toBe(80)
+        expect(PROMPT80.length + 'export C'.length).toBe(88)
+        expect(88 - PROMPT80.length).toBeLessThan(ECHO_PROBE_CHARS)
+        const probe = CODEX_LINE.slice(0, ECHO_PROBE_CHARS)
+        expect(probe).toBe('export CODEX_HOM')
+        // The bytes, as letters and digits, hold `exportCOODEXHOM`: never the first part's own `exportCODEXHOM`.
+        expect(plain(FIRST_ECHO).replace(/[^\p{L}\p{N}]/gu, '')).toBe('eexportCOODEXHOM')
+        expect(plain(FIRST_ECHO).replace(/[^\p{L}\p{N}]/gu, '')).not.toContain(probe.replace(/[^\p{L}\p{N}]/gu, ''))
+      })
+
+      it('a first part zsh drew past the right margin lands at the shell, and the line is entered', async () => {
+        const z = narrow(PROBE_MARGIN_ECHO)
+        const typed = await typeAt(z.io, 't1', 'posix', CODEX_LINE, z.at)
+        expect(typed.outcome, JSON.stringify(z.writes)).toBe('entered')
+        // The first part, then the rest: no Backspace took anything back.
+        expect(z.writes.some((w) => w.includes('\x7f')), JSON.stringify(z.writes)).toBe(false)
+        // The same pane and prompt left to the terminal's own wrap, no redraw: entered too, so the case above is the redraw and nothing else.
+        const plainWrap = narrow('e\b' + CODEX_LINE, '', null)
+        expect((await typeAt(plainWrap.io, 't1', 'posix', CODEX_LINE, plainWrap.at)).outcome).toBe('entered')
+      })
+
+      it('pin: a first part never echoed lands nowhere, even with the same line on the screen from before, and no Enter goes out for it', async () => {
+        for (const before of ['', `${PROMPT80}${CODEX_LINE}\r\n`]) {
+          const z = narrow('', before)
+          const typed = await typeAt(z.io, 't1', 'posix', CODEX_LINE, z.at)
+          expect(typed.outcome, JSON.stringify(before)).toBe('didnt-start')
+          // Only the sacrificial Enter; the first part taken back with a Backspace for each of its characters.
+          expect(z.writes.filter((w) => w === '\r'), JSON.stringify(before)).toHaveLength(1)
+          expect(z.writes).toContain('\x7f'.repeat(ECHO_PROBE_CHARS))
+          expect(z.writes).not.toContain(CODEX_LINE.slice(ECHO_PROBE_CHARS))
+        }
+      })
+
+      it('pin: the same margin redraw with a character of the first part drawn wrong lands nowhere, and no Enter goes out for it', async () => {
+        // The redrawn O drawn as a Q, a character past it wrong, and the redraw that never writes the row again (the O only once in the
+        // bytes, drawn where the row starts, the rest after it): none is the first part as drawn.
+        for (const first of ["e\bexport C \r\x1b[KO\rQDEX_HOM", "e\bexport C \r\x1b[KO\rODEX_HXM", "e\bexport C \r\x1b[KO\rDEX_HOM"]) {
+          const z = zshEchoing(first + CODEX_LINE.slice(ECHO_PROBE_CHARS), '', null, { prompt: PROMPT80, width: 88, first: first.length })
+          const typed = await typeAt(z.io, 't1', 'posix', CODEX_LINE, z.at)
+          expect(typed.outcome, JSON.stringify(first)).toBe('didnt-start')
+          expect(z.writes.filter((w) => w === '\r'), JSON.stringify(first)).toHaveLength(1)
+          expect(z.writes, JSON.stringify(first)).not.toContain(CODEX_LINE.slice(ECHO_PROBE_CHARS))
+        }
+      })
+
+      it('a pane resized between the first part and the look lands nowhere: the rest is never typed, and no Enter goes out for it', async () => {
+        // Drawn at the new width, the first part would read whole either way (a wider pane holds it on the prompt's row): refused all the
+        // same, as the size it was printed at is no longer known.
+        for (const echo of [PROBE_MARGIN_ECHO, 'e\b' + CODEX_LINE]) {
+          for (const to of [120, 80]) {
+            const z = zshEchoing(echo, '', to, { prompt: PROMPT80, width: 88, first: echo === PROBE_MARGIN_ECHO ? FIRST_ECHO.length : 2 + ECHO_PROBE_CHARS, resizeOnFirst: true })
+            const typed = await typeAt(z.io, 't1', 'posix', CODEX_LINE, z.at)
+            expect(typed.outcome, `${to} ${JSON.stringify(echo)}`).toBe('didnt-start')
+            expect(z.writes, String(to)).not.toContain(CODEX_LINE.slice(ECHO_PROBE_CHARS))
+            expect(z.writes.filter((w) => w === '\r'), String(to)).toHaveLength(1)
+          }
+        }
+      })
     })
   })
 
