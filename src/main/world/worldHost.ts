@@ -1984,6 +1984,13 @@ const TYPING_SAMPLES_MAX = 20_000
 /** The most call arrivals and result posts the test stats file logs. */
 const HOST_EVENTS_MAX = 2000
 
+/** testHostDeps' deps; the host never reads `statsWritten`. */
+export interface TestHostDeps extends WorldHostDeps {
+  /** With a stats file: settles once every save asked for so far (each about 100 ms after its pulse, turn or call) is
+   *  written, or its write has failed, so a test reads the file after the write rather than after a guessed wait. */
+  statsWritten?: () => Promise<void>
+}
+
 /**
  * e2e only: with NODE_ENV=test, TERMPOLIS_TEST_REFINE_DELAY_MS holds each post-pass that long before its first slice, so
  * a spec can start an answer or a tour before the regrouped world arrives (e2e/world-regroup.spec.ts). The real solver
@@ -2005,9 +2012,9 @@ const HOST_EVENTS_MAX = 2000
  * page waited on outside the host (main, the IPC hops), what the host did before its first and after its last gate turn,
  * and what lies between turns (OF-24 diagnostic: where the time the gate does not book goes).
  */
-export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
+export function testHostDeps(env: NodeJS.ProcessEnv): TestHostDeps {
   if (env.NODE_ENV !== 'test') return {}
-  const deps: WorldHostDeps = {}
+  const deps: TestHostDeps = {}
   const ms = Number(env.TERMPOLIS_TEST_REFINE_DELAY_MS)
   if (Number.isFinite(ms) && ms > 0) deps.refineDelay = () => new Promise<void>((res) => setTimeout(res, ms))
   const file = env.TERMPOLIS_TEST_REFINE_TRACE
@@ -2033,13 +2040,22 @@ export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
     const gate = createTypingGate()
     const samples: [number, number, number][] = []
     const events: ([number, 'in', number, string] | [number, 'out', number])[] = []
-    let saving: ReturnType<typeof setTimeout> | null = null
+    // Writes go one at a time: two writeFile calls on one file at once can leave a mix of both (each truncates, then writes
+    // from 0 on its own handle), and a reader would parse that. `next` is the save scheduled and not yet written; it
+    // settles once its write (and every write before it) is done or has failed.
+    let written: Promise<void> = Promise.resolve()
+    let next: Promise<void> | null = null
     const save = (): void => {
-      saving ??= setTimeout(() => {
-        saving = null
-        void fsp.writeFile(statsFile, JSON.stringify({ ...gate.stats(), samples, events })).catch(() => undefined)
-      }, 100)
+      next ??= new Promise<void>((settled) => {
+        setTimeout(() => {
+          next = null
+          const text = JSON.stringify({ ...gate.stats(), samples, events })
+          written = written.then(() => fsp.writeFile(statsFile, text)).catch(() => undefined)
+          void written.then(settled)
+        }, 100)
+      })
     }
+    deps.statsWritten = () => next ?? written
     deps.typingGate = {
       pulse: () => {
         gate.pulse()
