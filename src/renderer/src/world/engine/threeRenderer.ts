@@ -17,7 +17,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { deepEqual, restylable } from './restyleCheck'
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
-import { GRID_CELL, groundGridSize, zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, LINE_PICK_MIN_PX, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
+import { GRID_CELL, groundGridSize, zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, softwareProbeGap, TYPING_YIELD_MS, LOOP_PACE, type LoopPace, softwareRenderer, labelsGlide, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, LINE_PICK_MIN_PX, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { createLadder, labelKeep, RUNG_LOOK, rungPixelRatio, startRung, WINDOW_FRAMES, WINDOW_MS, type Ladder, type Rung } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -447,6 +447,7 @@ const CSS = `
 .lw-floor i{font-style:normal;opacity:.7}
 .lw-edge{font:calc(12px * var(--lw-s)) ${DISPLAY_FONT};padding:.17em .58em;border-radius:2px;background:linear-gradient(180deg,rgba(6,26,42,.92),rgba(2,10,18,.88));border:1px solid;white-space:nowrap;pointer-events:auto;cursor:pointer;text-shadow:var(--lw-halo)}
 .lw-edge:hover{background:rgba(30,41,59,.95)}
+.lw-labels.lw-glide>*{will-change:transform}
 .lw-proc{font:calc(12px * var(--lw-s)) ${MONO_FONT};padding:.08em .58em;border-radius:2px;background:rgba(3,7,18,.8);border:1px dashed;white-space:nowrap;text-shadow:var(--lw-halo)}
 `
 
@@ -1583,6 +1584,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * and nothing outside a frame woke the loop (null otherwise).
    */
   let restAt: number | null = null
+  /** The names shown ride on their own compositor layers (labelsGlide: in software, while the frames move). */
+  let labelGlideOn = false
   /** The last frame moved a name (showNames), for restHeld. */
   let namesMoved = false
   /** A panel's change placed the names between frames (placeLabelsNow) and moved one: the next frame drawn counts it as its own. */
@@ -6114,6 +6117,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     labelRenderer.render(scene, camera)
     const restWas = restAt
     restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
+    const layered = labelsGlide(software, moving)
+    if (layered !== labelGlideOn) {
+      labelGlideOn = layered
+      labelRenderer.domElement.classList.toggle('lw-glide', layered)
+    }
     if (restWas !== null && restAt === null) note({ what: 'unnamed', frame: frameNo, changed: false, ended: true }) // a frame at rest that moved, with no wake
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
   }
