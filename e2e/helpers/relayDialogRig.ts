@@ -9,7 +9,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
-import { quitApp, ensureE2eBuild } from './launch'
+import { quitApp, ensureE2eBuild, waitForAppReady } from './launch'
 import { relayPath, relayNote, typedHandoffWrites } from './relayShims'
 
 export const RELAY_FIRST_PROMPT = 'Carry on from the handoff note Termpolis loaded at session start, beginning with its next step.'
@@ -94,7 +94,7 @@ export async function openRelayRig(extraEnv: Record<string, string> = {}): Promi
   })
   const page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
-  await page.waitForTimeout(1500)
+  await waitForAppReady(page)
   await page.evaluate(() => {
     try {
       localStorage.setItem('termpolis.onboarding.seen.v1', '1')
@@ -160,8 +160,9 @@ export async function openRelayRig(extraEnv: Record<string, string> = {}): Promi
       expect(isReady, JSON.stringify(isReady)).toMatchObject({ ok: true })
 
       await page.locator('button:has-text("+ Add Terminal")').first().click()
-      await page.waitForTimeout(400)
-      await page.locator('h2:has-text("New Terminal")').locator('..').locator('input').first().fill('relay')
+      const nameInput = page.locator('h2:has-text("New Terminal")').locator('..').locator('input').first()
+      await expect(nameInput, 'the New Terminal dialog opened').toBeVisible({ timeout: 10_000 })
+      await nameInput.fill('relay')
       await page.getByRole('button', { name: 'Create', exact: true }).click()
       term = await page.evaluate(async () => {
         const until = Date.now() + 10_000

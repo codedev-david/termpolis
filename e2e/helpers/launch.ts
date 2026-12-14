@@ -16,7 +16,7 @@
  *
  * Centralising it means a new spec inherits both fixes instead of rediscovering them.
  */
-import { test, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
+import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import { execSync, spawnSync, type ChildProcess } from 'child_process'
 import fs from 'fs'
 import os from 'os'
@@ -199,6 +199,19 @@ export async function dismissOnboarding(page: Page): Promise<void> {
     await consentReview.locator('button:has-text("Not now")').click({ force: true }).catch(() => {})
     await consentReview.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
   }
+}
+
+/**
+ * Waits until a just-launched window is ready for a user's first action: App has mounted (its test hook exists, and the
+ * tour, when this launch shows it, mounted in the same commit) and the launch's session restore has answered. The
+ * restore replaces the store's terminal list, so a terminal added before it lands is dropped. Bounded, so a launch that
+ * never gets there fails here, by name, rather than at the spec's own timeout.
+ */
+export async function waitForAppReady(page: Page, timeout = 30_000): Promise<void> {
+  await expect.poll(() => page.evaluate(() => (window as any).__termpolis_test_state?.()?.sessionRestored === true), {
+    message: 'the app mounted and its session restore answered (__termpolis_test_state().sessionRestored)',
+    timeout,
+  }).toBe(true)
 }
 
 /** A healthy quit takes about a second, and the app's own shutdown watchdogs give up at 5. */

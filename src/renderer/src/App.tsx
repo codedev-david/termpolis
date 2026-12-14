@@ -286,6 +286,9 @@ export default function App() {
         swarmAgents: s.swarmAgents,
         swarmCompletionSummary: s.swarmCompletionSummary,
         swarmNotification: s.swarmNotification,
+        // The launch's session restore has answered (it replaces the terminal list, so a terminal added before it is
+        // dropped): what e2e helpers wait on before they add one.
+        sessionRestored: loaded.current,
       }
     }
     // Bundled observability libs, exposed for e2e tests so they exercise
