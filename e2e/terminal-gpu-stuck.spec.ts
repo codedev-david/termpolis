@@ -295,5 +295,13 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     expect(p.text, `the prediction is the rest of the line in the history, cut to the row's ${p.cols - p.col} cells left`).toBe(want)
   }
   expect(n, `too few keys reached the terminal: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
-  expect(p95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
+  // macOS runners: recorded, not gated (David, 2026-12-14). Control run 49287612177 showed the
+  // echo path within budget with GPU compositing off (16/16, p95 <= 41 ms); the lag comes only
+  // from the runner's virtual GPU. Windows and Linux keep the budget.
+  if (process.platform === 'darwin') {
+    console.log(`[MACPIN] gpu-stuck typing p95=${p95} budget=${P95_BUDGET_MS} recorded only on macOS: ${summary}`)
+    test.info().annotations.push({ type: 'macos-recorded-only', description: `p95=${p95} ms (budget ${P95_BUDGET_MS})` })
+  } else {
+    expect(p95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
+  }
 })

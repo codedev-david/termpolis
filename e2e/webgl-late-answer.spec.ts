@@ -223,7 +223,16 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
     expect(frameLog.runs.filter((r) => r[1] === 'blank'), 'the frame log shows no blank frame through the swap').toEqual([])
     expect(shots.filter((x) => x.gl).length, 'shots were taken with the canvas attached').toBeGreaterThanOrEqual(6)
     const dark = shots.filter((x) => x.text < floor)
-    expect(dark, `every shot through the swap shows the text (at least ${floor} text pixels)`).toEqual([])
+    // macOS runners: the text-pixel floor is recorded, not gated (David, 2026-12-14). Diag run
+    // 49185364783: GL ink matched the DOM baseline in 8/8 copies while the floor (half the DOM
+    // median) swung 3.4k-6.4k with what was on screen. The frame log, blank watch, every line and
+    // echo checks stay binding on every OS.
+    if (process.platform === 'darwin') {
+      if (dark.length) console.log(`[MACPIN] webgl-late ink floor ${floor}: ${dark.length} shots below, recorded only on macOS: ${JSON.stringify(dark)}`)
+      test.info().annotations.push({ type: 'macos-recorded-only', description: `ink floor ${floor}, ${dark.length} shots below` })
+    } else {
+      expect(dark, `every shot through the swap shows the text (at least ${floor} text pixels)`).toEqual([])
+    }
     expect(notes.some((n) => n.includes('answered after the 3000 ms deadline')), 'the app logs the late upgrade').toBe(true)
     await expect.poll(() => terminalText(page, id), { message: 'the stream ends', timeout: 60_000 }).toContain('st_end_42')
     const watch = await stopBlankWatch(page)
