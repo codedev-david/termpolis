@@ -672,6 +672,20 @@ export function softwareRenderer(name: unknown): boolean {
   return typeof name === 'string' && /swiftshader|llvmpipe|softpipe|lavapipe|basic render|software/i.test(name)
 }
 
+/**
+ * Drawn in software, whether the names shown ride on their own compositor layers (the label layer's lw-glide class,
+ * will-change: transform) after a frame: while the frames move (drawFrame's `moving`: a drag, its glide, a flight, a
+ * change, names finding their places). A name moved by the camera is then moved by the compositor, not painted again:
+ * in software every name's halo and plate is rasterised on the CPU each frame it moves (LEAD 12-14, T20-FLOOR fog: the
+ * orbit with the lit lines' names on show ran p50 73 ms, the orbits with none 50 ms, all of it outside the page's own
+ * frame). The first frame that does not move drops the layers, so a still map's names are painted exactly as before
+ * (crisp, whole-pixel). Read from the frame's own motion, never from the rest signal (Round 15: that is the tests'
+ * window and never steers what is drawn). A GPU's names are never layered: unchanged.
+ */
+export function labelsGlide(software: boolean, moving: boolean): boolean {
+  return software && moving
+}
+
 /** The share of the way an ease at `rate` covers in `dt` seconds: the same state at the same wall time at any frame rate. */
 export function easeShare(rate: number, dt: number): number {
   return dt > 0 ? 1 - Math.exp(-rate * dt) : 0

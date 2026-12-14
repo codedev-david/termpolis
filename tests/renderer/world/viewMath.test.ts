@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, SOFTWARE_LOOP_HOLD_MS, SOFTWARE_LOOP_HOLD_FRAMES, SOFTWARE_LOOP_RESUME_MS, SOFTWARE_LOOP_PROBE_MS, softwareProbeGap, TYPING_YIELD_MS, SOFTWARE_FENCE_MAX_MS, LOOP_PACE, softwareLoopPace, type LoopPace, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio, groundTurns, poseMoved, POSE_STILL, stillWatch, TURN_STILL, ZOOM_STILL, GRID_CELL, GRID_MAX_DIVISIONS, groundGridSize } from '../../../src/renderer/src/world/engine/viewMath'
+import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, SOFTWARE_LOOP_HOLD_MS, SOFTWARE_LOOP_HOLD_FRAMES, SOFTWARE_LOOP_RESUME_MS, SOFTWARE_LOOP_PROBE_MS, softwareProbeGap, TYPING_YIELD_MS, SOFTWARE_FENCE_MAX_MS, LOOP_PACE, softwareLoopPace, type LoopPace, softwareRenderer, labelsGlide, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio, groundTurns, poseMoved, POSE_STILL, stillWatch, TURN_STILL, ZOOM_STILL, GRID_CELL, GRID_MAX_DIVISIONS, groundGridSize } from '../../../src/renderer/src/world/engine/viewMath'
 
 /** Where a point lands in the picture (-1..1 each way) for a camera at target + dir * dist. */
 function project(p: V3, target: V3, dir: V3, dist: number, fov: number, aspect: number): [number, number] {
@@ -820,6 +820,15 @@ describe('frame-rate independent easing', () => {
     expect(frameStep(0.5, SOFTWARE_FRAME_DT)).toBe(0.5)
     expect(frameStep(0.7, SOFTWARE_FRAME_DT)).toBe(0.7)
     expect(frameStep(30, SOFTWARE_FRAME_DT)).toBe(SOFTWARE_FRAME_DT)
+  })
+})
+
+describe('labelsGlide', () => {
+  it('in software, the names are layered while the frames move and painted as before once they stop; a GPU never layers them', () => {
+    expect(labelsGlide(true, true)).toBe(true) // a frame that moved, in software: the compositor moves the names
+    expect(labelsGlide(true, false)).toBe(false) // a still frame: painted as before
+    expect(labelsGlide(false, true)).toBe(false) // a GPU (or the context back on one): never
+    expect(labelsGlide(false, false)).toBe(false)
   })
 })
 

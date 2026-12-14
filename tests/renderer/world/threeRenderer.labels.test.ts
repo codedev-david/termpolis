@@ -675,6 +675,42 @@ describe('threeRenderer labels', () => {
     expect(kept.map((l) => l.visible)).toEqual([true, true])
   })
 
+  // LEAD 12-14, T20-FLOOR fog: in software every name moved by the camera was painted again each frame (its halo and
+  // plate rasterised on the CPU); layered while the map moves, the compositor moves them instead (labelsGlide).
+  it('drawn in software, the names ride their own layers while the camera moves and are painted again at rest; on a GPU never', () => {
+    for (const name of ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)', 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)']) {
+      gpu.gpuName = name
+      const soft = name.includes('SwiftShader')
+      const r = drawn()
+      h.frames.run(400)
+      expect(r.drawnCounts().software).toBe(soft)
+      const glide = (): boolean => layer().classList.contains('lw-glide')
+      expect(glide(), name).toBe(false) // at rest: painted as ever
+      // A drag of the canvas (OrbitControls turns the camera in the loop's update): every frame of it moves.
+      const canvas = r.canvas
+      Object.defineProperty(canvas, 'clientWidth', { configurable: true, value: 800 })
+      Object.defineProperty(canvas, 'clientHeight', { configurable: true, value: 600 })
+      canvas.setPointerCapture = (): void => {}
+      canvas.releasePointerCapture = (): void => {}
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 100, pointerType: 'mouse', bubbles: true }))
+      const during: boolean[] = []
+      for (let k = 1; k <= 10; k++) {
+        const x = 100 + k * 12
+        canvas.ownerDocument.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: x, clientY: 100, pointerType: 'mouse', bubbles: true }))
+        canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: x, clientY: 100, pointerType: 'mouse', bubbles: true }))
+        h.frames.step()
+        during.push(glide())
+      }
+      canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, button: 0, clientX: 220, clientY: 100, pointerType: 'mouse', bubbles: true }))
+      expect(during.some((on) => on), name).toBe(soft) // layered while it moves in software only
+      if (soft) expect(during.slice(1), name).toEqual(during.slice(1).map(() => true)) // held over the whole drag: no flapping
+      h.frames.run(400)
+      expect(r.motionState().framedAt, name).not.toBeNull()
+      expect(glide(), name).toBe(false) // still again: dropped, painted as before
+      r.dispose()
+    }
+  })
+
   it('a panel handed over before the first frame places nothing yet; the first frame places the names off it', () => {
     sized(300)
     const r = createThreeRenderer(h.host, DEFAULT_OPTS)
