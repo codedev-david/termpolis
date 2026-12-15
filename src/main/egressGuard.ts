@@ -127,12 +127,55 @@ function matchesSuffix(host: string, suffix: string): boolean {
 }
 
 /**
- * True for any address whose traffic cannot reach the internet: loopback,
- * RFC-1918 private, link-local, and mDNS `.local`. Named `isLoopback` for the
- * caller's convenience — it is the "this is not egress at all" predicate, and
- * everything it covers is exempt from the allowlist by construction.
+ * The eight 16-bit groups of an IPv6 address (a dotted IPv4 tail counts as two), or null when `h` is not one.
+ * `h` must already be normalized (lower case, no brackets, no zone). Every spelling of one address gives the
+ * same groups, so `::1`, `0:0:0:0:0:0:0:1` and `::ffff:7f00:1` are judged by what they are, not how they look.
  */
-export function isLoopback(host: string): boolean {
+function ipv6Groups(h: string): number[] | null {
+  let s = h
+  const lastColon = s.lastIndexOf(':')
+  if (lastColon === -1) return null
+  const tail = s.slice(lastColon + 1)
+  if (tail.includes('.')) {
+    const m = IPV4_RE.exec(tail)
+    if (!m) return null
+    const o = m.slice(1).map(Number)
+    if (o.some((n) => n > 255)) return null
+    s = s.slice(0, lastColon + 1) + ((o[0] << 8) | o[1]).toString(16) + ':' + ((o[2] << 8) | o[3]).toString(16)
+  }
+  const halves = s.split('::')
+  if (halves.length > 2) return null
+  const groups = (x: string): number[] | null => {
+    if (x === '') return []
+    const out: number[] = []
+    for (const g of x.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null
+      out.push(parseInt(g, 16))
+    }
+    return out
+  }
+  const head = groups(halves[0])
+  const rest = halves.length === 2 ? groups(halves[1]) : []
+  if (!head || !rest) return null
+  if (halves.length === 1) return head.length === 8 ? head : null
+  const fill = 8 - head.length - rest.length
+  if (fill < 1) return null
+  return [...head, ...new Array<number>(fill).fill(0), ...rest]
+}
+
+/** The not-the-internet IPv4 ranges. CGNAT (100.64.0.0/10) only when asked: it is carrier space, not this network. */
+function localV4(a: number, b: number, cgnat: boolean): boolean {
+  if (a === 0) return true                              // 0.0.0.0/8 "this network"
+  if (a === 10) return true                             // 10.0.0.0/8
+  if (a === 127) return true                            // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true               // 169.254.0.0/16 link-local
+  if (a === 172 && b >= 16 && b <= 31) return true      // 172.16.0.0/12
+  if (a === 192 && b === 168) return true               // 192.168.0.0/16
+  if (cgnat && a === 100 && b >= 64 && b <= 127) return true // 100.64.0.0/10 carrier-grade NAT
+  return false
+}
+
+function localHost(host: string, cgnat: boolean): boolean {
   const h = normalizeHost(host)
   // Empty is NOT local — see the fail-closed note in judgeEndpoint.
   if (!h) return false
@@ -143,28 +186,38 @@ export function isLoopback(host: string): boolean {
 
   const v4 = IPV4_RE.exec(h)
   if (v4) {
-    const a = Number(v4[1])
-    const b = Number(v4[2])
+    const o = v4.slice(1).map(Number)
     // Reject bogus octets outright rather than guessing — 999.1.1.1 is not an
     // address, and calling it "local" would be the wrong way to be wrong.
-    if (a > 255 || b > 255 || Number(v4[3]) > 255 || Number(v4[4]) > 255) return false
-    if (a === 0) return true                            // 0.0.0.0/8 "this network"
-    if (a === 10) return true                           // 10.0.0.0/8
-    if (a === 127) return true                          // 127.0.0.0/8 loopback
-    if (a === 169 && b === 254) return true             // 169.254.0.0/16 link-local
-    if (a === 172 && b >= 16 && b <= 31) return true    // 172.16.0.0/12
-    if (a === 192 && b === 168) return true             // 192.168.0.0/16
-    return false
+    if (o.some((n) => n > 255)) return false
+    return localV4(o[0], o[1], cgnat)
   }
 
-  if (h.includes(':')) {
-    if (h === '::1' || h === '::') return true          // loopback / unspecified
-    if (/^fe[89ab]/.test(h)) return true                // fe80::/10 link-local
-    if (/^f[cd]/.test(h)) return true                   // fc00::/7 unique-local
-    return false
-  }
-
+  const g = ipv6Groups(h)
+  if (!g) return false
+  if (g.slice(0, 7).every((n) => n === 0) && g[7] <= 1) return true             // :: unspecified, ::1 loopback
+  if (g.slice(0, 5).every((n) => n === 0) && g[5] === 0xffff) return localV4(g[6] >> 8, g[6] & 0xff, cgnat) // ::ffff:0:0/96 IPv4-mapped
+  if ((g[0] & 0xffc0) === 0xfe80) return true                                    // fe80::/10 link-local
+  if ((g[0] & 0xfe00) === 0xfc00) return true                                    // fc00::/7 unique-local
   return false
+}
+
+/**
+ * True for any address whose traffic cannot reach the internet: loopback,
+ * RFC-1918 private, link-local, IPv6 unique-local, and mDNS `.local`. Named `isLoopback` for the
+ * caller's convenience — it is the "this is not egress at all" predicate, and
+ * everything it covers is exempt from the allowlist by construction.
+ */
+export function isLoopback(host: string): boolean {
+  return localHost(host, false)
+}
+
+/**
+ * S4 (signoff-decisions.md): isLoopback's set plus CGNAT (100.64.0.0/10), in every IPv4 and IPv6 spelling. A
+ * clone whose host is, or resolves to, one of these asks the person before git uses this computer's login there.
+ */
+export function isPrivateAddress(host: string): boolean {
+  return localHost(host, true)
 }
 
 export function judgeEndpoint(ep: Endpoint): EgressJudgement {
