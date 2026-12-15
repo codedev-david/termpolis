@@ -210,3 +210,46 @@ describe('memory scoped to the project', () => {
     expect(search).toHaveBeenCalledWith({ query: 'store', limit: 3, kind: 'decision', project: 'C:/repos/demo' })
   })
 })
+
+// Privacy audit B2: the docs scan walks the folder itself, so it must leave out what the project's .gitignore names
+// and never read a file the sensitive-file list names, ignored or not.
+describe('docs scan leaves out ignored and sensitive files (privacy audit B2)', () => {
+  let dir: string
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'ctx-ignore-'))
+  })
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+  const refsFor = async (): Promise<string[]> => {
+    const ctx = createLabelContext({ git: noGit, memory: none })
+    return (await ctx(dir.replace(/\\/g, '/'), ['x/worker.ts'])).filter((e) => e.kind === 'file').map((e) => e.ref.replace(/:\d+$/, '')).sort()
+  }
+
+  it('skips a file and a folder the .gitignore names, and reads the rest', async () => {
+    await writeFile(join(dir, '.gitignore'), 'private/\nnotes-local.md\n')
+    await mkdir(join(dir, 'private'))
+    await mkdir(join(dir, 'docs'))
+    await writeFile(join(dir, 'private', 'plan.md'), 'the worker is private\n')
+    await writeFile(join(dir, 'notes-local.md'), 'the worker, my notes\n')
+    await writeFile(join(dir, 'docs', 'ok.md'), 'the worker is documented\n')
+    await writeFile(join(dir, 'README.md'), 'the worker starts here\n')
+    expect(await refsFor()).toEqual(['README.md', 'docs/ok.md'])
+  })
+
+  it('never reads an env-style or key-folder file, even when nothing ignores it', async () => {
+    await mkdir(join(dir, '.ssh'))
+    await writeFile(join(dir, '.env.md'), 'worker = hidden\n')
+    await writeFile(join(dir, '.env.production.md'), 'worker = hidden\n')
+    await writeFile(join(dir, '.ssh', 'notes.md'), 'the worker holds a key\n')
+    await writeFile(join(dir, 'README.md'), 'the worker starts here\n')
+    expect(await refsFor()).toEqual(['README.md'])
+  })
+
+  it('reads every doc when there is no .gitignore, and when it cannot be read', async () => {
+    await writeFile(join(dir, 'a.md'), 'the worker\n')
+    expect(await refsFor()).toEqual(['a.md'])
+    const ctx = createLabelContext({ git: noGit, memory: none, readIgnore: () => Promise.reject(new Error('EACCES')) })
+    expect((await ctx(dir.replace(/\\/g, '/'), ['x/worker.ts'])).filter((e) => e.kind === 'file')).toHaveLength(1)
+  })
+})
