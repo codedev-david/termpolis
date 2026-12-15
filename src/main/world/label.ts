@@ -12,6 +12,7 @@ import type { BoundaryKind } from './detectors/common'
 import { LUMOPOLIS_RUN, lumopolisClaudeExec } from './agentProfile'
 import { cargoOf } from './cargoTypes'
 import { KIND_WORD } from './kindWords'
+import { scanText } from '../secretScan'
 import { edgeId, type GroupBuilding, type GroupEdge, type Grouping } from './group'
 import {
   buildLabelPrompt,
@@ -923,6 +924,14 @@ function boundaryRef(file: string, line: number): string {
   return `${file}:${line}`
 }
 
+/** `text` with every secret the memory write path's scanner finds replaced by `[REDACTED:<rule>]`, then cut to `max`
+ *  characters. Redacting comes first: a key the cut would split in half no longer matches a rule. What is returned
+ *  is what goes to the model AND what the map keeps as evidence (batch.excerpts become the evidence), so the scan
+ *  belongs here, where every excerpt and every context line enters a batch. */
+function safeText(text: string, max: number): string {
+  return scanText(text).redacted.slice(0, max)
+}
+
 /** A file to excerpt: its head, or the lines around `line`. */
 interface Candidate {
   file: string
@@ -941,7 +950,7 @@ async function takeExcerpts(candidates: Candidate[], limit: number, share: numbe
     if (taken === limit) break
     let text: string
     try {
-      text = (c.line === undefined ? await deps.excerpt(c.file) : await deps.excerpt(c.file, c.line)).slice(0, max)
+      text = safeText(c.line === undefined ? await deps.excerpt(c.file) : await deps.excerpt(c.file, c.line), max)
     } catch {
       continue
     }
@@ -972,7 +981,7 @@ async function collectExcerpts(buildings: GroupBuilding[], deps: LabelDeps): Pro
     if (deps.context) {
       try {
         for (const e of await deps.context(b.members)) {
-          const text = (e.excerpt ?? '').slice(0, max)
+          const text = safeText(e.excerpt ?? '', max)
           if (text.trim() === '' || used + text.length > share) continue
           used += text.length
           excerpts.push({ label: `E${excerpts.length + 1}`, ref: e.ref, text, ...(e.kind === 'file' ? {} : { kind: e.kind }) })
@@ -1060,7 +1069,7 @@ async function collectLineExcerpts(
         if (seen.has(ref)) continue
         let text: string
         try {
-          text = (await read(c.file, c.line)).slice(0, max)
+          text = safeText(await read(c.file, c.line), max)
         } catch {
           continue
         }
