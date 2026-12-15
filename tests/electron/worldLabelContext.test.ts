@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -284,5 +285,70 @@ describe('docs scan leaves out ignored and sensitive files (privacy audit B2)', 
     expect(await refsFor()).toEqual(['a.md'])
     const ctx = createLabelContext({ git: noGit, memory: none, readIgnore: () => Promise.reject(new Error('EACCES')) })
     expect((await ctx(dir.replace(/\\/g, '/'), ['x/worker.ts'])).filter((e) => e.kind === 'file')).toHaveLength(1)
+  })
+
+  // Review of the B2 fix: what git ignores, read from git; brackets kept; names that say what a doc holds.
+  const gitRun = (args: string[], cwd: string): Promise<string> =>
+    new Promise((resolve, reject) => execFile('git', args, { cwd }, (e, out, err) => (e ? reject(Object.assign(e, { stderr: err })) : resolve(out))))
+  const refsWithGit = async (git: (args: string[], cwd: string) => Promise<string> = gitRun): Promise<string[]> => {
+    const ctx = createLabelContext({ git, memory: none })
+    return (await ctx(dir.replace(/\\/g, '/'), ['x/worker.ts'])).filter((e) => e.kind === 'file').map((e) => e.ref.replace(/:\d+$/, '')).sort()
+  }
+
+  it('inside a git work tree, a nested .gitignore leaves its files out', async () => {
+    await gitRun(['init', '-q', '.'], dir)
+    await mkdir(join(dir, 'a', 'b'), { recursive: true })
+    await writeFile(join(dir, 'a', '.gitignore'), 'gen.md\nlocal/\n')
+    await writeFile(join(dir, 'a', 'gen.md'), 'the worker, generated\n')
+    await writeFile(join(dir, 'a', 'b', 'gen.md'), 'the worker, generated deeper\n')
+    await mkdir(join(dir, 'a', 'local'))
+    await writeFile(join(dir, 'a', 'local', 'plan.md'), 'the worker, local\n')
+    await writeFile(join(dir, 'a', 'ok.md'), 'the worker is documented\n')
+    expect(await refsWithGit()).toEqual(['a/ok.md'])
+  })
+
+  it('inside a git work tree, .git/info/exclude leaves its files out', async () => {
+    await gitRun(['init', '-q', '.'], dir)
+    await writeFile(join(dir, '.git', 'info', 'exclude'), 'mine.md\n')
+    await writeFile(join(dir, 'mine.md'), 'the worker, my notes\n')
+    await writeFile(join(dir, 'README.md'), 'the worker starts here\n')
+    expect(await refsWithGit()).toEqual(['README.md'])
+  })
+
+  it('a bracket pattern (secret[s]/) leaves its folder out, with git and with the root .gitignore alone', async () => {
+    await writeFile(join(dir, '.gitignore'), 'secret[s]/\n')
+    await mkdir(join(dir, 'secrets'))
+    await writeFile(join(dir, 'secrets', 'plan.md'), 'the worker plan\n')
+    await writeFile(join(dir, 'README.md'), 'the worker starts here\n')
+    expect(await refsFor()).toEqual(['README.md'])
+    await gitRun(['init', '-q', '.'], dir)
+    expect(await refsWithGit()).toEqual(['README.md'])
+  })
+
+  it('never reads a doc whose name says what it holds, whatever its case or folder', async () => {
+    await mkdir(join(dir, 'notes'))
+    for (const name of ['secrets.md', 'credentials.md', 'Passwords.md', 'passwd.md', 'API_KEY.md', 'apikey.md', 'api-key.md', 'private-key.md', 'tokens.md'])
+      await writeFile(join(dir, name), 'the worker\n')
+    await writeFile(join(dir, 'notes', 'Credentials.md'), 'the worker\n')
+    await writeFile(join(dir, 'README.md'), 'the worker starts here\n')
+    expect(await refsFor()).toEqual(['README.md'])
+  })
+
+  it('outside a work tree, or when git fails, the root .gitignore decides; only a failure is logged', async () => {
+    await writeFile(join(dir, '.gitignore'), 'skip.md\n')
+    await writeFile(join(dir, 'skip.md'), 'the worker\n')
+    await writeFile(join(dir, 'README.md'), 'the worker starts here\n')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // Not a repository (a real git, in a temp folder outside one): no log.
+      expect(await refsWithGit()).toEqual(['README.md'])
+      expect(warn).not.toHaveBeenCalled()
+      // git itself failing (missing, timed out): logged, and the root .gitignore still applies.
+      expect(await refsWithGit(() => Promise.reject(Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' })))).toEqual(['README.md'])
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(String(warn.mock.calls[0][0])).toContain('ENOENT')
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
