@@ -74,15 +74,15 @@ describe('scrubText — absolute paths outside home (privacy audit B6)', () => {
     ['D:\\Users\\jdoe\\x', '<home>\\x'],
     ['copy \\\\fileserver\\home$\\jdoe\\notes.txt', 'copy <path>\\notes.txt'],
     ['"\\\\\\\\corp-nas\\\\share\\\\x.txt"', '"<path>\\\\x.txt"'],
-    ['\\\\wsl$\\Ubuntu\\home\\jdoe\\x', '<path>\\x'],
+    ['\\\\wsl$\\Ubuntu\\home\\jdoe\\x', '<path>'],
     ["ENOENT: open '/srv/jdoe/data/x.json'", "ENOENT: open '<path>/x.json'"],
-    ['/media/jdoe/USB/x', '<path>/x'],
-    ['/run/media/jdoe/disk/x', '<path>/x'],
-    ['/Volumes/Jane Doe Drive/x', '<path>/x'],
-    ['/var/home/jdoe/x', '<path>/x'],
-    ['/root/.config/x', '<path>/x'],
-    ['/mnt/d/acme/x', '<path>/x'],
-    ['cwd:/opt2/acme/x', 'cwd:<path>/x'],
+    ['/media/jdoe/USB/x', '<path>'],
+    ['/run/media/jdoe/disk/x', '<path>'],
+    ['/Volumes/Jane Doe Drive/x', '<path>'],
+    ['/var/home/jdoe/x', '<path>'],
+    ['/root/.config/x', '<path>'],
+    ['/mnt/d/acme/x', '<path>'],
+    ['cwd:/opt2/acme/x', 'cwd:<path>'],
     ['file:///srv/acme/x.html', '<path>/x.html'],
   ]
   for (const [input, expected] of cases) {
@@ -98,8 +98,11 @@ describe('scrubText — absolute paths outside home (privacy audit B6)', () => {
       'C:\\Program Files (x86)\\x\\y.dll',
       'C:\\ProgramData\\x\\y',
       '/usr/lib/x.so',
-      '/tmp/x/y',
-      '/private/var/folders/ab/T/x.zip',
+      '/tmp',
+      '/var/log/syslog',
+      '/var/lib/x/y.db',
+      '/private/etc/hosts',
+      'C:\\Windows\\Temp',
       '/Applications/Termpolis.app/Contents/x',
       '/opt/homebrew/bin/x',
       '/dev/null',
@@ -125,12 +128,94 @@ describe('scrubText — absolute paths outside home (privacy audit B6)', () => {
     expect(scrubText('C:\\Users\\jdoe\\AppData\\Local\\x')).toBe('<home>\\AppData\\Local\\x')
     expect(scrubText('{"p":"C:\\\\Users\\\\jdoe\\\\AppData\\\\Local\\\\x"}')).toBe('{"p":"<home>\\\\AppData\\\\Local\\\\x"}')
     expect(scrubText('/home/jdoe/a/b')).toBe('<home>/a/b')
-    expect(scrubText('copy D:\\a\\b to /srv/c/d and \\\\nas\\s\\e')).toBe('copy <path>\\b to <path>/d and <path>\\e')
+    expect(scrubText('copy D:\\a\\b to /srv/c/d and \\\\nas\\s\\e')).toBe('copy <path> to <path> and <path>')
     expect(PATH_TOKEN).toBe('<path>')
   })
 
   it('a stack frame outside the app keeps only its file name', () => {
     expect(toAppPath('D:\\tools\\node\\lib\\x.js', makeScrubber())).toBe('<path>\\x.js')
+  })
+})
+
+describe('scrubText — the last part of a path, and the shapes B6 missed (privacy audit B6, review)', () => {
+  // The last part goes too unless it is a file name (it has an extension); what follows the path stays.
+  const cases: Array<[string, string]> = [
+    ['C:\\clients\\acme', '<path>'],
+    ['/srv/acme-client', '<path>'],
+    ['\\\\fileserver\\share', '<path>'],
+    ["open 'C:\\clients\\Jane Doe'", "open '<path>'"],
+    ['EPERM C:\\clients\\acme is locked', 'EPERM <path> is locked'],
+    ['(C:\\clients\\acme)', '(<path>)'],
+    ['C:\\clients\\[acme]', '<path>'],
+    ["'C:\\clients\\Jane [Doe]', x", "'<path>', x"],
+    ["'C:\\a\\b' and 'c'", "'<path>' and 'c'"],
+    ['at (C:\\clients\\{x}\\v(2))', 'at (<path>)'],
+    ['missing C:\\clients\\acme.', 'missing <path>.'],
+    ['at C:\\clients\\acme\\b.js, line 3', 'at <path>\\b.js, line 3'],
+    // A folder name may hold a comma, equals sign, bracket or brace.
+    ['C:\\clients\\Smith, John\\proj\\f.js', '<path>\\f.js'],
+    ['C:\\work\\[client]\\x', '<path>'],
+    ['C:\\work\\{0F3A-11}\\a=b\\x.log', '<path>\\x.log'],
+    // ...and a semicolon, except where another path follows it.
+    ['PATH=C:\\a\\b;D:\\c\\d', 'PATH=<path>;<path>'],
+    ['C:\\work\\acme;old\\x.log', '<path>\\x.log'],
+    // Long-path and forward-slash UNC.
+    ['\\\\?\\UNC\\server\\share\\x', '<path>'],
+    ['\\\\?\\UNC\\server\\share\\x.txt', '<path>\\x.txt'],
+    ['\\\\?\\C:\\clients\\acme', '\\\\?\\<path>'],
+    ['//server/share/dir/x.txt', '<path>/x.txt'],
+    // Temp folders: the system one, the user's, and macOS's per-user one.
+    ['C:\\Windows\\Temp\\acme-setup\\x.log', '<path>\\x.log'],
+    ['C:\\Users\\jdoe\\AppData\\Local\\Temp\\acme\\x.log', '<home>\\AppData\\Local\\Temp\\<path>\\x.log'],
+    ['C:\\Users\\jdoe\\AppData\\Local\\Temp\\acme', '<home>\\AppData\\Local\\Temp\\<path>'],
+    ['%TEMP%\\acme\\x.log', '%TEMP%\\<path>\\x.log'],
+    ['/var/folders/ab/cd/T/acme/x.zip', '<path>/x.zip'],
+    ['/private/var/folders/ab/T/acme', '<path>'],
+    ['/var/tmp/acme/x', '<path>'],
+    ['/tmp/acme/x.sock', '<path>/x.sock'],
+    ['/tmp/x/y', '<path>'],
+  ]
+  for (const [input, expected] of cases) {
+    it(`scrubs ${JSON.stringify(input)}`, () => {
+      expect(scrubText(input)).toBe(expected)
+    })
+  }
+
+  it('leaves a file straight inside the user temp folder, and the path of a URL, alone', () => {
+    for (const keep of [
+      'C:\\Users\\jdoe\\AppData\\Local\\Temp\\x.log',
+      '%TMP%\\x.log',
+      'GET https://api.example.com/v1/users/123',
+      'http://localhost:8080/a/b',
+      'http://[::1]:3000/a/b',
+    ]) {
+      expect(scrubText(keep).replace('C:\\Users\\jdoe', '<home>')).toBe(keep.replace('C:\\Users\\jdoe', '<home>'))
+    }
+  })
+
+  it('stays linear: 200k characters of the shapes that make a regex backtrack take well under the bound', () => {
+    const n = 100_000
+    const inputs = [
+      `C:\\${'a '.repeat(n)}`,
+      `/${'a'.repeat(2 * n)}`,
+      '/a a'.repeat(n / 2),
+      ' /a'.repeat(n / 2),
+      `\\\\${'a\\'.repeat(n)}`,
+      `C:${'\\a'.repeat(n)}`,
+      `C:\\a\\${';'.repeat(2 * n)}`,
+      `/x/y${')'.repeat(2 * n)}`,
+      '//a'.repeat(n / 2),
+      `'C:\\a\\${'b '.repeat(n)}`,
+      `%TEMP%${'\\a'.repeat(n)}`,
+      'C:\\a;'.repeat(n / 3),
+      `'C:\\x\\a b${']'.repeat(2 * n)}c`,
+      `C:\\x\\${'a '.repeat(n)}'`,
+    ]
+    for (const input of inputs) {
+      const started = performance.now()
+      scrubText(input)
+      expect(performance.now() - started).toBeLessThan(2000)
+    }
   })
 })
 
@@ -144,8 +229,8 @@ describe('scrubText — main-process home directory and user name', () => {
 
   it('never takes the prefix of a longer name', () => {
     // Not <home>x\\y: the home stopped short, and the folders went as any path outside home's do.
-    expect(scrubText('D:\\Profiles\\jdoex\\y', { homeDir: 'D:\\Profiles\\jdoe' })).toBe('<path>\\y')
-    expect(scrubText('/tmp/jdoex/y', { homeDir: '/tmp/jdoe' })).toBe('/tmp/jdoex/y')
+    expect(scrubText('D:\\Profiles\\jdoex\\y', { homeDir: 'D:\\Profiles\\jdoe' })).toBe('<path>')
+    expect(scrubText('/opt/jdoex/y', { homeDir: '/opt/jdoe' })).toBe('/opt/jdoex/y')
   })
 
   it('keeps the scheme slashes of a file URL to a POSIX home', () => {
@@ -161,15 +246,15 @@ describe('scrubText — main-process home directory and user name', () => {
 
   it('replaces the user name only as a path segment', () => {
     const opts = { userName: 'jdoe' }
-    expect(scrubText('/tmp/jdoe/x', opts)).toBe('/tmp/<user>/x')
+    expect(scrubText('/opt/jdoe/x', opts)).toBe('/opt/<user>/x')
     expect(scrubText('E:\\JDOE', opts)).toBe('E:\\<user>')
-    expect(scrubText('E:\\share\\jdoe\\x', opts)).toBe('<path>\\x')
+    expect(scrubText('E:\\share\\jdoe\\x', opts)).toBe('<path>')
     expect(scrubText('hello jdoe /x', opts)).toBe('hello jdoe /x')
-    expect(scrubText('/tmp/jdoe2/x', opts)).toBe('/tmp/jdoe2/x')
+    expect(scrubText('/opt/jdoe2/x', opts)).toBe('/opt/jdoe2/x')
   })
 
   it('ignores a one-letter user name', () => {
-    expect(scrubText('/tmp/j/x', { userName: 'j' })).toBe('/tmp/j/x')
+    expect(scrubText('/opt/j/x', { userName: 'j' })).toBe('/opt/j/x')
   })
 })
 
@@ -299,10 +384,10 @@ describe('scrubEvent', () => {
 
   it('applies the main-process home and user name', () => {
     const e = scrubEvent(
-      { message: 'D:\\Profiles\\jdoe\\x and /tmp/jdoe/y and /srv/jdoe/z' },
+      { message: 'D:\\Profiles\\jdoe\\x and /opt/jdoe/y and /srv/jdoe/z' },
       { homeDir: 'D:\\Profiles\\jdoe', userName: 'jdoe' },
     )
-    expect(e.message).toBe('<home>\\x and /tmp/<user>/y and <path>/z')
+    expect(e.message).toBe('<home>\\x and /opt/<user>/y and <path>')
   })
 
   it('survives cycles, shared references and very deep nesting', () => {
