@@ -7,7 +7,7 @@ import { promises as fsp } from 'node:fs'
 import type { Evidence } from '../../shared/world/types'
 import { redactKeepingLines, scanText } from '../secretScan'
 import { matchSensitiveFile } from '../sensitivePaths'
-import { readRootIgnore, type IgnoreMatcher } from './rootIgnore'
+import { readGitIgnore, readRootIgnore, type IgnoreMatcher } from './rootIgnore'
 
 export const MAX_COMMITS = 5
 export const MAX_DOC_HITS = 3
@@ -26,6 +26,9 @@ const MIN_NAME = 4
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'out', 'dist', 'build', 'coverage', 'release', '.next', '.cache', '.venv', 'vendor'])
 const GENERIC = new Set(['index', 'main', 'utils', 'types', 'test', 'tests', 'readme'])
+/** A doc whose path names what it may hold is never read, whatever its extension or case (privacy audit B2): secrets.md,
+ *  notes/credentials.md, API_KEY.md, a folder named tokens. Wider than matchSensitiveFile, which names key and env files. */
+export const SENSITIVE_DOC_NAME = /secret|credential|passw(?:or)?d|api[-_]?key|private[-_]?key|token/i
 
 export interface DirEntry { name: string; dir: boolean }
 export interface MemoryHit { id: string; text: string }
@@ -40,7 +43,8 @@ export interface LabelContextDeps {
   readDir?: (dir: string) => Promise<DirEntry[]>
   /** The first `maxBytes` of a file, or null. Default: fs.promises. */
   readHead?: (file: string, maxBytes: number) => Promise<string | null>
-  /** The matcher for the project's own .gitignore, or undefined when it has none. Default: readRootIgnore (the walk's own). */
+  /** What the docs scan leaves out, or undefined for nothing. Default: what git ignores, inside a work tree (readGitIgnore:
+   *  nested .gitignore files, info/exclude, global excludes), else the root .gitignore (readRootIgnore, the walk's own). */
   readIgnore?: (root: string) => Promise<IgnoreMatcher | undefined>
   now?: () => number
   timeoutMs?: number
@@ -106,7 +110,7 @@ export function codeNameOf(members: string[]): string {
 export function createLabelContext(deps: LabelContextDeps): (root: string, members: string[]) => Promise<Evidence[]> {
   const readDir = deps.readDir ?? fsReadDir
   const readHead = deps.readHead ?? fsReadHead
-  const readIgnore = deps.readIgnore ?? readRootIgnore
+  const readIgnore = deps.readIgnore ?? (async (root: string) => (await readGitIgnore(deps.git, root)) ?? readRootIgnore(root))
   const now = deps.now ?? Date.now
   const timeoutMs = deps.timeoutMs ?? CONTEXT_TIMEOUT_MS
   const docCache = new Map<string, { at: number; docs: Promise<Doc[]> }>()
@@ -115,7 +119,7 @@ export function createLabelContext(deps: LabelContextDeps): (root: string, membe
     const docs: Doc[] = []
     const queue = ['']
     let visited = 0
-    // What the project's .gitignore names is not read: the docs scan walks the folder itself, not git's file list.
+    // What git ignores is not read (privacy audit B2): the docs scan walks the folder itself, not git's file list.
     const ignored = await readIgnore(root).catch(() => undefined)
     while (queue.length > 0 && docs.length < MAX_DOC_FILES && visited < MAX_SCAN_DIRS) {
       const rel = queue.shift() as string
@@ -133,7 +137,7 @@ export function createLabelContext(deps: LabelContextDeps): (root: string, membe
           if (!SKIP_DIRS.has(e.name) && !ignored?.(path, true)) queue.push(path)
         } else if (e.name.endsWith('.md') && docs.length < MAX_DOC_FILES) {
           // Never read an ignored file, nor one the sensitive-file list names (.env.md, a file under .ssh/), ignored or not.
-          if (ignored?.(path, false) || matchSensitiveFile(`${root}/${path}`)) continue
+          if (ignored?.(path, false) || SENSITIVE_DOC_NAME.test(path) || matchSensitiveFile(`${root}/${path}`)) continue
           const text = await readHead(`${root}/${path}`, MAX_DOC_BYTES)
           if (text !== null) docs.push({ path, lines: docLinesOf(text) })
         }

@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { foldsCaseAt, parseRootIgnore, readRootIgnore } from '../../src/main/world/rootIgnore'
+import { foldsCaseAt, parseRootIgnore, readGitIgnore, readRootIgnore } from '../../src/main/world/rootIgnore'
 
 describe('rootIgnore: the plain patterns of a walked folder\'s own .gitignore', () => {
   it('a name or glob with no slash matches at any depth, files and folders alike', () => {
@@ -84,14 +84,53 @@ describe('rootIgnore: the plain patterns of a walked folder\'s own .gitignore', 
     expect(parseRootIgnore('!\n')('a', false)).toBe(false)
   })
 
-  it('leaves out what it does not support: character classes, escapes, empty parts', () => {
-    const ig = parseRootIgnore('a//b\n[ab].js\n\\#lit.py\n\\!bang.ts\n')
-    expect(ig('a/b', true)).toBe(false)
-    expect(ig('a.js', false)).toBe(false)
-    expect(ig('#lit.py', false)).toBe(false)
-    expect(ig('!bang.ts', false)).toBe(false)
+  it('leaves out a pattern with an empty part', () => {
+    expect(parseRootIgnore('a//b\n')('a/b', true)).toBe(false)
     // Regex characters in a name are literal.
     expect(parseRootIgnore('a+b.(x)\n')('a+b.(x)', false)).toBe(true)
+  })
+
+  it('reads character classes and backslash escapes as git does, never dropping the line (privacy audit B2)', () => {
+    const ig = parseRootIgnore('[ab].js\n\\#lit.py\n\\!bang.ts\nkey[0-9].pem\nv[!x].md\nw[^x].md\nn[[:digit:]].log\n[]]z\nq[\\]]r\nsp\\ \nd[a-].txt\n')
+    expect(ig('a.js', false)).toBe(true)
+    expect(ig('src/b.js', false)).toBe(true)
+    expect(ig('c.js', false)).toBe(false)
+    expect(ig('#lit.py', false)).toBe(true)
+    expect(ig('!bang.ts', false)).toBe(true)
+    expect(ig('key7.pem', false)).toBe(true)
+    expect(ig('keyx.pem', false)).toBe(false)
+    expect(ig('va.md', false)).toBe(true)
+    expect(ig('vx.md', false)).toBe(false)
+    expect(ig('wa.md', false)).toBe(true)
+    expect(ig('wx.md', false)).toBe(false)
+    expect(ig('n5.log', false)).toBe(true)
+    expect(ig('nx.log', false)).toBe(false)
+    expect(ig(']z', false)).toBe(true)
+    expect(ig('q]r', false)).toBe(true)
+    // An escaped trailing space stays part of the name; an unescaped one is trimmed.
+    expect(ig('sp ', false)).toBe(true)
+    expect(ig('sp', false)).toBe(false)
+    expect(ig('d-.txt', false)).toBe(true)
+    expect(ig('da.txt', false)).toBe(true)
+    // A range whose end is escaped.
+    expect(parseRootIgnore('u[a-\\c].x\n')('ub.x', false)).toBe(true)
+    expect(parseRootIgnore('u[a-\\c].x\n')('ud.x', false)).toBe(false)
+    // A class never matches the folder separator, negated or not.
+    expect(parseRootIgnore('/a[/]b\n/a[!x]b\n/a[[:punct:]]b\n')('a/b', false)).toBe(false)
+    // Case follows foldCase, as for any other pattern.
+    expect(parseRootIgnore('[a-c].md\n', { foldCase: true })('B.md', false)).toBe(true)
+    expect(parseRootIgnore('[a-c].md\n')('B.md', false)).toBe(false)
+  })
+
+  it('a bracket git could not read fails closed: it matches any run within its part (privacy audit B2)', () => {
+    for (const line of ['secret[s', 'secret[[:nope:]]', 'secret[\\', 'secret[a-\\']) {
+      const ig = parseRootIgnore(`${line}\n`)
+      expect(ig('secrets', true), line).toBe(true)
+      expect(ig('secret', false), line).toBe(true)
+      expect(ig('other', false), line).toBe(false)
+    }
+    // A lone trailing backslash is kept as a literal (no file name holds one on Windows; elsewhere it is exact).
+    expect(parseRootIgnore('x\\\n')('x\\', false)).toBe(true)
   })
 
   it('an empty file ignores nothing', () => {
@@ -185,6 +224,58 @@ describe('rootIgnore: the plain patterns of a walked folder\'s own .gitignore', 
       expect((await readRootIgnore(dir, { fileId: same }))?.('dist', true)).toBe(true)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('readGitIgnore: what git itself ignores (privacy audit B2)', () => {
+  const ls = (out: string) => async (args: string[]) => (args[0] === 'rev-parse' ? 'true\n' : out)
+  it('an ignored folder covers everything under it; an ignored file only itself; a tracked or unlisted path is not ignored', async () => {
+    const ig = await readGitIgnore(ls('build/\0a/b/\0a/gen.md\0odd name\nx.md\0'), '/r', () => {})
+    expect(ig).not.toBeNull()
+    expect(ig!('build', true)).toBe(true)
+    expect(ig!('build/x/y.md', false)).toBe(true)
+    expect(ig!('a/b', true)).toBe(true)
+    expect(ig!('a/b/c.md', false)).toBe(true)
+    expect(ig!('a/gen.md', false)).toBe(true)
+    expect(ig!('odd name\nx.md', false)).toBe(true)
+    expect(ig!('a', true)).toBe(false)
+    expect(ig!('a/ok.md', false)).toBe(false)
+    expect(ig!('build', false)).toBe(false)
+    expect(ig!('a/gen.md', true)).toBe(false)
+    expect(ig!('/x', false)).toBe(false)
+  })
+  it('asks git with argv only: rev-parse, then ls-files of ignored untracked paths, -z', async () => {
+    const calls: string[][] = []
+    await readGitIgnore(async (args, cwd) => { calls.push([cwd, ...args]); return args[0] === 'rev-parse' ? 'true' : '' }, '/r', () => {})
+    expect(calls).toEqual([
+      ['/r', 'rev-parse', '--is-inside-work-tree'],
+      ['/r', 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']
+    ])
+  })
+  it('null, unlogged, outside a work tree (not a repository, or inside .git)', async () => {
+    const log = vi.fn()
+    const notRepo = Object.assign(new Error('Command failed: git rev-parse'), { stderr: 'fatal: not a git repository (or any of the parent directories): .git' })
+    expect(await readGitIgnore(() => Promise.reject(notRepo), '/r', log)).toBeNull()
+    expect(await readGitIgnore(async () => 'false\n', '/r', log)).toBeNull()
+    expect(log).not.toHaveBeenCalled()
+  })
+  it('null, and logged, when git fails: missing, or ls-files refused', async () => {
+    const log = vi.fn()
+    expect(await readGitIgnore(() => Promise.reject(new Error('spawn git ENOENT')), '/r', log)).toBeNull()
+    expect(await readGitIgnore(() => Promise.reject('plain'), '/r', log)).toBeNull()
+    expect(await readGitIgnore(() => Promise.reject(null), '/r', log)).toBeNull()
+    expect(await readGitIgnore(async (args) => { if (args[0] === 'rev-parse') return 'true'; throw new Error('maxBuffer exceeded') }, '/r', log)).toBeNull()
+    expect(log).toHaveBeenCalledTimes(4)
+    expect(String(log.mock.calls[3][0])).toContain('maxBuffer exceeded')
+  })
+  it('logs with console.warn by default', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await readGitIgnore(() => Promise.reject(new Error('timeout')), '/r')).toBeNull()
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
     }
   })
 })
