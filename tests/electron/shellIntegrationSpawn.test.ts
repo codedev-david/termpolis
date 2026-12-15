@@ -61,13 +61,31 @@ function skipReason(shell: string, path: string | null): string | null {
   return null
 }
 
-/** A shell on a real pty, with what it printed so far; answers fish's terminal query so it never waits on one. */
+/** fish's own "man-page completions are already generated" state: its first prompt runs `fish_update_completions` unless this folder
+ *  exists, which starts a detached python job over every man page that outlives the shell. These tests do not exercise it, and every
+ *  one has a fresh HOME, so each spawn would leave one such job loading the runner. */
+function markFishCompletionsGenerated(env: Record<string, string>): void {
+  const cache = env.XDG_CACHE_HOME || (env.HOME ? join(env.HOME, '.cache') : '')
+  if (cache) mkdirSync(join(cache, 'fish', 'generated_completions'), { recursive: true })
+}
+
+/** A shell on a real pty, with what it printed so far; answers each of fish's terminal queries, whole or cut across reads, once, so it never waits on one. */
 function start(file: string, args: string[], env: Record<string, string>, cwd: string, size = { cols: 200, rows: 50 }): { out: () => string; write: (s: string) => void; kill: () => void } {
+  if (/(^|[\\/])fish(\.exe)?$/.test(file)) markFishCompletionsGenerated(env)
   const p = pty!.spawn(file, args, { name: 'xterm-256color', ...size, cwd, env })
   let out = ''
+  // fish blocks its first and every later prompt on the reply to its Primary Device Attributes query (10 s, then it gives up),
+  // so a query the pty cut across two reads must still be answered, once: scan from just before the new text, past what was answered.
+  let answeredTo = 0
   p.onData((d) => {
+    const before = out.length
     out += d
-    if (d.includes('\x1b[c') || d.includes('\x1b[0c')) p.write('\x1b[?62;22c')
+    const re = /\x1b\[0?c/g
+    re.lastIndex = Math.max(answeredTo, before - 3)
+    for (let m = re.exec(out); m; m = re.exec(out)) {
+      answeredTo = m.index + m[0].length
+      p.write('\x1b[?62;22c')
+    }
   })
   return { out: () => out, write: (s) => p.write(s), kill: () => { try { p.kill() } catch { /* already gone */ } } }
 }
