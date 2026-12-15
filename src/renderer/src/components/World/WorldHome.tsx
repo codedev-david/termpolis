@@ -170,9 +170,9 @@ export function WorldHome({ entries, projectCwd, onOpen, onChanged, now, escRef,
 
   const remove = (key: string): void => run(async () => {
     const res = await window.termpolis.worldRemoveSource(key)
-    if (!res.success) return res.error
+    // Reloaded either way: a world whose stored data was not all deleted has still left the list (privacy audit B3).
     onChanged()
-    return null
+    return res.success ? null : res.error
   })
 
   const choices: { label: string; hint: string; icon: string; onClick: () => void; disabled?: boolean }[] = [

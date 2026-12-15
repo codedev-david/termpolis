@@ -183,7 +183,17 @@ describe('WorldHome', () => {
     const props = home()
     fireEvent.click(screen.getByRole('button', { name: 'Remove gone' }))
     expect(await screen.findByRole('alert')).toHaveTextContent("couldn't update its list")
-    expect(props.onChanged).not.toHaveBeenCalled()
+    // The list is read again either way: it shows what main holds now.
+    expect(props.onChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('a Remove whose stored data was not all deleted says so, and the list is read again (privacy audit B3)', async () => {
+    const msg = 'Removed from the list, but some of what Lumopolis stored for it could not be deleted. could not delete C:/data/world/x (EBUSY)'
+    bridge({ worldRemoveSource: vi.fn(async () => fail(msg)) })
+    const props = home()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove gone' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be deleted')
+    expect(props.onChanged).toHaveBeenCalledTimes(1)
   })
 
   it('opens a recent world: a design by key, any other by its folder', () => {

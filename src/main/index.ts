@@ -3308,7 +3308,7 @@ registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
   homeDir: homedir(),
   userDataDir: worldUserData,
   // Privacy audit B3: removing a world deletes its map, notes and clone or design, only inside userData/world.
-  forget: (key, source) => forgetWorldData(worldUserData, key, source),
+  forget: (key, source, remaining) => forgetWorldData(worldUserData, key, source, remaining),
 })
 // Lumopolis export (world/exportIpc.ts): the renderer names a world; main loads it without a background refresh,
 // asks where to save (Documents by default; in a test run TERMPOLIS_TEST_WORLD_SAVE_FILE can answer instead) and
