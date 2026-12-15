@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   HOME_TOKEN,
+  PATH_TOKEN,
   USER_TOKEN,
   makeScrubber,
   scrubText,
@@ -45,7 +46,6 @@ describe('scrubText — every user-path form, any case', () => {
     expect(scrubText('xC:\\Users\\y')).toBe('xC:\\Users\\y')
     expect(scrubText('https://example.com/home/page')).toBe('https://example.com/home/page')
     expect(scrubText('/usr/local/bin')).toBe('/usr/local/bin')
-    expect(scrubText('D:\\Projects\\x')).toBe('D:\\Projects\\x')
   })
 
   it('returns text with no separator untouched, and tolerates non-strings', () => {
@@ -60,6 +60,80 @@ describe('scrubText — every user-path form, any case', () => {
   })
 })
 
+describe('scrubText — absolute paths outside home (privacy audit B6)', () => {
+  // Outside home there is no telling which folder names the person (C:\work\jdoe, a client's
+  // name, a share on the company's server), so every folder of the path goes; the file name stays.
+  const cases: Array<[string, string]> = [
+    ['EPERM D:\\Projects\\x.ts', 'EPERM <path>\\x.ts'],
+    ['open C:\\work\\jdoe\\acme-client\\a.ts', 'open <path>\\a.ts'],
+    ['at fn (E:\\My Work\\Acme (old)\\b.js:1:2)', 'at fn (<path>\\b.js:1:2)'],
+    ['{"p":"D:\\\\jdoe\\\\x.json"}', '{"p":"<path>\\\\x.json"}'],
+    ['at D:/repos/jdoe/a.ts', 'at <path>/a.ts'],
+    ['at /D:/repos/jdoe/a.ts', 'at <path>/a.ts'],
+    ['file:///D:/repos/jdoe/index.html', '<path>/index.html'],
+    ['D:\\Users\\jdoe\\x', '<home>\\x'],
+    ['copy \\\\fileserver\\home$\\jdoe\\notes.txt', 'copy <path>\\notes.txt'],
+    ['"\\\\\\\\corp-nas\\\\share\\\\x.txt"', '"<path>\\\\x.txt"'],
+    ['\\\\wsl$\\Ubuntu\\home\\jdoe\\x', '<path>\\x'],
+    ["ENOENT: open '/srv/jdoe/data/x.json'", "ENOENT: open '<path>/x.json'"],
+    ['/media/jdoe/USB/x', '<path>/x'],
+    ['/run/media/jdoe/disk/x', '<path>/x'],
+    ['/Volumes/Jane Doe Drive/x', '<path>/x'],
+    ['/var/home/jdoe/x', '<path>/x'],
+    ['/root/.config/x', '<path>/x'],
+    ['/mnt/d/acme/x', '<path>/x'],
+    ['cwd:/opt2/acme/x', 'cwd:<path>/x'],
+    ['file:///srv/acme/x.html', '<path>/x.html'],
+  ]
+  for (const [input, expected] of cases) {
+    it(`scrubs ${JSON.stringify(input)}`, () => {
+      expect(scrubText(input)).toBe(expected)
+    })
+  }
+
+  it('leaves system folders, URLs, app paths, relative paths and single-name paths alone', () => {
+    for (const keep of [
+      'C:\\Windows\\System32\\x.dll',
+      'C:\\Program Files\\Termpolis\\x.exe',
+      'C:\\Program Files (x86)\\x\\y.dll',
+      'C:\\ProgramData\\x\\y',
+      '/usr/lib/x.so',
+      '/tmp/x/y',
+      '/private/var/folders/ab/T/x.zip',
+      '/Applications/Termpolis.app/Contents/x',
+      '/opt/homebrew/bin/x',
+      '/dev/null',
+      'https://example.com/a/b/c',
+      'app:///out/main/index.js',
+      'webpack-internal:///./src/a/b.ts',
+      'src/main/a/b.ts',
+      './a/b/c',
+      '../a/b/c',
+      '~/a/b/c',
+      'E:\\x',
+      '/b',
+      'and/or w/o TCP/IP',
+      'line1\\\\nline2\\\\nline3',
+      '\\\\.\\pipe\\termpolis\\x',
+      '\\\\?\\pipe',
+    ]) {
+      expect(scrubText(keep)).toBe(keep)
+    }
+  })
+
+  it('never scrubs what home already replaced, and scrubs every path in a line', () => {
+    expect(scrubText('C:\\Users\\jdoe\\AppData\\Local\\x')).toBe('<home>\\AppData\\Local\\x')
+    expect(scrubText('{"p":"C:\\\\Users\\\\jdoe\\\\AppData\\\\Local\\\\x"}')).toBe('{"p":"<home>\\\\AppData\\\\Local\\\\x"}')
+    expect(scrubText('/home/jdoe/a/b')).toBe('<home>/a/b')
+    expect(scrubText('copy D:\\a\\b to /srv/c/d and \\\\nas\\s\\e')).toBe('copy <path>\\b to <path>/d and <path>\\e')
+    expect(PATH_TOKEN).toBe('<path>')
+  })
+
+  it('a stack frame outside the app keeps only its file name', () => {
+    expect(toAppPath('D:\\tools\\node\\lib\\x.js', makeScrubber())).toBe('<path>\\x.js')
+  })
+})
+
 describe('scrubText — main-process home directory and user name', () => {
   it('replaces a literal home the shapes miss, in either separator and any case', () => {
     const opts = { homeDir: 'D:\\Profiles\\jdoe\\' }
@@ -69,7 +143,9 @@ describe('scrubText — main-process home directory and user name', () => {
   })
 
   it('never takes the prefix of a longer name', () => {
-    expect(scrubText('D:\\Profiles\\jdoex\\y', { homeDir: 'D:\\Profiles\\jdoe' })).toBe('D:\\Profiles\\jdoex\\y')
+    // Not <home>x\\y: the home stopped short, and the folders went as any path outside home's do.
+    expect(scrubText('D:\\Profiles\\jdoex\\y', { homeDir: 'D:\\Profiles\\jdoe' })).toBe('<path>\\y')
+    expect(scrubText('/tmp/jdoex/y', { homeDir: '/tmp/jdoe' })).toBe('/tmp/jdoex/y')
   })
 
   it('keeps the scheme slashes of a file URL to a POSIX home', () => {
@@ -79,7 +155,7 @@ describe('scrubText — main-process home directory and user name', () => {
   })
 
   it('ignores a home too short to be real', () => {
-    expect(scrubText('/x/y', { homeDir: '/' })).toBe('/x/y')
+    expect(scrubText('/usr/y', { homeDir: '/' })).toBe('/usr/y')
     expect(scrubText('C:\\x', { homeDir: 'C:\\' })).toBe('C:\\x')
   })
 
@@ -87,12 +163,13 @@ describe('scrubText — main-process home directory and user name', () => {
     const opts = { userName: 'jdoe' }
     expect(scrubText('/tmp/jdoe/x', opts)).toBe('/tmp/<user>/x')
     expect(scrubText('E:\\JDOE', opts)).toBe('E:\\<user>')
+    expect(scrubText('E:\\share\\jdoe\\x', opts)).toBe('<path>\\x')
     expect(scrubText('hello jdoe /x', opts)).toBe('hello jdoe /x')
     expect(scrubText('/tmp/jdoe2/x', opts)).toBe('/tmp/jdoe2/x')
   })
 
   it('ignores a one-letter user name', () => {
-    expect(scrubText('/a/j/x', { userName: 'j' })).toBe('/a/j/x')
+    expect(scrubText('/tmp/j/x', { userName: 'j' })).toBe('/tmp/j/x')
   })
 })
 
@@ -222,10 +299,10 @@ describe('scrubEvent', () => {
 
   it('applies the main-process home and user name', () => {
     const e = scrubEvent(
-      { message: 'D:\\Profiles\\jdoe\\x and /srv/jdoe/y' },
+      { message: 'D:\\Profiles\\jdoe\\x and /tmp/jdoe/y and /srv/jdoe/z' },
       { homeDir: 'D:\\Profiles\\jdoe', userName: 'jdoe' },
     )
-    expect(e.message).toBe('<home>\\x and /srv/<user>/y')
+    expect(e.message).toBe('<home>\\x and /tmp/<user>/y and <path>/z')
   })
 
   it('survives cycles, shared references and very deep nesting', () => {
