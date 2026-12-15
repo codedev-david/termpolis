@@ -195,14 +195,15 @@ describe('the context window is disclosed, and the disclosure matches what is re
   it('is in the summary of the privacy policy, with a link to the section, and the policy\'s date moved', () => {
     expect(privacy).toContain('(#a-smaller-claude-code-context-window-opt-in)')
     // The date is read, not matched: it only ever moves forward, and it has moved off v1.54.4's October 14.
-    const m = /Last updated: (\w+) (\d{1,2}), (\d{4}) \(an optional smaller context window for Claude Code/.exec(privacy)
+    const m = /Last updated: (\w+) (\d{1,2}), (\d{4})/.exec(privacy)
     expect(m).not.toBeNull()
     expect(new Date(`${(m as RegExpExecArray)[1]} ${(m as RegExpExecArray)[2]}, ${(m as RegExpExecArray)[3]} 12:00 UTC`).getTime()).toBeGreaterThanOrEqual(Date.UTC(2026, 10, 1))
   })
 
   // The dated line is the summary of what changed in the policy, and each thing v1.55 changed is in it.
   it('names in the dated line each of the things the policy now says that v1.54.4 did not', () => {
-    const line = (privacy.split('\n').find((l) => l.startsWith('Last updated:')) as string)
+    // Since 2.0 the dated log of earlier changes is in "Changes to This Policy", not in the header line.
+    const line = (flat(section(privacy, '## Changes to This Policy')))
     expect(line).toContain('an optional smaller context window for Claude Code reads the env and window keys of your Claude Code settings when a Claude terminal opens')
     expect(line).toContain('the Claude Code compression proxy now shortens a tool result only from 40,000 characters by default and keeps a local comparison of that against the old behavior')
     expect(line).toContain('what it reads of each answer is described')
@@ -334,7 +335,7 @@ describe('the first-sight policy, the holdout and what is kept about them are di
   // less than the code does. It says what the proxy does in the same terms as the bullet, and points nowhere else.
   it('does not say in the third-party paragraph that the proxy only shrinks what is sent, and says what it reads', () => {
     const third = flat(section(privacy, '## Third-Party Services'))
-    expect(third).toContain('apart from the optional Claude Code compression proxy described above, which shrinks what is sent, reads the token counts and tool names of each answer as it streams back (counts only), and forwards the request to Anthropic and nowhere else')
+    expect(third).toContain('Claude Code\'s requests (shortened, and forwarded to Anthropic only; the proxy also reads the token counts and tool names of each answer as it streams back, counts only)')
     for (const [name, text] of [['PRIVACY.md', flat(privacy)], ['the guide', flat(docs)], ['README.md', flat(readFileSync(join(ROOT, 'README.md'), 'utf8'))]] as const) {
       expect(text, name).not.toMatch(/only shrinks/i)
     }

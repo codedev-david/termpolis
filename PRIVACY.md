@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **Termpolis — Secure AI-Assisted Development**
-Last updated: November 9, 2026 (an optional smaller context window for Claude Code reads the env and window keys of your Claude Code settings when a Claude terminal opens; the memory hook also runs on a session's first prompt, around a compaction and before a whole-file read, and sends what it reads only to Termpolis on this computer; the Claude Code compression proxy now shortens a tool result only from 40,000 characters by default and keeps a local comparison of that against the old behavior, and what it reads of each answer is described; the Activity Feed's local event log is described; Linked machines keeps a job history on the computer that runs the jobs, and screens prompts and answers for credentials on both computers; a terminal opened on an account reads that account's profile for its context window and its own routing; once your agents are connected, Termpolis copies Claude Code's saved notes into memory, and the memory brain's record of its own work is described, with a way to clear it; per-message model routing decides on this computer and keeps only vectors of your corrections, never their text; November 10, 2026: Codex terminals Termpolis launches send their requests through the same local proxy so each message's reasoning effort can be picked, and config.toml in Codex's home is read to see whether you chose your own endpoint; November 12, 2026: Linked machines recognises a private key by its decoded bytes, takes credentials out of a refused prompt's first line, and refuses a URL given as a folder; November 18, 2026: a Lumopolis section says what it reads with your GitHub CLI, what it sends to your AI provider, and what it keeps on this computer)
+Last updated: December 15, 2026 (Termpolis 2.0)
 
 ## Overview
 
@@ -13,13 +13,18 @@ to keep your data local.
 
 - Termpolis does **not** run a server that holds your work. The app talks
   directly to whatever tools and services you run inside it (shells, AI
-  agents, git, etc.). The one Termpolis-hosted service that exists is the
-  **pairing relay** used by Termpolis Remote, and it only ever carries
-  end-to-end encrypted frames it cannot read. It is off until you turn Remote
-  on — see [Termpolis Remote and the Pairing
+  agents, git, etc.). The one Termpolis-hosted service is the **pairing
+  relay**, used by Termpolis Remote and by Linked machines. It carries only
+  end-to-end encrypted frames it cannot read and, like any server, it sees the
+  IP address you connect from. It is off until you turn on Remote or Linked
+  machines — see [Termpolis Remote and the Pairing
   Relay](#termpolis-remote-and-the-pairing-relay).
 - Termpolis does **not** collect terminal contents, file contents, command
-  history, file paths, usernames, or any data that would identify you.
+  history or data that identifies you. If you turn on crash reports, a report
+  carries the error and its stack trace. Your home folder and user name are
+  replaced first, and so is any other absolute path (a file name with an
+  extension is kept), but other words an error message quotes can remain.
+  Crash reports are filed as **public** issues in our GitHub repository.
 - **Optional**, opt-in crash reports and anonymous usage statistics go to our
   error-tracking service (Sentry). They are two separate choices, both off
   until you tick them, and either can be turned on or off at any time in
@@ -47,20 +52,36 @@ to keep your data local.
   your machine, but an agent that finds a note passes it to its own provider.
   You can switch it off and remove the copies — see [Claude Code's saved
   notes](#claude-codes-saved-notes).
+- **Automatic fresh session** (**on by default**, Settings → Token Savings):
+  when a Claude Code conversation gets long, Termpolis asks Claude Code, on
+  your account, to read the conversation once more and write a handoff note for
+  a fresh session. That sends the whole conversation to Anthropic again. The
+  note is saved in Termpolis's memory on this computer. See [Automatic fresh
+  session](#automatic-fresh-session).
+- **Voice dictation** (off until you add a Groq key): what you dictate is sent
+  to Groq for transcription.
+- **Lumopolis** describes your code with AI by default: short parts of your
+  code go to your chosen agent's provider. It also reads CI results with your
+  GitHub CLI by default. See [Lumopolis](#lumopolis).
 
 ## Data Stored Locally
 
-Termpolis stores the following data locally on your machine to provide its
-functionality. This data never leaves your computer unless you explicitly
-upload it.
+Termpolis stores the following data on your machine. Termpolis does not upload
+it to any server of its own. Some of it does reach your AI provider when you
+use a feature built for that: memories an agent recalls, the handoff note of an
+automatic fresh session, and the code excerpts Lumopolis describes. Those
+cases are described below.
 
-- Terminal sessions and buffered output (kept in memory + `userData` on disk).
-- Command history (`history.jsonl` in `userData`).
+- Terminal layout, workspaces and keybindings (`userData/session.json`).
+  Terminal output is kept in memory only, and is gone when Termpolis quits.
+- Command history (`userData/history.json`): up to 1,000 commands per
+  terminal, in plain text. A secret typed on a command line is kept there as
+  typed.
 - Shell and agent configuration files (`.bashrc`, `.zshrc`, PowerShell
   profiles, `~/.codex/config.toml`, etc.) that you edit through the Settings
   pane.
-- Saved workspaces, keybindings, prompt templates, AI profiles, agent ratings,
-  pinned context snippets, and swarm memory.
+- Prompt templates, AI profiles, agent ratings, pinned context snippets, and
+  swarm memory.
 - The MCP auth token and port (written to `userData/mcp-token` and
   `userData/mcp-port` with `0600` permissions). While a job another of your
   computers started runs here, that token reaches only the read-only memory
@@ -105,7 +126,8 @@ upload it.
   is not sent anywhere.
 - If you turn on **Termpolis Remote**: this desktop's X25519 identity key
   (`userData/remote-identity-key`, encrypted at rest through the OS keystore —
-  DPAPI on Windows, Keychain on macOS, libsecret on Linux), one record per
+  DPAPI on Windows, Keychain on macOS, libsecret on Linux; on Linux without a
+  keyring it is stored unencrypted, and Settings → Remote says so), one record per
   paired device (`userData/remote-devices.json`: its label, its public key, the
   capabilities you granted it, and when it paired and was last seen), and the
   Remote settings themselves (`userData/remote-settings.json`).
@@ -169,6 +191,37 @@ upload it.
   modified time and a hash of its content, the ids and hashes of the memory
   entries made from it, the working directory each project folder was matched
   to, when the last pass ran and how many secrets it redacted.
+- **Memory** (`userData/swarm-memory.jsonl` and its archive) holds what agents
+  and Termpolis stored, including lessons learned from your agents'
+  conversations, which Termpolis reads every 30 minutes while **Learn from
+  conversations** is on (the default). It is encrypted at rest with
+  AES-256-GCM by default, under a random key protected by the OS keystore
+  (`userData/memory-sync.key`). Where no keystore is available it stays
+  unencrypted, and Settings → Memory & Learning says so. You can turn
+  encryption off, which leaves a marker file (`memory-encryption.optout`). The
+  search index (`memory-hnsw.json`, numbers only), the link graph, the
+  corrections log (including the replacement text you give) and the activity
+  record stay unencrypted.
+- If you connect **voice dictation**: your Groq key (`userData/groq-api-key`),
+  encrypted through the OS keystore where one is available, otherwise
+  unencrypted.
+- A log of every call agents make to Termpolis's MCP server
+  (`userData/mcp-audit.log`): the time, the method, the tool's name, whether
+  it succeeded, a short detail and, for a linked computer, its device id. Never
+  the tool's arguments or result.
+- For the **automatic fresh session**: pending handoff notes
+  (`userData/relay-pending/`), the settings its hidden run uses, and a log
+  (`userData/relay-log.jsonl`) of ids, states and token counts, never the
+  note's text.
+- **Workflow Orchestrator** workflows and run history, in `userData/workflows`
+  and, for a project workflow, in `.termpolis/workflows` and
+  `.termpolis/runs` inside that project folder.
+- **Lumopolis** maps, notes, designs, cloned repositories, the saved answers of
+  its AI and the list of your projects, in `userData/world`; see
+  [Lumopolis](#lumopolis).
+- Smaller app files: update preferences, the model list, the last-session
+  marker used to detect a crash, and the MCP gateway's configuration and audit
+  log.
 
 The `userData` directory lives at:
 
@@ -176,46 +229,63 @@ The `userData` directory lives at:
 - **macOS**: `~/Library/Application Support/termpolis`
 - **Linux**: `~/.config/termpolis`
 
-You can delete that directory at any time to wipe every piece of local state
-Termpolis has kept.
+Deleting that directory removes Termpolis's own state on this computer. A few
+things live elsewhere:
+
+- project workflows in each project's `.termpolis` folder;
+- patch files you exported (`~/.termpolis-patch-*.diff`);
+- a memory sync folder, if you chose one;
+- the entries Termpolis added to your agents' settings (use Disconnect first).
 
 ## Network Requests Termpolis Makes
 
-Termpolis itself only makes network requests for:
+Termpolis itself only makes network requests for the items below:
 
-1. **Auto-updates** — on launch and every four hours, the app checks GitHub
-   Releases for a newer version of Termpolis and, if available, downloads the
-   signed installer in the background. The only data sent in this request is
-   what every HTTPS client sends (user agent, your IP address to GitHub's
-   servers).
+1. **Auto-updates** — about ten seconds after launch and every four hours, the
+   app checks GitHub Releases for a newer version of Termpolis and, if
+   available, downloads the signed installer in the background. The only data
+   sent in this request is what every HTTPS client sends (user agent, your IP
+   address to GitHub's servers). There is no in-app switch; set
+   `TERMPOLIS_SKIP_UPDATER=1` to stop the checks.
 2. **Crash reports** (opt-in only) — if you ticked _Send crash reports_ on the
    tour's last step or in Settings → General → Privacy, a report goes to our
    error-tracking service (Sentry) when something goes wrong: the error with
    its stack trace and the app events just before it, the app version, and
    basic system details (OS, Electron version, CPU, memory, screen size).
    Before it is sent, your home-folder paths become `<home>`, your user name
-   becomes `<user>`, and the machine name, locale, time zone, cookies and URL
-   query strings are removed. A report never includes a memory dump
+   becomes `<user>`, any other absolute path (a drive, a network share, a
+   folder such as `/tmp`, or a `file://` address) becomes
+   `<path>` with its file name kept when it has an extension, and the machine
+   name, locale, time zone, cookies and URL query strings are removed. Paths in
+   the operating system's own folders (`C:\Windows`, Program Files, `/usr`,
+   `/etc`) stay. Only paths are rewritten, so other words an error message
+   quotes stay. A
+   report never includes a memory dump
    (minidump), a screenshot, local variables, the source code around the
-   error, or console output. The same choice covers unclean exits, swarm
+   error, or console output. **A crash report becomes a public issue in our
+   GitHub repository**, so anyone can read what it holds. The same choice covers unclean exits, swarm
    errors, and update failures other than a lost connection, a full disk or a
    read-only install location (one report per kind of failure per version).
    Nothing is sent before you tick it, and nothing saved up is sent after you
    untick it.
 3. **Usage statistics** (opt-in only) — if you ticked _Send anonymous usage
    statistics_, once a day the app sends a one-line "launched" event carrying
-   only the Termpolis version (with the event's timestamp and a random event
-   ID), so we can count active installs. Nothing about you, your files or your
+   the Termpolis version, the platform, whether it is a production build, the
+   reporting library's name and version, a timestamp and a random event ID, so
+   we can count active installs. Nothing about you, your files or your
    terminals. Short app events (for example, that a swarm started) are
    recorded only while this is on, and they leave the machine only inside a
    crash report.
 
-4. **The pairing relay** (only if you turn on Termpolis Remote) — a WebSocket
-   connection to the relay address in Settings, `wss://relay.termpolis.com` by
-   default. Everything sent over it is encrypted end to end between your
-   desktop and your phone; the relay sees an opaque room id, a frame size and a
-   timestamp. Details in the next section. When Remote is off, this connection
-   is never opened.
+4. **The pairing relay** (only while Termpolis Remote or Linked machines is
+   on) — a WebSocket connection to the relay address in Settings,
+   `wss://relay.termpolis.com` by default. Everything sent over it is encrypted
+   end to end between your computers and your phone; the relay sees an opaque
+   room id, whether the caller is the desktop or the device, each frame's size
+   and timing, and the IP address you connect from. It uses the IP address only
+   to limit how often new rooms are opened, and does not store it. The relay
+   runs on Cloudflare Workers. Details in the next section. When both Remote
+   and Linked machines are off, this connection is never opened.
 
 5. **Claude Code's own API requests** (while the compression proxy is on) —
    forwarded to `api.anthropic.com` and nowhere else. See [The Claude Code
@@ -226,15 +296,40 @@ Termpolis itself only makes network requests for:
    (an API key), the endpoints Codex itself uses, and nowhere else. See
    [Codex through the local proxy](#codex-through-the-local-proxy).
 
-7. **Lumopolis** (the 3D map of a project) — reading CI results with your own
-   GitHub CLI, and cloning a repository only when you ask. See
-   [Lumopolis](#lumopolis).
+7. **Lumopolis** (the 3D map of a project) — describing your code with AI (on
+   by default), Ask and Designer, which go to your chosen agent's provider;
+   reading CI results with your GitHub CLI (on by default); cloning a
+   repository when you give it an address, and fetching updates when you
+   reopen one. See [Lumopolis](#lumopolis).
+
+8. **Voice dictation** (only after you add a Groq key in Settings) — the audio
+   you dictate is sent to Groq (`api.groq.com`) for transcription, and the key
+   is checked against Groq when you add it.
+
+9. **Automatic fresh session** (on by default; Settings → Token Savings →
+   Automatic fresh session) — a hidden Claude Code run on your account
+   re-reads the conversation and writes a handoff note. That sends the
+   conversation to Anthropic once more. See [Automatic fresh
+   session](#automatic-fresh-session).
+
+10. **Haiku distiller** (off by default; Settings → Memory & Learning) —
+    session summaries are sent to Anthropic's Haiku model through your Claude
+    Code to write memory lessons.
+
+11. **Second Opinion** (only when you ask for one) — a terminal's recent output
+    is sent to the other agent you pick, and so to its provider.
+
+12. **MCP gateway** (only servers you add) — Termpolis connects to the MCP
+    servers you configure.
+
+13. **Model list refresh** (only when you refresh it) — runs `agy models`,
+    which asks Google for the Antigravity model list.
 
 Tools and AI agents you launch inside Termpolis (Claude Code, Codex, Gemini
 CLI, your own shells) make their own network requests according
-to their own privacy policies. Termpolis does not intercept that traffic, with
-two exceptions you can turn off: the Claude Code compression proxy, and Codex
-terminals while per-message routing covers them.
+to their own privacy policies. Termpolis passes the traffic of two of them
+through a proxy on this computer, and you can turn both off: Claude Code (the
+compression proxy) and Codex terminals while per-message routing covers them.
 
 ### The Claude Code compression proxy
 
@@ -285,7 +380,27 @@ can ask for it back; none of it is sent to Termpolis.
   calls that led to them, and counts none for an answer that did not finish,
   since the client asks again. It keeps counts only, and forwards the answer to
   Claude Code unchanged.
+- **Thinking budget.** If a request asks for a larger thinking budget than the
+  conversation needs, the proxy can lower it. It never raises one.
 
+### Automatic fresh session
+
+**On by default** (Settings → Token Savings → Automatic fresh session; Claude
+Code terminals only, never in a swarm). When a Claude Code session holds about
+120,000 tokens of context, or right after it compacts, Termpolis starts a fresh
+session by itself and carries the work over in a handoff note. To write the
+note, Termpolis starts a hidden Claude Code run on your own account that
+**resumes a copy of that session, so it reads the whole conversation once
+more, and so the whole conversation is sent to Anthropic again**, as a long
+conversation's next turn is. The hidden run has no tools and no MCP servers,
+runs in plan mode with hooks off, and saves no transcript of its own. The note
+(asked to stay under 6,000 characters) is saved in Termpolis's memory on this
+computer and handed to the new session when it starts. Termpolis waits until
+Claude has finished its turn and you have stopped typing, then counts down 10
+seconds in the pane's header; **Not now** stops it and **Go back** returns to
+the old session. A log of ids, states and token counts, never the note's text,
+stays in `userData/relay-log.jsonl`. Untick the setting and nothing of this
+runs.
 
 ### Codex through the local proxy
 
@@ -316,36 +431,108 @@ the session.
 ## Lumopolis
 
 Lumopolis draws a project as a 3D map you can explore and ask questions about.
-What it reads, runs and sends:
+What it reads, runs, sends and keeps:
 
-- **CI results, with your own GitHub CLI (on by default).** To show which parts
-  passed their tests in CI, Lumopolis runs the `gh` command already installed
-  on your computer to read the CI result for the commit you have checked out.
-  `gh` signs in to GitHub with the login it has stored for itself; Termpolis
-  never reads that login. It runs only for a project with a GitHub remote, and
-  only when `gh` is installed. Turn it off with Settings → Lumopolis → **Read
-  CI results with GitHub CLI**, and Lumopolis never runs `gh`.
-- **Describing parts and answering questions send project text to your AI
-  provider.** When Lumopolis describes the parts of the map (Settings →
-  Lumopolis → **Describe parts with AI**, on by default) or answers a question
-  you ask, it sends excerpts of your code, recent commit subjects, lines of
-  the project's documentation and decisions saved in Termpolis memory to the
-  agent you chose in Settings → Lumopolis (Claude Code, Codex or Gemini CLI).
-  That agent sends them to its AI provider on your own account, as it does in
-  a terminal. A design you ask Lumopolis to draft sends your description the
-  same way. Turn describing off and the map still draws, with names taken from
-  the code.
-- **Cloning only when you ask.** Lumopolis contacts a git server only when you
-  give it a repository address to open. It clones that repository into
-  Termpolis's own folder (`userData/world/repos`), with git's hooks and login
-  helpers turned off.
-- **Kept on this computer.** Maps, notes and design drafts are stored in
-  `userData/world`, and saved views (bookmarks) in the app's own local
-  storage. None of them is uploaded.
+- **What it reads.** The map comes from your project's source files. It skips
+  what git ignores (your `.gitignore` files, `.git/info/exclude` and your
+  global excludes), dependency folders and links. It reads the names of
+  environment variables in your code, never their values, and never opens
+  `.env` files to build the map.
+- **Describing parts with AI is on by default.** When Lumopolis describes the
+  parts of the map (Settings → Lumopolis → **Describe parts with AI**), it
+  sends short parts of your code (the start of a file, or a few lines around
+  one spot) to the agent you chose in Settings → Lumopolis (Claude Code, Codex
+  or Gemini CLI), capped at 28,000 characters per request. File paths, the
+  last five commit subjects touching a part, matching lines from the project's
+  Markdown (`.md`) files and up to three saved memory decisions go with them.
+  It uses that agent's cheapest model on your own account, so the agent sends
+  all of it to its AI provider as it does in a terminal, and Claude and Codex
+  requests pass through Termpolis's local compression proxy while that is on.
+  Before any of this is sent or saved, the text is run through the same
+  redactor that memory uses, which replaces keys and tokens it recognises with
+  a `[REDACTED]` marker. That redactor targets high-confidence patterns: a
+  secret in an unusual shape can get through, so **do not rely on it**. The
+  Markdown search skips files and folders git ignores, and any `.md` file whose
+  path names something sensitive (a path containing secret, credential,
+  password, api key, private key or token), whether or not it is ignored.
+  Turn the setting off and nothing of this is sent; the map still draws, with
+  names taken from the code.
+- **Ask** starts the agent in your project folder with read-only tools. It can
+  **open any file in that folder**, not only the parts Termpolis shows it, and
+  what it opens goes to its provider. Your question, the map, a short summary
+  of the conversation and your Termpolis memory for the project go with it.
+- **Designing** sends your description, the current design and a summary of the
+  conversation. It runs in an empty folder and is given no memory.
+- **Test results.** If GitHub CLI is installed and the project has a GitHub
+  remote, Lumopolis runs `gh` to read recent CI results for the commit you have
+  checked out. `gh` signs in to GitHub with the login it has stored for
+  itself; Termpolis never reads that login. This is on by default; turn it off
+  with Settings → Lumopolis → **Read CI results with GitHub CLI** and Lumopolis
+  never runs `gh`. If **Learn from conversations** is on, Lumopolis also reads
+  the end of your recent Claude Code transcripts for the folder to see which
+  tests passed. That text stays on your computer.
+- **Cloned repositories.** Lumopolis contacts a git server when you give it a
+  repository address, **and again each time you reopen a repository you cloned
+  without a pasted token, to fetch updates** (a repository cloned with a pasted
+  token fetches only when you give the token again). It clones into
+  `userData/world/repos` with git's hooks turned off. By default git is given
+  no login. You can choose to use your own computer's git login (its helper may
+  then show its sign-in window when you ask it to), or paste a token for that
+  clone: the token is passed to git for that one run and is never saved,
+  logged or put on a command line. Before it contacts a host that is on a
+  private network (this computer, a home or office network address, a link-local
+  or `.local` name), or one it could not look up in five seconds, Lumopolis asks
+  you first; Cancel is the default, since git would use this computer's login
+  and ssh keys there. A yes lasts for that host until Termpolis quits. The check
+  looks the name up once and cannot see a name that points somewhere else a
+  moment later (DNS rebinding), nor where a proxy configured in git sends the
+  request.
+- **Agents connected to Termpolis** can read the map, including short quotes of
+  your code, through Termpolis's built-in `lumopolis` tools without being
+  asked each time. They obey your deny rules (the gateway's kill switch, deny
+  list and strict mode still apply to them), and what they read goes to their
+  own provider.
+- **What is stored.** Maps (with short quotes of your code), notes, designs,
+  cloned repositories, the list of recent projects (folder paths and repository
+  addresses) and the AI's past answers are saved in `userData/world`. They are
+  not encrypted. The saved answers are removed after 90 days unused.
+  Bookmarks and view choices are kept in the app's local storage. None of it is
+  uploaded by Termpolis.
+- **Removing a project.** **Remove** on a project in the Lumopolis home takes
+  it off the list and deletes what Lumopolis stored for it: its map and
+  stage files, its notes, its clone (a repository you cloned) and a drafted
+  design's folder, unless another project in the list shares them. It never
+  touches a project's own folder. If something could not be deleted, Lumopolis
+  says so: "Removed from the list, but some of what Lumopolis stored for it
+  could not be deleted." The saved AI answers are shared between projects and
+  stay until they expire after 90 days. Delete `userData/world` to remove
+  everything at once.
+- **Exports** are a single page that works offline and makes no network
+  requests. They are built to leave out file paths, your memory notes, agent
+  transcripts and code quotes, by rewriting any text that names a place on your
+  computer; that rewriting is pattern-based, so look over an export before you
+  share it. Descriptions the AI wrote stay in.
 
-Git and `gh` are started by their full paths, found in your PATH folders or
-git's usual install locations, and never by name alone, so a program planted
+Termpolis starts git and `gh` by their full paths, found in your PATH folders
+or git's usual install locations, and never by name alone, so a program planted
 inside a repository is never what runs.
+
+**Known limits, to be fixed in 2.0.1.** These are disclosed so you can judge
+them yourself:
+
+- The sensitive-name check may also skip harmless docs, such as `tokenizer.md`.
+- If git's ignore list for a project is over 1 MB, the docs scan falls back to
+  reading the project's root `.gitignore` only.
+- The saved answers are not deleted when you remove a project (they expire
+  after 90 days).
+- The host-check on clone addresses does not catch DNS rebinding.
+- If a project is still being compiled when you remove it, the compile may
+  save its map again afterwards. Remove it once more when it has finished, or
+  delete `userData/world`.
+- Crash-report scrubbing can leave a trace of a path: the last word of a
+  folder name that has several words and ends a line (`Jane Doe` can leave
+  `Doe`), and a last folder whose name has a dot in it reads as a file name and
+  is kept.
 
 ## Signing in to an account
 
@@ -506,6 +693,10 @@ locally and every log stays on the machine.
   secrets vaults (HashiCorp Vault, Doppler, 1Password Connect), database
   connection strings (Postgres, MySQL, MongoDB, Redis), HTTP basic-auth
   URLs, JWTs, PEM/GPG private key blocks, and the `.env`-style catch-all.
+- **Egress check** (on by default): while an agent runs, Termpolis looks at
+  which network addresses that agent's process is connected to, using the
+  operating system's own tools, and flags unexpected destinations in the audit
+  log. Nothing is sent anywhere. Turn it off in Settings → AI Security.
 - **Manual pre-paste scanner.** The Settings → AI Security panel includes
   a paste-and-scan box and a "Scan clipboard" button for one-off checks.
 - **Local audit log** (`ai-security-audit.jsonl` in `userData`) — every
@@ -530,22 +721,30 @@ disclaimer.
 
 ## Third-Party Services
 
-Termpolis integrates with third-party AI tools (such as Claude Code, OpenAI
-Codex, Gemini CLI) that you choose to install and run
-independently. These tools have their own privacy policies and may
-communicate with their respective cloud services. Termpolis does not control
-these communications and intercepts none of them, apart from the optional
-Claude Code compression proxy described above, which shrinks what is sent,
-reads the token counts and tool names of each answer as it streams back
-(counts only), and forwards the request to Anthropic and nowhere else.
-Otherwise it simply provides a terminal environment in which these tools run.
+Termpolis integrates with third-party AI tools (Claude Code, OpenAI Codex,
+Gemini CLI) that you install and run yourself, under their own privacy
+policies. Termpolis passes two of them through a proxy on this computer, which
+you can turn off: Claude Code's requests (shortened, and forwarded to
+Anthropic only; the proxy also reads the token counts and tool names of each
+answer as it streams back, counts only) and, while per-message routing covers
+Codex, Codex's requests (effort changed only, forwarded to OpenAI only). Termpolis also uses these
+services directly:
 
-Any data exchanged between AI tools and their cloud services is governed by
-the respective provider's privacy policy:
-
-- [Anthropic (Claude)](https://www.anthropic.com/privacy)
+- [Anthropic (Claude)](https://www.anthropic.com/privacy): Claude Code, the
+  automatic fresh session, Lumopolis and the optional Haiku distiller
 - [OpenAI (Codex)](https://openai.com/privacy)
 - [Google (Gemini)](https://policies.google.com/privacy)
+- [Groq](https://groq.com/privacy-policy/): voice dictation, only with your
+  key
+- [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement):
+  update checks and downloads, and the public issue a crash report becomes
+- [Sentry](https://sentry.io/privacy/): crash reports and usage statistics,
+  only if you turn them on
+- [Cloudflare](https://www.cloudflare.com/privacypolicy/): hosts the pairing
+  relay
+
+Any data exchanged between AI tools and their cloud services is governed by
+the respective provider's privacy policy.
 
 ## Your coding agents' settings
 
@@ -576,8 +775,10 @@ Connected, Termpolis:
   answers with an outline of the file when it is over 1,500 lines. When a
   Claude terminal is launched with the model set to Auto, Termpolis sets
   `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` for that terminal, unless your own
-  environment already sets it. No output-style file is written: shorter
-  answers come from the steering lines the compression proxy already adds.
+  environment already sets it. No output-style file is written. Shorter
+  answers come from a few steering lines Termpolis passes to Claude Code at
+  launch (`--append-system-prompt-file`), which include the folder the
+  terminal started in. Claude Code sends them to Anthropic with each request.
 - **Codex** — adds the Termpolis MCP server to `config.toml`, pre-approves
   the 14 memory tools unless you already chose a setting for them, and
   answers the folder-trust prompt for folders you open agents in, never your
@@ -837,14 +1038,25 @@ copies.
   first, if you delete the folder yourself. Your main profile has no entries of this kind: it stays connected
   through Agent Integration, and Disconnect there removes them.
 - **Delete local data** — quit Termpolis and delete the `userData` directory
-  listed above.
+  listed above (see the list there of what lives elsewhere).
 - **Uninstall** — remove Termpolis through your OS's normal application
   uninstall flow. On Windows the uninstaller disconnects your coding agents
   first, and so does removing the Linux .deb; on macOS and with the Linux
   AppImage, use Disconnect (or run `Termpolis --disconnect-agents`) before you
   remove the app.
 - **Turn Termpolis Remote off** — it is off to begin with. Once on, unticking
-  it in Settings → Remote stops the bridge and closes the relay connection.
+  it in Settings → Remote stops phones connecting. The relay connection closes
+  once Linked machines is off too.
+- **Turn the automatic fresh session off** — Settings → Token Savings →
+  Automatic fresh session.
+- **Remove voice dictation** — disconnect Groq in Settings, which deletes the
+  saved key.
+- **Stop Lumopolis sending code to AI** — turn off *Describe parts with AI*
+  (and *Read CI results with GitHub CLI*) in Settings → Lumopolis. **Remove**
+  a project in the Lumopolis home to delete its map, clone and notes, or delete
+  `userData/world` to remove everything, including the saved answers.
+- **Stop learning from conversations** — Settings → Memory & Learning →
+  *Learn from conversations*.
 - **Cut a phone off** — revoke the device in Settings → Remote, or unpair from
   the phone. Either end is enough: the channel cannot be re-opened without
   pairing again from both. Each desktop is its own pairing, so revoking on one
@@ -862,6 +1074,19 @@ not knowingly collect information from children.
 If this privacy policy is updated, the revised version will be posted in the
 application's repository. Material changes will be announced in the release
 notes for the version that introduces them.
+
+December 15, 2026 (Termpolis 2.0): the policy was checked line by line against
+what the app does. It now says that the automatic fresh session is on by
+default and re-sends a whole conversation to Anthropic; that Lumopolis
+describes your code with AI by default, what it sends, what it keeps and how
+removing a project deletes its data; that a clone fetches again when you reopen
+it; that crash reports become public issues and what their scrubbing leaves;
+that the pairing relay also serves Linked machines and sees your IP address;
+what voice dictation, memory, the command history and the MCP audit log keep
+on this computer; the exact fields of the usage ping; and the Linux
+no-keyring cases.
+
+Earlier changes, each as the version that made it described them: an optional smaller context window for Claude Code reads the env and window keys of your Claude Code settings when a Claude terminal opens; the memory hook also runs on a session's first prompt, around a compaction and before a whole-file read, and sends what it reads only to Termpolis on this computer; the Claude Code compression proxy now shortens a tool result only from 40,000 characters by default and keeps a local comparison of that against the old behavior, and what it reads of each answer is described; the Activity Feed's local event log is described; Linked machines keeps a job history on the computer that runs the jobs, and screens prompts and answers for credentials on both computers; a terminal opened on an account reads that account's profile for its context window and its own routing; once your agents are connected, Termpolis copies Claude Code's saved notes into memory, and the memory brain's record of its own work is described, with a way to clear it; per-message model routing decides on this computer and keeps only vectors of your corrections, never their text; November 10, 2026: Codex terminals Termpolis launches send their requests through the same local proxy so each message's reasoning effort can be picked, and config.toml in Codex's home is read to see whether you chose your own endpoint; November 12, 2026: Linked machines recognises a private key by its decoded bytes, takes credentials out of a refused prompt's first line, and refuses a URL given as a folder; November 18, 2026: a Lumopolis section says what it reads with your GitHub CLI, what it sends to your AI provider, and what it keeps on this computer
 
 ## Contact
 

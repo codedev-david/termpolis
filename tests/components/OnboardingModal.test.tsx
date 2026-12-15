@@ -158,7 +158,8 @@ describe('OnboardingModal', () => {
   it('says truthfully on step 2 what Termpolis itself sends', () => {
     render(<OnboardingModal onDone={() => {}} />)
     fireEvent.click(screen.getByRole('button', { name: /Next/ }))
-    expect(screen.getByText(/only checks\s+GitHub for updates/)).toBeInTheDocument()
+    expect(screen.getByText(/no Termpolis server that holds your work/)).toBeInTheDocument()
+    expect(screen.getByText(/checks\s+GitHub for updates, and Lumopolis describes\s+your code with your agent/)).toBeInTheDocument()
     expect(screen.getByText(/stay off unless you turn them on/)).toBeInTheDocument()
     expect(screen.queryByText(/no telemetry by default/)).not.toBeInTheDocument()
   })
@@ -251,6 +252,15 @@ describe('OnboardingModal', () => {
       expect(usageBox().checked).toBe(false)
       expect(screen.getByTestId('privacy-proxy')).toBeInTheDocument()
       expect(screen.getByTestId('onboarding-agent-integrations-slot')).toBeInTheDocument()
+    })
+
+    it('says the automatic fresh session is on and re-sends the conversation (privacy audit B7)', () => {
+      render(<OnboardingModal onDone={() => {}} />)
+      gotoFinalStep()
+      const note = screen.getByTestId('onboarding-fresh-session-note')
+      expect(note).toHaveTextContent(/on by default/)
+      expect(note).toHaveTextContent(/sends that conversation to Anthropic again/)
+      expect(note).toHaveTextContent(/Settings → Token Savings → Automatic fresh session/)
     })
 
     it('ignores the pre-v2 opt-in, so a legacy yes does not pre-tick anything', () => {

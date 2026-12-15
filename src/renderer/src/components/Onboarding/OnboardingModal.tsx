@@ -158,9 +158,11 @@ export function OnboardingModal({ onDone }: { onDone: (result: { completed: bool
                 them.
               </p>
               <p>
-                There's no Termpolis account. Out of the box, Termpolis itself only checks
-                GitHub for updates; each agent talks to its own provider, and crash reports
-                and usage statistics stay off unless you turn them on at the end of this tour.
+                There's no Termpolis account and no Termpolis server that holds your work. Out
+                of the box, Termpolis itself checks GitHub for updates, and Lumopolis describes
+                your code with your agent and reads CI results with your GitHub CLI. Each agent
+                talks to its own provider, and crash reports and usage statistics stay off unless
+                you turn them on at the end of this tour.
               </p>
               <ul className="text-xs text-[#9ca3af] list-disc pl-5 space-y-1">
                 <li>Press <kbd className="bg-[#3c3c3c] px-1 py-0.5 rounded text-[10px] text-[#999]">Ctrl+K</kbd> to open the command palette.</li>
@@ -233,6 +235,12 @@ export function OnboardingModal({ onDone }: { onDone: (result: { completed: bool
               <p className="text-xs text-[#bbb]">
                 Both are off unless you tick them. Change either one any time in
                 <strong> Settings → General → Privacy</strong>.
+              </p>
+              <p className="text-xs text-[#bbb]" data-testid="onboarding-fresh-session-note">
+                One thing is on by default: when a Claude Code conversation gets long,
+                Termpolis has Claude read it once more to write a handoff note for a fresh
+                session, which sends that conversation to Anthropic again. Turn it off in
+                <strong> Settings → Token Savings → Automatic fresh session</strong>.
               </p>
 
               <PrivacyChoices
