@@ -400,6 +400,21 @@ describe('steps 3-4 (R3): the exit, shown', () => {
     expect(r.t.ran).toEqual(['', `export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --model opus --resume ${ID}`])
   })
 
+  // OF-46: Git Bash reports its directory, then builds its prompt and prints the verified mark; on a loaded machine that took longer than
+  // the gate gives a key for the mark, which refused the first Enter ('accepted-after-prompt'), and the switch stopped, nothing typed.
+  // The switch waits for the mark itself, as the event it is.
+  it.each([1500, 4000, 11_000])('waits for the shell\'s verified prompt mark that comes %i ms after its directory report, then types', async (promptMarkLateMs) => {
+    const r = await run(claude({ reports: true, os: 'tells', promptMarkLateMs }))
+    expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID })
+    expect(r.t.ran).toEqual(['', `export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --model opus --resume ${ID}`])
+  })
+
+  it('still refuses, typing nothing, where the shell\'s verified mark never comes', async () => {
+    const r = await run(claude({ reports: true, os: 'tells', promptMarkLateMs: 600_000 }))
+    expect(r.outcome).toMatchObject({ kind: 'exit-unconfirmed', refusal: 'mark-stale' })
+    expect(r.t.writes).toEqual(['/exit', '\r'])
+  })
+
   it('never reads a shell in the foreground while the agent is still up as its exit', async () => {
     const r = await run(claude({ exit: 'ignore', reports: true, foreground: true }))
     expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })

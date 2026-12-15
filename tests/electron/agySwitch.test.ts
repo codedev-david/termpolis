@@ -140,6 +140,22 @@ describe('resume: the conversation by its exact id', () => {
     expect(keys(t)).not.toMatch(/[\u0003\u0004]/)
   })
 
+  // OF-46: agy's exit is shown at once, the shell's answer to the Enter (its directory report, prompt and mark) a loaded machine's seconds
+  // later. The line is judged once the shell has answered, not at the instant the resume step begins.
+  it.each([1500, 4000, 11_000])('waits for a shell that answers agy\'s exit %i ms late, then types the line', async (shellAnswerLateMs) => {
+    const t = await exited({ shellAnswerLateMs })
+    const { p } = step(t, { step: 'resume', conversationId: ID })
+    expect(await p).toEqual(expect.objectContaining({ kind: 'resumed', fresh: false, conversationId: ID }))
+    expect(t.ran).toContain(`agy --conversation=${ID}`)
+  })
+
+  it('still types nothing where the shell never answers agy\'s exit', async () => {
+    const t = await exited({ shellAnswerLateMs: 600_000 })
+    const { p } = step(t, { step: 'resume', conversationId: ID })
+    expect(await p).toEqual({ kind: 'not-resumed', why: LINE_HELD_WHY })
+    expect(t.writes).toEqual([])
+  })
+
   it('starts a new conversation with no id, and says so when agy found no such one', async () => {
     const none = await exited()
     expect(await step(none, { step: 'resume', conversationId: null }).p).toEqual(expect.objectContaining({ kind: 'resumed', fresh: true, conversationId: null }))
