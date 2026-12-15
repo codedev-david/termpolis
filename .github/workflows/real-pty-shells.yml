@@ -39,7 +39,7 @@ jobs:
         os: [windows-latest]
         copy: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -82,27 +82,30 @@ jobs:
           test "$(git -C "$dir" rev-parse HEAD)" = e52ee8ca55bcc56a17c828767a3f98f22a68d4eb
           echo "TERMPOLIS_ZSH_AUTOSUGGEST=$dir" >> "$GITHUB_ENV"
           echo "TERMPOLIS_ZSH_AUTOSUGGEST_REQUIRED=1" >> "$GITHUB_ENV"
-      - name: OF-46 diag - the chooser mock file, run 8 times with no retry, beside a second copy for load
+      - name: Copy tree-sitter grammars
+        run: node scripts/copy-grammars.cjs
+      - name: OF-46 diag - the gate's exact Windows unit command (coverage, whole suite, retry 2)
         shell: bash
         run: |
-          fails=0
-          for i in $(seq 1 8); do
-            echo "::group::run $i"
-            npx vitest run --project main tests/electron/accountsChooserE2eMock.test.ts --retry=0 --reporter=verbose > "load-$i.txt" 2>&1 &
-            lp=$!
-            if npx vitest run --project main tests/electron/accountsChooserE2eMock.test.ts --retry=0 --reporter=verbose > "diag-$i.txt" 2>&1; then echo "run $i passed"; else echo "::error::run $i failed"; fails=$((fails + 1)); grep -n -A400 "FAIL\|AssertionError\|STEPS:" "diag-$i.txt" | head -600; fi
-            wait $lp || { echo "::warning::load copy $i failed"; grep -n -A400 "STEPS:" "load-$i.txt" | head -600; }
-            grep -h "DIAG-OK" "diag-$i.txt" "load-$i.txt" | cut -c1-600
-            echo "::endgroup::"
-          done
-          echo "$fails of 8 runs failed"
-          test "$fails" -eq 0
+          npx vitest run --project renderer --project main --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json > unit.txt 2>&1 || echo "vitest exited $? (coverage thresholds or failures)"
+          grep -E "\(retry x[0-9]" unit.txt | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-400 || true
+          node -e '
+            const r = require("./test-output.json")
+            const hit = r.testResults.flatMap((f) => f.assertionResults.filter((a) => (a.failureMessages || []).length).map((a) => ({ file: f.name, a })))
+            console.log(`${hit.length} test(s) with a failed attempt; report ${r.numPassedTests} passed ${r.numFailedTests} failed`)
+            for (const { file, a } of hit) {
+              console.log(`::warning title=${a.status} after a failed attempt::${a.fullName}`)
+              console.log(`===== ${file} > ${a.fullName} (${a.status})`)
+              for (const m of a.failureMessages) console.log(m)
+            }
+          ' | tee retried.txt
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: of46-${{ matrix.copy }}
           path: |
-            diag-*.txt
-            load-*.txt
+            unit.txt
+            retried.txt
+            test-output.json
           retention-days: 7
