@@ -12,7 +12,7 @@
 import { expect, type ElectronApplication, type Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
 import { recordRenderer } from './rendererLog'
-import { HOLD_LOAD_ENV, firstWindowWithInitScripts } from './launch'
+import { HOLD_LOAD_ENV, firstWindowWithInitScripts, waitForAppReady } from './launch'
 import { execFileSync, execSync } from 'child_process'
 import path from 'path'
 import fs from 'fs'
@@ -224,7 +224,8 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
     const page = opts.init?.length ? await firstWindowWithInitScripts(app, opts.init) : await app.firstWindow()
     opts.onPage?.(page)
     await page.waitForLoadState('domcontentloaded')
-    await page.waitForTimeout(1500)
+    // The app has mounted and its session restore answered (OF-30); the onboarding dialog, if shown, mounts with it.
+    await waitForAppReady(page)
     await page.evaluate(() => {
       try {
         localStorage.setItem('termpolis.onboarding.seen.v1', '1')
@@ -262,13 +263,18 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
 
 /** Adds a terminal whose working folder is `cwd` (the Add Terminal dialog's folder field). */
 export async function createTerminal(page: Page, name: string, cwd: string): Promise<void> {
+  const ids = (): Promise<string[]> => page.evaluate(() => ((window as any).__termpolis_test_state?.()?.terminals || []).map((t: { id: string }) => t.id))
+  const before = new Set(await ids())
   await page.locator('button:has-text("+ Add Terminal")').first().click()
   const dialog = page.locator('h2:has-text("New Terminal")').locator('..')
   await expect(dialog).toBeVisible()
   await dialog.locator('input').first().fill(name)
   await dialog.locator('input[placeholder="Home directory"]').fill(cwd)
   await page.getByRole('button', { name: 'Create', exact: true }).click()
-  await page.waitForTimeout(1500)
+  // Created (OF-30): the store holds a terminal it did not before, and that terminal's pane is mounted.
+  let id = ''
+  await expect.poll(async () => (id = (await ids()).find((t) => !before.has(t)) ?? ''), { message: 'the new terminal is in the store', timeout: 20_000 }).not.toBe('')
+  await page.locator(`[data-terminal-id="${id}"] .xterm-helper-textarea`).waitFor({ state: 'attached', timeout: 20_000 })
 }
 
 /** Opens the command palette (with the focus outside any terminal, which would take Ctrl+K itself) and types `text`. */
