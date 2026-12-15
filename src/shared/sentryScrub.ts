@@ -4,8 +4,10 @@
  * A report is not private once it leaves the machine: the Sentry → GitHub pipeline files it as a
  * public issue, and #29–#31 carried a user's home directory — their account name — straight into
  * one. So this does not check a list of fields someone remembered. It rewrites every string an
- * event carries: any user path becomes `<home>`, the OS user name standing as a path segment
- * becomes `<user>`, a stack frame's file becomes its path inside the app
+ * event carries: any user path becomes `<home>`, the folders of any other absolute path become
+ * `<path>` (a drive, UNC or POSIX path outside home can name the person, their employer or a
+ * client: C:\work\jdoe, \\fileserver\home$\jdoe, /media/jdoe), system folders excepted, the OS
+ * user name standing as a path segment becomes `<user>`, a stack frame's file becomes its path inside the app
  * (`app:///out/main/index.js`), and the fields that name a machine or a person (server_name, user,
  * cookies, query strings) are dropped outright.
  *
@@ -15,6 +17,7 @@
 
 export const HOME_TOKEN = '<home>'
 export const USER_TOKEN = '<user>'
+export const PATH_TOKEN = '<path>'
 
 export interface ScrubOptions {
   /** os.homedir(): replaced wherever it appears, in either separator and any case. */
@@ -36,6 +39,33 @@ const WIN_HOME_RE =
 // /mnt/c/Users/x a Windows path takes in Git Bash and WSL. Never mid-path or mid-URL
 // (https://host/home/page is a page, not a home).
 const POSIX_HOME_RE = /(?<![\w.])(?:file:\/\/)?(?:\/mnt)?(?:\/[a-z])?\/(?:users|home)\/[^/\\\s"'`<>|:;,()[\]{}*?=+]+/gi
+
+// Every other absolute path: its folders become <path> and its file name stays, because outside home
+// there is no telling which folder names the person. A folder name is words joined by single spaces;
+// a word holds no separator, quote or delimiter, and may hold an apostrophe or parentheses but not
+// open with an apostrophe (Jane's Drive, Acme (old); '/a' and '/b' stay two paths). Paths with no
+// folder (E:\x, /b) and system folders, which name software and not people, are left alone.
+const WORD = `[^\\\\/\\s"'\`<>|:;,=*?[\\]{}][^\\\\/\\s"\`<>|:;,=*?[\\]{}]*`
+const FOLDER = `${WORD}(?: +${WORD})*`
+
+// C:\…, C:/…, /C:/… and file:///C:/…, any drive and case, but not C:\Windows, Program Files or
+// ProgramData.
+const WIN_PATH_RE = new RegExp(
+  `(?:file:\\/\\/\\/?)?\\/?(?<![a-z0-9])[a-z]:(?![\\\\/]+(?:windows|program files(?: \\(x86\\))?|programdata)[\\\\/])(?:[\\\\/]+${FOLDER})+(?=[\\\\/])`,
+  'gi',
+)
+
+// \\server\share\…, with the leading backslashes doubled again when JSON-escaped; not \\.\ or \\?\
+// (devices and long-path prefixes), and never inside a word or right after a path or token.
+const UNC_PATH_RE = new RegExp(`(?<![\\w\\\\/<>.:~-])\\\\{2,}(?![.?])${WORD}(?:\\\\+${FOLDER})+(?=\\\\)`, 'g')
+
+// /srv/…, /media/…, /Volumes/…, /root/… and file:// URLs to them. Never mid-path, right after a
+// token, or in a URL (a scheme's colon is followed by two slashes).
+const POSIX_SYSTEM = 'usr|bin|sbin|lib|lib32|lib64|libx32|etc|opt|proc|sys|dev|tmp|private|System|Library|Applications|snap|nix'
+const POSIX_PATH_RE = new RegExp(
+  `(?<![\\w.\\\\/<>~-])(?:file:\\/\\/)?\\/(?!\\/)(?!(?:${POSIX_SYSTEM})(?:\\/|$))${FOLDER}(?:\\/+${FOLDER})*(?=\\/)`,
+  'g',
+)
 
 const SEP = '[\\\\/]+'
 
@@ -73,6 +103,7 @@ export function makeScrubber(opts: ScrubOptions = {}): Scrub {
     if (typeof text !== 'string' || !/[\\/]/.test(text)) return text
     let out = home ? text.replace(home, HOME_TOKEN) : text
     out = out.replace(WIN_HOME_RE, HOME_TOKEN).replace(POSIX_HOME_RE, HOME_TOKEN)
+    out = out.replace(WIN_PATH_RE, PATH_TOKEN).replace(UNC_PATH_RE, PATH_TOKEN).replace(POSIX_PATH_RE, PATH_TOKEN)
     return user ? out.replace(user, USER_TOKEN) : out
   }
 }
@@ -217,7 +248,7 @@ export function normalizeUpdaterSignature(text: string): string {
   const firstLine = String(text ?? '').split(/\r?\n/, 1)[0]
   const signature = scrubText(firstLine)
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '<url>')
-    .replace(/<home>[^\s"'<>]*/g, '<path>')
+    .replace(/<(?:home|path)>[^\s"'<>]*/g, '<path>')
     // updaterErrors.scrubUpdaterText has already written the home as `~`.
     .replace(/(?<![\w~])~[\\/][^\s"'<>]*/g, '<path>')
     .replace(/(?<!\w)[a-z]:[\\/][^\s"'<>]*/gi, '<path>')

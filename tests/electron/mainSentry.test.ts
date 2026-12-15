@@ -466,11 +466,13 @@ describe('mainBeforeSend — every user-path form, everywhere an event carries o
     const name = userInfo().username
     const event = sentry.mainBeforeSend({
       message: `cannot read ${home}${sep}notes${sep}todo.md`,
-      extra: { elsewhere: `D:${sep}work${sep}${name}${sep}plan.txt` },
+      extra: { elsewhere: `D:${sep}work${sep}${name}${sep}plan.txt`, temp: `${sep}tmp${sep}${name}${sep}plan.txt` },
     }, {})
     expect(event.message).toBe(`cannot read <home>${sep}notes${sep}todo.md`)
     expect(event.message).not.toContain(home)
-    expect(event.extra.elsewhere).toBe(`D:${sep}work${sep}<user>${sep}plan.txt`)
+    // A path outside home loses its folders (privacy audit B6); the user name goes wherever else it stands.
+    expect(event.extra.elsewhere).toBe(`<path>${sep}plan.txt`)
+    expect(event.extra.temp).toBe(`${sep}tmp${sep}<user>${sep}plan.txt`)
   })
 
   it('catches a home the standard shapes miss, from os.homedir()', async () => {
@@ -479,7 +481,7 @@ describe('mainBeforeSend — every user-path form, everywhere an event carries o
     const event = sentry.mainBeforeSend({
       message: 'EPERM D:\\Profiles\\jdoe\\AppData\\x and d:/profiles/jdoe/y and E:\\share\\jdoe\\z',
     }, {})
-    expect(event.message).toBe('EPERM <home>\\AppData\\x and <home>/y and E:\\share\\<user>\\z')
+    expect(event.message).toBe('EPERM <home>\\AppData\\x and <home>/y and <path>\\z')
   })
 
   it('still scrubs the standard shapes when the OS will not say who the user is', async () => {
