@@ -4,8 +4,8 @@
  * A report is not private once it leaves the machine: the Sentry → GitHub pipeline files it as a
  * public issue, and #29–#31 carried a user's home directory — their account name — straight into
  * one. So this does not check a list of fields someone remembered. It rewrites every string an
- * event carries: any user path becomes `<home>`, the folders of any other absolute path become
- * `<path>` (a drive, UNC or POSIX path outside home can name the person, their employer or a
+ * event carries: any user path becomes `<home>`, any other absolute path becomes `<path>` but for
+ * its file name (a drive, UNC or POSIX path outside home can name the person, their employer or a
  * client: C:\work\jdoe, \\fileserver\home$\jdoe, /media/jdoe), system folders excepted, the OS
  * user name standing as a path segment becomes `<user>`, a stack frame's file becomes its path inside the app
  * (`app:///out/main/index.js`), and the fields that name a machine or a person (server_name, user,
@@ -40,32 +40,94 @@ const WIN_HOME_RE =
 // (https://host/home/page is a page, not a home).
 const POSIX_HOME_RE = /(?<![\w.])(?:file:\/\/)?(?:\/mnt)?(?:\/[a-z])?\/(?:users|home)\/[^/\\\s"'`<>|:;,()[\]{}*?=+]+/gi
 
-// Every other absolute path: its folders become <path> and its file name stays, because outside home
-// there is no telling which folder names the person. A folder name is words joined by single spaces;
-// a word holds no separator, quote or delimiter, and may hold an apostrophe or parentheses but not
-// open with an apostrophe (Jane's Drive, Acme (old); '/a' and '/b' stay two paths). Paths with no
-// folder (E:\x, /b) and system folders, which name software and not people, are left alone.
-const WORD = `[^\\\\/\\s"'\`<>|:;,=*?[\\]{}][^\\\\/\\s"\`<>|:;,=*?[\\]{}]*`
+// Every other absolute path becomes <path>, folders and last part alike, because outside home there
+// is no telling which part names the person (C:\clients\acme, \\fileserver\share). Only a file name
+// stays: the last part, when it has an extension (x.ts, notes.txt). A folder name is words joined by
+// single spaces. A word holds no separator, quote or delimiter; it may hold an apostrophe (never
+// first: '/a' and '/b' stay two paths), parentheses, brackets and braces (Jane's Drive, Acme (old),
+// [client], {GUID}), and a comma, semicolon or equals sign where no other path follows it (Smith, John;
+// but C:\a;D:\b and a,/b are two paths). Paths with no folder (E:\x, /b) and system folders, which
+// name software and not people, are left alone.
+const DELIM = `[;,=](?!\\s*(?:[A-Za-z]:|[\\\\/%]))`
+const WORD = `(?:[^\\\\/\\s"'\`<>|:;,=*?]|${DELIM})(?:[^\\\\/\\s"\`<>|:;,=*?]|${DELIM})*`
 const FOLDER = `${WORD}(?: +${WORD})*`
+// The last part takes several words only where a quote or bracket closes them and the text goes on
+// after it ('C:\x\Jane Doe'), so the prose after a path (C:\x\acme is locked) stays prose. A single
+// word runs to its end, and collapse() gives back what closes it.
+const CLOSE = `["'\`)\\]}>]`
+const LAST = `(?:${WORD}(?: +${WORD})+(?=${CLOSE}(?:[\\s,;.:!?]|${CLOSE}|$))|${WORD})`
+// Folders, each followed by a separator, then the last part.
+const tail = (sep: string): string => `(?:${sep}+${FOLDER}(?=${sep}))*${sep}+${LAST}`
 
-// C:\…, C:/…, /C:/… and file:///C:/…, any drive and case, but not C:\Windows, Program Files or
-// ProgramData.
+// C:\…, C:/…, /C:/… and file:///C:/…, any drive and case, but not C:\Windows (C:\Windows\Temp's
+// subfolders excepted), Program Files or ProgramData.
 const WIN_PATH_RE = new RegExp(
-  `(?:file:\\/\\/\\/?)?\\/?(?<![a-z0-9])[a-z]:(?![\\\\/]+(?:windows|program files(?: \\(x86\\))?|programdata)[\\\\/])(?:[\\\\/]+${FOLDER})+(?=[\\\\/])`,
+  `(?:file:\\/\\/\\/?)?\\/?(?<![a-z0-9])[a-z]:(?![\\\\/]+(?:windows(?![\\\\/]+temp[\\\\/]+[^\\\\/])|program files(?: \\(x86\\))?|programdata)[\\\\/])[\\\\/]+${FOLDER}(?=[\\\\/])${tail('[\\\\/]')}`,
   'gi',
 )
 
-// \\server\share\…, with the leading backslashes doubled again when JSON-escaped; not \\.\ or \\?\
-// (devices and long-path prefixes), and never inside a word or right after a path or token.
-const UNC_PATH_RE = new RegExp(`(?<![\\w\\\\/<>.:~-])\\\\{2,}(?![.?])${WORD}(?:\\\\+${FOLDER})+(?=\\\\)`, 'g')
+// \\server\share\… and \\?\UNC\server\share\…, with the leading backslashes doubled again when
+// JSON-escaped; not \\.\ or \\?\ otherwise (devices and long-path prefixes, whose drive path is
+// scrubbed as one), and never inside a word or right after a path or token. The server counts as a
+// folder: \\server\share goes whole.
+const UNC_PATH_RE = new RegExp(`(?<![\\w\\\\/<>.:~-])\\\\{2,}(?:[.?]\\\\+unc\\\\+)?(?![.?])${WORD}${tail('\\\\')}`, 'gi')
+
+// //server/share/…, never in a URL (a scheme's colon is followed by two slashes).
+const SLASH_UNC_PATH_RE = new RegExp(`(?<![\\w.:\\\\/<>\\]~-])\\/\\/(?!\\/)${WORD}${tail('\\/')}`, 'g')
 
 // /srv/…, /media/…, /Volumes/…, /root/… and file:// URLs to them. Never mid-path, right after a
-// token, or in a URL (a scheme's colon is followed by two slashes).
-const POSIX_SYSTEM = 'usr|bin|sbin|lib|lib32|lib64|libx32|etc|opt|proc|sys|dev|tmp|private|System|Library|Applications|snap|nix'
+// token, or in a URL (a host or port is followed by its path). /var and /private are system
+// folders, but not the temp folders in them (/var/folders is macOS's per-user temp), nor /var/home.
+const POSIX_SYSTEM = [
+  'usr', 'bin', 'sbin', 'lib', 'lib32', 'lib64', 'libx32', 'etc', 'opt', 'proc', 'sys', 'dev',
+  'var(?!\\/(?:folders|tmp|home)(?:\\/|$))', 'private(?!\\/(?:tmp|var\\/(?:folders|tmp))(?:\\/|$))',
+  'System', 'Library', 'Applications', 'snap', 'nix',
+].join('|')
 const POSIX_PATH_RE = new RegExp(
-  `(?<![\\w.\\\\/<>~-])(?:file:\\/\\/)?\\/(?!\\/)(?!(?:${POSIX_SYSTEM})(?:\\/|$))${FOLDER}(?:\\/+${FOLDER})*(?=\\/)`,
+  `(?<![\\w.\\\\/<>\\]~-])(?:file:\\/\\/)?\\/(?!\\/)(?!(?:${POSIX_SYSTEM})(?:\\/|$))${FOLDER}(?=\\/)${tail('\\/')}`,
   'g',
 )
+
+// The user's temp folder (after home became <home>) and %TEMP%: what is in them goes, as any path's
+// folders do, but the folder itself stays, and so does a file straight inside it.
+const USER_TEMP_RE = new RegExp(`(<home>[\\\\/]+appdata[\\\\/]+local[\\\\/]+temp|%te?mp%)(${tail('[\\\\/]')})`, 'gi')
+
+const FILE_NAME_RE = /\.[a-z0-9]{1,10}$/i
+const CLOSER_OF: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+
+/** The last part of a path without the punctuation that ends a sentence or closes a bracket it never opened. */
+function splitTrail(last: string): [string, string] {
+  const count = (ch: string): number => last.split(ch).length - 1
+  const left: Record<string, number> = { '(': count('('), '[': count('['), '{': count('{') }
+  const right: Record<string, number> = { ')': count(')'), ']': count(']'), '}': count('}') }
+  let end = last.length
+  while (end > 0) {
+    const ch = last[end - 1]
+    const opener = CLOSER_OF[ch]
+    if (opener) {
+      if (left[opener] >= right[ch]) break
+      right[ch]--
+    } else if (!",;=.'".includes(ch)) break
+    end--
+  }
+  return [last.slice(0, end), last.slice(end)]
+}
+
+/** A matched path as <path>, keeping its file name if it ends in one, and whatever closed it. */
+function collapse(path: string): string {
+  const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
+  let start = cut
+  while (start > 0 && (path[start - 1] === '\\' || path[start - 1] === '/')) start--
+  const [last, trail] = splitTrail(path.slice(cut + 1))
+  return FILE_NAME_RE.test(last) ? `${PATH_TOKEN}${path.slice(start, cut + 1)}${last}${trail}` : `${PATH_TOKEN}${trail}`
+}
+
+function collapseInTemp(match: string, root: string, rest: string): string {
+  const sep = /^[\\/]+/.exec(rest)![0]
+  const inside = rest.slice(sep.length)
+  if (!/[\\/]/.test(inside) && FILE_NAME_RE.test(splitTrail(inside)[0])) return match
+  return `${root}${sep}${collapse(rest)}`
+}
 
 const SEP = '[\\\\/]+'
 
@@ -103,7 +165,9 @@ export function makeScrubber(opts: ScrubOptions = {}): Scrub {
     if (typeof text !== 'string' || !/[\\/]/.test(text)) return text
     let out = home ? text.replace(home, HOME_TOKEN) : text
     out = out.replace(WIN_HOME_RE, HOME_TOKEN).replace(POSIX_HOME_RE, HOME_TOKEN)
-    out = out.replace(WIN_PATH_RE, PATH_TOKEN).replace(UNC_PATH_RE, PATH_TOKEN).replace(POSIX_PATH_RE, PATH_TOKEN)
+    out = out.replace(USER_TEMP_RE, collapseInTemp)
+    out = out.replace(WIN_PATH_RE, collapse).replace(UNC_PATH_RE, collapse).replace(SLASH_UNC_PATH_RE, collapse)
+    out = out.replace(POSIX_PATH_RE, collapse)
     return user ? out.replace(user, USER_TOKEN) : out
   }
 }
@@ -248,7 +312,8 @@ export function normalizeUpdaterSignature(text: string): string {
   const firstLine = String(text ?? '').split(/\r?\n/, 1)[0]
   const signature = scrubText(firstLine)
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '<url>')
-    .replace(/<(?:home|path)>[^\s"'<>]*/g, '<path>')
+    // A line number goes with its path; a colon before text ("<path>: No space left") does not.
+    .replace(/<(?:home|path)>[^\s"'<>:]*(?::\d+)*/g, '<path>')
     // updaterErrors.scrubUpdaterText has already written the home as `~`.
     .replace(/(?<![\w~])~[\\/][^\s"'<>]*/g, '<path>')
     .replace(/(?<!\w)[a-z]:[\\/][^\s"'<>]*/gi, '<path>')
