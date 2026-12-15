@@ -829,6 +829,23 @@ export function lineHeld(io: SwitchIO, id: string, reporting: boolean, agentHadU
   return rows.length === 0 || CONTINUATION_ROW.test(rows[rows.length - 1])
 }
 
+/**
+ * Whether the Enter the switch (or the user) last pressed has not yet had its answer from a shell that reports its prompts: no prompt
+ * report after it, or a report and a screen with nothing on it yet (the shell reports its directory before it draws the prompt, and a
+ * loaded machine takes seconds between the two: OF-46). Such a line is not proven empty yet, and is not held either: what comes next
+ * decides, and lineHeld is asked once it has. False for a line that holds text, a continuation prompt, or a shell that reports none.
+ */
+export function lineAnswering(io: SwitchIO, id: string, reporting: boolean, agentHadUntil?: number): boolean {
+  if (!reporting || !io.lastWrite) return false
+  const w = io.lastWrite(id)
+  if (w === null || !w.enter) return false
+  if (agentHadUntil !== undefined && w.at <= agentHadUntil) return false
+  const rows = look(io, id).lines.map((r) => r.trim()).filter((r) => r !== '')
+  // A continuation prompt is an answer (the shell is reading more of an open command, and prints no report for it): held at once.
+  if (rows.length > 0 && CONTINUATION_ROW.test(rows[rows.length - 1])) return false
+  return io.outputFrom(id, w.at).search(PROMPT_REPORT) < 0 || rows.length === 0
+}
+
 /** The refusals a take-back, itself a shell key, would meet as well: the line not what the gate typed, no verified prompt, a shell
  *  Termpolis types nothing into, or the lease or its deadline gone. Trying it would only wait out the gate again. */
 const TAKE_BACK_FUTILE: ReadonlySet<Refusal> = new Set<Refusal>([
@@ -879,6 +896,22 @@ async function typeLine(
   // No wait here outlasts the lock the switch holds the terminal under: a shell that reads a long line
   // very slowly is given up on at its end, not minutes later (SWITCH-R1 G1).
   const wait = (ms: number): number => Math.min(ms, until - io.now())
+  // The shell reports its directory before it draws its prompt and prints its verified mark (a Git Bash builds a git-aware prompt
+  // between them, and a loaded machine takes seconds over it): the gate gives a key only MARK_WAIT_MS for that mark, then refuses it
+  // ('accepted-after-prompt', OF-46). The mark is waited for here, as the event it is, up to the ceiling a report is given; a gate
+  // not waiting on one, or a mark that never comes, changes nothing: the key is asked for and the gate rules as it did.
+  const promptDrawn = async (): Promise<void> => {
+    if (gate.awaitingPrompt !== true) return
+    await waitFor(io, wait(PROMPT_REPORT_WAIT_MS), () => gate.awaitingPrompt !== true)
+  }
+  // The same wait after the Enter sent to see the prompt come back: the shell reports its directory, then draws the prompt and prints
+  // its mark, and until that mark the gate reads the screen as the old prompt's ('screen-mismatch', OF-46). A shell that prints no
+  // verified marks has none to wait for.
+  const markDrawn = async (since: number): Promise<void> => {
+    const st = io.promptState?.(id) ?? null
+    if (st === null || st.marks === 0 || !st.hooked) return
+    await waitFor(io, wait(PROMPT_REPORT_WAIT_MS), () => afterMark(io, id, since) !== null)
+  }
   // Whether this terminal's own shell reports its prompts: its report is then what says the prompt is drawn.
   const reporting = ownShellHeard(io, id, family)
   const probe = line.slice(0, ECHO_PROBE_CHARS)
@@ -888,6 +921,10 @@ async function typeLine(
   const silentFor = reporting ? 0 : PROMPT_REPORT_WAIT_MS
   // Nothing is typed over a line that may hold the user's text: no key at all, not even the first part (1.63.4). In cmd the gate
   // refuses every key (HOLD-C R7 H7-3), and that lasting reason is the one the card says: entering or clearing the line would not help.
+  // The Enter before this line (the agent's exit, or an Enter the user pressed) may not have had its answer yet: the answer is waited
+  // for, as the event it is and up to the ceiling a report is given, before the line is judged (OF-46). Where none comes, it is judged
+  // as it was, and held.
+  if (lineAnswering(io, id, reporting, agentHadUntil)) await waitFor(io, wait(PROMPT_REPORT_WAIT_MS), () => !lineAnswering(io, id, reporting, agentHadUntil))
   if (io.shell?.(id) !== 'cmd' && lineHeld(io, id, reporting, agentHadUntil)) return { outcome: 'held' }
   // Where the screen still draws an agent's box and shows nothing of the shell (SW2-7, MODELS-R2-1), the receiver of a key is
   // not known: a sacrificial Enter would submit a draft in a live agent's box. The first part of the line alone is typed and
@@ -911,6 +948,7 @@ async function typeLine(
   }
   // The line is proven empty (lineHeld): the Enter that shows the shell reads keys goes on it with no clear before it. A clear is
   // no help on an empty line, and PowerShell's (Esc) puts a Vi-mode line in command mode (1.63.4).
+  await promptDrawn()
   const before = io.end(id)
   if (!(await key('shell', '\r'))) return refused()
   // Timed from the write, not from the gate's quiet spell and OS ask before it (H7-1 (e)).
@@ -932,6 +970,7 @@ async function typeLine(
   // A shell of another family reported since: a shell started inside this one, which the line
   // built for this terminal's shell doesn't fit (R1: only such a positive mismatch refuses).
   if (nestedShellReported(io.outputFrom(id, mark), family, reporting)) return { outcome: 'mismatch' }
+  await markDrawn(before)
   const typedAt = io.end(id)
   const typedSize = io.size(id)
   if (!(await key('shell', probe))) return refused()

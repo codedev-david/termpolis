@@ -78,6 +78,12 @@ export interface SwitchGate {
   readonly lastRefusal: Refusal | null
   /** What this gate's shell keys have left at the shell's prompt, not entered; '' for nothing (a new prompt since empties it). */
   readonly typed: string
+  /** True while the shell has taken a line since its latest verified prompt mark and has printed no newer one: its next prompt is still
+   *  being drawn (Git Bash reports its directory, then builds a git-aware prompt, which a loaded machine takes seconds over). A shell key
+   *  waits MARK_WAIT_MS for the mark and is then refused ('accepted-after-prompt', or 'mark-stale' where the shell's marks count from its
+   *  first one since the agent's start and that is not printed yet), so a caller that can see this waits for the mark itself,
+   *  the event, before it asks for a key. Absent: a gate that never says. */
+  readonly awaitingPrompt?: boolean
   /** What this gate's keys have left typed and not entered (H7-6): at the shell's prompt, else in the agent's box; '' for nothing. */
   readonly left: string
 }
@@ -557,6 +563,10 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
     get lastAt() { return lastAt },
     get lastRefusal() { return lastRefusal },
     get typed() { return typedNow() },
+    get awaitingPrompt() {
+      const why = rule()
+      return why === 'accepted-after-prompt' || (why === 'mark-stale' && (io.promptState?.(id)?.marks ?? 0) > 0)
+    },
     get left() { return typedNow() || agentDraft },
   }
 }

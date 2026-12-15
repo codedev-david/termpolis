@@ -126,6 +126,12 @@ export interface TermScript {
   foreground?: boolean
   /** What the agent printed as it exited reaches the output this long after it is gone. */
   exitOutputLateMs?: number
+  /** The shell reports its directory (OSC 7) as the agent exits, and draws its prompt and prints its verified mark only this long after
+   *  (Git Bash building a git-aware prompt on a loaded machine: OF-46). Posix family, with no teardown and no late output. */
+  promptMarkLateMs?: number
+  /** The agent's exit hint is shown at once, and the shell answers its Enter (the directory report, the prompt, its mark) only this long
+   *  after (a loaded machine: OF-46). Posix family, with no teardown and no late output. */
+  shellAnswerLateMs?: number
   /** The line that started the agent, when not the one a launch types: a swarm worker's, as
    *  run_command typed it. */
   launch?: string
@@ -377,6 +383,17 @@ export class FakeTerminal {
       }
       return
     }
+    if (this.s.shellAnswerLateMs && this.s.family === 'posix') {
+      this.out += hint
+      this.late = { at: this.clock + this.s.shellAnswerLateMs, text: prompt }
+      return
+    }
+    if (this.s.promptMarkLateMs && this.s.family === 'posix') {
+      const drawnAt = prompt.indexOf('me@host')
+      this.out += hint + prompt.slice(0, drawnAt)
+      this.late = { at: this.clock + this.s.promptMarkLateMs, text: prompt.slice(drawnAt) }
+      return
+    }
     const said = hint + prompt
     if (this.s.exitOutputLateMs) this.late = { at: this.clock + this.s.exitOutputLateMs, text: said }
     else this.out += said
@@ -385,7 +402,13 @@ export class FakeTerminal {
   private runLine(line: string): void {
     this.ran.push(line)
     if (!line.trim()) {
-      this.out += this.prompt()
+      const p = this.prompt()
+      const drawnAt = p.indexOf('me@host')
+      if (this.s.promptMarkLateMs && this.s.family === 'posix' && drawnAt > 0) {
+        // The same late prompt after an Enter (the sacrificial one): the directory report now, the prompt and its mark later.
+        this.out += p.slice(0, drawnAt)
+        this.late = { at: this.clock + this.s.promptMarkLateMs, text: p.slice(drawnAt) }
+      } else this.out += p
       return
     }
     if (!/\b(claude|codex|agy)\b/.test(line)) {
