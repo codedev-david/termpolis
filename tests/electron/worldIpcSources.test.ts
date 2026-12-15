@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  BAD_ACCESS, BUILD_PROMPT, CLONE_FAILED, FOLDER_FAILED, NOT_A_PROJECT, NOT_EMPTY, NOT_PICKED, SOURCES_FAILED, UPDATE_FAILED, registerWorldIpc,
+  BAD_ACCESS, BUILD_PROMPT, CLONE_FAILED, FOLDER_FAILED, FORGET_FAILED, NOT_A_PROJECT, NOT_EMPTY, NOT_PICKED, SOURCES_FAILED, UPDATE_FAILED, registerWorldIpc,
   type WorldDesigner, type WorldIpcClient, type WorldSourcesDeps
 } from '../../src/main/world/ipc'
 import { DESIGN_NOT_FOUND } from '../../src/main/world/designer'
@@ -219,7 +219,7 @@ describe('registerWorldIpc sources handlers', () => {
       await writeFile(join(world, worldFileName('kg')), '{}')
       await writeFile(join(world, worldFileName('kother')), '{}')
       const git: WorldSource = { kind: 'git', url: 'https://example.com/r.git', root: clone }
-      const s = setup({ userDataDir: ud, forget: (key, source) => forgetWorldData(ud, key, source) })
+      const s = setup({ userDataDir: ud, forget: (key, source, remaining) => forgetWorldData(ud, key, source, remaining) })
       s.registry.get.mockImplementation(async (key: string) => (key === 'kg' ? entryOf(git) : null))
       expect(await s.invoke('world:remove-source', { key: 'kg' })).toEqual({ success: true, data: true })
       expect(s.registry.remove).toHaveBeenCalledWith('kg')
@@ -231,20 +231,29 @@ describe('registerWorldIpc sources handlers', () => {
     }
   })
 
-  it('world:remove-source: data that could not be deleted is logged, the entry still leaves the list; an unreadable entry deletes the rest', async () => {
+  it('world:remove-source: data that could not be deleted is logged and answered as an error, the entry still leaves the list; an unreadable entry deletes the rest (review of B3)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
       const forget = vi.fn(async () => { throw new Error('EBUSY') })
       const s = setup({ forget })
-      expect(await s.invoke('world:remove-source', { key: 'design:d1' })).toEqual({ success: true, data: true })
-      expect(forget).toHaveBeenCalledWith('design:d1', { kind: 'design', id: 'd1', title: 'Shop' })
+      const remaining: WorldEntry[] = [{ key: 'k-left', source: { kind: 'folder', root: 'C:/left' }, title: 'left', lastOpened: 1 }]
+      s.registry.list.mockResolvedValue(remaining)
+      expect(await s.invoke('world:remove-source', { key: 'design:d1' })).toEqual({ success: false, error: `${FORGET_FAILED} EBUSY` })
+      expect(s.registry.remove).toHaveBeenCalledWith('design:d1')
+      expect(forget).toHaveBeenCalledWith('design:d1', { kind: 'design', id: 'd1', title: 'Shop' }, remaining)
       expect(warn).toHaveBeenCalledWith('[world] the stored data of a removed world was not all deleted:', expect.any(Error))
+      forget.mockRejectedValueOnce('plain')
+      expect(await s.invoke('world:remove-source', { key: 'design:d1' })).toEqual({ success: false, error: `${FORGET_FAILED} plain` })
       s.registry.get.mockRejectedValueOnce(new Error('disk'))
       forget.mockResolvedValueOnce(undefined)
       expect(await s.invoke('world:remove-source', { key: 'k9' })).toEqual({ success: true, data: true })
-      expect(forget).toHaveBeenLastCalledWith('k9', undefined)
-      // A remove that failed deletes nothing.
+      expect(forget).toHaveBeenLastCalledWith('k9', undefined, remaining)
+      // The list of the worlds left cannot be read: nothing is deleted (what they share is unknown), and the home says so.
       forget.mockClear()
+      s.registry.list.mockRejectedValueOnce(new Error('list disk'))
+      expect(await s.invoke('world:remove-source', { key: 'k9' })).toEqual({ success: false, error: `${FORGET_FAILED} list disk` })
+      expect(forget).not.toHaveBeenCalled()
+      // A remove that failed deletes nothing.
       s.registry.remove.mockRejectedValueOnce(new Error('disk'))
       expect(await s.invoke('world:remove-source', { key: 'k9' })).toEqual({ success: false, error: SOURCES_FAILED })
       expect(forget).not.toHaveBeenCalled()
