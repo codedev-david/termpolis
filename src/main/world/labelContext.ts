@@ -5,6 +5,8 @@
 // evidence", never an error, so labelling still runs from file excerpts alone.
 import { promises as fsp } from 'node:fs'
 import type { Evidence } from '../../shared/world/types'
+import { matchSensitiveFile } from '../sensitivePaths'
+import { readRootIgnore, type IgnoreMatcher } from './rootIgnore'
 
 export const MAX_COMMITS = 5
 export const MAX_DOC_HITS = 3
@@ -37,6 +39,8 @@ export interface LabelContextDeps {
   readDir?: (dir: string) => Promise<DirEntry[]>
   /** The first `maxBytes` of a file, or null. Default: fs.promises. */
   readHead?: (file: string, maxBytes: number) => Promise<string | null>
+  /** The matcher for the project's own .gitignore, or undefined when it has none. Default: readRootIgnore (the walk's own). */
+  readIgnore?: (root: string) => Promise<IgnoreMatcher | undefined>
   now?: () => number
   timeoutMs?: number
 }
@@ -94,6 +98,7 @@ export function codeNameOf(members: string[]): string {
 export function createLabelContext(deps: LabelContextDeps): (root: string, members: string[]) => Promise<Evidence[]> {
   const readDir = deps.readDir ?? fsReadDir
   const readHead = deps.readHead ?? fsReadHead
+  const readIgnore = deps.readIgnore ?? readRootIgnore
   const now = deps.now ?? Date.now
   const timeoutMs = deps.timeoutMs ?? CONTEXT_TIMEOUT_MS
   const docCache = new Map<string, { at: number; docs: Promise<Doc[]> }>()
@@ -102,6 +107,8 @@ export function createLabelContext(deps: LabelContextDeps): (root: string, membe
     const docs: Doc[] = []
     const queue = ['']
     let visited = 0
+    // What the project's .gitignore names is not read: the docs scan walks the folder itself, not git's file list.
+    const ignored = await readIgnore(root).catch(() => undefined)
     while (queue.length > 0 && docs.length < MAX_DOC_FILES && visited < MAX_SCAN_DIRS) {
       const rel = queue.shift() as string
       visited++
@@ -115,8 +122,10 @@ export function createLabelContext(deps: LabelContextDeps): (root: string, membe
       for (const e of entries) {
         const path = rel === '' ? e.name : `${rel}/${e.name}`
         if (e.dir) {
-          if (!SKIP_DIRS.has(e.name)) queue.push(path)
+          if (!SKIP_DIRS.has(e.name) && !ignored?.(path, true)) queue.push(path)
         } else if (e.name.endsWith('.md') && docs.length < MAX_DOC_FILES) {
+          // Never read an ignored file, nor one the sensitive-file list names (.env.md, a file under .ssh/), ignored or not.
+          if (ignored?.(path, false) || matchSensitiveFile(`${root}/${path}`)) continue
           const text = await readHead(`${root}/${path}`, MAX_DOC_BYTES)
           if (text !== null) docs.push({ path, lines: text.split(/\r?\n/) })
         }
