@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   EGRESS_ALLOWLIST,
   isLoopback,
+  isPrivateAddress,
   judgeEndpoint,
   judgeEgress,
 } from '../../src/main/egressGuard'
@@ -467,5 +468,59 @@ describe('egressGuard — judgeEgress report', () => {
     expect(r.violations).toHaveLength(1)
     expect(r.violations[0].endpoint.pid).toBe(101)
     expect(r.summary).toBe('1 violation (attacker-collect.xyz)')
+  })
+})
+
+// S4 (signoff-decisions.md): the clone-host check uses this classifier. Every range, both edges.
+describe('egressGuard — isPrivateAddress (S4 clone hosts)', () => {
+  const cases: Array<[string, boolean]> = [
+    // 0.0.0.0/8 "this network"
+    ['0.0.0.0', true], ['0.255.255.255', true], ['1.0.0.0', false],
+    // 10.0.0.0/8
+    ['9.255.255.255', false], ['10.0.0.0', true], ['10.255.255.255', true], ['11.0.0.0', false],
+    // 100.64.0.0/10 CGNAT
+    ['100.63.255.255', false], ['100.64.0.0', true], ['100.127.255.255', true], ['100.128.0.0', false],
+    // 127.0.0.0/8 loopback
+    ['126.255.255.255', false], ['127.0.0.0', true], ['127.255.255.255', true], ['128.0.0.0', false],
+    // 169.254.0.0/16 link-local
+    ['169.253.255.255', false], ['169.254.0.0', true], ['169.254.255.255', true], ['169.255.0.0', false],
+    // 172.16.0.0/12
+    ['172.15.255.255', false], ['172.16.0.0', true], ['172.31.255.255', true], ['172.32.0.0', false],
+    // 192.168.0.0/16
+    ['192.167.255.255', false], ['192.168.0.0', true], ['192.168.255.255', true], ['192.169.0.0', false],
+    // public
+    ['8.8.8.8', false], ['140.82.112.3', false],
+    // IPv6 loopback and unspecified, in short and full spelling
+    ['::1', true], ['::', true], ['0:0:0:0:0:0:0:1', true], ['0:0:0:0:0:0:0:0', true], ['::2', false],
+    // fe80::/10 link-local
+    ['fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff', false], ['fe80::', true], ['febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff', true], ['fec0::', false],
+    // fc00::/7 unique-local
+    ['fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', false], ['fc00::', true], ['fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', true], ['fe00::', false],
+    // a first group of `fc` is 00fc, not fc00: not unique-local
+    ['fc::1', false], ['fd::1', false],
+    // IPv4-mapped IPv6, dotted and hex, short and full
+    ['::ffff:10.0.0.1', true], ['::ffff:a00:1', true], ['::ffff:7f00:1', true], ['0:0:0:0:0:ffff:7f00:1', true],
+    ['::ffff:100.64.0.1', true], ['::ffff:6440:1', true], ['::ffff:0.0.0.0', true],
+    ['::ffff:8.8.8.8', false], ['::ffff:808:808', false], ['::ffff:6480:0', false],
+    // a dotted tail in the full spelling (which normalizeHost leaves alone)
+    ['0:0:0:0:0:ffff:10.0.0.1', true], ['0:0:0:0:0:ffff:100.127.0.1', true], ['0:0:0:0:0:ffff:8.8.8.8', false],
+    ['0:0:0:0:0:ffff:300.0.0.1', false], ['::ffff:1.2.3', false],
+    // names
+    ['localhost', true], ['printer.local', true], ['example.com', false], ['2001:4860:4860::8888', false],
+    // spellings
+    ['[fe80::1%eth0]', true], ['[::ffff:a00:1]', true], ['FD12::1', true],
+    // not addresses
+    ['', false], ['1:2:3', false], ['1::2::3', false], ['12345::', false], ['::ffff:999.0.0.1', false], ['1:2:3:4:5:6:7:8:9', false], ['1:2:3:4::5:6:7:8', false], ['fe80::zz', false],
+  ]
+  it.each(cases)('%s → %s', (host, expected) => {
+    expect(isPrivateAddress(host)).toBe(expected)
+  })
+
+  it('isLoopback (the egress verdict) gains the IPv6 spellings but not CGNAT', () => {
+    expect(isLoopback('::ffff:7f00:1')).toBe(true)
+    expect(isLoopback('0:0:0:0:0:0:0:1')).toBe(true)
+    expect(isLoopback('fc::1')).toBe(false)
+    expect(isLoopback('100.64.0.1')).toBe(false)
+    expect(isLoopback('::ffff:6440:1')).toBe(false)
   })
 })
