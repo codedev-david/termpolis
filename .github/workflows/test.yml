@@ -263,6 +263,26 @@ jobs:
       - name: Unit tests
         if: matrix.os != 'windows-latest'
         run: npx vitest run --project renderer --project main --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+      # A test that passed only on a retry still counts against the zero-retry bar, but the log shows just "(retry xN)": the
+      # first attempt's error is in the JSON report, which is uploaded only when the job fails. Print it here, so every
+      # retry leaves its cause in the log (OF-46: the cause of two Windows retries was lost this way). Never fails the job.
+      - name: Retried tests (the first attempt's error)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          [ -f test-output.json ] || { echo "no unit report"; exit 0; }
+          node -e '
+            const r = require("./test-output.json")
+            const hit = r.testResults.flatMap((f) => f.assertionResults.filter((a) => a.status === "passed" && (a.failureMessages || []).length).map((a) => ({ file: f.name, a })))
+            console.log(`${hit.length} test(s) passed only on a retry`)
+            for (const { file, a } of hit) {
+              console.log(`::warning title=passed on a retry::${a.fullName}`)
+              console.log(`::group::${file} > ${a.fullName}`)
+              for (const m of a.failureMessages) console.log(m)
+              console.log("::endgroup::")
+            }
+          '
       # The save-splice proof (graphSaveSplice.test.ts) runs 25 rounds of two saves at once, and skips itself when coverage
       # is on: instrumented, a round takes 130 to 281 s instead of 15 to 35, so 25 would take hours. Here Windows runs it
       # alone and without coverage, after its covered suite; macOS and ubuntu run it in their whole-suite step, which has no
