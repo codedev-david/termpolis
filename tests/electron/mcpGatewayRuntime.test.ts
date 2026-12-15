@@ -275,27 +275,19 @@ describe('mcpGatewayRuntime/calls', () => {
 describe('mcpGatewayRuntime/built-in providers', () => {
   const builtin = (over: Partial<Transport> = {}): Transport => ({
     id: 'lumopolis',
+    trusted: true,
     listTools: async () => [{ name: 'world_read', description: 'Look up the map.' }],
     callTool: async (_tool, args) => `world ${JSON.stringify(args)}`,
     ...over,
   })
 
-  it('serves a registered built-in after the config servers, under the same ask as any server (privacy audit B5)', async () => {
+  it('serves a registered built-in after the config servers, without asking', async () => {
     addGatewayServer({ id: 'files', command: 'srv' })
     setBuiltinTransports(() => [builtin()])
     setGatewayPolicy({ ...defaultPolicy(), rules: [{ server: 'files', tool: '*', decision: 'allow' }] })
     expect((await gatewayListTools() as { name: string }[]).map(t => t.name)).toEqual(['files/echo', 'lumopolis/world_read'])
-    // defaultDecision is 'ask' and no prompter is registered: the built-in is refused like any server.
-    expect(await gatewayCall({ tool: 'lumopolis/world_read', arguments: { text: 'auth' } })).toMatchObject({ ok: false })
-    expect(recentGatewayCalls().at(-1)).toMatchObject({ server: 'lumopolis', decision: 'deny' })
-    const prompt = vi.fn(async () => 'allow' as const)
-    setGatewayPrompt(prompt)
-    try {
-      expect(await gatewayCall({ tool: 'lumopolis/world_read', arguments: { text: 'auth' } })).toEqual({ ok: true, text: 'world {"text":"auth"}' })
-      expect(prompt).toHaveBeenCalledWith('lumopolis', 'world_read', [])
-    } finally {
-      setGatewayPrompt(null)
-    }
+    // defaultDecision is 'ask' and no prompter is registered: a built-in is still answered.
+    expect(await gatewayCall({ tool: 'lumopolis/world_read', arguments: { text: 'auth' } })).toEqual({ ok: true, text: 'world {"text":"auth"}' })
   })
 
   it('user config server claiming trusted:true is still asked', async () => {
@@ -325,7 +317,6 @@ describe('mcpGatewayRuntime/built-in providers', () => {
     setBuiltinTransports(() => [builtin()])
     const listed = await gatewayListTools() as { name: string; description?: string }[]
     expect(listed).toEqual([expect.objectContaining({ name: 'lumopolis/world_read', description: 'Look up the map.' })])
-    setGatewayPolicy({ ...defaultPolicy(), rules: [{ server: 'lumopolis', tool: '*', decision: 'allow' }] })
     expect(await gatewayCall({ tool: 'lumopolis/world_read' })).toEqual({ ok: true, text: 'world {}' })
     expect(created).toHaveLength(0) // the impostor was never even started
   })

@@ -113,8 +113,8 @@ let builtinSource: BuiltinTransports | null = null
 
 /**
  * Register the providers Termpolis ships itself (Lumopolis). `index.ts` calls this once the
- * pieces they need exist, so this module never imports their code. They are under the allow-list
- * like any server (privacy audit B5); a config server can never take a built-in's id.
+ * pieces they need exist, so this module never imports their code. They are the ONLY transports
+ * whose `trusted` flag survives: see `untrusted` below.
  */
 export function setBuiltinTransports(fn: BuiltinTransports | null): void {
   builtinSource = fn
@@ -132,14 +132,16 @@ function builtinTransports(): Transport[] {
   }
 }
 
-/** A transport made from user config, rebuilt here with only the fields the gateway reads, so nothing a
- *  `gateway.json` entry or its client adds (an old `trusted` flag included) reaches the gateway. */
+/** A transport made from user config, rebuilt here with `trusted: false` whatever the spec or
+ *  the transport claimed. The flag must not be settable from `gateway.json`: a config entry that
+ *  could mark itself trusted would skip the 'ask' prompt, which is the gateway's job. */
 function untrusted(inner: Transport): Transport {
   return {
     id: inner.id,
     listTools: () => inner.listTools(),
     callTool: (tool, args) => inner.callTool(tool, args),
     dispose: () => (inner as Transport & { dispose?: () => void }).dispose?.(),
+    trusted: false,
   } as Transport & { dispose: () => void }
 }
 

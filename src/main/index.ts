@@ -3374,8 +3374,8 @@ const worldPrimerProbe = async (projectPath: string): Promise<boolean> => {
   const root = await worldRootFor(projectPath)
   return root !== null && (await worldClient.hasWorld(root))
 }
-// Lumopolis behind the MCP gateway (gateway_call, server "lumopolis"): a built-in provider under the same
-// allow-list and 'ask' prompt as any server (privacy audit B5). Registered here so the gateway runtime never imports world
+// Lumopolis behind the MCP gateway (gateway_call, server "lumopolis"): a trusted built-in provider,
+// never prompted, but under every deny in the user's policy (privacy audit B5). Registered here so the gateway runtime never imports world
 // code. A read with no host running starts it, as the pane's first request does. world_propose writes
 // only Lumopolis data under userData (a design world and its registry entries).
 const worldGatewayTransport = createWorldGatewayTransport(worldClient, worldRootFor, undefined, {
