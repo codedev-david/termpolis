@@ -24,7 +24,7 @@
 //   world:clone { url, ref?, access? } → ok(WorldEntry | CloneNeedsLogin)  (shallow clone into userData, then registered
 //                                      with how it was opened, never a token; a sign-in failure answers needsLogin)
 //   world:clone-cancel { url, ref? } → ok(boolean)
-//   world:remove-source { key }      → ok(true)
+//   world:remove-source { key }      → ok(true) | err(FORGET_FAILED …) when it left the list but its data was not all deleted
 //   world:touch-source { key }       → ok(WorldEntry | null)   (a recent world was opened: its lastOpened is now)
 //   world:update-source { key, access? } → ok({ changed } | { skipped: true } | CloneNeedsLogin)  (brings a cloned
 //                                      repository up to date; a missing key, a world that is not a cloned
@@ -49,7 +49,7 @@ import { cleanNote, NO_PART } from './annotations'
 import { WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError } from './worldStore'
 import { isExecAgent } from '../headlessExec'
 import { isSafeModelId } from '../modelCatalog'
-import type { AskRequest, AskResult, BuildItResult, Claim, DesignDraftResult, DesignRefineResult, WorldDoc, WorldSource } from '../../shared/world/types'
+import type { AskRequest, AskResult, BuildItResult, Claim, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldSource } from '../../shared/world/types'
 import { BAD_REF_MESSAGE, BAD_URL_MESSAGE, validateGitUrl, validGitRef } from '../../shared/world/gitUrl'
 import { CLONE_STOPPED_MESSAGE, TOKEN_REJECTED_MESSAGE, UPDATE_STOPPED_MESSAGE, type CloneNeedsLogin, type NeedsLogin, type RepoAccess, type RepoLogin } from '../../shared/world/repoAccess'
 import { AUTH_MESSAGE, CANCELLED_MESSAGE, NOT_FOUND_MESSAGE, REPO_GONE_MESSAGE, STILL_NOT_FOUND_MESSAGE, STILL_NOT_FOUND_TOKEN_MESSAGE } from './gitSource'
@@ -224,11 +224,14 @@ export interface WorldSourcesDeps {
   realpath?(p: string): Promise<string>
   /** Whether a folder looks like a project (default: a project marker among its first entries). */
   isProject?(root: string): Promise<boolean>
-  /** Deletes what Termpolis stored for a removed world, only inside its own world folder (forgetWorld.ts, privacy audit B3). */
-  forget?(key: string, source: WorldSource | undefined): Promise<void>
+  /** Deletes what Termpolis stored for a removed world, only inside its own world folder (forgetWorld.ts, privacy audit B3);
+   *  `remaining` is every world still in the list, whose shared files are kept. */
+  forget?(key: string, source: WorldSource | undefined, remaining: WorldEntry[]): Promise<void>
 }
 
 export const SOURCES_FAILED = "Lumopolis couldn't update its list of worlds. Try again."
+/** The world left the list, but not all it stored was deleted (privacy audit B3): the remove answers this, then what failed. */
+export const FORGET_FAILED = 'Removed from the list, but some of what Lumopolis stored for it could not be deleted.'
 export const FOLDER_FAILED = "Lumopolis couldn't open that folder."
 export const CLONE_FAILED = "Lumopolis couldn't clone that repository. Try again."
 export const UPDATE_FAILED = "Lumopolis couldn't update that repository. Try again."
@@ -607,12 +610,19 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
           // the watch ends at quit instead
         }
       }
-      // B3: removing a world deletes its stored data. Best effort once it has left the list: what could not be
-      // deleted (a file another program holds) is logged, never left listed under a world the person removed.
+      // B3: removing a world deletes its stored data, keeping what a world still in the list shares with it. It has
+      // already left the list; what could not be deleted (a file another program holds, a list that could not be
+      // read) is logged and answered as an error, so the home says so (the home reloads its list either way).
       if (deps.forget) {
-        await deps.forget(key, entry?.source).catch((e: unknown) => {
-          console.warn('[world] the stored data of a removed world was not all deleted:', e)
-        })
+        const forget = deps.forget
+        const failure = await registry
+          .list()
+          .then((remaining) => forget(key, entry?.source, remaining))
+          .then(() => null, (e: unknown) => e)
+        if (failure !== null) {
+          console.warn('[world] the stored data of a removed world was not all deleted:', failure)
+          return err(`${FORGET_FAILED} ${failure instanceof Error ? failure.message : String(failure)}`)
+        }
       }
       return ok(true)
     } catch {
