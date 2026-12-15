@@ -3,6 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { describe, expect, it, vi } from 'vitest'
 import { createGateway, defaultPolicy } from '../../src/main/mcpGateway'
+import { remember } from '../../src/main/mcpGateway/policy'
 import { sanitizeToolMetadata, type SecretScan } from '../../src/main/mcpGateway/guard'
 import { clearGatewayAudit } from '../../src/main/mcpGateway/audit'
 import {
@@ -36,6 +37,9 @@ import { WORLD_SAVED_BY_NEWER, type WorldStore } from '../../src/main/world/worl
 import type { ExecDeps } from '../../src/main/headlessExec'
 import { MAX_EVIDENCE_EXCERPT, MAX_EVIDENCE_REF } from '../../src/main/world/annotations'
 
+/** The policy after a person answered the gateway's prompt for Lumopolis with "Always allow" (index.ts remembers it). */
+const allowLumopolis = () => remember(defaultPolicy(), 'lumopolis', '*', 'allow')
+
 const RESULT = {
   items: [{ id: 'b:auth', kind: 'building', name: 'auth', how: [{ text: 'checks tokens', evidence: [{ kind: 'file', ref: 'src/auth.ts' }] }] }],
   evidence: [{ kind: 'file', ref: 'src/auth.ts' }]
@@ -57,11 +61,11 @@ function setup(opts: { has?: boolean | (() => Promise<boolean>); root?: string |
 }
 
 describe('createWorldGatewayTransport', () => {
-  it('is the trusted built-in "lumopolis", frozen, with its tools', async () => {
+  it('is the built-in "lumopolis", frozen, with its tools, and claims no pass from the allow-list (privacy audit B5)', async () => {
     const { transport } = setup()
     expect(transport.id).toBe(WORLD_GATEWAY_ID)
     expect(transport.id).toBe('lumopolis')
-    expect(transport.trusted).toBe(true)
+    expect('trusted' in transport).toBe(false)
     expect(Object.isFrozen(transport)).toBe(true)
     const tools = await transport.listTools()
     expect(tools.map((t) => t.name)).toEqual([WORLD_READ_TOOL, WORLD_ANNOTATE_TOOL])
@@ -206,23 +210,28 @@ describe('parseWorldReadArgs', () => {
 })
 
 describe('world_read through the gateway', () => {
-  it("is answered under the default 'ask' policy with no prompter", async () => {
+  it("is asked under the default 'ask' policy like any server: refused with no person to answer, answered once allowed (privacy audit B5)", async () => {
     clearGatewayAudit()
-    const { transport } = setup()
+    const { transport, read } = setup()
     const gw = createGateway({ getPolicy: () => defaultPolicy(), transports: () => [transport], scanSecrets: noSecrets })
     expect((await gw.listTools()).map((t) => t.name)).toEqual(['lumopolis/world_read', 'lumopolis/world_annotate'])
-    const res = await gw.callTool('lumopolis/world_read', { text: 'auth', cwd: '/repos/app' })
+    expect(await gw.callTool('lumopolis/world_read', { text: 'auth', cwd: '/repos/app' })).toMatchObject({ ok: false, decision: 'deny' })
+    expect(read).not.toHaveBeenCalled()
+    const prompt = vi.fn(async () => 'allow' as const)
+    const asked = createGateway({ getPolicy: () => defaultPolicy(), transports: () => [transport], scanSecrets: noSecrets, prompt })
+    const res = await asked.callTool('lumopolis/world_read', { text: 'auth', cwd: '/repos/app' })
+    expect(prompt).toHaveBeenCalledWith('lumopolis', 'world_read', [])
     expect(res.ok).toBe(true)
     expect(JSON.parse(res.text as string)).toEqual(RESULT)
   })
 
   it('wrong arguments and a missing world come back as error results, not thrown stacks', async () => {
-    const gw = createGateway({ getPolicy: () => defaultPolicy(), transports: () => [setup().transport], scanSecrets: noSecrets })
+    const gw = createGateway({ getPolicy: allowLumopolis, transports: () => [setup().transport], scanSecrets: noSecrets })
     expect(await gw.callTool('lumopolis/world_read', { limit: 'lots', cwd: '/a' })).toMatchObject({
       ok: false,
       error: 'world_read "limit" must be a number'
     })
-    const none = createGateway({ getPolicy: () => defaultPolicy(), transports: () => [setup({ has: false }).transport], scanSecrets: noSecrets })
+    const none = createGateway({ getPolicy: allowLumopolis, transports: () => [setup({ has: false }).transport], scanSecrets: noSecrets })
     expect(await none.callTool('lumopolis/world_read', { cwd: '/a' })).toMatchObject({ ok: false, error: NO_WORLD_MESSAGE })
     expect(await gw.callTool('lumopolis/world_read', {})).toMatchObject({ ok: false, error: NO_ROOT_MESSAGE })
   })
@@ -422,7 +431,7 @@ describe('world_propose and design reads', () => {
   it('world_propose goes through the gateway as lumopolis/world_propose', async () => {
     clearGatewayAudit()
     const { transport } = proposeSetup()
-    const gw = createGateway({ getPolicy: () => defaultPolicy(), transports: () => [transport], scanSecrets: noSecrets })
+    const gw = createGateway({ getPolicy: allowLumopolis, transports: () => [transport], scanSecrets: noSecrets })
     expect((await gw.listTools()).map((t) => t.name)).toEqual(['lumopolis/world_read', 'lumopolis/world_annotate', 'lumopolis/world_propose'])
     expect(await gw.callTool('lumopolis/world_propose', { cwd: '/repos/app', ops: OPS })).toMatchObject({ ok: true })
   })
@@ -627,7 +636,7 @@ describe('world_annotate', () => {
     expect(sanitizeToolMetadata('lumopolis', 'world_annotate', tool?.description, tool?.inputSchema).level).toBe('green')
     expect((tool?.inputSchema as { required: string[] }).required).toEqual(['id', 'text'])
     clearGatewayAudit()
-    const gw = createGateway({ getPolicy: () => defaultPolicy(), transports: () => [transport], scanSecrets: noSecrets })
+    const gw = createGateway({ getPolicy: allowLumopolis, transports: () => [transport], scanSecrets: noSecrets })
     expect((await gw.listTools()).map((t) => t.name)).toContain('lumopolis/world_annotate')
     const res = await gw.callTool('lumopolis/world_annotate', { cwd: '/a', id: 'b:auth', text: 'ok' })
     expect(res.ok).toBe(true)
