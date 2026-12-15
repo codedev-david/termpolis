@@ -346,6 +346,8 @@ export class RealTerminal {
       sleep,
       now: () => Date.now(),
       promptState: () => this.marks?.state() ?? null,
+      // The gate's and the engine's own words ("[switch gate] ... key refused: <why>") go in the trace, so a failed assertion's message names the refusal.
+      log: (m: string) => { this.trace.push(`+${Date.now() - this.t0} L ${m.slice(0, 200)}`) },
       conpty: process.platform === 'win32',
       // The shell's kind as main gives it (index.ts: terminalManager.ts terminalShellKind, detectShellKind of the executable): Git Bash's
       // bash.exe is bash, cmd.exe cmd (HOLD-C R8, the lead's ruling: a harness that said no kind let a cmd pane reach the mark wait).

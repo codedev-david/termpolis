@@ -700,7 +700,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
 
       it.skipIf(cmd)('Codex: without the shared sessions folder the resume finds nothing, and the engine says so (path c)', async () => {
         const { t, h, outcome } = await pathC(shell, (home) => openShell(shell, home))
-        expect(outcome.kind, debug(t)).toBe('fresh')
+        expect(outcome.kind, `${debug(t)}\n---- outcome ----\n${JSON.stringify(outcome)}`).toBe('fresh')
         expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
       }, 120_000)
 
