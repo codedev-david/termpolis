@@ -656,36 +656,45 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
       }, 120_000)
 
       it.skipIf(cmd)('Codex: a limit is read as one, and the switch exits it with /quit and resumes the rollout through the linked sessions folder', async () => {
+        const t0 = Date.now()
+        const steps: string[] = []
+        const step = (s: string): void => { steps.push(`${Date.now() - t0}ms ${s}`) }
+        const why = (t: RealTerminal, h: ChooserHome): string => `STEPS:\n${steps.join('\n')}\nMOCKLOG:\n${JSON.stringify(readMockLog(h))}\n${debug(t)}`
         const { h, accounts } = world()
         const t = await openShell(shell, h)
+        step('shell open')
         const X = accounts.codexMain
         const Y = accounts.codexSide
         const built = accountLine(shell.family, accountEnv(X, 'codex'), 'codex -m gpt-5.6-sol')
         if ('refused' in built) throw new Error(built.refused)
         const start = launch(t, built.line, 'codex')
         await untilBox(t, 'the mock Codex composer')
-        expect(t.screen()).toContain('profile: (default)')
+        step('composer up')
+        expect(t.screen(), why(t, h)).toContain('profile: (default)')
         prompt(t, start, 'please hit the limit')
         const seen = await untilLimit(t, start)
-        expect(stopKind(seen.status)).toBe('limit')
-        expect(seen).toMatchObject({ agent: 'codex', live: true, turned: true })
-        expect(seen.words).toMatch(/hit your usage limit/)
+        step(`limit seen ${JSON.stringify({ status: seen.status, live: seen.live, turned: seen.turned })}`)
+        expect(stopKind(seen.status), why(t, h)).toBe('limit')
+        expect(seen, why(t, h)).toMatchObject({ agent: 'codex', live: true, turned: true })
+        expect(seen.words, why(t, h)).toMatch(/hit your usage limit/)
 
         const writes: string[] = []
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: Y.id, shellType: shell.shellType }, {
           io: ioOf(t, h, writes), target: Y, agent: 'codex', source: X, start, newSessionId: () => randomUUID(), record: () => undefined,
         })
-        expect(outcome, debug(t)).toMatchObject({ kind: 'switched', resumed: true })
+        step(`switch done ${JSON.stringify(outcome)}`)
+        const w = (): string => `${why(t, h)}\nWRITES: ${JSON.stringify(writes)}`
+        expect(outcome, w()).toMatchObject({ kind: 'switched', resumed: true })
         const log = eventsOf(h, 'codex')
-        expect(log.filter((e) => e.event === 'key')).toEqual([])
-        expect(log.filter((e) => e.event === 'line').map((e) => e.text)).toEqual(['please hit the limit', '/quit'])
+        expect(log.filter((e) => e.event === 'key'), w()).toEqual([])
+        expect(log.filter((e) => e.event === 'line').map((e) => e.text), w()).toEqual(['please hit the limit', '/quit'])
         const second = log.filter((e) => e.event === 'start')[1]
-        expect(second).toMatchObject({ profile: '.codex-b' })
-        expect(second.resume).toMatch(/^[0-9a-f-]{36}$/)
-        // Path (a): the second profile finds the rollout through its linked sessions folder.
-        expect(log.find((e) => e.event === 'resume')).toMatchObject({ profile: '.codex-b' })
-        expect(t.screen()).toMatch(/resumed [0-9a-f]{8} on \.codex-b/)
-        expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
+        expect(second, w()).toMatchObject({ profile: '.codex-b' })
+        expect(second.resume, w()).toMatch(/^[0-9a-f-]{36}$/)
+        expect(log.find((e) => e.event === 'resume'), w()).toMatchObject({ profile: '.codex-b' })
+        expect(t.screen(), w()).toMatch(/resumed [0-9a-f]{8} on \.codex-b/)
+        expect(writes.join(''), w()).not.toMatch(/[\u0003\u0004]/)
+        console.log(`[DIAG-OK] ${steps.join(' | ')}`)
       }, 120_000)
 
       it.skipIf(cmd)('Codex: without the shared sessions folder the resume finds nothing, and the engine says so (path c)', async () => {

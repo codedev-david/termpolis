@@ -36,7 +36,8 @@ jobs:
       fail-fast: false
       matrix:
         # Pinned (12-10): the ubuntu-latest (26.04) image 20261207 lists no Ubuntu archive in apt, so apt-get install finds no package.
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [windows-latest]
+        copy: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -81,29 +82,27 @@ jobs:
           test "$(git -C "$dir" rev-parse HEAD)" = e52ee8ca55bcc56a17c828767a3f98f22a68d4eb
           echo "TERMPOLIS_ZSH_AUTOSUGGEST=$dir" >> "$GITHUB_ENV"
           echo "TERMPOLIS_ZSH_AUTOSUGGEST_REQUIRED=1" >> "$GITHUB_ENV"
-      - name: Real-PTY suites, each run with no retry
+      - name: OF-46 diag - the chooser mock file, run 8 times with no retry, beside a second copy for load
         shell: bash
-        env:
-          RUNS: ${{ inputs.runs || '5' }}
         run: |
           fails=0
-          for i in $(seq 1 "$RUNS"); do
-            echo "::group::run $i of $RUNS"
-            if npx vitest run tests/electron/shellIntegrationSpawn.test.ts tests/electron/shellIntegrationSpawn.win.test.ts tests/electron/realPtyHarness.test.ts tests/electron/zshAutosuggest.test.ts \
-                --retry=0 --reporter=verbose --reporter=json --outputFile.json="real-pty-$i.json"; then
-              echo "run $i passed"
-            else
-              echo "::error::run $i of $RUNS failed"
-              fails=$((fails + 1))
-            fi
+          for i in $(seq 1 8); do
+            echo "::group::run $i"
+            npx vitest run --project main tests/electron/accountsChooserE2eMock.test.ts --retry=0 --reporter=verbose > "load-$i.txt" 2>&1 &
+            lp=$!
+            if npx vitest run --project main tests/electron/accountsChooserE2eMock.test.ts --retry=0 --reporter=verbose > "diag-$i.txt" 2>&1; then echo "run $i passed"; else echo "::error::run $i failed"; fails=$((fails + 1)); grep -n -A400 "FAIL\|AssertionError\|STEPS:" "diag-$i.txt" | head -600; fi
+            wait $lp || { echo "::warning::load copy $i failed"; grep -n -A400 "STEPS:" "load-$i.txt" | head -600; }
+            grep -h "DIAG-OK" "diag-$i.txt" "load-$i.txt" | cut -c1-600
             echo "::endgroup::"
           done
-          echo "$fails of $RUNS runs failed"
+          echo "$fails of 8 runs failed"
           test "$fails" -eq 0
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: real-pty-${{ matrix.os }}
-          path: real-pty-*.json
+          name: of46-${{ matrix.copy }}
+          path: |
+            diag-*.txt
+            load-*.txt
           retention-days: 7
