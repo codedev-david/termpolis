@@ -278,6 +278,68 @@ describe('watchClient: a host that exits', () => {
     expect(r.onChange).toHaveBeenCalledTimes(3)
   })
 
+  // OF-30B (git-watch-host.spec.ts :406, 2 of 8 on Windows): the terminal's dot moved from the 8.3 cwd to the long one
+  // (git:unwatch, git:watch: one root, let go and taken back) while the new host was starting. The unwatch landed
+  // before its ready, the watch after it, so at ready nothing was held and the resync told nobody; the edit made while
+  // no host watched was never announced, and main's git cache for the root was never dropped.
+  it('a root held when the host died, let go before the new one is ready and taken back after, is still told it may have changed', () => {
+    const r = rig()
+    r.client.add('/a')
+    r.last().ready()
+    r.last().exit(1)
+    r.client.remove('/a')
+    r.last().ready()
+    expect(r.onChange).not.toHaveBeenCalled()
+    r.client.add('/a')
+    expect(r.last().sent).toEqual([{ kind: 'add', root: '/a' }, { kind: 'remove', root: '/a' }, { kind: 'add', root: '/a' }])
+    expect(r.onChange.mock.calls).toEqual([['/a']])
+    // Once: the next add of it is an ordinary one.
+    r.client.remove('/a')
+    r.client.add('/a')
+    expect(r.onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('a root taken back before the new host is ready is told once, at the ready, not again at its next add', () => {
+    const r = rig()
+    r.client.add('/a')
+    r.last().ready()
+    r.last().exit(1)
+    r.client.remove('/a')
+    r.client.add('/a')
+    r.last().ready()
+    expect(r.onChange.mock.calls).toEqual([['/a']])
+    r.client.add('/a')
+    expect(r.onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('a root let go before the host died is not one it missed', () => {
+    const r = rig()
+    r.client.add('/a')
+    r.client.add('/b')
+    r.last().ready()
+    r.client.remove('/a')
+    r.last().exit(1)
+    r.last().ready()
+    expect(r.onChange.mock.calls).toEqual([['/b']])
+    r.client.add('/a')
+    expect(r.onChange.mock.calls).toEqual([['/b']])
+  })
+
+  it('a root missed across two exits in a row is told once, when it is taken back', () => {
+    const r = rig()
+    r.client.add('/a')
+    r.last().ready()
+    r.last().exit(1)
+    r.client.remove('/a')
+    r.last().exit(1)
+    expect(r.spawn).toHaveBeenCalledTimes(2)
+    r.client.add('/a')
+    expect(r.spawn).toHaveBeenCalledTimes(3)
+    expect(r.onChange).not.toHaveBeenCalled()
+    r.last().ready()
+    expect(r.onChange.mock.calls).toEqual([['/a']])
+  })
+
   it('replaces an exit before ready too: what the dead host never got is in the counts', () => {
     const r = rig()
     r.client.add('/a')

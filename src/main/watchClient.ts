@@ -13,7 +13,9 @@
 // A host that exits. Its watches are gone with it; main keeps its counts. It is forked again at once (if any root is
 // held, otherwise on the next add), and the new host is given every held root again (add, once per ref) before what
 // came in the meantime. When it is ready, main tells the renderer every held root may have changed: an edit made
-// while no host was watching would otherwise not be seen until the renderer's 15 s poll. More than RESTART_BUDGET
+// while no host was watching would otherwise not be seen until the renderer's 15 s poll. A root held when the host
+// exited that is let go before the new host is ready and taken back after it (a pane whose cwd changes spelling, a
+// remount) missed that ready, so it is told the same once its add reaches the new host (OF-30B). More than RESTART_BUDGET
 // exits within RESTART_WINDOW_MS and it is not forked again: the renderer's poll still sees every change, only
 // later. There is no fallback in main: running the registry here is what the host exists to stop.
 //
@@ -84,6 +86,8 @@ export function createWatchClient(deps: WatchClientDeps): WatchClient {
   let gatesCaps: { capMs?: number; massCapMs?: number } = {}
   let stopped = false
   let resync = false
+  /** Roots held when a host exited that have not been told since: each is told once its add reaches a ready host. */
+  const missed = new Set<string>()
   const exitTimes: number[] = []
   const probes = new Map<number, (v: unknown) => void>()
   let probeId = 0
@@ -136,7 +140,10 @@ export function createWatchClient(deps: WatchClientDeps): WatchClient {
     if (code !== null) log(`git watch host: exited (code ${code}); starting it again`)
     // What was waiting for the dead host is already in the counts: the new one is given the counts instead.
     pending = []
-    for (const [root, n] of refs) for (let i = 0; i < n; i++) pending.push({ kind: 'add', root })
+    for (const [root, n] of refs) {
+      missed.add(root)
+      for (let i = 0; i < n; i++) pending.push({ kind: 'add', root })
+    }
     resync = true
     if (refs.size > 0) start()
   }
@@ -159,7 +166,7 @@ export function createWatchClient(deps: WatchClientDeps): WatchClient {
         }
         if (resync) {
           resync = false
-          for (const root of [...refs.keys()]) deliver(root)
+          for (const root of [...refs.keys()]) { missed.delete(root); deliver(root) }
         }
         return
       }
@@ -198,6 +205,8 @@ export function createWatchClient(deps: WatchClientDeps): WatchClient {
       if (st.firstAddAt === null) st.firstAddAt = now()
       refs.set(root, (refs.get(root) ?? 0) + 1)
       send({ kind: 'add', root })
+      // Taken back after the ready that told the others: told now that a host watches it again.
+      if (host && up && missed.delete(root)) deliver(root)
     },
     remove(root) {
       const n = refs.get(root)
