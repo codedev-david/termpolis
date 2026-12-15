@@ -366,6 +366,8 @@ import { shownError } from './world/windowError'
 import { noFilesMessage } from '../shared/world/types'
 import { confinedReader, isFolderEmpty } from './world/folderSafety'
 import { registerWorldIpc } from './world/ipc'
+import { createCloneHostGuard, dialogConfirm, guardSource } from './world/cloneHostGuard'
+import { promises as dnsPromises } from 'node:dns'
 import { registerWorldExportIpc } from './world/exportIpc'
 import { resolveExportAssets } from './world/export'
 import { lumopolisNonce, registerLumopolisIpc } from './world/lumopolisOpen'
@@ -3257,6 +3259,10 @@ function watchRepoForGraphAndWorld(repoRoot: string): boolean {
 // a question reads the brain but never writes to it. deliver and headlessPrimer are resolved at call time
 // because they are declared further down this file.
 // WPA: the Ask's primer is askPrimer (cached, the interactive lane, cancelled with the ask), and opening a world warms it.
+const cloneHosts = createCloneHostGuard({
+  lookup: (host) => dnsPromises.lookup(host, { all: true }),
+  confirm: dialogConfirm((win: BrowserWindow, box) => dialog.showMessageBox(win, box), () => mainWindow),
+})
 registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
   ...createAskRunner({
     exec: runHeadless,
@@ -3299,8 +3305,10 @@ registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
     return result.canceled || !result.filePaths[0] ? null : result.filePaths[0]
   },
   isEmpty: (root) => isFolderEmpty(root),
-  clone: (url, ref, access) => worldClient.clone(url, ref, access),
-  updateSource: (url, ref, login, access) => worldClient.updateSource(url, ref, login, access),
+  // S4: a host on this computer or a private network (as written or as resolved) needs the person's yes in main's own
+  // dialog before git runs there with this computer's login (cloneHostGuard.ts).
+  clone: guardSource(cloneHosts, 'clone', (...a: Parameters<typeof worldClient.clone>) => worldClient.clone(...a)),
+  updateSource: guardSource(cloneHosts, 'update', (...a: Parameters<typeof worldClient.updateSource>) => worldClient.updateSource(...a)),
   cancelClone: (url, ref) => worldClient.cancelClone(url, ref),
   watch: (root) => watchRepoForGraphAndWorld(root),
   unwatch: (root) => void stopRepoWatch(root),
