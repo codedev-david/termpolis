@@ -157,8 +157,17 @@ jobs:
       # and retry, on main 28d88a03 as on a branch). On Linux it also installs the system libraries
       # (--with-deps) that Electron's Chromium loads.
       - name: Install Playwright browsers
+        shell: bash
         if: runner.os != 'Windows'
-        run: npx playwright install --with-deps chromium
+        run: |
+          # The runner's apt mirrors can answer 403/5xx for a moment (a Microsoft repo did on 2026-12-15 and
+          # cost a whole 31-job gate). Install only; a test never runs here. Fails after 3 tries.
+          for i in 1 2 3; do
+            npx playwright install --with-deps chromium && exit 0
+            echo "playwright install failed (attempt $i), retrying..."
+            sleep 15
+          done
+          exit 1
       - name: Install gdb
         if: runner.os == 'Linux'
         run: sudo apt-get install -y --no-install-recommends gdb || true

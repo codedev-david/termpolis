@@ -660,7 +660,16 @@ jobs:
           enableCrossOsArchive: true
           fail-on-cache-miss: true
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+        shell: bash
+        run: |
+          # The runner's apt mirrors can answer 403/5xx for a moment (a Microsoft repo did on 2026-12-15 and
+          # cost a whole 31-job gate). Install only; a test never runs here. Fails after 3 tries.
+          for i in 1 2 3; do
+            npx playwright install --with-deps chromium && exit 0
+            echo "playwright install failed (attempt $i), retrying..."
+            sleep 15
+          done
+          exit 1
       # quitApp() (e2e/helpers/launch.ts) attaches gdb to a main process that won't quit, so the
       # warning it leaves names the native frame the quit is stuck in.
       - name: Install gdb
@@ -897,7 +906,16 @@ jobs:
           enableCrossOsArchive: true
           fail-on-cache-miss: true
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+        shell: bash
+        run: |
+          # The runner's apt mirrors can answer 403/5xx for a moment (a Microsoft repo did on 2026-12-15 and
+          # cost a whole 31-job gate). Install only; a test never runs here. Fails after 3 tries.
+          for i in 1 2 3; do
+            npx playwright install --with-deps chromium && exit 0
+            echo "playwright install failed (attempt $i), retrying..."
+            sleep 15
+          done
+          exit 1
       - name: Build
         run: npm run build
       # node-pty spawns a PTY on macOS through a helper binary (spawn-helper) that
@@ -971,7 +989,16 @@ jobs:
           enableCrossOsArchive: true
           fail-on-cache-miss: true
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+        shell: bash
+        run: |
+          # The runner's apt mirrors can answer 403/5xx for a moment (a Microsoft repo did on 2026-12-15 and
+          # cost a whole 31-job gate). Install only; a test never runs here. Fails after 3 tries.
+          for i in 1 2 3; do
+            npx playwright install --with-deps chromium && exit 0
+            echo "playwright install failed (attempt $i), retrying..."
+            sleep 15
+          done
+          exit 1
       - name: Build
         run: npm run build
       # As in e2e-smoke-macos: node-pty's prebuilt spawn-helper can land without +x.
