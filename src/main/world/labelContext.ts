@@ -5,6 +5,7 @@
 // evidence", never an error, so labelling still runs from file excerpts alone.
 import { promises as fsp } from 'node:fs'
 import type { Evidence } from '../../shared/world/types'
+import { redactKeepingLines, scanText } from '../secretScan'
 import { matchSensitiveFile } from '../sensitivePaths'
 import { readRootIgnore, type IgnoreMatcher } from './rootIgnore'
 
@@ -74,6 +75,13 @@ export async function fsReadHead(file: string, maxBytes: number): Promise<string
   }
 }
 
+/** A doc's lines, redacted over the whole text before any line is cut to MAX_LINE_CHARS (privacy audit B1).
+ *  A head that filled MAX_DOC_BYTES may end inside a key, so its last (partial) line is dropped first. */
+export function docLinesOf(text: string): string[] {
+  const whole = Buffer.byteLength(text, 'utf8') >= MAX_DOC_BYTES ? text.slice(0, Math.max(0, text.lastIndexOf('\n'))) : text
+  return redactKeepingLines(whole).split(/\r?\n/)
+}
+
 function baseNoExt(file: string): string {
   const base = file.slice(file.lastIndexOf('/') + 1)
   const i = base.lastIndexOf('.')
@@ -127,7 +135,7 @@ export function createLabelContext(deps: LabelContextDeps): (root: string, membe
           // Never read an ignored file, nor one the sensitive-file list names (.env.md, a file under .ssh/), ignored or not.
           if (ignored?.(path, false) || matchSensitiveFile(`${root}/${path}`)) continue
           const text = await readHead(`${root}/${path}`, MAX_DOC_BYTES)
-          if (text !== null) docs.push({ path, lines: text.split(/\r?\n/) })
+          if (text !== null) docs.push({ path, lines: docLinesOf(text) })
         }
       }
     }
@@ -179,7 +187,8 @@ export function createLabelContext(deps: LabelContextDeps): (root: string, membe
       const hits = await deps.memory(codeNameOf(members), root)
       return hits
         .slice(0, MAX_MEMORIES)
-        .map((h): Evidence => ({ kind: 'memory', ref: h.id, excerpt: h.text.trim().slice(0, MAX_MEMORY_CHARS) }))
+        // Redacted whole, then cut: a key the cut would split no longer matches a rule (privacy audit B1).
+        .map((h): Evidence => ({ kind: 'memory', ref: h.id, excerpt: scanText(h.text).redacted.trim().slice(0, MAX_MEMORY_CHARS) }))
         .filter((e) => e.excerpt !== '')
     } catch {
       return []

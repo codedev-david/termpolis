@@ -9,6 +9,8 @@ import {
   fsReadHead,
   MAX_DOC_BYTES,
   MAX_DOC_FILES,
+  MAX_LINE_CHARS,
+  MAX_MEMORY_CHARS,
   MAX_SCAN_DIRS,
   memoryForLabels,
   type DirEntry,
@@ -213,6 +215,37 @@ describe('memory scoped to the project', () => {
 
 // Privacy audit B2: the docs scan walks the folder itself, so it must leave out what the project's .gitignore names
 // and never read a file the sensitive-file list names, ignored or not.
+describe('a key a cut would split is redacted before the cut (privacy audit B1)', () => {
+  // Rule-shaped and entropy-poor on purpose, so push protection lets it through.
+  const KEY = 'AKIA' + 'A'.repeat(16)
+  const fileExcerpts = async (ctx: ReturnType<typeof createLabelContext>): Promise<string[]> =>
+    (await ctx('/r', ['x/worker.ts'])).filter((e) => e.kind === 'file').map((e) => e.excerpt)
+
+  it('a doc line cut at MAX_LINE_CHARS', async () => {
+    const line = `worker ${'x'.repeat(286)} ${KEY} tail`
+    expect(line.indexOf('AKIA')).toBeLessThan(MAX_LINE_CHARS)
+    expect(line.indexOf('AKIA') + KEY.length).toBeGreaterThan(MAX_LINE_CHARS)
+    const [excerpt] = await fileExcerpts(createLabelContext({ git: noGit, memory: none, ...fakeTree({ 'a.md': `${line}\n` }) }))
+    expect(excerpt).toBe(`worker ${'x'.repeat(286)} [REDAC`)
+    expect(excerpt).not.toContain('AKIA')
+  })
+
+  it('a doc head cut at MAX_DOC_BYTES: its last, partial line is never read', async () => {
+    const head = `intro\n${'y'.repeat(MAX_DOC_BYTES - 30)}\nworker ${KEY}`.slice(0, MAX_DOC_BYTES)
+    expect(head.endsWith(KEY)).toBe(false)
+    expect(head).toContain('worker AKIA')
+    expect(await fileExcerpts(createLabelContext({ git: noGit, memory: none, ...fakeTree({ 'a.md': head }) }))).toEqual([])
+  })
+
+  it('a memory cut at MAX_MEMORY_CHARS', async () => {
+    const text = `${'x'.repeat(590)} ${KEY}`
+    const ctx = createLabelContext({ git: noGit, memory: async () => [{ id: 'm1', text }], ...fakeTree({}) })
+    const [mem] = (await ctx('/r', ['x/worker.ts'])).filter((e) => e.kind === 'memory')
+    expect(mem.excerpt).not.toContain('AKIA')
+    expect(mem.excerpt.length).toBeLessThanOrEqual(MAX_MEMORY_CHARS)
+  })
+})
+
 describe('docs scan leaves out ignored and sensitive files (privacy audit B2)', () => {
   let dir: string
   beforeEach(async () => {
