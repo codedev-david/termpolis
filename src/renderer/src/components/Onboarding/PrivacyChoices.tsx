@@ -13,12 +13,15 @@ const LATE_FLOOR = '40,000'
 export const CRASH_LABEL = 'Send crash reports'
 export const CRASH_DETAIL =
   'When something goes wrong, sends the error with its stack trace and the app events just before it, ' +
-  'the app version and basic system details (OS, Electron version, CPU, memory, screen size), with your ' +
-  'user name and home-folder paths removed.'
+  'the app version and basic system details (OS, Electron version, CPU, memory, screen size). Your user ' +
+  'name and file paths are replaced before it is sent, but other words in an error message may stay. ' +
+  'A crash report becomes a public issue in our GitHub repository, so anyone can read it.'
 export const USAGE_LABEL = 'Send anonymous usage statistics'
 export const USAGE_DETAIL =
-  'Once a day, sends a one-line “launched” ping carrying only the Termpolis version, so we can count ' +
-  'active installs — nothing about you, your files or your terminals.'
+  'Once a day, sends a one-line “launched” ping: the Termpolis version, your platform (Windows, macOS or ' +
+  'Linux), whether it is a production build, the reporting library’s name and version, a timestamp and a ' +
+  'random event ID, so we can count active installs — nothing about you, your files or your terminals. ' +
+  'Short app events are recorded only while this is on and leave your computer only inside a crash report.'
 
 /** The proxy setting main holds, or null when main can't be asked. */
 export async function readWireProxy(): Promise<boolean | null> {

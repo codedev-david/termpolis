@@ -75,8 +75,15 @@ describe('PrivacyChoices', () => {
     expect(crash.checked).toBe(true)
     expect(usage.checked).toBe(false)
     expect(screen.getByText(/stack trace/)).toBeInTheDocument()
-    expect(screen.getByText(/user name and home-folder paths removed/)).toBeInTheDocument()
-    expect(screen.getByText(/Once a day.*only the Termpolis version/)).toBeInTheDocument()
+    expect(screen.getByText(/user name and file paths are replaced before it is sent, but other words in an error message may stay/)).toBeInTheDocument()
+    expect(screen.getByText(/becomes a public issue in our GitHub repository/)).toBeInTheDocument()
+    // What the launch ping holds is telemetry.ts's LAUNCH_PING_FIELDS: version, platform, build, library, time, id.
+    const ping = screen.getByText(/Once a day/).textContent ?? ''
+    expect(ping).toMatch(/Termpolis version, your platform/)
+    expect(ping).toMatch(/production build/)
+    expect(ping).toMatch(/reporting library/)
+    expect(ping).toMatch(/timestamp and a random event ID/)
+    expect(ping).not.toMatch(/only the Termpolis version/)
   })
 
   it('reports each tick to the caller', () => {
