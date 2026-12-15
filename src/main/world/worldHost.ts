@@ -51,6 +51,7 @@ import { LABEL_ANSWER_LIMIT_MS, type LabelDeps } from './label'
 import { createWorldStore, WORLD_READ_FAILED, WORLD_SAVE_FAILED, WorldReadError, WorldSavedByNewerError, worldFileName, type WorldStore } from './worldStore'
 import { retryLocked, sleepMs } from './storeFiles'
 import { createTypingGate, type TypingGate } from './typingGate'
+import { redactKeepingLines } from '../secretScan'
 import { isNewerWorld, migrateWorld, validateWorld } from '../../shared/world/validate'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
@@ -381,9 +382,11 @@ export async function globFiles(root: string, patterns: string[], globFn: GlobFn
   return out
 }
 
-/** About EXCERPT_LINES lines of `text` around 1-based `line`, or from the top without one. */
+/** About EXCERPT_LINES lines of `text` around 1-based `line`, or from the top without one. The whole
+ *  text is redacted first (lines kept): a window cut first would hand out a key's body whose BEGIN
+ *  line is above it, which no rule matches any more (privacy audit B1). */
 export function excerptOf(text: string, line?: number): string {
-  const lines = text.split(/\r?\n/)
+  const lines = redactKeepingLines(text).split(/\r?\n/)
   const at = typeof line === 'number' && Number.isFinite(line) ? Math.max(0, Math.floor(line) - 1 - EXCERPT_LINES / 2) : 0
   return lines.slice(at, at + EXCERPT_LINES).join('\n')
 }

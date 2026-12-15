@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { labelWorld, type LabelDeps } from '../../src/main/world/label'
 import { edgeId, type GroupBuilding, type Grouping } from '../../src/main/world/group'
+import { redactKeepingLines, scanText } from '../../src/main/secretScan'
 
 const KEY = 'AKIA' + 'A'.repeat(16)
 const cite = (value: unknown, ev = 'E1'): { value: unknown; evidence: string[] } => ({ value, evidence: [ev] })
@@ -93,5 +94,19 @@ describe('Lumopolis labelling redacts secrets (privacy audit B1)', () => {
     const llm = vi.fn(async (p: string) => describeEvery(p))
     const l = await labelWorld(oneBuilding(), mkDeps({ llm, excerpt: async () => 'export const answer = 42' }))
     expect(JSON.stringify(l)).toContain('export const answer = 42')
+  })
+})
+
+describe('redactKeepingLines (privacy audit B1)', () => {
+  it('redacts as scanText does and keeps every line break of a multi-line match', () => {
+    expect(redactKeepingLines('')).toBe('')
+    expect(redactKeepingLines(undefined as unknown as string)).toBe('')
+    expect(redactKeepingLines('no secret here')).toBe('no secret here')
+    expect(redactKeepingLines(`a ${KEY} b`)).toBe(scanText(`a ${KEY} b`).redacted)
+    const pem = ['-----BEGIN ' + 'PRIVATE KEY-----', 'B'.repeat(64), 'B'.repeat(64), '-----END ' + 'PRIVATE KEY-----', 'after'].join('\r\n')
+    const out = redactKeepingLines(pem).split(/\r?\n/)
+    expect(out).toHaveLength(5)
+    expect(out[0]).toBe('[REDACTED:private_key]')
+    expect(out[4]).toBe('after')
   })
 })

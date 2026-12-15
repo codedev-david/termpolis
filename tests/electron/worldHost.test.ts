@@ -413,6 +413,20 @@ describe('host file-system deps', () => {
     expect(unused).not.toHaveBeenCalled()
   })
 
+  it('excerptOf redacts the whole file before it takes the window: a key body whose BEGIN line is above it never goes out (privacy audit B1)', () => {
+    // Entropy-poor body lines, and the header built in two pieces, so push protection lets it through.
+    const body = Array.from({ length: 60 }, () => 'A'.repeat(64))
+    const pem = ['-----BEGIN ' + 'RSA PRIVATE KEY-----', ...body, '-----END ' + 'RSA PRIVATE KEY-----']
+    const text = [...pem, ...Array.from({ length: 60 }, (_, i) => `L${i + 63}`)].join('\n')
+    const window = excerptOf(text, 80).split('\n')
+    expect(window).toHaveLength(EXCERPT_LINES)
+    expect(window.join('\n')).not.toMatch(/AAAA/)
+    // Lines keep their numbers: line 60 opens the window, line 63 is the first after the key.
+    expect(window[3]).toBe('L63')
+    expect(excerptOf(text).split('\n')[0]).toBe('[REDACTED:private_key]')
+    expect(excerptOf(text.replace(/\n/g, '\r\n'), 80).split('\n')[3]).toBe('L63')
+  })
+
   it('excerptOf slices about 40 lines around a line, or from the top', () => {
     const text = Array.from({ length: 100 }, (_, i) => `L${i + 1}`).join('\r\n')
     const top = excerptOf(text).split('\n')

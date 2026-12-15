@@ -306,6 +306,20 @@ export function forEachMatch(
   }
 }
 
+/** `input` redacted as scanText redacts it, except that a match spanning lines (a PEM block) keeps
+ *  its line breaks after its marker, so line N of the result is line N of the input. For a caller
+ *  that redacts a whole file and then takes a window of lines from it: redacting the window alone
+ *  would miss a key whose first line (BEGIN) is above it. */
+export function redactKeepingLines(input: string): string {
+  if (typeof input !== 'string' || !input) return input ?? ''
+  let redacted = input
+  forEachMatch(input, (rule, m) => {
+    const breaks = m[0].split('\n').length - 1
+    redacted = redacted.split(m[0]).join('[REDACTED:' + rule.id + ']' + '\n'.repeat(breaks))
+  })
+  return redacted
+}
+
 export function scanText(input: string): ScanResult {
   if (typeof input !== 'string' || !input) {
     return { hitCount: 0, hits: [], redacted: input ?? '' }
