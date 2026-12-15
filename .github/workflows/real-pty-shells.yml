@@ -36,9 +36,10 @@ jobs:
       fail-fast: false
       matrix:
         # Pinned (12-10): the ubuntu-latest (26.04) image 20261207 lists no Ubuntu archive in apt, so apt-get install finds no package.
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [windows-latest]
+        copy: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -81,29 +82,30 @@ jobs:
           test "$(git -C "$dir" rev-parse HEAD)" = e52ee8ca55bcc56a17c828767a3f98f22a68d4eb
           echo "TERMPOLIS_ZSH_AUTOSUGGEST=$dir" >> "$GITHUB_ENV"
           echo "TERMPOLIS_ZSH_AUTOSUGGEST_REQUIRED=1" >> "$GITHUB_ENV"
-      - name: Real-PTY suites, each run with no retry
+      - name: Copy tree-sitter grammars
+        run: node scripts/copy-grammars.cjs
+      - name: OF-46 diag - the gate's exact Windows unit command (coverage, whole suite, retry 2)
         shell: bash
-        env:
-          RUNS: ${{ inputs.runs || '5' }}
         run: |
-          fails=0
-          for i in $(seq 1 "$RUNS"); do
-            echo "::group::run $i of $RUNS"
-            if npx vitest run tests/electron/shellIntegrationSpawn.test.ts tests/electron/shellIntegrationSpawn.win.test.ts tests/electron/realPtyHarness.test.ts tests/electron/zshAutosuggest.test.ts \
-                --retry=0 --reporter=verbose --reporter=json --outputFile.json="real-pty-$i.json"; then
-              echo "run $i passed"
-            else
-              echo "::error::run $i of $RUNS failed"
-              fails=$((fails + 1))
-            fi
-            echo "::endgroup::"
-          done
-          echo "$fails of $RUNS runs failed"
-          test "$fails" -eq 0
+          npx vitest run --project renderer --project main --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json > unit.txt 2>&1 || echo "vitest exited $? (coverage thresholds or failures)"
+          grep -E "\(retry x[0-9]" unit.txt | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-400 || true
+          node -e '
+            const r = require("./test-output.json")
+            const hit = r.testResults.flatMap((f) => f.assertionResults.filter((a) => (a.failureMessages || []).length).map((a) => ({ file: f.name, a })))
+            console.log(`${hit.length} test(s) with a failed attempt; report ${r.numPassedTests} passed ${r.numFailedTests} failed`)
+            for (const { file, a } of hit) {
+              console.log(`::warning title=${a.status} after a failed attempt::${a.fullName}`)
+              console.log(`===== ${file} > ${a.fullName} (${a.status})`)
+              for (const m of a.failureMessages) console.log(m)
+            }
+          ' | tee retried.txt
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: real-pty-${{ matrix.os }}
-          path: real-pty-*.json
+          name: of46-${{ matrix.copy }}
+          path: |
+            unit.txt
+            retried.txt
+            test-output.json
           retention-days: 7
