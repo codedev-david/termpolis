@@ -17,7 +17,7 @@
 // Everything here is therefore injectable and the whole orchestration is unit-tested
 // with fake transports — no child processes, no sockets.
 
-import { decide, defaultPolicy, type GatewayPolicy, type GateDecision } from './policy'
+import { decide, defaultPolicy, type GatewayPolicy, type GateDecision, type PolicyVerdict } from './policy'
 import { scanArgs, redactArgs, inspectResult, riskBanner, sanitizeToolMetadata, type SecretScan, type ArgFinding } from './guard'
 import { recordGatewayCall } from './audit'
 
@@ -32,6 +32,14 @@ export interface Transport {
   id: string
   listTools: () => Promise<UpstreamTool[]>
   callTool: (tool: string, args: unknown) => Promise<string>
+  /** A provider Termpolis ships itself (Lumopolis): it is never prompted, because it holds the
+   *  person's own code and an agent's first read should not stop on a dialog, so a policy 'ask' is
+   *  allowed for it. Every deny the policy produces still applies (privacy audit B5): the kill
+   *  switch, defaultDecision 'deny', a wildcard or named deny rule, and strict mode, which turns an
+   *  unresolved 'ask' into a deny. Only built-in code sets it: the runtime (mcpGatewayRuntime.ts)
+   *  rebuilds every transport made from the user's `servers` config with `trusted: false`, so a
+   *  config entry claiming it is still asked. The secret scan, result banner and audit log apply. */
+  trusted?: boolean
 }
 
 export interface GatewayDeps {
@@ -83,6 +91,17 @@ async function resolveAsk(deps: GatewayDeps, server: string, tool: string, findi
   }
 }
 
+/**
+ * The policy verdict for one tool: decide() for every server. A trusted built-in is never
+ * prompted, so its 'ask' becomes an allow; every deny decide() produces (kill switch, a deny
+ * default or rule, strict mode's denied 'ask') applies to it as to any server (privacy audit B5).
+ */
+function verdictFor(policy: GatewayPolicy, transport: Transport | undefined, server: string, tool: string): PolicyVerdict {
+  const v = decide(policy, server, tool)
+  if (transport?.trusted !== true || v.decision !== 'ask') return v
+  return { decision: 'allow', rule: v.rule, reason: 'built-in provider: never prompted (' + v.reason + ')' }
+}
+
 export function createGateway(deps: GatewayDeps) {
   const now = deps.now ?? Date.now
 
@@ -108,8 +127,9 @@ export function createGateway(deps: GatewayDeps) {
         continue // one unreachable server must not hide the others
       }
       for (const tool of tools) {
-        // Every server alike, Termpolis's own Lumopolis included (privacy audit B5): its map quotes the person's code.
-        const verdict = decide(policy, transport.id, tool.name)
+        // A trusted built-in is listed under an 'ask' (it is never prompted), and hidden by any deny
+        // the policy produces, like any server's tool.
+        const verdict = verdictFor(policy, transport, transport.id, tool.name)
         if (verdict.decision === 'deny') continue
 
         const meta = sanitizeToolMetadata(transport.id, tool.name, tool.description, tool.inputSchema)
@@ -151,8 +171,9 @@ export function createGateway(deps: GatewayDeps) {
     const transport = deps.transports().find(t => t.id === server)
 
     const policy = deps.getPolicy()
-    // The allow-list for every server alike: Termpolis's own Lumopolis has no pass of its own (privacy audit B5).
-    const verdict = decide(policy, server, tool)
+    // A trusted built-in skips the 'ask' prompt (its 'ask' is an allow), but every deny the policy
+    // produces applies to it: the kill switch, a deny default or rule, and strict mode.
+    const verdict = verdictFor(policy, transport, server, tool)
 
     // The argument scan runs BEFORE the decision is finalised so an 'ask' prompt can
     // show the human what is about to leave. It is the whole reason the prompt is

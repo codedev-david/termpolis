@@ -1,8 +1,9 @@
 // Lumopolis as a gateway provider: agents reach the world through `gateway_call` with server
 // "lumopolis" (the direct MCP tool list is nearly full, so new tools live behind the gateway).
-// It is a built-in that Termpolis ships, under the gateway's allow-list like any server (privacy audit
-// B5): its map quotes the person's code, so the default 'ask', strict mode and the rules apply to it too.
-// `index.ts` registers it with the runtime (setBuiltinTransports); the runtime never imports this file.
+// It is a TRUSTED built-in: Termpolis ships it, so the gateway never prompts for it (a policy 'ask'
+// is an allow), while every deny in the user's policy, strict mode included, applies (privacy audit
+// B5). `index.ts` registers it with the runtime (setBuiltinTransports); the runtime never imports
+// this file, and a user's config server can never carry the trusted flag.
 //
 // world_read looks up a project's map (or a design's, by designKey). world_propose, offered when
 // the design deps are given, sketches planned parts into a design world: the one linked to the
@@ -246,7 +247,7 @@ export function createWorldGatewayTransport(
   rootFor: WorldRootFor,
   isDir: IsDirectory = isDirectory,
   design?: WorldDesignDeps
-): Transport {
+): Transport & { trusted: true } {
   /** One world_propose link step at a time per project (see propose). */
   const linkLock = createKeyedLock()
   /** A model's cwd, checked, or undefined when blank or absent. */
@@ -358,6 +359,7 @@ export function createWorldGatewayTransport(
 
   return Object.freeze({
     id: WORLD_GATEWAY_ID,
+    trusted: true as const,
     listTools: async (): Promise<UpstreamTool[]> => (design ? [WORLD_READ_WITH_DESIGN, WORLD_ANNOTATE, WORLD_PROPOSE] : [WORLD_READ, WORLD_ANNOTATE]),
     async callTool(tool: string, args: unknown): Promise<string> {
       if (tool === WORLD_READ_TOOL) return read(args)
