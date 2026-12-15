@@ -249,15 +249,36 @@ function freezeScript(t: number): string {
  * `window.__introRemovalShifted` records that it was. The not-painted and hard-cap timers are untouched
  * (a late shift of 400 ms stays inside the hard cap: the cap counts 4984 ms from the overlay's first
  * frame, and the animation starts within NOT_PAINTED_MS of that frame, in practice 100-850 ms).
+ *
+ * The removal timer is found by its callback, not its delay. Its delay is INTRO_TOTAL_MS less how late
+ * the page learnt of the start, so a start reported over NOT_PAINTED_MS late (a loaded macOS runner,
+ * 12-16) puts it under any fixed window. The intro passes one callback (`lapse`) to two timers: the hard
+ * cap, set in the same task right after the first frame's NOT_PAINTED_MS timer, and later the removal.
+ * So the callback set right after a NOT_PAINTED_MS timer is the intro's, and the next timer given that
+ * callback is the removal. `window.__introTimers` lists what was seen, for a failure message.
  */
 function shiftRemovalScript(shiftMs: number): string {
   return `(() => {
   const realSetTimeout = window.setTimeout.bind(window)
+  const seen = window.__introTimers = []
+  const lapses = new Set()
+  let afterNotPainted = false
   window.setTimeout = (cb, delay, ...args) => {
     const d = Number(delay)
-    if (document.querySelector('${INTRO}') && d !== ${NOT_PAINTED_MS} && d > ${INTRO_TOTAL_MS - NOT_PAINTED_MS} && d <= ${INTRO_TOTAL_MS}) {
-      window.__introRemovalShifted = true
-      return realSetTimeout(cb, Math.max(0, d + ${shiftMs}), ...args)
+    if (document.querySelector('${INTRO}') && typeof cb === 'function') {
+      if (lapses.has(cb)) {
+        window.__introRemovalShifted = true
+        seen.push({ kind: 'removal', delay: d, at: performance.now() })
+        return realSetTimeout(cb, Math.max(0, d + ${shiftMs}), ...args)
+      }
+      if (afterNotPainted) {
+        afterNotPainted = false
+        lapses.add(cb)
+        seen.push({ kind: 'cap', delay: d, at: performance.now() })
+      } else if (d === ${NOT_PAINTED_MS}) {
+        afterNotPainted = true
+        queueMicrotask(() => { afterNotPainted = false })
+      }
     }
     return realSetTimeout(cb, delay, ...args)
   }
@@ -316,7 +337,11 @@ function removalOnClock(m: Timing): number {
 async function shiftedRemoval(base: string, shiftMs: number): Promise<Timing> {
   const page = await launch(base, { init: [TIMING_SCRIPT, shiftRemovalScript(shiftMs)] })
   const m = await introTiming(page)
-  expect(await page.evaluate(() => (window as unknown as { __introRemovalShifted?: boolean }).__introRemovalShifted), 'the control never shifted the removal timer').toBe(true)
+  const { shifted, timers } = await page.evaluate(() => {
+    const w = window as unknown as { __introRemovalShifted?: boolean; __introTimers?: unknown[] }
+    return { shifted: w.__introRemovalShifted, timers: w.__introTimers }
+  })
+  expect(shifted, `the control never shifted the removal timer; timers seen ${JSON.stringify(timers)}, timing ${JSON.stringify({ ...m, stageKeyframes: undefined })}`).toBe(true)
   return m
 }
 
