@@ -344,6 +344,11 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
     os.known = true
     os.runs = (os.runs ?? 0) + 1
   }
+  // Which program the OS named when it held a key back (names and ids only, no command lines): a refusal that comes and goes
+  // is otherwise a mystery (OF-46 path c: the prompt was drawn and the OS still saw a program).
+  const named = (h: { comm?: string; leader?: number; child?: boolean; group?: number[]; pids?: number[]; own?: number; fg?: number; rows?: { pid: number; ppid: number; comm: string }[] }): void => {
+    io.log?.(`[switch gate] ${id}: os holder ${JSON.stringify({ comm: h.comm, leader: h.leader, child: h.child, group: h.group, pids: h.pids, own: h.own, fg: h.fg, rows: h.rows?.map((r) => ({ pid: r.pid, ppid: r.ppid, comm: r.comm })) })}`)
+  }
   const refuse = (kind: KeyKind, why: Refusal): false => {
     lastRefusal = why
     io.log?.(`[switch gate] ${id}: ${kind} key refused: ${why}`)
@@ -405,6 +410,7 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
       const h = await ask()
       if (h && !h.shell) {
         ran()
+        named(h)
         return 'os-program'
       }
       if (h === null) {
@@ -462,6 +468,7 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
       const h = await ask()
       if (h && !h.shell) {
         ran()
+        named(h)
         return refuse('shell', 'os-program')
       }
       if (h === null) {
