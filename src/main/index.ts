@@ -377,7 +377,7 @@ import { adoptAnnotationAliases, createAnnotationStore, startAnnotationWrites, w
 import { createSourceRegistry, keyForSource } from './world/sources'
 import { forgetWorldData } from './world/forgetWorld'
 import { adoptWorldAliases } from './world/worldAdoption'
-import { testPickedFolder, testSavePath } from './world/testHooks'
+import { testPickedFolder, testSavePath, withTestHostAnswer } from './world/testHooks'
 import { createWorldStore, worldFileName } from './world/worldStore'
 import { createWorldGatewayTransport } from './world/worldGatewayTransport'
 import { createWorldSettings, WORLD_SETTINGS_FILE } from './world/worldSettings'
@@ -3262,7 +3262,7 @@ function watchRepoForGraphAndWorld(repoRoot: string): boolean {
 // WPA: the Ask's primer is askPrimer (cached, the interactive lane, cancelled with the ask), and opening a world warms it.
 const cloneHosts = createCloneHostGuard({
   lookup: (host) => dnsPromises.lookup(host, { all: true }),
-  confirm: dialogConfirm((win: BrowserWindow, box) => dialog.showMessageBox(win, box), () => mainWindow),
+  confirm: withTestHostAnswer(process.env, dialogConfirm((win: BrowserWindow, box) => dialog.showMessageBox(win, box), () => mainWindow)),
 })
 registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
   ...createAskRunner({

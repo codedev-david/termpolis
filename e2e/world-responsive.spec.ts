@@ -171,6 +171,8 @@ exit $LASTEXITCODE
       NODE_ENV: 'test',
       TERMPOLIS_SMOKE_SKIP_PICKERS: '1',
       TERMPOLIS_TEST_WORLD_PROBE: '1',
+      // The https fixture's git server is on this computer, so the clone-host question (S4) is answered yes here.
+      TERMPOLIS_TEST_WORLD_HOST_ANSWER: 'yes',
       MOCK_CLAUDE_WORLD_ANSWER: '1',
       MOCK_CLAUDE_ANSWER_PARAGRAPH: '1',
       MOCK_CLAUDE_REPLY_DELAY_MS: '300',

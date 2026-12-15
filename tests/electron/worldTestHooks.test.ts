@@ -2,7 +2,7 @@
 // the export's save dialog answers. Like every other TERMPOLIS_TEST_* hook they do nothing outside a test run
 // (NODE_ENV=test), whatever the env var says.
 import { describe, expect, it, vi } from 'vitest'
-import { testFileAnswer, testPickedFolder, testSavePath } from '../../src/main/world/testHooks'
+import { testFileAnswer, testHostAnswer, testPickedFolder, testSavePath, withTestHostAnswer } from '../../src/main/world/testHooks'
 
 describe('testPickedFolder', () => {
   it('in a test run, answers the trimmed text of the pick file; empty text is a cancel (null)', async () => {
@@ -53,5 +53,32 @@ describe('testFileAnswer', () => {
     expect(await testFileAnswer({ NODE_ENV: 'production', SOME_HOOK: 'f.txt' }, 'SOME_HOOK', read)).toBeUndefined()
     expect(await testFileAnswer({ NODE_ENV: 'test', SOME_HOOK: 'f.txt' }, 'SOME_HOOK', async () => '')).toBeNull()
     expect(read).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('testHostAnswer and withTestHostAnswer (the clone-host question)', () => {
+  it('in a test run, yes answers true and no answers false, in any case and with spaces', () => {
+    expect(testHostAnswer({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HOST_ANSWER: 'yes' })).toBe(true)
+    expect(testHostAnswer({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HOST_ANSWER: ' YES ' })).toBe(true)
+    expect(testHostAnswer({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HOST_ANSWER: 'no' })).toBe(false)
+  })
+
+  it('anything else in a test run, and every other run, leaves the question to the real dialog', () => {
+    expect(testHostAnswer({ NODE_ENV: 'test' })).toBeUndefined()
+    expect(testHostAnswer({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HOST_ANSWER: 'maybe' })).toBeUndefined()
+    expect(testHostAnswer({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HOST_ANSWER: '' })).toBeUndefined()
+    for (const NODE_ENV of [undefined, 'production', 'development', '']) {
+      expect(testHostAnswer({ NODE_ENV, TERMPOLIS_TEST_WORLD_HOST_ANSWER: 'yes' })).toBeUndefined()
+    }
+  })
+
+  it('the answer replaces the dialog; with none, the dialog is asked and its answer stands', async () => {
+    const ask = vi.fn(async () => true)
+    expect(await withTestHostAnswer({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HOST_ANSWER: 'no' }, ask)('x')).toBe(false)
+    expect(ask).not.toHaveBeenCalled()
+    expect(await withTestHostAnswer({ NODE_ENV: 'production', TERMPOLIS_TEST_WORLD_HOST_ANSWER: 'yes' }, ask)('x')).toBe(true)
+    expect(ask).toHaveBeenCalledWith('x')
+    const askNo = vi.fn(async () => false)
+    expect(await withTestHostAnswer({}, askNo)('y')).toBe(false)
   })
 })

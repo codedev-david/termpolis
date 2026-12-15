@@ -31,3 +31,17 @@ export function testSavePath(
 ): Promise<string | null | undefined> {
   return testFileAnswer(env, 'TERMPOLIS_TEST_WORLD_SAVE_FILE', read)
 }
+
+/** The clone-host question's test answer (cloneHostGuard.ts): TERMPOLIS_TEST_WORLD_HOST_ANSWER is `yes` or `no`.
+ *  Anything else, and any run outside NODE_ENV=test, leaves the question to the real dialog (undefined). */
+export function testHostAnswer(env: Record<string, string | undefined>): boolean | undefined {
+  if (env.NODE_ENV !== 'test') return undefined
+  const v = env.TERMPOLIS_TEST_WORLD_HOST_ANSWER?.trim().toLowerCase()
+  return v === 'yes' ? true : v === 'no' ? false : undefined
+}
+
+/** `ask`, except that a test run's answer (testHostAnswer) takes its place, so an e2e whose git server is on this
+ *  computer is not left waiting at a native dialog nothing can click. */
+export function withTestHostAnswer<A>(env: Record<string, string | undefined>, ask: (a: A) => Promise<boolean>): (a: A) => Promise<boolean> {
+  return async (a) => testHostAnswer(env) ?? ask(a)
+}

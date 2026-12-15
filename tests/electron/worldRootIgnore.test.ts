@@ -122,8 +122,15 @@ describe('rootIgnore: the plain patterns of a walked folder\'s own .gitignore', 
     expect(parseRootIgnore('[a-c].md\n')('B.md', false)).toBe(false)
   })
 
+  it('a run of stars inside one part reads as one star: it never crosses a /', () => {
+    const ig = parseRootIgnore('a***b.txt\n')
+    expect(ig('ab.txt', false)).toBe(true)
+    expect(ig('axxb.txt', false)).toBe(true)
+    expect(ig('a/b.txt', false)).toBe(false)
+  })
+
   it('a bracket git could not read fails closed: it matches any run within its part (privacy audit B2)', () => {
-    for (const line of ['secret[s', 'secret[[:nope:]]', 'secret[\\', 'secret[a-\\']) {
+    for (const line of ['secret[s', 'secret[[:nope:]]', 'secret[[:digit', 'secret[\\', 'secret[a-\\']) {
       const ig = parseRootIgnore(`${line}\n`)
       expect(ig('secrets', true), line).toBe(true)
       expect(ig('secret', false), line).toBe(true)

@@ -103,6 +103,8 @@ async function launch(userData: string, config: string, extra: Record<string, st
       NODE_ENV: 'test',
       TERMPOLIS_SMOKE_SKIP_PICKERS: '1',
       TERMPOLIS_TEST_WORLD_PROBE: '1',
+      // The fixture's git server is on this computer, so the clone-host question (S4) is answered yes here.
+      TERMPOLIS_TEST_WORLD_HOST_ANSWER: 'yes',
       GIT_SSL_CAINFO: server.caFile,
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: config,
