@@ -49,7 +49,7 @@ import { cleanNote, NO_PART } from './annotations'
 import { WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError } from './worldStore'
 import { isExecAgent } from '../headlessExec'
 import { isSafeModelId } from '../modelCatalog'
-import type { AskRequest, AskResult, BuildItResult, Claim, DesignDraftResult, DesignRefineResult, WorldDoc } from '../../shared/world/types'
+import type { AskRequest, AskResult, BuildItResult, Claim, DesignDraftResult, DesignRefineResult, WorldDoc, WorldSource } from '../../shared/world/types'
 import { BAD_REF_MESSAGE, BAD_URL_MESSAGE, validateGitUrl, validGitRef } from '../../shared/world/gitUrl'
 import { CLONE_STOPPED_MESSAGE, TOKEN_REJECTED_MESSAGE, UPDATE_STOPPED_MESSAGE, type CloneNeedsLogin, type NeedsLogin, type RepoAccess, type RepoLogin } from '../../shared/world/repoAccess'
 import { AUTH_MESSAGE, CANCELLED_MESSAGE, NOT_FOUND_MESSAGE, REPO_GONE_MESSAGE, STILL_NOT_FOUND_MESSAGE, STILL_NOT_FOUND_TOKEN_MESSAGE } from './gitSource'
@@ -224,6 +224,8 @@ export interface WorldSourcesDeps {
   realpath?(p: string): Promise<string>
   /** Whether a folder looks like a project (default: a project marker among its first entries). */
   isProject?(root: string): Promise<boolean>
+  /** Deletes what Termpolis stored for a removed world, only inside its own world folder (forgetWorld.ts, privacy audit B3). */
+  forget?(key: string, source: WorldSource | undefined): Promise<void>
 }
 
 export const SOURCES_FAILED = "Lumopolis couldn't update its list of worlds. Try again."
@@ -591,6 +593,8 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     const key = field(args, 'key')
     if (!nonEmpty(key) || key.length > MAX_KEY) return err('key required')
     try {
+      // Its source names the clone or design folder to delete with it; an entry that cannot be read deletes the rest.
+      const entry = deps.forget ? await registry.get(key).catch(() => null) : null
       await registry.remove(key)
       // Its labelling calls still waiting for a slot never start a CLI (the registry key is the world's project key).
       client.cancelLabelling?.(key)
@@ -602,6 +606,13 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
         } catch {
           // the watch ends at quit instead
         }
+      }
+      // B3: removing a world deletes its stored data. Best effort once it has left the list: what could not be
+      // deleted (a file another program holds) is logged, never left listed under a world the person removed.
+      if (deps.forget) {
+        await deps.forget(key, entry?.source).catch((e: unknown) => {
+          console.warn('[world] the stored data of a removed world was not all deleted:', e)
+        })
       }
       return ok(true)
     } catch {

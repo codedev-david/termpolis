@@ -58,15 +58,26 @@ interface Backup { name: string; n: number }
 const quiet = (): undefined => undefined
 const none = (): null => null
 
+/** The number of `name` when it is a numbered backup of the file named `base` (`<base>.<stamp>-<n>.bad`), else null. */
+function backupNumber(base: string, name: string): number | null {
+  if (!name.startsWith(`${base}.`) || !name.endsWith('.bad')) return null
+  const m = NUMBERED.exec(name.slice(base.length + 1, -'.bad'.length))
+  return m ? Number(m[1]) : null
+}
+
+/** Whether `name` is a broken copy of the file named `base`: its numbered backup, or the old fixed-name `<base>.bad`. */
+export function isBackupOf(base: string, name: string): boolean {
+  return name === `${base}.bad` || backupNumber(base, name) !== null
+}
+
 /** The numbered backups of `file` in its folder, oldest (lowest number) first; [] when the folder cannot be listed. */
 async function backupsOf(file: string): Promise<Backup[]> {
   const base = basename(file)
   const names = await fsp.readdir(dirname(file)).catch((): string[] => [])
   const out: Backup[] = []
   for (const name of names) {
-    if (!name.startsWith(`${base}.`) || !name.endsWith('.bad')) continue
-    const m = NUMBERED.exec(name.slice(base.length + 1, -'.bad'.length))
-    if (m) out.push({ name, n: Number(m[1]) })
+    const n = backupNumber(base, name)
+    if (n !== null) out.push({ name, n })
   }
   return out.sort((a, b) => a.n - b.n)
 }

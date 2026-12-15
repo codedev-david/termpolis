@@ -375,6 +375,7 @@ import { createAskRunner } from './world/askRunner'
 import { createDesigner } from './world/designer'
 import { adoptAnnotationAliases, createAnnotationStore, startAnnotationWrites, withAnnotations } from './world/annotations'
 import { createSourceRegistry, keyForSource } from './world/sources'
+import { forgetWorldData } from './world/forgetWorld'
 import { adoptWorldAliases } from './world/worldAdoption'
 import { testPickedFolder, testSavePath } from './world/testHooks'
 import { createWorldStore, worldFileName } from './world/worldStore'
@@ -3314,6 +3315,8 @@ registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
   unwatch: (root) => void stopRepoWatch(root),
   homeDir: homedir(),
   userDataDir: worldUserData,
+  // Privacy audit B3: removing a world deletes its map, notes and clone or design, only inside userData/world.
+  forget: (key, source) => forgetWorldData(worldUserData, key, source),
 })
 // Lumopolis export (world/exportIpc.ts): the renderer names a world; main loads it without a background refresh,
 // asks where to save (Documents by default; in a test run TERMPOLIS_TEST_WORLD_SAVE_FILE can answer instead) and

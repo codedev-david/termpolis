@@ -15,6 +15,7 @@ import { BAD_REF_MESSAGE, BAD_URL_MESSAGE } from '../../src/shared/world/gitUrl'
 import { AUTH_MESSAGE, CANCELLED_MESSAGE, NOT_FOUND_MESSAGE, TIMEOUT_MESSAGE, REPO_GONE_MESSAGE, STILL_NOT_FOUND_MESSAGE, STILL_NOT_FOUND_TOKEN_MESSAGE, cloneKey } from '../../src/main/world/gitSource'
 import { CLONE_STOPPED_MESSAGE, TOKEN_REJECTED_MESSAGE, UPDATE_STOPPED_MESSAGE } from '../../src/shared/world/repoAccess'
 import { createSourceRegistry } from '../../src/main/world/sources'
+import { forgetWorldData } from '../../src/main/world/forgetWorld'
 import type { WorldDoc, WorldEntry, WorldSource } from '../../src/shared/world/types'
 import type { WorldSettingsStore } from '../../src/main/world/worldSettings'
 import minDoc from '../shared/fixtures/world.min.json'
@@ -206,6 +207,50 @@ describe('registerWorldIpc sources handlers', () => {
     }
     s.registry.remove.mockRejectedValueOnce(new Error('disk'))
     expect(await s.invoke('world:remove-source', { key: 'k' })).toEqual({ success: false, error: SOURCES_FAILED })
+  })
+
+  it('world:remove-source deletes the stored data of the removed world, inside the world folder only (privacy audit B3)', async () => {
+    const ud = await mkdtemp(join(tmpdir(), 'tp-remove-'))
+    try {
+      const world = join(ud, 'world')
+      const clone = join(world, 'repos', 'abcdef0123456789')
+      await mkdir(clone, { recursive: true })
+      await writeFile(join(clone, 'a.ts'), 'x')
+      await writeFile(join(world, worldFileName('kg')), '{}')
+      await writeFile(join(world, worldFileName('kother')), '{}')
+      const git: WorldSource = { kind: 'git', url: 'https://example.com/r.git', root: clone }
+      const s = setup({ userDataDir: ud, forget: (key, source) => forgetWorldData(ud, key, source) })
+      s.registry.get.mockImplementation(async (key: string) => (key === 'kg' ? entryOf(git) : null))
+      expect(await s.invoke('world:remove-source', { key: 'kg' })).toEqual({ success: true, data: true })
+      expect(s.registry.remove).toHaveBeenCalledWith('kg')
+      await expect(access(join(world, worldFileName('kg')))).rejects.toThrow()
+      await expect(access(clone)).rejects.toThrow()
+      await access(join(world, worldFileName('kother')))
+    } finally {
+      await rm(ud, { recursive: true, force: true })
+    }
+  })
+
+  it('world:remove-source: data that could not be deleted is logged, the entry still leaves the list; an unreadable entry deletes the rest', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const forget = vi.fn(async () => { throw new Error('EBUSY') })
+      const s = setup({ forget })
+      expect(await s.invoke('world:remove-source', { key: 'design:d1' })).toEqual({ success: true, data: true })
+      expect(forget).toHaveBeenCalledWith('design:d1', { kind: 'design', id: 'd1', title: 'Shop' })
+      expect(warn).toHaveBeenCalledWith('[world] the stored data of a removed world was not all deleted:', expect.any(Error))
+      s.registry.get.mockRejectedValueOnce(new Error('disk'))
+      forget.mockResolvedValueOnce(undefined)
+      expect(await s.invoke('world:remove-source', { key: 'k9' })).toEqual({ success: true, data: true })
+      expect(forget).toHaveBeenLastCalledWith('k9', undefined)
+      // A remove that failed deletes nothing.
+      forget.mockClear()
+      s.registry.remove.mockRejectedValueOnce(new Error('disk'))
+      expect(await s.invoke('world:remove-source', { key: 'k9' })).toEqual({ success: false, error: SOURCES_FAILED })
+      expect(forget).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('world:remove-source also cancels the labelling calls still waiting for a slot (caveat 4)', async () => {
