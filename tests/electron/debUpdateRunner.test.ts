@@ -6,11 +6,13 @@
 // given the command line debInstallCommand builds, and this file checks what it does with it.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { spawn, spawnSync } from 'child_process'
+import { createHash } from 'crypto'
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { delimiter, dirname, join } from 'path'
 import {
   DEB_CANCELLED_MESSAGE,
+  DEB_INSTALL_COMMAND,
   DEB_LOG_FILE,
   DEB_RESULT_FILE,
   DEB_RUNNER_FILE,
@@ -37,6 +39,10 @@ function findSh(): string | null {
 }
 
 const SH = findSh()
+/** Root's private copy of the .deb, which mktemp names anew each time. */
+const COPY = /\/tmp\/termpolis-deb\.[A-Za-z0-9]{8}\/update\.deb/g
+/** The SHA-512 of what the test's .deb holds, as latest-linux.yml would give it. */
+const sha512Of = (file: string) => createHash('sha512').update(readFileSync(file)).digest('hex')
 /** On Windows, the folder of Git's POSIX tools, put first on PATH. */
 const TOOLS = SH && win ? dirname(SH) : null
 
@@ -58,7 +64,7 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
   /** Every stub's call, one line each: the stub's name, then each argument in brackets. */
   const calls = (): string[] => {
     const f = join(t, 'calls.txt')
-    return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean) : []
+    return existsSync(f) ? readFileSync(f, 'utf8').split(DEB_INSTALL_COMMAND).join('<install>').replace(COPY, '<copy>').split('\n').filter(Boolean) : []
   }
   /** How the Termpolis stub was started: its arguments, and SUDO_ASKPASS. Null if it never was. */
   const started = (): string[] | null => {
@@ -73,6 +79,8 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
       .replace(/@CALLS@/g, q(join(t, 'calls.txt')))
       .replace(/@OUT@/g, q(join(t, 'out.txt')))
       .replace(/@ENV@/g, q(join(t, 'env.txt')))
+      .replace(/@SAW@/g, q(join(t, 'dpkg-path.txt')))
+      .replace(/@SAWDEB@/g, q(join(t, 'dpkg-saw.deb')))
     writeFileSync(file, `#!/bin/sh\n${body}\n`)
     chmodSync(file, 0o755)
   }
@@ -103,6 +111,11 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
     mkdirSync(dirname(debFile), { recursive: true })
     writeFileSync(debFile, '!<arch>\n')
     program = join(t, 'app', 'termpolis')
+    // The install runs on Debian, where coreutils has sha512sum; macOS, which also runs this file,
+    // has shasum -a 512, whose output reads the same.
+    if (spawnSync(SH!, ['-c', 'command -v sha512sum'], { env: baseEnv() }).status !== 0) {
+      stub(join(bin, 'sha512sum'), ['exec shasum -a 512 "$@"'])
+    }
     stub(join(bin, 'pkexec'), [
       ...record('pkexec'),
       '[ "$1" = --disable-internal-agent ] || exit 99',
@@ -123,6 +136,8 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
     ])
     stub(join(bin, 'dpkg'), [
       ...record('dpkg'),
+      // What root was about to install: where it was, and a copy of what it held.
+      '[ "$1" = -i ] && { printf \'%s\' "$2" >@SAW@; cp "$2" @SAWDEB@; }',
       'case "$TP_DPKG" in',
       '  fail)',
       '    echo "dpkg: error processing archive $2 (--install):" >&2',
@@ -168,6 +183,7 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
   function run(over: {
     tool?: 'pkexec' | 'sudo'
     deb?: string
+    sha512?: string
     env?: NodeJS.ProcessEnv
     pid?: number
     targetEnv?: NodeJS.ProcessEnv
@@ -179,7 +195,7 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
     const files = { log: shPath(join(ud, DEB_LOG_FILE)), result: shPath(join(ud, DEB_RESULT_FILE)), runner: shPath(join(ud, DEB_RUNNER_FILE)) }
     writeFileSync(join(ud, DEB_RUNNER_FILE), '4242')
     const target: RelaunchTarget = { pid: over.pid ?? 999999999, execPath: shPath(program), argv: ['termpolis', 'a b', '--flag'], env: over.targetEnv ?? {} }
-    const [cmd, ...args] = debInstallCommand(target, { deb: over.deb ?? shPath(debFile), from: '1.54.0', target: '1.54.1' }, tool, files)
+    const [cmd, ...args] = debInstallCommand(target, { deb: over.deb ?? shPath(debFile), from: '1.54.0', target: '1.54.1', sha512: over.sha512 ?? sha512Of(debFile) }, tool, files)
     expect(cmd).toBe('/bin/sh')
     if (over.script) {
       const script = over.script(args[1])
@@ -194,12 +210,16 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
     }
   }
 
-  const INSTALL = '[/bin/sh] [-c] [dpkg -i "$1" || apt-get install -f -y --no-remove] [sh]'
+  const INSTALL = '[/bin/sh] [-c] [<install>] [sh]'
+  /** What root's shell was given after `sh`: the .deb, and the checksum it must match. */
+  const ARGS = (deb: string) => `[${deb}] [${sha512Of(debFile)}]`
+  /** Where dpkg was told the .deb was: root's copy. */
+  const copyPath = () => readFileSync(join(t, 'dpkg-path.txt'), 'utf8')
 
   it('installs with one pkexec, then starts Termpolis with the same arguments, and leaves only its result', () => {
     expect(run().status).toBe(0)
     const deb = shPath(debFile)
-    expect(calls()).toEqual([`pkexec [--disable-internal-agent] ${INSTALL} [${deb}]`, `dpkg [-i] [${deb}]`])
+    expect(calls()).toEqual([`pkexec [--disable-internal-agent] ${INSTALL} ${ARGS(deb)}`, 'dpkg [-i] [<copy>]'])
     expect(started()).toEqual(['started', '[a b]', '[--flag]', 'askpass=unset'])
     expect(takeDebInstallResult(ud)).toEqual({
       code: 0,
@@ -219,8 +239,8 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
     expect(run({ env: { TP_DPKG: 'fail', TP_APT: '100' } }).status).toBe(0)
     const deb = shPath(debFile)
     expect(calls()).toEqual([
-      `pkexec [--disable-internal-agent] ${INSTALL} [${deb}]`,
-      `dpkg [-i] [${deb}]`,
+      `pkexec [--disable-internal-agent] ${INSTALL} ${ARGS(deb)}`,
+      'dpkg [-i] [<copy>]',
       'apt-get [install] [-f] [-y] [--no-remove]',
     ])
     const result = takeDebInstallResult(ud)!
@@ -229,7 +249,7 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
     // What the next launch, still the old version, tells the user.
     expect(debInstallNotice(result, '1.54.0', '/log')).toEqual({
       kind: 'failed',
-      message: debFailedMessage(`dpkg: error processing archive ${deb} (--install): dependency problems - leaving unconfigured`, 100, '/log'),
+      message: debFailedMessage(`dpkg: error processing archive ${copyPath()} (--install): dependency problems - leaving unconfigured`, 100, '/log'),
     })
   })
 
@@ -252,13 +272,13 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
     // The new version starts, and says what is left to do.
     expect(debInstallNotice(result, '1.54.1', '/log')).toEqual({
       kind: 'incomplete',
-      message: debIncompleteMessage(`dpkg: error processing archive ${shPath(debFile)} (--install): dependency problems - leaving unconfigured`, 100, '/log', '1.54.1'),
+      message: debIncompleteMessage(`dpkg: error processing archive ${copyPath()} (--install): dependency problems - leaving unconfigured`, 100, '/log', '1.54.1'),
     })
   })
 
   it('installs nothing when the prompt is dismissed, and still starts Termpolis again', () => {
     expect(run({ env: { TP_PKEXEC: 'dismissed' } }).status).toBe(0)
-    expect(calls()).toEqual([`pkexec [--disable-internal-agent] ${INSTALL} [${shPath(debFile)}]`])
+    expect(calls()).toEqual([`pkexec [--disable-internal-agent] ${INSTALL} ${ARGS(shPath(debFile))}`])
     const result = takeDebInstallResult(ud)!
     expect(result.code).toBe(126)
     expect(result.tail).toContain('Request dismissed')
@@ -278,7 +298,7 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
   it('asks through sudo -A with the askpass helper, which only sudo is given', () => {
     expect(run({ tool: 'sudo' }).status).toBe(0)
     const deb = shPath(debFile)
-    expect(calls()).toEqual([`sudo askpass=/opt/askpass helper [-A] ${INSTALL} [${deb}]`, `dpkg [-i] [${deb}]`])
+    expect(calls()).toEqual([`sudo askpass=/opt/askpass helper [-A] ${INSTALL} ${ARGS(deb)}`, 'dpkg [-i] [<copy>]'])
     expect(started()).toEqual(['started', '[a b]', '[--flag]', 'askpass=unset'])
     expect(takeDebInstallResult(ud)).toMatchObject({ code: 0, how: 'sudo' })
   })
@@ -288,14 +308,42 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
     const name = `o'neil $HOME \`id\` (x);&${win ? '' : '"'}.deb`
     const deb = join(t, 'cache', name)
     writeFileSync(deb, '!<arch>\n')
-    expect(run({ deb: shPath(deb) }).status).toBe(0)
-    expect(calls()[1]).toBe(`dpkg [-i] [${shPath(deb)}]`)
+    expect(run({ deb: shPath(deb), sha512: sha512Of(deb) }).status).toBe(0)
+    expect(calls()[1]).toBe('dpkg [-i] [<copy>]')
+    // Root's copy has a name of its own, whatever the cached file was called.
+    expect(copyPath()).toMatch(/\/update\.deb$/)
     expect(takeDebInstallResult(ud)?.deb).toBe(shPath(deb))
+  })
+
+  it("installs a root-owned copy that holds what the .deb held, and removes it afterwards", () => {
+    expect(run().status).toBe(0)
+    expect(readFileSync(join(t, 'dpkg-saw.deb'))).toEqual(readFileSync(debFile))
+    const copy = copyPath()
+    expect(copy).not.toBe(shPath(debFile))
+    // Gone once the install is over: nothing of root's is left in /tmp.
+    expect(spawnSync(SH!, ['-c', 'test -e "$1"', 'sh', copy], { env: baseEnv() }).status).toBe(1)
+    expect(spawnSync(SH!, ['-c', 'test -e "$1"', 'sh', copy.replace(/\/update\.deb$/, '')], { env: baseEnv() }).status).toBe(1)
+  })
+
+  it.each([
+    ['the cached .deb is not what the release says', () => 'a'.repeat(128)],
+    ['the release gave no checksum', () => ''],
+  ])('installs nothing when %s, and says so, and still starts Termpolis', (_name, sha512) => {
+    expect(run({ sha512: sha512() }).status).toBe(0)
+    // pkexec was asked (one prompt), but dpkg and apt-get were never run.
+    expect(calls()).toEqual([`pkexec [--disable-internal-agent] ${INSTALL} [${shPath(debFile)}] [${sha512()}]`])
+    const result = takeDebInstallResult(ud)!
+    expect(result.code).toBe(1)
+    const why = 'The downloaded update does not match the checksum in the release information, so nothing was installed'
+    expect(result.tail).toContain(`termpolis-deb-update: error: ${why}\n`)
+    expect(debInstallNotice(result, '1.54.0', '/log')?.message).toBe(debFailedMessage(why, 1, '/log'))
+    expect(existsSync(join(t, 'dpkg-saw.deb'))).toBe(false)
+    expect(started()).toEqual(['started', '[a b]', '[--flag]', 'askpass=unset'])
   })
 
   it('asks for nothing when the downloaded .deb is gone, and says so', () => {
     const gone = shPath(join(t, 'cache', 'missing.deb'))
-    expect(run({ deb: gone }).status).toBe(0)
+    expect(run({ deb: gone, sha512: 'a'.repeat(128) }).status).toBe(0)
     expect(calls()).toEqual([])
     const result = takeDebInstallResult(ud)!
     expect(result.code).toBe(1)
@@ -348,7 +396,7 @@ describe.skipIf(!SH)('the .deb update runner, run by sh', () => {
     // In sh, assigning to a name the environment exports changes it for whatever is started
     // afterwards; the runner works in a subshell, so its names never reach Termpolis. (Windows
     // can't tell tmp from TMP, which the environment here already has.)
-    const names = ['pid', 'deb', 'log', 'result', 'info', 'how', 'tool', 'askpass', 'runner', 'i', 'install', 'code', ...(win ? [] : ['tmp'])]
+    const names = ['pid', 'deb', 'log', 'result', 'info', 'how', 'tool', 'askpass', 'runner', 'sum', 'i', 'install', 'code', ...(win ? [] : ['tmp'])]
     expect(run({ env: Object.fromEntries(names.map((n) => [n, `the user's ${n}`])) }).status).toBe(0)
     expect(calls()).toHaveLength(2)
     expect(takeDebInstallResult(ud)?.code).toBe(0)

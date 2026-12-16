@@ -22,6 +22,7 @@ import {
   DEB_NOT_STARTED_LEAD,
   debInstallerRunning,
   debManualInstallMessage,
+  debSha512Hex,
   defaultDebInstallDeps,
   readDebInstallNotice,
   startDebInstall,
@@ -176,7 +177,7 @@ export interface UpdaterHost {
   /** Whether this process has Linux's no_new_privs set (noNewPrivs.ts). */
   noNewPrivs: () => boolean | null
   /** A .deb: start installing the downloaded package from outside Termpolis (debUpdate.ts). */
-  installDeb: (deb: string | undefined, version: string | undefined) => DebInstallStart
+  installDeb: (deb: string | undefined, version: string | undefined, sha512: string | undefined) => DebInstallStart
   /** A .deb: what became of the last install, read once (debUpdate.ts); null when nothing is news. */
   takeDebNotice: () => string | null
   /** A .deb: whether the install runner of an earlier Restart is still at work (debUpdate.ts). */
@@ -205,8 +206,8 @@ function defaultHost(): UpdaterHost {
     appImage: runsFromAppImage(process.env, readPackageType()),
     snap: runsFromSnap(process.env, process.execPath),
     noNewPrivs: () => hasNoNewPrivs(),
-    installDeb: (deb, version) =>
-      startDebInstall({ deb, from: app.getVersion(), target: version }, defaultDebInstallDeps(app.getPath('userData'), sudoAskpassPath())),
+    installDeb: (deb, version, sha512) =>
+      startDebInstall({ deb, from: app.getVersion(), target: version, sha512 }, defaultDebInstallDeps(app.getPath('userData'), sudoAskpassPath())),
     takeDebNotice: () => readDebInstallNotice(app.getPath('userData'), app.getVersion())?.message ?? null,
     debInstallerRunning: () => debInstallerRunning(app.getPath('userData')),
     quit: () => app.quit(),
@@ -273,6 +274,7 @@ export function initAutoUpdater(
   const systemPackage = host.platform === 'linux' && !host.appImage
   // The .deb that update-downloaded named, and the outcome of the last install the launch read.
   let downloadedDeb: string | undefined
+  let downloadedSha512: string | undefined
   let debNotice: string | null = null
 
   ipcMain.handle('updater:status', () => currentState)
@@ -290,7 +292,7 @@ export function initAutoUpdater(
       debNotice = null
       let start: DebInstallStart
       try {
-        start = host.installDeb(downloadedDeb, currentState.version)
+        start = host.installDeb(downloadedDeb, currentState.version, downloadedSha512)
       } catch {
         start = { started: false, message: debManualInstallMessage(downloadedDeb, DEB_NOT_STARTED_LEAD) }
       }
@@ -451,6 +453,7 @@ export function initAutoUpdater(
   })
   autoUpdater.on('update-downloaded', (info: any) => {
     downloadedDeb = typeof info?.downloadedFile === 'string' ? info.downloadedFile : undefined
+    downloadedSha512 = debSha512Hex(info, downloadedDeb)
     setState({
       status: 'downloaded',
       version: info?.version,

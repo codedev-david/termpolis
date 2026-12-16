@@ -46,11 +46,29 @@ export const DEB_RESULT_FILE = 'update-result.json'
 export const DEB_RUNNER_FILE = 'update-install.pid'
 
 /** electron-updater's two steps, `dpkg -i` and, when that fails, `apt-get install -f -y` for any
- *  dependency it left unmet, as one command, so they take one prompt. The .deb is $1. With
+ *  dependency it left unmet, as one command, so they take one prompt. The .deb is $1, its SHA-512
+ *  (hex) from the release's latest-linux.yml is $2.
+ *
+ *  The .deb sits in the user's own cache, where anything running as that user can swap it between
+ *  electron-updater's check and this root install. So root copies it into a directory of its own
+ *  (mktemp -d makes it 0700 and root's; /tmp, sticky, is named so TMPDIR cannot move it into a
+ *  folder the user owns), hashes the COPY, and installs that copy only if the hash is the
+ *  release's. No single quote in here: the runner holds this command in single quotes. With
  *  --no-remove apt-get removes nothing: where its only fix is to remove a package, the Termpolis
  *  dpkg has just unpacked among them, it fails instead of removing it unasked. The new version
  *  then starts, dpkg having unpacked it, and says what is left to fix. */
-export const DEB_INSTALL_COMMAND = 'dpkg -i "$1" || apt-get install -f -y --no-remove'
+export const DEB_INSTALL_COMMAND = [
+  'd=$(mktemp -d /tmp/termpolis-deb.XXXXXXXX) || exit 1',
+  'cleanup() { rm -rf "$d"; }',
+  'trap cleanup EXIT',
+  'cp -- "$1" "$d/update.deb" || exit 1',
+  'got=$(sha512sum "$d/update.deb"); got=${got%% *}',
+  'if [ -z "$2" ] || [ "$got" != "$2" ]; then',
+  `  echo "${DEB_RUNNER_NAME}: error: The downloaded update does not match the checksum in the release information, so nothing was installed" >&2`,
+  '  exit 1',
+  'fi',
+  'dpkg -i "$d/update.deb" || apt-get install -f -y --no-remove',
+].join('\n')
 
 /** How much of the end of the log the result keeps. */
 export const DEB_TAIL_BYTES = 6000
@@ -63,7 +81,7 @@ export const PKEXEC_NOT_AUTHORIZED = 127
 /**
  * The runner. Its arguments: the pid to wait for, the .deb, the log, the result file, the result's
  * `info` (JSON, written as given), how it asks (pkexec, or sudo), the tool, the askpass helper
- * (sudo only), the runner file, and then the program and arguments that start Termpolis again.
+ * (sudo only), the runner file, the .deb's SHA-512 (hex), and then the program and arguments that start Termpolis again.
  *
  * - Its work happens in a subshell. In sh, assigning to a name the environment exports changes it
  *   for whatever is started afterwards, so the shell that starts Termpolis again assigns nothing:
@@ -87,7 +105,7 @@ export const PKEXEC_NOT_AUTHORIZED = 127
  */
 export const DEB_INSTALL_SCRIPT = [
   '(',
-  'pid=$1; deb=$2; log=$3; result=$4; info=$5; how=$6; tool=$7; askpass=$8; runner=$9',
+  'pid=$1; deb=$2; log=$3; result=$4; info=$5; how=$6; tool=$7; askpass=$8; runner=$9; sum=${10}',
   ...WAIT_FOR_EXIT,
   `install='${DEB_INSTALL_COMMAND}'`,
   `if ${WAIT_GAVE_UP}; then`,
@@ -96,8 +114,8 @@ export const DEB_INSTALL_SCRIPT = [
   'elif [ -f "$deb" ]; then',
   `  printf '${DEB_RUNNER_NAME}: installing %s\\n' "$deb"`,
   '  case $how in',
-  '    pkexec) LC_ALL=C "$tool" --disable-internal-agent /bin/sh -c "$install" sh "$deb" ;;',
-  '    *) LC_ALL=C SUDO_ASKPASS=$askpass "$tool" -A /bin/sh -c "$install" sh "$deb" ;;',
+  '    pkexec) LC_ALL=C "$tool" --disable-internal-agent /bin/sh -c "$install" sh "$deb" "$sum" ;;',
+  '    *) LC_ALL=C SUDO_ASKPASS=$askpass "$tool" -A /bin/sh -c "$install" sh "$deb" "$sum" ;;',
   '  esac',
   '  code=$?',
   'else',
@@ -121,7 +139,7 @@ export const DEB_INSTALL_SCRIPT = [
   'fi',
   'rm -f "$runner"',
   ')',
-  'shift 9',
+  'shift 10',
   'exec "$@" </dev/null >/dev/null 2>&1',
 ].join('\n')
 
@@ -184,6 +202,30 @@ export interface DebInstallRequest {
   from: string
   /** The version being installed. */
   target?: string
+  /** The .deb's SHA-512 as hex (debSha512Hex): what the root install checks the file against. */
+  sha512?: string
+}
+
+const SHA512_HEX = /^[0-9a-f]{128}$/
+
+/** The hex SHA-512 that latest-linux.yml gives the .deb electron-updater downloaded to
+ *  `downloadedFile`, from update-downloaded's `files` (url, base64 sha512). Matched by file name;
+ *  a lone entry is taken for the .deb. The top-level sha512 is never used: it belongs to the
+ *  first file listed, which may be the AppImage. Undefined where there is none to be had. */
+export function debSha512Hex(info: unknown, downloadedFile: string | undefined): string | undefined {
+  const files = (info as { files?: unknown } | null | undefined)?.files
+  if (!downloadedFile || !Array.isArray(files)) return undefined
+  const name = posix.basename(downloadedFile)
+  const entries = files.filter((f): f is { url?: unknown; sha512?: unknown } => typeof f === 'object' && f !== null)
+  const urlName = (url: unknown): string | undefined => {
+    if (typeof url !== 'string') return undefined
+    const last = posix.basename(url.split(/[?#]/)[0])
+    try { return decodeURIComponent(last) } catch { return last }
+  }
+  const match = entries.find((f) => urlName(f.url) === name) ?? (entries.length === 1 ? entries[0] : undefined)
+  if (typeof match?.sha512 !== 'string') return undefined
+  const bytes = Buffer.from(match.sha512, 'base64')
+  return bytes.length === 64 ? bytes.toString('hex') : undefined
 }
 
 /** The runner's command line; see DEB_INSTALL_SCRIPT. Termpolis starts again from the program dpkg
@@ -199,7 +241,7 @@ export function debInstallCommand(
   return [
     '/bin/sh', '-c', DEB_INSTALL_SCRIPT, DEB_RUNNER_NAME,
     String(target.pid), request.deb, files.log, files.result, info,
-    tool.how, tool.path, tool.how === 'sudo' ? tool.askpass : '', files.runner,
+    tool.how, tool.path, tool.how === 'sudo' ? tool.askpass : '', files.runner, request.sha512 ?? '',
     target.execPath, ...target.argv.slice(1),
   ]
 }
@@ -272,6 +314,11 @@ export function startDebInstall(request: DebInstallRequest, deps: DebInstallDeps
   if (installed) return { started: false, message: debInstalledMessage(installed) }
   const tool = findDebTool(deps.target.env.PATH, deps.askpass, deps.isExecutable)
   if (!tool) return { started: false, message: debManualInstallMessage(deb) }
+  // Root installs only a file that matches the checksum the release names; with none, nothing is
+  // asked of the user.
+  if (!request.sha512 || !SHA512_HEX.test(request.sha512)) {
+    return { started: false, message: debManualInstallMessage(deb, DEB_NO_CHECKSUM_LEAD) }
+  }
   const notStarted = { started: false, message: debManualInstallMessage(deb, DEB_NOT_STARTED_LEAD) } as const
   const files = debInstallFiles(deps.userDataPath)
   const [cmd, ...args] = debInstallCommand(deps.target, { ...request, deb }, tool, files)
@@ -481,6 +528,9 @@ function shellQuote(word: string): string {
 /** Why the user is given a command to run: the administrator prompt couldn't be shown or said no
  *  (pkexec's 127, no authentication agent), or there is no pkexec nor sudo -A to ask through. */
 export const DEB_NO_RIGHTS_LEAD = "Update not installed: Termpolis couldn't get administrator rights to install it."
+/** The release information gave no checksum for the downloaded .deb, so root is never asked to install it. */
+export const DEB_NO_CHECKSUM_LEAD = "Update not installed: Termpolis couldn't check the download against the release's checksum."
+
 /** Or the runner itself couldn't be started, or update-downloaded named no usable .deb. */
 export const DEB_NOT_STARTED_LEAD = "Update not installed: Termpolis couldn't start the installer."
 

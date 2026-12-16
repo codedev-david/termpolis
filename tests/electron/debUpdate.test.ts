@@ -19,6 +19,8 @@ import {
   DEB_BUSY_MESSAGE,
   DEB_CANCELLED_MESSAGE,
   DEB_NOT_STARTED_LEAD,
+  DEB_NO_CHECKSUM_LEAD,
+  debSha512Hex,
   DEB_NO_RIGHTS_LEAD,
   DEB_INSTALL_COMMAND,
   DEB_INSTALL_SCRIPT,
@@ -69,7 +71,9 @@ const TARGET: RelaunchTarget = {
 /** electron-updater's folder for a downloaded update, for the home folder of TARGET. */
 const PENDING = '/home/d/.cache/termpolis-updater/pending'
 const DEB = `${PENDING}/termpolis_1.54.1_amd64.deb`
-const REQUEST = { deb: DEB, from: '1.54.0', target: '1.54.1' }
+/** The .deb's SHA-512 as hex, as debSha512Hex gives it. */
+const SUM = 'ab'.repeat(64)
+const REQUEST = { deb: DEB, from: '1.54.0', target: '1.54.1', sha512: SUM }
 const FILES = {
   log: '/home/d/.config/termpolis/update-install.log',
   result: '/home/d/.config/termpolis/update-result.json',
@@ -108,14 +112,31 @@ describe('what the runner runs', () => {
   it("is electron-updater's two install steps in one command, so they take one prompt", () => {
     // DebUpdater runs `dpkg -i <deb>` and, when that fails, a second privileged
     // `apt-get install -f -y`. Here $1 is the .deb, so its path is never read as shell.
-    expect(DEB_INSTALL_COMMAND).toBe('dpkg -i "$1" || apt-get install -f -y --no-remove')
+    expect(DEB_INSTALL_COMMAND.split('\n').at(-1)).toBe('dpkg -i "$d/update.deb" || apt-get install -f -y --no-remove')
     expect(DEB_INSTALL_SCRIPT).toContain(`install='${DEB_INSTALL_COMMAND}'`)
+    // The runner holds the command in single quotes, so it may hold none.
+    expect(DEB_INSTALL_COMMAND).not.toContain("'")
+  })
+
+  it('installs a root-owned copy of the .deb, and only after the copy matches the release checksum', () => {
+    // The cached .deb belongs to the user: anything running as them can swap it before root
+    // installs it. Copy, hash the copy, install the copy; an empty checksum never matches.
+    const lines = DEB_INSTALL_COMMAND.split('\n')
+    const at = (text: string) => lines.findIndex((l) => l.includes(text))
+    expect(lines[0]).toBe('d=$(mktemp -d /tmp/termpolis-deb.XXXXXXXX) || exit 1')
+    expect(at('trap cleanup EXIT')).toBeGreaterThan(0)
+    expect(at('cp -- "$1" "$d/update.deb"')).toBeGreaterThan(at('trap cleanup EXIT'))
+    expect(at('sha512sum "$d/update.deb"')).toBeGreaterThan(at('cp --'))
+    expect(at('[ -z "$2" ] || [ "$got" != "$2" ]')).toBeGreaterThan(at('sha512sum'))
+    expect(at('dpkg -i')).toBeGreaterThan(at('[ -z "$2" ]'))
+    // Nothing is installed from the user's own path.
+    expect(DEB_INSTALL_COMMAND).not.toContain('dpkg -i "$1"')
   })
 
   it('never lets apt-get remove a package to settle what dpkg left unmet, Termpolis least of all', () => {
     // Where a dependency can't be had, apt-get install -f -y's answer is to remove whatever needs
     // it, without asking, and exit 0. --no-remove makes it fail instead, having touched nothing.
-    expect(DEB_INSTALL_COMMAND.split('||')[1].trim().split(' ')).toEqual(['apt-get', 'install', '-f', '-y', '--no-remove'])
+    expect(DEB_INSTALL_COMMAND.split('\n').at(-1)!.split('||')[1].trim().split(' ')).toEqual(['apt-get', 'install', '-f', '-y', '--no-remove'])
   })
 
   it('waits for the old Termpolis with the loop the relaunch uses, zombie check included', () => {
@@ -136,14 +157,14 @@ describe('what the runner runs', () => {
   it('works in a subshell, so the shell that starts Termpolis again has assigned nothing', () => {
     // In sh, assigning to a name the environment exports changes it for whatever is started
     // afterwards: a $log or $code of the user's own would reach the new Termpolis as the runner's.
-    expect(DEB_INSTALL_SCRIPT.endsWith(')\nshift 9\nexec "$@" </dev/null >/dev/null 2>&1')).toBe(true)
+    expect(DEB_INSTALL_SCRIPT.endsWith(')\nshift 10\nexec "$@" </dev/null >/dev/null 2>&1')).toBe(true)
     expect(DEB_INSTALL_SCRIPT.split('\n').filter((line) => line === ')')).toHaveLength(1)
   })
 
   it('asks through pkexec without its text agent, or through sudo -A, for that one command', () => {
-    expect(DEB_INSTALL_SCRIPT).toContain('pkexec) LC_ALL=C "$tool" --disable-internal-agent /bin/sh -c "$install" sh "$deb" ;;')
+    expect(DEB_INSTALL_SCRIPT).toContain('pkexec) LC_ALL=C "$tool" --disable-internal-agent /bin/sh -c "$install" sh "$deb" "$sum" ;;')
     // SUDO_ASKPASS reaches sudo alone, never the Termpolis that is started afterwards.
-    expect(DEB_INSTALL_SCRIPT).toContain('*) LC_ALL=C SUDO_ASKPASS=$askpass "$tool" -A /bin/sh -c "$install" sh "$deb" ;;')
+    expect(DEB_INSTALL_SCRIPT).toContain('*) LC_ALL=C SUDO_ASKPASS=$askpass "$tool" -A /bin/sh -c "$install" sh "$deb" "$sum" ;;')
     expect(DEB_INSTALL_SCRIPT).not.toMatch(/export/)
   })
 
@@ -231,7 +252,7 @@ describe('debInstallCommand', () => {
     const cmd = debInstallCommand(TARGET, REQUEST, PKEXEC, FILES)
     expect(cmd).toEqual([
       '/bin/sh', '-c', DEB_INSTALL_SCRIPT, DEB_RUNNER_NAME,
-      '4242', DEB, FILES.log, FILES.result, cmd[8], 'pkexec', '/usr/bin/pkexec', '', FILES.runner,
+      '4242', DEB, FILES.log, FILES.result, cmd[8], 'pkexec', '/usr/bin/pkexec', '', FILES.runner, SUM,
       '/opt/Termpolis/termpolis', '--no-sandbox', '--disable-gpu',
     ])
     // What the result file quotes back, JSON-encoded here rather than by the shell.
@@ -242,6 +263,11 @@ describe('debInstallCommand', () => {
     const cmd = debInstallCommand(TARGET, REQUEST, SUDO, FILES)
     expect(cmd.slice(9, 12)).toEqual(['sudo', '/usr/bin/sudo', SUDO.askpass])
     expect(JSON.parse(cmd[8]).how).toBe('sudo')
+  })
+
+  it('passes the checksum, or an empty one that the install refuses, as the argument after the runner file', () => {
+    expect(debInstallCommand(TARGET, REQUEST, PKEXEC, FILES)[13]).toBe(SUM)
+    expect(debInstallCommand(TARGET, { ...REQUEST, sha512: undefined }, PKEXEC, FILES)[13]).toBe('')
   })
 
   it('names how it asks in an argument of its own, rather than leaving the script to guess from the path', () => {
@@ -263,7 +289,7 @@ describe('debInstallCommand', () => {
     // Termpolis has the editor's APPIMAGE, and restarting from that would start the editor.
     const leaked = '/home/d/Applications/Cursor-1.7.0-x86_64.AppImage'
     for (const target of [{ ...TARGET, env: { APPIMAGE: leaked } }, { ...TARGET, env: { APPIMAGE: leaked }, appImage: leaked }]) {
-      expect(debInstallCommand(target, REQUEST, PKEXEC, FILES).slice(13)).toEqual(['/opt/Termpolis/termpolis', '--no-sandbox', '--disable-gpu'])
+      expect(debInstallCommand(target, REQUEST, PKEXEC, FILES).slice(14)).toEqual(['/opt/Termpolis/termpolis', '--no-sandbox', '--disable-gpu'])
     }
   })
 })
@@ -421,6 +447,18 @@ describe('startDebInstall', () => {
         message: debManualInstallMessage(undefined, DEB_NOT_STARTED_LEAD),
       })
       expect(spawn).not.toHaveBeenCalled()
+    }
+  })
+
+  it('asks for nothing when the release gave no usable checksum for the .deb', () => {
+    for (const sha512 of [undefined, '', 'AB'.repeat(64), 'ab'.repeat(63), `${'ab'.repeat(63)}zz`]) {
+      const { d, spawn } = deps()
+      expect(startDebInstall({ ...REQUEST, sha512 }, d), String(sha512)).toEqual({
+        started: false,
+        message: debManualInstallMessage(DEB, DEB_NO_CHECKSUM_LEAD),
+      })
+      expect(spawn).not.toHaveBeenCalled()
+      expect(existsSync(join(dir, DEB_LOG_FILE))).toBe(false)
     }
   })
 
@@ -975,5 +1013,36 @@ describe('the messages', () => {
 
   it('says an update is already being installed, and what to do once it has', () => {
     expect(DEB_BUSY_MESSAGE).toMatch(/already being installed.*quit Termpolis and open it again/)
+  })
+})
+
+describe('debSha512Hex', () => {
+  const b64 = (hexSum: string) => Buffer.from(hexSum, 'hex').toString('base64')
+  const A = 'ab'.repeat(64)
+  const B = 'cd'.repeat(64)
+  const files = [
+    { url: 'Termpolis-2.0.0.AppImage', sha512: b64(B), size: 1 },
+    { url: 'termpolis_2.0.0_amd64.deb', sha512: b64(A), size: 2 },
+  ]
+
+  it('gives the hex of the entry named like the downloaded file, not the first one listed', () => {
+    expect(debSha512Hex({ files, sha512: b64(B) }, `${PENDING}/termpolis_2.0.0_amd64.deb`)).toBe(A)
+  })
+
+  it('matches a url that is encoded or has a query, and takes a lone entry for the .deb', () => {
+    expect(debSha512Hex({ files: [{ url: 'https://h/d/termpolis%5F2.0.0_amd64.deb?x=1', sha512: b64(A) }, files[0]] }, `${PENDING}/termpolis_2.0.0_amd64.deb`)).toBe(A)
+    expect(debSha512Hex({ files: [{ url: 'bad%zz.deb', sha512: b64(A) }, files[0]] }, `${PENDING}/bad%zz.deb`)).toBe(A)
+    expect(debSha512Hex({ files: [{ url: 'other.deb', sha512: b64(A) }] }, DEB)).toBe(A)
+  })
+
+  it('gives nothing without a certain match or a 64-byte checksum', () => {
+    expect(debSha512Hex({ files }, `${PENDING}/unlisted.deb`)).toBeUndefined()
+    expect(debSha512Hex({ files: [{ url: 'x.deb' }] }, `${PENDING}/x.deb`)).toBeUndefined()
+    expect(debSha512Hex({ files: [{ url: 'x.deb', sha512: 'AAAA' }] }, `${PENDING}/x.deb`)).toBeUndefined()
+    expect(debSha512Hex({ files: [{ url: 7, sha512: b64(A) }, null, 'x', { url: 'y.deb', sha512: b64(B) }] }, `${PENDING}/x.deb`)).toBeUndefined()
+    expect(debSha512Hex({ files }, undefined)).toBeUndefined()
+    expect(debSha512Hex({ files: 'nope', sha512: b64(A) }, DEB)).toBeUndefined()
+    expect(debSha512Hex(null, DEB)).toBeUndefined()
+    expect(debSha512Hex(undefined, DEB)).toBeUndefined()
   })
 })

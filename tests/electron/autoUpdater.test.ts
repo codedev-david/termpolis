@@ -109,6 +109,12 @@ const LINUX_HOST: Partial<UpdaterHost> = {
 /** The .deb, Termpolis's Linux system package (debUpdate.ts). */
 const DEB_HOST: Partial<UpdaterHost> = { ...LINUX_HOST, appImage: false }
 const DEB = '/home/d/.cache/termpolis-updater/pending/termpolis_9.9.9_amd64.deb'
+/** latest-linux.yml's `files`, as update-downloaded carries them: the AppImage first, then the .deb. */
+const DEB_SHA512_HEX = 'ab'.repeat(64)
+const DEB_FILES = [
+  { url: 'Termpolis-9.9.9.AppImage', sha512: Buffer.from('cd'.repeat(64), 'hex').toString('base64'), size: 1 },
+  { url: 'termpolis_9.9.9_amd64.deb', sha512: Buffer.from(DEB_SHA512_HEX, 'hex').toString('base64'), size: 2 },
+]
 
 /** A fresh copy of the module, wired to the fake updater, on the host a test picks. */
 async function freshAutoUpdater(host: Partial<UpdaterHost> = LINUX_HOST) {
@@ -1190,10 +1196,11 @@ describe('initAutoUpdater for a Linux .deb — Restart installs from outside Ter
 
   it('hands the downloaded .deb to the install runner, then quits at once with the close guard bypassed', async () => {
     const { installDeb, quit, calls } = await setup()
-    eventHandlers['update-downloaded']?.({ version: '9.9.9', downloadedFile: DEB })
+    eventHandlers['update-downloaded']?.({ version: '9.9.9', downloadedFile: DEB, files: DEB_FILES })
     expect(restart()).toEqual({ success: true })
-    // electron-updater has already checked the file against the sha512 in latest-linux.yml.
-    expect(installDeb).toHaveBeenCalledWith(DEB, '9.9.9')
+    // electron-updater has already checked the file against the sha512 in latest-linux.yml; root
+    // checks its own copy against the same one, which is handed over as hex.
+    expect(installDeb).toHaveBeenCalledWith(DEB, '9.9.9', DEB_SHA512_HEX)
     expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled()
     // A tick later, so the renderer has its answer first.
     expect(quit).not.toHaveBeenCalled()
@@ -1243,7 +1250,7 @@ describe('initAutoUpdater for a Linux .deb — Restart installs from outside Ter
     const { installDeb } = await setup()
     eventHandlers['update-downloaded']?.({ version: '9.9.9' })
     restart()
-    expect(installDeb).toHaveBeenCalledWith(undefined, '9.9.9')
+    expect(installDeb).toHaveBeenCalledWith(undefined, '9.9.9', undefined)
   })
 
   it('installs only an update that has finished downloading', async () => {
@@ -1455,7 +1462,7 @@ describe("initAutoUpdater for a Linux .deb — by default, through debUpdate and
     const { installDeb: _i, ...host } = DEB_HOST
     const mod = await freshAutoUpdater(host)
     mod.initAutoUpdater(() => ({ webContents: { send: vi.fn() } }) as any)
-    eventHandlers['update-downloaded']?.({ version: '9.9.9', downloadedFile: DEB })
+    eventHandlers['update-downloaded']?.({ version: '9.9.9', downloadedFile: DEB, files: DEB_FILES })
     const answer = ipcHandlers.get('updater:quit-and-install')!() as { success: boolean; error?: string }
     expect(answer.success).toBe(false)
     // With pkexec on this machine the log can't be created; without it there is no way to ask.
@@ -1500,7 +1507,7 @@ describe("initAutoUpdater for a Linux .deb — by default, through debUpdate and
       expect(updater.autoInstallOnAppQuit).toBe(false)
       expect(updater.autoRunAppAfterInstall).toBe(false)
       expect(answer).toEqual({ success: true })
-      expect(installDeb).toHaveBeenCalledWith(DEB, '9.9.9')
+      expect(installDeb).toHaveBeenCalledWith(DEB, '9.9.9', undefined)
       expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled()
     })
 
@@ -1515,7 +1522,7 @@ describe("initAutoUpdater for a Linux .deb — by default, through debUpdate and
     it('takes a copy with neither for a system package, as before', async () => {
       const { installDeb, updater } = await restartWith(undefined, null)
       expect(updater.autoInstallOnAppQuit).toBe(false)
-      expect(installDeb).toHaveBeenCalledWith(DEB, '9.9.9')
+      expect(installDeb).toHaveBeenCalledWith(DEB, '9.9.9', undefined)
     })
   })
 
@@ -1562,7 +1569,7 @@ describe('updater:quit-and-install for a Linux .deb — a window with no_new_pri
     for (const noNewPrivs of [() => false, () => null]) {
       const { installDeb } = await load({ noNewPrivs })
       expect(ipcHandlers.get('updater:quit-and-install')!()).toEqual({ success: true })
-      expect(installDeb).toHaveBeenCalledWith(DEB, '9.9.9')
+      expect(installDeb).toHaveBeenCalledWith(DEB, '9.9.9', undefined)
     }
   })
 
