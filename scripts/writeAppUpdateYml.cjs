@@ -39,6 +39,28 @@ function updaterCacheDirName(pkg) {
   return String(base).replace(/[\\/:*?"<>|]/g, '-').toLowerCase() + '-updater'
 }
 
+// The signer names electron-updater accepts on a downloaded installer. Without
+// `publisherName` in app-update.yml it skips the signature check entirely, so a
+// build signed by anyone, or by no one, would install. Read from the same list
+// the signing check (scripts/verify-windows-signature.ps1 -EnforcePublisher)
+// holds the release to. Plain scalars only, so the YAML below needs no quoting.
+function publisherNames(pkg) {
+  const raw = (((pkg.build || {}).win || {}).signtoolOptions || {}).publisherName
+  const names = (Array.isArray(raw) ? raw : raw == null ? [] : [raw]).map(String)
+  if (names.length === 0) {
+    throw new Error(
+      'writeAppUpdateYml: package.json build.win.signtoolOptions.publisherName is not set, ' +
+        'so the updater would install an installer signed by anyone',
+    )
+  }
+  for (const n of names) {
+    if (!/^[\w][\w .&'-]*$/.test(n) || n !== n.trim()) {
+      throw new Error(`writeAppUpdateYml: publisherName "${n}" has characters this writer does not quote`)
+    }
+  }
+  return names
+}
+
 // Build the exact YAML electron-builder would have written for a github
 // provider: provider/owner/repo + updaterCacheDirName. Publish-only fields
 // (e.g. releaseType) are intentionally omitted — they are not part of the
@@ -62,6 +84,8 @@ function buildAppUpdateYml(pkg = loadPkg()) {
       `owner: ${publish.owner}`,
       `repo: ${publish.repo}`,
       `updaterCacheDirName: ${updaterCacheDirName(pkg)}`,
+      'publisherName:',
+      ...publisherNames(pkg).map(n => `  - ${n}`),
     ].join('\n') + '\n'
   )
 }
@@ -77,7 +101,7 @@ function writeAppUpdateYml(resourcesDir, pkg = loadPkg()) {
 
 // Fail-fast guard for CI: assert the packaged app actually carries a usable
 // app-update.yml, so a build that would brick auto-update never reaches users.
-function verifyAppUpdateYml(resourcesDir) {
+function verifyAppUpdateYml(resourcesDir, pkg = loadPkg()) {
   const out = path.join(resourcesDir, 'app-update.yml')
   if (!fs.existsSync(out)) {
     throw new Error(
@@ -94,6 +118,21 @@ function verifyAppUpdateYml(resourcesDir) {
       throw new Error(`[writeAppUpdateYml] FATAL: ${out} is missing required key "${key}"`)
     }
   }
+  // The signer allow-list: present, and exactly package.json's, so a drift
+  // between the file the clients read and the cert the build signs with fails here.
+  const m = /^publisherName:[ \t]*\r?\n((?:[ \t]+- .*(?:\r?\n|$))+)/m.exec(txt)
+  if (!m) {
+    throw new Error(
+      `[writeAppUpdateYml] FATAL: ${out} has no publisherName list, so the updater would not check who signed an update`,
+    )
+  }
+  const listed = m[1].split(/\r?\n/).filter(Boolean).map(l => l.replace(/^[ \t]+- /, '').trim())
+  const expected = publisherNames(pkg)
+  if (listed.join('\n') !== expected.join('\n')) {
+    throw new Error(
+      `[writeAppUpdateYml] FATAL: ${out} publisherName [${listed.join(', ')}] differs from package.json [${expected.join(', ')}]`,
+    )
+  }
   return out
 }
 
@@ -102,6 +141,7 @@ module.exports = {
   writeAppUpdateYml,
   verifyAppUpdateYml,
   updaterCacheDirName,
+  publisherNames,
 }
 
 if (require.main === module) {

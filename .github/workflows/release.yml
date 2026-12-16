@@ -266,7 +266,115 @@ jobs:
       - name: Verify inner Termpolis.exe is signed (Windows)
         if: matrix.platform == 'win'
         shell: bash
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-signature.ps1 -Path dist-electron-builder/win-unpacked/Termpolis.exe -Label "Inner Termpolis.exe"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-signature.ps1 -Path dist-electron-builder/win-unpacked/Termpolis.exe -Label "Inner Termpolis.exe" -EnforcePublisher
+
+      # Every native binary the installer carries is signed too (sign-off ruling
+      # S-sign): an unsigned .exe or .dll in the install is the same pattern
+      # Defender quarantined once as Cinjo.O!cl. One eSigner step per file, as for
+      # Termpolis.exe, each continue-on-error so the single verify below names every
+      # failure at once. That verify walks win-unpacked for anything native, not this
+      # list, so a new addon nobody signed fails the build instead of shipping.
+      - name: Sign pty.node (Windows)
+        if: matrix.platform == 'win'
+        continue-on-error: true
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.SSL_COM_USERNAME }}
+          password: ${{ secrets.SSL_COM_PASSWORD }}
+          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist-electron-builder/win-unpacked/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/pty.node
+          malware_block: false
+          override: true
+
+      - name: Sign conpty.node (Windows)
+        if: matrix.platform == 'win'
+        continue-on-error: true
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.SSL_COM_USERNAME }}
+          password: ${{ secrets.SSL_COM_PASSWORD }}
+          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist-electron-builder/win-unpacked/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty.node
+          malware_block: false
+          override: true
+
+      - name: Sign conpty_console_list.node (Windows)
+        if: matrix.platform == 'win'
+        continue-on-error: true
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.SSL_COM_USERNAME }}
+          password: ${{ secrets.SSL_COM_PASSWORD }}
+          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist-electron-builder/win-unpacked/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty_console_list.node
+          malware_block: false
+          override: true
+
+      - name: Sign winpty.dll (Windows)
+        if: matrix.platform == 'win'
+        continue-on-error: true
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.SSL_COM_USERNAME }}
+          password: ${{ secrets.SSL_COM_PASSWORD }}
+          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist-electron-builder/win-unpacked/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/winpty.dll
+          malware_block: false
+          override: true
+
+      - name: Sign winpty-agent.exe (Windows)
+        if: matrix.platform == 'win'
+        continue-on-error: true
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.SSL_COM_USERNAME }}
+          password: ${{ secrets.SSL_COM_PASSWORD }}
+          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist-electron-builder/win-unpacked/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/winpty-agent.exe
+          malware_block: false
+          override: true
+
+      - name: Sign launchsplash.node (Windows)
+        if: matrix.platform == 'win'
+        continue-on-error: true
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.SSL_COM_USERNAME }}
+          password: ${{ secrets.SSL_COM_PASSWORD }}
+          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist-electron-builder/win-unpacked/resources/launch-splash/launchsplash.node
+          malware_block: false
+          override: true
+
+      - name: Verify every native binary is signed (Windows)
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $native = @(Get-ChildItem -Path dist-electron-builder/win-unpacked -Recurse -File |
+            Where-Object { $_.Extension -eq '.node' -or $_.Name -in 'winpty.dll', 'winpty-agent.exe' })
+          # node-pty's three addons, winpty's two files, and the launch splash.
+          if ($native.Count -lt 6) {
+            Write-Host "::error::Found only $($native.Count) native binaries under win-unpacked, expected at least 6, so the packaging layout changed and the sign steps above no longer match it."
+            exit 1
+          }
+          $bad = 0
+          foreach ($f in $native) {
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-signature.ps1 -Path $f.FullName -Label $f.Name -EnforcePublisher
+            if ($LASTEXITCODE -ne 0) { $bad++ }
+          }
+          if ($bad -gt 0) { Write-Host "::error::$bad of $($native.Count) native binaries are not signed by a listed publisher."; exit 1 }
 
       - name: Package — NSIS installer from signed dir (Windows)
         if: matrix.platform == 'win'
@@ -334,14 +442,11 @@ jobs:
           done
 
       # macOS is the least-verified arch for the memory stack (different .app
-      # Resources layout + notarization) and this assertion has never run on a
-      # Mac build before. Introduce it WARN-FIRST (continue-on-error) so a latent
-      # mac-only bundling gap surfaces as a signal without blocking the Mac DMG —
-      # memory would just degrade to keyword-only, the status quo. Flip to a hard
-      # gate (drop continue-on-error) once it's been observed green on a release.
+      # Resources layout + notarization), so this assertion started WARN-FIRST.
+      # It is a hard gate now (2.0): a Mac build without the offline embedding
+      # model would silently drop memory to keyword-only.
       - name: Verify embedding model bundled (macOS)
         if: matrix.platform == 'mac'
-        continue-on-error: true
         shell: bash
         run: |
           for d in dist-electron-builder/mac dist-electron-builder/mac-arm64; do
@@ -447,7 +552,7 @@ jobs:
       - name: Verify Windows installer is signed
         if: matrix.platform == 'win'
         shell: bash
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-signature.ps1 -Path "${{ steps.find-exe.outputs.EXE_PATH }}" -Label "Windows installer"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-signature.ps1 -Path "${{ steps.find-exe.outputs.EXE_PATH }}" -Label "Windows installer" -EnforcePublisher
 
       # Code-signing modifies the .exe in place, so the SHA512 in latest.yml
       # (written by electron-builder before signing) is now stale. Recompute

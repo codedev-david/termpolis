@@ -24,12 +24,43 @@ describe('release.yml never publishes an unsigned Windows build', () => {
     expect(i, `step "${name}" exists`).toBeGreaterThanOrEqual(0)
     return i
   }
-  const signSteps = steps
+  const allSignSteps = steps
     .map((s, i) => ({ s, i }))
     .filter(({ s }) => String(s.uses ?? '').startsWith('sslcom/esigner-codesign'))
+  const isNative = (p: unknown) => /\.(node|dll)$|winpty-agent\.exe$/.test(String(p))
+  const signSteps = allSignSteps.filter(({ s }) => !isNative(s.with?.file_path))
+  const nativeSteps = allSignSteps.filter(({ s }) => isNative(s.with?.file_path))
 
   it('signs both the inner exe and the installer', () => {
     expect(signSteps).toHaveLength(2)
+  })
+
+  it('signs every native binary node-pty and the launch splash ship (S-sign)', () => {
+    expect(nativeSteps.map(({ s }) => String(s.with?.file_path).split('/').pop()).sort()).toEqual(
+      ['conpty.node', 'conpty_console_list.node', 'launchsplash.node', 'pty.node', 'winpty-agent.exe', 'winpty.dll'],
+    )
+    for (const { s } of nativeSteps) expect(s.with?.malware_block).toBe(false)
+  })
+
+  it('checks every native binary on disk, after they are signed and before the installer is packed', () => {
+    const verify = indexOf('Verify every native binary is signed (Windows)')
+    expect(verify).toBeGreaterThan(Math.max(...nativeSteps.map(n => n.i)))
+    expect(verify).toBeLessThan(indexOf('Package — NSIS installer from signed dir (Windows)'))
+    expect(nativeSteps[0].i).toBeGreaterThan(indexOf('Verify inner Termpolis.exe is signed (Windows)'))
+    const run = String(steps[verify].run)
+    expect(run).toContain('.node')
+    expect(run).toContain('winpty-agent.exe')
+    expect(run).toContain('-EnforcePublisher')
+    expect(steps[verify]['continue-on-error']).toBeUndefined()
+  })
+
+  it('holds every signature check to the publisherName list the updater carries', () => {
+    for (const { i } of signSteps) expect(String(steps[i + 1].run)).toContain('-EnforcePublisher')
+  })
+
+  it('gates the macOS embedding-model check (no continue-on-error)', () => {
+    const i = indexOf('Verify embedding model bundled (macOS)')
+    expect(steps[i]['continue-on-error']).toBeUndefined()
   })
 
   it('checks the signature on the very file each eSigner step signed, straight after it', () => {
@@ -90,6 +121,52 @@ describe.skipIf(process.platform !== 'win32')('verify-windows-signature.ps1', ()
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  describe('-EnforcePublisher', () => {
+    const run = (file: string, publishers: string[] | null) => {
+      const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'verify-pub-'))
+      const pkg = nodePath.join(dir, 'package.json')
+      const win = publishers ? { signtoolOptions: { publisherName: publishers } } : {}
+      fs.writeFileSync(pkg, JSON.stringify({ build: { win } }))
+      try {
+        return spawnSync(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Path', file, '-Label', 'Test binary',
+            '-EnforcePublisher', '-PackageJson', pkg],
+          { encoding: 'utf8' },
+        )
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }
+    // The CN node.exe is signed under, read the way the script reads it.
+    const nodeCn = () =>
+      spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-Command',
+          `(Get-AuthenticodeSignature -LiteralPath '${process.execPath}').SignerCertificate.Subject`],
+        { encoding: 'utf8' },
+      ).stdout.match(/CN=(?:"((?:[^"]|"")*)"|([^,\r\n]*))/)!
+
+    it('passes a binary signed by a listed publisher', () => {
+      const m = nodeCn()
+      const r = run(process.execPath, ['Someone Else', (m[1] ?? m[2]).trim()])
+      expect(r.stdout, r.stderr).toContain('is a listed publisher')
+      expect(r.status).toBe(0)
+    })
+
+    it('fails a binary signed by anyone else', () => {
+      const r = run(process.execPath, ['David Engelhart', 'Termpolis'])
+      expect(r.stdout, r.stderr).toContain('is not one of the publisherName entries')
+      expect(r.status).toBe(1)
+    })
+
+    it('fails when package.json lists no publisher at all', () => {
+      const r = run(process.execPath, null)
+      expect(r.stdout, r.stderr).toContain('needs build.win.signtoolOptions.publisherName')
+      expect(r.status).toBe(1)
+    })
   })
 
   it('fails when the file is missing rather than passing vacuously', () => {

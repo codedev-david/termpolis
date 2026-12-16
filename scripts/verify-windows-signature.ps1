@@ -11,7 +11,13 @@
 # output.
 #
 # Usage (release.yml, after each eSigner step):
-#   pwsh -File scripts/verify-windows-signature.ps1 -Path <file> -Label <name>
+#   pwsh -File scripts/verify-windows-signature.ps1 -Path <file> -Label <name> [-EnforcePublisher]
+#
+# -EnforcePublisher also fails the file unless its signer's CN is one of
+# package.json build.win.signtoolOptions.publisherName. That is the list the
+# updater's app-update.yml carries (scripts/writeAppUpdateYml.cjs), so a build
+# signed by anyone else would pass here and then be refused by every installed
+# client's update check. -PackageJson points at another package.json (tests).
 #
 # Exit 1 when the file carries no usable signature (unsigned, altered after
 # signing, not a signable file). Any other non-Valid status is a warning: the
@@ -19,7 +25,9 @@
 
 param(
     [Parameter(Mandatory = $true)][string]$Path,
-    [string]$Label = ''
+    [string]$Label = '',
+    [switch]$EnforcePublisher,
+    [string]$PackageJson = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,6 +58,27 @@ if ($status -ne 'Valid') {
     Write-Host "::warning::$Label is signed by $signer, but this runner reports '$status': $($sig.StatusMessage)"
 } else {
     Write-Host "$Label is signed by $signer."
+}
+
+if ($EnforcePublisher) {
+    # $PSScriptRoot is empty in a parameter default on Windows PowerShell 5.1, so the default is set here.
+    if (-not $PackageJson) { $PackageJson = Join-Path (Split-Path -Parent $PSCommandPath) '..\package.json' }
+    $pkg = Get-Content -LiteralPath $PackageJson -Raw | ConvertFrom-Json
+    $allowed = @($pkg.build.win.signtoolOptions.publisherName | Where-Object { $_ })
+    if ($allowed.Count -eq 0) {
+        Write-Host "::error::-EnforcePublisher needs build.win.signtoolOptions.publisherName in $PackageJson, and it has none."
+        exit 1
+    }
+    # The CN of the subject: a plain value, or a quoted one when it holds a comma.
+    $cn = $null
+    if ($signer -match '(?:^|,\s*)CN=(?:"((?:[^"]|"")*)"|([^,]*))') {
+        $cn = if ($null -ne $Matches[1] -and $Matches[1] -ne '') { $Matches[1] -replace '""', '"' } else { $Matches[2] }
+    }
+    if (($null -eq $cn) -or ($allowed -notcontains $cn.Trim())) {
+        Write-Host "::error::$Label is signed by '$signer', whose CN is not one of the publisherName entries in package.json ($($allowed -join ', ')). Every installed Termpolis would refuse an update signed by it."
+        exit 1
+    }
+    Write-Host "Signer CN '$cn' is a listed publisher."
 }
 
 if ($null -eq $sig.TimeStamperCertificate) {

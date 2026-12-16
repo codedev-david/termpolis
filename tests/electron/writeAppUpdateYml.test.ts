@@ -21,6 +21,7 @@ const FAKE_PKG = {
     publish: [
       { provider: 'github', owner: 'codedev-david', repo: 'termpolis', releaseType: 'release' },
     ],
+    win: { signtoolOptions: { publisherName: ['David Engelhart', 'Termpolis'] } },
   },
 }
 
@@ -53,9 +54,25 @@ describe('writeAppUpdateYml — buildAppUpdateYml', () => {
   it('accepts publish as a bare object (not an array)', () => {
     const pkg = {
       name: 'termpolis',
-      build: { productName: 'Termpolis', publish: { provider: 'github', owner: 'o', repo: 'r' } },
+      build: {
+        productName: 'Termpolis',
+        publish: { provider: 'github', owner: 'o', repo: 'r' },
+        win: { signtoolOptions: { publisherName: 'Me' } },
+      },
     }
     expect(mod.buildAppUpdateYml(pkg)).toContain('owner: o')
+  })
+
+  it('lists the signer names electron-updater will accept (UPD-1)', () => {
+    expect(mod.buildAppUpdateYml(FAKE_PKG)).toContain('publisherName:\n  - David Engelhart\n  - Termpolis\n')
+  })
+
+  it('refuses to write a file with no signer list, or a name it would have to quote', () => {
+    const noWin = { ...FAKE_PKG, build: { ...FAKE_PKG.build, win: {} } }
+    expect(() => mod.buildAppUpdateYml(noWin)).toThrow(/publisherName is not set/)
+    const odd = (n: string) => ({ build: { ...FAKE_PKG.build, win: { signtoolOptions: { publisherName: [n] } } } })
+    expect(() => mod.buildAppUpdateYml(odd('A: b'))).toThrow(/does not quote|characters/)
+    expect(() => mod.buildAppUpdateYml(odd(' lead'))).toThrow(/characters/)
   })
 
   it('throws when publish is missing', () => {
@@ -75,6 +92,8 @@ describe('writeAppUpdateYml — buildAppUpdateYml', () => {
     expect(yml).toContain('owner: codedev-david')
     expect(yml).toContain('repo: termpolis')
     expect(yml).toContain('provider: github')
+    // The list the updater checks is the list the release's signature check enforces.
+    expect(yml).toContain(`  - ${realPkg.build.win.signtoolOptions.publisherName[0]}\n`)
   })
 })
 
@@ -91,7 +110,7 @@ describe('writeAppUpdateYml — write + verify', () => {
 
   it('verify passes for a freshly written file', () => {
     mod.writeAppUpdateYml(sandbox, FAKE_PKG)
-    expect(() => mod.verifyAppUpdateYml(sandbox)).not.toThrow()
+    expect(() => mod.verifyAppUpdateYml(sandbox, FAKE_PKG)).not.toThrow()
   })
 
   it('verify THROWS when app-update.yml is missing (the issue #14 regression)', () => {
@@ -105,6 +124,19 @@ describe('writeAppUpdateYml — write + verify', () => {
 
   it('verify THROWS when a required key is absent', () => {
     writeFileSync(join(sandbox, 'app-update.yml'), 'provider: github\nowner: x\n')
-    expect(() => mod.verifyAppUpdateYml(sandbox)).toThrow(/repo:/)
+    expect(() => mod.verifyAppUpdateYml(sandbox, FAKE_PKG)).toThrow(/repo:/)
+  })
+
+  it('verify THROWS when the signer list is absent, empty or differs from package.json (UPD-1)', () => {
+    const f = join(sandbox, 'app-update.yml')
+    const head = 'provider: github\nowner: o\nrepo: r\n'
+    writeFileSync(f, head)
+    expect(() => mod.verifyAppUpdateYml(sandbox, FAKE_PKG)).toThrow(/no publisherName list/)
+    writeFileSync(f, head + 'publisherName:\n')
+    expect(() => mod.verifyAppUpdateYml(sandbox, FAKE_PKG)).toThrow(/no publisherName list/)
+    writeFileSync(f, head + 'publisherName:\n  - Someone Else\n')
+    expect(() => mod.verifyAppUpdateYml(sandbox, FAKE_PKG)).toThrow(/differs from package\.json/)
+    writeFileSync(f, head + 'publisherName:\r\n  - David Engelhart\r\n  - Termpolis\r\n')
+    expect(() => mod.verifyAppUpdateYml(sandbox, FAKE_PKG)).not.toThrow()
   })
 })
