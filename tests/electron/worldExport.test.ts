@@ -458,6 +458,12 @@ describe('exportWorld: a missing model', () => {
     expect(await exportWorld(request({ smart: false }), deps({ mem }).d)).toEqual({ ok: false, error: NO_RUNTIME })
     expect(mem.fs.writeFile).not.toHaveBeenCalled()
   })
+
+  it('an error that is not an asset failure is still an answer, not a thrown error (review B LUM-08)', async () => {
+    const mem = memFs()
+    vi.mocked(mem.fs.readFile).mockResolvedValueOnce(123 as unknown as Uint8Array)
+    expect(await exportWorld(request({ smart: false }), deps({ mem }).d)).toEqual({ ok: false, error: NO_RUNTIME })
+  })
 })
 
 describe('exportWorld: writing the file', () => {
