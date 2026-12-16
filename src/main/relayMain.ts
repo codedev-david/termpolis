@@ -224,7 +224,8 @@ export function createRelayMain(deps: RelayMainDeps) {
     noteTranscript(terminalId: unknown, sessionId: unknown, transcriptPath: unknown, started?: unknown): void {
       if (typeof terminalId !== 'string' || !PANE_ID.test(terminalId)) return
       if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return
-      if (typeof transcriptPath !== 'string' || !isAbsolute(transcriptPath) || basename(transcriptPath) !== `${sessionId}.jsonl`) return
+      // A network path (\\host\share\...) is refused: reading it later would make Windows contact that host.
+      if (typeof transcriptPath !== 'string' || /^[\\/]{2}/.test(transcriptPath) || !isAbsolute(transcriptPath) || basename(transcriptPath) !== `${sessionId}.jsonl`) return
       const notedAt = started === true ? mono() : null
       const had = panes.get(terminalId)
       if (!had || had.file !== transcriptPath) {

@@ -54,6 +54,8 @@ describe('panes and the clean-point check', () => {
     for (const [t, s, p] of [
       ['bad pane', 'sid-1', f], [5, 'sid-1', f], ['term-1', 'a/b', f], ['term-1', 7, f],
       ['term-1', 'sid-1', 'sid-1.jsonl'], ['term-1', 'sid-1', join(dir, 'other.jsonl')], ['term-1', 'sid-1', 9],
+      // A network path would make Windows contact that host when it is read.
+      ['term-1', 'sid-1', '\\\\host\\share\\sid-1.jsonl'], ['term-1', 'sid-1', '//host/share/sid-1.jsonl'],
     ] as const) m.noteTranscript(t, s, p)
     expect(await m.busy('term-1')).toEqual(UNKNOWN_SEEN)
     m.noteTranscript('term-1', 'sid-1', f)

@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs'
-import { tmpdir } from 'os'
+import { homedir, tmpdir } from 'os'
 import { join, sep } from 'path'
 
 const { mockShowMessageBox } = vi.hoisted(() => ({
@@ -259,6 +259,26 @@ describe('ensureWorkspaceTrust', () => {
     m.initWorkspaceTrust(dir)
     await m.ensureWorkspaceTrust({ cwd: dir, reason: 'run tests' })
     expect(m.isWorkspaceTrusted(dir)).toBe(false)
+  })
+
+  it('a wide folder (home) is allowed for this run but not remembered, and the prompt says so', async () => {
+    mockShowMessageBox.mockResolvedValue({ response: 1, checkboxChecked: false })
+    const m = await freshModule()
+    m.initWorkspaceTrust(dir)
+    const ok = await m.ensureWorkspaceTrust({ cwd: homedir(), reason: 'run tests' })
+    expect(ok).toBe(true)
+    expect(m.isWorkspaceTrusted(homedir())).toBe(false)
+    expect(mockShowMessageBox.mock.calls[0][0].detail).toContain('this run only')
+    await m.ensureWorkspaceTrust({ cwd: homedir(), reason: 'run tests' })
+    expect(mockShowMessageBox).toHaveBeenCalledTimes(2)
+  })
+
+  it('an ordinary folder prompt says trust covers everything inside it', async () => {
+    mockShowMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    const m = await freshModule()
+    m.initWorkspaceTrust(dir)
+    await m.ensureWorkspaceTrust({ cwd: dir, reason: 'run tests' })
+    expect(mockShowMessageBox.mock.calls[0][0].detail).toContain('everything inside it, now and later')
   })
 
   it('prompt detail includes cwd and reason', async () => {

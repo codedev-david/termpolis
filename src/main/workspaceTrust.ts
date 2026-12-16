@@ -13,9 +13,11 @@
 // session restoration where the user may not realize what's being run.
 
 import { existsSync, mkdirSync } from 'fs'
+import { homedir } from 'os'
 import { dirname, resolve, sep } from 'path'
 import { app, dialog, BrowserWindow } from 'electron'
 import { readSecureFile, writeSecureFile } from './secureFile'
+import { isUnsafeTrustRoot } from '../shared/agentIntegration'
 
 let storePath: string | null = null
 const trusted = new Set<string>()
@@ -125,17 +127,20 @@ export async function ensureWorkspaceTrust(opts: TrustPromptOptions): Promise<bo
     return true
   }
   const parent = opts.parentWindow ?? null
+  // The home folder, a folder above it or a drive root: trusting it would trust every project under it, so a yes
+  // here covers this run only and is not remembered.
+  const broad = isUnsafeTrustRoot(opts.cwd, homedir())
   const result = parent
-    ? await dialog.showMessageBox(parent, buildPrompt(opts))
-    : await dialog.showMessageBox(buildPrompt(opts))
+    ? await dialog.showMessageBox(parent, buildPrompt(opts, broad))
+    : await dialog.showMessageBox(buildPrompt(opts, broad))
   if (result.response === 1) {
-    trustWorkspace(opts.cwd)
+    if (!broad) trustWorkspace(opts.cwd)
     return true
   }
   return false
 }
 
-function buildPrompt(opts: TrustPromptOptions) {
+function buildPrompt(opts: TrustPromptOptions, broad: boolean) {
   return {
     type: 'warning' as const,
     title: 'Trust this workspace?',
@@ -145,7 +150,10 @@ function buildPrompt(opts: TrustPromptOptions) {
       `Reason: ${opts.reason}\n\n` +
       `Termpolis will run project scripts (test runners, git hooks, build commands) ` +
       `from this folder on your behalf. Only trust folders you know are safe — ` +
-      `malicious repositories can execute arbitrary code during these operations.`,
+      `malicious repositories can execute arbitrary code during these operations.\n\n` +
+      (broad
+        ? `This folder holds many projects, so Termpolis trusts it for this run only and will ask again next time.`
+        : `Trust covers this folder and everything inside it, now and later.`),
     buttons: ['Cancel', 'Trust and continue'],
     defaultId: 0,
     cancelId: 0,

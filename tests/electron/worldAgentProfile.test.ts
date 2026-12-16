@@ -95,7 +95,7 @@ function expected(agent: ExecAgent, cwd: string, timeoutSecs: number): { bin: st
   if (agent === 'codex') {
     return {
       bin: 'codex',
-      args: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', ...CODEX_OFF, '-C', cwd, '-c', `openai_base_url="${PROXY}"`, PROMPT_TOKEN],
+      args: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', ...CODEX_OFF, '-C', cwd, '-c', `openai_base_url='${PROXY}'`, PROMPT_TOKEN],
       env: { TERMPOLIS_READ_ONLY_RUN: '1' },
     }
   }

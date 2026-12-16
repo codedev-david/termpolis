@@ -25,6 +25,7 @@ import {
   type ExecRequest,
 } from '../../src/main/headlessExec'
 import { RESTRICTED_RUN_TOOLS } from '../../src/shared/agentIntegration'
+import { secondOpinionSpawnPlan } from '../../src/main/secondOpinion'
 import {
   ISOLATION_SETUP_FAILED, clearIsolationChecks, defaultIsolationIO, prepareIsolatedLaunch, type IsolatedLaunch, type IsolationOptions, type McpListRun,
 } from '../../src/main/readOnlyIsolation'
@@ -364,14 +365,24 @@ describe('headlessExec/runHeadless', () => {
     expect(args).not.toContain('-C')
   })
 
-  it('runHeadless(codex, baseUrl) passes -c openai_base_url="..." before the prompt token; claude and gemini ignore baseUrl', async () => {
+  it('runHeadless(codex, baseUrl) leaves out a base URL that is not safe inside a TOML literal', async () => {
+    for (const url of ["http://127.0.0.1:9/x'y", 'http://127.0.0.1:9/x"y', 'http://127.0.0.1:9/a b', 'file:///x', '']) {
+      const deliver = okDeliver('ok')
+      await runHeadless({ task: 't', agent: 'codex', baseUrl: url }, { deliver })
+      expect(JSON.stringify((deliver as ReturnType<typeof vi.fn>).mock.calls[0][1])).not.toContain('openai_base_url')
+    }
+  })
+
+  it("runHeadless(codex, baseUrl) passes -c openai_base_url='...' before the prompt token; claude and gemini ignore baseUrl', async () => {
     const url = 'http://127.0.0.1:9/x'
     const deliver = okDeliver('ok')
     await runHeadless({ task: 't', agent: 'codex', baseUrl: url }, { deliver })
     const [, args] = (deliver as ReturnType<typeof vi.fn>).mock.calls[0]
     const i = (args as string[]).indexOf('-c')
-    expect((args as string[]).slice(i, i + 2)).toEqual(['-c', 'openai_base_url="http://127.0.0.1:9/x"'])
+    expect((args as string[]).slice(i, i + 2)).toEqual(['-c', "openai_base_url='http://127.0.0.1:9/x'"])
     expect(i).toBeLessThan((args as string[]).indexOf(PROMPT_TOKEN))
+    // The Windows spawn plan refuses any argument with a double quote: this value must get through it.
+    expect(() => secondOpinionSpawnPlan(true, 'codex', args as string[], PROMPT_TOKEN, 'p')).not.toThrow()
     expect(execCommand('codex', undefined, false, EXEC_DEFAULT_TIMEOUT_MS, {}).args).not.toContain('-c')
     for (const agent of ['claude', 'gemini'] as const) {
       const d = okDeliver('ok')
@@ -710,7 +721,7 @@ describe('headlessExec/an isolated read-only run (isolated)', () => {
     expect(args).toEqual([
       'exec', '--sandbox', 'read-only', '--skip-git-repo-check',
       '-c', 'mcp_servers.docs.enabled=false',
-      '-C', '/r', '-c', 'openai_base_url="http://127.0.0.1:9/x"', PROMPT_TOKEN,
+      '-C', '/r', '-c', "openai_base_url='http://127.0.0.1:9/x'", PROMPT_TOKEN,
     ])
     expect(opts).toEqual({ timeoutMs: EXEC_DEFAULT_TIMEOUT_MS, cwd: '/r', env: { A: '1', TERMPOLIS_READ_ONLY_RUN: '1' } })
     expect(iso.dispose).toHaveBeenCalledTimes(1)

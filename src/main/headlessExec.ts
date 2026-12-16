@@ -55,6 +55,9 @@ export type ExecAgent = SecondOpinionAgent
 /** The agents a headless run can launch. */
 export const EXEC_AGENTS: readonly ExecAgent[] = ['claude', 'codex', 'gemini']
 
+/** A Codex base URL that is safe inside a TOML literal string: no quote, backslash, backtick, dollar or space. */
+const SAFE_BASE_URL = /^https?:\/\/[^\s'"\\`$]{1,400}$/
+
 export function isExecAgent(x: unknown): x is ExecAgent {
   return typeof x === 'string' && (EXEC_AGENTS as readonly string[]).includes(x)
 }
@@ -117,7 +120,7 @@ export interface ExecRequest {
    *  another machine started gets this machine's memory and code index, read-only, and can't
    *  reach terminals, memory writes or other machines. */
   linkedJob?: string
-  /** Codex only: the base URL its requests go through (the token proxy), as `-c openai_base_url="<url>"`. Other agents ignore it. */
+  /** Codex only: the base URL its requests go through (the token proxy), as `-c openai_base_url='<url>'`. Other agents ignore it. */
   baseUrl?: string
   /** Variables set on top of the agent's environment. */
   env?: Record<string, string>
@@ -331,7 +334,9 @@ export function execCommand(
       ...(job?.noPersist ? [CODEX_NO_PERSIST] : []),
       ...(opts.isolateArgs ?? []),
       ...(opts.cwd ? ['-C', opts.cwd] : []),
-      ...(opts.baseUrl ? ['-c', `openai_base_url=${JSON.stringify(opts.baseUrl)}`] : []),
+      // A TOML literal string ('…'), as the terminal launch writes it: Windows PowerShell 5.1 cannot pass an argument
+      // with a double quote intact, and the spawn plan refuses one, so a JSON-quoted value never started on Windows.
+      ...(opts.baseUrl && SAFE_BASE_URL.test(opts.baseUrl) ? ['-c', `openai_base_url='${opts.baseUrl}'`] : []),
     )
     return { bin: base.bin, args }
   }
