@@ -408,7 +408,7 @@ describe('startDebInstall', () => {
       ['another version', () => writeResult({ info: { target: '1.54.2' } }), REQUEST],
       ['installed from another version', () => writeResult({ info: { from: '1.53.0' } }), REQUEST],
       ['dpkg failed and apt-get -f had nothing to fix', () => writeResult({ tail: `dpkg-deb: error: '${DEB}' is not a Debian format archive\n` }), REQUEST],
-      ['a request with no version to tell it by', () => writeResult(), { deb: DEB, from: '1.54.0' }],
+      ['a request with no version to tell it by', () => writeResult(), { deb: DEB, from: '1.54.0', sha512: SUM }],
       ['a day old', () => {
         writeResult()
         const at = (Date.now() - DEB_RESULT_MAX_AGE_MS - 60_000) / 1000

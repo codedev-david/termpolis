@@ -145,7 +145,7 @@ describe.skipIf(process.platform !== 'win32')('verify-windows-signature.ps1', ()
       spawnSync(
         'powershell.exe',
         ['-NoProfile', '-Command',
-          `(Get-AuthenticodeSignature -LiteralPath '${process.execPath}').SignerCertificate.Subject`],
+          `Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security'); (Get-AuthenticodeSignature -LiteralPath '${process.execPath}').SignerCertificate.Subject`],
         { encoding: 'utf8' },
       ).stdout.match(/CN=(?:"((?:[^"]|"")*)"|([^,\r\n]*))/)!
 
