@@ -404,6 +404,9 @@ function submit(raw) {
     paint()
     setTimeout(() => {
       process.stdout.write(hint())
+      // Its own word that it is over: Windows hands a dead process's id to the next one it starts, so a test that asks the OS about this
+      // pid later can be told a program runs when it is the shell's own child (OF-46).
+      log({ event: 'gone', pid: process.pid })
       process.exit(0)
     }, typeof c.exitDelayMs === 'number' ? c.exitDelayMs : 300)
     return

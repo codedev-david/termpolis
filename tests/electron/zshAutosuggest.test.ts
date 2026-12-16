@@ -13,7 +13,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { ACCOUNT_IDS, chooserShimEnv, makeChooserHome, readMockLog, removeChooserHome, seedRegistry, setMockControl } from '../../e2e/helpers/chooserFixture'
+import { ACCOUNT_IDS, chooserShimEnv, makeChooserHome, mockAgentRuns, readMockLog, removeChooserHome, seedRegistry, setMockControl } from '../../e2e/helpers/chooserFixture'
 import type { ChooserHome, MockEvent } from '../../e2e/helpers/chooserFixture'
 import { RealTerminal, cleanEnv, loadPty, prependPath, shellsHere, sleep } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
@@ -148,12 +148,9 @@ async function quiet(t: RealTerminal): Promise<void> {
 
 const debug = (t: RealTerminal): string => `${t.screen()}\n---- raw tail ----\n${JSON.stringify(t.raw.slice(-800))}\n---- trace ----\n${t.trace.slice(-50).join('\n')}`
 const eventsOf = (h: ChooserHome, agent: MockEvent['agent']): MockEvent[] => readMockLog(h).filter((e) => e.agent === agent)
-const running = (pid: number): boolean => {
-  try { process.kill(pid, 0); return true } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM' }
-}
 /** As accountsChooserE2eMock.test.ts's: the shell is alone once no mock agent started in this home still runs. */
 function ioOf(t: RealTerminal, h: ChooserHome, writes: string[]): SwitchIO {
-  const alone = (): boolean => !readMockLog(h).some((e) => e.event === 'start' && typeof e.pid === 'number' && running(e.pid))
+  const alone = (): boolean => !mockAgentRuns(h)
   return {
     ...t.io(writes), shellAlone: async () => alone(), inputHolder: async () => holderOf(alone()), agentProof: () => proofViewOf([AGENT_CLAIM]),
     // As terminalManager's terminalShellKind says it, so a refusal names zsh's way out (afterCursorFor).

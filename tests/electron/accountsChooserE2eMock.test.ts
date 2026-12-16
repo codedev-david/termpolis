@@ -12,7 +12,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { spawnSync } from 'child_process'
-import { ACCOUNT_IDS, EMAILS, chooserShimEnv, makeChooserHome, readMockLog, removeChooserHome, seedRegistry, setClaudeSignIn, setCodexSignIn, setMockControl } from '../../e2e/helpers/chooserFixture'
+import { ACCOUNT_IDS, EMAILS, chooserShimEnv, makeChooserHome, mockAgentRuns, readMockLog, removeChooserHome, seedRegistry, setClaudeSignIn, setCodexSignIn, setMockControl } from '../../e2e/helpers/chooserFixture'
 import { CHECK_TIMEOUT_MS, claudeSignedInNow, codexSignedInNow } from '../../src/main/accountIdentity'
 import type { ChooserHome, MockEvent } from '../../e2e/helpers/chooserFixture'
 import { PWSH_FILES, RealTerminal, cleanEnv, loadPty, prependPath, pwshHere, shellsHere, sleep } from './_realPty'
@@ -195,17 +195,13 @@ async function pathC(shell: ShellSpec, open: (h: ChooserHome) => Promise<RealTer
   return { t, h, outcome }
 }
 
-/** Whether the process `pid` still runs: a signal 0 to that one process, no listing of any other. */
-const running = (pid: number): boolean => {
-  try { process.kill(pid, 0); return true } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM' }
-}
 
 /** The switch engine's view of the terminal, with the OS's word on it (shellAlone.ts) given from the mock agents' own process
  *  ids: the shell is alone once no mock agent started in this home still runs. The engine types /exit into a live agent only
  *  when the OS sees it running (H3-1), and the console helper the product asks cannot run under vitest (it needs the app's own
  *  Node), so it answers "cannot tell" here: the SW2-10 case below keeps that real answer. */
 function ioOf(t: RealTerminal, h: ChooserHome, writes: string[] = []): SwitchIO {
-  const alone = (): boolean => !readMockLog(h).some((e) => e.event === 'start' && typeof e.pid === 'number' && running(e.pid))
+  const alone = (): boolean => !mockAgentRuns(h)
   // Asked both ways main asks it (HOLD-C R5 H5-1W/U): a mock agent is a script run by node, the name inputHolder gives it.
   return { ...t.io(writes), shellAlone: async () => alone(), inputHolder: async () => holderOf(alone()), agentProof: () => proofViewOf([AGENT_CLAIM]) }
 }

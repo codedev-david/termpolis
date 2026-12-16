@@ -178,6 +178,19 @@ export function setMockControl(h: ChooserHome, control: MockControl): void {
   write(path.join(h.home, '.mock-control.json'), JSON.stringify(control))
 }
 
+/** Whether a mock agent started in this home still runs: a signal 0 to each pid its `start` named, no listing of any other process. A
+ *  start whose own `gone` line is in the log is over for good, whatever process the OS gives its pid to next (Windows hands a dead pid to
+ *  the shell's next child at once, which read as the agent still running: OF-46). */
+export function mockAgentRuns(h: ChooserHome): boolean {
+  const log = readMockLog(h)
+  const gone = new Set(log.filter((e) => e.event === 'gone').map((e) => e.pid))
+  return log.some((e) => e.event === 'start' && typeof e.pid === 'number' && !gone.has(e.pid) && pidRuns(e.pid))
+}
+
+const pidRuns = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM' }
+}
+
 export function readMockLog(h: ChooserHome): MockEvent[] {
   try {
     return fs.readFileSync(path.join(h.home, '.mock-log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as MockEvent)
