@@ -1647,6 +1647,13 @@ describe('dialog:pick-directory', () => {
     expect((await invoke('workspace:is-trusted', { cwd: '/picked/project' })).data).toBe(true)
   })
 
+  it('does not auto-trust the home folder or a drive root (review A M1)', async () => {
+    const { homedir } = await vi.importActual<typeof import('os')>('os')
+    mockShowOpenDialog.mockResolvedValue({ canceled: false, filePaths: [homedir()] })
+    expect(await invoke('dialog:pick-directory', {})).toEqual({ success: true, data: homedir() })
+    expect((await invoke('workspace:is-trusted', { cwd: homedir() })).data).toBe(false)
+  })
+
   it('opens the dialog at the supplied defaultPath', async () => {
     mockShowOpenDialog.mockResolvedValue({ canceled: false, filePaths: ['/p'] })
     await invoke('dialog:pick-directory', { defaultPath: '/start/here' })

@@ -170,13 +170,13 @@ export function createWorldRuns(d: RunsDeps): WorldRuns {
         (r.conclusion === 'success' || r.conclusion === 'failure')
     )
     if (!match) return []
-    const changed = await git(root, ['diff-tree', '--no-commit-id', '--name-only', '-r', '--root', head])
+    const changed = await git(root, ['diff-tree', '-z', '--no-commit-id', '--name-only', '-r', '--root', head])
     if (changed === null) return null
     const parsed = typeof match.createdAt === 'string' ? Date.parse(match.createdAt) : NaN
     const at = Math.min(Number.isNaN(parsed) ? d.now() : parsed, d.now())
+    // -z: NUL-separated and never quoted, so a name git would quote (non-ASCII) or one with spaces at its ends is kept as it is.
     return changed
-      .split('\n')
-      .map((f) => f.trim())
+      .split('\0')
       .filter((f) => f !== '')
       .slice(0, MAX_CI_FILES)
       .map((file) => ({ file, passed: match.conclusion === 'success', at, source: 'ci' as const }))

@@ -144,6 +144,7 @@ export function createProxyServer(opts: ProxyOpts): http.Server {
       /** `retryOf`: the routed effort this is a resend for, blamed only if the original then goes through
        *  (a 400 for a long context or a bad image fails both ways, and says nothing about the effort). */
       const send = (payload: Buffer, isRouted: boolean, retryOf: string | null = null): void => {
+        delete headers['transfer-encoding'] // a chunked request body is rewritten whole, with its own length
         headers['content-length'] = payload.length
         let r: http.ClientRequest
         try {
@@ -226,6 +227,7 @@ export function createProxyServer(opts: ProxyOpts): http.Server {
       // and counting against the user's usage, an answer nobody reads.
       res.on('close', () => { if (!res.writableFinished) { try { upReq?.destroy() } catch { /* ignore */ } } })
       const send = (payload: Buffer, routed: boolean): void => {
+        delete headers['transfer-encoding'] // a chunked request body is rewritten whole, with its own length
         headers['content-length'] = Buffer.byteLength(payload)
         let r: http.ClientRequest
         try {

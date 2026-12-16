@@ -541,8 +541,9 @@ async function cloneOnce(url: string, ref: string | undefined, deps: CloneDeps, 
       if (ctl.signal.aborted) break
       const left = deadline - now()
       if (left <= 0) {
+        // Nothing of this step has run, so an update's saved checkout is untouched (failedStep stays unset: only a
+        // reset that was started and cut off makes the tree untrustworthy).
         timedOut = true
-        failedStep = step
         break
       }
       const r = await deps

@@ -65,7 +65,7 @@ export type CodexServerState =
   | { state: 'error'; error: string }
   | { state: 'absent' }
   /** `command` / `args` are undefined when they are missing or not a plain one-line value. */
-  | { state: 'present'; command?: string; args?: string[] }
+  | { state: 'present'; command?: string; args?: string[]; /** Only set when the table has a `url` (a remote server, not ours). */ hasUrl?: true }
 
 const SERVER = ['mcp_servers', 'termpolis']
 
@@ -490,6 +490,7 @@ export function codexServerState(text: string): CodexServerState {
     state: 'present',
     command: command && stringValue(doc, command),
     args: args && stringArrayValue(doc, args),
+    ...(findKey(server, 'url') ? { hasUrl: true as const } : {}),
   }
 }
 

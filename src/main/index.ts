@@ -823,7 +823,7 @@ import { relaunchLockReason, locks as relaunchLocks, releaseLease, takeLease } f
 import { onFirstPrompt } from './primerSessionGuard'
 import { isTerminalAnswer } from '../shared/terminalAnswers'
 import { lastForeignWrite, noteForeignWrite, setLineOutputEnd } from './shellLine'
-import { AGENT_INTEGRATION_IPC, type AgentIntegrationSetRequest } from '../shared/agentIntegration'
+import { AGENT_INTEGRATION_IPC, isUnsafeTrustRoot, type AgentIntegrationSetRequest } from '../shared/agentIntegration'
 import {
   createAppPage,
   fileUrlOf,
@@ -2107,7 +2107,8 @@ ipcMain.handle('dialog:pick-directory', async (_, { defaultPath }) => {
     // Picking a folder through the native dialog is an explicit user
     // action — auto-trust so the user isn't double-prompted before the
     // first swarm run.
-    trustWorkspace(result.filePaths[0])
+    // Not for the home folder, a folder above it or a drive root: that would trust every project under it.
+    if (!isUnsafeTrustRoot(result.filePaths[0], homedir())) trustWorkspace(result.filePaths[0])
     return ok(result.filePaths[0])
   } catch (e: any) { return err(e.message) }
 })
@@ -2716,15 +2717,18 @@ ipcMain.handle('git:files-in-range', async (_, { cwd, from, to }: { cwd: string;
     if (!isValidGitRef(from)) return err('Invalid "from" ref')
     if (to !== undefined && !isValidGitRef(to)) return err('Invalid "to" ref')
     const range = to ? `${from}..${to}` : from
-    const raw = (await safeGitAsync(['diff', '--name-status', range], { cwd, timeout: 5000 })).trim()
+    // -z: NUL-separated and never quoted, so a non-ASCII name or one with spaces at its ends comes back as it is.
+    const raw = await safeGitAsync(['diff', '--name-status', '-z', range], { cwd, timeout: 5000 })
+    const parts = raw.split('\0')
     const files: { file: string; status: string }[] = []
-    for (const line of raw.split('\n')) {
-      if (!line.trim()) continue
-      const parts = line.split('\t')
-      const status = parts[0]
-      // Renames look like "R100\told\tnew"; take the final name
-      const file = parts[parts.length - 1]
-      files.push({ file, status })
+    for (let i = 0; i < parts.length; ) {
+      const status = parts[i++]
+      if (!status) continue
+      // A rename or copy ("R100", "C75") is followed by two names, anything else by one; take the final name.
+      const names = parts.slice(i, i + (/^[RC]/.test(status) ? 2 : 1))
+      i += names.length
+      const file = names[names.length - 1]
+      if (file) files.push({ file, status })
     }
     return ok(files)
   } catch (e: any) { return err(e.message) }

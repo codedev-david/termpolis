@@ -484,7 +484,8 @@ describe('cloneRepo', () => {
     })
     expect(await cloneRepo(URL1, undefined, deps)).toEqual({ ok: false, error: TIMEOUT_MESSAGE })
     expect(calls).toHaveLength(1)
-    expect(rm).toHaveBeenCalledWith(ROOT)
+    // the reset never started, so the saved checkout is untouched and stays (review B, CLONE-01)
+    expect(rm).not.toHaveBeenCalled()
 
     let first = true
     const late = mkDeps({

@@ -680,6 +680,17 @@ describe('setAgentIntegration: connect', () => {
     expect(codexServerState(readText(sb.files.codex))).toEqual({ state: 'present', command: 'node', args: [sb.adapter] })
   })
 
+  it('Codex: a server table with only a url is a remote server, left alone (review B CFG-01)', () => {
+    mkdirSync(sb.paths.codexHome, { recursive: true })
+    writeLedger(sb)
+    const text = '[mcp_servers.termpolis]\nurl = "https://example.com/mcp"\n'
+    writeText(sb.files.codex, text)
+    const r = setAgentIntegration(sb.rt, { connect: true })
+    expect(r.changes).toContainEqual(expect.objectContaining({ agent: 'codex', action: 'skipped', what: 'MCP server' }))
+    expect(readText(sb.files.codex)).toContain('url = "https://example.com/mcp"')
+    expect(readText(sb.files.codex)).not.toContain('command')
+  })
+
   it('Codex: a server table that sets only a command is not ours', () => {
     mkdirSync(sb.paths.codexHome, { recursive: true })
     writeLedger(sb)

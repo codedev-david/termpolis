@@ -391,7 +391,8 @@ function codexOwner(text: string): CodexOwner {
   const s = codexServerState(text)
   if (s.state === 'error') return { error: s.error }
   if (s.state === 'absent') return 'absent'
-  if (s.command === undefined && s.args === undefined) return 'empty'
+  // A table with a `url` is a remote server the user set up: not ours to give a command.
+  if (s.command === undefined && s.args === undefined) return s.hasUrl ? 'foreign' : 'empty'
   return isAdapterPath(s.args?.[0]) ? 'ours' : 'foreign'
 }
 

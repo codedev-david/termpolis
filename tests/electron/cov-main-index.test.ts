@@ -2345,15 +2345,15 @@ describe('git range handlers reject invalid refs before shelling out', () => {
     expect(M.safeGit).not.toHaveBeenCalled()
   })
 
-  it('git:files-in-range keeps the FINAL name of a rename and skips blank lines', async () => {
-    M.safeGit.mockReturnValueOnce('M\tsrc/a.ts\n\nR100\tsrc/old.ts\tsrc/new.ts\n' as never)
+  it('git:files-in-range reads -z output: the FINAL name of a rename, names kept as they are, no blank rows', async () => {
+    M.safeGit.mockReturnValueOnce('M\0src/a.ts\0\0R100\0src/old.ts\0src/new.ts\0A\0caf\u00e9 \0' as never)
     expect(await invoke('git:files-in-range', { cwd: '/repo', from: 'HEAD', to: 'main' })).toEqual({
       success: true,
-      // "R100\told\tnew" — the reviewer needs the name the file has NOW, and a blank line must
-      // not become a {file:'',status:''} row in the changed-files list.
-      data: [{ file: 'src/a.ts', status: 'M' }, { file: 'src/new.ts', status: 'R100' }],
+      // "R100", old, new — the reviewer needs the name the file has NOW; a blank record must not become a
+      // {file:'',status:''} row; a non-ASCII name and a trailing space survive (no quoting, no trim).
+      data: [{ file: 'src/a.ts', status: 'M' }, { file: 'src/new.ts', status: 'R100' }, { file: 'caf\u00e9 ', status: 'A' }],
     })
-    expect(M.safeGit.mock.calls.at(-1)![0]).toEqual(['diff', '--name-status', 'HEAD..main'])
+    expect(M.safeGit.mock.calls.at(-1)![0]).toEqual(['diff', '--name-status', '-z', 'HEAD..main'])
   })
 })
 

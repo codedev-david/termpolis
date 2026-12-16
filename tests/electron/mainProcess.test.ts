@@ -2907,7 +2907,7 @@ describe('git:diff-range', () => {
 
 describe('git:files-in-range', () => {
   it('parses --name-status output into {file,status} objects', async () => {
-    mockExecSync.mockReturnValue(Buffer.from('M\tsrc/a.ts\nA\tsrc/b.ts\n'))
+    mockExecSync.mockReturnValue(Buffer.from('M\0src/a.ts\0A\0src/b.ts\0'))
     const r = await invokeHandler('git:files-in-range', { cwd: '/r', from: 'abc' })
     expect(r.success).toBe(true)
     expect(r.data).toEqual([
@@ -2917,7 +2917,7 @@ describe('git:files-in-range', () => {
   })
 
   it('handles rename lines by taking the final name', async () => {
-    mockExecSync.mockReturnValue(Buffer.from('R100\told.ts\tnew.ts\n'))
+    mockExecSync.mockReturnValue(Buffer.from('R100\0old.ts\0new.ts\0'))
     const r = await invokeHandler('git:files-in-range', { cwd: '/r', from: 'a', to: 'b' })
     expect(r.data).toEqual([{ file: 'new.ts', status: 'R100' }])
   })

@@ -39,7 +39,7 @@ function make(over: Partial<RunsDeps> = {}, o: Setup = {}): { d: RunsDeps; exec:
     if (args[0] === 'remote') return { stdout: o.remotes ?? REMOTES }
     if (args[0] === 'rev-parse' && args[1] === 'HEAD') return { stdout: (o.head ?? HEAD) + '\n' }
     if (args[0] === 'rev-parse') return { stdout: (o.branch ?? 'feature/x') + '\n' }
-    return { stdout: o.changed ?? 'src/a.ts\n\n src/b.ts \n' }
+    return { stdout: o.changed ?? 'src/a.ts\0\0src/b.ts\0' }
   })
   const d: RunsDeps = { listTranscripts: async () => [], transcriptsAllowed: () => true, ciAllowed: async () => true, ghOnPath: async () => GH, gitBin: async () => GIT, realpath: async (p) => p, exec, now: () => clock.t, ...over }
   return { d, exec, clock }
@@ -71,8 +71,13 @@ describe('ciRuns', () => {
     expect(exec).toHaveBeenCalledWith(GIT, guarded(['rev-parse', 'HEAD']), expect.objectContaining({ cwd: ROOT }))
     expect(exec).toHaveBeenCalledWith(GIT, guarded(['remote', '-v']), expect.objectContaining({ cwd: ROOT }))
     expect(exec).toHaveBeenCalledWith(GIT, guarded(['rev-parse', '--abbrev-ref', 'HEAD']), expect.objectContaining({ cwd: ROOT }))
-    expect(exec).toHaveBeenCalledWith(GIT, guarded(['diff-tree', '--no-commit-id', '--name-only', '-r', '--root', HEAD]), expect.objectContaining({ cwd: ROOT }))
+    expect(exec).toHaveBeenCalledWith(GIT, guarded(['diff-tree', '-z', '--no-commit-id', '--name-only', '-r', '--root', HEAD]), expect.objectContaining({ cwd: ROOT }))
     expect(GH_TIMEOUT_MS).toBe(5000)
+  })
+
+  it('file names come back as git wrote them with -z: non-ASCII and spaces at the ends are kept', async () => {
+    const r = await runsOf({ rows: [row()], changed: 'caf\u00e9.ts\0 b.ts \0' })
+    expect(r?.map((x) => x.file)).toEqual(['caf\u00e9.ts', ' b.ts '])
   })
 
   it('failure marks them failed; a future createdAt is clamped to now; a bad one uses now', async () => {

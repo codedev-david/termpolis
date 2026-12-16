@@ -427,7 +427,8 @@ export async function exportWorld(req: ExportRequest, deps: ExportDeps): Promise
       extra = files
     }
   } catch (e) {
-    return (e as AssetError).result
+    // Anything but our own asset failure (a bad zip, an out-of-memory) is still an answer, never a thrown error.
+    return e instanceof AssetError ? e.result : { ok: false, error: NO_RUNTIME }
   }
   if (signal.aborted) return cancelled()
   progress({ step: 'prepare', done: 1, total: 1 })

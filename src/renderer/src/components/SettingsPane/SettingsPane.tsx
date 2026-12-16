@@ -736,6 +736,7 @@ export function SettingsPane() {
               as a single <code>.zip</code>. Export it, copy it however you like (Google Drive, OneDrive, a USB
               stick — anything), and import it on another computer. The archive is integrity-checked (CRC + SHA-256),
               and importing MERGES into this machine&rsquo;s brain — it never deletes what&rsquo;s already here.
+              The export is not encrypted: anyone who gets the file can read your memory, so keep it somewhere private.
             </span>
             <div className="flex gap-2">
               <button
