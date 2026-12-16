@@ -718,13 +718,13 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
 
         const ctx = { io: ioOf(t, h), start, env: {}, record: () => undefined }
         const exited = await runAgyStep({ terminalId: ID, targetId: ACCOUNT_IDS.agyTwo, shellType: shell.shellType, step: 'exit' }, ctx)
-        expect(exited).toMatchObject({ kind: 'exited' })
+        expect(exited, `${debug(t)}\n---- exit step ----\n${JSON.stringify(exited)}`).toMatchObject({ kind: 'exited' })
         const conversation = exited.kind === 'exited' ? exited.conversationId : null
         expect(conversation).toMatch(/^[0-9a-f-]{36}$/)
         // The sign-in moves (Termpolis's hidden session does it); then the conversation resumes.
         writeFileSync(join(h.home, '.mock-agy.json'), JSON.stringify({ signedIn: true, email: EMAILS.agyTwo }))
         const resumed = await runAgyStep({ terminalId: ID, targetId: ACCOUNT_IDS.agyTwo, shellType: shell.shellType, step: 'resume', conversationId: conversation }, ctx)
-        expect(resumed).toMatchObject({ kind: 'resumed', conversationId: conversation, shownEmail: EMAILS.agyTwo })
+        expect(resumed, `${debug(t)}\n---- resume step ----\n${JSON.stringify(resumed)}`).toMatchObject({ kind: 'resumed', conversationId: conversation, shownEmail: EMAILS.agyTwo })
         expect(eventsOf(h, 'agy').filter((e) => e.event === 'start')[1]).toMatchObject({ resume: conversation })
         expect(eventsOf(h, 'agy').filter((e) => e.event === 'key')).toEqual([])
       }, 120_000)
