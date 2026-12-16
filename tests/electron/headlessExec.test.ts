@@ -373,7 +373,7 @@ describe('headlessExec/runHeadless', () => {
     }
   })
 
-  it("runHeadless(codex, baseUrl) passes -c openai_base_url='...' before the prompt token; claude and gemini ignore baseUrl', async () => {
+  it("runHeadless(codex, baseUrl) passes -c openai_base_url='...' before the prompt token; claude and gemini ignore baseUrl", async () => {
     const url = 'http://127.0.0.1:9/x'
     const deliver = okDeliver('ok')
     await runHeadless({ task: 't', agent: 'codex', baseUrl: url }, { deliver })
