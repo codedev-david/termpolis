@@ -197,7 +197,7 @@ cases are described below.
   conversations** is on (the default). It is encrypted at rest with
   AES-256-GCM by default, under a random key protected by the OS keystore
   (`userData/memory-sync.key`). Where no keystore is available it stays
-  unencrypted, and Settings → Memory & Learning says so. You can turn
+  unencrypted, and Termpolis does not warn you about it in the app. You can turn
   encryption off, which leaves a marker file (`memory-encryption.optout`). The
   search index (`memory-hnsw.json`, numbers only), the link graph, the
   corrections log (including the replacement text you give) and the activity
@@ -457,9 +457,10 @@ What it reads, runs, sends and keeps:
   password, api key, private key or token), whether or not it is ignored.
   Turn the setting off and nothing of this is sent; the map still draws, with
   names taken from the code.
-- **Ask** starts the agent in your project folder with read-only tools. It can
-  **open any file in that folder**, not only the parts Termpolis shows it, and
-  what it opens goes to its provider. Your question, the map, a short summary
+- **Ask** starts the agent in your project folder with read-only tools: it
+  cannot change files or run commands. Read-only does not mean limited to that
+  folder: it can **open any file on this computer that you can open**, not only
+  the parts Termpolis shows it, and what it opens goes to its provider. Your question, the map, a short summary
   of the conversation and your Termpolis memory for the project go with it.
 - **Designing** sends your description, the current design and a summary of the
   conversation. It runs in an empty folder and is given no memory.
@@ -486,7 +487,9 @@ What it reads, runs, sends and keeps:
   and ssh keys there. A yes lasts for that host until Termpolis quits. The check
   looks the name up once and cannot see a name that points somewhere else a
   moment later (DNS rebinding), nor where a proxy configured in git sends the
-  request.
+  request. If updating a saved copy passes 2 GB, or runs past 5 minutes while it
+  replaces files, Termpolis deletes the saved copy and the next open clones it
+  again; a cancel or an earlier failure keeps it.
 - **Agents connected to Termpolis** can read the map, including short quotes of
   your code, through Termpolis's built-in `lumopolis` tools without being
   asked each time. They obey your deny rules (the gateway's kill switch, deny
