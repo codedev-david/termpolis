@@ -121,6 +121,13 @@ export function InstallHint({ agentId, agentName, onClose }: InstallHintProps) {
   const info = getInstallInstructions(agentId)
   const [copiedIndex, setCopiedIndex] = React.useState<number | null>(null)
 
+  // Esc closes it, as in the app's other dialogs.
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   const handleCopy = (text: string, index: number) => {
     void copyText(text.replace(/^\d+\.\s*/, '').trim())
     setCopiedIndex(index)
@@ -136,6 +143,9 @@ export function InstallHint({ agentId, agentName, onClose }: InstallHintProps) {
       <div
         className="bg-[#252526] rounded-lg p-6 w-96 shadow-xl border border-[#3c3c3c] flex flex-col gap-4 max-h-[85vh] overflow-y-auto"
         onClick={e => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Install ${agentName}`}
         data-testid="install-hint-modal"
       >
         <div className="flex items-center justify-between">

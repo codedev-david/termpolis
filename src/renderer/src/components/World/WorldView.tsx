@@ -219,7 +219,7 @@ const annotateFailed = (error: string, sentence: string): string => (error === s
 /** A building's or a connection's card, straight from the doc (the 2D view); null when the id names neither. */
 /** The toolbar's line about the last labelling run. */
 const labelCostLine = (tokens: number): string =>
-  tokens > 0 ? `Describing parts: ${formatTokens(tokens)} on the last update` : 'Describing parts: cached, no tokens'
+  tokens > 0 ? `Describing parts: ${formatTokens(tokens)} on the last update` : 'Describing parts: no tokens used on the last update'
 
 /** True while the 2D map is chosen (kept between sessions). */
 const MAP2D_KEY = 'termpolis.world.map2d'

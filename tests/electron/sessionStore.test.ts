@@ -5,14 +5,22 @@ import { offMainFiles } from '../../src/main/offMainFiles'
 vi.mock('fs')
 vi.mock('electron', () => ({ app: { getPath: () => '/fake/userData', getVersion: () => '1.0.0' } }))
 
-const { loadSession, loadRestoreSession, saveSession, _resetSessionCacheForTests } = await import('../../src/main/sessionStore')
+const { loadSession, loadRestoreSession, saveSession, platformDefaultShell, _resetSessionCacheForTests } = await import('../../src/main/sessionStore')
 
 const defaultSession = {
   terminals: [],
   workspaces: [],
-  defaultShell: 'bash' as const,
+  defaultShell: platformDefaultShell(),
   viewMode: 'tabs' as const,
 }
+
+describe('platformDefaultShell', () => {
+  it('is the shell each OS ships, so a fresh Windows profile is not labelled Bash over a PowerShell prompt', () => {
+    expect(platformDefaultShell('win32')).toBe('powershell')
+    expect(platformDefaultShell('darwin')).toBe('zsh')
+    expect(platformDefaultShell('linux')).toBe('bash')
+  })
+})
 
 describe('loadSession', () => {
   beforeEach(() => { vi.clearAllMocks(); _resetSessionCacheForTests() })

@@ -148,6 +148,14 @@ describe('OnboardingModal', () => {
     expect(screen.queryByText(/Ctrl\+K/)).not.toBeInTheDocument()
   })
 
+  it('scrolls a tall step inside the dialog, so the Skip/Back/Next row never sits under the text', () => {
+    render(<OnboardingModal onDone={() => {}} />)
+    const body = screen.getByRole('heading', { name: 'Connect your coding agents' }).closest('div.overflow-y-auto')
+    expect(body).not.toBeNull()
+    expect(screen.getByRole('dialog').className).toContain('overflow-hidden')
+    expect(screen.getByRole('button', { name: 'Skip the tour' }).parentElement?.className).toContain('shrink-0')
+  })
+
   it('mentions the Ctrl+K command palette shortcut on step 2', () => {
     render(<OnboardingModal onDone={() => {}} />)
     fireEvent.click(screen.getByRole('button', { name: /Next/ }))

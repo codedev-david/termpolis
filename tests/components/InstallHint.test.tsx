@@ -27,6 +27,14 @@ describe('InstallHint', () => {
     expect(screen.getByText(/claude --version/)).toBeInTheDocument()
   })
 
+  it('is a dialog that Escape closes', () => {
+    const onClose = vi.fn()
+    render(<InstallHint agentId="claude" agentName="Claude Code" onClose={onClose} />)
+    expect(screen.getByRole('dialog', { name: 'Install Claude Code' })).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('calls onClose when "Got it" clicked', () => {
     const onClose = vi.fn()
     render(<InstallHint agentId="codex" agentName="OpenAI Codex" onClose={onClose} />)

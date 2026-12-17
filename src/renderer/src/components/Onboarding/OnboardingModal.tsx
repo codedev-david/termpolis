@@ -107,13 +107,13 @@ export function OnboardingModal({ onDone }: { onDone: (result: { completed: bool
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80">
       <div
-        className="bg-[#252526] border border-[#3c3c3c] rounded-xl shadow-2xl w-[600px] max-h-[95vh] overflow-y-auto p-7 flex flex-col gap-5"
+        className="bg-[#252526] border border-[#3c3c3c] rounded-xl shadow-2xl w-[600px] max-h-[95vh] overflow-hidden p-7 flex flex-col gap-5"
         onClick={e => e.stopPropagation()}
         role="dialog"
         aria-labelledby="onboarding-title"
       >
         {/* Header */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 shrink-0">
           <div className="w-12 h-12 rounded-xl bg-[#22D3EE]/15 flex items-center justify-center">
             <i className="fa-solid fa-terminal text-[#22D3EE] text-xl"></i>
           </div>
@@ -127,7 +127,7 @@ export function OnboardingModal({ onDone }: { onDone: (result: { completed: bool
         </div>
 
         {/* Progress dots */}
-        <div className="flex items-center gap-1.5" role="tablist" aria-label="Onboarding progress">
+        <div className="flex items-center gap-1.5 shrink-0" role="tablist" aria-label="Onboarding progress">
           {Array.from({ length: TOTAL_STEPS }, (_, i) => i + 1).map(n => (
             <button
               key={n}
@@ -142,8 +142,8 @@ export function OnboardingModal({ onDone }: { onDone: (result: { completed: bool
           ))}
         </div>
 
-        {/* Step content */}
-        <div className="min-h-[260px] flex flex-col gap-3 text-sm text-[#d4d4d4] leading-relaxed">
+        {/* Step content. It scrolls inside the dialog, so the header and the Skip/Back/Next row stay on screen: a step whose text is taller than the window (step 1 lists every agent) used to spill over the footer. */}
+        <div className="min-h-[260px] overflow-y-auto px-1 -mx-1 flex flex-col gap-3 text-sm text-[#d4d4d4] leading-relaxed">
           {step === 1 && (
             <AgentConnectStep connect={agents.connect} primerHook={agents.primerHook} onChange={editAgents} />
           )}
@@ -282,7 +282,7 @@ export function OnboardingModal({ onDone }: { onDone: (result: { completed: bool
         </div>
 
         {/* Footer nav */}
-        <div className="flex items-center justify-between border-t border-[#3c3c3c] pt-4">
+        <div className="flex items-center justify-between border-t border-[#3c3c3c] pt-4 shrink-0">
           <button
             onClick={() => finish()}
             className="text-xs text-[#9ca3af] hover:text-[#d4d4d4] underline"

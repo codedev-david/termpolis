@@ -38,10 +38,16 @@ const TERMINAL_DEFAULTS = {
   fontFamily: 'Consolas, "Courier New", monospace',
 }
 
+// The shell a fresh profile starts with: the one the OS ships (PowerShell on Windows, zsh on macOS).
+// A fixed 'bash' here overrode the renderer's own platform default, so a new Windows profile showed
+// "Bash" in the status bar over a PowerShell prompt.
+export const platformDefaultShell = (platform: string = process.platform): SessionData['defaultShell'] =>
+  platform === 'win32' ? 'powershell' : platform === 'darwin' ? 'zsh' : 'bash'
+
 const DEFAULT_SESSION: SessionData = {
   terminals: [],
   workspaces: [],
-  defaultShell: 'bash',
+  defaultShell: platformDefaultShell(),
   viewMode: 'tabs',
 }
 

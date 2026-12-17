@@ -1868,7 +1868,7 @@ describe('WorldView labelling cost line', () => {
   it('says cached at 0', async () => {
     bridge({ worldGet: vi.fn(async () => ok(withTokens(0))), worldSettingsGet: settings(true) })
     await mount()
-    expect(screen.getByTestId('world-label-cost')).toHaveTextContent('Describing parts: cached, no tokens')
+    expect(screen.getByTestId('world-label-cost')).toHaveTextContent('Describing parts: no tokens used on the last update')
   })
 
   it('shows nothing while labelling is off or for an older world, and stays on when settings cannot be read', async () => {
