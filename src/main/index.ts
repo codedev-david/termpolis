@@ -23,7 +23,7 @@ import { installForceShed } from './shedTestHook'
 // builtins further down: under Vitest's jsdom environment a builtin's names are bound where its
 // import is written, so from down there the block failed with "Cannot access 'homedir' before
 // initialization" and disconnected nothing (tests/electron/mainDisconnectAgentsExit.test.ts).
-import { homedir, release } from 'os'
+import { availableParallelism, homedir, release } from 'os'
 import { startShutdownTrace, describeInflight } from './shutdownTrace'
 import { installE2eLoadGate, loadWhenE2eReleased } from './e2eLoadGate'
 import { startLaunchNotice, HELD_FLAG_FILE, type LaunchNotice } from './launchNotice'
@@ -169,6 +169,10 @@ import { isAnswerPalette, TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries
 import { bootAnswerHost, shutdownAnswerHost } from './answerHostClient'
 import { inProcessAnswers } from './answerFallback'
 import { createAnswerHostTransport } from './answerHostTransport'
+import { createVoiceClient } from './voice/voiceClient'
+import { createVoiceTransport } from './voice/voiceTransport'
+import { resolveVoiceFiles, voiceThreads } from './voice/voiceFiles'
+import { registerVoiceIpc } from './voice/ipc'
 import { prepareShellAlone, primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
@@ -3268,6 +3272,19 @@ const cloneHosts = createCloneHostGuard({
   lookup: (host) => dnsPromises.lookup(host, { all: true }),
   confirm: withTestHostAnswer(process.env, dialogConfirm((win: BrowserWindow, box) => dialog.showMessageBox(win, box), () => mainWindow)),
 })
+// The natural voice (package TALK): a utilityProcess that speaks answers with a neural voice, started when the world
+// opens with "Speak answers" on, ended when it closes. Not started here: the window asks (voice:warm).
+const voiceClient = createVoiceClient({
+  spawn: () => createVoiceTransport(),
+  files: () => resolveVoiceFiles(
+    { resourcesPath: app.isPackaged ? process.resourcesPath : undefined, cwd: app.getAppPath() },
+    (p) => fsPromises.access(p).then(() => true, () => false),
+  ),
+  emit: (e) => { mainWindow?.webContents.send('voice:event', e) },
+  threads: () => voiceThreads(availableParallelism()),
+  startTimeoutMs: 120_000,
+})
+registerVoiceIpc(ipcMain, voiceClient)
 registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
   ...createAskRunner({
     exec: runHeadless,
@@ -6561,6 +6578,7 @@ async function semanticPoolOptions(
     // The terminal host goes too: killAll above already asked it to end every shell, and its going ends any left.
     try { shutdownPtyHost() } catch {}
     try { shutdownAnswerHost() } catch {}
+    try { voiceClient.release() } catch {}
     shutdownStep('hosts')
     try { stopProxy() } catch { /* ignore */ }
     try { saveProxyTotalsToDisk(join(app.getPath('userData'), 'headroom')) } catch { /* ignore */ }

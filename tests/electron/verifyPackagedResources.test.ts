@@ -562,3 +562,58 @@ describe('verifyLaunchSplashBundled (1.65.1, Windows)', () => {
     expect(existsSync(join(REPO_ROOT, 'native/launchsplash/build.cmd'))).toBe(true)
   })
 })
+
+describe('verifyVoiceBundled (the natural voice in the packaged app)', () => {
+  const BIN = ['app.asar.unpacked', 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6']
+  /** A packaged dir with the voice files (the model is a sparse file of the minimum size) and bindings for each "os/arch". */
+  function pack(dirName: string, bindings: string[], extra: Record<string, string[]> = {}, over: { skip?: string; small?: boolean; mac?: boolean } = {}): string {
+    const out = join(sandbox, dirName)
+    const res = over.mac ? join(out, 'Termpolis.app', 'Contents', 'Resources') : join(out, 'resources')
+    const voice = join(res, 'models', 'piper-libritts-high')
+    mkdirSync(voice, { recursive: true })
+    for (const f of verifier.VOICE_FILES as string[]) {
+      if (f === over.skip) continue
+      const p = join(voice, f)
+      writeFileSync(p, 'x')
+      if (f.endsWith('.onnx') && !over.small) { const fd = require('fs').openSync(p, 'r+'); require('fs').ftruncateSync(fd, 100_000_000); require('fs').closeSync(fd) }
+    }
+    for (const b of bindings) {
+      const d = join(res, ...BIN, ...b.split('/'))
+      mkdirSync(d, { recursive: true })
+      writeFileSync(join(d, 'onnxruntime_binding.node'), 'x')
+      for (const f of extra[b] ?? []) writeFileSync(join(d, f), 'x')
+    }
+    return out
+  }
+  let log: ReturnType<typeof vi.spyOn>
+  beforeEach(() => { log = vi.spyOn(console, 'log').mockImplementation(() => {}) })
+  afterEach(() => { log.mockRestore() })
+
+  it('passes with the voice files and exactly one native binding', () => {
+    expect(() => verifier.verifyVoiceBundled(pack('linux-unpacked', ['linux/x64']))).not.toThrow()
+  })
+  it('finds the resources inside a macOS app bundle', () => {
+    expect(() => verifier.verifyVoiceBundled(pack('mac-arm64', ['darwin/arm64'], {}, { mac: true }))).not.toThrow()
+  })
+  it('passes the Intel Mac build with no native runtime, and fails it if one is packed', () => {
+    expect(() => verifier.verifyVoiceBundled(pack('mac', [], {}, { mac: true }))).not.toThrow()
+    expect(() => verifier.verifyVoiceBundled(pack('mac', ['darwin/arm64'], {}, { mac: true }))).toThrow(/Intel Mac/)
+  })
+  it('fails when there is no resources folder', () => {
+    mkdirSync(join(sandbox, 'empty'), { recursive: true })
+    expect(() => verifier.verifyVoiceBundled(join(sandbox, 'empty'))).toThrow(/no resources dir/)
+  })
+  it('fails when a voice file is missing', () => {
+    expect(() => verifier.verifyVoiceBundled(pack('linux-unpacked', ['linux/x64'], {}, { skip: 'cmudict.dict' }))).toThrow(/voice file missing/)
+  })
+  it('fails when the voice model is too small (a failed download)', () => {
+    expect(() => verifier.verifyVoiceBundled(pack('linux-unpacked', ['linux/x64'], {}, { small: true }))).toThrow(/only/)
+  })
+  it('fails with no native binding, or with two', () => {
+    expect(() => verifier.verifyVoiceBundled(pack('linux-unpacked', []))).toThrow(/found none/)
+    expect(() => verifier.verifyVoiceBundled(pack('linux-unpacked', ['linux/x64', 'linux/arm64']))).toThrow(/found linux\/\w+, linux\/\w+/)
+  })
+  it('fails when the Windows GPU libraries are packed', () => {
+    expect(() => verifier.verifyVoiceBundled(pack('win-unpacked', ['win32/x64'], { 'win32/x64': ['DirectML.dll'] }))).toThrow(/DirectML\.dll/)
+  })
+})

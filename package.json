@@ -56,7 +56,8 @@
     },
     "files": [
       "out/**/*",
-      "assets/**/*"
+      "assets/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v6/*/!(${arch})/**"
     ],
     "extraResources": [
       {
@@ -90,6 +91,7 @@
     "npmRebuild": false,
     "asarUnpack": [
       "node_modules/node-pty/**",
+      "node_modules/onnxruntime-node/**",
       "node_modules/onnxruntime-web/**",
       "node_modules/web-tree-sitter/**",
       "resources/tools/**"
@@ -108,6 +110,10 @@
         ]
       },
       "signAndEditExecutable": true,
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**",
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32/*/{DirectML,dxcompiler,dxil}.dll"
+      ],
       "extraResources": [
         {
           "from": "native/launchsplash/out/x64",
@@ -157,6 +163,9 @@
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Termpolis uses your microphone for voice dictation. Audio is sent to Groq's API for transcription (opt-in, off by default)."
       },
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**"
+      ],
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "entitlements.mac.plist",
@@ -170,6 +179,9 @@
       ],
       "icon": "build/icons",
       "category": "Development",
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,win32}/**"
+      ],
       "maintainer": "Termpolis <support@termpolis.com>",
       "executableArgs": [
         "--no-sandbox"
@@ -234,6 +246,7 @@
     "jpeg-js": "^0.4.4",
     "monaco-editor": "^0.57.0",
     "node-pty": "1.1.0",
+    "onnxruntime-node": "1.30.0",
     "onnxruntime-web": "1.26.0-dev.20260416-b7804b056c",
     "pngjs": "^7.0.0",
     "qrcode-generator": "^2.0.4",

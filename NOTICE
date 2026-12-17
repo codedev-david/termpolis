@@ -15,3 +15,15 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
 implied. See the License for the specific language governing
 permissions and limitations under the License.
+
+Third-party material shipped inside Termpolis for the natural voice ("Speak answers"):
+
+  - Piper (https://github.com/rhasspy/piper), the speech engine's model format and voice release.
+    MIT licence, Copyright (c) Michael Hansen.
+  - The en_US LibriTTS-R "high" Piper voice. It was trained on the LibriTTS corpus
+    (https://www.openslr.org/60/, Google and contributors), licensed CC BY 4.0
+    (https://creativecommons.org/licenses/by/4.0/). Used under that licence; no endorsement is implied.
+  - ONNX Runtime (https://github.com/microsoft/onnxruntime), through the onnxruntime-node package.
+    MIT licence, Copyright (c) Microsoft Corporation.
+  - The CMU Pronouncing Dictionary (https://github.com/cmusphinx/cmudict), Carnegie Mellon University.
+    Its licence text ships beside the voice (resources/models/piper-libritts-high/cmudict.LICENSE).

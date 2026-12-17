@@ -4,6 +4,10 @@
 // its own words (M4), beside what failed; main has logged why.
 import { useEffect, useState } from 'react'
 import { FRAME_RATE_EVENT } from '../World/worldOpen'
+import { naturalVoice } from '../../lib/voice/naturalVoice'
+
+/** The credit line for the natural voice (also in NOTICE and in the voice's folder): CC BY 4.0 asks for it. */
+export const VOICE_CREDIT = 'Voice: Piper (MIT licence), the en_US LibriTTS-R voice trained on LibriTTS (CC BY 4.0, Google and contributors). Pronunciations: CMU Pronouncing Dictionary (Carnegie Mellon University).'
 
 /** SIGNED OFF 2026-11-27 (signoff-decisions.md) (M4): the settings could not be read; main's world:settings-get answers the same words. */
 export const SETTINGS_LOAD_FAILED = "Lumopolis couldn't load its settings. Try again."
@@ -81,6 +85,9 @@ export function LumopolisSettings(): JSX.Element {
     const prev = speak
     setSpeak(!prev)
     change('speak', { worldSpeakAnswers: !prev }, () => setSpeak(prev), (d) => { setSpeak(d.worldSpeakAnswers === true); return true })
+    // On: the natural voice starts now, so it is ready by the first answer. Off: its process ends.
+    if (prev) naturalVoice().release()
+    else void naturalVoice().prepare()
   }
 
   const toggleCi = (): void => {
@@ -193,7 +200,12 @@ export function LumopolisSettings(): JSX.Element {
             Read Lumopolis answers aloud
           </span>
           <span className="text-xs text-[#9ca3af] leading-relaxed">
-            When you ask Lumopolis a question, speak the answer with your computer&apos;s voice. Off by default.
+            When you ask Lumopolis a question, speak the answer in a natural voice. The voice is part of Termpolis and runs
+            on your computer, so nothing is sent anywhere and it works offline. If it is not ready yet, your computer&apos;s
+            own voice reads the answer. Off by default.
+          </span>
+          <span className="text-xs text-[#6b7280] leading-relaxed" data-testid="lumopolis-voice-credit">
+            {VOICE_CREDIT}
           </span>
           <ChangeFailed shown={failedRow === 'speak'} />
         </div>

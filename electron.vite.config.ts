@@ -99,6 +99,9 @@ export default defineConfig({
           // rebuilds the process's FSEvents stream on the closing thread, so the git registry's watches live here, off
           // main. It must not import electron.
           watchHost: resolve(__dirname, 'src/main/watchHost.ts'),
+          // TALK: the natural voice, forked by voice/voiceClient.ts when "Speak answers" is on. Piper runs on onnxruntime-node here,
+          // off main and off the renderer. It must not import electron.
+          voiceHost: resolve(__dirname, 'src/main/voice/voiceHost.ts'),
         },
       },
     },

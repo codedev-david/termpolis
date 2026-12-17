@@ -31,4 +31,5 @@ jobs:
           path: |
             resources/models/bge-small-en-v1.5
             resources/models/ms-marco-MiniLM-L-6-v2
+            resources/models/piper-libritts-high
           retention-days: 3

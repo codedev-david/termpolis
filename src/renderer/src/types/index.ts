@@ -837,6 +837,14 @@ export interface TermpolisAPI {
   worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat' }) => Promise<IpcResponse<{ worldLabelling: boolean; worldSpeakAnswers: boolean; worldCiResults: boolean; worldAgent: 'claude' | 'codex' | 'gemini'; worldOpened: boolean; worldHintDismissed: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat' }>>
   onWorldProgress: (cb: (e: WorldProgressEvent) => void) => () => void
   onWorldUpdated: (cb: (e: WorldUpdatedEvent) => void) => () => void
+  /** The natural voice (package TALK): where it is, starting and ending its process, and speaking. Audio arrives through onVoiceEvent. */
+  voiceStatus: () => Promise<IpcResponse<import('../../../shared/voice/protocol').VoiceStatus>>
+  voiceWarm: () => Promise<IpcResponse<import('../../../shared/voice/protocol').VoiceStatus>>
+  /** true: the voice took it and audio follows; false: not ready, read it with the system voice. */
+  voiceSpeak: (id: number, text: string, voice?: 'female' | 'male') => Promise<IpcResponse<boolean>>
+  voiceStop: (id?: number) => Promise<IpcResponse<boolean>>
+  voiceRelease: () => Promise<IpcResponse<boolean>>
+  onVoiceEvent: (cb: (e: import('../../../shared/voice/protocol').VoiceEvent) => void) => () => void
   /** Export the full brain (memories + graph + learning stores + code graph) to a chosen .zip. */
   brainExport: () => Promise<IpcResponse<{ canceled: boolean; path?: string; bytes?: number }>>
   /** Integrity-verify + MERGE a brain .zip into this machine (additive; never destructive). */

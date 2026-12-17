@@ -350,8 +350,78 @@ function verifyEmbeddingModelBundled(appOutDir) {
   )
 }
 
+// The natural voice (package TALK): the Piper voice, its pronunciation dictionary and credits ship inside the installer
+// (src/main/voice/voiceFiles.ts reads them), and onnxruntime-node ships its ONE native binding for the platform being
+// packaged, asar-unpacked so the voice's utility process can load it. Checked with the embedding model: a build
+// without them would silently read every answer in the computer's own voice.
+const VOICE_DIR_REL = path.join('models', 'piper-libritts-high')
+const VOICE_MODEL_FILE = 'en-us-libritts-high.onnx'
+const VOICE_FILES = [VOICE_MODEL_FILE, 'en-us-libritts-high.onnx.json', 'cmudict.dict', 'cmudict.LICENSE', 'CREDITS.txt']
+// The voice model is about 137 MB; anything under this is a failed or partial download.
+const VOICE_MODEL_MIN_BYTES = 100_000_000
+
+/**
+ * Verify the natural voice made it into the packaged output: its files under models/, and (unless this is the Intel Mac
+ * build, which onnxruntime-node has no binding for, so it reads in the system voice) exactly one native binding,
+ * without the Windows GPU libraries the voice does not use. `appOutDir` is an electron-builder unpacked dir.
+ */
+function verifyVoiceBundled(appOutDir) {
+  const resourcesDir = [
+    path.join(appOutDir, 'resources'),
+    ...safeListDir(appOutDir)
+      .filter((n) => n.endsWith('.app'))
+      .map((n) => path.join(appOutDir, n, 'Contents', 'Resources')),
+  ].find((d) => fs.existsSync(d))
+  if (!resourcesDir) {
+    throw new Error(`[verifyPackagedResources] no resources dir under ${appOutDir}`)
+  }
+
+  for (const name of VOICE_FILES) {
+    const full = path.join(resourcesDir, VOICE_DIR_REL, name)
+    if (!fs.existsSync(full) || fs.statSync(full).size === 0) {
+      throw new Error(`[verifyPackagedResources] FATAL: bundled voice file missing/empty: ${full}`)
+    }
+  }
+  const modelSize = fs.statSync(path.join(resourcesDir, VOICE_DIR_REL, VOICE_MODEL_FILE)).size
+  if (modelSize < VOICE_MODEL_MIN_BYTES) {
+    throw new Error(`[verifyPackagedResources] voice model is only ${modelSize} bytes (download failed?)`)
+  }
+
+  const bindings = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6')
+  const found = []
+  for (const os of safeListDir(bindings)) {
+    for (const arch of safeListDir(path.join(bindings, os))) {
+      const files = safeListDir(path.join(bindings, os, arch))
+      if (files.includes('onnxruntime_binding.node')) found.push(`${os}/${arch}`)
+      for (const gpu of ['DirectML.dll', 'dxcompiler.dll', 'dxil.dll']) {
+        if (files.includes(gpu)) {
+          throw new Error(`[verifyPackagedResources] ${gpu} is packed under ${os}/${arch}: the voice runs on the CPU and does not need it (package.json build.win.files)`)
+        }
+      }
+    }
+  }
+  // electron-builder names the Intel Mac output dir "mac" (the Apple silicon one is "mac-arm64").
+  const intelMac = path.basename(path.resolve(appOutDir)) === 'mac'
+  if (intelMac) {
+    if (found.length > 0) {
+      throw new Error(`[verifyPackagedResources] the Intel Mac build packs onnxruntime-node for ${found.join(', ')}: it cannot load there`)
+    }
+  } else if (found.length !== 1) {
+    throw new Error(
+      `[verifyPackagedResources] FATAL: expected one onnxruntime-node binding asar-unpacked under ${bindings}, found ${found.length ? found.join(', ') : 'none'} ` +
+        '(package.json build "asarUnpack" and "files" decide this)',
+    )
+  }
+
+  console.log(
+    `[verifyPackagedResources] OK: voice (${(modelSize / 1e6).toFixed(1)} MB) + ${intelMac ? 'no native runtime (Intel Mac: system voice)' : `onnxruntime-node ${found[0]}`} bundled`,
+  )
+}
+
 module.exports = {
   REQUIRED_RESOURCE_FILES,
+  VOICE_FILES,
+  verifyVoiceBundled,
   LAUNCH_SPLASH_FILES,
   resolveResourcesDir,
   verifyResourcesFolder,
@@ -367,6 +437,7 @@ if (require.main === module) {
   try {
     if (process.argv[2] === '--model') {
       verifyEmbeddingModelBundled(process.argv[3])
+      verifyVoiceBundled(process.argv[3])
     } else if (process.argv[2] === '--launch-splash') {
       verifyLaunchSplashBundled(path.join(path.resolve(process.argv[3] || '.'), 'resources'))
       // eslint-disable-next-line no-console

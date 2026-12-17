@@ -88,3 +88,84 @@ PY
   echo "Done. Bundled model:"
   ls -la "$DIR" "$DIR/onnx"
 done
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The natural voice ("Speak answers", package TALK): a Piper voice that runs on this computer, shipped INSIDE the
+# installer so nothing is downloaded at run time (David 2026-12-17). It lands in resources/models/piper-libritts-high/,
+# which package.json "build.extraResources" already ships, and src/main/voice/voiceFiles.ts reads from there.
+#   - en-us-libritts-high.onnx + .onnx.json: rhasspy/piper voice release v0.0.2 (Piper: MIT; the LibriTTS recordings the
+#     voice learned from: CC BY 4.0, which asks for the credit line CREDITS.txt, NOTICE and Settings carry).
+#   - cmudict.dict + cmudict.LICENSE: the CMU Pronouncing Dictionary, at a pinned commit (BSD-style CMU licence). The app
+#     turns words into sounds with it. espeak-ng (what Piper itself uses) is GPL-3.0, which Termpolis (Apache-2.0)
+#     cannot ship, so it is not used.
+# Every file is checked against a pinned SHA-256, so a changed or truncated download fails the build instead of shipping.
+VOICE_DIR="resources/models/piper-libritts-high"
+mkdir -p "$VOICE_DIR"
+echo "Downloading the natural voice into $VOICE_DIR ..."
+"$VPY" - "$VOICE_DIR" <<'PY'
+import hashlib, io, os, sys, tarfile, time, urllib.request
+
+out = sys.argv[1]
+PIPER = "https://github.com/rhasspy/piper/releases/download/v0.0.2/voice-en-us-libritts-high.tar.gz"
+PIPER_SHA = "328e3e9cb573a43a6c5e1aeca386e971232bdb1418a74d4674cf726c973a0ea8"
+CMU = "https://raw.githubusercontent.com/cmusphinx/cmudict/74790861f652b15e4ac49015a90074ad62a27690/"
+FILES = {  # name inside the voice archive -> sha256 of the extracted file
+    "en-us-libritts-high.onnx": "9127a559e11603f10b366d1a20ac7426826081dbc521de4c2420c57728d73f0f",
+    "en-us-libritts-high.onnx.json": "91e9f6f51ad1dc3e7ee57bbdfaaa549c0cb9e88a1c3aeed224e4469ddd745add",
+}
+CMU_FILES = {
+    "cmudict.dict": ("cmudict.dict", "81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22"),
+    "LICENSE": ("cmudict.LICENSE", "bd4ce8e44170a5f9f481310ca85c51de3c4f851a65e679b40e603b143bd3542a"),
+}
+
+def fetch(url):
+    for attempt in range(1, 7):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                return r.read()
+        except Exception as e:  # network blips and GitHub 5xx are retried; a wrong hash below is not
+            print(f"  attempt {attempt} failed: {e}")
+            time.sleep(5 * attempt)
+    raise SystemExit(f"could not download {url}")
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+blob = fetch(PIPER)
+if sha(blob) != PIPER_SHA:
+    raise SystemExit(f"voice archive hash differs: {sha(blob)}")
+with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+    for member in tar.getmembers():
+        base = os.path.basename(member.name)
+        if base == "MODEL_CARD":
+            open(os.path.join(out, "MODEL_CARD"), "wb").write(tar.extractfile(member).read())
+        if base in FILES:
+            data = tar.extractfile(member).read()
+            if sha(data) != FILES[base]:
+                raise SystemExit(f"{base} hash differs: {sha(data)}")
+            open(os.path.join(out, base), "wb").write(data)
+            print(f"  {base} ({len(data):,} bytes)")
+for src, (dest, want) in CMU_FILES.items():
+    data = fetch(CMU + src)
+    if sha(data) != want:
+        raise SystemExit(f"{src} hash differs: {sha(data)}")
+    open(os.path.join(out, dest), "wb").write(data)
+    print(f"  {dest} ({len(data):,} bytes)")
+for name in list(FILES) + [v[0] for v in CMU_FILES.values()]:
+    if not os.path.getsize(os.path.join(out, name)):
+        raise SystemExit(f"{name} is empty")
+PY
+
+cat > "$VOICE_DIR/CREDITS.txt" <<'EOF'
+Termpolis natural voice: credits
+
+Speech engine: Piper (https://github.com/rhasspy/piper), MIT licence, Copyright (c) Michael Hansen.
+Voice: en_US LibriTTS-R "high" (piper-voices en-us-libritts-high). It was trained on the LibriTTS corpus
+(https://www.openslr.org/60/, Google and contributors), licensed CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). The voice is used here under that licence; no endorsement is implied.
+Runtime: ONNX Runtime (https://github.com/microsoft/onnxruntime), MIT licence, Copyright (c) Microsoft Corporation.
+Pronunciations: the CMU Pronouncing Dictionary (https://github.com/cmusphinx/cmudict), Carnegie Mellon University.
+Its licence text is in cmudict.LICENSE next to this file.
+EOF
+echo "Done. Natural voice:"
+ls -la "$VOICE_DIR"

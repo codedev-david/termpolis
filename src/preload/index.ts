@@ -351,6 +351,13 @@ const api: TermpolisAPI = {
   worldOpenFile: (path: string) => ipcRenderer.invoke('world:open-file', { path }),
   onWorldExportProgress: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldExportProgressEvent) => cb(e); ipcRenderer.on('world:export-progress', h); return () => ipcRenderer.removeListener('world:export-progress', h) },
   onWorldProgress: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldProgressEvent) => cb(e); ipcRenderer.on('world:progress', h); return () => ipcRenderer.removeListener('world:progress', h) },
+  // The natural voice (package TALK): status, start/stop of its process, speak/stop, and its pushes (audio pieces, state).
+  voiceStatus: () => ipcRenderer.invoke('voice:status'),
+  voiceWarm: () => ipcRenderer.invoke('voice:warm'),
+  voiceSpeak: (id: number, text: string, voice?: 'female' | 'male') => ipcRenderer.invoke('voice:speak', { id, text, ...(voice ? { voice } : {}) }),
+  voiceStop: (id?: number) => ipcRenderer.invoke('voice:stop', id === undefined ? {} : { id }),
+  voiceRelease: () => ipcRenderer.invoke('voice:release'),
+  onVoiceEvent: (cb) => { const h = (_: unknown, e: import('../shared/voice/protocol').VoiceEvent) => cb(e); ipcRenderer.on('voice:event', h); return () => ipcRenderer.removeListener('voice:event', h) },
   onWorldUpdated: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldUpdatedEvent) => cb(e); ipcRenderer.on('world:updated', h); return () => ipcRenderer.removeListener('world:updated', h) },
   // Brain export / import (portable .zip)
   brainExport: () => ipcRenderer.invoke('brain:export'),

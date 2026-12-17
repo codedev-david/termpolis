@@ -21,6 +21,7 @@ import { savedByNewerNotice } from './worldNotes'
 import { useVoiceInput } from '../../hooks/useVoiceInput'
 import { useTerminalStore } from '../../store/terminalStore'
 import { tapOrHoldKeydownAction, tapOrHoldKeyupAction } from '../../lib/voice/voicePipeline'
+import { naturalVoice } from '../../lib/voice/naturalVoice'
 
 export interface WorldAskProps {
   viewer: AskPlayer | null
@@ -43,7 +44,8 @@ const SUGGESTIONS = [
   "What isn't tested?"
 ]
 
-const stopSpeech = (): void => { window.speechSynthesis?.cancel() }
+// Both voices stop together: the system voice's queue, and the natural voice's audio (which stops inside this call).
+const stopSpeech = (): void => { window.speechSynthesis?.cancel(); naturalVoice().stop() }
 
 /** The longest stretch read as one utterance: engines cut a long one off part way, or never end it (T6). */
 const SPOKEN_PIECE_CHARS = 220
@@ -180,7 +182,13 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   useEffect(() => {
     let live = true
     window.termpolis.worldSettingsGet?.()
-      ?.then((res) => { if (live && res.success) setSpeak(res.data.worldSpeakAnswers === true) })
+      ?.then((res) => {
+        if (!live || !res.success) return
+        const on = res.data.worldSpeakAnswers === true
+        setSpeak(on)
+        // "Speak answers" is on: the natural voice starts now, so it is ready by the first answer (a few seconds).
+        if (on) void naturalVoice().prepare()
+      })
       ?.catch(() => undefined)
     // The refs themselves, not their values: the cleanup must see the reading under way at unmount.
     const gen = speechGen
@@ -190,6 +198,8 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
       gen.current++
       if (dog.current !== null) clearTimeout(dog.current)
       stopSpeech()
+      // The world closed: the natural voice's process (about 600 MB) ends with it.
+      naturalVoice().release()
     }
   }, [])
 
@@ -212,32 +222,47 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
     // and coming back does not read it late (T7).
     if (document.visibilityState === 'hidden') return
     const synth = window.speechSynthesis
-    if (!synth) return
-    const pieces = speechPieces(spokenText(answer.text))
+    const nv = naturalVoice()
+    // The natural voice (on this computer, bundled) reads when it is ready; the system voice reads when it is not, and
+    // when the natural one cannot read this answer.
+    const natural = nv.isNaturalVoiceReady()
+    if (!synth && !natural) return
+    const line = spokenText(answer.text)
+    const pieces = speechPieces(line)
     if (pieces.length === 0) return
     const gen = ++speechGen.current
     /** Ends this reading, unless a newer one (or a hush) has taken over. */
     const end = (): void => { if (speechGen.current === gen) hushRef.current() }
-    let at = -1
-    const say = (i: number): void => {
-      if (speechGen.current !== gen || i !== at + 1) return
-      at = i
-      if (watchdog.current !== null) clearTimeout(watchdog.current)
-      watchdog.current = null
-      if (i === pieces.length) { setSpeaking(false); return }
-      try {
-        // A missing voice or a busy engine throws here; the answer then stays on show unread.
-        const u = new SpeechSynthesisUtterance(pieces[i])
-        u.onend = () => say(i + 1)
-        u.onerror = end
-        watchdog.current = setTimeout(end, pieceBudget(pieces[i]))
-        synth.speak(u)
-      } catch {
-        end()
+    /** The system voice reads the pieces one after another. */
+    const readWithSystem = (engine: SpeechSynthesis): void => {
+      let at = -1
+      const say = (i: number): void => {
+        if (speechGen.current !== gen || i !== at + 1) return
+        at = i
+        if (watchdog.current !== null) clearTimeout(watchdog.current)
+        watchdog.current = null
+        if (i === pieces.length) { setSpeaking(false); return }
+        try {
+          // A missing voice or a busy engine throws here; the answer then stays on show unread.
+          const u = new SpeechSynthesisUtterance(pieces[i])
+          u.onend = () => say(i + 1)
+          u.onerror = end
+          watchdog.current = setTimeout(end, pieceBudget(pieces[i]))
+          engine.speak(u)
+        } catch {
+          end()
+        }
       }
+      say(0)
     }
     setSpeaking(true)
-    say(0)
+    if (!natural) { readWithSystem(synth as SpeechSynthesis); return }
+    void nv.speak(line, { onEnd: () => { if (speechGen.current === gen) setSpeaking(false) } }).then((ok) => {
+      // Hushed or replaced while the first words were on their way: nothing more to do.
+      if (ok || speechGen.current !== gen) return
+      if (synth) readWithSystem(synth)
+      else end()
+    })
   }, [speak, state, answer])
 
   // Esc from WorldView: used (true) when it stopped the speech, the answer's tour or a running question. All
