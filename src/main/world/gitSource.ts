@@ -55,6 +55,11 @@ export const SSH_AUTH_MESSAGE =
 export const HOST_KEY_MESSAGE = "This computer doesn't trust that server's ssh host key yet. Connect to it once with ssh in a terminal, then try again."
 /** Any other failure. Git's own line goes in the result's `detail`, never in the headline. SIGNED OFF 2026-11-27 (signoff-decisions.md). */
 export const UNREACHABLE_MESSAGE = "Lumopolis couldn't reach that repository. Check the address and your connection, then try again."
+/** The host answered and git then could not write the files: a path too long for the computer, a full disk, a folder it may
+ *  not write to. Never "couldn't reach": the connection worked. Git's own line stays in the result's `detail`. */
+export const DISK_MESSAGE =
+  "Lumopolis couldn't save this repository's files to disk. The disk may be full, or a file name in it may be too long for this computer. " +
+  'Free some space and try again, or clone it yourself into a folder with a short path and choose Open a folder.'
 /** A host answered an anonymous https clone with "not found": a wrong address, or a private repository on a host that
  *  answers 404 rather than 401 (F-R8). The sign-in choices come with it, as the second choice. SIGNED OFF 2026-11-27 (signoff-decisions.md). */
 export const NOT_FOUND_MESSAGE = "Lumopolis couldn't find that repository. Check the address, or sign in if it's private."
@@ -105,6 +110,24 @@ const NOT_FOUND_RE = /repository not found|repository '[^']*' not found|returned
  *  credential.interactive=false (a no-login or background run), skip the prompt and say "unable to get
  *  password from user" instead of "terminal prompts disabled". */
 const AUTH_RE = /terminal prompts disabled|could not read (username|password)|unable to get password from user|authentication failed|permission denied \(publickey|access denied|invalid username or/i
+/** What git says when the files could not be written after the host answered: a path past the limit ("Filename too long",
+ *  with core.longpaths off or a limit it cannot lift), a full disk or quota, or a name the system refuses ("Invalid
+ *  argument", under "unable to create file"). */
+const DISK_RE = new RegExp(
+  [
+    'filename too long',
+    'file name too long',
+    'no space left on device',
+    'not enough space on the disk',
+    'there is not enough space',
+    'disk quota exceeded',
+    'unable to create (file|directory|temporary file)',
+    'unable to write (file|loose object|new index file|sha1 file)',
+    'could not create (work tree dir|leading directories)',
+    'unable to checkout working tree'
+  ].join('|'),
+  'i'
+)
 /** What ssh says, as its last word, when the server's host key is not one it knows (or has changed). */
 const HOST_KEY_RE = /host key verification failed/i
 
@@ -522,6 +545,7 @@ async function cloneOnce(url: string, ref: string | undefined, deps: CloneDeps, 
   let auth = false
   let hostKey = false
   let notFound = false
+  let disk = false
   let failedStep = -1
   /** The clone's HEAD commit, or null when it cannot be read in the time left. */
   const readHead = async (): Promise<string | null> => {
@@ -555,6 +579,7 @@ async function cloneOnce(url: string, ref: string | undefined, deps: CloneDeps, 
         auth = AUTH_RE.test(r.stderr)
         hostKey = HOST_KEY_RE.test(r.stderr)
         notFound = NOT_FOUND_RE.test(r.stderr)
+        disk = DISK_RE.test(r.stderr)
         failure = firstLine(r.stderr)
         break
       }
@@ -599,6 +624,8 @@ async function cloneOnce(url: string, ref: string | undefined, deps: CloneDeps, 
       const error = run.mode === 'token' ? STILL_NOT_FOUND_TOKEN_MESSAGE : STILL_NOT_FOUND_MESSAGE
       return { ok: false, error, needsLogin: { host, helper: await hasLoginHelper(deps, host), stillNotFound: true } }
     }
+    // The host answered and the files could not be written: not a connection problem, so never "couldn't reach".
+    if (!auth && disk) return { ok: false, error: DISK_MESSAGE, detail: failure }
     if (!auth) return { ok: false, error: UNREACHABLE_MESSAGE, detail: failure }
     // An https host that wanted a login can be signed in to; ssh logins are the ssh agent's business.
     if (host === null) return { ok: false, error: SSH_AUTH_MESSAGE }

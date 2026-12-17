@@ -2935,14 +2935,14 @@ describe('fileSnapshot', () => {
     expect(calls.map((c) => c.cmd)).toEqual(['/usr/bin/git'])
     // The shared builder already starts with the safety flags; the host adds nothing (no doubled flags).
     expect(calls[0].args).toEqual(lsFilesArgs('/r', false))
-    expect(calls[0].args.slice(0, 8)).toEqual(safetyFlags(false))
+    expect(calls[0].args.slice(0, 10)).toEqual(safetyFlags(false))
     expect(calls[0].opts).toEqual({ timeout: LIST_TIMEOUT_MS, maxBytes: MAX_LIST_BYTES })
     // With submodules, a second listing recurses into them; the gitlink entry for the folder goes.
     calls.length = 0
     replies.push({ code: 0, stdout: 'H libs/shared\0H main.ts\0', missing: false }, { code: 0, stdout: 'libs/shared/u.ts\0main.ts\0', missing: false })
     expect(await gitListFiles('/r', exec, true, git, has(['/r/.gitmodules']))).toEqual({ files: ['libs/shared/u.ts', 'main.ts'], unreadable: [], nestedCapped: false, nested: ['libs/shared'] })
     expect(calls[1].args).toEqual(lsSubmoduleArgs('/r', true))
-    expect(calls[1].args.slice(0, 8)).toEqual(safetyFlags(true))
+    expect(calls[1].args.slice(0, 10)).toEqual(safetyFlags(true))
     // A submodule listing that fails leaves the repository's own files.
     replies.push({ code: 0, stdout: 'H libs/shared\0H main.ts\0', missing: false }, { code: 1, stdout: '', missing: false })
     expect((await gitListFiles('/r', exec, true, git, has(['/r/.gitmodules'])))?.files).toEqual(['libs/shared', 'main.ts'])
@@ -2976,7 +2976,7 @@ describe('fileSnapshot', () => {
     expect(walkNested).toHaveBeenCalledWith('/r/refused', MAP_FILE_CAP)
     expect(calls.some((c) => c.args.includes('ls-files') && c.args.includes('/r/wt'))).toBe(false)
     expect(calls.map((c) => c.args)).toContainEqual(commonDirArgs('/r/wt', false))
-    for (const c of calls) expect(c.args.slice(0, 8)).toEqual(safetyFlags(false))
+    for (const c of calls) expect(c.args.slice(0, 10)).toEqual(safetyFlags(false))
     // A .git file read as text that points into our own .git/worktrees tells the worktree without starting git.
     calls.length = 0
     const gitdir = async (p: string): Promise<string | null> => (p === '/r/wt/.git' ? 'gitdir: /r/.git/worktrees/wt\n' : null)

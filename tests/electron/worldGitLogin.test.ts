@@ -55,7 +55,8 @@ describe('login modes', () => {
         '-c', 'protocol.file.allow=never',
         '-c', `core.hooksPath=${isWindows ? 'NUL' : '/dev/null'}`,
         '-c', 'core.symlinks=false',
-        '-c', 'core.fsmonitor=false'
+        '-c', 'core.fsmonitor=false',
+        '-c', 'core.longpaths=true'
       ])
       expect(flags.join(' ')).not.toMatch(/credential|askpass/i)
     }

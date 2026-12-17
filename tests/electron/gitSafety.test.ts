@@ -39,7 +39,7 @@ describe('nullDevice and safetyFlags', () => {
   })
 
   it('keeps the four flags every Lumopolis world git run has always carried', () => {
-    expect(safetyFlags(true)).toEqual(['-c', 'protocol.file.allow=never', '-c', 'core.hooksPath=NUL', '-c', 'core.symlinks=false', '-c', 'core.fsmonitor=false'])
+    expect(safetyFlags(true)).toEqual(['-c', 'protocol.file.allow=never', '-c', 'core.hooksPath=NUL', '-c', 'core.symlinks=false', '-c', 'core.fsmonitor=false', '-c', 'core.longpaths=true'])
     expect(safetyFlags(false)[3]).toBe('core.hooksPath=/dev/null')
   })
 })

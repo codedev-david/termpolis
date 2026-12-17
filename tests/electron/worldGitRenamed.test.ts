@@ -57,7 +57,7 @@ describe('renamedArgs', () => {
       expect(group.length).toBeGreaterThan(0)
       for (const flag of group) expect(args, flag).toContain(flag)
     }
-    expect(args.slice(0, 8)).toEqual(safetyFlags(false))
+    expect(args.slice(0, 10)).toEqual(safetyFlags(false))
     expect(args).not.toContain('--textconv')
     expect(args).not.toContain('--ext-diff')
     // The commit is named after the display flags and before the path separator, and no worktree path follows.

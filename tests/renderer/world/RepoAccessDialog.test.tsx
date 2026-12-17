@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
-import { RepoAccessDialog, TOKEN_PAGE_URL } from '../../../src/renderer/src/components/World/RepoAccessDialog'
+import { RepoAccessDialog, TOKEN_PAGE_URL, isAzureDevOps, tokenAdvice } from '../../../src/renderer/src/components/World/RepoAccessDialog'
 import { signInLabel } from '../../../src/renderer/src/components/World/worldTargets'
 import { TOKEN_FORMAT_MESSAGE, TOKEN_EMPTY_MESSAGE } from '../../../src/shared/world/repoAccess'
 
@@ -29,6 +29,40 @@ describe('RepoAccessDialog', () => {
     expect(input().autocomplete).toBe('off')
     expect(input().getAttribute('spellcheck')).toBe('false')
     expect(screen.getByTestId('world-repo-access')).toHaveTextContent("A token is a key you make on GitHub that lets Lumopolis read this one repository. Lumopolis uses it once and doesn't keep it.")
+  })
+
+  it('GitHub gets its token page button and no advice paragraph', () => {
+    mount()
+    expect(screen.getByRole('button', { name: 'Make a token on GitHub' })).toBeInTheDocument()
+    expect(screen.queryByTestId('world-repo-access-advice')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Make a token on GitHub' }))
+    expect(openExternal).toHaveBeenCalledWith(TOKEN_PAGE_URL)
+  })
+
+  it('Azure DevOps says where to make a personal access token, and that no username is needed; no GitHub button', () => {
+    mount({ host: 'dev.azure.com' })
+    expect(screen.queryByRole('button', { name: 'Make a token on GitHub' })).toBeNull()
+    const advice = screen.getByTestId('world-repo-access-advice')
+    expect(advice).toHaveTextContent('profile menu')
+    expect(advice).toHaveTextContent('Personal access tokens')
+    expect(advice).toHaveTextContent('Read access to Code')
+    expect(advice).toHaveTextContent("You don't need a username")
+    expect(screen.getByTestId('world-repo-access')).toHaveTextContent('A token is a key you make on dev.azure.com')
+  })
+
+  it('another host is told to use its account settings, and that no username is needed', () => {
+    mount({ host: 'git.example.com' })
+    expect(screen.getByTestId('world-repo-access-advice')).toHaveTextContent("Make the token in your account settings on git.example.com, with permission to read this repository, then paste it here. You don't need a username: Lumopolis fills one in.")
+  })
+
+  it('isAzureDevOps knows dev.azure.com and the older visualstudio.com addresses, in any case, and nothing else', () => {
+    expect(isAzureDevOps('dev.azure.com')).toBe(true)
+    expect(isAzureDevOps('DEV.Azure.com')).toBe(true)
+    expect(isAzureDevOps('msi.visualstudio.com')).toBe(true)
+    expect(isAzureDevOps('github.com')).toBe(false)
+    expect(isAzureDevOps('notvisualstudio.com')).toBe(false)
+    expect(isAzureDevOps('dev.azure.com.evil.example')).toBe(false)
+    expect(tokenAdvice('msi.visualstudio.com')).toContain('Personal access tokens')
   })
 
   it('trims a pasted token and submits it, clearing the field', () => {

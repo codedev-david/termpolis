@@ -12,6 +12,7 @@ import {
   CLEAR_MESSAGE,
   CLONE_MARKER,
   CLONE_TIMEOUT_MS,
+  DISK_MESSAGE,
   FINISH_MESSAGE,
   DROPPED_ENV,
   NO_GIT_MESSAGE,
@@ -88,7 +89,8 @@ const FLAGS = [
   '-c', 'protocol.file.allow=never',
   '-c', 'core.hooksPath=/dev/null',
   '-c', 'core.symlinks=false',
-  '-c', 'core.fsmonitor=false'
+  '-c', 'core.fsmonitor=false',
+  '-c', 'core.longpaths=true'
 ]
 
 describe('stripUrlUserinfo', () => {
@@ -512,6 +514,51 @@ describe('cloneRepo', () => {
     const c = mkDeps({ execFile: async () => Promise.reject('boom') })
     expect(await cloneRepo(URL1, undefined, c.deps)).toEqual({ ok: false, error: UNREACHABLE_MESSAGE, detail: "boom" })
     expect(c.rm).toHaveBeenLastCalledWith(WORK)
+  })
+
+  it('a failure after the host answered, while git saved the files, says the disk, never "couldn\'t reach"; git\'s line stays in detail', async () => {
+    expect(DISK_MESSAGE).toBe(
+      "Lumopolis couldn't save this repository's files to disk. The disk may be full, or a file name in it may be too long for this computer. " +
+        'Free some space and try again, or clone it yourself into a folder with a short path and choose Open a folder.'
+    )
+    expect(DISK_MESSAGE).not.toMatch(/reach/)
+    const cases: Array<[string, string]> = [
+      ['error: unable to create file tests/a/very/long/Name.cs: Filename too long\nfatal: unable to checkout working tree\nwarning: Clone succeeded, but checkout failed.', 'error: unable to create file tests/a/very/long/Name.cs: Filename too long'],
+      ['fatal: cannot create directory at x: No space left on device', 'fatal: cannot create directory at x: No space left on device'],
+      ['error: unable to write file src/x.ts', 'error: unable to write file src/x.ts'],
+      ['error: unable to write loose object file: Disk quota exceeded', 'error: unable to write loose object file: Disk quota exceeded'],
+      ['fatal: could not create work tree dir \'C:/x\': Filename too long', "fatal: could not create work tree dir 'C:/x': Filename too long"],
+      ['error: unable to create file a.txt: Invalid argument', 'error: unable to create file a.txt: Invalid argument'],
+      ['fatal: write error: There is not enough space on the disk.', 'fatal: write error: There is not enough space on the disk.']
+    ]
+    for (const [stderr, detail] of cases) {
+      const { deps, rm } = mkDeps({ execFile: async () => ({ code: 128, stderr }) })
+      expect(await cloneRepo(URL1, undefined, deps), stderr).toEqual({ ok: false, error: DISK_MESSAGE, detail })
+      expect(rm).toHaveBeenLastCalledWith(WORK)
+    }
+    // A failed update keeps the earlier clone, as for any failure.
+    const upd = mkDeps({ exists: async () => true, execFile: async (_c, args) => ({ code: args.includes('fetch') ? 1 : 0, stderr: 'fatal: write error: No space left on device' }) })
+    expect(await cloneRepo(URL1, undefined, upd.deps)).toEqual({ ok: false, error: DISK_MESSAGE, detail: 'fatal: write error: No space left on device' })
+    expect(upd.rm).not.toHaveBeenCalled()
+  })
+
+  it('a sign-in, not-found or host-key answer still wins over the disk words; a real network failure stays "couldn\'t reach"', async () => {
+    const auth = mkDeps({ execFile: async () => ({ code: 128, stderr: 'fatal: terminal prompts disabled\nerror: unable to create file x: Filename too long' }) })
+    const r = await cloneRepo(URL1, undefined, auth.deps)
+    expect(r.ok === false && r.error).toBe(AUTH_MESSAGE)
+    const net = mkDeps({ execFile: async () => ({ code: 128, stderr: "fatal: unable to access 'https://x/y/': Could not resolve host: x" }) })
+    expect(await cloneRepo(URL1, undefined, net.deps)).toEqual({ ok: false, error: UNREACHABLE_MESSAGE, detail: "fatal: unable to access 'https://x/y/': Could not resolve host: x" })
+  })
+
+  it('the clone, the update fetch and the update reset all run with long paths on', async () => {
+    const first = mkDeps()
+    await cloneRepo(URL1, undefined, first.deps)
+    const clone = first.calls.find((c) => c.args.includes('clone'))
+    expect(clone?.args).toContain('core.longpaths=true')
+    const calls: string[][] = []
+    const upd = mkDeps({ exists: async () => true, execFile: async (_c, args) => { calls.push(args); return { code: 0, stderr: '' } } })
+    await cloneRepo(URL1, undefined, upd.deps)
+    for (const verb of ['fetch', 'reset']) expect(calls.find((a) => a.includes(verb)), verb).toContain('core.longpaths=true')
   })
 
   it('sweeps stale <hash>.tmp-* siblings (and only those), then clears root', async () => {

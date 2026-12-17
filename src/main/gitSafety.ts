@@ -57,14 +57,20 @@ export function nullDevice(isWindows: boolean): string {
 
 /**
  * The flags every Lumopolis world git run carries (clone, fetch, the repository listings): no local-file transport, no
- * hooks, symlinks checked out as plain files, and no fsmonitor program. Re-exported by world/gitLogin.ts.
+ * hooks, symlinks checked out as plain files, no fsmonitor program, and long paths on. Re-exported by world/gitLogin.ts.
+ *
+ * core.longpaths=true is for Windows, where git stops at the 260-character limit by default: a repository with deep
+ * folders or long test file names (MSI-PAS-CORE has 10,756 files) fails its checkout with "Filename too long" and
+ * "unable to checkout working tree". It is here, and not on the clone alone, because the update's reset writes the same
+ * files and the listings read the same folders. Elsewhere git ignores it, so it is the same list on every platform.
  */
 export function safetyFlags(isWindows: boolean): string[] {
   return [
     '-c', 'protocol.file.allow=never',
     '-c', `core.hooksPath=${nullDevice(isWindows)}`,
     '-c', 'core.symlinks=false',
-    '-c', 'core.fsmonitor=false'
+    '-c', 'core.fsmonitor=false',
+    '-c', 'core.longpaths=true'
   ]
 }
 

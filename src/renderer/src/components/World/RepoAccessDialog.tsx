@@ -10,6 +10,25 @@ import { usePaneDialog } from './usePaneDialog'
 
 export const TOKEN_PAGE_URL = 'https://github.com/settings/personal-access-tokens/new'
 
+/** Azure DevOps: dev.azure.com, and the older <organisation>.visualstudio.com addresses. */
+export function isAzureDevOps(host: string): boolean {
+  const h = host.toLowerCase()
+  return h === 'dev.azure.com' || h.endsWith('.visualstudio.com')
+}
+
+/** Where to make a token on a host other than GitHub, in plain words. Only GitHub has a page Lumopolis can open for
+ *  you, so the others say where to look. Azure DevOps takes any username beside a personal access token, and Lumopolis
+ *  supplies one itself, so there is nothing to type but the token. */
+export function tokenAdvice(host: string): string {
+  if (isAzureDevOps(host)) {
+    return (
+      'On Azure DevOps, open your profile menu at the top right, choose Personal access tokens, then New Token. ' +
+      'Give it Read access to Code, copy the token it shows once, and paste it here. You don\'t need a username: Azure DevOps ignores it, and Lumopolis fills one in.'
+    )
+  }
+  return `Make the token in your account settings on ${host}, with permission to read this repository, then paste it here. You don't need a username: Lumopolis fills one in.`
+}
+
 export interface RepoAccessDialogProps {
   host: string
   busy: boolean
@@ -61,10 +80,12 @@ export function RepoAccessDialog({ host, busy, error, onSubmit, onCancel }: Repo
       <p className="text-xs text-[#9ca3af]">
         A token is a key you make on {host === 'github.com' ? 'GitHub' : host} that lets Lumopolis read this one repository. Lumopolis uses it once and doesn't keep it.
       </p>
-      {host === 'github.com' && (
+      {host === 'github.com' ? (
         <button type="button" className={`${btnCls} self-start`} onClick={() => { void window.termpolis.openExternal(TOKEN_PAGE_URL) }}>
           Make a token on GitHub
         </button>
+      ) : (
+        <p className="text-xs text-[#9ca3af]" data-testid="world-repo-access-advice">{tokenAdvice(host)}</p>
       )}
       <label className="flex flex-col gap-1 text-xs text-[#9ca3af]">
         Token
