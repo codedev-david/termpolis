@@ -37,9 +37,30 @@ describe('release.yml never publishes an unsigned Windows build', () => {
 
   it('signs every native binary node-pty and the launch splash ship (S-sign)', () => {
     expect(nativeSteps.map(({ s }) => String(s.with?.file_path).split('/').pop()).sort()).toEqual(
-      ['conpty.node', 'conpty_console_list.node', 'launchsplash.node', 'pty.node', 'winpty-agent.exe', 'winpty.dll'],
+      [
+        'conpty.node.dll',
+        'conpty_console_list.node.dll',
+        'launchsplash.node.dll',
+        'pty.node.dll',
+        'winpty-agent.exe',
+        'winpty.dll',
+      ],
     )
     for (const { s } of nativeSteps) expect(s.with?.malware_block).toBe(false)
+  })
+
+  it('signs the .node addons as .dll copies (eSigner refuses ".node") and copies them back before the check', () => {
+    const stage = indexOf('Stage native addons as .dll copies for signing (Windows)')
+    const back = indexOf('Put the signed addons back (Windows)')
+    const addons = nativeSteps.filter(({ s }) => String(s.with?.file_path).includes('/signing-stage/'))
+    expect(addons).toHaveLength(4)
+    expect(stage).toBeLessThan(Math.min(...addons.map(n => n.i)))
+    expect(back).toBeGreaterThan(Math.max(...addons.map(n => n.i)))
+    expect(back).toBeLessThan(indexOf('Verify every native binary is signed (Windows)'))
+    for (const n of ['pty', 'conpty', 'conpty_console_list', 'launchsplash']) {
+      expect(String(steps[stage].run)).toContain(`${n}.node`)
+      expect(String(steps[back].run)).toContain(`${n}.node`)
+    }
   })
 
   it('checks every native binary on disk, after they are signed and before the installer is packed', () => {
