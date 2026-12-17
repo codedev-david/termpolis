@@ -629,3 +629,100 @@ describe('threeRenderer cursor', () => {
     r.dispose()
   })
 })
+
+describe('threeRenderer gestureMove (hand control)', () => {
+  const STILL = { yaw: 0, pitch: 0, panX: 0, panY: 0, dolly: 1 }
+  const sphere = (r: ThreeRenderer): { theta: number; phi: number; d: number } => {
+    const { pos, target } = r.getCamera()
+    const x = pos[0] - target[0]
+    const y = pos[1] - target[1]
+    const z = pos[2] - target[2]
+    const d = Math.hypot(x, y, z)
+    return { theta: Math.atan2(x, z), phi: Math.acos(y / d), d }
+  }
+  const open = async (): Promise<ThreeRenderer> => {
+    const r = createThreeRenderer(h.host, { quality: 'high', reducedMotion: true })
+    readyCanvas(r)
+    await r.overview(true)
+    h.frames.step(16)
+    return r
+  }
+
+  it('a step that asks nothing leaves the camera where it is', async () => {
+    const r = await open()
+    const before = r.getCamera()
+    r.gestureMove(STILL)
+    const after = r.getCamera()
+    for (let i = 0; i < 3; i++) {
+      expect(after.pos[i]).toBeCloseTo(before.pos[i], 4)
+      expect(after.target[i]).toBeCloseTo(before.target[i], 4)
+    }
+    r.dispose()
+  })
+
+  it('yaw turns the camera about what it looks at, keeping its height and distance', async () => {
+    const r = await open()
+    const a = sphere(r)
+    r.gestureMove({ ...STILL, yaw: 0.3 })
+    const b = sphere(r)
+    expect(b.theta - a.theta).toBeCloseTo(-0.3, 4)
+    expect(b.phi).toBeCloseTo(a.phi, 4)
+    expect(b.d).toBeCloseTo(a.d, 4)
+    r.dispose()
+  })
+
+  it('pitch tilts the camera, held between near the top and the controls\' polar limit', async () => {
+    const r = await open()
+    const a = sphere(r)
+    r.gestureMove({ ...STILL, pitch: 0.1 })
+    expect(sphere(r).phi - a.phi).toBeCloseTo(0.1, 4)
+    r.gestureMove({ ...STILL, pitch: 5 })
+    expect(sphere(r).phi).toBeCloseTo(Math.PI * 0.495, 4)
+    r.gestureMove({ ...STILL, pitch: -9 })
+    expect(sphere(r).phi).toBeCloseTo(0.05, 4)
+    r.dispose()
+  })
+
+  it('dolly multiplies the distance, held at the near and far limits', async () => {
+    const r = await open()
+    const d0 = sphere(r).d
+    r.gestureMove({ ...STILL, dolly: 0.8 })
+    expect(sphere(r).d).toBeCloseTo(d0 * 0.8, 4)
+    for (let i = 0; i < 100; i++) r.gestureMove({ ...STILL, dolly: 0.5 })
+    expect(sphere(r).d).toBeCloseTo(6, 4)
+    for (let i = 0; i < 100; i++) r.gestureMove({ ...STILL, dolly: 2 })
+    expect(sphere(r).d).toBeCloseTo(420, 4)
+    r.dispose()
+  })
+
+  it('pan slides the look-at point across and up the screen by a share of the distance, and the camera with it', async () => {
+    const r = await open()
+    const a = r.getCamera()
+    const d0 = sphere(r).d
+    r.gestureMove({ ...STILL, panX: 0.1 })
+    const b = r.getCamera()
+    const slid = Math.hypot(b.target[0] - a.target[0], b.target[1] - a.target[1], b.target[2] - a.target[2])
+    expect(slid).toBeCloseTo(0.1 * d0, 3)
+    expect(sphere(r).d).toBeCloseTo(d0, 4)
+    r.gestureMove({ ...STILL, panY: 0.1 })
+    expect(r.getCamera().target[1]).toBeGreaterThan(b.target[1])
+    r.dispose()
+  })
+
+  it('the look-at point is kept within reach of the overview\'s', async () => {
+    const r = await open()
+    for (let i = 0; i < 200; i++) r.gestureMove({ ...STILL, panX: 5 })
+    const t = r.getCamera().target
+    expect(Math.hypot(t[0] - 10, t[1], t[2] - 4)).toBeLessThanOrEqual(420.001)
+    r.dispose()
+  })
+
+  it('a step takes the camera as a drag does: the opening turn ends, the flight is let go, the frame loop wakes', async () => {
+    const r = await open()
+    void r.overview(false) // a flight, asked for
+    r.gestureMove({ ...STILL, yaw: 0.05 })
+    expect(r.motionState().flight.active).toBe(false)
+    expect(h.frames.pending()).toBeGreaterThan(0)
+    r.dispose()
+  })
+})

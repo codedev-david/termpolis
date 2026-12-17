@@ -27,3 +27,10 @@ Third-party material shipped inside Termpolis for the natural voice ("Speak answ
     MIT licence, Copyright (c) Microsoft Corporation.
   - The CMU Pronouncing Dictionary (https://github.com/cmusphinx/cmudict), Carnegie Mellon University.
     Its licence text ships beside the voice (resources/models/piper-libritts-high/cmudict.LICENSE).
+
+Third-party software included in Termpolis (hand control, Lumopolis):
+
+  MediaPipe Tasks Vision (@mediapipe/tasks-vision) and the MediaPipe
+  hand_landmarker model (hand_landmarker.task, float16).
+  Copyright Google LLC. Licensed under the Apache License, Version 2.0.
+  https://github.com/google-ai-edge/mediapipe

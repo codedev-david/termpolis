@@ -648,7 +648,7 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
   const r = {
     canvas,
     draw: vi.fn(), restyle: vi.fn(() => false), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(), setFocus: vi.fn(), setSelected: vi.fn(), setExploded: vi.fn(),
-    getCamera: vi.fn(() => ({ pos: [1, 2, 3] as [number, number, number], target: [4, 5, 6] as [number, number, number] })), flyTo: vi.fn(async () => undefined),
+    getCamera: vi.fn(() => ({ pos: [1, 2, 3] as [number, number, number], target: [4, 5, 6] as [number, number, number] })), flyTo: vi.fn(async () => undefined), gestureMove: vi.fn(),
     frame: vi.fn(async () => undefined), overview: vi.fn(async () => undefined), pulse: vi.fn(async () => undefined),
     stopPulses: vi.fn(), pick: vi.fn(() => hit), setCursor: vi.fn(), setHovered: vi.fn(), visibleIds: vi.fn(() => ['b1']), isShown: vi.fn((id: string) => id !== 'b1'),
     screenPoint: vi.fn((id: string) => (id === 'b1' ? { x: 5, y: 6 } : null)),
@@ -1559,6 +1559,26 @@ describe('WebGL path (stand-in renderer)', () => {
     const flat = createWorldViewer(document.createElement('div'))
     expect(flat.cameraState()).toBeNull()
     await expect(flat.setCamera(s, false)).resolves.toBeUndefined()
+  })
+
+  it('gestureMove hands a hand-control step to the renderer, and does nothing in 2D or after dispose', () => {
+    withWebGL()
+    let fake: ReturnType<typeof fakeRenderer> | null = null
+    createThreeRenderer.mockImplementation((h: HTMLElement) => { fake = fakeRenderer(h); return fake.r })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const v = createWorldViewer(host)
+    const r = (fake as unknown as ReturnType<typeof fakeRenderer>).r
+    const step = { yaw: 0.1, pitch: -0.1, panX: 0.2, panY: 0.3, dolly: 0.9 }
+    v.gestureMove(step)
+    expect(r.gestureMove).toHaveBeenCalledWith(step)
+    v.dispose()
+    v.gestureMove(step)
+    expect(r.gestureMove).toHaveBeenCalledTimes(1)
+    createThreeRenderer.mockReset()
+    forgetWebGL()
+    getContext.mockReturnValue(null)
+    expect(() => createWorldViewer(document.createElement('div')).gestureMove(step)).not.toThrow()
   })
 
   it('the 2D map is headed by the title it was given, never the project key', () => {

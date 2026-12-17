@@ -139,6 +139,8 @@ export default defineConfig({
         'src/main/autoUpdater.ts',
         'src/main/embedWorker.ts', // BB11: worker_thread + real spawner — integration, exercised in-app not in vitest
         'src/main/rerankWorker.ts', // v1.63: the re-ranker's worker_thread, same shape as embedWorker.ts
+        'src/renderer/src/lib/hand/handTracking.worker.ts', // hand control: a thin shell over MediaPipe in a module worker, like embedWorker.ts; trackerProtocol.ts holds its logic (tested) and the fake-camera e2e runs it
+        'src/renderer/src/lib/hand/handAssets.ts', // hand control: three ?url imports (Vite file paths), no logic; the worker is its only reader
         'src/renderer/src/lib/terminalDefaults.ts',
         'src/renderer/src/lib/outputPatterns.ts',
         'src/renderer/src/lib/homedir.ts',

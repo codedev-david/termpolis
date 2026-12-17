@@ -837,6 +837,7 @@ import {
   setGestureCamera,
   type PermissionPolicyDeps,
 } from './permissionPolicy'
+import { dropCameraOnLeave, registerHandControlIpc, withHandControlGate } from './handControl'
 import {
   repairWindowsShortcuts,
   defaultShortcutPaths,
@@ -1062,6 +1063,7 @@ function createWindow() {
   // Grant against the page URL as Chromium commits it on the load below (a UNC install path is
   // spelled differently from the computed one).
   appPage.track(mainWindow.webContents)
+  dropCameraOnLeave(mainWindow.webContents, setGestureCamera)
 
   // The window only ever shows Termpolis itself. A link opened with window.open goes to the user's
   // browser, never into a second Electron window, which would be another page in the app. Nothing may navigate this window away either: a plain link, or a
@@ -3285,7 +3287,7 @@ const voiceClient = createVoiceClient({
   startTimeoutMs: 120_000,
 })
 registerVoiceIpc(ipcMain, voiceClient)
-registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
+registerWorldIpc(ipcMain, worldClient, () => mainWindow, withHandControlGate(worldSettings, setGestureCamera), {
   ...createAskRunner({
     exec: runHeadless,
     execDeps: { deliver: (...a) => deliverSecondOpinion(...a) },
@@ -3338,6 +3340,14 @@ registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
   userDataDir: worldUserData,
   // Privacy audit B3: removing a world deletes its map, notes and clone or design, only inside userData/world.
   forget: (key, source, remaining) => forgetWorldData(worldUserData, key, source, remaining),
+})
+// Hand control's camera (handControl.ts): on only from the Termpolis page, with Settings ▸ Lumopolis ▸ Hand control on
+// (and, on macOS, the system's camera permission); it goes off when the setting does, and when the page leaves.
+registerHandControlIpc(ipcMain, {
+  setting: () => worldSettings.get().handControl,
+  isAppContents: (sender) => sender != null && sender === mainWindow?.webContents,
+  setCamera: setGestureCamera,
+  askOs: () => (process.platform === 'darwin' ? systemPreferences.askForMediaAccess('camera') : Promise.resolve(true)),
 })
 // Lumopolis export (world/exportIpc.ts): the renderer names a world; main loads it without a background refresh,
 // asks where to save (Documents by default; in a test run TERMPOLIS_TEST_WORLD_SAVE_FILE can answer instead) and

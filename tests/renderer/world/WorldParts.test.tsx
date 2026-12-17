@@ -759,6 +759,17 @@ describe('WorldToolbar in a narrow pane', () => {
     for (const id of FOLDED) expect(screen.getByTestId(id), id).toBeInTheDocument()
   })
 
+  it('shows the hand-control toggle in the row, wide or compact, and nothing when there is none', () => {
+    const hand = <button data-testid="hand-slot">Hand control</button>
+    const { rerender } = render(<WorldToolbar {...props({})} />)
+    expect(screen.queryByTestId('hand-slot')).toBeNull()
+    rerender(<WorldToolbar {...props({ handControl: hand })} />)
+    expect(screen.getByTestId('hand-slot')).toBeInTheDocument()
+    rerender(<WorldToolbar {...props({ handControl: hand, compact: true })} />)
+    expect(screen.getByTestId('hand-slot')).toBeInTheDocument()
+    expect(screen.queryByTestId('world-more-menu')).toBeNull() // never folded into More
+  })
+
   it('folds the secondary controls into More, keeping the name, switcher, Bookmarks, Export, Build it and close in the row', () => {
     const p = props({ compact: true, onExport: vi.fn(), onBuildIt: vi.fn(), switcher: <span data-testid="sw">switch</span> })
     render(<WorldToolbar {...p} />)

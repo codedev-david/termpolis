@@ -119,6 +119,7 @@ const settingsPatchOf = (args: unknown): Partial<WorldSettings> | null => {
   if (typeof a.worldHintDismissed === 'boolean') patch.worldHintDismissed = a.worldHintDismissed
   if (typeof a.showFrameRate === 'boolean') patch.showFrameRate = a.showFrameRate
   if (isWorldQuality(a.quality)) patch.quality = a.quality
+  if (typeof a.handControl === 'boolean') patch.handControl = a.handControl
   return patch
 }
 

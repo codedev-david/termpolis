@@ -238,6 +238,13 @@ export interface PresentedFrame {
   projection: number[]
 }
 
+/**
+ * One step of a hand-gesture camera move (hand control): the camera turns about what it looks at by `yaw` and `pitch`
+ * (radians), the look-at point slides by `panX` and `panY` (a share of the camera's distance, across and up the
+ * screen), and the distance is multiplied by `dolly` (below 1 comes closer, above 1 goes back).
+ */
+export interface GestureMove { yaw: number; pitch: number; panX: number; panY: number; dolly: number }
+
 export interface ThreeRenderer {
   readonly canvas: HTMLCanvasElement
   draw(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void
@@ -292,6 +299,8 @@ export interface ThreeRenderer {
   /** Ends a camera flight under way where the camera is now; its promise settles. Nothing when none is. */
   stopFlight(): void
   pick(clientX: number, clientY: number): RenderPick | null
+  /** Moves the camera by one hand-gesture step, within the same limits as a drag and the wheel; the hand has the camera from then on. */
+  gestureMove(d: GestureMove): void
   setCursor(pointer: boolean): void
   /** The building or external under the pointer (null: none). Its name shows at any distance. */
   setHovered(id: string | null): void
@@ -1365,6 +1374,27 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const off = camera.position.clone().sub(controls.target)
     const d = clamp(off.length() * (e.deltaY < 0 ? s : 1 / s), controls.minDistance, controls.maxDistance)
     camera.position.copy(controls.target).addScaledVector(off.normalize(), d)
+    controls.update()
+    controls.dispatchEvent({ type: 'end' })
+  }
+  /**
+   * A hand-gesture step (hand control), done as the wheel is: between the controls' start and end, so the hand has the
+   * camera (the opening turn ends, the rig lets go of its flight) and the loop wakes. The turn and the distance keep
+   * the controls' limits, and the look-at point stays within reach of the overview's.
+   */
+  const gestureMove = (d: GestureMove): void => {
+    controls.dispatchEvent({ type: 'start' })
+    const off = camera.position.clone().sub(controls.target)
+    const sph = new THREE.Spherical().setFromVector3(off)
+    sph.theta -= d.yaw
+    sph.phi = clamp(sph.phi + d.pitch, 0.05, controls.maxPolarAngle)
+    sph.radius = clamp(sph.radius * d.dolly, controls.minDistance, controls.maxDistance)
+    off.setFromSpherical(sph)
+    const across = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).multiplyScalar(-d.panX * sph.radius)
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).multiplyScalar(d.panY * sph.radius)
+    const from = controls.target.clone().add(across).add(up).sub(overviewTarget).clampLength(0, controls.maxDistance)
+    controls.target.copy(overviewTarget).add(from)
+    camera.position.copy(controls.target).add(off)
     controls.update()
     controls.dispatchEvent({ type: 'end' })
   }
@@ -6420,6 +6450,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       wake()
       return flight
     }),
+    gestureMove,
     getCamera: () => ({ pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z] }),
     flyTo: (pose, instant) => noteFlight('flyTo', () => {
       endTurn() // a flight ends the idle turn

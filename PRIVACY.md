@@ -537,6 +537,17 @@ them yourself:
   `Doe`), and a last folder whose name has a dot in it reads as a file name and
   is kept.
 
+### Hand control (optional, off by default)
+
+Settings, Lumopolis, Hand control adds a button to the Lumopolis toolbar. Only
+when you press that button does Termpolis ask the operating system for your
+camera (video only, never sound), and it stops the camera when you press the
+button again, turn the setting off, leave the Lumopolis pane or close the
+window. Hand control uses your camera to track your hand on this computer.
+Video is never recorded, stored or sent anywhere: each picture is read by a
+hand-tracking model that runs on this computer, and is discarded at once. The
+model and its code ship inside the installer; nothing is downloaded to run it.
+
 ## Signing in to an account
 
 When you sign an account in from Termpolis (its card in Settings → Accounts,

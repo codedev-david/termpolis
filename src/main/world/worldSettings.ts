@@ -35,6 +35,12 @@ export interface WorldSettings {
    * times; a tier named is drawn as chosen. An unknown value reads as 'auto'.
    */
   quality: WorldQuality
+  /**
+   * Settings ▸ Lumopolis ▸ Hand control: lets the 3D map's toolbar offer hand control (a webcam tracks the hand on this
+   * computer; nothing is recorded or sent). OFF by default; only a literal `true` counts. It never starts the camera:
+   * the toolbar's own button does, each time, and main refuses the camera while this is off (handControl.ts).
+   */
+  handControl: boolean
 }
 
 /** What the 3D map draws (look spec §5): picked by the frame times ('auto'), or the tier chosen. */
@@ -42,7 +48,7 @@ export type WorldQuality = 'auto' | 'high' | 'low' | 'flat'
 const QUALITIES: readonly string[] = ['auto', 'high', 'low', 'flat']
 export const isWorldQuality = (v: unknown): v is WorldQuality => typeof v === 'string' && QUALITIES.includes(v)
 
-export const DEFAULT_WORLD_SETTINGS: Readonly<WorldSettings> = { worldLabelling: true, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto' }
+export const DEFAULT_WORLD_SETTINGS: Readonly<WorldSettings> = { worldLabelling: true, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false }
 
 /** The file name under userData. */
 export const WORLD_SETTINGS_FILE = 'world-settings.json'
@@ -62,7 +68,7 @@ function parse(text: string): WorldSettings | null {
   const parsed: unknown = JSON.parse(text)
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const rec = parsed as Record<string, unknown>
-  return { worldLabelling: rec.worldLabelling !== false, worldSpeakAnswers: rec.worldSpeakAnswers === true, worldCiResults: rec.worldCiResults !== false, worldAgent: isExecAgent(rec.worldAgent) ? rec.worldAgent : 'claude', worldOpened: rec.worldOpened === true, worldHintDismissed: rec.worldHintDismissed === true, showFrameRate: rec.showFrameRate === true, quality: isWorldQuality(rec.quality) ? rec.quality : 'auto' }
+  return { worldLabelling: rec.worldLabelling !== false, worldSpeakAnswers: rec.worldSpeakAnswers === true, worldCiResults: rec.worldCiResults !== false, worldAgent: isExecAgent(rec.worldAgent) ? rec.worldAgent : 'claude', worldOpened: rec.worldOpened === true, worldHintDismissed: rec.worldHintDismissed === true, showFrameRate: rec.showFrameRate === true, quality: isWorldQuality(rec.quality) ? rec.quality : 'auto', handControl: rec.handControl === true }
 }
 
 let tmpCounter = 0
@@ -135,6 +141,7 @@ export function createWorldSettings(file: string | (() => string)): WorldSetting
       if (typeof patch?.worldHintDismissed === 'boolean') next.worldHintDismissed = patch.worldHintDismissed
       if (typeof patch?.showFrameRate === 'boolean') next.showFrameRate = patch.showFrameRate
       if (isWorldQuality(patch?.quality)) next.quality = patch.quality
+      if (typeof patch?.handControl === 'boolean') next.handControl = patch.handControl
       settings = { ...settings, ...next }
       if (!loaded) early = { ...early, ...next }
       queueWrite()

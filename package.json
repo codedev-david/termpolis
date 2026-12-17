@@ -161,7 +161,8 @@
       "icon": "assets/icon.png",
       "category": "public.app-category.developer-tools",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Termpolis uses your microphone for voice dictation. Audio is sent to Groq's API for transcription (opt-in, off by default)."
+        "NSMicrophoneUsageDescription": "Termpolis uses your microphone for voice dictation. Audio is sent to Groq's API for transcription (opt-in, off by default).",
+        "NSCameraUsageDescription": "Termpolis uses your camera only for hand control of the 3D map, and only while you have turned it on. Video is never recorded, stored or sent anywhere."
       },
       "files": [
         "!node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**"
@@ -229,6 +230,7 @@
   },
   "dependencies": {
     "@fortawesome/fontawesome-free": "7.2.0",
+    "@mediapipe/tasks-vision": "0.10.35",
     "@monaco-editor/react": "4.7.0",
     "@noble/ciphers": "^2.4.0",
     "@noble/curves": "^2.4.0",

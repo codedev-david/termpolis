@@ -72,6 +72,8 @@ import type { BuildAgent } from './BuildItDialog'
 import { CONFIRM_FAILED, NAMES_FAILED, RELAYOUT_FAILED, UI_FAILED, type OpenTarget } from './worldTargets'
 import { FRAME_RATE_EVENT, WORLD_OPENED_EVENT } from './worldOpen'
 import { filesNotice, nextFilesNotice, savedByNewerNotice } from './worldNotes'
+import { HAND_CONTROL_EVENT } from '../../lib/hand/handEvents'
+import { useHandControl } from '../../lib/hand/useHandControl'
 
 export interface WorldViewProps {
   /** A folder inside the project (the active terminal's cwd). Empty when there is none. */
@@ -466,6 +468,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const [frameRate, setFrameRate] = useState(false)
   // The toolbar's Quality menu (look spec §5): Auto until the settings say otherwise; a pick is saved.
   const [quality, setQuality] = useState<WorldQuality>('auto')
+  // Settings ▸ Lumopolis ▸ Hand control (off until the settings say a literal true): only then does the toolbar offer the toggle.
+  const [handSetting, setHandSetting] = useState(false)
   const onQuality = (q: WorldQuality): void => {
     setQuality(q)
     window.termpolis.worldSettingsSet?.({ quality: q })?.catch(() => undefined)
@@ -478,6 +482,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         setLabelling(res.data.worldLabelling)
         setFrameRate(res.data.showFrameRate === true)
         setQuality(res.data.quality ?? 'auto')
+        setHandSetting(res.data.handControl === true)
       })
       ?.catch(() => undefined)
     return () => { live = false }
@@ -486,6 +491,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const onRate = (e: Event): void => setFrameRate((e as CustomEvent<unknown>).detail === true)
     window.addEventListener(FRAME_RATE_EVENT, onRate)
     return () => window.removeEventListener(FRAME_RATE_EVENT, onRate)
+  }, [])
+  useEffect(() => {
+    const onHand = (e: Event): void => setHandSetting((e as CustomEvent<unknown>).detail === true)
+    window.addEventListener(HAND_CONTROL_EVENT, onHand)
+    return () => window.removeEventListener(HAND_CONTROL_EVENT, onHand)
   }, [])
   // The open world: a folder (its key is the resolved root) or a design.
   const target = world.kind === 'root' ? world.root : ''
@@ -508,6 +518,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   docRef.current = doc
   const viewerRef = useRef<WorldViewer | null>(null)
   viewerRef.current = viewer
+  // Hand control: its toggle in the toolbar and its indicator over the 3D map (the 2D map has no camera to move).
+  const hand = useHandControl({ setting: handSetting, viewer: shows2d ? null : viewer, host: hostRef })
   const asProjectRef = useRef(asProject)
   asProjectRef.current = asProject
   /** True after an Esc reset with nothing done since: the next Esc closes. */
@@ -1643,6 +1655,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         tours={doc && !opening ? doc.tours : []}
         onTour={onTour}
         onResetView={resetView}
+        handControl={hand.button}
         onRelayout={() => setConfirmRelayout(true)}
         relayoutDisabled={worldRoot === null || !doc || busy || dialogOpen}
         onClose={onClose}
@@ -1688,6 +1701,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             onKeyDown={(e) => { if (/^[wasdqe]$/i.test(e.key)) cancelBookmark() }}
           />
         )}
+        {hand.overlay}
         {rateLine !== null && doc && (
           <div
             data-testid="world-frame-rate"

@@ -1535,6 +1535,10 @@ describe('preload — workflow orchestrator bridge', () => {
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:settings-get')
     await api.worldSettingsSet({ worldLabelling: false })
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:settings-set', { worldLabelling: false })
+    await api.worldHandCamera(true)
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:hand-camera', { on: true })
+    await api.worldHandCamera(false)
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:hand-camera', { on: false })
     const req = { askId: 'a1', root: 'C:/repo', question: 'Q', selection: [], cameraRegion: [], summary: '' }
     await api.worldAsk(req)
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:ask', req)

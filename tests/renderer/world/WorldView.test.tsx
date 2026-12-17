@@ -41,6 +41,23 @@ vi.mock('../../../src/renderer/src/world/engine', async (importOriginal) => {
   }
 })
 
+// Hand control's hook is its own tested unit (tests/lib/hand): here it is only checked that the pane gives it the setting,
+// the 3D map's viewer and the canvas host, and puts its two parts where they go.
+const handCalls = vi.hoisted(() => ({ args: [] as Array<{ setting: boolean; viewer: unknown; host: { current: unknown } }> }))
+vi.mock('../../../src/renderer/src/lib/hand/useHandControl', async () => {
+  const React = await import('react')
+  return {
+    useHandControl: (a: { setting: boolean; viewer: unknown; host: { current: unknown } }) => {
+      handCalls.args.push(a)
+      return {
+        button: a.setting ? React.createElement('button', { 'data-testid': 'hand-button' }, 'Hand control') : undefined,
+        overlay: a.setting ? React.createElement('div', { 'data-testid': 'hand-overlay', 'data-viewer': a.viewer ? 'yes' : 'no' }) : null,
+      }
+    },
+  }
+})
+import { HAND_CONTROL_EVENT } from '../../../src/renderer/src/lib/hand/handEvents'
+
 import { WorldView } from '../../../src/renderer/src/components/World'
 import { useTerminalStore } from '../../../src/renderer/src/store/terminalStore'
 import { focusables } from '../../../src/renderer/src/hooks/useFocusTrap'
@@ -1541,6 +1558,35 @@ describe('WorldView', () => {
       // Anything but a literal true turns it off.
       act(() => { window.dispatchEvent(new CustomEvent(FRAME_RATE_EVENT, { detail: 'yes' })) })
       expect(readout()).toBeNull()
+    })
+
+    it('Hand control: no toggle until Settings has it on; then the toolbar button and the overlay show, over the 3D map only', async () => {
+      handCalls.args.length = 0
+      bridge({ worldSettingsGet: vi.fn(async () => ok({ worldLabelling: true, handControl: false })) })
+      const a = await mount()
+      expect(screen.queryByTestId('hand-button')).toBeNull()
+      expect(handCalls.args[handCalls.args.length - 1].setting).toBe(false)
+      // Settings flips it on: an open pane shows the toggle at once; anything but a literal true hides it.
+      act(() => { window.dispatchEvent(new CustomEvent(HAND_CONTROL_EVENT, { detail: true })) })
+      expect(screen.getByTestId('hand-button')).toBeInTheDocument()
+      expect(screen.getByTestId('hand-overlay')).toHaveAttribute('data-viewer', 'yes')
+      const last = handCalls.args[handCalls.args.length - 1]
+      expect(last.viewer).toBe(viewer())
+      expect(last.host.current).toBe(screen.getByTestId('world-canvas-host'))
+      act(() => { window.dispatchEvent(new CustomEvent(HAND_CONTROL_EVENT, { detail: 'yes' })) })
+      expect(screen.queryByTestId('hand-button')).toBeNull()
+      a.unmount()
+    })
+
+    it('Hand control: reads the stored setting, and the 2D map gives the hand no viewer', async () => {
+      bridge({ worldSettingsGet: vi.fn(async () => ok({ worldLabelling: true, handControl: true })) })
+      const a = await mount()
+      expect(screen.getByTestId('hand-button')).toBeInTheDocument()
+      a.unmount()
+      h.webgl = false
+      bridge({ worldSettingsGet: vi.fn(async () => ok({ worldLabelling: true, handControl: true })) })
+      await mount()
+      expect(screen.getByTestId('hand-overlay')).toHaveAttribute('data-viewer', 'no')
     })
 
     it('reads Show frame rate from the stored settings, and never shows over the 2D map', async () => {

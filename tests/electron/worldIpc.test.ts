@@ -162,6 +162,14 @@ describe('registerWorldIpc', () => {
     expect(settings.set).toHaveBeenLastCalledWith({})
   })
 
+  it('world:settings-set allowlists Hand control (handControl) as a boolean', async () => {
+    const { invoke, settings } = setup()
+    await invoke('world:settings-set', { handControl: true })
+    expect(settings.set).toHaveBeenLastCalledWith({ handControl: true })
+    await invoke('world:settings-set', { handControl: 'yes' })
+    expect(settings.set).toHaveBeenLastCalledWith({})
+  })
+
   it('world:settings-set allowlists the Quality menu (quality) as auto or a tier', async () => {
     const { invoke, settings } = setup()
     for (const q of ['auto', 'high', 'low', 'flat']) {

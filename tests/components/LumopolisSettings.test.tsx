@@ -3,6 +3,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { LumopolisSettings, SETTINGS_CHANGE_FAILED, SETTINGS_LOAD_FAILED } from '../../src/renderer/src/components/SettingsPane/LumopolisSettings'
 import { FRAME_RATE_EVENT } from '../../src/renderer/src/components/World/worldOpen'
+import { HAND_CONTROL_EVENT, HAND_PRIVACY_COPY } from '../../src/renderer/src/lib/hand/handEvents'
 
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0)) })
 const toggle = () => screen.getByTestId('settings-world-labelling-toggle')
@@ -336,6 +337,65 @@ describe('LumopolisSettings', () => {
       render(<LumopolisSettings />)
       fireEvent.click(rateToggle())
       expect(rateToggle()).toHaveAttribute('aria-checked', 'true')
+    })
+  })
+
+  describe('hand control', () => {
+    const handToggle = () => screen.getByTestId('settings-world-hand-toggle')
+    const heard = (): unknown[] => {
+      const got: unknown[] = []
+      window.addEventListener(HAND_CONTROL_EVENT, (e) => got.push((e as CustomEvent).detail))
+      return got
+    }
+
+    it('is a labelled switch, off by default, with the privacy words exactly', async () => {
+      api({ worldSettingsGet: vi.fn(async () => ({ success: true, data: { worldLabelling: true } })) })
+      render(<LumopolisSettings />)
+      expect(handToggle()).toHaveAttribute('role', 'switch')
+      expect(handToggle()).toHaveAttribute('aria-label', 'Hand control')
+      expect(handToggle()).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByTestId('lumopolis-hand-privacy').textContent).toBe(HAND_PRIVACY_COPY)
+      expect(HAND_PRIVACY_COPY).toBe('Hand control uses your camera to track your hand on this computer. Video is never recorded, stored or sent anywhere.')
+      await settle()
+      expect(handToggle()).toHaveAttribute('aria-checked', 'false')
+    })
+
+    it('only a stored literal true shows it on', async () => {
+      api({ worldSettingsGet: vi.fn(async () => ({ success: true, data: { worldLabelling: true, handControl: true } })) })
+      const a = render(<LumopolisSettings />)
+      await settle()
+      expect(handToggle()).toHaveAttribute('aria-checked', 'true')
+      a.unmount()
+      api({ worldSettingsGet: vi.fn(async () => ({ success: true, data: { worldLabelling: true, handControl: 'yes' } })) })
+      render(<LumopolisSettings />)
+      await settle()
+      expect(handToggle()).toHaveAttribute('aria-checked', 'false')
+    })
+
+    it('writes only its own field, takes what main stored, and tells an open map', async () => {
+      const got = heard()
+      const set = vi.fn(async () => ({ success: true, data: { worldLabelling: true, handControl: true } }))
+      api({ worldSettingsGet: vi.fn(async () => ({ success: true, data: { worldLabelling: true } })), worldSettingsSet: set })
+      render(<LumopolisSettings />)
+      await settle()
+      fireEvent.click(handToggle())
+      expect(set).toHaveBeenCalledWith({ handControl: true })
+      await settle()
+      expect(handToggle()).toHaveAttribute('aria-checked', 'true')
+      expect(got).toEqual([true, true])
+    })
+
+    it('puts the old value back, and tells the map, when the write is refused', async () => {
+      const got = heard()
+      const set = vi.fn().mockResolvedValueOnce({ success: false, error: 'disk full' })
+      api({ worldSettingsGet: vi.fn(async () => ({ success: true, data: { worldLabelling: true, handControl: false } })), worldSettingsSet: set })
+      render(<LumopolisSettings />)
+      await settle()
+      fireEvent.click(handToggle())
+      await settle()
+      expect(handToggle()).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByTestId('lumopolis-hand-settings').querySelector('[data-testid="lumopolis-settings-failed"]')).toHaveTextContent(SETTINGS_CHANGE_FAILED)
+      expect(got).toEqual([true, false])
     })
   })
 

@@ -15,7 +15,7 @@ import { renderFallback } from './fallback2d'
 import { neighbours } from './interaction'
 import { buildSceneModel, DEFAULT_LAYERS, type LayerState } from './sceneModel'
 import type { SlabSignals } from './slabSignals'
-import { createThreeRenderer, type Coverage, type LineReach, type LoopState, type MotionState, type PerfWindow, type PresentedFrame, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer, type WakeNote } from './threeRenderer'
+import { createThreeRenderer, type Coverage, type GestureMove, type LineReach, type LoopState, type MotionState, type PerfWindow, type PresentedFrame, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer, type WakeNote } from './threeRenderer'
 import { frameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
@@ -26,6 +26,8 @@ import { createTypingHold } from './typingHold'
 
 export type SelectionKind = 'building' | 'edge' | 'district' | 'tech'
 export interface WorldSelection { kind: SelectionKind; id: string }
+
+export type { GestureMove }
 
 /** Where the camera stands and what it looks at: a bookmark keeps this. */
 export interface CameraState { pos: [number, number, number]; target: [number, number, number] }
@@ -82,6 +84,8 @@ export interface WorldViewer {
   pickAt(x: number, y: number): RenderPick | null
   /** Where the camera stands now; null in 2D (no camera). */
   cameraState(): CameraState | null
+  /** One hand-gesture step of the camera (hand control): turn, slide and dolly, within a drag's limits. Nothing in 2D. */
+  gestureMove(d: GestureMove): void
   /** Flies the camera to a saved view (`instant`: lands at once; always instant under reduced motion). Resolves when it lands; nothing in 2D. */
   setCamera(s: CameraState, instant: boolean): Promise<void>
   /** What is drawn now: the layer switches, and the process shells and conduits on the 3D map (0 in 2D). */
@@ -1461,6 +1465,9 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     linePoints: (id) => (r3 ? r3.linePoints(id) : []),
     pickAt: (x, y) => (r3 ? r3.pick(x, y) : null),
     cameraState: () => (r3 ? r3.getCamera() : null),
+    gestureMove(d) {
+      if (!disposed) r3?.gestureMove(d)
+    },
     setCamera: (s, instant) => (r3 && !disposed ? r3.flyTo(s, instant || reduced) : Promise.resolve()),
     wakeNotes: () => (r3 ? r3.wakeNotes() : []),
     drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], perf: noPerf(), shaderErrors: 0, shown: null, arrival: 'done' as const }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),

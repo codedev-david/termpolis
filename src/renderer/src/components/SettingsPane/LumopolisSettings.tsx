@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react'
 import { FRAME_RATE_EVENT } from '../World/worldOpen'
 import { naturalVoice } from '../../lib/voice/naturalVoice'
+import { HAND_CONTROL_EVENT, HAND_PRIVACY_COPY } from '../../lib/hand/handEvents'
 
 /** The credit line for the natural voice (also in NOTICE and in the voice's folder): CC BY 4.0 asks for it. */
 export const VOICE_CREDIT = 'Voice: Piper (MIT licence), the en_US LibriTTS-R voice trained on LibriTTS (CC BY 4.0, Google and contributors). Pronunciations: CMU Pronouncing Dictionary (Carnegie Mellon University).'
@@ -14,7 +15,7 @@ export const SETTINGS_LOAD_FAILED = "Lumopolis couldn't load its settings. Try a
 /** SIGNED OFF 2026-11-27 (signoff-decisions.md) (#65): a change did not go through and was put back; main's world:settings-set answers the same. */
 export const SETTINGS_CHANGE_FAILED = "Lumopolis couldn't change that setting. Try again."
 
-type Row = 'agent' | 'labelling' | 'speak' | 'ci' | 'rate'
+type Row = 'agent' | 'labelling' | 'speak' | 'ci' | 'rate' | 'hand'
 
 /** The line under a setting whose change did not go through. */
 function ChangeFailed({ shown }: { shown: boolean }): JSX.Element | null {
@@ -50,6 +51,12 @@ export function LumopolisSettings(): JSX.Element {
     setRateState(v)
     window.dispatchEvent(new CustomEvent(FRAME_RATE_EVENT, { detail: v }))
   }
+  // OFF by default, as in main: only a stored `true` turns it on. An open map shows or hides its hand control toggle at once.
+  const [hand, setHandState] = useState(false)
+  const setHand = (v: boolean): void => {
+    setHandState(v)
+    window.dispatchEvent(new CustomEvent(HAND_CONTROL_EVENT, { detail: v }))
+  }
 
   useEffect(() => {
     let live = true
@@ -58,7 +65,7 @@ export function LumopolisSettings(): JSX.Element {
       ?.then((res) => {
         if (!live) return
         if (!res.success) { failed(); return }
-        setLabelling(res.data.worldLabelling); setSpeak(res.data.worldSpeakAnswers === true); setCi(res.data.worldCiResults !== false); setRateState(res.data.showFrameRate === true); if (isWorldAgent(res.data.worldAgent)) setAgent(res.data.worldAgent)
+        setLabelling(res.data.worldLabelling); setSpeak(res.data.worldSpeakAnswers === true); setCi(res.data.worldCiResults !== false); setRateState(res.data.showFrameRate === true); setHandState(res.data.handControl === true); if (isWorldAgent(res.data.worldAgent)) setAgent(res.data.worldAgent)
       })
       ?.catch(failed)
     return () => { live = false }
@@ -67,7 +74,7 @@ export function LumopolisSettings(): JSX.Element {
   const retryLoad = (): void => { setLoadFailed(false); setReads((n) => n + 1) }
 
   /** Writes one change: `took` keeps what main stored and says whether it did; a refusal or a throw calls `revert`. */
-  const change = (row: Row, patch: Parameters<NonNullable<typeof window.termpolis.worldSettingsSet>>[0], revert: () => void, took: (data: { worldLabelling: boolean; worldSpeakAnswers?: boolean; worldCiResults?: boolean; showFrameRate?: boolean; worldAgent?: string }) => boolean): void => {
+  const change = (row: Row, patch: Parameters<NonNullable<typeof window.termpolis.worldSettingsSet>>[0], revert: () => void, took: (data: { worldLabelling: boolean; worldSpeakAnswers?: boolean; worldCiResults?: boolean; showFrameRate?: boolean; handControl?: boolean; worldAgent?: string }) => boolean): void => {
     setFailedRow(null)
     const back = (): void => { revert(); setFailedRow(row) }
     window.termpolis.worldSettingsSet?.(patch)
@@ -100,6 +107,12 @@ export function LumopolisSettings(): JSX.Element {
     const prev = rate
     setRate(!prev)
     change('rate', { showFrameRate: !prev }, () => setRate(prev), (d) => { setRate(d.showFrameRate === true); return true })
+  }
+
+  const toggleHand = (): void => {
+    const prev = hand
+    setHand(!prev)
+    change('hand', { handControl: !prev }, () => setHand(prev), (d) => { setHand(d.handControl === true); return true })
   }
 
   const chooseAgent = (next: string): void => {
@@ -265,6 +278,34 @@ export function LumopolisSettings(): JSX.Element {
             graphics level. Off by default.
           </span>
           <ChangeFailed shown={failedRow === 'rate'} />
+        </div>
+      </div>
+      <div className="flex items-start gap-3 p-3 border border-[#3c3c3c] rounded bg-[#252526]" data-testid="lumopolis-hand-settings">
+        <button
+          onClick={toggleHand}
+          role="switch"
+          aria-checked={hand}
+          aria-label="Hand control"
+          data-testid="settings-world-hand-toggle"
+          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors mt-0.5 flex-shrink-0 ${
+            hand ? 'bg-[#0078d4]' : 'bg-[#555]'
+          }`}
+        >
+          <span className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+            hand ? 'translate-x-5' : 'translate-x-0.5'
+          }`} />
+        </button>
+        <div className="flex flex-col gap-0.5">
+          <span className="text-sm font-medium">
+            <i className="fa-solid fa-hand text-[#4fc1ff] mr-1.5" aria-hidden="true"></i>
+            Hand control
+          </span>
+          <span className="text-xs text-[#9ca3af] leading-relaxed" data-testid="lumopolis-hand-privacy">{HAND_PRIVACY_COPY}</span>
+          <span className="text-xs text-[#9ca3af] leading-relaxed">
+            Off by default. Turning it on adds a Hand control button to the Lumopolis toolbar; the camera starts only when you press that
+            button, and stops when you press it again, turn this off or leave the pane.
+          </span>
+          <ChangeFailed shown={failedRow === 'hand'} />
         </div>
       </div>
     </div>

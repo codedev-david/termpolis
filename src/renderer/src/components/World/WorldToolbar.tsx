@@ -108,6 +108,8 @@ export interface WorldToolbarProps {
   onQuality?: (q: WorldQuality) => void
   /** A narrow pane: the secondary controls fold into the More menu. */
   compact?: boolean
+  /** Hand control's toggle, when Settings has it on: always in the row (never folded into More), so its off switch is always in view. */
+  handControl?: ReactNode
 }
 
 /** The toolbar's popups, one open at a time. */
@@ -130,7 +132,7 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
   const [crowded, setCrowded] = useState(false)
   const crowdedAt = useRef(0)
   const crowdedFor = useRef('')
-  const holds = [scale, props.projectName, props.proposals.length > 0, props.tours.length > 0, !!props.onExport, !!props.onBuildIt, !!props.onQuality].join('|')
+  const holds = [scale, props.projectName, props.proposals.length > 0, props.tours.length > 0, !!props.onExport, !!props.onBuildIt, !!props.onQuality, !!props.handControl].join('|')
   const compact = props.compact === true || crowded
   const [popup, setPopup] = useState<Popup | null>(null)
   const menu = popup === 'bookmarks'
@@ -452,6 +454,7 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
         </div>
       )}
       <div className="flex-1" />
+      {props.handControl}
       {props.onExport && (
         <ExportMenu
           btnClass={`${btn} text-[#cccccc]`}
