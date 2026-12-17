@@ -55,6 +55,11 @@ describe('release.yml never publishes an unsigned Windows build', () => {
     const addons = nativeSteps.filter(({ s }) => String(s.with?.file_path).includes('/signing-stage/'))
     expect(addons).toHaveLength(4)
     expect(stage).toBeLessThan(Math.min(...addons.map(n => n.i)))
+    // Only win32-x64 is loaded by this x64 installer; the other prebuilds would ship unsigned.
+    const drop = indexOf('Remove node-pty prebuilds for other platforms (Windows)')
+    expect(drop).toBeLessThan(stage)
+    expect(drop).toBeGreaterThan(indexOf('Verify inner Termpolis.exe is signed (Windows)'))
+    expect(String(steps[drop].run)).toContain("-ne 'win32-x64'")
     expect(back).toBeGreaterThan(Math.max(...addons.map(n => n.i)))
     expect(back).toBeLessThan(indexOf('Verify every native binary is signed (Windows)'))
     for (const n of ['pty', 'conpty', 'conpty_console_list', 'launchsplash']) {

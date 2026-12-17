@@ -274,6 +274,22 @@ jobs:
       # Termpolis.exe, each continue-on-error so the single verify below names every
       # failure at once. That verify walks win-unpacked for anything native, not this
       # list, so a new addon nobody signed fails the build instead of shipping.
+      # node-pty unpacks a prebuild for every platform it supports (win32-arm64 and two
+      # darwin-* pty.node files). This installer is x64 only and node-pty loads
+      # prebuilds/<platform>-<arch>, so the others are never loaded. Shipping them would
+      # leave unsigned binaries in the install (7 of them in the rc.2 run), so they go
+      # before anything is signed. The verify below still walks the whole tree.
+      - name: Remove node-pty prebuilds for other platforms (Windows)
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $pre = 'dist-electron-builder/win-unpacked/resources/app.asar.unpacked/node_modules/node-pty/prebuilds'
+          if (-not (Test-Path "$pre/win32-x64/pty.node")) { Write-Host "::error::$pre/win32-x64/pty.node is missing, so the packaging layout changed."; exit 1 }
+          Get-ChildItem $pre -Directory | Where-Object { $_.Name -ne 'win32-x64' } | ForEach-Object {
+            Write-Host "Removing $($_.Name)"
+            Remove-Item $_.FullName -Recurse -Force
+          }
+
       # SSL.com's CodeSignTool picks the signer from the file's extension and refuses
       # ".node" ("Unsupported file format for signing - node", first real run, 2026-12-17).
       # A .node addon is a plain Windows DLL, and its signature is embedded in the file, so
