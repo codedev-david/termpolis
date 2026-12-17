@@ -490,7 +490,7 @@ When you're running multiple AI agents concurrently (or a whole swarm), you need
 ### Productivity
 - **Terminal output export** — save scrollback to a text file (full or visible portion) via header button or right-click
 - **Copy/paste** — Ctrl+Shift+C/V with right-click context menu (Copy, Paste, Select All)
-- **Clickable URLs** — links in terminal output open in your default browser
+- **Clickable URLs** — Ctrl+click (Cmd+click on a Mac) a link in terminal output to open it in your default browser
 - **Per-terminal status bar** — blue bar showing shell type, current directory, git branch, AI agent badge, and cost tracking
 - **Live git branch detection** — status bar updates by parsing prompt output (works on all platforms)
 

@@ -28,7 +28,7 @@
 - [ ] Command fix: type `gti` instead of `git`, see correction banner
 - [ ] Export terminal output to file
 - [ ] Drag a file onto the terminal -- path is pasted
-- [ ] Clickable URLs in terminal output open in browser
+- [ ] Ctrl+click (Cmd+click on a Mac) on a URL in terminal output opens it in the browser; a plain click does not
 - [ ] Output pinning works
 - [ ] Command history search (Ctrl+Shift+H) opens and filters correctly
 - [ ] Command palette (Ctrl+K) opens and commands execute

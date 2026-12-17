@@ -35,6 +35,7 @@ import { tracesPromptParses } from '../../lib/testAgents'
 import { decodeOsc7, normalizeShellPath, osc7PathPart, samePath } from '../../../../shared/cwdPath'
 import { hostHomedir } from '../../lib/platform'
 import { lumopolisOscHandler } from '../../lib/lumopolisOsc'
+import { openTerminalLink } from '../../lib/terminalLinks'
 import { LUMOPOLIS_OSC } from '../../../../shared/world/lumopolisCommand'
 import { swallowQueries } from '../../../../shared/terminalQueries'
 import { openLumopolis } from '../World/worldOpen'
@@ -1420,7 +1421,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
 
     // 6. Load Web Links addon (clickable URLs)
     try {
-      const webLinksAddon = new WebLinksAddon()
+      const webLinksAddon = new WebLinksAddon(openTerminalLink)
       term.loadAddon(webLinksAddon)
     } catch {}
 
