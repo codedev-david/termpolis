@@ -751,6 +751,15 @@ describe('release.yml cannot ship to users before the gate runs', () => {
     }
   })
 
+  it('never publishes a release-candidate tag, nor ships a channel after it', () => {
+    // v2.0.0-rc.N builds, signs and validates a draft for testing. publish-release flips a draft public, and the
+    // Windows channels and the Snap Store follow it, so skipping it keeps all three away from users.
+    const publish = wf.jobs['publish-release'] as { if?: string }
+    expect(String(publish.if)).toContain("!contains(github.ref_name, '-rc')")
+    expect(wf.jobs['publish-windows-channels'].needs).toBe('publish-release')
+    expect(wf.jobs['publish-snap'].needs).toBe('publish-release')
+  })
+
   it('leaves Homebrew to the tap, which polls for releases itself', () => {
     // The old dispatch job needed a cross-repo token that never existed, so it
     // "passed" by skipping on every release while the cask sat at 1.11.55.

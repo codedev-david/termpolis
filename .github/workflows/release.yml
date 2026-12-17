@@ -424,7 +424,9 @@ jobs:
           unsquashfs -cat "$snap" meta/snap.yaml | tee snap.yaml
           grep -Eq '^name: termpolis$' snap.yaml
           grep -Eq '^confinement: classic$' snap.yaml
-          grep -Fq "${GITHUB_REF_NAME#v}" snap.yaml
+          # A release-candidate tag (v2.0.0-rc.1) builds the version in package.json, which has no -rc.
+          ver="${GITHUB_REF_NAME#v}"
+          grep -Fq "${ver%%-rc*}" snap.yaml
           # Listed to a file first: grep -q stopping early would SIGPIPE unsquashfs under pipefail.
           unsquashfs -l "$snap" > snap-files.txt
           grep -Eq '/resources/app\.asar$' snap-files.txt
@@ -630,7 +632,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: gh release download "${GITHUB_REF_NAME}" --dir draft-assets --clobber
       - name: Validate latest*.yml against the draft's bytes
-        run: node scripts/validateLatestYml.cjs --version "${GITHUB_REF_NAME}" --dir draft-assets --strict
+        run: node scripts/validateLatestYml.cjs --version "${GITHUB_REF_NAME%%-rc*}" --dir draft-assets --strict
 
   # The publish. Nothing in this job but the flip -- every check that could
   # keep a release away from users has already run.
@@ -653,6 +655,9 @@ jobs:
 
   publish-release:
     needs: [validate-draft, defender]
+    # A release-candidate tag (v2.0.0-rc.N) is built, signed and validated as a draft and never published: this job,
+    # and the Windows channels and the Snap Store after it, are skipped. The draft's installers are for testing.
+    if: ${{ !contains(github.ref_name, '-rc') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
