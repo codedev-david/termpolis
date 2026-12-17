@@ -5,7 +5,11 @@
 import { useEffect, useState } from 'react'
 import { FRAME_RATE_EVENT } from '../World/worldOpen'
 import { naturalVoice } from '../../lib/voice/naturalVoice'
-import { HAND_CONTROL_EVENT, HAND_PRIVACY_COPY } from '../../lib/hand/handEvents'
+// Local copies of lib/hand/handEvents.ts's two constants. The World chunk must import nothing but the entry (scripts/verifyWorldChunk.cjs):
+// a module shared by this pane and the World chunk would be built as a third chunk. tests/components/LumopolisSettings.test.tsx
+// asserts both against handEvents, so they cannot drift.
+const HAND_CONTROL_EVENT = 'termpolis:worldHandControl'
+const HAND_PRIVACY_COPY = 'Hand control uses your camera to track your hand on this computer. Video is never recorded, stored or sent anywhere.'
 
 /** The credit line for the natural voice (also in NOTICE and in the voice's folder): CC BY 4.0 asks for it. */
 export const VOICE_CREDIT = 'Voice: Piper (MIT licence), the en_US LibriTTS-R voice trained on LibriTTS (CC BY 4.0, Google and contributors). Pronunciations: CMU Pronouncing Dictionary (Carnegie Mellon University).'
