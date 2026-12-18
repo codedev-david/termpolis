@@ -26,6 +26,7 @@ afterEach(() => {
 
 describe('checkStandalone', () => {
   it('passes the three bundles', () => expect(checkStandalone(dist(OK))).toEqual([]))
+  it('passes the brain bundle beside them', () => expect(checkStandalone(dist({ ...OK, 'world-brain.js': '(function(){})();' }))).toEqual([]))
   it('fails on a stray chunk, at any depth', () => {
     expect(checkStandalone(dist({ ...OK, 'safeColor-abc.js': 'x' }))).toHaveLength(1)
     expect(checkStandalone(dist({ ...OK, 'assets/x.js': 'x' }))).toHaveLength(1)

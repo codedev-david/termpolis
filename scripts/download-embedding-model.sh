@@ -169,3 +169,97 @@ Its licence text is in cmudict.LICENSE next to this file.
 EOF
 echo "Done. Natural voice:"
 ls -la "$VOICE_DIR"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The on-page AI ("Include on-page AI" in the Lumopolis export, package EXPORT-BRAIN): the small SmolLM2 language model an
+# exported page carries so it can word its own answers with no network. It is saved at package time, like the models
+# above, and the export reads it from the installed resources: nothing is downloaded at run time. It lands in
+# resources/models/page-ai/ under the file name src/shared/world/ask/pageAiModel.ts (PAGE_AI_MODEL.file) expects.
+#   - SmolLM2-135M-Instruct, GGUF q8_0, Hugging Face (US/EU origin), Apache-2.0.
+# PIN: PAGE_AI_REV and PAGE_AI_SHA256 are the hub commit and the SHA-256 of the file, taken from the first CI run
+# (2026-12-18, 144,811,360 bytes; Hugging Face's own GGUF repository is not on the hub, so the weights are bartowski's
+# GGUF conversion of the same Apache-2.0 model). A changed or truncated file fails the build. Leave them empty only to
+# re-pin: the build then prints the new values as a CI warning.
+PAGE_AI_REPO="bartowski/SmolLM2-135M-Instruct-GGUF"
+# Tried in this order when PAGE_AI_REPO is not on the hub (US or EU publishers only); the one that works is printed so
+# it can be set as PAGE_AI_REPO. If none has the file, the build lists every GGUF repository the hub knows for the model.
+PAGE_AI_ALT_REPOS="HuggingFaceTB/SmolLM2-135M-Instruct-GGUF ggml-org/SmolLM2-135M-Instruct-GGUF unsloth/SmolLM2-135M-Instruct-GGUF lmstudio-community/SmolLM2-135M-Instruct-GGUF"
+PAGE_AI_REV="09816acd5d99df7be770d85ea30822623dab342c"
+PAGE_AI_SHA256="5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83"
+PAGE_AI_FILE="smollm2-135m-instruct-q8_0.gguf"
+PAGE_AI_DIR="resources/models/page-ai"
+mkdir -p "$PAGE_AI_DIR"
+echo "Downloading the on-page AI model into $PAGE_AI_DIR ..."
+"$VPY" - "$PAGE_AI_REPO" "$PAGE_AI_REV" "$PAGE_AI_SHA256" "$PAGE_AI_FILE" "$PAGE_AI_DIR" "$PAGE_AI_ALT_REPOS" <<'PY'
+import hashlib, os, re, shutil, sys
+from huggingface_hub import HfApi
+
+repo, rev, want_sha, name, out, alts = sys.argv[1:]
+api = HfApi()
+# The file is found by its quantisation, whatever the repository calls it, so a rename upstream does not break the build.
+def pick_file(files):
+    return [f for f in files if re.search(r"q8_0\.gguf$", f, re.I) and "135m" in f.lower() and "instruct" in f.lower()]
+
+info = None
+pick = []
+for cand in [repo] + alts.split():
+    try:
+        got_info = api.model_info(cand, revision=(rev or None) if cand == repo else None)
+    except Exception as e:
+        print(f"  {cand}: not usable ({type(e).__name__})")
+        continue
+    files = sorted(s.rfilename for s in got_info.siblings)
+    print(f"  {cand} at {got_info.sha}: {', '.join(files)}")
+    found = pick_file(files)
+    if len(found) == 1:
+        info, pick, repo = got_info, found, cand
+        break
+if info is None:
+    try:
+        seen = [m.id for m in api.list_models(search="SmolLM2-135M-Instruct", limit=50)]
+    except Exception as e:
+        seen = [f"(search failed: {type(e).__name__})"]
+    print("::error::no repository has the SmolLM2-135M-Instruct q8_0 GGUF; the hub lists: " + ", ".join(seen))
+    raise SystemExit(1)
+if repo != sys.argv[1]:
+    print(f"::warning::on-page AI weights came from {repo}, not {sys.argv[1]}: set PAGE_AI_REPO={repo} (and PAGE_AI_MODEL.repo)")
+from huggingface_hub import hf_hub_download
+got = hf_hub_download(repo_id=repo, filename=pick[0], revision=info.sha, local_dir=out)
+dest = os.path.join(out, name)
+if os.path.abspath(got) != os.path.abspath(dest):
+    shutil.move(got, dest)
+shutil.rmtree(os.path.join(out, ".cache"), ignore_errors=True)
+h = hashlib.sha256()
+with open(dest, "rb") as f:
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+sha = h.hexdigest()
+size = os.path.getsize(dest)
+print(f"  {name} ({size:,} bytes) sha256 {sha} revision {info.sha}")
+if size < 50_000_000:
+    raise SystemExit(f"{name} is only {size} bytes: the download failed")
+with open(dest, "rb") as f:
+    if f.read(4) != b"GGUF":
+        raise SystemExit(f"{name} is not a GGUF file")
+if rev and info.sha != rev:
+    raise SystemExit(f"revision differs: {info.sha}")
+if want_sha:
+    if sha != want_sha:
+        raise SystemExit(f"{name} hash differs: {sha}")
+else:
+    print(f"::warning::on-page AI weights are not pinned yet: set PAGE_AI_REV={info.sha} and PAGE_AI_SHA256={sha} in scripts/download-embedding-model.sh")
+PY
+
+cat > "$PAGE_AI_DIR/CREDITS.txt" <<'EOF'
+Termpolis on-page AI: credits
+
+Model: SmolLM2-135M-Instruct by Hugging Face (https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct),
+Apache-2.0 licence (https://www.apache.org/licenses/LICENSE-2.0), in GGUF form
+(https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF, a GGUF conversion by bartowski of the same Apache-2.0 model).
+Runtime: wllama by Xuan Son Nguyen (https://github.com/ngxson/wllama), MIT licence, a WebAssembly build of
+llama.cpp by Georgi Gerganov and contributors (https://github.com/ggml-org/llama.cpp), MIT licence.
+The model is saved when Lumopolis is packaged and is only ever put into an exported page when you choose
+"Include on-page AI". Nothing is downloaded when you use it.
+EOF
+echo "Done. On-page AI:"
+ls -la "$PAGE_AI_DIR"

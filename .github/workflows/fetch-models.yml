@@ -24,7 +24,7 @@ jobs:
       - name: Download models
         run: bash scripts/download-embedding-model.sh
       - name: Checksums
-        run: cd resources/models && find . -type f -name '*.onnx' -o -type f -name '*.json' | sort | xargs sha256sum
+        run: cd resources/models && find . -type f -name '*.onnx' -o -type f -name '*.json' -o -type f -name '*.gguf' | sort | xargs sha256sum
       # The answer model (package BRAIN). Pin mode downloads the newest revision of scripts/brain-model.json's file and
       # prints the revision and sha256 to put into that file; a release build refuses to run until they are there.
       - name: Download the answer model (pin mode)
@@ -41,4 +41,5 @@ jobs:
             resources/models/bge-small-en-v1.5
             resources/models/ms-marco-MiniLM-L-6-v2
             resources/models/piper-libritts-high
+            resources/models/page-ai
           retention-days: 3

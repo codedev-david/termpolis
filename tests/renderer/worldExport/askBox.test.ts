@@ -3,7 +3,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildBm25, packInt8, type AskEntry, type AskKind } from '../../../src/shared/world/askIndex'
 import * as askIndex from '../../../src/shared/world/askIndex'
-import { ASK_CAPTION, ASK_FAILED, ASK_LOADING, ASK_NONE, ASK_PLACEHOLDER, mountAskBox, showAnswers, type AskBoxDeps } from '../../../src/world-export/askBox'
+import { PAGE_AI_MODEL } from '../../../src/shared/world/ask/pageAiModel'
+import type { AiAnswer, AiState, PageAi } from '../../../src/world-export/pageAi'
+import { AI_CAPTION, AI_FAILED, AI_LOADING, AI_READY, AI_STOPPED, AI_WRITING, ASK_CAPTION, ASK_FAILED, ASK_LOADING, ASK_NONE, ASK_PLACEHOLDER, mountAskBox, showAnswers, type AskBoxDeps } from '../../../src/world-export/askBox'
 import type { SmartAsk } from '../../../src/world-export/smartAsk'
 
 const entry = (id: string, kind: AskKind, name: string, text: string, first = `${name} first line`): AskEntry => ({ id, kind, name, first, text, test: false })
@@ -324,5 +326,147 @@ describe('mountAskBox', () => {
     slow.resolve(along(0))
     await new Promise((r) => setTimeout(r, 0))
     expect(ids()[0]).toBe('x1')
+  })
+})
+
+/** A PageAi that answers what the test says, and whose state the test moves. */
+function fakeAi(first: AiState = 'ready', answer: () => Promise<AiAnswer | null> = async () => ({ answer: 'The memory store keeps notes [E1].', cites: [{ id: 'b1', kind: 'building', name: 'Memory store' }] })) {
+  let state = first
+  const listeners: Array<(s: AiState) => void> = []
+  const move = (next: AiState): void => { state = next; for (const l of listeners) l(next) }
+  const ai: PageAi & { move(next: AiState): void; phrase: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> } = {
+    state: () => state,
+    stats: () => ({ state, readyMs: null, answers: [] }),
+    onState: (l) => { listeners.push(l) },
+    ready: Promise.resolve(first),
+    stop: vi.fn(() => move('stopped')),
+    phrase: vi.fn(answer),
+    move,
+  }
+  return ai
+}
+
+describe('mountAskBox with the on-page AI', () => {
+  it('shows nothing about an AI on a page without one', () => {
+    const { host } = mount()
+    expect(host.querySelector('.wx-ask-ai')).toBeNull()
+    expect(host.querySelector('.wx-ask-credit')).toBeNull()
+    expect(host.querySelector('.wx-ask-answer')!.hasAttribute('hidden')).toBe(true)
+    const nulled = mount({ ai: null })
+    expect(nulled.host.querySelector('.wx-ask-ai')).toBeNull()
+  })
+
+  it('says the AI is loading, offers Stop, names the model and its licence, and says what the AI does', () => {
+    const { host } = mount({ ai: fakeAi('loading') })
+    expect(host.querySelector('.wx-ask-ai-state')!.textContent).toBe(AI_LOADING)
+    expect(AI_LOADING).toBe('On-page AI is loading… search works now.')
+    expect((host.querySelector('.wx-ask-ai-stop') as HTMLElement).hidden).toBe(false)
+    expect(host.querySelector('.wx-ask-ai-stop')!.getAttribute('aria-label')).toBe('Stop the on-page AI')
+    expect(host.querySelector('.wx-ask')!.getAttribute('data-ai')).toBe('loading')
+    expect(host.querySelector('.wx-ask-caption')!.textContent).toBe(AI_CAPTION)
+    expect(Array.from(host.querySelectorAll('.wx-ask-credit'), (c) => c.textContent)).toEqual(PAGE_AI_MODEL.credits)
+    expect(PAGE_AI_MODEL.credits.join(' ')).toContain('Apache-2.0')
+  })
+
+  it('shows the extractive results at once and the phrased answer above them, with the parts it used as buttons', async () => {
+    const ai = fakeAi('ready')
+    const { host, ask, ids, onPick } = mount({ ai })
+    expect(host.querySelector('.wx-ask-ai-state')!.textContent).toBe(AI_READY)
+    await ask('memory')
+    expect(ids()).toEqual(['b1', 'e1'])
+    const answer = host.querySelector('.wx-ask-answer') as HTMLElement
+    expect(answer.hidden).toBe(false)
+    expect(answer.firstChild!.textContent).toBe('The memory store keeps notes.')
+    const chip = answer.querySelector('.wx-ask-cite') as HTMLButtonElement
+    expect(chip.textContent).toBe('Memory store')
+    chip.click()
+    expect(onPick).toHaveBeenCalledWith('b1', 'building')
+    expect(ai.phrase).toHaveBeenCalledWith('memory', expect.any(Array), ENTRIES)
+    expect(host.querySelector('.wx-ask-results')!.previousElementSibling).toBe(answer)
+  })
+
+  it('says the answer is being written while it is, and hides it when the AI gives none', async () => {
+    let finish!: (a: AiAnswer | null) => void
+    const ai = fakeAi('ready', () => new Promise((r) => { finish = r }))
+    const { host, ask } = mount({ ai })
+    await ask('memory')
+    const answer = host.querySelector('.wx-ask-answer') as HTMLElement
+    expect(answer.textContent).toBe(AI_WRITING)
+    expect(answer.hidden).toBe(false)
+    finish(null)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(answer.hidden).toBe(true)
+  })
+
+  it('drops an answer that comes back after a newer question, and clears the old one when the next question has no match', async () => {
+    let finish!: (a: AiAnswer | null) => void
+    const ai = fakeAi('ready', () => new Promise((r) => { finish = r }))
+    const { host, ask } = mount({ ai })
+    await ask('memory')
+    const first = finish
+    await ask('memory notes')
+    first({ answer: 'old', cites: [] })
+    await new Promise((r) => setTimeout(r, 0))
+    expect((host.querySelector('.wx-ask-answer') as HTMLElement).textContent).toBe(AI_WRITING)
+    finish({ answer: 'new answer', cites: [] })
+    await new Promise((r) => setTimeout(r, 0))
+    expect((host.querySelector('.wx-ask-answer') as HTMLElement).textContent).toBe('new answer')
+    ai.phrase.mockClear()
+    await ask('zzzzqqqq')
+    expect((host.querySelector('.wx-ask-answer') as HTMLElement).hidden).toBe(true)
+    expect(ai.phrase).not.toHaveBeenCalled()
+    await ask('the')
+    expect(ai.phrase).not.toHaveBeenCalled()
+  })
+
+  it('answers the question asked while the AI was loading, once it is ready, and not a question it has since been replaced by', async () => {
+    const ai = fakeAi('loading')
+    const { host, ask } = mount({ ai })
+    await ask('memory')
+    expect(ai.phrase).not.toHaveBeenCalled()
+    ai.move('ready')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(ai.phrase).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.wx-ask-ai-state')!.textContent).toBe(AI_READY)
+    expect((host.querySelector('.wx-ask-answer') as HTMLElement).hidden).toBe(false)
+
+    const slow = fakeAi('loading')
+    const m = mount({ ai: slow })
+    await m.ask('memory')
+    await m.ask('zzzzqqqq')
+    slow.move('ready')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(slow.phrase).not.toHaveBeenCalled()
+  })
+
+  it('says so when the AI could not start, with the old caption and no Stop; a question then gets search only', async () => {
+    const ai = fakeAi('loading')
+    const { host, ask } = mount({ ai })
+    ai.move('failed')
+    expect(host.querySelector('.wx-ask-ai-state')!.textContent).toBe(AI_FAILED)
+    expect((host.querySelector('.wx-ask-ai-stop') as HTMLElement).hidden).toBe(true)
+    expect(host.querySelector('.wx-ask-caption')!.textContent).toBe(ASK_CAPTION)
+    await ask('memory')
+    expect(ai.phrase).not.toHaveBeenCalled()
+  })
+
+  it('stops the AI when Stop is clicked: the answer goes, the state says so, search carries on', async () => {
+    const ai = fakeAi('ready')
+    const { host, ask, ids } = mount({ ai })
+    await ask('memory')
+    ;(host.querySelector('.wx-ask-ai-stop') as HTMLButtonElement).click()
+    expect(ai.stop).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.wx-ask-ai-state')!.textContent).toBe(AI_STOPPED)
+    expect((host.querySelector('.wx-ask-answer') as HTMLElement).hidden).toBe(true)
+    expect((host.querySelector('.wx-ask-ai-stop') as HTMLElement).hidden).toBe(true)
+    await ask('github')
+    expect(ids()).toEqual(['x1'])
+  })
+
+  it('folds the phrased answer away with the results', async () => {
+    const { host, ask, box } = mount({ ai: fakeAi('ready') })
+    await ask('memory')
+    expect(box.fold()).toBe(true)
+    expect(host.querySelector('.wx-ask')!.hasAttribute('data-folded')).toBe(true)
   })
 })

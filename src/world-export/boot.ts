@@ -6,7 +6,9 @@ import type { WorldDoc } from '../shared/world/types'
 import { buildBm25 } from '../shared/world/askIndex'
 import { createWorldViewer, DEFAULT_THEME, hasWebGL, PALETTES, PANEL_BORDER, PANEL_SOLID, THEMES, validateWorld, type TierName, type WorldViewer } from '../renderer/src/world/engine'
 import { mountAskBox, type AskState } from './askBox'
-import { readAskIndex, readBlock, readJsonBlock } from './blocks'
+import { readAskIndex, readBlock, readBlockSliced, readJsonBlock } from './blocks'
+import type { Brain } from './brain/createBrain'
+import { startPageAi, type PageAi } from './pageAi'
 import { isMeta, type PageMeta } from '../shared/world/exportMeta'
 import { buildPage, type Page } from './controls'
 import { startSmartAsk, type SmartAsk } from './smartAsk'
@@ -18,8 +20,10 @@ export interface WorldExportView { software: boolean; tier: TierName; auto: bool
  * null with no city (the 2D map only).
  */
 export interface WorldExportHandle { ready: Promise<AskState>; state(): AskState; view(): WorldExportView | null }
+/** What the real-weights check reads on a page that carries the on-page AI (window.__worldExportAi). */
+export interface WorldExportAiHandle { ready: PageAi['ready']; state: PageAi['state']; stats: PageAi['stats'] }
 declare global {
-  interface Window { __worldExport: WorldExportHandle }
+  interface Window { __worldExport: WorldExportHandle; __worldExportAi?: WorldExportAiHandle }
 }
 
 export const BROKEN_PAGE = "This Lumopolis page's data is missing or damaged, so the world can't be shown."
@@ -112,6 +116,7 @@ async function boot(): Promise<AskState> {
   let viewer: WorldViewer | null = null
   let page: Page | null = null
   let smart: Promise<SmartAsk> | null = null
+  let ai: PageAi | null = null
   // Set by a failed boot: smart Ask, waiting for the first paint, then never loads the model for a page that is gone.
   let failed = false
   try {
@@ -130,13 +135,21 @@ async function boot(): Promise<AskState> {
         return startSmartAsk(readBlock)
       })
       : null
-    const box = mountAskBox(page.askHost, { entries, bm25: buildBm25(entries.map((e) => e.text)), vectors, smart, onPick: page.pick })
+    // The on-page AI only on a page that carries it (its blocks, and the runtime script that defines TermpolisBrain), and
+    // only after the city has painted and smart Ask has settled: its weights never hold the first view up.
+    const brain = (globalThis as { TermpolisBrain?: Brain }).TermpolisBrain
+    if (brain && document.getElementById('brain')) {
+      ai = startPageAi({ load: readBlockSliced, brain, after: afterPaint().then(() => smart ?? undefined).then(() => undefined, () => undefined) })
+      Object.defineProperty(window, '__worldExportAi', { value: Object.freeze({ ready: ai.ready, state: ai.state, stats: ai.stats }), configurable: true })
+    }
+    const box = mountAskBox(page.askHost, { entries, bm25: buildBm25(entries.map((e) => e.text)), vectors, smart, onPick: page.pick, ai })
     page.setAsk(box)
     current = box.state
     return await box.ready
   } catch {
     // Never leave the message under the page: the page is fixed, full-window and opaque, so it goes.
     failed = true
+    ai?.stop()
     smart?.catch(() => undefined)
     mounted = null
     disposeQuietly(viewer)

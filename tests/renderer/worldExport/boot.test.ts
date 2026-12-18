@@ -447,3 +447,74 @@ describe('boot', () => {
     }
   })
 })
+
+describe('boot with the on-page AI', () => {
+  const aiBlocks = { brain: { v: 1, id: 'smollm2-135m', chunks: 1, bytes: 3 }, brainwasm: new Uint8Array([0, 97, 115, 109]), brain0: new Uint8Array([1, 2, 3]) }
+  const fakeBrain = () => {
+    const session = { complete: vi.fn(async () => JSON.stringify({ answer: 'Memory is a part.', cites: ['E1'] })), dispose: vi.fn(async () => undefined) }
+    return { session, brain: { start: vi.fn(async () => session) } }
+  }
+  afterEach(() => { delete (window as { __worldExportAi?: unknown }).__worldExportAi })
+
+  it('has no AI handle and no AI row on a page without the AI blocks, even when the runtime is there', async () => {
+    writePage()
+    vi.stubGlobal('TermpolisBrain', fakeBrain().brain)
+    await boot()
+    expect(await window.__worldExport.ready).toBe('keyword')
+    expect(window.__worldExportAi).toBeUndefined()
+    expect(document.querySelector('.wx-ask-ai')).toBeNull()
+  })
+
+  it('has no AI on a page whose blocks are there but whose AI runtime script is not', async () => {
+    writePage({ replace: aiBlocks })
+    await boot()
+    expect(await window.__worldExport.ready).toBe('keyword')
+    expect(window.__worldExportAi).toBeUndefined()
+    expect(document.querySelector('.wx-ask-ai')).toBeNull()
+  })
+
+  it('loads the AI in the background after the first paint, while search answers at once', async () => {
+    writePage({ replace: aiBlocks })
+    const f = fakeBrain()
+    vi.stubGlobal('TermpolisBrain', f.brain)
+    await boot()
+    expect(await window.__worldExport.ready).toBe('keyword')
+    expect(document.querySelector('.wx-ask-ai-state')).not.toBeNull()
+    expect((await ask('memory')).length).toBeGreaterThan(0)
+    const handle = window.__worldExportAi as NonNullable<Window['__worldExportAi']>
+    expect(await handle.ready).toBe('ready')
+    expect(handle.state()).toBe('ready')
+    expect(handle.stats().state).toBe('ready')
+    expect(f.brain.start).toHaveBeenCalledTimes(1)
+    expect((f.brain.start.mock.calls[0] as unknown as [{ model: Blob }])[0].model.size).toBe(3)
+    expect(() => { (handle as { state: unknown }).state = null }).toThrow()
+  })
+
+  it('waits for smart Ask to settle before it loads the AI, and loads it when smart Ask failed', async () => {
+    writePage({ smart: true, replace: aiBlocks })
+    const f = fakeBrain()
+    vi.stubGlobal('TermpolisBrain', f.brain)
+    let release!: (v: unknown) => void
+    startSmartAsk.mockReturnValue(new Promise((_, reject) => { release = reject }))
+    await boot()
+    await vi.waitFor(() => expect(startSmartAsk).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(f.brain.start).not.toHaveBeenCalled()
+    release(new Error('no model'))
+    expect(await window.__worldExport.ready).toBe('failed')
+    expect(await (window.__worldExportAi as NonNullable<Window['__worldExportAi']>).ready).toBe('ready')
+  })
+
+  it('stops the AI with a page that failed to boot', async () => {
+    writePage({ replace: aiBlocks })
+    const f = fakeBrain()
+    vi.stubGlobal('TermpolisBrain', f.brain)
+    mountAskBox.mockImplementationOnce(() => { throw new Error('ask box') })
+    await boot()
+    await window.__worldExport.ready
+    visibleBroken()
+    const handle = window.__worldExportAi as NonNullable<Window['__worldExportAi']>
+    expect(await handle.ready).toBe('stopped')
+    expect(f.brain.start).not.toHaveBeenCalled()
+  })
+})

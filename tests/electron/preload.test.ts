@@ -1605,6 +1605,8 @@ describe('preload — workflow orchestrator bridge', () => {
       [() => api.worldBuildIt({ key: 'design:d1', root: 'C:/b', agent: 'claude', confirmNonEmpty: true }), 'world:build-it', { key: 'design:d1', root: 'C:/b', agent: 'claude', confirmNonEmpty: true }],
       [() => api.worldExportInfo({ root: 'C:/r' }), 'world:export-info', { root: 'C:/r' }],
       [() => api.worldExport({ exportId: 'x1', designKey: 'design:d1', smart: true, proposalId: 'p1' }), 'world:export', { exportId: 'x1', designKey: 'design:d1', smart: true, proposalId: 'p1' }],
+      [() => api.worldExport({ exportId: 'x2', root: 'C:/r', smart: false, pageAi: true }), 'world:export', { exportId: 'x2', root: 'C:/r', smart: false, pageAi: true }],
+      [() => api.worldExportAiInfo(), 'world:export-ai-info', undefined],
       [() => api.worldExportCancel('x1'), 'world:export-cancel', { exportId: 'x1' }],
       [() => api.worldDocument({ root: 'C:/r', title: 'Shop', picturePng: 'data:image/png;base64,AA==' }), 'world:document', { root: 'C:/r', title: 'Shop', picturePng: 'data:image/png;base64,AA==' }],
       [() => api.worldDocument({ documentId: 'd1', designKey: 'design:a', title: 'Shop' }), 'world:document', { documentId: 'd1', designKey: 'design:a', title: 'Shop' }],

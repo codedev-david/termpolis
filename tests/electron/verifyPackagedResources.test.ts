@@ -22,6 +22,8 @@ import { chmodSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync } 
 import { dirname, join, resolve } from 'path'
 import { tmpdir } from 'os'
 
+import { PAGE_AI_MODEL } from '../../src/shared/world/ask/pageAiModel'
+
 const verifier = require('../../scripts/verifyPackagedResources.cjs')
 
 const REPO_ROOT = resolve(__dirname, '..', '..')
@@ -434,7 +436,9 @@ describe('the exported-page runtime', () => {
   it('is shipped by package.json extraResources from dist-world: the runtime alone, not the app-only viewer bundles', () => {
     const pkg = require('../../package.json')
     expect(pkg.build.extraResources).toContainEqual({ from: 'dist-world', to: 'world-export', filter: ['world-export.js'] })
-    expect(pkg.build.extraResources.filter((r: { from?: string }) => r.from === 'dist-world')).toHaveLength(1)
+    // Two entries since the on-page AI: the runtime and the brain bundle, each one named file, never a viewer bundle.
+    const fromWorld = pkg.build.extraResources.filter((r: { from?: string }) => r.from === 'dist-world')
+    expect(fromWorld.map((r: { filter: string[] }) => r.filter)).toEqual([['world-export.js'], ['world-brain.js']])
   })
 
   it('is built before packaging: npm run build runs the world build, which includes the export pass', () => {
@@ -711,5 +715,54 @@ describe('verifyBrainBundled (the answer model in the packaged app)', () => {
     const dir = pack('linux-unpacked', ['linux-x64'])
     const out = execFileSync('node', [join(REPO_ROOT, 'scripts', 'verifyPackagedResources.cjs'), '--brain', dir], { encoding: 'utf8' })
     expect(out).toContain('answer model')
+  })
+})
+
+describe('verifyPageAiBundled (the on-page AI in the packaged app)', () => {
+  const MODEL = 'smollm2-135m-instruct-q8_0.gguf'
+  /** A packaged dir with the on-page AI's files (the weights are a sparse file of the stated size). */
+  function pack(over: { skip?: string; bytes?: number; mac?: boolean } = {}): string {
+    const out = join(sandbox, over.mac ? 'mac-arm64' : 'linux-unpacked')
+    const res = over.mac ? join(out, 'Termpolis.app', 'Contents', 'Resources') : join(out, 'resources')
+    mkdirSync(join(res, 'world-export'), { recursive: true })
+    mkdirSync(join(res, 'models', 'page-ai'), { recursive: true })
+    const rels = [...(verifier.PAGE_AI_FILES as string[]), `models/page-ai/${MODEL}`]
+    for (const rel of rels) {
+      if (rel === over.skip) continue
+      const p = join(res, ...rel.split('/'))
+      writeFileSync(p, 'x')
+      if (rel.endsWith('.gguf')) { const fd = require('fs').openSync(p, 'r+'); require('fs').ftruncateSync(fd, over.bytes ?? 60_000_000); require('fs').closeSync(fd) }
+    }
+    return out
+  }
+  let log: ReturnType<typeof vi.spyOn>
+  beforeEach(() => { log = vi.spyOn(console, 'log').mockImplementation(() => {}) })
+  afterEach(() => { log.mockRestore() })
+
+  it('passes with the brain bundle, the wasm, the credits and the weights, in a macOS bundle too', () => {
+    expect(() => verifier.verifyPageAiBundled(pack())).not.toThrow()
+    expect(() => verifier.verifyPageAiBundled(pack({ mac: true }))).not.toThrow()
+  })
+  it('fails when there is no resources folder', () => {
+    mkdirSync(join(sandbox, 'empty'), { recursive: true })
+    expect(() => verifier.verifyPageAiBundled(join(sandbox, 'empty'))).toThrow(/no resources dir/)
+  })
+  it.each(['world-export/world-brain.js', 'world-export/wllama.wasm', 'models/page-ai/CREDITS.txt', `models/page-ai/${MODEL}`])('fails when %s is missing', (skip) => {
+    expect(() => verifier.verifyPageAiBundled(pack({ skip }))).toThrow(/on-page AI file missing/)
+  })
+  it('fails when the weights are too small (a failed download)', () => {
+    expect(() => verifier.verifyPageAiBundled(pack({ bytes: 1000 }))).toThrow(/only 1000 bytes/)
+  })
+  it('names the same weights file as the page model, and the build ships the brain bundle and the wasm', () => {
+    expect(verifier.PAGE_AI_MODEL_REL).toBe(join('models', PAGE_AI_MODEL.dir, PAGE_AI_MODEL.file))
+    const pkg = JSON.parse(require('fs').readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
+    expect(pkg.build.extraResources).toContainEqual({ from: 'dist-world', to: 'world-export', filter: ['world-brain.js'] })
+    expect(pkg.build.extraResources).toContainEqual({ from: 'node_modules/@wllama/wllama/esm/wasm', to: 'world-export', filter: ['wllama.wasm'] })
+  })
+  it('is run by the --model check, and the download script saves the weights under that name', () => {
+    const script = require('fs').readFileSync(join(REPO_ROOT, 'scripts', 'download-embedding-model.sh'), 'utf8')
+    expect(script).toContain(`PAGE_AI_FILE="${PAGE_AI_MODEL.file}"`)
+    expect(script).toContain(`PAGE_AI_REPO="${PAGE_AI_MODEL.repo}"`)
+    expect(require('fs').readFileSync(join(REPO_ROOT, 'scripts', 'verifyPackagedResources.cjs'), 'utf8')).toMatch(/verifyVoiceBundled\(process\.argv\[3\]\)\s+verifyPageAiBundled\(process\.argv\[3\]\)/)
   })
 })

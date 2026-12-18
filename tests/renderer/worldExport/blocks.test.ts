@@ -1,7 +1,8 @@
 // The exported page's data blocks: gzip then base64, decoded in the browser with DecompressionStream.
+import { randomBytes } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { readBlock, readJsonBlock } from '../../../src/world-export/blocks'
+import { SLICE_CHARS, readBlock, readBlockSliced, readJsonBlock } from '../../../src/world-export/blocks'
 import { addBlock, ensureDecompressionStream } from './helpers'
 
 beforeAll(ensureDecompressionStream)
@@ -62,5 +63,40 @@ describe('readJsonBlock', () => {
   it('parses a JSON block as UTF-8', async () => {
     addBlock('meta', { project: 'Café ✓', head7: 'abc1234' })
     expect(await readJsonBlock('meta')).toEqual({ project: 'Café ✓', head7: 'abc1234' })
+  })
+})
+
+describe('readBlockSliced', () => {
+  it.each([[1], [2], [3], [100_001]])('round-trips %i bytes, whatever padding the base64 ends in', async (n) => {
+    const bytes = new Uint8Array(n).map((_, i) => (i * 7 + 3) % 256)
+    addBlock('brain0', bytes)
+    expect(Array.from((await readBlockSliced('brain0')) as Uint8Array)).toEqual(Array.from(bytes))
+  })
+
+  it('decodes a block longer than one slice, and drops the text from the page afterwards', async () => {
+    const bytes = new Uint8Array(randomBytes(4_500_000))
+    addBlock('brain1', bytes)
+    const el = document.getElementById('brain1') as HTMLElement
+    expect((el.textContent as string).length).toBeGreaterThan(SLICE_CHARS)
+    const got = (await readBlockSliced('brain1')) as Uint8Array
+    expect(got.length).toBe(bytes.length)
+    expect(Buffer.from(got).equals(Buffer.from(bytes))).toBe(true)
+    expect(el.textContent).toBe('')
+  })
+
+  it('returns null for a missing id and for an element that is not a gz64 block', async () => {
+    expect(await readBlockSliced('nothing-here')).toBeNull()
+    addBlock('world', { a: 1 }, 'plain')
+    expect(await readBlockSliced('world')).toBeNull()
+  })
+
+  it('rejects a block that is not gzip', async () => {
+    const el = document.createElement('script')
+    el.type = 'application/octet-stream'
+    el.id = 'bad'
+    el.setAttribute('data-enc', 'gz64')
+    el.textContent = Buffer.from('not gzip at all').toString('base64')
+    document.body.appendChild(el)
+    await expect(readBlockSliced('bad')).rejects.toBeDefined()
   })
 })

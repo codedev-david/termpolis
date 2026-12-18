@@ -21,6 +21,9 @@ import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { askEntries, ASK_INDEX_VERSION, packInt8, type AskEntry } from '../../shared/world/askIndex'
+import { AI_TOO_BIG, AI_UNAVAILABLE, aiExtraBytes } from '../../shared/world/ask/pageAiCopy'
+import { BRAIN_META_ID, BRAIN_WASM_ID, base64Length, brainBlockId, brainMeta, chunkCount, pageFits, splitModel } from '../../shared/world/ask/pageAiBlocks'
+import { PAGE_AI_MODEL } from '../../shared/world/ask/pageAiModel'
 import { buildDocumentation } from '../../shared/world/documentation'
 import { renderDocumentation } from '../../shared/world/documentationHtml'
 import { NO_MODEL, pageMeta } from '../../shared/world/exportMeta'
@@ -32,6 +35,14 @@ import { EMBED_DIM, resolveEmbedderAssets } from '../localEmbedder'
 
 /** The files an export reads: the page runtime, the ORT wasm, and the embedding model's folder and file. */
 export interface ExportAssets { runtimeJs: string; ortWasm: string; modelDir: string; modelFile: string }
+
+/** The files "Include on-page AI" reads: the brain bundle (world-brain.js), the llama.cpp wasm and the model's weights. */
+export interface PageAiAssets { brainJs: string; wasm: string; model: string }
+
+/** The brain bundle's and the llama.cpp wasm's file names, in dist-world and node_modules (dev) and in <resources>/world-export (packaged). */
+const BRAIN_FILE = 'world-brain.js'
+const LLAMA_WASM_FILE = 'wllama.wasm'
+const LLAMA_WASM_DEV_REL = ['node_modules', '@wllama', 'wllama', 'esm', 'wasm', LLAMA_WASM_FILE]
 
 /** The runtime's file name, in dist-world (dev) and in <resources>/world-export (packaged). */
 const RUNTIME_FILE = 'world-export.js'
@@ -77,6 +88,22 @@ export function resolveExportAssets(env: { resourcesPath?: string; appPath: stri
   return { assets: { runtimeJs, ortWasm, modelDir: model.dir, modelFile: model.model } }
 }
 
+/**
+ * Where the on-page AI's files are: the brain bundle and the wasm beside the runtime (packaged: <resourcesPath>/world-export,
+ * dev: dist-world and node_modules), and the weights the package step saved (<resourcesPath>/models/page-ai, dev:
+ * resources/models/page-ai). Null when any of the three is missing: this copy cannot carry the AI.
+ */
+export function resolvePageAiAssets(env: { resourcesPath?: string; appPath: string }): PageAiAssets | null {
+  const { resourcesPath, appPath } = env
+  const first = (candidates: string[]): string => candidates.find((c) => existsSync(c)) ?? ''
+  const packaged = (...rel: string[]): string[] => (resourcesPath ? [join(resourcesPath, ...rel)] : [])
+  const dev = (...rel: string[]): string[] => devRoots(appPath).map((root) => join(root, ...rel))
+  const brainJs = first([...packaged('world-export', BRAIN_FILE), ...dev('dist-world', BRAIN_FILE)])
+  const wasm = first([...packaged('world-export', LLAMA_WASM_FILE), ...dev(...LLAMA_WASM_DEV_REL)])
+  const model = first([...packaged('models', PAGE_AI_MODEL.dir, PAGE_AI_MODEL.file), ...dev('resources', 'models', PAGE_AI_MODEL.dir, PAGE_AI_MODEL.file)])
+  return brainJs === '' || wasm === '' || model === '' ? null : { brainJs, wasm, model }
+}
+
 /** The share of described buildings and of described lines from which the smart Ask switch starts on (spec 5.2). */
 export const SMART_DEFAULT_SHARE = 0.8
 
@@ -98,7 +125,7 @@ export interface ExportProgress { step: ExportStep; done: number; total: number 
  * What to export. `title` is the project's name as the person sees it: the page title and header use it. `newName`
  * marks a `target` whose `.html` Termpolis added after the dialog (writeAtomically never replaces a file there).
  */
-export interface ExportRequest { doc: WorldDoc; ctx: SanitizeContext; title: string; smart: boolean; proposalId?: string; target: string; newName?: boolean; exportedOn: string }
+export interface ExportRequest { doc: WorldDoc; ctx: SanitizeContext; title: string; smart: boolean; proposalId?: string; target: string; newName?: boolean; exportedOn: string; pageAi?: boolean }
 
 /** The file operations the export uses: node:fs/promises fits. */
 export interface ExportFs {
@@ -119,6 +146,8 @@ export interface ExportDeps {
   fs: ExportFs
   signal: AbortSignal
   progress(p: ExportProgress): void
+  /** The on-page AI's files; null or absent when this copy does not carry them (a request for the AI then fails with AI_UNAVAILABLE). */
+  ai?: PageAiAssets | null
 }
 
 /** A failure's `error` is the sentence the person reads; `detail`, when there is one, is the validator's text, for
@@ -149,6 +178,13 @@ export const EMBED_CHUNK = 16
  */
 export const EXPORT_CSP = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'none'"
 
+/**
+ * The CSP of a page that carries the on-page AI: the one above with `blob:` added to script-src and nothing else. The
+ * AI's wasm runs in a classic Web Worker made from a blob URL (a page under file:// has no other origin to load one
+ * from); connect-src stays 'none', so the page still makes no request.
+ */
+export const EXPORT_CSP_AI = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; connect-src 'none'"
+
 /** The page's own CSS: only what holds until the runtime adds its stylesheet. */
 const PAGE_CSS = 'html,body{margin:0;height:100%;background:#010409;color:#d6f3ff}'
 
@@ -168,11 +204,21 @@ const BLOCK_TAG_BYTES = blockTag('vocab', '').length + 1
  * "</script" or "<!--".
  */
 export function exportPageHtml(parts: { title: string; blocks: { id: string; gz64: string }[]; runtimeJs: string }): string {
+  return exportPageLines({ ...parts, brainJs: undefined }).join('\n')
+}
+
+/**
+ * The page's lines, in the order exportPageHtml joins them. A page that carries the on-page AI (`brainJs`, the brain
+ * bundle) gets the CSP with `blob:` and one more classic script, before the runtime's, that defines the brain the runtime
+ * starts. The lines stay apart so a page of hundreds of megabytes is joined as bytes, never as one string.
+ */
+export function exportPageLines(parts: { title: string; blocks: { id: string; gz64: string }[]; runtimeJs: string; brainJs: string | undefined }): string[] {
   for (const b of parts.blocks) {
     if (!SAFE_ID.test(b.id)) throw new Error(`exportPageHtml: block id ${JSON.stringify(b.id)} is not plain letters and digits`)
     if (!BASE64.test(b.gz64)) throw new Error(`exportPageHtml: block ${b.id} is not base64`)
   }
   if (SCRIPT_BREAK.test(parts.runtimeJs)) throw new Error('exportPageHtml: the runtime holds "</script" or "<!--"')
+  if (parts.brainJs !== undefined && SCRIPT_BREAK.test(parts.brainJs)) throw new Error('exportPageHtml: the AI bundle holds "</script" or "<!--"')
   return [
     '<!doctype html>',
     '<html lang="en">',
@@ -180,16 +226,17 @@ export function exportPageHtml(parts: { title: string; blocks: { id: string; gz6
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width,initial-scale=1">',
     `<title>${escapeHtml(parts.title)} · Lumopolis</title>`,
-    `<meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}">`,
+    `<meta http-equiv="Content-Security-Policy" content="${parts.brainJs === undefined ? EXPORT_CSP : EXPORT_CSP_AI}">`,
     `<style>${PAGE_CSS}</style>`,
     '</head>',
     '<body>',
     ...parts.blocks.map((b) => blockTag(b.id, b.gz64)),
+    ...(parts.brainJs === undefined ? [] : [`<script>${parts.brainJs}</script>`]),
     `<script>${parts.runtimeJs}</script>`,
     '</body>',
     '</html>',
     '',
-  ].join('\n')
+  ]
 }
 
 /**
@@ -334,7 +381,7 @@ async function placeNew(fs: ExportFs, part: string, target: string): Promise<{ n
  * when the file is written, not when the dialog closed, and two saves of one name (or a file another program made
  * meanwhile) each keep their own file. A name placeNew hard-linked already holds the file, and only the .part goes.
  */
-async function writeAtomically(fs: ExportFs, part: string, target: string, data: string, signal?: AbortSignal, newName = false): Promise<ExportResult> {
+async function writeAtomically(fs: ExportFs, part: string, target: string, data: string | Uint8Array, signal?: AbortSignal, newName = false): Promise<ExportResult> {
   if (signal?.aborted) return { ok: false, error: CANCELLED, cancelled: true }
   let phase: 'write' | 'rename' = 'write'
   let path = target
@@ -360,7 +407,7 @@ async function writeAtomically(fs: ExportFs, part: string, target: string, data:
     if (claimed !== null) await removeQuietly(fs, claimed)
     return { ok: false, error: writeError(e, phase) }
   }
-  const bytes = await fs.stat(path).then((s) => s.size, () => Buffer.byteLength(data, 'utf8'))
+  const bytes = await fs.stat(path).then((s) => s.size, () => (typeof data === 'string' ? Buffer.byteLength(data, 'utf8') : data.byteLength))
   return { ok: true, path, bytes }
 }
 
@@ -402,6 +449,44 @@ async function smartFiles(fs: ExportFs, assets: ExportAssets, signal: AbortSigna
  * it. A smart export embeds the Ask entries in chunks of EMBED_CHUNK, checking the cancel between chunks.
  * A missing model returns `keywordOnly` and writes nothing; a cancel or a failed write leaves no partial file.
  */
+const NEWLINE = Buffer.from('\n')
+
+/** gzip level 1 for the model and the wasm: they hardly shrink further, and the export waits on it. */
+const gzFast = async (data: Uint8Array): Promise<string> => (await promisify(gzip)(data, { level: 1 })).toString('base64')
+
+/** The model's pieces and the wasm as page blocks, and the brain bundle's script; null when the cancel came first. */
+async function aiFiles(fs: ExportFs, ai: PageAiAssets, signal: AbortSignal): Promise<{ blocks: { id: string; gz64: string }[]; brainJs: string } | null> {
+  const unavailable: ExportResult = { ok: false, error: AI_UNAVAILABLE }
+  const [js, wasm, model] = await Promise.all([readOr(fs, ai.brainJs, unavailable), readOr(fs, ai.wasm, unavailable), readOr(fs, ai.model, unavailable)])
+  if (signal.aborted) return null
+  const pieces = splitModel(model)
+  const meta = await gz64(safeJson(brainMeta(PAGE_AI_MODEL.id, pieces.length, model.byteLength)))
+  const blocks = [{ id: BRAIN_META_ID, gz64: meta }]
+  // The cancel is checked after each piece: the wasm first, then the model's blocks.
+  for (const [id, bytes] of [[BRAIN_WASM_ID, wasm] as const, ...pieces.map((piece, i) => [brainBlockId(i), piece] as const)]) {
+    blocks.push({ id, gz64: await gzFast(bytes) })
+    if (signal.aborted) return null
+  }
+  return { blocks, brainJs: Buffer.from(js).toString('utf8') }
+}
+
+/** What the wasm gzips to, as a share (measured on wllama 4.1.0: 10.1 MB to about 3 MB), for the dialog's estimate. */
+const WASM_GZIP_SHARE = 0.32
+
+/**
+ * What the on-page AI adds to a page, from the sizes of its files: the weights in blocks, the wasm, the brain bundle and
+ * the block markup. Null when a file can't be measured (the AI is then not offered).
+ */
+export async function estimatePageAiBytes(fs: Pick<ExportFs, 'stat'>, ai: PageAiAssets): Promise<number | null> {
+  try {
+    const [js, wasm, model] = await Promise.all([fs.stat(ai.brainJs), fs.stat(ai.wasm), fs.stat(ai.model)])
+    const fixed = base64Length(Math.ceil(wasm.size * WASM_GZIP_SHARE)) + js.size + (chunkCount(model.size) + 3) * BLOCK_TAG_BYTES
+    return aiExtraBytes(model.size, PAGE_AI_MODEL, fixed)
+  } catch {
+    return null
+  }
+}
+
 export async function exportWorld(req: ExportRequest, deps: ExportDeps): Promise<ExportResult> {
   const { fs, signal, progress } = deps
   const part = partName(req.target)
@@ -412,11 +497,13 @@ export async function exportWorld(req: ExportRequest, deps: ExportDeps): Promise
   progress({ step: 'prepare', done: 0, total: 1 })
   const prepared = prepareWorld(req)
   if (!prepared.ok) return prepared
+  if (req.pageAi && !deps.ai) return { ok: false, error: AI_UNAVAILABLE }
   const doc = prepared.doc
   const meta = pageMeta(doc, { title: prepared.title, exportedOn: req.exportedOn, ...(prepared.proposalId !== undefined ? { proposalId: prepared.proposalId } : {}) })
   const entries = askEntries(doc)
   let runtimeJs: string
   let extra: { id: string; gz64: string }[] = []
+  let brainJs: string | undefined
   // The cancel is checked after each read and after the compression (the model alone is 37 MB).
   try {
     runtimeJs = Buffer.from(await readOr(fs, deps.assets.runtimeJs, { ok: false, error: NO_RUNTIME })).toString('utf8')
@@ -425,6 +512,12 @@ export async function exportWorld(req: ExportRequest, deps: ExportDeps): Promise
       const files = await smartFiles(fs, deps.assets, signal)
       if (files === null) return cancelled()
       extra = files
+    }
+    if (req.pageAi) {
+      const files = await aiFiles(fs, deps.ai as PageAiAssets, signal)
+      if (files === null) return cancelled()
+      extra = [...extra, ...files.blocks]
+      brainJs = files.brainJs
     }
   } catch (e) {
     // Anything but our own asset failure (a bad zip, an out-of-memory) is still an answer, never a thrown error.
@@ -456,13 +549,16 @@ export async function exportWorld(req: ExportRequest, deps: ExportDeps): Promise
   progress({ step: 'write', done: 0, total: 1 })
   const [world, metaGz, askGz] = await Promise.all([gz64(safeJson(doc)), gz64(safeJson(meta)), gz64(ask)])
   if (signal.aborted) return cancelled()
-  let html: string
+  let html: string | Uint8Array
   try {
-    html = exportPageHtml({
-      title: prepared.title,
-      blocks: [{ id: 'world', gz64: world }, { id: 'meta', gz64: metaGz }, { id: 'ask', gz64: askGz }, ...extra],
-      runtimeJs,
-    })
+    const blocks = [{ id: 'world', gz64: world }, { id: 'meta', gz64: metaGz }, { id: 'ask', gz64: askGz }, ...extra]
+    if (brainJs === undefined) html = exportPageHtml({ title: prepared.title, blocks, runtimeJs })
+    else {
+      // A page that carries the AI is hundreds of megabytes: joined as bytes (a string that long would not fit), and refused when a browser would not open it.
+      const lines = exportPageLines({ title: prepared.title, blocks, runtimeJs, brainJs })
+      if (!pageFits(lines.reduce((sum, l) => sum + Buffer.byteLength(l, 'utf8') + 1, 0))) return { ok: false, error: AI_TOO_BIG }
+      html = Buffer.concat(lines.flatMap((l, i) => (i === 0 ? [Buffer.from(l)] : [NEWLINE, Buffer.from(l)])))
+    }
   } catch {
     return { ok: false, error: NO_RUNTIME }
   }

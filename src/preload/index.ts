@@ -357,7 +357,8 @@ const api: TermpolisAPI = {
   worldBuildIt: (req: { key: string; root: string; agent: string; confirmNonEmpty?: boolean }) => ipcRenderer.invoke('world:build-it', req),
   // Lumopolis export: the renderer names the world (a folder or a design key); main loads, titles and saves it.
   worldExportInfo: (req: { root?: string; designKey?: string }) => ipcRenderer.invoke('world:export-info', req),
-  worldExport: (req: { exportId: string; root?: string; designKey?: string; smart: boolean; proposalId?: string }) => ipcRenderer.invoke('world:export', req),
+  worldExportAiInfo: () => ipcRenderer.invoke('world:export-ai-info'),
+  worldExport: (req: { exportId: string; root?: string; designKey?: string; smart: boolean; proposalId?: string; pageAi?: boolean }) => ipcRenderer.invoke('world:export', req),
   worldExportCancel: (exportId: string) => ipcRenderer.invoke('world:export-cancel', { exportId }),
   worldDocument: (req: { documentId?: string; root?: string; designKey?: string; title: string; picturePng?: string }) => ipcRenderer.invoke('world:document', req),
   worldDocumentCancel: (documentId: string) => ipcRenderer.invoke('world:document-cancel', { documentId }),

@@ -2,7 +2,7 @@
 // Checks dist-world after every pass of vite.world.config.ts (npm run build:world-viewer runs it last). The
 // website loads world-viewer.js and world-validate.js on their own, so each must be one self-contained file. It
 // fails when:
-//   - dist-world holds any .js file other than world-viewer.js, world-validate.js and world-export.js (a shared
+//   - dist-world holds any .js file other than world-viewer.js, world-validate.js, world-export.js and world-brain.js (a shared
 //     chunk, however it got there, at any depth);
 //   - world-viewer.js or world-validate.js is missing, has an import statement (`import x from`, `import {`,
 //     `import "x"`, `export ... from`) or an import( call, or names a font or asset by an http(s) URL (the
@@ -13,7 +13,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { assetProblems, MARKER } = require('./checkWorldExportBundle.cjs')
 
-const ALLOWED = ['world-viewer.js', 'world-validate.js', 'world-export.js']
+const ALLOWED = ['world-viewer.js', 'world-validate.js', 'world-export.js', 'world-brain.js']
 const STANDALONE = ['world-viewer.js', 'world-validate.js']
 const RULES = [
   // Rollup writes static imports and re-exports at the start of a line; "imports" in prose never is.

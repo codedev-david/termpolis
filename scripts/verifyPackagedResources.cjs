@@ -514,7 +514,46 @@ function verifyBrainBundled(appOutDir) {
   )
 }
 
+// The on-page AI an exported Lumopolis page can carry (package EXPORT-BRAIN): the brain bundle and the wasm beside the
+// export runtime, and the SmolLM2 weights the package step saved (scripts/download-embedding-model.sh). Checked with the
+// models: without them the export dialog says the AI is not part of this copy, and nothing else in the build says so.
+// The file name is PAGE_AI_MODEL.file in src/shared/world/ask/pageAiModel.ts (a test holds the two equal).
+const PAGE_AI_FILES = ['world-export/world-brain.js', 'world-export/wllama.wasm', 'models/page-ai/CREDITS.txt']
+const PAGE_AI_MODEL_REL = path.join('models', 'page-ai', 'smollm2-135m-instruct-q8_0.gguf')
+// The weights are about 145 MB; anything under this is a failed or partial download.
+const PAGE_AI_MODEL_MIN_BYTES = 50_000_000
+
+/**
+ * Verify the on-page AI made it into the packaged output: the brain bundle, the wasm, the credits and the weights.
+ * `appOutDir` is an electron-builder unpacked dir.
+ */
+function verifyPageAiBundled(appOutDir) {
+  const resourcesDir = [
+    path.join(appOutDir, 'resources'),
+    ...safeListDir(appOutDir)
+      .filter((n) => n.endsWith('.app'))
+      .map((n) => path.join(appOutDir, n, 'Contents', 'Resources')),
+  ].find((d) => fs.existsSync(d))
+  if (!resourcesDir) {
+    throw new Error(`[verifyPackagedResources] no resources dir under ${appOutDir}`)
+  }
+  for (const rel of [...PAGE_AI_FILES, PAGE_AI_MODEL_REL]) {
+    const full = path.join(resourcesDir, rel)
+    if (!fs.existsSync(full) || fs.statSync(full).size === 0) {
+      throw new Error(`[verifyPackagedResources] FATAL: bundled on-page AI file missing/empty: ${full}`)
+    }
+  }
+  const modelSize = fs.statSync(path.join(resourcesDir, PAGE_AI_MODEL_REL)).size
+  if (modelSize < PAGE_AI_MODEL_MIN_BYTES) {
+    throw new Error(`[verifyPackagedResources] on-page AI model is only ${modelSize} bytes (download failed?)`)
+  }
+  console.log(`[verifyPackagedResources] OK: on-page AI (${(modelSize / 1e6).toFixed(1)} MB) bundled`)
+}
+
 module.exports = {
+  PAGE_AI_FILES,
+  PAGE_AI_MODEL_REL,
+  verifyPageAiBundled,
   REQUIRED_RESOURCE_FILES,
   VOICE_FILES,
   verifyVoiceBundled,
@@ -535,6 +574,7 @@ if (require.main === module) {
     if (process.argv[2] === '--model') {
       verifyEmbeddingModelBundled(process.argv[3])
       verifyVoiceBundled(process.argv[3])
+      verifyPageAiBundled(process.argv[3])
     } else if (process.argv[2] === '--brain') {
       verifyBrainBundled(process.argv[3])
     } else if (process.argv[2] === '--launch-splash') {

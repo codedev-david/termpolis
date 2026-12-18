@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, cleanup } from '@testing-library/react'
-import type { WorldExportInfo, WorldExportProgressEvent } from '../../../src/shared/world/types'
+import type { WorldExportAiInfo, WorldExportInfo, WorldExportProgressEvent } from '../../../src/shared/world/types'
 import { NO_MODEL } from '../../../src/shared/world/exportMeta'
+import { AI_OPTION_HINT, AI_OPTION_LABEL } from '../../../src/shared/world/ask/pageAiCopy'
 import { ExportDialog, ExportToast } from '../../../src/renderer/src/components/World/ExportDialog'
 import { formatMb, savedAtText } from '../../../src/renderer/src/components/World/exportFormat'
 import { UI_FAILED } from '../../../src/renderer/src/components/World/worldTargets'
@@ -608,5 +609,102 @@ describe('ExportToast', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
     await settle()
     expect(screen.getByRole('alert')).toHaveTextContent(UI_FAILED)
+  })
+})
+
+describe('Include on-page AI', () => {
+  const AI_LINE = 'Adds about 195 MB. The page answers in 10 to 30 seconds.'
+  const aiInfo = (over: Partial<WorldExportAiInfo> = {}): Res<WorldExportAiInfo> => ok({ available: true, extraBytes: 195 * MB, line: AI_LINE, ...over })
+  const aiBox = () => screen.getByLabelText(/^Include on-page AI/) as HTMLInputElement
+  const size = () => screen.getByTestId('world-export-size').textContent
+
+  it('is off to begin with, and says the size and the answer time before the person chooses', async () => {
+    bridge({ worldExportAiInfo: vi.fn(async () => aiInfo()) })
+    await mount()
+    expect(aiBox().checked).toBe(false)
+    expect(aiBox().disabled).toBe(false)
+    expect(screen.getByTestId('world-export-ai-line')).toHaveTextContent(AI_LINE)
+    expect(aiBox().checked).toBe(false)
+    expect(screen.getByTestId('world-export-ai').textContent).toContain(AI_OPTION_LABEL)
+    expect(screen.getByTestId('world-export-ai').querySelector('label')?.getAttribute('title')).toBe(AI_OPTION_HINT)
+    expect(size()).toBe(`About ${formatMb(37 * MB)} MB`)
+  })
+
+  it('adds the AI to the size when chosen, takes it away when not, and sends the choice with the export', async () => {
+    const b = bridge({ worldExportAiInfo: vi.fn(async () => aiInfo()) })
+    await mount()
+    fireEvent.click(aiBox())
+    expect(aiBox().checked).toBe(true)
+    expect(size()).toBe(`About ${formatMb(37 * MB + 195 * MB)} MB`)
+    fireEvent.click(smart())
+    expect(size()).toBe(`About ${formatMb(1.1 * MB + 195 * MB)} MB`)
+    fireEvent.click(exportBtn())
+    await settle()
+    expect(b.api.worldExport).toHaveBeenCalledWith(expect.objectContaining({ pageAi: true, smart: false }))
+    expect(aiBox().disabled).toBe(true)
+  })
+
+  it('asks for no AI when it was not chosen', async () => {
+    const b = bridge({ worldExportAiInfo: vi.fn(async () => aiInfo()) })
+    await mount()
+    fireEvent.click(exportBtn())
+    await settle()
+    expect(b.api.worldExport.mock.calls[0][0]).not.toHaveProperty('pageAi')
+  })
+
+  it('says it is not part of this copy, and cannot be chosen', async () => {
+    bridge({ worldExportAiInfo: vi.fn(async () => aiInfo({ available: false, extraBytes: 0, line: "The on-page AI isn't part of this copy of Lumopolis." })) })
+    await mount()
+    expect(aiBox().disabled).toBe(true)
+    expect(screen.getByTestId('world-export-ai-line')).toHaveTextContent("isn't part of this copy")
+    fireEvent.click(aiBox())
+    expect(aiBox().checked).toBe(false)
+  })
+
+  it('says the page would be too big when the AI plus smart Ask would not open, and sends no AI', async () => {
+    const b = bridge({ worldExportAiInfo: vi.fn(async () => aiInfo({ extraBytes: 450 * MB, line: 'Adds about 450 MB. The page answers in 10 to 30 seconds.' })) })
+    await mount()
+    // Smart Ask starts on for this world: 37 MB and 450 MB are more than a browser opens.
+    expect(screen.getByTestId('world-export-ai-line')).toHaveTextContent('too big')
+    expect(aiBox().disabled).toBe(true)
+    fireEvent.click(smart())
+    expect(aiBox().disabled).toBe(false)
+    fireEvent.click(aiBox())
+    expect(aiBox().checked).toBe(true)
+    fireEvent.click(smart())
+    expect(aiBox().checked).toBe(false)
+    expect(aiBox().disabled).toBe(true)
+    expect(size()).toBe(`About ${formatMb(37 * MB)} MB`)
+    fireEvent.click(exportBtn())
+    await settle()
+    expect(b.api.worldExport.mock.calls[0][0]).not.toHaveProperty('pageAi')
+  })
+
+  it('ignores an answer about a world the dialog has moved on from', async () => {
+    const late = deferred<Res<WorldExportAiInfo>>()
+    const lateFail = deferred<Res<WorldExportAiInfo>>()
+    const calls = [late, lateFail]
+    bridge({ worldExportAiInfo: vi.fn(() => (calls.shift() ?? { promise: Promise.resolve(aiInfo()) }).promise) })
+    const m = await mount({ root: '/a' })
+    await m.update({ root: '/b' })
+    await m.update({ root: '/c' })
+    late.resolve(aiInfo({ line: 'old' }))
+    lateFail.reject(new Error('old'))
+    await settle()
+    expect(screen.getByTestId('world-export-ai-line')).toHaveTextContent(AI_LINE)
+  })
+
+  it('leaves the option out when main cannot say, whether it answers with a failure or not at all', async () => {
+    bridge({ worldExportAiInfo: vi.fn(async () => fail('no')) })
+    await mount()
+    expect(screen.queryByTestId('world-export-ai')).toBeNull()
+    cleanup()
+    bridge()
+    await mount()
+    expect(screen.queryByTestId('world-export-ai')).toBeNull()
+    cleanup()
+    bridge({ worldExportAiInfo: vi.fn(async () => { throw new Error('gone') }) })
+    await mount()
+    expect(screen.queryByTestId('world-export-ai')).toBeNull()
   })
 })

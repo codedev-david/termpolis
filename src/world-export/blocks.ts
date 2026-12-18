@@ -34,16 +34,48 @@ async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> 
 
 const ignore = (): void => undefined
 
+/** gzip bytes to the bytes they hold. A stream that is not valid gzip rejects. */
+async function gunzip(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  const gz = new DecompressionStream('gzip')
+  const writer = gz.writable.getWriter()
+  // Not awaited: the writer waits for the reader below, and a broken block rejects that read instead.
+  writer.write(bytes).catch(ignore)
+  writer.close().catch(ignore)
+  return readAll(gz.readable)
+}
+
 /** The bytes of block `id`, or null when the page has no such block. A block that is not valid gzip rejects. */
 export async function readBlock(id: string): Promise<Uint8Array | null> {
   const el = document.getElementById(id)
   if (!el || el.getAttribute('data-enc') !== 'gz64') return null
-  const gz = new DecompressionStream('gzip')
-  const writer = gz.writable.getWriter()
-  // Not awaited: the writer waits for the reader below, and a broken block rejects that read instead.
-  writer.write(fromBase64(String(el.textContent))).catch(ignore)
-  writer.close().catch(ignore)
-  return readAll(gz.readable)
+  return gunzip(fromBase64(String(el.textContent)))
+}
+
+/** Characters of base64 decoded between two yields: 4 MB of text, a few milliseconds of work. */
+export const SLICE_CHARS = 4 * 1024 * 1024
+const nextTask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+/**
+ * Like readBlock, for a block of tens of megabytes (the on-page AI's weights): the base64 is decoded in slices with a
+ * yield between them, so the 3D view keeps drawing, and the block's text is dropped from the page once it is read, so
+ * the page does not keep both the text and the bytes. The block must be plain base64 with no white space (the export
+ * writes it so). Null when the page has no such block.
+ */
+export async function readBlockSliced(id: string): Promise<Uint8Array | null> {
+  const el = document.getElementById(id)
+  if (!el || el.getAttribute('data-enc') !== 'gz64') return null
+  const text = String(el.textContent)
+  const pad = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0
+  const out = new Uint8Array((text.length / 4) * 3 - pad)
+  let at = 0
+  for (let i = 0; i < text.length; i += SLICE_CHARS) {
+    const bin = atob(text.slice(i, i + SLICE_CHARS))
+    for (let j = 0; j < bin.length; j++) out[at + j] = bin.charCodeAt(j)
+    at += bin.length
+    if (i + SLICE_CHARS < text.length) await nextTask()
+  }
+  el.textContent = ''
+  return gunzip(out)
 }
 
 /** Block `id` parsed as UTF-8 JSON, or null when the page has no such block. */

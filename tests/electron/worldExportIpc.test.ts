@@ -159,7 +159,7 @@ describe('defaultSaveName', () => {
 describe('registerWorldExportIpc', () => {
   it('registers the export, cancel, document, show and open channels', () => {
     const { handlers } = setup()
-    expect([...handlers.keys()].sort()).toEqual(['world:document', 'world:document-cancel', 'world:export', 'world:export-cancel', 'world:export-info', 'world:open-file', 'world:show-file'])
+    expect([...handlers.keys()].sort()).toEqual(['world:document', 'world:document-cancel', 'world:export', 'world:export-ai-info', 'world:export-cancel', 'world:export-info', 'world:open-file', 'world:show-file'])
   })
 })
 
@@ -833,5 +833,65 @@ describe('defaults', () => {
     const day = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
     expect(JSON.parse(gunzipSync(Buffer.from(meta[1], 'base64')).toString('utf8')).exportedOn).toBe(day)
     expect(await call('world:open-file', { path: here })).toEqual(ok(true))
+  })
+})
+
+describe('Include on-page AI', () => {
+  const AI = { brainJs: 'R:/world-brain.js', wasm: 'R:/wllama.wasm', model: 'R:/page-ai/model.gguf' }
+  const withFiles = () => {
+    const mem = memFs()
+    const files = new Map<string, Uint8Array>([[AI.brainJs, Buffer.from('(function(){})()')], [AI.wasm, Buffer.alloc(3000)], [AI.model, Buffer.alloc(2000)], ['R:/world-export.js', Buffer.from('(function(){})()')]])
+    const fs: ExportFs = { ...mem.fs, readFile: async (p: string) => files.get(p) ?? mem.fs.readFile(p), stat: async (p: string) => ({ size: files.get(p)?.byteLength ?? 1 }) }
+    return { ...mem, fs }
+  }
+
+  it('tells the dialog what the AI adds and how long an answer takes, in the same words the dialog shows', async () => {
+    const { call } = setup({ mem: withFiles(), pageAi: () => AI })
+    const res = await call('world:export-ai-info')
+    expect(res.success).toBe(true)
+    expect(res.data.available).toBe(true)
+    expect(res.data.extraBytes).toBeGreaterThan(0)
+    expect(res.data.line).toMatch(/^Adds about \d+ MB\. The page answers in \d+ to \d+ seconds\.$/)
+  })
+
+  it('says the AI is not part of this copy when its files are not there, or cannot be measured', async () => {
+    for (const over of [{}, { pageAi: () => null }, { pageAi: () => AI, fs: { ...memFs().fs, stat: async () => { throw new Error('gone') } } }]) {
+      const { call } = setup(over)
+      const res = await call('world:export-ai-info')
+      expect(res.data).toMatchObject({ available: false, extraBytes: 0 })
+      expect(res.data.line).toContain('on-page AI')
+    }
+  })
+
+  it('answers a failed read as a sentence', async () => {
+    const { call } = setup({ pageAi: () => { throw new Error('boom') } })
+    expect((await call('world:export-ai-info')).success).toBe(false)
+  })
+
+  it('exports with the AI when asked, and the page carries it', async () => {
+    const mem = withFiles()
+    const { call } = setup({ mem, pageAi: () => AI, assets: vi.fn(() => ({ assets: { ...ASSETS, runtimeJs: 'R:/world-export.js' } })) })
+    const res = await call('world:export', { exportId: 'a1', root: ROOT, smart: false, pageAi: true })
+    expect(res.success).toBe(true)
+    const html = Buffer.from([...mem.written.values()].pop() as string).toString('utf8')
+    expect(html).toContain('id="brain0"')
+    expect(html).toContain("script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:")
+  })
+
+  it('exports as before without it, and with pageAi false', async () => {
+    for (const args of [{}, { pageAi: false }]) {
+      const mem = withFiles()
+      const { call } = setup({ mem, pageAi: () => AI, assets: vi.fn(() => ({ assets: { ...ASSETS, runtimeJs: 'R:/world-export.js' } })) })
+      expect((await call('world:export', { exportId: 'a1', root: ROOT, smart: false, ...args })).success).toBe(true)
+      expect([...mem.written.values()].pop()).not.toContain('brain0')
+    }
+  })
+
+  it('refuses a pageAi that is not true or false, and says so when this copy has no AI', async () => {
+    const { call } = setup()
+    expect((await call('world:export', { exportId: 'a1', root: ROOT, smart: false, pageAi: 'yes' })).success).toBe(false)
+    const none = await call('world:export', { exportId: 'a2', root: ROOT, smart: false, pageAi: true })
+    expect(none.success).toBe(false)
+    expect(none.error).toContain('on-page AI')
   })
 })

@@ -238,6 +238,8 @@ export interface WorldExportInfo {
   smartAvailable: boolean
   proposals: Array<{ id: string; title: string }>
 }
+/** What "Include on-page AI" adds to an export, for the dialog: whether this copy has it, the bytes and the sentence that says size and time. */
+export interface WorldExportAiInfo { available: boolean; extraBytes: number; line: string }
 /** A saved file: where, and how big. */
 export interface WorldSavedFile { path: string; bytes: number }
 /** The person closed the save dialog, or cancelled the export: nothing was written. */

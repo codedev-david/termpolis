@@ -3,6 +3,8 @@
 // background and, once ready, ranks by meaning fused with the keywords. It never writes an answer of its own.
 // Every result is built from the index's data with textContent, never from HTML.
 import { bm25Scores, cosineScores, nameFit, rankAsk, tokenize, type AskEntry, type AskHit, type AskKind, type Bm25, type PackedVectors } from '../shared/world/askIndex'
+import { PAGE_AI_MODEL } from '../shared/world/ask/pageAiModel'
+import type { PageAi } from './pageAi'
 import type { SmartAsk } from './smartAsk'
 
 export type AskState = 'keyword' | 'loading' | 'smart' | 'failed'
@@ -16,6 +18,8 @@ export interface AskBoxDeps {
   smart: Promise<SmartAsk> | null
   /** A result was chosen: its id and kind (a tour's id may equal a part's, so the kind says which). */
   onPick(id: string, kind: AskKind): void
+  /** The on-page AI, when the page carries it: it words a short answer above the results. Omitted or null: nothing changes. */
+  ai?: PageAi | null
 }
 
 export interface AskBox {
@@ -42,6 +46,14 @@ export const ASK_LOADING = 'Smart Ask is getting ready… keyword search works n
 export const ASK_FAILED = "Smart Ask couldn't start in this browser; using keyword search."
 export const ASK_CAPTION = "Offline search: finds the parts that match; it doesn't write new answers."
 export const ASK_NONE = 'No matching parts'
+export const AI_LOADING = 'On-page AI is loading… search works now.'
+export const AI_READY = 'On-page AI is ready.'
+export const AI_FAILED = "On-page AI couldn't start in this browser; answers come from search."
+export const AI_STOPPED = 'On-page AI is stopped; answers come from search.'
+export const AI_STOP = 'Stop'
+export const AI_STOP_LABEL = 'Stop the on-page AI'
+export const AI_WRITING = 'Writing an answer…'
+export const AI_CAPTION = 'Offline. Search finds the parts that match; the on-page AI words a short answer from them, and the parts it used are listed.'
 /** The button a folded answer leaves under the question. */
 export const showAnswers = (n: number): string => `Show ${n} ${n === 1 ? 'answer' : 'answers'}`
 export const KIND_WORD: Record<AskKind, string> = { building: 'building', line: 'line', external: 'outside system', term: 'term', tour: 'tour' }
@@ -84,7 +96,21 @@ export function mountAskBox(host: HTMLElement, deps: AskBoxDeps): AskBox {
   const none = el('p', 'wx-ask-none', ASK_NONE)
   none.hidden = true
   const caption = el('p', 'wx-ask-caption', ASK_CAPTION)
-  box.append(form, status, more, results, none, caption)
+  const ai = deps.ai ?? null
+  const aiRow = el('div', 'wx-ask-ai')
+  const aiState = el('span', 'wx-ask-ai-state')
+  aiState.setAttribute('role', 'status')
+  const aiStop = el('button', 'wx-ask-ai-stop', AI_STOP)
+  aiStop.type = 'button'
+  aiStop.setAttribute('aria-label', AI_STOP_LABEL)
+  aiRow.append(aiState, aiStop)
+  const answer = el('p', 'wx-ask-answer')
+  answer.setAttribute('aria-live', 'polite')
+  answer.hidden = true
+  box.append(form, status)
+  if (ai) box.append(aiRow)
+  box.append(more, answer, results, none, caption)
+  if (ai) for (const line of PAGE_AI_MODEL.credits) box.append(el('p', 'wx-ask-credit', line))
   host.appendChild(box)
 
   /** Folded (fold): the answer is hidden under the question, and the button says how many results it holds. */
@@ -144,15 +170,64 @@ export function mountAskBox(host: HTMLElement, deps: AskBoxDeps): AskBox {
     }
   }
 
+  /** The question the AI has not answered yet because it was still loading (or null): asked again when it is ready. */
+  let waiting: { n: number; q: string; hits: AskHit[] } | null = null
+
+  const showAnswer = (text: string, cites: Array<{ id: string; kind: AskKind; name: string }>): void => {
+    answer.textContent = ''
+    answer.append(text)
+    for (const c of cites) {
+      const chip = el('button', 'wx-ask-cite', c.name)
+      chip.type = 'button'
+      chip.setAttribute('data-id', c.id)
+      chip.addEventListener('click', () => deps.onPick(c.id, c.kind))
+      answer.appendChild(chip)
+    }
+    answer.hidden = false
+  }
+  /** The AI's answer for this question, when it is ready; the search results stay as they are whatever happens. */
+  const phrase = async (n: number, q: string, hits: AskHit[]): Promise<void> => {
+    if (!ai || hits.length === 0) return
+    if (ai.state() === 'loading') { waiting = { n, q, hits }; return }
+    if (ai.state() !== 'ready') return
+    showAnswer(AI_WRITING, [])
+    const got = await ai.phrase(q, hits, deps.entries)
+    if (n !== asked) return
+    if (got === null) answer.hidden = true
+    else showAnswer(got.answer.replace(/\s*\[E\d+\]/g, ''), got.cites)
+  }
+  const showAi = (): void => {
+    const s = (ai as PageAi).state()
+    aiState.textContent = s === 'loading' ? AI_LOADING : s === 'ready' ? AI_READY : s === 'failed' ? AI_FAILED : AI_STOPPED
+    aiStop.hidden = s !== 'loading' && s !== 'ready'
+    caption.textContent = s === 'loading' || s === 'ready' ? AI_CAPTION : ASK_CAPTION
+    box.setAttribute('data-ai', s)
+    if (s !== 'ready' && s !== 'loading') answer.hidden = true
+    if (s === 'ready' && waiting && waiting.n === asked) {
+      const w = waiting
+      waiting = null
+      void phrase(w.n, w.q, w.hits)
+    }
+  }
+  if (ai) {
+    showAi()
+    ai.onState(showAi)
+    aiStop.addEventListener('click', () => ai.stop())
+  }
+
   const ask = async (q: string): Promise<void> => {
     const n = ++asked
+    waiting = null
+    answer.hidden = true
     // Nothing to search for (empty, punctuation, only common words) and no part named so: no ranking runs at all.
     const named = nameFit(deps.entries, q)
     if (tokenize(q).length === 0 && !named.some((x) => x > 0)) { show([]); return }
     const keyword = bm25Scores(deps.bm25, q)
     const smartScores = await meaning(q)
     if (n !== asked) return
-    show(rankAsk(deps.entries, smartScores ? { smart: smartScores, keyword, named } : { keyword, named }))
+    const hits = rankAsk(deps.entries, smartScores ? { smart: smartScores, keyword, named } : { keyword, named })
+    show(hits)
+    void phrase(n, q, hits)
   }
   form.addEventListener('submit', (e) => {
     e.preventDefault()

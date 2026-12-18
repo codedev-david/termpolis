@@ -384,7 +384,7 @@ import { watchScreenLock } from './screenLock'
 import { createCloneHostGuard, dialogConfirm, guardSource } from './world/cloneHostGuard'
 import { promises as dnsPromises } from 'node:dns'
 import { registerWorldExportIpc } from './world/exportIpc'
-import { resolveExportAssets } from './world/export'
+import { resolveExportAssets, resolvePageAiAssets } from './world/export'
 import { lumopolisNonce, registerLumopolisIpc } from './world/lumopolisOpen'
 import { createAskRunner, citedLabels } from './world/askRunner'
 import { summarize as summarizeAsk } from './world/askContext'
@@ -3418,6 +3418,7 @@ registerWorldExportIpc(ipcMain, {
   homeDir: homedir(),
   userDataDir: worldUserData,
   assets: () => resolveExportAssets({ resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
+  pageAi: () => resolvePageAiAssets({ resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
   embed: (texts) => embedBatch(texts),
   fs: fsPromises,
   send: (channel, payload) => {

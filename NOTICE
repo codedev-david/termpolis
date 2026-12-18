@@ -28,6 +28,14 @@ Third-party material shipped inside Termpolis for the natural voice ("Speak answ
   - The CMU Pronouncing Dictionary (https://github.com/cmusphinx/cmudict), Carnegie Mellon University.
     Its licence text ships beside the voice (resources/models/piper-libritts-high/cmudict.LICENSE).
 
+Third-party material an exported Lumopolis page can carry when you choose "Include on-page AI":
+
+  - SmolLM2-135M-Instruct (https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) by Hugging Face,
+    Apache-2.0 licence (https://www.apache.org/licenses/LICENSE-2.0). The weights are saved when Termpolis is
+    packaged (resources/models/page-ai/, with CREDITS.txt beside them), never downloaded when you use it.
+  - wllama (https://github.com/ngxson/wllama) by Xuan Son Nguyen, MIT licence: the WebAssembly runtime inlined in the page.
+  - llama.cpp (https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors, MIT licence, which wllama is built from.
+
 Third-party software included in Termpolis (hand control, Lumopolis):
 
   MediaPipe Tasks Vision (@mediapipe/tasks-vision) and the MediaPipe

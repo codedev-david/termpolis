@@ -2,7 +2,6 @@
 // label in the facts it was given; the answer may name no part, file or number the facts and the question do not
 // contain; it must be short and plain text. Any failure is a reason string, and the caller says the extractive
 // answer instead, so a wrong phrasing never reaches the person. Pure and ES2020.
-import type { WorldDoc } from '../world/types'
 import { BRAIN_MAX_WORDS } from './config'
 import type { PromptFact } from './prompt'
 
@@ -10,11 +9,18 @@ export type RejectReason = 'malformed' | 'no-cite' | 'bad-cite' | 'too-long' | '
 
 export type Verdict = { ok: true; answer: string; cites: string[] } | { ok: false; reason: RejectReason }
 
+/** The part names the validator reads. */
+export interface NamedParts {
+  buildings: Array<{ name: string }>
+  externals: Array<{ name: string }>
+  districts: Array<{ name: string }>
+}
+
 export interface ValidateContext {
   question: string
   facts: PromptFact[]
-  /** Every part of the world: its name must not appear in the answer unless the facts or question say it. */
-  doc: WorldDoc
+  /** Every part of the world: its name must not appear in the answer unless the facts or question say it. Only the names are read (a WorldDoc fits; so does the exported page's list of names, which has no document). */
+  doc: NamedParts
 }
 
 const MIN_WORDS = 3

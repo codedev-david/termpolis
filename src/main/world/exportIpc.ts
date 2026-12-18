@@ -27,10 +27,12 @@ import { err, ok } from '../ipcResult'
 import type { SanitizeContext } from '../../shared/world/exportSanitize'
 import type { WorldDoc, WorldEntry } from '../../shared/world/types'
 import { worldTitle } from '../../shared/world/worldTitle'
+import { AI_UNAVAILABLE, aiDialogLine } from '../../shared/world/ask/pageAiCopy'
+import { PAGE_AI_MODEL } from '../../shared/world/ask/pageAiModel'
 import { DESIGN_KEY_RE, DESIGN_NOT_FOUND } from './designer'
 import {
-  describedShare, estimateExportBytes, exportWorld, NO_MODEL, NO_RUNTIME, NOT_EXPORTABLE, writeDocument,
-  type ExportAssets, type ExportFs, type ExportProgress, type ExportResult,
+  describedShare, estimateExportBytes, estimatePageAiBytes, exportWorld, NO_MODEL, NO_RUNTIME, NOT_EXPORTABLE, writeDocument,
+  type ExportAssets, type ExportFs, type ExportProgress, type ExportResult, type PageAiAssets,
 } from './export'
 
 export { NOT_EXPORTABLE }
@@ -57,6 +59,8 @@ export interface WorldExportDeps {
   /** The embedder (localEmbedder's embedBatch). */
   embed(texts: string[]): Promise<(number[] | null)[]>
   fs: ExportFs
+  /** The files of the on-page AI (resolvePageAiAssets), or null when this copy does not carry them; absent means the same. */
+  pageAi?(): PageAiAssets | null
   /** Sends to the window; it may be gone, so a throw here is caught and the export goes on. */
   send(channel: string, payload: unknown): void
   showItemInFolder(path: string): void
@@ -87,6 +91,7 @@ const ID_REQUIRED = 'exportId required'
 const DOCUMENT_ID_REQUIRED = 'documentId required'
 const DOCUMENT_ID_SHORT = 'documentId must be a short string'
 const SMART_REQUIRED = 'smart must be true or false'
+const PAGE_AI_REQUIRED = 'pageAi must be true or false'
 const PROPOSAL_REQUIRED = 'proposalId must be a short string'
 const TITLE_REQUIRED = 'title must be a string (up to 200 characters)'
 const PICTURE_REQUIRED = 'picturePng must be a PNG data URL'
@@ -243,12 +248,25 @@ export function registerWorldExportIpc(ipc: WorldIpcMain, deps: WorldExportDeps)
     }
   })
 
+  // What "Include on-page AI" adds, for the dialog: whether this copy has the AI, how much it adds and the sentence for it.
+  ipc.handle('world:export-ai-info', async () => {
+    try {
+      const files = deps.pageAi?.()
+      const bytes = files ? await estimatePageAiBytes(deps.fs, files) : null
+      return ok(bytes === null ? { available: false, extraBytes: 0, line: AI_UNAVAILABLE } : { available: true, extraBytes: bytes, line: aiDialogLine(bytes, PAGE_AI_MODEL) })
+    } catch {
+      return err(READ_FAILED)
+    }
+  })
+
   ipc.handle('world:export', async (_event: unknown, args?: unknown) => {
     const exportId = field(args, 'exportId')
     const smart = field(args, 'smart')
     const proposalId = field(args, 'proposalId')
     if (!shortString(exportId, MAX_ID)) return err(ID_REQUIRED)
     if (typeof smart !== 'boolean') return err(SMART_REQUIRED)
+    const pageAi = field(args, 'pageAi')
+    if (pageAi !== undefined && typeof pageAi !== 'boolean') return err(PAGE_AI_REQUIRED)
     if (proposalId !== undefined && !shortString(proposalId, MAX_ID)) return err(PROPOSAL_REQUIRED)
     if (running.has(exportId)) return err(ALREADY_RUNNING)
     // Reserved before the first await, so a cancel sent right after the request finds it.
@@ -261,13 +279,15 @@ export function registerWorldExportIpc(ipc: WorldIpcMain, deps: WorldExportDeps)
       const found = deps.assets()
       if (!('assets' in found)) return err(NO_RUNTIME)
       if (smart && 'missing' in found) return keywordOnly(NO_MODEL)
+      const ai = pageAi === true ? (deps.pageAi?.() ?? null) : null
+      if (pageAi === true && ai === null) return err(AI_UNAVAILABLE)
       // A cancel while the world loaded never opens the dialog; one while the dialog was open reads and writes nothing.
       if (controller.signal.aborted) return ok({ cancelled: true })
       const picked = await pickTarget(defaultSaveName(world.title, 'world'))
       if (picked === null || controller.signal.aborted) return ok({ cancelled: true })
       const result = await exportWorld(
-        { doc: world.doc, ctx: world.ctx, title: world.title, smart, ...(proposalId !== undefined ? { proposalId } : {}), ...picked, exportedOn: localDay(now()) },
-        { assets: found.assets, embed: deps.embed, fs: deps.fs, signal: controller.signal, progress: (p) => progress(exportId, p) },
+        { doc: world.doc, ctx: world.ctx, title: world.title, smart, ...(proposalId !== undefined ? { proposalId } : {}), ...(ai !== null ? { pageAi: true } : {}), ...picked, exportedOn: localDay(now()) },
+        { assets: found.assets, embed: deps.embed, fs: deps.fs, signal: controller.signal, progress: (p) => progress(exportId, p), ai },
       )
       if (result.ok) return saved(result.path, result.bytes)
       if (result.cancelled) return ok({ cancelled: true })

@@ -46,6 +46,8 @@ test-results/
 resources/models/bge-small-en-v1.5/
 resources/models/ms-marco-MiniLM-L-6-v2/
 resources/models/piper-libritts-high/
+# On-page AI weights (downloaded at build time, ~145MB: never commit)
+resources/models/page-ai/
 
 # Bundled voice model + ORT wasm (downloaded/copied at build time, ~116MB — not committed)
 resources/models/whisper-base/

@@ -5,7 +5,9 @@
 // the pane shows ExportToast in its notice slot.
 import { useEffect, useRef, useState } from 'react'
 import type { MutableRefObject } from 'react'
-import type { WorldExportInfo, WorldExportProgressEvent, WorldSavedFile } from '../../../../shared/world/types'
+import type { WorldExportAiInfo, WorldExportInfo, WorldExportProgressEvent, WorldSavedFile } from '../../../../shared/world/types'
+import { MAX_AI_PAGE_BYTES } from '../../../../shared/world/ask/pageAiBlocks'
+import { AI_OPTION_HINT, AI_OPTION_LABEL, AI_TOO_BIG } from '../../../../shared/world/ask/pageAiCopy'
 import { NO_MODEL } from '../../../../shared/world/exportMeta'
 import { btnCls, dialogCls, fieldCls, primaryCls, UI_FAILED } from './worldTargets'
 import { fileNameOf, formatMb, savedAtText } from './exportFormat'
@@ -54,6 +56,9 @@ export function ExportDialog({ root, designKey, mapRun, describeOn, onSaved, onC
   const zoom = useUiZoom()
   const [info, setInfo] = useState<WorldExportInfo | null>(null)
   const [smart, setSmart] = useState(false)
+  /** "Include on-page AI": off until the person turns it on. `aiInfo` is what main says it adds; null until it answers. */
+  const [pageAi, setPageAi] = useState(false)
+  const [aiInfo, setAiInfo] = useState<WorldExportAiInfo | null>(null)
   const [keywordOnly, setKeywordOnly] = useState<string | null>(null)
   const [scope, setScope] = useState<'whole' | 'proposal'>('whole')
   const [pick, setPick] = useState('')
@@ -100,6 +105,11 @@ export function ExportDialog({ root, designKey, mapRun, describeOn, onSaved, onC
       // Asked again for the world it shows, a failure keeps what it shows: the export still works from the saved map.
       if (seq === infoSeq.current && shownFor.current !== world) setError(sentence)
     }
+    // Asked once per world with the rest; an answer that never comes (or an older main) leaves the option out.
+    Promise.resolve().then(() => window.termpolis.worldExportAiInfo()).then(
+      (res) => { if (seq === infoSeq.current) setAiInfo(res.success ? res.data : null) },
+      () => { if (seq === infoSeq.current) setAiInfo(null) },
+    )
     window.termpolis.worldExportInfo({ root, designKey }).then(
       (res) => {
         if (seq !== infoSeq.current) return
@@ -136,13 +146,14 @@ export function ExportDialog({ root, designKey, mapRun, describeOn, onSaved, onC
   const start = (): void => {
     const id = crypto.randomUUID()
     const useSmart = smart
+    const useAi = aiOn
     runRef.current = id
     setRun({ smart: useSmart })
     setProg(null)
     setIndexTotal(null)
     setError(null)
     const proposalId = scope === 'proposal' ? pick : undefined
-    window.termpolis.worldExport({ exportId: id, root, designKey, smart: useSmart, proposalId }).then(
+    window.termpolis.worldExport({ exportId: id, root, designKey, smart: useSmart, proposalId, ...(useAi ? { pageAi: true } : {}) }).then(
       (res) => {
         const mine = runRef.current === id
         if (res.success && 'path' in res.data) {
@@ -169,6 +180,11 @@ export function ExportDialog({ root, designKey, mapRun, describeOn, onSaved, onC
   const running = run !== null
   const keywordWhy = keywordOnly ?? (info !== null && !info.smartAvailable ? NO_MODEL : null)
   const hint = describeHint(designKey !== undefined, describeOn, mapRun)
+  // The AI is offered when this copy has it, and not when it would make the page too big for a browser to open.
+  const pageBase = info === null ? 0 : smart ? info.smartBytes : info.keywordBytes
+  const aiCan = aiInfo !== null && aiInfo.available
+  const aiTooBig = aiCan && pageBase + aiInfo.extraBytes > MAX_AI_PAGE_BYTES
+  const aiOn = pageAi && aiCan && !aiTooBig
   const steps: Step[] = run !== null && run.smart ? ['prepare', 'index', 'write'] : ['prepare', 'write']
   const current = prog === null ? 0 : steps.indexOf(prog.step)
   const pct = prog !== null && prog.total > 0 ? Math.min(100, Math.round((prog.done / prog.total) * 100)) : 0
@@ -224,6 +240,18 @@ export function ExportDialog({ root, designKey, mapRun, describeOn, onSaved, onC
                 Most parts aren&apos;t described yet, so smart Ask would mostly match file names.{hint !== null && ` ${hint}, or export with keyword Ask.`}
               </p>
             )}
+            {aiInfo !== null && (
+              <div data-testid="world-export-ai" className="mt-1">
+                {/* One label, no paragraph of its own: the dialog is small, and a taller one covers the whole 2D map behind it on a small window. */}
+                <label className="flex items-start gap-1.5 text-xs" title={AI_OPTION_HINT}>
+                  <input className="mt-0.5" type="checkbox" checked={aiOn} disabled={running || !aiCan || aiTooBig} onChange={(e) => setPageAi(e.target.checked)} />
+                  <span>
+                    {AI_OPTION_LABEL}.{' '}
+                    <span data-testid="world-export-ai-line" className={aiCan && !aiTooBig ? 'text-[#9ca3af]' : 'text-[#f0b429]'}>{aiTooBig ? AI_TOO_BIG : aiInfo.line}</span>
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
           <p className="text-xs text-[#9ca3af]">Includes cards, tours, layers and themes. Not included: your conversation, and file paths outside the project.</p>
           {mapRun !== null && (
@@ -231,7 +259,6 @@ export function ExportDialog({ root, designKey, mapRun, describeOn, onSaved, onC
               Uses the map as it was saved at {savedAtText(info.savedAt)}; {mapRun === 'describing' ? 'Lumopolis is still describing its parts.' : 'Lumopolis is still updating it.'}
             </p>
           )}
-          <p data-testid="world-export-size" className="text-xs text-[#d4d4d4]">About {formatMb(smart ? info.smartBytes : info.keywordBytes)} MB</p>
         </>
       )}
       {running && (
@@ -268,7 +295,10 @@ export function ExportDialog({ root, designKey, mapRun, describeOn, onSaved, onC
         </div>
       )}
       {error !== null && <p role="alert" className="text-xs text-[#f48771]">{error}</p>}
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {info !== null && (
+          <p data-testid="world-export-size" className="mr-auto text-xs text-[#d4d4d4]">About {formatMb(pageBase + (aiOn ? aiInfo.extraBytes : 0))} MB</p>
+        )}
         <button type="button" className={btnCls} onClick={cancel}>Cancel</button>
         <button type="button" className={primaryCls} disabled={info === null || running} onClick={start}>{running ? 'Exporting…' : 'Export…'}</button>
       </div>

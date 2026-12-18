@@ -21,7 +21,7 @@
     "dev": "electron-vite dev",
     "grammars": "node scripts/copy-grammars.cjs",
     "build": "node scripts/copy-grammars.cjs && npm run build:world-viewer && electron-vite build",
-    "build:world-viewer": "vite build -c vite.world.config.ts && vite build -c vite.world.config.ts --mode validate && vite build -c vite.world.config.ts --mode export && node scripts/checkWorldExportBundle.cjs && node scripts/checkWorldStandalone.cjs",
+    "build:world-viewer": "vite build -c vite.world.config.ts && vite build -c vite.world.config.ts --mode validate && vite build -c vite.world.config.ts --mode export && vite build -c vite.world.config.ts --mode brain && node scripts/checkWorldExportBundle.cjs && node scripts/checkWorldBrainBundle.cjs && node scripts/checkWorldStandalone.cjs",
     "verify:child-imports": "node scripts/verifyChildEntryImports.cjs out/main",
     "gen:icon": "node scripts/gen-icon.cjs",
     "package": "npm run build && electron-builder",
@@ -85,6 +85,20 @@
         "to": "world-export",
         "filter": [
           "world-export.js"
+        ]
+      },
+      {
+        "from": "dist-world",
+        "to": "world-export",
+        "filter": [
+          "world-brain.js"
+        ]
+      },
+      {
+        "from": "node_modules/@wllama/wllama/esm/wasm",
+        "to": "world-export",
+        "filter": [
+          "wllama.wasm"
         ]
       }
     ],
@@ -285,6 +299,7 @@
     "@typescript-eslint/parser": "8.71.1",
     "@vitejs/plugin-react": "4.7.0",
     "@vitest/coverage-v8": "4.1.11",
+    "@wllama/wllama": "4.1.0",
     "electron": "43.8.1",
     "electron-builder": "26.15.3",
     "electron-vite": "5.0.0",

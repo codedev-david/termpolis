@@ -13,7 +13,7 @@ import type { SignInInput, SignInStartRequest, SignInState } from '../../../shar
 import type { LimitLook } from '../../../shared/accountLimits'
 import type { RouteDecision } from '../../../shared/taskRouter'
 import type { ModelCatalog } from '../lib/modelCatalog'
-import type { AskRequest, AskResult, BuildItResult, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldExportInfo, WorldExportProgressEvent, WorldFolderPick, WorldProgressEvent, WorldSaveCancelled, WorldSavedFile, WorldUpdatedEvent } from '../../../shared/world/types'
+import type { AskRequest, AskResult, BuildItResult, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldExportAiInfo, WorldExportInfo, WorldExportProgressEvent, WorldFolderPick, WorldProgressEvent, WorldSaveCancelled, WorldSavedFile, WorldUpdatedEvent } from '../../../shared/world/types'
 import type { CloneNeedsLogin, RepoAccess } from '../../../shared/world/repoAccess'
 import type { AnswerPalette } from '../../../shared/terminalQueries'
 
@@ -818,7 +818,9 @@ export interface TermpolisAPI {
   worldExportInfo: (req: { root?: string; designKey?: string }) => Promise<IpcResponse<WorldExportInfo>>
   /** Lumopolis: export the saved world as one offline page where the person chooses (progress on onWorldExportProgress). */
   /** A failure with `keywordOnly: true` is a smart export that couldn't use the model: offer it with keyword Ask. */
-  worldExport: (req: { exportId: string; root?: string; designKey?: string; smart: boolean; proposalId?: string }) => Promise<IpcResponse<WorldSavedFile | WorldSaveCancelled> & { keywordOnly?: true }>
+  /** Lumopolis: what "Include on-page AI" adds to an export (whether this copy has it, the bytes and the dialog's sentence). */
+  worldExportAiInfo: () => Promise<IpcResponse<WorldExportAiInfo>>
+  worldExport: (req: { exportId: string; root?: string; designKey?: string; smart: boolean; proposalId?: string; pageAi?: boolean }) => Promise<IpcResponse<WorldSavedFile | WorldSaveCancelled> & { keywordOnly?: true }>
   /** Lumopolis: cancel a running export by its id; true when one was running. */
   worldExportCancel: (exportId: string) => Promise<IpcResponse<boolean>>
   /** Lumopolis: write the world's documentation (one HTML file, `picturePng` the city as a PNG data URL) where the person chooses. */
