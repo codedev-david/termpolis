@@ -86,6 +86,15 @@ if (exportSendReachesRenderer) {
   }
 }
 
+// The wake word (wakeIpc.ts) sends its two events through a local `send` that calls webContents.send(channel, ...args)
+// with a variable channel, so the literal pattern above cannot see them: they are named here, and the source check
+// below keeps this list honest (each name must still be sent by `send('<name>'` in wakeIpc.ts).
+const wakeIpcSource = source(join(SRC, 'main', 'wakeIpc.ts'))
+const wakeSendReachesRenderer = /w\.webContents\.send\(channel, \.\.\.args\)/.test(wakeIpcSource)
+if (wakeSendReachesRenderer) {
+  for (const m of wakeIpcSource.matchAll(/\bsend\('(wake:[a-z-]+)'/g)) if (!sent.has(m[1])) sent.set(m[1], 'main/wakeIpc.ts')
+}
+
 // The relay (relayMain.ts, AUTORELAY 1.63.6) sends its events the same way: deps.send('relay:context', …), through
 // the `send` index.ts gives createRelayMain. Once that `send` is webContents.send, each counts as sent from relayMain.ts.
 const relayReach = (text: string): boolean => {
@@ -131,6 +140,12 @@ describe('IPC channel sync (main <-> preload)', () => {
   it('sends the relay events to the renderer: index.ts gives createRelayMain webContents.send (AUTORELAY)', () => {
     expect(relaySendReachesRenderer).toBe(true)
     expect(sent.get('relay:context')).toBe('main/relayMain.ts')
+  })
+
+  it('sends the wake events to the renderer: wake/ipc.ts gives them webContents.send', () => {
+    expect(wakeSendReachesRenderer).toBe(true)
+    expect(sent.get('wake:detected')).toBe('main/wakeIpc.ts')
+    expect(sent.get('wake:state')).toBe('main/wakeIpc.ts')
   })
 
   it('every channel main sends has a listener in preload (no dead bridges)', () => {

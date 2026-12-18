@@ -13,6 +13,8 @@ export const OPEN_WORLD_EVENT = 'termpolis:openWorld'
 export const WORLD_OPENED_EVENT = 'termpolis:worldOpened'
 /** Dispatched when Settings ▸ Lumopolis ▸ Show frame rate flips (detail: the new value), so an open map shows or hides its readout. */
 export const FRAME_RATE_EVENT = 'termpolis:worldFrameRate'
+/** Settings ▸ Lumopolis ▸ Hey Lumo changed (detail: the new value): an open world starts or stops listening at once. */
+export const WAKE_WORD_EVENT = 'termpolis:worldWakeWord'
 
 /** Dispatched for LumopolisNotice (App): one short line about a `lumopolis` request, with an Open button when it names a folder. */
 export const LUMOPOLIS_NOTICE_EVENT = 'termpolis:lumopolisNotice'

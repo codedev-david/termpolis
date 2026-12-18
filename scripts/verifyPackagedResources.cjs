@@ -39,15 +39,20 @@ const path = require('path')
  *     Lumopolis page inlines (built into dist-world by `npm run build:world-viewer`). If it's missing, no world
  *     can be exported. The ORT wasm a smart Ask page also carries is the asar-unpacked one checked in
  *     verifyEmbeddingModelBundled, so it is not shipped twice.
+ *   - main/wakeIpc.ts resolves `<resources>/models/wake/{melspectrogram,embedding_model,hey_lumo}.onnx`, the
+ *     three small nets behind "Hey Lumo". They ship inside the installer (nothing is downloaded at run time); if
+ *     one is missing the wake word cannot start and the Settings switch can only say so.
  */
 const ASKPASS_REL = 'git-askpass/askpass.sh'
 const WORLD_EXPORT_REL = 'world-export/world-export.js'
-const REQUIRED_RESOURCE_FILES = ['mcp-adapter/stdio-adapter.cjs', 'mcp-adapter/termpolis-console-list.cjs', ASKPASS_REL, WORLD_EXPORT_REL]
+const WAKE_MODEL_RELS = ['models/wake/melspectrogram.onnx', 'models/wake/embedding_model.onnx', 'models/wake/hey_lumo.onnx']
+const REQUIRED_RESOURCE_FILES = ['mcp-adapter/stdio-adapter.cjs', 'mcp-adapter/termpolis-console-list.cjs', ASKPASS_REL, WORLD_EXPORT_REL, ...WAKE_MODEL_RELS]
 
 /** Where each required file comes from in the repo, as package.json "build.extraResources" ships it. */
 const EXTRA_RESOURCES_HINT =
   '{ from: "src/mcp-adapter", to: "mcp-adapter", filter: ["**/*.cjs"] }, { from: "resources/git-askpass", to: "git-askpass" }' +
-  ' and { from: "dist-world", to: "world-export", filter: ["world-export.js"] } (run npm run build:world-viewer first)'
+  ' and { from: "dist-world", to: "world-export", filter: ["world-export.js"] } (run npm run build:world-viewer first)' +
+  ' and { from: "resources/models", to: "models" } (which carries resources/models/wake)'
 
 // Windows only (1.65.1): the launch splash drawn natively while the endpoint holds the first paint
 // (main/index.ts launchSplashFile, package.json build.win.extraResources). Without these files a

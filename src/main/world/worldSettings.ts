@@ -23,6 +23,11 @@ export interface WorldSettings {
    */
   worldAnswerLocal: boolean
   /**
+   * "Hey Lumo": listen for the wake phrase while a world is open, on this computer only (David, 2026-12-17). OFF by default; only
+   * a literal `true` turns it on, so a damaged file never opens the microphone. Main reads it on every frame of audio it is sent.
+   */
+  worldWakeWord: boolean
+  /**
    * "Read CI results with GitHub CLI": ON by default (David, 2026-11-18); only a literal `false` turns it off. On,
    * Lumopolis runs the `gh` command (which uses its own stored GitHub login) to read the newest CI result, and only
    * for a repository with a GitHub remote when `gh` is on PATH. Off, the compile never starts `gh`, nor git for CI.
@@ -54,7 +59,7 @@ export type WorldQuality = 'auto' | 'high' | 'low' | 'flat'
 const QUALITIES: readonly string[] = ['auto', 'high', 'low', 'flat']
 export const isWorldQuality = (v: unknown): v is WorldQuality => typeof v === 'string' && QUALITIES.includes(v)
 
-export const DEFAULT_WORLD_SETTINGS: Readonly<WorldSettings> = { worldLabelling: true, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false }
+export const DEFAULT_WORLD_SETTINGS: Readonly<WorldSettings> = { worldLabelling: true, worldSpeakAnswers: false, worldAnswerLocal: true, worldWakeWord: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false }
 
 /** The file name under userData. */
 export const WORLD_SETTINGS_FILE = 'world-settings.json'
@@ -74,7 +79,7 @@ function parse(text: string): WorldSettings | null {
   const parsed: unknown = JSON.parse(text)
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const rec = parsed as Record<string, unknown>
-  return { worldLabelling: rec.worldLabelling !== false, worldSpeakAnswers: rec.worldSpeakAnswers === true, worldAnswerLocal: rec.worldAnswerLocal !== false, worldCiResults: rec.worldCiResults !== false, worldAgent: isExecAgent(rec.worldAgent) ? rec.worldAgent : 'claude', worldOpened: rec.worldOpened === true, worldHintDismissed: rec.worldHintDismissed === true, showFrameRate: rec.showFrameRate === true, quality: isWorldQuality(rec.quality) ? rec.quality : 'auto', handControl: rec.handControl === true }
+  return { worldLabelling: rec.worldLabelling !== false, worldSpeakAnswers: rec.worldSpeakAnswers === true, worldAnswerLocal: rec.worldAnswerLocal !== false, worldWakeWord: rec.worldWakeWord === true, worldCiResults: rec.worldCiResults !== false, worldAgent: isExecAgent(rec.worldAgent) ? rec.worldAgent : 'claude', worldOpened: rec.worldOpened === true, worldHintDismissed: rec.worldHintDismissed === true, showFrameRate: rec.showFrameRate === true, quality: isWorldQuality(rec.quality) ? rec.quality : 'auto', handControl: rec.handControl === true }
 }
 
 let tmpCounter = 0
@@ -142,6 +147,7 @@ export function createWorldSettings(file: string | (() => string)): WorldSetting
       if (typeof patch?.worldLabelling === 'boolean') next.worldLabelling = patch.worldLabelling
       if (typeof patch?.worldSpeakAnswers === 'boolean') next.worldSpeakAnswers = patch.worldSpeakAnswers
       if (typeof patch?.worldAnswerLocal === 'boolean') next.worldAnswerLocal = patch.worldAnswerLocal
+      if (typeof patch?.worldWakeWord === 'boolean') next.worldWakeWord = patch.worldWakeWord
       if (typeof patch?.worldCiResults === 'boolean') next.worldCiResults = patch.worldCiResults
       if (isExecAgent(patch?.worldAgent)) next.worldAgent = patch.worldAgent
       if (typeof patch?.worldOpened === 'boolean') next.worldOpened = patch.worldOpened

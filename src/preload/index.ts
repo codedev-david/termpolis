@@ -315,7 +315,20 @@ const api: TermpolisAPI = {
   worldRelayout: (root: string) => ipcRenderer.invoke('world:relayout', { root }),
   worldSettingsGet: () => ipcRenderer.invoke('world:settings-get'),
   worldHandCamera: (on: boolean) => ipcRenderer.invoke('world:hand-camera', { on }),
-  worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldAnswerLocal?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat'; handControl?: boolean }) => ipcRenderer.invoke('world:settings-set', patch),
+  worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldAnswerLocal?: boolean; worldWakeWord?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat'; handControl?: boolean }) => ipcRenderer.invoke('world:settings-set', patch),
+  // "Hey Lumo": 80 ms frames of 16 kHz audio while the microphone is open and the setting is on; main drops them with the setting off.
+  wakeFrame: (frame: Int16Array) => ipcRenderer.send('wake:frame', frame),
+  wakeStop: () => ipcRenderer.send('wake:stop'),
+  onWakeDetected: (cb: () => void) => {
+    const handler = (): void => cb()
+    ipcRenderer.on('wake:detected', handler)
+    return () => ipcRenderer.removeListener('wake:detected', handler)
+  },
+  onWakeState: (cb: (state: string) => void) => {
+    const handler = (_e: unknown, state: unknown): void => cb(String(state))
+    ipcRenderer.on('wake:state', handler)
+    return () => ipcRenderer.removeListener('wake:state', handler)
+  },
   worldAsk: (req) => ipcRenderer.invoke('world:ask', req),
   worldAskCancel: (askId: string) => ipcRenderer.invoke('world:ask-cancel', { askId }),
   worldDesignDraft: (description: string, cancelKey?: string, model?: string) => ipcRenderer.invoke('world:design-draft', { description, ...(cancelKey === undefined ? {} : { cancelKey }), ...(model === undefined ? {} : { model }) }),

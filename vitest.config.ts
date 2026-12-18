@@ -141,6 +141,7 @@ export default defineConfig({
         'src/main/rerankWorker.ts', // v1.63: the re-ranker's worker_thread, same shape as embedWorker.ts
         'src/renderer/src/lib/hand/handTracking.worker.ts', // hand control: a thin shell over MediaPipe in a module worker, like embedWorker.ts; trackerProtocol.ts holds its logic (tested) and the fake-camera e2e runs it
         'src/renderer/src/lib/hand/handAssets.ts', // hand control: three ?url imports (Vite file paths), no logic; the worker is its only reader
+        'src/main/wakeWorker.ts', // 2.0 CONVO: the wake-word worker_thread (real ORT), same shape as rerankWorker.ts
         'src/renderer/src/lib/terminalDefaults.ts',
         'src/renderer/src/lib/outputPatterns.ts',
         'src/renderer/src/lib/homedir.ts',

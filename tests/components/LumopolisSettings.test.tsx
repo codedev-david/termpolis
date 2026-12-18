@@ -2,8 +2,9 @@ import React from 'react'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { LumopolisSettings, SETTINGS_CHANGE_FAILED, SETTINGS_LOAD_FAILED } from '../../src/renderer/src/components/SettingsPane/LumopolisSettings'
-import { FRAME_RATE_EVENT } from '../../src/renderer/src/components/World/worldOpen'
+import { FRAME_RATE_EVENT, WAKE_WORD_EVENT } from '../../src/renderer/src/components/World/worldOpen'
 import { HAND_CONTROL_EVENT, HAND_PRIVACY_COPY } from '../../src/renderer/src/lib/hand/handEvents'
+import { WAKE_EXPLAIN, WAKE_MIC_BLOCKED } from '../../src/renderer/src/lib/convo/wakePermission'
 
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0)) })
 const toggle = () => screen.getByTestId('settings-world-labelling-toggle')
@@ -458,6 +459,120 @@ describe('LumopolisSettings', () => {
       expect(pick().value).toBe('codex')
       fireEvent.change(pick(), { target: { value: 'nonsense' } })
       expect(pick().value).toBe('codex')
+    })
+  })
+
+  describe('Hey Lumo', () => {
+    const wakeToggle = () => screen.getByTestId('settings-world-wake-toggle')
+    const allowMic = (ok: boolean) => {
+      const stop = vi.fn()
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: vi.fn(async () => { if (!ok) throw new Error('NotAllowedError'); return { getTracks: () => [{ stop }] } }) }
+      })
+      return { stop, gum: (navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>) }
+    }
+    const base = (wake: boolean | undefined, set: ReturnType<typeof vi.fn> = vi.fn(async (p: any) => ({ success: true, data: { worldLabelling: true, ...p } }))) => {
+      api({ worldSettingsGet: vi.fn(async () => ({ success: true, data: { worldLabelling: true, worldWakeWord: wake } })), worldSettingsSet: set })
+      return set
+    }
+    afterEach(() => { delete (navigator as any).mediaDevices })
+
+    it('is OFF by default, and reads the stored value (only a literal true is on)', async () => {
+      base(undefined)
+      const a = render(<LumopolisSettings />)
+      await settle()
+      expect(wakeToggle()).toHaveAttribute('aria-checked', 'false')
+      a.unmount()
+      base(true)
+      render(<LumopolisSettings />)
+      await settle()
+      expect(wakeToggle()).toHaveAttribute('aria-checked', 'true')
+    })
+    it('turning it on first explains it, in plain words, and asks nothing of the system yet', async () => {
+      const set = base(false); const { gum } = allowMic(true)
+      render(<LumopolisSettings />)
+      await settle()
+      fireEvent.click(wakeToggle())
+      for (const line of WAKE_EXPLAIN) expect(screen.getByText(line)).toBeInTheDocument()
+      expect(WAKE_EXPLAIN.join(' ')).toMatch(/never saved and never sent/)
+      expect(WAKE_EXPLAIN.join(' ')).toMatch(/Settings, Voice/)
+      expect(gum).not.toHaveBeenCalled()
+      expect(set).not.toHaveBeenCalled()
+      expect(wakeToggle()).toHaveAttribute('aria-checked', 'false')
+    })
+    it('Not now closes the explanation and changes nothing; the toggle also closes it', async () => {
+      const set = base(false)
+      render(<LumopolisSettings />)
+      await settle()
+      fireEvent.click(wakeToggle())
+      fireEvent.click(screen.getByTestId('lumopolis-wake-not-now'))
+      expect(screen.queryByTestId('lumopolis-wake-explain')).toBeNull()
+      fireEvent.click(wakeToggle())
+      fireEvent.click(wakeToggle())
+      expect(screen.queryByTestId('lumopolis-wake-explain')).toBeNull()
+      expect(set).not.toHaveBeenCalled()
+    })
+    it('Allow: the system is asked once, the test stream is let go at once, and the setting is stored and announced', async () => {
+      const set = base(false); const { gum, stop } = allowMic(true)
+      const heard: boolean[] = []
+      const on = (e: Event): void => { heard.push((e as CustomEvent<boolean>).detail) }
+      window.addEventListener(WAKE_WORD_EVENT, on)
+      render(<LumopolisSettings />)
+      await settle()
+      fireEvent.click(wakeToggle())
+      fireEvent.click(screen.getByTestId('lumopolis-wake-allow'))
+      await settle()
+      expect(gum).toHaveBeenCalledTimes(1)
+      expect(stop).toHaveBeenCalledTimes(1)
+      expect(set).toHaveBeenCalledWith({ worldWakeWord: true })
+      expect(wakeToggle()).toHaveAttribute('aria-checked', 'true')
+      expect(screen.queryByTestId('lumopolis-wake-explain')).toBeNull()
+      expect(new Set(heard)).toEqual(new Set([true]))
+      window.removeEventListener(WAKE_WORD_EVENT, on)
+    })
+    it('a refused microphone leaves it off and says how to allow it', async () => {
+      const set = base(false); allowMic(false)
+      render(<LumopolisSettings />)
+      await settle()
+      fireEvent.click(wakeToggle())
+      fireEvent.click(screen.getByTestId('lumopolis-wake-allow'))
+      await settle()
+      expect(screen.getByTestId('lumopolis-wake-blocked')).toHaveTextContent(WAKE_MIC_BLOCKED)
+      expect(set).not.toHaveBeenCalled()
+      expect(wakeToggle()).toHaveAttribute('aria-checked', 'false')
+    })
+    it('turning it off needs no question: stored, announced, and the toggle is off', async () => {
+      const set = base(true)
+      const heard: boolean[] = []
+      const on = (e: Event): void => { heard.push((e as CustomEvent<boolean>).detail) }
+      window.addEventListener(WAKE_WORD_EVENT, on)
+      render(<LumopolisSettings />)
+      await settle()
+      fireEvent.click(wakeToggle())
+      await settle()
+      expect(set).toHaveBeenCalledWith({ worldWakeWord: false })
+      expect(wakeToggle()).toHaveAttribute('aria-checked', 'false')
+      expect(new Set(heard)).toEqual(new Set([false]))
+      window.removeEventListener(WAKE_WORD_EVENT, on)
+    })
+    it('a change that does not go through is put back, with the plain line', async () => {
+      base(true, vi.fn(async () => ({ success: false, error: 'x' })))
+      render(<LumopolisSettings />)
+      await settle()
+      fireEvent.click(wakeToggle())
+      await settle()
+      expect(wakeToggle()).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByText(SETTINGS_CHANGE_FAILED)).toBeInTheDocument()
+    })
+    it('turning on, when the store then refuses, goes back to off', async () => {
+      base(false, vi.fn(async () => ({ success: false, error: 'x' }))); allowMic(true)
+      render(<LumopolisSettings />)
+      await settle()
+      fireEvent.click(wakeToggle())
+      fireEvent.click(screen.getByTestId('lumopolis-wake-allow'))
+      await settle()
+      expect(wakeToggle()).toHaveAttribute('aria-checked', 'false')
     })
   })
 })

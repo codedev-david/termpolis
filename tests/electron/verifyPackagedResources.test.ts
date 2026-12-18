@@ -56,6 +56,12 @@ function addWorldExport(res: string): string {
   return file
 }
 
+/** The three "Hey Lumo" nets, as electron-builder copies them from resources/models. */
+function addWakeModels(res: string): void {
+  mkdirSync(join(res, 'models', 'wake'), { recursive: true })
+  for (const rel of verifier.REQUIRED_RESOURCE_FILES.filter((r: string) => r.startsWith('models/wake/'))) writeFileSync(join(res, rel), 'onnx')
+}
+
 function makeWinFixture(appOutDir: string, includeAdapter: boolean, size = 123) {
   const res = join(appOutDir, 'resources')
   mkdirSync(join(res, 'mcp-adapter'), { recursive: true })
@@ -64,6 +70,7 @@ function makeWinFixture(appOutDir: string, includeAdapter: boolean, size = 123) 
     writeFileSync(join(res, 'mcp-adapter', 'termpolis-console-list.cjs'), 'x'.repeat(size))
     addAskpass(res)
     addWorldExport(res)
+    addWakeModels(res)
     mkdirSync(join(res, 'launch-splash'), { recursive: true })
     for (const rel of verifier.LAUNCH_SPLASH_FILES) writeFileSync(join(res, rel), 'x'.repeat(size))
   }
@@ -78,6 +85,7 @@ function makeMacFixture(appOutDir: string, includeAdapter: boolean) {
     writeFileSync(join(res, 'mcp-adapter', 'termpolis-console-list.cjs'), 'x'.repeat(100))
     addAskpass(res)
     addWorldExport(res)
+    addWakeModels(res)
   }
   return res
 }
@@ -400,10 +408,25 @@ describe('verifyPackagedResources — REQUIRED_RESOURCE_FILES contract', () => {
     // world-export.js is a build output (dist-world is not committed): its source is the runtime's entry.
     for (const rel of verifier.REQUIRED_RESOURCE_FILES) {
       const src = rel === 'world-export/world-export.js' ? 'src/world-export/boot.ts'
-        : rel.replace(/^mcp-adapter\//, 'src/mcp-adapter/').replace(/^git-askpass\//, 'resources/git-askpass/')
+        : rel.replace(/^mcp-adapter\//, 'src/mcp-adapter/').replace(/^git-askpass\//, 'resources/git-askpass/').replace(/^models\//, 'resources/models/')
       const abs = join(REPO_ROOT, src)
       expect(existsSync(abs), `source for required resource ${rel} not found at ${abs}`).toBe(true)
     }
+  })
+})
+
+describe('the Hey Lumo nets', () => {
+  it('are required, three of them, and shipped by the models extraResources entry', () => {
+    const wake = verifier.REQUIRED_RESOURCE_FILES.filter((r: string) => r.startsWith('models/wake/'))
+    expect(wake).toEqual(['models/wake/melspectrogram.onnx', 'models/wake/embedding_model.onnx', 'models/wake/hey_lumo.onnx'])
+    const pkg = require('../../package.json')
+    expect(pkg.build.extraResources).toContainEqual({ from: 'resources/models', to: 'models' })
+  })
+
+  it('THROWS when one is missing, naming it', () => {
+    const res = makeWinFixture(join(sandbox, 'win-unpacked'), true)
+    rmSync(join(res, 'models', 'wake', 'hey_lumo.onnx'))
+    expect(() => verifier.verifyResourcesFolder(res, 'win32')).toThrow(/models\/wake\/hey_lumo\.onnx/)
   })
 })
 

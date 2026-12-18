@@ -7,6 +7,10 @@
 // is under way (thinking, its tour, its speech), so a newer world waits instead of wiping the answer.
 // On a design world (root design:<id>) the bar changes the design instead ("Change the design…"):
 // no suggestions, and the changed design goes back to the pane through `link.setDoc`.
+// A conversation (lib/convo, useConvo): the Talk button, or "Hey Lumo" when it is on, opens the mic and listens until the
+// person stops, asks, reads the answer aloud and listens again; talking over the reading stops it and takes the new question
+// (barge-in). "What is this?" asks about the selected building. The ask flow below stays the brain; the conversation reads
+// the answer itself, so the bar's own reading (Settings, Read answers aloud) stays quiet while a conversation runs.
 // Width: the bar fills the slot WorldView puts it in (34rem, the pane less 24 px when narrower), so
 // in a narrow pane the suggestion chips wrap and the input shrinks instead of running past the edge.
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
@@ -21,6 +25,11 @@ import { savedByNewerNotice } from './worldNotes'
 import { useVoiceInput } from '../../hooks/useVoiceInput'
 import { useTerminalStore } from '../../store/terminalStore'
 import { tapOrHoldKeydownAction, tapOrHoldKeyupAction } from '../../lib/voice/voicePipeline'
+import { pieceBudget, speechPieces } from '../../lib/convo/voiceAdapter'
+import type { Brain } from '../../lib/convo/convoController'
+import { useConvo, type UseConvo } from '../../hooks/useConvo'
+import { useWakeWord } from '../../hooks/useWakeWord'
+import { ConvoBar } from './ConvoBar'
 import { naturalVoice } from '../../lib/voice/naturalVoice'
 
 export interface WorldAskProps {
@@ -47,48 +56,6 @@ const SUGGESTIONS = [
 // Both voices stop together: the system voice's queue, and the natural voice's audio (which stops inside this call).
 const stopSpeech = (): void => { window.speechSynthesis?.cancel(); naturalVoice().stop() }
 
-/** The longest stretch read as one utterance: engines cut a long one off part way, or never end it (T6). */
-const SPOKEN_PIECE_CHARS = 220
-/** The spoken line in pieces of at most SPOKEN_PIECE_CHARS: broken after a sentence where it can be, between
- *  words where it cannot, and inside a word (a path, a hash) only when the word alone is longer than a piece. */
-const speechPieces = (line: string): string[] => {
-  const out: string[] = []
-  let cur = ''
-  const add = (piece: string): void => {
-    if (cur === '') cur = piece
-    else if (cur.length + 1 + piece.length <= SPOKEN_PIECE_CHARS) cur += ' ' + piece
-    else { out.push(cur); cur = piece }
-  }
-  // A sentence ends at . ! or ? and a space, or at a CJK 。！？, which has no space after it.
-  for (const sentence of line.split(/(?<=[.!?]) |(?<=[。！？])/)) {
-    if (sentence.length <= SPOKEN_PIECE_CHARS) { add(sentence); continue }
-    for (const word of sentence.split(' ')) {
-      for (let i = 0; i < word.length;) {
-        let end = Math.min(i + SPOKEN_PIECE_CHARS, word.length)
-        // Never between the two halves of an emoji or a rare CJK character: the cut moves back one.
-        const last = word.charCodeAt(end - 1)
-        if (end < word.length && last >= 0xd800 && last <= 0xdbff) end--
-        add(word.slice(i, end))
-        i = end
-      }
-    }
-  }
-  if (cur !== '') out.push(cur)
-  return out
-}
-/** A character read as a syllable or more of its own: CJK, kana, Hangul and their full-width punctuation. */
-const WIDE_CHAR = /[ᄀ-ᇿ⺀-鿿가-힯豈-﫿︰-﹏＀-￯]|[\ud840-\ud87f][\udc00-\udfff]/
-/** A letter, a digit or a space: anything else (a path's slash or dot, an underscore) is read out as a word. */
-const PLAIN_CHAR = /[\p{L}\p{N}\s]/u
-/** How long a piece may take before it is given up on (T6): the longer of two estimates, each about twice a slow pace,
- *  plus 5 s for the engine to start, which is also the floor. By words, 800 ms a word; by characters, 500 ms for a wide
- *  one, 400 ms for a symbol and 120 ms for any other, so CJK text and a run of paths, with few spaces, get their time. */
-const pieceBudget = (piece: string): number => {
-  let byChars = 0
-  for (const ch of piece) byChars += WIDE_CHAR.test(ch) ? 500 : PLAIN_CHAR.test(ch) ? 120 : 400
-  return Math.max(piece.split(' ').length * 800, byChars) + 5000
-}
-
 export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, proposal }: WorldAskProps): JSX.Element {
   const { ask, cancel, retry, replay, dismiss, stop, state, answer, cited, revealed, error, playing, cost, noMemory, answerer } = useWorldAsk(viewer, root, link?.setDoc, proposal ?? undefined, link?.whenComplete, link?.confirmRemoval, link?.dropRemoval)
   const design = isDesignKey(root)
@@ -114,9 +81,12 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   const micRoot = useRef<string | null>(null)
   // A spoken question fills the box and is asked straight away; nothing reaches a terminal.
   // The push-to-talk hotkey is deliberately not wired here: the terminal owns it at window level.
+  const convoRef = useRef<UseConvo | null>(null)
   const mic = useVoiceInput(null, false, {
     onTranscript: (t) => {
       if (micRoot.current !== null && micRoot.current !== rootRef.current) return
+      // A conversation is listening for this question: it asks it (and reads the answer) itself.
+      if (convoRef.current !== null && convoRef.current.now() !== 'idle') { convoRef.current.heard(t); return }
       // Asked like a typed question: the capture and the cap's notice go with it (M8), so the notice never stays
       // under the answer. Called once the hook has delivered, so nothing of this capture is left to drop.
       hush(); dropMicRef.current(); setText(t); ask(t)
@@ -187,6 +157,40 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   const transcribing = !voiceOverride && mic.status === 'transcribing'
   const [speak, setSpeak] = useState(false)
 
+  // The conversation's brain is this ask flow: a question goes in, and the answer's words (or its failure) come out once
+  // the flow reaches 'answered' or 'error'.
+  const waiting = useRef<{ resolve: (a: { text: string }) => void; reject: (e: Error) => void } | null>(null)
+  const brain: Brain = {
+    answer: (q) => new Promise((resolve, reject) => {
+      waiting.current?.reject(new Error('replaced'))
+      waiting.current = { resolve, reject }
+      hush()
+      if (!ask(q)) { waiting.current = null; reject(new Error('not taken')) }
+    }),
+    cancel: () => { waiting.current = null; cancel() },
+  }
+  useEffect(() => {
+    const w = waiting.current
+    if (!w) return
+    if (state === 'answered' && answer) { waiting.current = null; w.resolve({ text: spokenText(answer.text) }) }
+    else if (state === 'error') { waiting.current = null; w.reject(new Error(String(error))) }
+  }, [state, answer, error])
+  const convo = useConvo({
+    brain,
+    capture: { start: () => { void mic.start() }, stop: () => { void mic.stop() }, cancel: () => mic.cancel() },
+    selection: () => viewer?.getSelection?.() ?? [],
+    doc: () => doc,
+  })
+  convoRef.current = convo
+  const convoIdle = convo.phase === 'idle'
+  // The question's capture ended with nothing to ask (nothing heard, or it failed and says why): the conversation hears of it.
+  useEffect(() => {
+    if (convo.phase === 'thinking' && (mic.status === 'idle' || mic.status === 'error')) convo.heard(null, mic.status === 'error')
+  }, [convo.phase, mic.status]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Hidden, minimised or locked, or another project: the conversation ends and its microphone closes.
+  useEffect(() => window.windowControls?.onShown?.((shown) => { if (!shown) convoRef.current?.stop() }), [])
+  useEffect(() => () => convoRef.current?.stop(), [root])
+
   useEffect(() => {
     let live = true
     window.termpolis.worldSettingsGet?.()
@@ -219,13 +223,15 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   // hush moves the reading on before the engine is told, so an end the cancel fires cannot start the next piece (T7).
   useEffect(() => () => hushRef.current(), [root])
   useEffect(() => {
-    const away = (): void => { if (document.visibilityState === 'hidden') hushRef.current() }
+    const away = (): void => { if (document.visibilityState === 'hidden') { hushRef.current(); convoRef.current?.stop() } }
     document.addEventListener('visibilitychange', away)
     return () => document.removeEventListener('visibilitychange', away)
   }, [])
   useEffect(() => {
     if (!speak || state !== 'answered' || !answer || spoken.current === answer) return
     spoken.current = answer
+    // A conversation reads its own answers.
+    if (convoRef.current !== null && convoRef.current.now() !== 'idle') return
     // An answer that lands while the app is hidden is shown, never read: hidden stops speech, so it starts none either,
     // and coming back does not read it late (T7).
     if (document.visibilityState === 'hidden') return
@@ -278,7 +284,8 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   const onEscape = useRef<(() => boolean) | null>(null)
   onEscape.current = () => {
     const micBusy = mic.status === 'listening' || mic.status === 'transcribing'
-    const used = state === 'thinking' || speaking || playing || micBusy
+    const used = state === 'thinking' || speaking || playing || micBusy || convo.now() !== 'idle'
+    convo.stop()
     hush()
     stop()
     cancel()
@@ -293,15 +300,18 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   }, [link])
 
   // An answer under way: WorldView holds a newer world until it is over.
-  const busy = state === 'thinking' || playing || speaking
+  const busy = state === 'thinking' || playing || speaking || !convoIdle
   useEffect(() => { link?.setBusy(busy) }, [link, busy])
   useEffect(() => () => link?.setBusy(false), [link])
 
   // A question that is not taken (blank once cleaned, or over the limit) keeps its draft (U9).
   const submit = (q: string): void => {
     if (q.trim() === '') return
+    // Typed during a conversation: it is that conversation's next question.
+    if (convoRef.current !== null && convoRef.current.now() !== 'idle') { dropMic(); convoRef.current.typed(q); setText(''); return }
     hush()
     dropMic()
+    // The selection already goes to the agent with a typed question (useWorldAsk), so "What is this?" needs nothing more here.
     if (ask(q)) setText('')
   }
 
@@ -341,12 +351,27 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   const placeholder = design ? 'Change the design…' : 'Ask about this project…'
   // A disabled button gets no release, so a press in progress ends here rather than firing late.
   useEffect(() => { if (disabled) endPressRef.current() }, [disabled])
+  // "Hey Lumo" (Settings, off by default): the microphone is open only while the setting is on, this map is in view and no
+  // conversation runs; the light below says so. Hearing it starts a conversation, as Talk does.
+  const wake = useWakeWord({
+    allowed: !disabled,
+    convoIdle,
+    onWake: () => { hush(); dropMic(); convo.start() },
+  })
+  /** Talk: begins a conversation, or ends the one running. */
+  const talk = (): void => {
+    if (convo.now() !== 'idle') { convo.stop(); return }
+    hush()
+    dropMic()
+    convo.start()
+  }
 
   return (
     <div className="flex flex-col items-center gap-2 w-full" data-testid="world-ask">
       <p className="sr-only" aria-live="polite" data-testid="world-ask-live">{heard}</p>
       {/* The one status region of the ask bar, there from the start so a screen reader reads each change (M8):
           Thinking while a question runs, else the cap's notice, else nothing. What shows below is for the eye. */}
+      <ConvoBar phase={convo.phase} notice={convo.notice} wakeListening={wake.listening} onStop={() => { convo.stop(); refocus() }} />
       <p role="status" className="sr-only" data-testid="world-ask-status">{state === 'thinking' ? 'Thinking…' : micNotice ?? ''}</p>
       {state === 'thinking' && (
         <div className="flex items-center gap-2">
@@ -440,6 +465,19 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
             className={`px-1.5 ${voice.listening ? 'text-[#f14c4c]' : 'text-[#9ca3af] hover:text-white'}${transcribing ? ' motion-safe:animate-pulse' : ''}`}
           >
             <i className="fa-solid fa-microphone" aria-hidden="true"></i>
+          </button>
+        )}
+        {voice?.supported && (
+          <button
+            type="button"
+            aria-label={convoIdle ? 'Talk with Lumopolis' : 'Stop the conversation'}
+            aria-pressed={!convoIdle}
+            onClick={talk}
+            disabled={disabled}
+            data-testid="world-ask-talk"
+            className={`px-1.5 ${convoIdle ? 'text-[#9ca3af] hover:text-white' : 'rounded bg-[#37373d] text-white'} disabled:opacity-50`}
+          >
+            <i className="fa-solid fa-comments" aria-hidden="true"></i>
           </button>
         )}
         <button

@@ -536,6 +536,35 @@ describe('preload: windowControls API', () => {
   })
 })
 
+describe('preload: Hey Lumo bridge', () => {
+  it('wakeFrame and wakeStop only send, with no reply to wait for', () => {
+    const f = new Int16Array(1280)
+    exposed.termpolis.wakeFrame(f)
+    expect(mockIpcRenderer.send).toHaveBeenCalledWith('wake:frame', f)
+    exposed.termpolis.wakeStop()
+    expect(mockIpcRenderer.send).toHaveBeenCalledWith('wake:stop')
+  })
+  it('onWakeDetected and onWakeState follow their channels, and each cleanup removes its listener', () => {
+    const det = vi.fn(); const st = vi.fn()
+    const offDet = exposed.termpolis.onWakeDetected(det)
+    const offSt = exposed.termpolis.onWakeState(st)
+    const hDet = mockIpcRenderer.on.mock.calls.filter((c: any) => c[0] === 'wake:detected').at(-1)?.[1]
+    const hSt = mockIpcRenderer.on.mock.calls.filter((c: any) => c[0] === 'wake:state').at(-1)?.[1]
+    hDet({})
+    hSt({}, 'listening')
+    hSt({}, 5)
+    expect(det).toHaveBeenCalledTimes(1)
+    expect(st.mock.calls).toEqual([['listening'], ['5']])
+    offDet(); offSt()
+    expect(mockIpcRenderer.removeListener).toHaveBeenCalledWith('wake:detected', hDet)
+    expect(mockIpcRenderer.removeListener).toHaveBeenCalledWith('wake:state', hSt)
+  })
+  it('the world settings patch carries worldWakeWord', async () => {
+    await exposed.termpolis.worldSettingsSet({ worldWakeWord: true })
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('world:settings-set', { worldWakeWord: true })
+  })
+})
+
 describe('preload: model catalog API', () => {
   it('getModelCatalog invokes models:catalog', async () => {
     await exposed.termpolis.getModelCatalog()

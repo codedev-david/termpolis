@@ -3,7 +3,8 @@
 // it on click, optimistically, putting the old value back if the write fails. A read or a change that failed says so in
 // its own words (M4), beside what failed; main has logged why.
 import { useEffect, useState } from 'react'
-import { FRAME_RATE_EVENT } from '../World/worldOpen'
+import { FRAME_RATE_EVENT, WAKE_WORD_EVENT } from '../World/worldOpen'
+import { WAKE_EXPLAIN, WAKE_MIC_BLOCKED, askMicrophonePermission } from '../../lib/convo/wakePermission'
 import { naturalVoice } from '../../lib/voice/naturalVoice'
 // Local copies of lib/hand/handEvents.ts's two constants. The World chunk must import nothing but the entry (scripts/verifyWorldChunk.cjs):
 // a module shared by this pane and the World chunk would be built as a third chunk. tests/components/LumopolisSettings.test.tsx
@@ -20,7 +21,7 @@ export const SETTINGS_LOAD_FAILED = "Lumopolis couldn't load its settings. Try a
 /** SIGNED OFF 2026-11-27 (signoff-decisions.md) (#65): a change did not go through and was put back; main's world:settings-set answers the same. */
 export const SETTINGS_CHANGE_FAILED = "Lumopolis couldn't change that setting. Try again."
 
-type Row = 'agent' | 'labelling' | 'speak' | 'local' | 'ci' | 'rate' | 'hand'
+type Row = 'agent' | 'labelling' | 'speak' | 'local' | 'ci' | 'rate' | 'hand' | 'wake'
 
 /** The line under a setting whose change did not go through. */
 function ChangeFailed({ shown }: { shown: boolean }): JSX.Element | null {
@@ -48,6 +49,14 @@ export function LumopolisSettings(): JSX.Element {
   // Whether the small answering model is part of this copy; null until main has said.
   const [brainInstalled, setBrainInstalled] = useState<boolean | null>(null)
   const [agent, setAgent] = useState<WorldAgent>('claude')
+  // "Hey Lumo": OFF by default, as in main. Turning it on first explains it and asks the system for the microphone.
+  const [wake, setWakeState] = useState(false)
+  const [explaining, setExplaining] = useState(false)
+  const [wakeBlocked, setWakeBlocked] = useState(false)
+  const setWake = (v: boolean): void => {
+    setWakeState(v)
+    window.dispatchEvent(new CustomEvent(WAKE_WORD_EVENT, { detail: v }))
+  }
   // The settings could not be read: they show their defaults, with a line to read them again.
   const [loadFailed, setLoadFailed] = useState(false)
   // Bumped by Try again, to read the settings again.
@@ -74,7 +83,7 @@ export function LumopolisSettings(): JSX.Element {
       ?.then((res) => {
         if (!live) return
         if (!res.success) { failed(); return }
-        setLabelling(res.data.worldLabelling); setSpeak(res.data.worldSpeakAnswers === true); setLocal(res.data.worldAnswerLocal !== false); setCi(res.data.worldCiResults !== false); setRateState(res.data.showFrameRate === true); setHandState(res.data.handControl === true); if (isWorldAgent(res.data.worldAgent)) setAgent(res.data.worldAgent)
+        setLabelling(res.data.worldLabelling); setSpeak(res.data.worldSpeakAnswers === true); setLocal(res.data.worldAnswerLocal !== false); setWakeState(res.data.worldWakeWord === true); setCi(res.data.worldCiResults !== false); setRateState(res.data.showFrameRate === true); setHandState(res.data.handControl === true); if (isWorldAgent(res.data.worldAgent)) setAgent(res.data.worldAgent)
       })
       ?.catch(failed)
     window.termpolis.brainStatus?.()
@@ -86,7 +95,7 @@ export function LumopolisSettings(): JSX.Element {
   const retryLoad = (): void => { setLoadFailed(false); setReads((n) => n + 1) }
 
   /** Writes one change: `took` keeps what main stored and says whether it did; a refusal or a throw calls `revert`. */
-  const change = (row: Row, patch: Parameters<NonNullable<typeof window.termpolis.worldSettingsSet>>[0], revert: () => void, took: (data: { worldLabelling: boolean; worldSpeakAnswers?: boolean; worldAnswerLocal?: boolean; worldCiResults?: boolean; showFrameRate?: boolean; handControl?: boolean; worldAgent?: string }) => boolean): void => {
+  const change = (row: Row, patch: Parameters<NonNullable<typeof window.termpolis.worldSettingsSet>>[0], revert: () => void, took: (data: { worldLabelling: boolean; worldSpeakAnswers?: boolean; worldAnswerLocal?: boolean; worldWakeWord?: boolean; worldCiResults?: boolean; showFrameRate?: boolean; handControl?: boolean; worldAgent?: string }) => boolean): void => {
     setFailedRow(null)
     const back = (): void => { revert(); setFailedRow(row) }
     window.termpolis.worldSettingsSet?.(patch)
@@ -115,6 +124,27 @@ export function LumopolisSettings(): JSX.Element {
     change('local', { worldAnswerLocal: !prev }, () => setLocal(prev), (d) => { setLocal(d.worldAnswerLocal !== false); return true })
     // Off: the answering model's process ends now. On: it starts with the next question.
     if (prev) void Promise.resolve(window.termpolis.brainRelease?.()).catch(() => undefined)
+  }
+
+  const toggleWake = (): void => {
+    setWakeBlocked(false)
+    if (wake) {
+      setWake(false)
+      change('wake', { worldWakeWord: false }, () => setWake(true), (d) => { setWake(d.worldWakeWord === true); return true })
+    } else {
+      setExplaining((v) => !v)
+    }
+  }
+
+  /** "Allow the microphone": the system asks once, and only a yes turns the setting on. The test stream is closed at once. */
+  const allowWake = (): void => {
+    setWakeBlocked(false)
+    void askMicrophonePermission().then((ok) => {
+      if (!ok) { setWakeBlocked(true); return }
+      setExplaining(false)
+      setWake(true)
+      change('wake', { worldWakeWord: true }, () => setWake(false), (d) => { setWake(d.worldWakeWord === true); return true })
+    })
   }
 
   const toggleCi = (): void => {
@@ -277,6 +307,42 @@ export function LumopolisSettings(): JSX.Element {
             {BRAIN_CREDIT}
           </span>
           <ChangeFailed shown={failedRow === 'local'} />
+        </div>
+      </div>
+      <div className="flex items-start gap-3 p-3 border border-[#3c3c3c] rounded bg-[#252526]" data-testid="lumopolis-wake-settings">
+        <button
+          onClick={toggleWake}
+          role="switch"
+          aria-checked={wake}
+          aria-label="Toggle listening for Hey Lumo"
+          data-testid="settings-world-wake-toggle"
+          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors mt-0.5 flex-shrink-0 ${
+            wake ? 'bg-[#0078d4]' : 'bg-[#555]'
+          }`}
+        >
+          <span className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+            wake ? 'translate-x-5' : 'translate-x-0.5'
+          }`} />
+        </button>
+        <div className="flex flex-col gap-1">
+          <span className="text-sm font-medium">
+            <i className="fa-solid fa-microphone-lines text-[#4fc1ff] mr-1.5" aria-hidden="true"></i>
+            Say &quot;Hey Lumo&quot; to ask
+          </span>
+          <span className="text-xs text-[#9ca3af] leading-relaxed">
+            Ask Lumopolis a question without touching the keyboard: say &quot;Hey Lumo&quot;, then ask. Off by default.
+          </span>
+          {explaining && !wake && (
+            <div className="flex flex-col gap-2 mt-1 p-2 rounded border border-[#3c3c3c] bg-[#1e1e1e]" data-testid="lumopolis-wake-explain">
+              {WAKE_EXPLAIN.map((line) => <p key={line} className="text-xs text-[#d4d4d4] leading-relaxed">{line}</p>)}
+              <div className="flex gap-2">
+                <button type="button" onClick={allowWake} data-testid="lumopolis-wake-allow" className="px-2 py-1 text-xs rounded bg-[#0078d4] hover:bg-[#106ebe] text-white">Allow the microphone and turn on</button>
+                <button type="button" onClick={() => { setExplaining(false); setWakeBlocked(false) }} data-testid="lumopolis-wake-not-now" className="px-2 py-1 text-xs rounded border border-[#3c3c3c] hover:bg-[#2a2d2e]">Not now</button>
+              </div>
+              {wakeBlocked && <span role="alert" className="text-xs text-[#f48771]" data-testid="lumopolis-wake-blocked">{WAKE_MIC_BLOCKED}</span>}
+            </div>
+          )}
+          <ChangeFailed shown={failedRow === 'wake'} />
         </div>
       </div>
       <div className="flex items-start gap-3 p-3 border border-[#3c3c3c] rounded bg-[#252526]" data-testid="lumopolis-ci-settings">

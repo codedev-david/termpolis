@@ -114,6 +114,7 @@ const settingsPatchOf = (args: unknown): Partial<WorldSettings> | null => {
   if (typeof a.worldLabelling === 'boolean') patch.worldLabelling = a.worldLabelling
   if (typeof a.worldSpeakAnswers === 'boolean') patch.worldSpeakAnswers = a.worldSpeakAnswers
   if (typeof a.worldAnswerLocal === 'boolean') patch.worldAnswerLocal = a.worldAnswerLocal
+  if (typeof a.worldWakeWord === 'boolean') patch.worldWakeWord = a.worldWakeWord
   if (typeof a.worldCiResults === 'boolean') patch.worldCiResults = a.worldCiResults
   if (isExecAgent(a.worldAgent)) patch.worldAgent = a.worldAgent
   if (typeof a.worldOpened === 'boolean') patch.worldOpened = a.worldOpened

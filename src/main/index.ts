@@ -4,7 +4,7 @@ import './threadpoolEnv'
 // SECOND: in a snap, undoes what electron-builder's snap launcher exported (XDG homes moved into ~/snap, GTK
 // and library paths) before any shell or agent can inherit it (see snapEnv.ts). Nothing outside a snap.
 import { snapEnvCleanup } from './snapEnv'
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeImage, Notification, powerSaveBlocker, safeStorage, screen as electronScreen, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeImage, Notification, powerMonitor, powerSaveBlocker, safeStorage, screen as electronScreen, shell, systemPreferences } from 'electron'
 import { initMainSentry } from './sentry'
 import { gpuPolicy } from './gpuPolicy'
 import {
@@ -378,6 +378,9 @@ import { shownError } from './world/windowError'
 import { noFilesMessage } from '../shared/world/types'
 import { confinedReader, isFolderEmpty } from './world/folderSafety'
 import { registerWorldIpc } from './world/ipc'
+import { registerWakeIpc, resolveWakeModelDir } from './wakeIpc'
+import { createWakeWorkerHandle } from './wakeWorker'
+import { watchScreenLock } from './screenLock'
 import { createCloneHostGuard, dialogConfirm, guardSource } from './world/cloneHostGuard'
 import { promises as dnsPromises } from 'node:dns'
 import { registerWorldExportIpc } from './world/exportIpc'
@@ -1021,6 +1024,19 @@ function takeDownLaunchSplash(): void {
   launchSplashImages.clear()
 }
 
+/** Whether the screen is locked or the computer asleep: nobody can see the window then, whatever the window says. */
+let screenAway = false
+let wakeGate: { stop(): void } | null = null
+/** Tells the page whether anyone can see the window (and so whether Lumopolis may keep its microphone open). */
+function sendWindowShown(): void {
+  const w = mainWindow
+  if (!w || w.isDestroyed()) return
+  const shown = !screenAway && w.isVisible() && !w.isMinimized()
+  // Hidden, minimised, locked or asleep: the "Hey Lumo" gate closes whatever the page does.
+  if (!shown) wakeGate?.stop()
+  w.webContents.send('window:shown', shown)
+}
+
 function createWindow() {
   appQuitting = false
   // If the icon fails to load we leave `icon` undefined so the OS uses the
@@ -1172,11 +1188,7 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null; launchNotice?.closed() })
   // Whether anyone can see the window: backgroundThrottling is off (above), so the page's own visibility never
   // changes when the window is minimised or hidden. Lumopolis stops drawing frames while it cannot be seen.
-  const sendShown = (): void => {
-    const w = mainWindow
-    if (!w || w.isDestroyed()) return
-    w.webContents.send('window:shown', w.isVisible() && !w.isMinimized())
-  }
+  const sendShown = sendWindowShown
   mainWindow.on('minimize', sendShown)
   mainWindow.on('restore', sendShown)
   mainWindow.on('hide', sendShown)
@@ -4967,6 +4979,14 @@ if (!gotTheLock) {
     // Before the window, so the first terminal it opens already has SUDO_ASKPASS (sudoAskpass.ts).
     installSudoAskpass(app.getPath('userData'))
     createWindow()
+    // "Hey Lumo": the gate that reads the setting on every frame, and the lock-screen / sleep watch that closes the microphone.
+    wakeGate = registerWakeIpc(ipcMain, {
+      enabled: () => worldSettings.get().worldWakeWord === true,
+      spawn: () => { const dir = resolveWakeModelDir(); return dir ? createWakeWorkerHandle(dir) : null },
+      win: () => mainWindow,
+    })
+    // Electron's powerMonitor is read inside the try: a stand-in 'electron' that lacks it (some tests) simply watches nothing.
+    try { watchScreenLock(powerMonitor, () => { screenAway = true; sendWindowShown() }, () => { screenAway = false; sendWindowShown() }) } catch { /* no power events: the window's own events still close the gate */ }
     startupTimer.mark('window')
     // Windows, once the window has loaded (so neither costs the first paint): the proc host that serves console asks,
     // started now so the first submit to an agent does not wait for a utility process to start (SHELLFLAKE OF-6, P5);
