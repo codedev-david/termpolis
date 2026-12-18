@@ -288,7 +288,7 @@
     "tailwindcss": "4.3.3",
     "tree-sitter-wasms": "^0.1.13",
     "typescript": "5.9.3",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vitest": "4.1.11"
   },
   "overrides": {
