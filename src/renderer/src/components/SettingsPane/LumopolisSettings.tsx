@@ -10,6 +10,7 @@ import { naturalVoice } from '../../lib/voice/naturalVoice'
 // asserts both against handEvents, so they cannot drift.
 const HAND_CONTROL_EVENT = 'termpolis:worldHandControl'
 const HAND_PRIVACY_COPY = 'Hand control uses your camera to track your hand on this computer. Video is never recorded, stored or sent anywhere.'
+import { BRAIN_CREDIT } from '../../../../shared/brain/config'
 
 /** The credit line for the natural voice (also in NOTICE and in the voice's folder): CC BY 4.0 asks for it. */
 export const VOICE_CREDIT = 'Voice: Piper (MIT licence), the en_US LibriTTS-R voice trained on LibriTTS (CC BY 4.0, Google and contributors). Pronunciations: CMU Pronouncing Dictionary (Carnegie Mellon University).'
@@ -19,7 +20,7 @@ export const SETTINGS_LOAD_FAILED = "Lumopolis couldn't load its settings. Try a
 /** SIGNED OFF 2026-11-27 (signoff-decisions.md) (#65): a change did not go through and was put back; main's world:settings-set answers the same. */
 export const SETTINGS_CHANGE_FAILED = "Lumopolis couldn't change that setting. Try again."
 
-type Row = 'agent' | 'labelling' | 'speak' | 'ci' | 'rate' | 'hand'
+type Row = 'agent' | 'labelling' | 'speak' | 'local' | 'ci' | 'rate' | 'hand'
 
 /** The line under a setting whose change did not go through. */
 function ChangeFailed({ shown }: { shown: boolean }): JSX.Element | null {
@@ -42,6 +43,10 @@ export function LumopolisSettings(): JSX.Element {
   // ON by default, as in main: only a stored `false` turns it off. Reading CI runs the `gh` command,
   // which uses its stored GitHub login.
   const [ci, setCi] = useState(true)
+  // ON by default, as in main: only a stored `false` turns it off. It has no effect when this copy has no model (brainInstalled false).
+  const [local, setLocal] = useState(true)
+  // Whether the small answering model is part of this copy; null until main has said.
+  const [brainInstalled, setBrainInstalled] = useState<boolean | null>(null)
   const [agent, setAgent] = useState<WorldAgent>('claude')
   // The settings could not be read: they show their defaults, with a line to read them again.
   const [loadFailed, setLoadFailed] = useState(false)
@@ -69,16 +74,19 @@ export function LumopolisSettings(): JSX.Element {
       ?.then((res) => {
         if (!live) return
         if (!res.success) { failed(); return }
-        setLabelling(res.data.worldLabelling); setSpeak(res.data.worldSpeakAnswers === true); setCi(res.data.worldCiResults !== false); setRateState(res.data.showFrameRate === true); setHandState(res.data.handControl === true); if (isWorldAgent(res.data.worldAgent)) setAgent(res.data.worldAgent)
+        setLabelling(res.data.worldLabelling); setSpeak(res.data.worldSpeakAnswers === true); setLocal(res.data.worldAnswerLocal !== false); setCi(res.data.worldCiResults !== false); setRateState(res.data.showFrameRate === true); setHandState(res.data.handControl === true); if (isWorldAgent(res.data.worldAgent)) setAgent(res.data.worldAgent)
       })
       ?.catch(failed)
+    window.termpolis.brainStatus?.()
+      ?.then((res) => { if (live && res.success) setBrainInstalled(res.data.installed) })
+      ?.catch(() => undefined)
     return () => { live = false }
   }, [reads])
 
   const retryLoad = (): void => { setLoadFailed(false); setReads((n) => n + 1) }
 
   /** Writes one change: `took` keeps what main stored and says whether it did; a refusal or a throw calls `revert`. */
-  const change = (row: Row, patch: Parameters<NonNullable<typeof window.termpolis.worldSettingsSet>>[0], revert: () => void, took: (data: { worldLabelling: boolean; worldSpeakAnswers?: boolean; worldCiResults?: boolean; showFrameRate?: boolean; handControl?: boolean; worldAgent?: string }) => boolean): void => {
+  const change = (row: Row, patch: Parameters<NonNullable<typeof window.termpolis.worldSettingsSet>>[0], revert: () => void, took: (data: { worldLabelling: boolean; worldSpeakAnswers?: boolean; worldAnswerLocal?: boolean; worldCiResults?: boolean; showFrameRate?: boolean; handControl?: boolean; worldAgent?: string }) => boolean): void => {
     setFailedRow(null)
     const back = (): void => { revert(); setFailedRow(row) }
     window.termpolis.worldSettingsSet?.(patch)
@@ -99,6 +107,14 @@ export function LumopolisSettings(): JSX.Element {
     // On: the natural voice starts now, so it is ready by the first answer. Off: its process ends.
     if (prev) naturalVoice().release()
     else void naturalVoice().prepare()
+  }
+
+  const toggleLocal = (): void => {
+    const prev = local
+    setLocal(!prev)
+    change('local', { worldAnswerLocal: !prev }, () => setLocal(prev), (d) => { setLocal(d.worldAnswerLocal !== false); return true })
+    // Off: the answering model's process ends now. On: it starts with the next question.
+    if (prev) void Promise.resolve(window.termpolis.brainRelease?.()).catch(() => undefined)
   }
 
   const toggleCi = (): void => {
@@ -225,6 +241,42 @@ export function LumopolisSettings(): JSX.Element {
             {VOICE_CREDIT}
           </span>
           <ChangeFailed shown={failedRow === 'speak'} />
+        </div>
+      </div>
+      <div className="flex items-start gap-3 p-3 border border-[#3c3c3c] rounded bg-[#252526]" data-testid="lumopolis-local-settings">
+        <button
+          onClick={toggleLocal}
+          role="switch"
+          aria-checked={local}
+          aria-label="Toggle answering on this computer"
+          data-testid="settings-world-local-toggle"
+          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors mt-0.5 flex-shrink-0 ${
+            local ? 'bg-[#0078d4]' : 'bg-[#555]'
+          }`}
+        >
+          <span className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+            local ? 'translate-x-5' : 'translate-x-0.5'
+          }`} />
+        </button>
+        <div className="flex flex-col gap-0.5">
+          <span className="text-sm font-medium">
+            <i className="fa-solid fa-microchip text-[#4fc1ff] mr-1.5" aria-hidden="true"></i>
+            Answer on this computer
+          </span>
+          <span className="text-xs text-[#9ca3af] leading-relaxed">
+            Lumopolis answers what it can from your project&apos;s map with a small model built into Termpolis. It stays
+            on this computer: nothing is sent anywhere, and it works offline. Questions that ask for a change, or that the
+            map cannot answer, still go to your agent, and each answer says which one wrote it. On by default.
+          </span>
+          {brainInstalled === false && (
+            <span className="text-xs text-[#9ca3af] leading-relaxed" data-testid="lumopolis-local-missing">
+              The small model is not part of this copy of Termpolis, so your agent answers for now.
+            </span>
+          )}
+          <span className="text-xs text-[#6b7280] leading-relaxed" data-testid="lumopolis-local-credit">
+            {BRAIN_CREDIT}
+          </span>
+          <ChangeFailed shown={failedRow === 'local'} />
         </div>
       </div>
       <div className="flex items-start gap-3 p-3 border border-[#3c3c3c] rounded bg-[#252526]" data-testid="lumopolis-ci-settings">

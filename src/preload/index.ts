@@ -315,7 +315,7 @@ const api: TermpolisAPI = {
   worldRelayout: (root: string) => ipcRenderer.invoke('world:relayout', { root }),
   worldSettingsGet: () => ipcRenderer.invoke('world:settings-get'),
   worldHandCamera: (on: boolean) => ipcRenderer.invoke('world:hand-camera', { on }),
-  worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat'; handControl?: boolean }) => ipcRenderer.invoke('world:settings-set', patch),
+  worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldAnswerLocal?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat'; handControl?: boolean }) => ipcRenderer.invoke('world:settings-set', patch),
   worldAsk: (req) => ipcRenderer.invoke('world:ask', req),
   worldAskCancel: (askId: string) => ipcRenderer.invoke('world:ask-cancel', { askId }),
   worldDesignDraft: (description: string, cancelKey?: string, model?: string) => ipcRenderer.invoke('world:design-draft', { description, ...(cancelKey === undefined ? {} : { cancelKey }), ...(model === undefined ? {} : { model }) }),
@@ -358,6 +358,10 @@ const api: TermpolisAPI = {
   voiceSpeak: (id: number, text: string, voice?: 'female' | 'male') => ipcRenderer.invoke('voice:speak', { id, text, ...(voice ? { voice } : {}) }),
   voiceStop: (id?: number) => ipcRenderer.invoke('voice:stop', id === undefined ? {} : { id }),
   voiceRelease: () => ipcRenderer.invoke('voice:release'),
+  // BRAIN: the on-device answerer. Warm starts it ahead of a question; release ends it when the world closes.
+  brainStatus: () => ipcRenderer.invoke('brain:status'),
+  brainWarm: () => ipcRenderer.invoke('brain:warm'),
+  brainRelease: () => ipcRenderer.invoke('brain:release'),
   onVoiceEvent: (cb) => { const h = (_: unknown, e: import('../shared/voice/protocol').VoiceEvent) => cb(e); ipcRenderer.on('voice:event', h); return () => ipcRenderer.removeListener('voice:event', h) },
   onWorldUpdated: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldUpdatedEvent) => cb(e); ipcRenderer.on('world:updated', h); return () => ipcRenderer.removeListener('world:updated', h) },
   // Brain export / import (portable .zip)

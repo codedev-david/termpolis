@@ -52,6 +52,9 @@ resources/models/whisper-base/
 resources/models/whisper-base.en/
 resources/voice-runtime/
 
+# Bundled answer model for "Answer on this computer" (downloaded at build time, ~386MB — not committed)
+resources/models/brain/
+
 # tree-sitter grammar WASMs — regenerated from the tree-sitter-wasms devDep by scripts/copy-grammars.cjs
 resources/grammars/
 

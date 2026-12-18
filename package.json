@@ -57,7 +57,8 @@
     "files": [
       "out/**/*",
       "assets/**/*",
-      "!node_modules/onnxruntime-node/bin/napi-v6/*/!(${arch})/**"
+      "!node_modules/onnxruntime-node/bin/napi-v6/*/!(${arch})/**",
+      "!node_modules/@node-llama-cpp/*-{cuda,cuda-ext,vulkan}/**"
     ],
     "extraResources": [
       {
@@ -91,6 +92,8 @@
     "npmRebuild": false,
     "asarUnpack": [
       "node_modules/node-pty/**",
+      "node_modules/node-llama-cpp/**",
+      "node_modules/@node-llama-cpp/**",
       "node_modules/onnxruntime-node/**",
       "node_modules/onnxruntime-web/**",
       "node_modules/web-tree-sitter/**",
@@ -112,7 +115,8 @@
       "signAndEditExecutable": true,
       "files": [
         "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**",
-        "!node_modules/onnxruntime-node/bin/napi-v6/win32/*/{DirectML,dxcompiler,dxil}.dll"
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32/*/{DirectML,dxcompiler,dxil}.dll",
+        "!node_modules/@node-llama-cpp/{linux-*,mac-*}/**"
       ],
       "extraResources": [
         {
@@ -165,7 +169,8 @@
         "NSCameraUsageDescription": "Termpolis uses your camera only for hand control of the 3D map, and only while you have turned it on. Video is never recorded, stored or sent anywhere."
       },
       "files": [
-        "!node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**"
+        "!node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**",
+        "!node_modules/@node-llama-cpp/{linux-*,win-*}/**"
       ],
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
@@ -181,7 +186,8 @@
       "icon": "build/icons",
       "category": "Development",
       "files": [
-        "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,win32}/**"
+        "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,win32}/**",
+        "!node_modules/@node-llama-cpp/{mac-*,win-*}/**"
       ],
       "maintainer": "Termpolis <support@termpolis.com>",
       "executableArgs": [
@@ -247,6 +253,7 @@
     "electron-updater": "6.8.9",
     "jpeg-js": "^0.4.4",
     "monaco-editor": "^0.57.0",
+    "node-llama-cpp": "3.22.4",
     "node-pty": "1.1.0",
     "onnxruntime-node": "1.30.0",
     "onnxruntime-web": "1.26.0-dev.20260416-b7804b056c",

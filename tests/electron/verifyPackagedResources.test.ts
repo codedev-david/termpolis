@@ -617,3 +617,76 @@ describe('verifyVoiceBundled (the natural voice in the packaged app)', () => {
     expect(() => verifier.verifyVoiceBundled(pack('win-unpacked', ['win32/x64'], { 'win32/x64': ['DirectML.dll'] }))).toThrow(/DirectML\.dll/)
   })
 })
+
+describe('verifyBrainBundled (the answer model in the packaged app)', () => {
+  const cfg = require('../../scripts/brain-model.json') as { dir: string; file: string; minBytes: number; maxBytes: number }
+  let made = 0
+  /** A packaged dir with the model (a sparse file of the minimum size), node-llama-cpp, and a prebuild folder per name. */
+  function pack(
+    dirName: string,
+    prebuilds: string[],
+    over: { skip?: 'model' | 'credits' | 'pkg' | 'addon'; size?: number; magic?: string; mac?: boolean } = {},
+  ): string {
+    const out = join(sandbox, `brain${++made}`, dirName)
+    const res = over.mac ? join(out, 'Termpolis.app', 'Contents', 'Resources') : join(out, 'resources')
+    const dir = join(res, 'models', 'brain', cfg.dir)
+    mkdirSync(dir, { recursive: true })
+    if (over.skip !== 'model') {
+      const p = join(dir, cfg.file)
+      writeFileSync(p, over.magic ?? 'GGUF')
+      const fd = require('fs').openSync(p, 'r+')
+      require('fs').ftruncateSync(fd, over.size ?? cfg.minBytes)
+      require('fs').closeSync(fd)
+    }
+    if (over.skip !== 'credits') writeFileSync(join(dir, 'CREDITS.txt'), 'credit')
+    const mods = join(res, 'app.asar.unpacked', 'node_modules')
+    mkdirSync(join(mods, 'node-llama-cpp'), { recursive: true })
+    if (over.skip !== 'pkg') writeFileSync(join(mods, 'node-llama-cpp', 'package.json'), '{}')
+    for (const name of prebuilds) {
+      const bins = join(mods, '@node-llama-cpp', name, 'bins', name)
+      mkdirSync(bins, { recursive: true })
+      if (over.skip !== 'addon') writeFileSync(join(bins, 'llama-addon.node'), 'x')
+    }
+    return out
+  }
+  let log: ReturnType<typeof vi.spyOn>
+  beforeEach(() => { log = vi.spyOn(console, 'log').mockImplementation(() => {}) })
+  afterEach(() => { log.mockRestore() })
+
+  it('passes with the model, node-llama-cpp and the one CPU prebuild of each platform', () => {
+    expect(() => verifier.verifyBrainBundled(pack('win-unpacked', ['win-x64']))).not.toThrow()
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64']))).not.toThrow()
+    expect(() => verifier.verifyBrainBundled(pack('mac-arm64', ['mac-arm64-metal'], { mac: true }))).not.toThrow()
+  })
+  it('lets the Intel Mac build carry no prebuild or mac-x64, and rejects another one', () => {
+    expect(() => verifier.verifyBrainBundled(pack('mac', [], { mac: true }))).not.toThrow()
+    expect(() => verifier.verifyBrainBundled(pack('mac', ['mac-x64'], { mac: true }))).not.toThrow()
+    expect(() => verifier.verifyBrainBundled(pack('mac', ['mac-arm64-metal'], { mac: true }))).toThrow(/Intel Mac/)
+  })
+  it('fails when there is no resources folder', () => {
+    mkdirSync(join(sandbox, 'empty'), { recursive: true })
+    expect(() => verifier.verifyBrainBundled(join(sandbox, 'empty'))).toThrow(/no resources dir/)
+  })
+  it('fails when the model is missing, outside its size window, not a GGUF, or has no credit line', () => {
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64'], { skip: 'model' }))).toThrow(/model missing/)
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64'], { size: cfg.minBytes - 1 }))).toThrow(/outside/)
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64'], { size: cfg.maxBytes + 1 }))).toThrow(/outside/)
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64'], { magic: 'GGML' }))).toThrow(/not a GGUF/)
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64'], { skip: 'credits' }))).toThrow(/credit line/)
+  })
+  it('fails when node-llama-cpp is not unpacked or its prebuild has no addon', () => {
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64'], { skip: 'pkg' }))).toThrow(/not asar-unpacked/)
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64'], { skip: 'addon' }))).toThrow(/no llama-addon\.node/)
+  })
+  it('fails with no prebuild, two, or one for another platform or a GPU build', () => {
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', []))).toThrow(/found none/)
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64', 'linux-arm64']))).toThrow(/found linux-arm64, linux-x64/)
+    expect(() => verifier.verifyBrainBundled(pack('win-unpacked', ['linux-x64']))).toThrow(/only the CPU prebuild for this platform/)
+    expect(() => verifier.verifyBrainBundled(pack('win-unpacked', ['win-x64-cuda']))).toThrow(/win-x64-cuda/)
+  })
+  it('runs from the command line with --brain', () => {
+    const dir = pack('linux-unpacked', ['linux-x64'])
+    const out = execFileSync('node', [join(REPO_ROOT, 'scripts', 'verifyPackagedResources.cjs'), '--brain', dir], { encoding: 'utf8' })
+    expect(out).toContain('answer model')
+  })
+})

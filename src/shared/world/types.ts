@@ -187,7 +187,7 @@ export type CitedEvidence = Evidence & { items: string[] }
  *  it answered and no saved notes matched. */
 export type AskNoMemory = 'timeout' | 'locked' | 'down' | 'empty'
 export type AskResult =
-  | { askId: string; ok: true; answer: import('./answerProtocol').WorldAnswer; summary: string; cited: Record<string, CitedEvidence>; tokens: number; noMemory?: AskNoMemory }
+  | { askId: string; ok: true; answer: import('./answerProtocol').WorldAnswer; summary: string; cited: Record<string, CitedEvidence>; tokens: number; noMemory?: AskNoMemory; /** Who wrote the answer (package BRAIN): the small model on this computer, or the person's own agent. Absent: not said (an older run). */ answeredBy?: 'local' | 'agent'; /** Why the question went to the person's own agent, in plain words (present with answeredBy 'agent' when the local answerer was on and passed it on). */ handoff?: string }
   | { askId: string; ok: false; error: string; cancelled?: boolean }
 
 // ---- Lumopolis design (renderer <-> main): a planned system drafted and refined by conversation ----

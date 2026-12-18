@@ -102,6 +102,9 @@ export default defineConfig({
           // TALK: the natural voice, forked by voice/voiceClient.ts when "Speak answers" is on. Piper runs on onnxruntime-node here,
           // off main and off the renderer. It must not import electron.
           voiceHost: resolve(__dirname, 'src/main/voice/voiceHost.ts'),
+          // BRAIN: the on-device answerer, forked by brain/brainClient.ts when a question is asked with "Answer on this computer" on.
+          // node-llama-cpp (native, CPU only) runs here, off main and off the renderer. It must not import electron.
+          llamaHost: resolve(__dirname, 'src/main/brain/llamaHost.ts'),
         },
       },
     },

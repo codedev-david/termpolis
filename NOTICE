@@ -34,3 +34,13 @@ Third-party software included in Termpolis (hand control, Lumopolis):
   hand_landmarker model (hand_landmarker.task, float16).
   Copyright Google LLC. Licensed under the Apache License, Version 2.0.
   https://github.com/google-ai-edge/mediapipe
+
+Third-party material shipped inside Termpolis for answering questions about a world on this computer (Settings, Lumopolis, "Answer on this computer"):
+
+  - SmolLM2-360M-Instruct (https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct), by Hugging Face, in the GGUF
+    form HuggingFaceTB/SmolLM2-360M-Instruct-GGUF. Apache License 2.0. The weights ship beside their credit line
+    (resources/models/brain/smollm2-360m-instruct/CREDITS.txt).
+  - llama.cpp (https://github.com/ggml-org/llama.cpp), the engine that runs the model.
+    MIT licence, Copyright (c) The ggml authors.
+  - node-llama-cpp (https://github.com/withcatai/node-llama-cpp), which loads llama.cpp from Node.
+    MIT licence, Copyright (c) Gilad S.

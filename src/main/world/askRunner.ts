@@ -44,7 +44,7 @@ export interface AskRunner {
 const MARKER = /\[(E\d+)\]/g
 
 /** The labels whose [E<n>] markers appear in the answer text. */
-const citedLabels = (text: string, labels: Record<string, Evidence>, doc: WorldDoc): Record<string, CitedEvidence> => {
+export const citedLabels = (text: string, labels: Record<string, Evidence>, doc: WorldDoc): Record<string, CitedEvidence> => {
   const out: Record<string, CitedEvidence> = {}
   for (const m of text.matchAll(MARKER)) if (labels[m[1]]) out[m[1]] = { ...labels[m[1]], items: itemsForEvidence(doc, labels[m[1]]) }
   return out

@@ -1633,3 +1633,52 @@ describe('WorldAsk: the field, its keys and what a screen reader hears (U2, U7, 
     expect(input().value).toHaveLength(4001)
   })
 })
+
+describe('WorldAsk who answered (on-device answerer)', () => {
+  it('says an answer was written on this computer, and shows nothing when main did not say', async () => {
+    ask.mockImplementation(async (req: AskRequest) => okRes(req.askId, 'The answer.', { tokens: 0, answeredBy: 'local' }))
+    const view = await submit(makeViewer(), 'one')
+    expect(screen.getByTestId('world-ask-answerer')).toHaveTextContent('Answered on this computer')
+    view.unmount()
+    ask.mockImplementation(async (req: AskRequest) => okRes(req.askId, 'The answer.', { tokens: 5 }))
+    await submit(makeViewer(), 'two')
+    expect(screen.queryByTestId('world-ask-answerer')).toBeNull()
+  })
+
+  it('says it was the agent that answered, and why the question was passed on', async () => {
+    ask.mockImplementation(async (req: AskRequest) => okRes(req.askId, 'The answer.', { answeredBy: 'agent', handoff: 'it changes the code, which only your agent does' }))
+    await submit(makeViewer(), 'fix it')
+    expect(screen.getByTestId('world-ask-answerer')).toHaveTextContent('Answered by your agent: it changes the code, which only your agent does')
+    fireEvent.click(screen.getByRole('button', { name: 'Close answer' }))
+    expect(screen.queryByTestId('world-ask-answerer')).toBeNull()
+  })
+
+  it('says only "your agent" when no reason came with it', async () => {
+    ask.mockImplementation(async (req: AskRequest) => okRes(req.askId, 'The answer.', { answeredBy: 'agent' }))
+    await submit(makeViewer(), 'q')
+    expect(screen.getByTestId('world-ask-answerer')).toHaveTextContent(/^Answered by your agent$/)
+  })
+
+  it('warms the answerer when a world opens and releases it when the box closes or the world changes', async () => {
+    const warm = vi.fn(async () => ({ success: true, data: {} }))
+    const release = vi.fn(async () => ({ success: true, data: true }))
+    Object.assign((window as any).termpolis, { brainWarm: warm, brainRelease: release })
+    const view = render(<WorldAsk viewer={makeViewer() as never} doc={minimal()} root="r1" />)
+    await settle()
+    expect(warm).toHaveBeenCalledTimes(1)
+    view.rerender(<WorldAsk viewer={makeViewer() as never} doc={minimal()} root="r2" />)
+    await settle()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(warm).toHaveBeenCalledTimes(2)
+    view.unmount()
+    expect(release).toHaveBeenCalledTimes(2)
+  })
+
+  it('a failing warm or release never shows an error', async () => {
+    Object.assign((window as any).termpolis, { brainWarm: vi.fn(async () => { throw new Error('x') }), brainRelease: vi.fn(() => Promise.reject(new Error('y'))) })
+    const view = render(<WorldAsk viewer={makeViewer() as never} doc={minimal()} root="r1" />)
+    await settle()
+    view.unmount()
+    await settle()
+  })
+})

@@ -113,6 +113,12 @@ jobs:
       - name: Download bundled embedding model
         run: bash scripts/download-embedding-model.sh
 
+      # The small model that answers questions about a world on this computer (package BRAIN). Fail-closed: it
+      # refuses to run until scripts/brain-model.json carries a pinned revision and sha256, then checks the file
+      # against that sha256, so a release never ships an unchecked model.
+      - name: Download bundled answer model
+        run: bash scripts/download-brain-model.sh
+
       - name: Import Apple certificate
         if: matrix.platform == 'mac'
         env:
@@ -439,6 +445,10 @@ jobs:
         if: matrix.platform == 'win'
         shell: bash
         run: node scripts/verifyPackagedResources.cjs --model dist-electron-builder/win-unpacked
+      - name: Verify answer model + node-llama-cpp bundled (Windows)
+        if: matrix.platform == 'win'
+        shell: bash
+        run: node scripts/verifyPackagedResources.cjs --brain dist-electron-builder/win-unpacked
       - name: Verify the launch splash in packaged output (Windows)
         if: matrix.platform == 'win'
         shell: bash
@@ -456,6 +466,9 @@ jobs:
       - name: Verify embedding model bundled (Linux)
         if: matrix.platform == 'linux'
         run: node scripts/verifyPackagedResources.cjs --model dist-electron-builder/linux-unpacked
+      - name: Verify answer model + node-llama-cpp bundled (Linux)
+        if: matrix.platform == 'linux'
+        run: node scripts/verifyPackagedResources.cjs --brain dist-electron-builder/linux-unpacked
       # The snap goes to the Snap Store (Ubuntu App Center) from publish-snap. Classic
       # confinement, or every shell in the app would run inside the snap's sandbox.
       - name: Verify the snap (Linux)
@@ -497,6 +510,8 @@ jobs:
             if [ -d "$d" ]; then
               echo "Verifying embedding model in $d..."
               node scripts/verifyPackagedResources.cjs --model "$d"
+              echo "Verifying answer model in $d..."
+              node scripts/verifyPackagedResources.cjs --brain "$d"
             fi
           done
 

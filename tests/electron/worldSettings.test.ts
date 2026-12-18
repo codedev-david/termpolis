@@ -28,9 +28,9 @@ async function loaded(file: string | (() => string)) {
 
 describe('worldSettings', () => {
   it('defaults to labelling on when there is no file', async () => {
-    expect(DEFAULT_WORLD_SETTINGS).toEqual({ worldLabelling: true, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(DEFAULT_WORLD_SETTINGS).toEqual({ worldLabelling: true, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     expect(WORLD_SETTINGS_FILE).toBe('world-settings.json')
-    expect((await loaded(join(dir, WORLD_SETTINGS_FILE))).get()).toEqual({ worldLabelling: true, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect((await loaded(join(dir, WORLD_SETTINGS_FILE))).get()).toEqual({ worldLabelling: true, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
   })
 
   it('the worldSettings module imports none of existsSync, readFileSync, mkdirSync', () => {
@@ -48,30 +48,30 @@ describe('worldSettings', () => {
     expect(s.ready()).toBe(first) // one load, shared
     await first
     expect(vi.mocked(fsp.readFile)).toHaveBeenCalledTimes(1)
-    expect(s.get()).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'codex', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.get()).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'codex', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     s.set({ worldLabelling: true })
     s.set({ worldSpeakAnswers: true })
-    expect(s.set({ worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set({ worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     await s.flush()
     expect(vi.mocked(fsp.writeFile)).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     expect(readdirSync(dir)).toEqual([WORLD_SETTINGS_FILE]) // no temp file left behind
     // A set while a write is in flight queues one more write, with the newest values.
     s.set({ worldLabelling: false })
     await new Promise((r) => setTimeout(r, 0))
     s.set({ worldSpeakAnswers: false })
     await s.flush()
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
   })
 
   it('a set before the file has loaded keeps its field and the file keeps the others', async () => {
     const file = join(dir, WORLD_SETTINGS_FILE)
     writeFileSync(file, JSON.stringify({ worldLabelling: false, worldAgent: 'codex', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false }))
     const s = createWorldSettings(file)
-    expect(s.set({ worldSpeakAnswers: true })).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set({ worldSpeakAnswers: true })).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     await s.flush() // the write waits for the load
-    expect(s.get()).toEqual({ worldLabelling: false, worldSpeakAnswers: true, worldCiResults: true, worldAgent: 'codex', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ worldLabelling: false, worldSpeakAnswers: true, worldCiResults: true, worldAgent: 'codex', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.get()).toEqual({ worldLabelling: false, worldSpeakAnswers: true, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'codex', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ worldLabelling: false, worldSpeakAnswers: true, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'codex', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
   })
 
   it('only a literal false turns labelling off', async () => {
@@ -94,6 +94,20 @@ describe('worldSettings', () => {
     }
   })
 
+  it('answering on this computer is on by default and only a literal false turns it off', async () => {
+    const file = join(dir, WORLD_SETTINGS_FILE)
+    expect(DEFAULT_WORLD_SETTINGS.worldAnswerLocal).toBe(true)
+    writeFileSync(file, JSON.stringify({ worldAnswerLocal: false }))
+    const s = await loaded(file)
+    expect(s.get().worldAnswerLocal).toBe(false)
+    for (const v of ['false', 0, null, 'no']) {
+      writeFileSync(file, JSON.stringify({ worldAnswerLocal: v }))
+      expect((await loaded(file)).get().worldAnswerLocal).toBe(true)
+    }
+    expect(s.set({ worldAnswerLocal: 'x' } as never).worldAnswerLocal).toBe(false)
+    expect(s.set({ worldAnswerLocal: true }).worldAnswerLocal).toBe(true)
+  })
+
   it('CI results are on by default, only a literal false turns them off, and set takes a boolean only', async () => {
     const file = join(dir, WORLD_SETTINGS_FILE)
     expect(DEFAULT_WORLD_SETTINGS.worldCiResults).toBe(true)
@@ -112,9 +126,9 @@ describe('worldSettings', () => {
 
   it('set applies worldSpeakAnswers on its own, with the other field unchanged', async () => {
     const s = await loaded(join(dir, WORLD_SETTINGS_FILE))
-    expect(s.set({ worldSpeakAnswers: true, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
-    expect(s.set({ worldSpeakAnswers: 'x' } as never)).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
-    expect(s.set({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set({ worldSpeakAnswers: true, worldAnswerLocal: true, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldAnswerLocal: true, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set({ worldSpeakAnswers: 'x' } as never)).toEqual({ worldLabelling: true, worldSpeakAnswers: true, worldAnswerLocal: true, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: false, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     await s.flush()
   })
 
@@ -193,7 +207,7 @@ describe('worldSettings', () => {
     const file = join(dir, WORLD_SETTINGS_FILE)
     for (const text of ['{ broken', '[false]', 'false', '"x"', 'null']) {
       writeFileSync(file, text)
-      expect((await loaded(file)).get()).toEqual({ worldLabelling: true, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+      expect((await loaded(file)).get()).toEqual({ worldLabelling: true, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     }
   })
 
@@ -203,12 +217,12 @@ describe('worldSettings', () => {
     const a = s.get()
     a.worldLabelling = false // a copy: the store is unchanged
     expect(s.get().worldLabelling).toBe(true)
-    expect(s.set({ worldLabelling: false })).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set({ worldLabelling: false })).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     await s.flush()
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     expect((await loaded(file)).get().worldLabelling).toBe(false)
-    expect(s.set({ worldLabelling: 'yes' } as never)).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
-    expect(s.set(undefined as never)).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set({ worldLabelling: 'yes' } as never)).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set(undefined as never)).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     await s.flush()
   })
 
@@ -217,7 +231,7 @@ describe('worldSettings', () => {
     const file = join(dir, WORLD_SETTINGS_FILE)
     mkdirSync(join(file, 'x'), { recursive: true })
     const s = await loaded(file)
-    expect(s.set({ worldLabelling: false })).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set({ worldLabelling: false })).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     await expect(s.flush()).resolves.toBeUndefined()
     expect(s.get().worldLabelling).toBe(false)
     expect(readdirSync(dir)).toEqual([WORLD_SETTINGS_FILE])
@@ -227,8 +241,8 @@ describe('worldSettings', () => {
     const s = await loaded(() => {
       throw new Error('no userData yet')
     })
-    expect(s.get()).toEqual({ worldLabelling: true, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
-    expect(s.set({ worldLabelling: false })).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.get()).toEqual({ worldLabelling: true, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
+    expect(s.set({ worldLabelling: false })).toEqual({ worldLabelling: false, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false })
     await expect(s.flush()).resolves.toBeUndefined()
   })
 })

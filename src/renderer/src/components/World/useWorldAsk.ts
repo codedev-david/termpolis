@@ -61,6 +61,15 @@ export interface UseWorldAsk {
   cost: { answer: number; session: number } | null
   /** Why the answer on show was made without the project memory (WPA); null when it had it, or there is none. */
   noMemory: AskNoMemory | null
+  /** Who wrote the answer on show: the small model on this computer, or the person's own agent (with why it was passed on); null before the first answer or when main did not say. */
+  answerer: Answerer | null
+}
+
+/** Who wrote an answer (package BRAIN). */
+export interface Answerer {
+  by: 'local' | 'agent'
+  /** Why the question went to the agent, in plain words; only with by 'agent' after the local answerer passed it on. */
+  why?: string
 }
 
 /** Shown when the question could not even reach main (the bridge failed): never the raw error. */
@@ -99,6 +108,7 @@ export function useWorldAsk(viewer: AskPlayer | null, root: string, onDesign?: (
   const [revealed, setRevealed] = useState(0)
   const [cost, setCost] = useState<{ answer: number; session: number } | null>(null)
   const [noMemory, setNoMemory] = useState<AskNoMemory | null>(null)
+  const [answerer, setAnswerer] = useState<Answerer | null>(null)
   const sessionTokens = useRef(0)
   const current = useRef<string | null>(null)
   /** Stops the running question or design change in main (set with it). */
@@ -205,6 +215,7 @@ export function useWorldAsk(viewer: AskPlayer | null, root: string, onDesign?: (
     setState('thinking')
     setError(null)
     setNoMemory(null)
+    setAnswerer(null)
     const fail = (message: string): void => {
       if (current.current !== askId) return
       current.current = null
@@ -272,6 +283,7 @@ export function useWorldAsk(viewer: AskPlayer | null, root: string, onDesign?: (
         setAnswer(r.answer)
         setCited(r.cited)
         setNoMemory(r.noMemory ?? null)
+        setAnswerer(r.answeredBy ? { by: r.answeredBy, ...(r.answeredBy === 'agent' && r.handoff ? { why: r.handoff } : {}) } : null)
         setState('answered')
         // The pane may still show the first map: the tour plays on the world the answer came from, once it is shown.
         const ready = whenCompleteRef.current
@@ -328,6 +340,7 @@ export function useWorldAsk(viewer: AskPlayer | null, root: string, onDesign?: (
     setCited({})
     setError(null)
     setNoMemory(null)
+    setAnswerer(null)
     setState('idle')
   }, [stopTour])
 
@@ -363,8 +376,9 @@ export function useWorldAsk(viewer: AskPlayer | null, root: string, onDesign?: (
     setCited({})
     setError(null)
     setNoMemory(null)
+    setAnswerer(null)
     setState('idle')
   }, [root, cancelCurrent, stopTour])
 
-  return { ask, cancel, retry, replay, dismiss, stop, state, answer, cited, revealed, error, playing, cost, noMemory }
+  return { ask, cancel, retry, replay, dismiss, stop, state, answer, cited, revealed, error, playing, cost, noMemory, answerer }
 }

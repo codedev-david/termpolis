@@ -1,0 +1,12 @@
+{
+  "dir": "smollm2-360m-instruct",
+  "file": "smollm2-360m-instruct-q8_0.gguf",
+  "repo": "HuggingFaceTB/SmolLM2-360M-Instruct-GGUF",
+  "revision": "",
+  "sha256": "",
+  "bytes": 386404992,
+  "minBytes": 370000000,
+  "maxBytes": 400000000,
+  "license": "Apache-2.0",
+  "credit": "Answers on this computer: SmolLM2-360M-Instruct by Hugging Face (Apache licence 2.0), run with llama.cpp (MIT licence) through node-llama-cpp (MIT licence)."
+}

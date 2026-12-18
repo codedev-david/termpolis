@@ -418,10 +418,102 @@ function verifyVoiceBundled(appOutDir) {
   )
 }
 
+// The small language model that answers questions about a world on this computer (package BRAIN): its GGUF file ships
+// under models/brain/ (src/main/brain/brainFiles.ts reads it), node-llama-cpp ships asar-unpacked so the brain's utility
+// process can load it, and so does exactly ONE CPU prebuild (@node-llama-cpp/<platform>), never the CUDA or Vulkan ones.
+// Which file it is lives in scripts/brain-model.json (a one-line swap).
+const BRAIN_CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'brain-model.json'), 'utf8'))
+const BRAIN_DIR_REL = path.join('models', 'brain', BRAIN_CONFIG.dir)
+const BRAIN_PREBUILDS = {
+  win: ['win-x64', 'win-arm64'],
+  linux: ['linux-x64', 'linux-arm64'],
+  mac: ['mac-x64', 'mac-arm64-metal'],
+}
+
+/**
+ * Verify the answer model made it into the packaged output: the GGUF file (size window, GGUF magic, credit line), the
+ * asar-unpacked node-llama-cpp package, and one CPU prebuild for the platform. The Intel Mac build (electron-builder's
+ * "mac" dir) may carry none, or only mac-x64: a runner of the other architecture does not install the other prebuild, and
+ * the app then answers through the person's agent instead (the same fallback as a missing model). `appOutDir` is an
+ * electron-builder unpacked dir.
+ */
+function verifyBrainBundled(appOutDir) {
+  const resourcesDir = [
+    path.join(appOutDir, 'resources'),
+    ...safeListDir(appOutDir)
+      .filter((n) => n.endsWith('.app'))
+      .map((n) => path.join(appOutDir, n, 'Contents', 'Resources')),
+  ].find((d) => fs.existsSync(d))
+  if (!resourcesDir) {
+    throw new Error(`[verifyPackagedResources] no resources dir under ${appOutDir}`)
+  }
+
+  const model = path.join(resourcesDir, BRAIN_DIR_REL, BRAIN_CONFIG.file)
+  if (!fs.existsSync(model) || fs.statSync(model).size === 0) {
+    throw new Error(`[verifyPackagedResources] FATAL: bundled answer model missing/empty: ${model}`)
+  }
+  const modelSize = fs.statSync(model).size
+  if (modelSize < BRAIN_CONFIG.minBytes || modelSize > BRAIN_CONFIG.maxBytes) {
+    throw new Error(
+      `[verifyPackagedResources] answer model is ${modelSize} bytes, outside ${BRAIN_CONFIG.minBytes}..${BRAIN_CONFIG.maxBytes} (download failed, or the model was swapped without scripts/brain-model.json)`,
+    )
+  }
+  const fd = fs.openSync(model, 'r')
+  const magic = Buffer.alloc(4)
+  try {
+    fs.readSync(fd, magic, 0, 4, 0)
+  } finally {
+    fs.closeSync(fd)
+  }
+  if (magic.toString('latin1') !== 'GGUF') {
+    throw new Error(`[verifyPackagedResources] FATAL: ${model} is not a GGUF file`)
+  }
+  const credits = path.join(resourcesDir, BRAIN_DIR_REL, 'CREDITS.txt')
+  if (!fs.existsSync(credits) || fs.statSync(credits).size === 0) {
+    throw new Error(`[verifyPackagedResources] FATAL: bundled answer model credit line missing/empty: ${credits}`)
+  }
+
+  const unpacked = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules')
+  if (!fs.existsSync(path.join(unpacked, 'node-llama-cpp', 'package.json'))) {
+    throw new Error(`[verifyPackagedResources] FATAL: node-llama-cpp is not asar-unpacked under ${unpacked} (package.json build "asarUnpack")`)
+  }
+
+  const base = path.basename(path.resolve(appOutDir))
+  const os = base.startsWith('win') ? 'win' : base.startsWith('linux') ? 'linux' : 'mac'
+  const prebuilds = path.join(unpacked, '@node-llama-cpp')
+  const found = safeListDir(prebuilds)
+  for (const name of found) {
+    if (!BRAIN_PREBUILDS[os].includes(name)) {
+      throw new Error(
+        `[verifyPackagedResources] @node-llama-cpp/${name} is packed in the ${os} build: only the CPU prebuild for this platform ships (${BRAIN_PREBUILDS[os].join(', ')}); package.json build "files" excludes the rest`,
+      )
+    }
+    if (!safeListDir(path.join(prebuilds, name, 'bins', name)).includes('llama-addon.node')) {
+      throw new Error(`[verifyPackagedResources] FATAL: @node-llama-cpp/${name} has no llama-addon.node`)
+    }
+  }
+  const intelMac = base === 'mac'
+  if (intelMac) {
+    if (found.some((n) => n !== 'mac-x64')) {
+      throw new Error(`[verifyPackagedResources] the Intel Mac build packs @node-llama-cpp/${found.join(', ')}: it can only load mac-x64`)
+    }
+  } else if (found.length !== 1) {
+    throw new Error(
+      `[verifyPackagedResources] FATAL: expected one @node-llama-cpp CPU prebuild asar-unpacked under ${prebuilds}, found ${found.length ? found.join(', ') : 'none'} ` +
+        '(package.json build "asarUnpack" and "files" decide this)',
+    )
+  }
+
+  console.log(
+    `[verifyPackagedResources] OK: answer model (${(modelSize / 1e6).toFixed(1)} MB) + node-llama-cpp ${found.length ? found[0] : 'with no prebuild (Intel Mac: your agent answers)'} bundled`,
+  )
+}
+
 module.exports = {
   REQUIRED_RESOURCE_FILES,
   VOICE_FILES,
   verifyVoiceBundled,
+  verifyBrainBundled,
   LAUNCH_SPLASH_FILES,
   resolveResourcesDir,
   verifyResourcesFolder,
@@ -438,6 +530,8 @@ if (require.main === module) {
     if (process.argv[2] === '--model') {
       verifyEmbeddingModelBundled(process.argv[3])
       verifyVoiceBundled(process.argv[3])
+    } else if (process.argv[2] === '--brain') {
+      verifyBrainBundled(process.argv[3])
     } else if (process.argv[2] === '--launch-splash') {
       verifyLaunchSplashBundled(path.join(path.resolve(process.argv[3] || '.'), 'resources'))
       // eslint-disable-next-line no-console

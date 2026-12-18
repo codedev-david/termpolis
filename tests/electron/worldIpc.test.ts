@@ -130,6 +130,14 @@ describe('registerWorldIpc', () => {
     expect(settings.set).toHaveBeenLastCalledWith({})
   })
 
+  it('world:settings-set allowlists worldAnswerLocal: a boolean passes, anything else is dropped', async () => {
+    const { invoke, settings } = setup()
+    await invoke('world:settings-set', { worldAnswerLocal: false })
+    expect(settings.set).toHaveBeenLastCalledWith({ worldAnswerLocal: false })
+    await invoke('world:settings-set', { worldAnswerLocal: 'no' })
+    expect(settings.set).toHaveBeenLastCalledWith({})
+  })
+
   it('world:settings-set allowlists worldCiResults: a boolean passes, anything else is dropped', async () => {
     const { invoke, settings } = setup()
     await invoke('world:settings-set', { worldCiResults: true })

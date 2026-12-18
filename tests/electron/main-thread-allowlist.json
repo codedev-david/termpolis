@@ -72,6 +72,7 @@
     {"site":"src/main/artifactInstaller.ts :: defaultInstallerDeps > rm","calls":{"rmSync":1},"tag":"user-action","reason":"safe import: the user approved installing the artifact"},
     {"site":"src/main/artifactInstaller.ts :: defaultInstallerDeps > writeFile","calls":{"renameSync":1,"writeFileSync":1},"tag":"user-action","reason":"safe import: the user approved installing the artifact"},
     {"site":"src/main/autoUpdater.ts :: updateConfigExists","calls":{"existsSync":1},"tag":"startup","reason":"start-up, or the user changing that setting: nothing on a typing, watcher or timer path reaches it"},
+    {"site":"src/main/brain/brainTransport.ts :: createBrainTransport","calls":{"utilityProcess.fork":1},"tag":"user-action","reason":"utilityProcess.fork of the on-device answerer host (node-llama-cpp): when a Lumopolis question is asked with Answer on this computer on and the model is part of the install; once per start, a start that failed is retried at most 3 times, and the host is ended after two idle minutes or when the world closes; a watcher event or typing never starts it"},
     {"site":"src/main/brainIpc.ts :: realBrainFs > read","calls":{"readFileSync":1},"tag":"user-action","reason":"brain export / import the user asked for"},
     {"site":"src/main/brainIpc.ts :: realBrainFs > sizeOrZero","calls":{"statSync":1},"tag":"user-action","reason":"brain export / import the user asked for"},
     {"site":"src/main/brainIpc.ts :: realBrainFs > write","calls":{"writeFileSync":1},"tag":"user-action","reason":"brain export / import the user asked for"},

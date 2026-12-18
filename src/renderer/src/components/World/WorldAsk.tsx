@@ -90,7 +90,7 @@ const pieceBudget = (piece: string): number => {
 }
 
 export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, proposal }: WorldAskProps): JSX.Element {
-  const { ask, cancel, retry, replay, dismiss, stop, state, answer, cited, revealed, error, playing, cost, noMemory } = useWorldAsk(viewer, root, link?.setDoc, proposal ?? undefined, link?.whenComplete, link?.confirmRemoval, link?.dropRemoval)
+  const { ask, cancel, retry, replay, dismiss, stop, state, answer, cited, revealed, error, playing, cost, noMemory, answerer } = useWorldAsk(viewer, root, link?.setDoc, proposal ?? undefined, link?.whenComplete, link?.confirmRemoval, link?.dropRemoval)
   const design = isDesignKey(root)
   const [text, setText] = useState('')
   const [speaking, setSpeaking] = useState(false)
@@ -131,6 +131,14 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   const dropMicRef = useRef(dropMic)
   dropMicRef.current = dropMic
   useEffect(() => () => dropMicRef.current(), [root])
+  // The on-device answerer starts when a world's ask box opens and ends when it closes (main starts nothing at launch and
+  // does nothing here while "Answer on this computer" is off or the model is not part of this copy).
+  useEffect(() => {
+    if (!root) return undefined
+    const bridge = window.termpolis
+    void Promise.resolve(bridge.brainWarm?.()).catch(() => undefined)
+    return () => { void Promise.resolve(bridge.brainRelease?.()).catch(() => undefined) }
+  }, [root])
   // Taken as the capture starts only: a root change while it listens must not move it to the new world.
   useEffect(() => { if (micListening) micRoot.current = rootRef.current }, [micListening])
   // A mic still listening when the pane moves to another world is stopped; what it heard is then dropped above.
@@ -447,6 +455,11 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
       {state === 'answered' && cost && (
         <div className="max-w-full text-center text-xs leading-snug text-[#9ca3af]" data-testid="world-ask-cost">
           This answer: {formatTokens(cost.answer)} · this session: {formatTokens(cost.session)}
+        </div>
+      )}
+      {state === 'answered' && answerer && (
+        <div className="max-w-full text-center text-xs leading-snug text-[#9ca3af]" data-testid="world-ask-answerer">
+          {answerer.by === 'local' ? 'Answered on this computer' : answerer.why ? `Answered by your agent: ${answerer.why}` : 'Answered by your agent'}
         </div>
       )}
       {mic.errorMsg && (

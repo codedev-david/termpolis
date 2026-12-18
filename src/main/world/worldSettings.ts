@@ -17,6 +17,12 @@ export interface WorldSettings {
   /** "Read Lumopolis answers aloud": OFF by default; only a literal `true` turns it on. */
   worldSpeakAnswers: boolean
   /**
+   * "Answer on this computer" (package BRAIN): ON by default; only a literal `false` turns it off. On, a question the world
+   * can answer is answered by the small model that ships with the app (no network, nothing sent anywhere, no use of the
+   * person's own agent); a question it cannot is passed to their agent. It has an effect only where the model is in the install.
+   */
+  worldAnswerLocal: boolean
+  /**
    * "Read CI results with GitHub CLI": ON by default (David, 2026-11-18); only a literal `false` turns it off. On,
    * Lumopolis runs the `gh` command (which uses its own stored GitHub login) to read the newest CI result, and only
    * for a repository with a GitHub remote when `gh` is on PATH. Off, the compile never starts `gh`, nor git for CI.
@@ -48,7 +54,7 @@ export type WorldQuality = 'auto' | 'high' | 'low' | 'flat'
 const QUALITIES: readonly string[] = ['auto', 'high', 'low', 'flat']
 export const isWorldQuality = (v: unknown): v is WorldQuality => typeof v === 'string' && QUALITIES.includes(v)
 
-export const DEFAULT_WORLD_SETTINGS: Readonly<WorldSettings> = { worldLabelling: true, worldSpeakAnswers: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false }
+export const DEFAULT_WORLD_SETTINGS: Readonly<WorldSettings> = { worldLabelling: true, worldSpeakAnswers: false, worldAnswerLocal: true, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false }
 
 /** The file name under userData. */
 export const WORLD_SETTINGS_FILE = 'world-settings.json'
@@ -68,7 +74,7 @@ function parse(text: string): WorldSettings | null {
   const parsed: unknown = JSON.parse(text)
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const rec = parsed as Record<string, unknown>
-  return { worldLabelling: rec.worldLabelling !== false, worldSpeakAnswers: rec.worldSpeakAnswers === true, worldCiResults: rec.worldCiResults !== false, worldAgent: isExecAgent(rec.worldAgent) ? rec.worldAgent : 'claude', worldOpened: rec.worldOpened === true, worldHintDismissed: rec.worldHintDismissed === true, showFrameRate: rec.showFrameRate === true, quality: isWorldQuality(rec.quality) ? rec.quality : 'auto', handControl: rec.handControl === true }
+  return { worldLabelling: rec.worldLabelling !== false, worldSpeakAnswers: rec.worldSpeakAnswers === true, worldAnswerLocal: rec.worldAnswerLocal !== false, worldCiResults: rec.worldCiResults !== false, worldAgent: isExecAgent(rec.worldAgent) ? rec.worldAgent : 'claude', worldOpened: rec.worldOpened === true, worldHintDismissed: rec.worldHintDismissed === true, showFrameRate: rec.showFrameRate === true, quality: isWorldQuality(rec.quality) ? rec.quality : 'auto', handControl: rec.handControl === true }
 }
 
 let tmpCounter = 0
@@ -135,6 +141,7 @@ export function createWorldSettings(file: string | (() => string)): WorldSetting
       const next: Partial<WorldSettings> = {}
       if (typeof patch?.worldLabelling === 'boolean') next.worldLabelling = patch.worldLabelling
       if (typeof patch?.worldSpeakAnswers === 'boolean') next.worldSpeakAnswers = patch.worldSpeakAnswers
+      if (typeof patch?.worldAnswerLocal === 'boolean') next.worldAnswerLocal = patch.worldAnswerLocal
       if (typeof patch?.worldCiResults === 'boolean') next.worldCiResults = patch.worldCiResults
       if (isExecAgent(patch?.worldAgent)) next.worldAgent = patch.worldAgent
       if (typeof patch?.worldOpened === 'boolean') next.worldOpened = patch.worldOpened

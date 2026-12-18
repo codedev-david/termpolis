@@ -25,6 +25,15 @@ jobs:
         run: bash scripts/download-embedding-model.sh
       - name: Checksums
         run: cd resources/models && find . -type f -name '*.onnx' -o -type f -name '*.json' | sort | xargs sha256sum
+      # The answer model (package BRAIN). Pin mode downloads the newest revision of scripts/brain-model.json's file and
+      # prints the revision and sha256 to put into that file; a release build refuses to run until they are there.
+      - name: Download the answer model (pin mode)
+        run: BRAIN_PIN_MODE=1 bash scripts/download-brain-model.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: answer-model
+          path: resources/models/brain
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: memory-models

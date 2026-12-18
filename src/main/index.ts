@@ -173,6 +173,14 @@ import { createVoiceClient } from './voice/voiceClient'
 import { createVoiceTransport } from './voice/voiceTransport'
 import { resolveVoiceFiles, voiceThreads } from './voice/voiceFiles'
 import { registerVoiceIpc } from './voice/ipc'
+import { createBrainClient } from './brain/brainClient'
+import { createBrainTransport } from './brain/brainTransport'
+import { brainThreads, resolveBrainFiles } from './brain/brainFiles'
+import { createLocalAsker } from './brain/localAsker'
+import { createSmartScorer } from './brain/smartScores'
+import { registerBrainIpc } from './brain/ipc'
+import { emptyCounters } from '../shared/brain/protocol'
+import { BRAIN_ANSWER_TIMEOUT_MS, BRAIN_CONTEXT, BRAIN_IDLE_MS, BRAIN_MAX_START_FAILURES, BRAIN_START_TIMEOUT_MS } from '../shared/brain/config'
 import { prepareShellAlone, primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
@@ -375,7 +383,8 @@ import { promises as dnsPromises } from 'node:dns'
 import { registerWorldExportIpc } from './world/exportIpc'
 import { resolveExportAssets } from './world/export'
 import { lumopolisNonce, registerLumopolisIpc } from './world/lumopolisOpen'
-import { createAskRunner } from './world/askRunner'
+import { createAskRunner, citedLabels } from './world/askRunner'
+import { summarize as summarizeAsk } from './world/askContext'
 import { createDesigner } from './world/designer'
 import { adoptAnnotationAliases, createAnnotationStore, startAnnotationWrites, withAnnotations } from './world/annotations'
 import { createSourceRegistry, keyForSource } from './world/sources'
@@ -3287,16 +3296,46 @@ const voiceClient = createVoiceClient({
   startTimeoutMs: 120_000,
 })
 registerVoiceIpc(ipcMain, voiceClient)
+// The on-device answerer (package BRAIN): a utilityProcess running a small language model that phrases answers the map
+// already holds. Started by the first question asked with "Answer on this computer" on, ended after two idle minutes or
+// when the world closes; never at launch. Anything it cannot answer goes to the person's own agent, as before.
+const brainClient = createBrainClient({
+  spawn: () => createBrainTransport(),
+  files: () => resolveBrainFiles(
+    { resourcesPath: app.isPackaged ? process.resourcesPath : undefined, cwd: app.getAppPath() },
+    (p) => fsPromises.access(p).then(() => true, () => false),
+  ),
+  threads: () => brainThreads(availableParallelism()),
+  contextSize: BRAIN_CONTEXT,
+  startTimeoutMs: BRAIN_START_TIMEOUT_MS,
+  answerTimeoutMs: BRAIN_ANSWER_TIMEOUT_MS,
+  readyWaitMs: 15_000,
+  idleMs: BRAIN_IDLE_MS,
+  maxStartFailures: BRAIN_MAX_START_FAILURES,
+})
+const brainCounters = emptyCounters()
+registerBrainIpc(ipcMain, { client: brainClient, enabled: () => worldSettings.get().worldAnswerLocal, counters: () => brainCounters })
+const agentAsker = createAskRunner({
+  exec: runHeadless,
+  execDeps: { deliver: (...a) => deliverSecondOpinion(...a) },
+  agent: () => worldSettings.get().worldAgent,
+  runEnv: worldRunEnv,
+  primer: (cwd, signal) => askPrimer(cwd, signal),
+  client: worldClient,
+})
+const localAsker = createLocalAsker({
+  inner: agentAsker,
+  client: worldClient,
+  enabled: () => worldSettings.get().worldAnswerLocal,
+  brain: brainClient,
+  smart: createSmartScorer((texts, opts) => embedBatch(texts, opts)),
+  counters: brainCounters,
+  summarize: summarizeAsk,
+  citedLabels,
+})
 registerWorldIpc(ipcMain, worldClient, () => mainWindow, withHandControlGate(worldSettings, setGestureCamera), {
-  ...createAskRunner({
-    exec: runHeadless,
-    execDeps: { deliver: (...a) => deliverSecondOpinion(...a) },
-    agent: () => worldSettings.get().worldAgent,
-    runEnv: worldRunEnv,
-    primer: (cwd, signal) => askPrimer(cwd, signal),
-    client: worldClient,
-  }),
-  warm: (root) => { void askPrimerWarm(root) },
+  ...localAsker,
+  warm: (root) => { void askPrimerWarm(root); localAsker.warm(root) },
   // WPA fix M2: a root whose key WPA changed (a Git Bash or WSL spelling) brings the annotations made under its older key along.
   // WP5: on Linux the key now keeps the folder's case, so the saved world and its recent-list line follow too (copied, never moved).
   // WP5 fix I1: the lowercased key from before WP5 only while no other folder has that spelling, and only from a recent-list line
@@ -6589,6 +6628,7 @@ async function semanticPoolOptions(
     try { shutdownPtyHost() } catch {}
     try { shutdownAnswerHost() } catch {}
     try { voiceClient.release() } catch {}
+    try { brainClient.release() } catch {}
     shutdownStep('hosts')
     try { stopProxy() } catch { /* ignore */ }
     try { saveProxyTotalsToDisk(join(app.getPath('userData'), 'headroom')) } catch { /* ignore */ }
