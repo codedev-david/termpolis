@@ -1,7 +1,12 @@
-// afterPack hook — runs ONCE PER PLATFORM after electron-builder has
-// copied files into the unpacked app folder but before it produces
-// installers/DMGs. Two responsibilities:
+// afterPack hook — runs ONCE PER PLATFORM AND ARCHITECTURE (the Mac build runs it for mac and for
+// mac-arm64) after electron-builder has copied files into the unpacked app folder but before it
+// signs, or produces installers/DMGs. Three responsibilities:
 //
+//   0. Keep only the native runtimes this platform and architecture can load: the one
+//      @node-llama-cpp prebuild and the one onnxruntime-node binding (scripts/nativePrebuilds.cjs).
+//      npm installs more than a build can load and package.json "files" cannot tell the
+//      architectures apart (v2.0.0-rc.6 packed the wrong ones on all three platforms). Doing it here
+//      also fails a bad pack BEFORE the Windows job signs a single native file.
 //   1. Fix node-pty spawn-helper permissions on macOS (Hyper does the
 //      same — needed for posix_spawnp to actually launch spawn-helper).
 //   2. Verify every required runtime resource is physically present,
@@ -12,11 +17,19 @@
 
 const { chmodSync, readdirSync, statSync } = require('fs')
 const path = require('path')
-const { verifyFromAfterPack } = require('./verifyPackagedResources.cjs')
+const { verifyFromAfterPack, resolveResourcesDir } = require('./verifyPackagedResources.cjs')
+const { pruneAndVerifyNativeRuntimes } = require('./nativePrebuilds.cjs')
 
 exports.default = async function afterPack(context) {
   // Always verify packaged resources, on every platform. Fail-fast.
   verifyFromAfterPack(context)
+
+  // Only the native runtimes this target can load (context.arch is electron-builder's Arch number).
+  pruneAndVerifyNativeRuntimes(
+    resolveResourcesDir(context.appOutDir, context.electronPlatformName, context.packager?.appInfo?.productFilename),
+    context.electronPlatformName,
+    context.arch,
+  )
 
   // macOS-only: fix spawn-helper permissions.
   if (context.electronPlatformName !== 'darwin') return

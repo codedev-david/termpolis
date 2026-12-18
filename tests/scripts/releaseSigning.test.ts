@@ -108,6 +108,20 @@ describe('release.yml never publishes an unsigned Windows build', () => {
     }
   })
 
+  it('checks the packed app (answer model, one native runtime) before the first signature is spent, not after the installer (rc.6)', () => {
+    const early = indexOf('Verify the packed app before anything is signed (Windows)')
+    expect(early).toBeGreaterThan(indexOf('Write app-update.yml into unpacked dir (Windows)'))
+    expect(early).toBeLessThan(indexOf('Sign inner Termpolis.exe (Windows)'))
+    const run = String(steps[early].run)
+    for (const flag of ['--model', '--brain', '--native-runtime', '--launch-splash']) expect(run).toContain(flag)
+  })
+
+  it('puts the Intel llama prebuild into node_modules before the Mac pass packs both architectures', () => {
+    const fetch = indexOf('Fetch the Intel llama prebuild (macOS)')
+    expect(String(steps[fetch].run)).toContain('fetchLockedPackage.cjs @node-llama-cpp/mac-x64')
+    expect(fetch).toBeLessThan(indexOf('Package (macOS + Linux)'))
+  })
+
   it('lets the signature check fail the build, not continue-on-error swallow it', () => {
     for (const { i } of signSteps) {
       expect(steps[i + 1]['continue-on-error']).toBeUndefined()

@@ -165,6 +165,14 @@ jobs:
           # node-pty's spawn-helper needs execute permission for posix_spawnp
           find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
 
+      # The Intel half of the Mac build. This runner is Apple silicon, so npm skipped @node-llama-cpp/mac-x64 (its
+      # "cpu" is x64 only) and the Intel app would carry no llama prebuild; rc.6 packed the arm64 one into it instead.
+      # Fetch it as package-lock.json pins it, integrity-checked. If the registry cannot be reached this only warns:
+      # the Intel app then answers through the person's agent. afterPack keeps it in the Intel app and out of the arm64 one.
+      - name: Fetch the Intel llama prebuild (macOS)
+        if: matrix.platform == 'mac'
+        run: node scripts/fetchLockedPackage.cjs @node-llama-cpp/mac-x64
+
       # macOS + Linux: unchanged single-shot package.
       - name: Package (macOS + Linux)
         if: matrix.platform != 'win'
@@ -211,6 +219,25 @@ jobs:
         if: matrix.platform == 'win'
         shell: bash
         run: node scripts/writeAppUpdateYml.cjs dist-electron-builder/win-unpacked/resources
+
+      # Everything the pack must hold, checked BEFORE the first eSigner signature: each native file the signing step
+      # below signs costs one. In v2.0.0-rc.6 the answer-model check ran after the 34 signatures and the installer,
+      # found win-arm64 beside win-x64, and the whole run was spent for nothing. afterPack (scripts/afterPack.cjs)
+      # already pruned the native runtimes to this target and checked them; these are the checks on the finished dir:
+      # the files, both models, the one llama prebuild and the one onnxruntime binding, the launch splash, updater config.
+      # Signing changes the bytes of binaries, never which files exist, so the checks after the NSIS pack repeat these.
+      - name: Verify the packed app before anything is signed (Windows)
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=dist-electron-builder/win-unpacked
+          node scripts/verifyPackagedResources.cjs "$d"
+          node scripts/verifyPackagedResources.cjs --model "$d"
+          node scripts/verifyPackagedResources.cjs --brain "$d"
+          node scripts/verifyPackagedResources.cjs --native-runtime "$d"
+          node scripts/verifyPackagedResources.cjs --launch-splash "$d"
+          node scripts/writeAppUpdateYml.cjs --verify "$d/resources"
 
       # SSL.com's CodeSignTool.bat (the action's signing_method v1) ignores
       # JAVA_HOME and always runs the JDK 11.0.2 bundled in its zip. That JDK
@@ -387,6 +414,10 @@ jobs:
       - name: Verify answer model + node-llama-cpp bundled (Linux)
         if: matrix.platform == 'linux'
         run: node scripts/verifyPackagedResources.cjs --brain dist-electron-builder/linux-unpacked
+
+      - name: Verify the one native runtime for this platform (Linux)
+        if: matrix.platform == 'linux'
+        run: node scripts/verifyPackagedResources.cjs --native-runtime dist-electron-builder/linux-unpacked
       # The snap goes to the Snap Store (Ubuntu App Center) from publish-snap. Classic
       # confinement, or every shell in the app would run inside the snap's sandbox.
       - name: Verify the snap (Linux)
@@ -430,6 +461,7 @@ jobs:
               node scripts/verifyPackagedResources.cjs --model "$d"
               echo "Verifying answer model in $d..."
               node scripts/verifyPackagedResources.cjs --brain "$d"
+              node scripts/verifyPackagedResources.cjs --native-runtime "$d"
             fi
           done
 

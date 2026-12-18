@@ -434,6 +434,11 @@ jobs:
         run: node scripts/verifyPackagedResources.cjs dist-electron-builder/linux-unpacked
       - name: Verify embedding model + onnxruntime-web WASM bundled
         run: node scripts/verifyPackagedResources.cjs --model dist-electron-builder/linux-unpacked
+      # The one llama prebuild and the one onnxruntime binding of this platform, and nothing else (afterPack prunes
+      # to them: npm installs linux-arm64 and linux-armv7l beside linux-x64, and v2.0.0-rc.6 packed all three).
+      # Only a release has the answer model, so this is the native half of the release's --brain check.
+      - name: Verify the one native runtime for this platform
+        run: node scripts/verifyPackagedResources.cjs --native-runtime dist-electron-builder/linux-unpacked
       # `apt remove termpolis` runs the .deb's prerm (build/linux/before-remove.sh), which takes
       # Termpolis back out of each user's Claude Code, Codex and Gemini CLI configs, as the
       # Windows uninstaller does. Only a release builds a .deb, so this packs one from the
@@ -599,6 +604,11 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --win nsis --publish never
+      # win-unpacked is what the installer was made from: afterPack must have left only win-x64 of node-llama-cpp
+      # (npm installs win-arm64 beside it, and v2.0.0-rc.6 packed both and signed the arm64 files).
+      - name: Verify the one native runtime for this platform
+        shell: bash
+        run: node scripts/verifyPackagedResources.cjs --native-runtime dist-electron-builder/win-unpacked
       - name: Install, then update over the running app
         shell: pwsh
         run: |

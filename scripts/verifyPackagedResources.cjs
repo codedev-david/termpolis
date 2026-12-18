@@ -19,6 +19,7 @@
  */
 const fs = require('fs')
 const path = require('path')
+const { targetFromDirName, checkLlamaPrebuilds, checkOnnxBindings, verifyNativeRuntimes } = require('./nativePrebuilds.cjs')
 
 /**
  * Files that MUST exist under `<resources>/` inside the packaged app.
@@ -393,30 +394,10 @@ function verifyVoiceBundled(appOutDir) {
   }
 
   const bindings = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6')
-  const found = []
-  for (const os of safeListDir(bindings)) {
-    for (const arch of safeListDir(path.join(bindings, os))) {
-      const files = safeListDir(path.join(bindings, os, arch))
-      if (files.includes('onnxruntime_binding.node')) found.push(`${os}/${arch}`)
-      for (const gpu of ['DirectML.dll', 'dxcompiler.dll', 'dxil.dll']) {
-        if (files.includes(gpu)) {
-          throw new Error(`[verifyPackagedResources] ${gpu} is packed under ${os}/${arch}: the voice runs on the CPU and does not need it (package.json build.win.files)`)
-        }
-      }
-    }
-  }
-  // electron-builder names the Intel Mac output dir "mac" (the Apple silicon one is "mac-arm64").
-  const intelMac = path.basename(path.resolve(appOutDir)) === 'mac'
-  if (intelMac) {
-    if (found.length > 0) {
-      throw new Error(`[verifyPackagedResources] the Intel Mac build packs onnxruntime-node for ${found.join(', ')}: it cannot load there`)
-    }
-  } else if (found.length !== 1) {
-    throw new Error(
-      `[verifyPackagedResources] FATAL: expected one onnxruntime-node binding asar-unpacked under ${bindings}, found ${found.length ? found.join(', ') : 'none'} ` +
-        '(package.json build "asarUnpack" and "files" decide this)',
-    )
-  }
+  // electron-builder names the Intel Mac output dir "mac" (the Apple silicon one is "mac-arm64"); the dir names the target.
+  const target = targetFromDirName(path.basename(path.resolve(appOutDir)))
+  const intelMac = target.onnx === null
+  const found = checkOnnxBindings(bindings, target)
 
   console.log(
     `[verifyPackagedResources] OK: voice (${(modelSize / 1e6).toFixed(1)} MB) + ${intelMac ? 'no native runtime (Intel Mac: system voice)' : `onnxruntime-node ${found[0]}`} bundled`,
@@ -429,11 +410,6 @@ function verifyVoiceBundled(appOutDir) {
 // Which file it is lives in scripts/brain-model.json (a one-line swap).
 const BRAIN_CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'brain-model.json'), 'utf8'))
 const BRAIN_DIR_REL = path.join('models', 'brain', BRAIN_CONFIG.dir)
-const BRAIN_PREBUILDS = {
-  win: ['win-x64', 'win-arm64'],
-  linux: ['linux-x64', 'linux-arm64'],
-  mac: ['mac-x64', 'mac-arm64-metal'],
-}
 
 /**
  * Verify the answer model made it into the packaged output: the GGUF file (size window, GGUF magic, credit line), the
@@ -483,35 +459,37 @@ function verifyBrainBundled(appOutDir) {
     throw new Error(`[verifyPackagedResources] FATAL: node-llama-cpp is not asar-unpacked under ${unpacked} (package.json build "asarUnpack")`)
   }
 
-  const base = path.basename(path.resolve(appOutDir))
-  const os = base.startsWith('win') ? 'win' : base.startsWith('linux') ? 'linux' : 'mac'
-  const prebuilds = path.join(unpacked, '@node-llama-cpp')
-  const found = safeListDir(prebuilds)
-  for (const name of found) {
-    if (!BRAIN_PREBUILDS[os].includes(name)) {
-      throw new Error(
-        `[verifyPackagedResources] @node-llama-cpp/${name} is packed in the ${os} build: only the CPU prebuild for this platform ships (${BRAIN_PREBUILDS[os].join(', ')}); package.json build "files" excludes the rest`,
-      )
-    }
-    if (!safeListDir(path.join(prebuilds, name, 'bins', name)).includes('llama-addon.node')) {
-      throw new Error(`[verifyPackagedResources] FATAL: @node-llama-cpp/${name} has no llama-addon.node`)
-    }
-  }
-  const intelMac = base === 'mac'
-  if (intelMac) {
-    if (found.some((n) => n !== 'mac-x64')) {
-      throw new Error(`[verifyPackagedResources] the Intel Mac build packs @node-llama-cpp/${found.join(', ')}: it can only load mac-x64`)
-    }
-  } else if (found.length !== 1) {
-    throw new Error(
-      `[verifyPackagedResources] FATAL: expected one @node-llama-cpp CPU prebuild asar-unpacked under ${prebuilds}, found ${found.length ? found.join(', ') : 'none'} ` +
-        '(package.json build "asarUnpack" and "files" decide this)',
-    )
-  }
+  const found = checkLlamaPrebuilds(
+    path.join(unpacked, '@node-llama-cpp'),
+    targetFromDirName(path.basename(path.resolve(appOutDir))),
+  )
 
+  if (found.length === 0) {
+    console.warn('::warning::[verifyPackagedResources] the Intel Mac build carries no @node-llama-cpp/mac-x64: the app answers through the person\'s agent there')
+  }
   console.log(
     `[verifyPackagedResources] OK: answer model (${(modelSize / 1e6).toFixed(1)} MB) + node-llama-cpp ${found.length ? found[0] : 'with no prebuild (Intel Mac: your agent answers)'} bundled`,
   )
+}
+
+/**
+ * The native runtimes alone, without the model files (scripts/nativePrebuilds.cjs): node-llama-cpp asar-unpacked, the one CPU
+ * prebuild for the output dir's platform and architecture, and the one onnxruntime-node binding. `appOutDir` is an
+ * electron-builder unpacked dir. afterPack already ran this on the same tree, so CI runs it again on the finished output.
+ */
+function verifyNativeRuntimeBundled(appOutDir) {
+  const resourcesDir = [
+    path.join(appOutDir, 'resources'),
+    ...safeListDir(appOutDir)
+      .filter((n) => n.endsWith('.app'))
+      .map((n) => path.join(appOutDir, n, 'Contents', 'Resources')),
+  ].find((d) => fs.existsSync(d))
+  if (!resourcesDir) {
+    throw new Error(`[verifyPackagedResources] no resources dir under ${appOutDir}`)
+  }
+  const target = targetFromDirName(path.basename(path.resolve(appOutDir)))
+  const { llama, onnx } = verifyNativeRuntimes(resourcesDir, target)
+  console.log(`[verifyPackagedResources] OK: native runtimes (${llama.concat(onnx).join(', ') || 'none'}) for ${target.os}`)
 }
 
 // The on-page AI an exported Lumopolis page can carry (package EXPORT-BRAIN): the brain bundle and the wasm beside the
@@ -558,6 +536,7 @@ module.exports = {
   VOICE_FILES,
   verifyVoiceBundled,
   verifyBrainBundled,
+  verifyNativeRuntimeBundled,
   LAUNCH_SPLASH_FILES,
   resolveResourcesDir,
   verifyResourcesFolder,
@@ -577,6 +556,8 @@ if (require.main === module) {
       verifyPageAiBundled(process.argv[3])
     } else if (process.argv[2] === '--brain') {
       verifyBrainBundled(process.argv[3])
+    } else if (process.argv[2] === '--native-runtime') {
+      verifyNativeRuntimeBundled(process.argv[3])
     } else if (process.argv[2] === '--launch-splash') {
       verifyLaunchSplashBundled(path.join(path.resolve(process.argv[3] || '.'), 'resources'))
       // eslint-disable-next-line no-console

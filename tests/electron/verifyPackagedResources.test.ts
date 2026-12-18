@@ -707,7 +707,7 @@ describe('verifyBrainBundled (the answer model in the packaged app)', () => {
   })
   it('fails with no prebuild, two, or one for another platform or a GPU build', () => {
     expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', []))).toThrow(/found none/)
-    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64', 'linux-arm64']))).toThrow(/found linux-arm64, linux-x64/)
+    expect(() => verifier.verifyBrainBundled(pack('linux-unpacked', ['linux-x64', 'linux-arm64']))).toThrow(/linux-arm64/)
     expect(() => verifier.verifyBrainBundled(pack('win-unpacked', ['linux-x64']))).toThrow(/only the CPU prebuild for this platform/)
     expect(() => verifier.verifyBrainBundled(pack('win-unpacked', ['win-x64-cuda']))).toThrow(/win-x64-cuda/)
   })
@@ -764,5 +764,139 @@ describe('verifyPageAiBundled (the on-page AI in the packaged app)', () => {
     expect(script).toContain(`PAGE_AI_FILE="${PAGE_AI_MODEL.file}"`)
     expect(script).toContain(`PAGE_AI_REPO="${PAGE_AI_MODEL.repo}"`)
     expect(require('fs').readFileSync(join(REPO_ROOT, 'scripts', 'verifyPackagedResources.cjs'), 'utf8')).toMatch(/verifyVoiceBundled\(process\.argv\[3\]\)\s+verifyPageAiBundled\(process\.argv\[3\]\)/)
+  })
+})
+
+describe('nativePrebuilds (the one llama prebuild and onnxruntime binding per platform and arch)', () => {
+  const np = require('../../scripts/nativePrebuilds.cjs')
+  let made = 0
+  let log: ReturnType<typeof vi.spyOn>
+  let warn: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    log.mockRestore()
+    warn.mockRestore()
+  })
+
+  /** What npm leaves in a packed app: node-llama-cpp, the named @node-llama-cpp packages and the named onnxruntime-node bindings. */
+  function tree(llama: string[], onnx: string[], over: { noPkg?: boolean; noAddon?: string; extra?: Record<string, string[]>; dir?: string } = {}): string {
+    const res = join(sandbox, `native${++made}`, over.dir ?? 'out', 'resources')
+    const mods = join(res, 'app.asar.unpacked', 'node_modules')
+    mkdirSync(join(mods, 'node-llama-cpp'), { recursive: true })
+    if (!over.noPkg) writeFileSync(join(mods, 'node-llama-cpp', 'package.json'), '{}')
+    for (const name of llama) {
+      const bins = join(mods, '@node-llama-cpp', name, 'bins', name)
+      mkdirSync(bins, { recursive: true })
+      if (over.noAddon !== name) writeFileSync(join(bins, 'llama-addon.node'), 'x')
+    }
+    for (const key of onnx) {
+      const dir = join(mods, 'onnxruntime-node', 'bin', 'napi-v6', ...key.split('/'))
+      mkdirSync(dir, { recursive: true })
+      for (const f of ['onnxruntime_binding.node', ...(over.extra?.[key] ?? [])]) writeFileSync(join(dir, f), 'x')
+    }
+    return res
+  }
+  const llamaLeft = (res: string) => readdirSync(join(res, 'app.asar.unpacked', 'node_modules', '@node-llama-cpp')).sort()
+  const onnxLeft = (res: string) => {
+    const root = join(res, 'app.asar.unpacked', 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6')
+    return readdirSync(root).flatMap((os: string) => readdirSync(join(root, os)).map((a: string) => `${os}/${a}`)).sort()
+  }
+
+  // What npm installs on each runner (the lockfile's os/cpu lists admit the extra arches) and what must be left.
+  const CASES: Array<[string, number | string, string[], string[], string[], string[]]> = [
+    ['win32', 1, ['win-x64', 'win-arm64'], ['win32/x64', 'win32/arm64'], ['win-x64'], ['win32/x64']],
+    ['linux', 1, ['linux-x64', 'linux-arm64', 'linux-armv7l'], ['linux/x64', 'linux/arm64'], ['linux-x64'], ['linux/x64']],
+    ['linux', 'arm64', ['linux-x64', 'linux-arm64', 'linux-armv7l'], ['linux/x64', 'linux/arm64'], ['linux-arm64'], ['linux/arm64']],
+    ['darwin', 1, ['mac-arm64-metal', 'mac-x64'], ['darwin/arm64', 'darwin/x64'], ['mac-x64'], []],
+    ['darwin', 3, ['mac-arm64-metal', 'mac-x64'], ['darwin/arm64'], ['mac-arm64-metal'], ['darwin/arm64']],
+  ]
+  it.each(CASES)('%s/%s: prunes to the one runtime this build can load', (platform, arch, llama, onnx, wantLlama, wantOnnx) => {
+    const res = tree(llama, onnx)
+    np.pruneAndVerifyNativeRuntimes(res, platform, arch)
+    expect(llamaLeft(res)).toEqual(wantLlama)
+    expect(existsSync(join(res, 'app.asar.unpacked', 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6'))).toBe(true)
+    expect(onnxLeft(res)).toEqual(wantOnnx)
+    expect(() => np.verifyNativeRuntimes(res, np.targetFor(platform, arch))).not.toThrow()
+  })
+
+  it('drops GPU builds, other-OS packages and emptied OS folders, and says what it removed', () => {
+    const res = tree(['linux-x64', 'linux-x64-cuda', 'linux-x64-vulkan', 'win-x64', 'mac-arm64-metal'], ['linux/x64', 'win32/x64', 'darwin/arm64'])
+    const removed = np.pruneNativeRuntimes(res, 'linux', 'x64')
+    expect(removed.join(' ')).toMatch(/linux-x64-cuda/)
+    expect(llamaLeft(res)).toEqual(['linux-x64'])
+    expect(onnxLeft(res)).toEqual(['linux/x64'])
+    expect(existsSync(join(res, 'app.asar.unpacked', 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6', 'win32'))).toBe(false)
+    np.pruneAndVerifyNativeRuntimes(tree(['linux-x64'], ['linux/x64']), 'linux', 'x64')
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('linux/x64'))
+  })
+
+  it('the Intel Mac build keeps mac-x64 when it was fetched, and ships none (with a warning) when it was not', () => {
+    const none = tree(['mac-arm64-metal'], ['darwin/arm64'])
+    np.pruneAndVerifyNativeRuntimes(none, 'darwin', 1)
+    expect(llamaLeft(none)).toEqual([])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('::warning::'))
+    warn.mockClear()
+    np.pruneAndVerifyNativeRuntimes(tree(['mac-x64'], []), 'darwin', 'x64')
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('does not ship Windows arm64, Linux armv7l or a universal Mac: it throws instead of packing a build nobody tested', () => {
+    for (const [platform, arch] of [['win32', 3], ['win32', 'arm64'], ['linux', 2], ['darwin', 4], ['darwin', 'universal'], ['freebsd', 1], ['win32', 99]] as const) {
+      expect(() => np.targetFor(platform, arch)).toThrow(/no native runtime is defined/)
+      expect(() => np.pruneAndVerifyNativeRuntimes(tree(['win-x64'], ['win32/x64']), platform, arch)).toThrow(/no native runtime is defined/)
+    }
+  })
+
+  it('names the arch of the dir for every build target, and refuses a name it cannot read', () => {
+    expect(np.targetFromDirName('linux-unpacked').llama).toBe('linux-x64')
+    expect(np.targetFromDirName('linux-arm64-unpacked').llama).toBe('linux-arm64')
+    expect(np.targetFromDirName('mac').llama).toBe('mac-x64')
+    expect(np.targetFromDirName('mac-arm64').llama).toBe('mac-arm64-metal')
+    expect(() => np.targetFromDirName('dist')).toThrow(/cannot tell the platform and architecture/)
+    expect(np.targetFromDirName('win-unpacked').llama).toBe('win-x64')
+    expect(() => np.targetFromDirName('win-arm64-unpacked')).toThrow(/no native runtime is defined for win32\/arm64/)
+  })
+
+  it('verify fails on a leftover package of another arch, naming it', () => {
+    const t = np.targetFor('linux', 'x64')
+    expect(() => np.verifyNativeRuntimes(tree(['linux-x64', 'linux-armv7l'], ['linux/x64']), t)).toThrow(/linux-armv7l/)
+    expect(() => np.verifyNativeRuntimes(tree(['win-arm64'], ['win32/x64']), np.targetFor('win32', 'x64'))).toThrow(/win-arm64/)
+    expect(() => np.verifyNativeRuntimes(tree(['mac-arm64-metal'], []), np.targetFor('darwin', 'x64'))).toThrow(/Intel Mac build packs @node-llama-cpp\/mac-arm64-metal/)
+  })
+  it('verify fails when node-llama-cpp is not unpacked, the prebuild is missing or has no addon', () => {
+    const t = np.targetFor('linux', 'x64')
+    expect(() => np.verifyNativeRuntimes(tree(['linux-x64'], ['linux/x64'], { noPkg: true }), t)).toThrow(/not asar-unpacked/)
+    expect(() => np.verifyNativeRuntimes(tree([], ['linux/x64']), t)).toThrow(/found none/)
+    expect(() => np.verifyNativeRuntimes(tree(['linux-x64'], ['linux/x64'], { noAddon: 'linux-x64' }), t)).toThrow(/no llama-addon\.node/)
+  })
+  it('verify fails on the wrong onnxruntime binding, on none, on two, on the Windows GPU libraries and on any binding for Intel Mac', () => {
+    const t = np.targetFor('linux', 'x64')
+    expect(() => np.verifyNativeRuntimes(tree(['linux-x64'], ['linux/arm64']), t)).toThrow(/linux\/arm64 is packed in the linux build: it can only load linux\/x64/)
+    expect(() => np.verifyNativeRuntimes(tree(['linux-x64'], []), t)).toThrow(/found none/)
+    expect(() => np.verifyNativeRuntimes(tree(['linux-x64'], ['linux/x64', 'linux/arm64']), t)).toThrow(/linux\/x64, linux\/arm64|linux\/arm64, linux\/x64/)
+    expect(() => np.verifyNativeRuntimes(tree(['win-x64'], ['win32/x64'], { extra: { 'win32/x64': ['DirectML.dll'] } }), np.targetFor('win32', 'x64'))).toThrow(/DirectML\.dll/)
+    expect(() => np.verifyNativeRuntimes(tree(['mac-x64'], ['darwin/arm64']), np.targetFor('darwin', 'x64'))).toThrow(/Intel Mac/)
+  })
+
+  it('afterPack prunes the real layout of each platform from its context (Windows/Linux resources, the mac app bundle)', async () => {
+    const afterPack = require('../../scripts/afterPack.cjs').default
+    const win = tree(['win-x64', 'win-arm64'], ['win32/x64'])
+    // Resources sit next to the exe on Windows and Linux: appOutDir/resources.
+    const winOut = join(win, '..')
+    makeWinFixture(winOut, true)
+    await afterPack({ appOutDir: winOut, electronPlatformName: 'win32', arch: 1, packager: { appInfo: { productFilename: 'Termpolis' } } })
+    expect(llamaLeft(win)).toEqual(['win-x64'])
+  })
+
+  it('runs from the command line with --native-runtime, and fails on a leftover package', () => {
+    const cli = join(REPO_ROOT, 'scripts', 'verifyPackagedResources.cjs')
+    const res = tree(['linux-x64'], ['linux/x64'], { dir: 'linux-unpacked' })
+    const out = join(res, '..')
+    expect(execFileSync('node', [cli, '--native-runtime', out], { encoding: 'utf8' })).toContain('native runtimes')
+    mkdirSync(join(res, 'app.asar.unpacked', 'node_modules', '@node-llama-cpp', 'linux-arm64', 'bins', 'linux-arm64'), { recursive: true })
+    expect(() => execFileSync('node', [cli, '--native-runtime', out], { encoding: 'utf8', stdio: 'pipe' })).toThrow()
   })
 })
