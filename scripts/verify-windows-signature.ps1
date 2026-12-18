@@ -19,6 +19,12 @@
 # signed by anyone else would pass here and then be refused by every installed
 # client's update check. -PackageJson points at another package.json (tests).
 #
+# -AllowValidThirdParty is for the bundled native files only (never Termpolis.exe or
+# the installer). With -EnforcePublisher it lets a file through whose signer is not
+# listed, as long as the runner reports the signature Valid: onnxruntime and node-pty
+# ship Microsoft-signed DLLs, and re-signing them would only spend eSigner signatures.
+# A file signed by anyone else, but not Valid (altered, untrusted chain), still fails.
+#
 # Exit 1 when the file carries no usable signature (unsigned, altered after
 # signing, not a signable file). Any other non-Valid status is a warning: the
 # signature is there, and only this runner's trust store can't vouch for it.
@@ -27,7 +33,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Path,
     [string]$Label = '',
     [switch]$EnforcePublisher,
-    [string]$PackageJson = ''
+    [string]$PackageJson = '',
+    [switch]$AllowValidThirdParty
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,11 +81,15 @@ if ($EnforcePublisher) {
     if ($signer -match '(?:^|,\s*)CN=(?:"((?:[^"]|"")*)"|([^,]*))') {
         $cn = if ($null -ne $Matches[1] -and $Matches[1] -ne '') { $Matches[1] -replace '""', '"' } else { $Matches[2] }
     }
-    if (($null -eq $cn) -or ($allowed -notcontains $cn.Trim())) {
+    $listed = ($null -ne $cn) -and ($allowed -contains $cn.Trim())
+    if ((-not $listed) -and $AllowValidThirdParty -and ($status -eq 'Valid')) {
+        Write-Host "Signer '$signer' is not a Termpolis publisher, but its signature is Valid and this file is third-party, so it is accepted."
+    } elseif (-not $listed) {
         Write-Host "::error::$Label is signed by '$signer', whose CN is not one of the publisherName entries in package.json ($($allowed -join ', ')). Every installed Termpolis would refuse an update signed by it."
         exit 1
+    } else {
+        Write-Host "Signer CN '$cn' is a listed publisher."
     }
-    Write-Host "Signer CN '$cn' is a listed publisher."
 }
 
 if ($null -eq $sig.TimeStamperCertificate) {

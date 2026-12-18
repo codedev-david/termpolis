@@ -276,15 +276,17 @@ jobs:
 
       # Every native binary the installer carries is signed too (sign-off ruling
       # S-sign): an unsigned .exe or .dll in the install is the same pattern
-      # Defender quarantined once as Cinjo.O!cl. One eSigner step per file, as for
-      # Termpolis.exe, each continue-on-error so the single verify below names every
-      # failure at once. That verify walks win-unpacked for anything native, not this
-      # list, so a new addon nobody signed fails the build instead of shipping.
+      # Defender quarantined once as Cinjo.O!cl. There is no list of files to keep: the
+      # next step walks win-unpacked/resources (app.asar.unpacked and extraResources) for
+      # every .node, .dll and .exe, so a package that starts shipping a binary is signed
+      # the day it lands. onnxruntime-node and node-llama-cpp brought about twenty that
+      # the old one-step-per-file list did not know. The verify two steps down walks the
+      # same tree, so a file that is still unsigned fails the build instead of shipping.
       # node-pty unpacks a prebuild for every platform it supports (win32-arm64 and two
       # darwin-* pty.node files). This installer is x64 only and node-pty loads
       # prebuilds/<platform>-<arch>, so the others are never loaded. Shipping them would
       # leave unsigned binaries in the install (7 of them in the rc.2 run), so they go
-      # before anything is signed. The verify below still walks the whole tree.
+      # before anything is signed.
       - name: Remove node-pty prebuilds for other platforms (Windows)
         if: matrix.platform == 'win'
         shell: pwsh
@@ -296,133 +298,49 @@ jobs:
             Remove-Item $_.FullName -Recurse -Force
           }
 
-      # SSL.com's CodeSignTool picks the signer from the file's extension and refuses
-      # ".node" ("Unsupported file format for signing - node", first real run, 2026-12-17).
-      # A .node addon is a plain Windows DLL, and its signature is embedded in the file, so
-      # each one is signed as a .dll copy and copied back before the verify below.
-      - name: Stage native addons as .dll copies for signing (Windows)
+      # scripts/sign-windows-natives.ps1 finds the files, skips any that already carry a
+      # valid signature (Microsoft's onnxruntime and conpty, so no eSigner signature is
+      # spent on them), stages the rest, signs each with the CodeSignTool the "Sign inner
+      # Termpolis.exe" step installed, and copies them back. SSL.com's CodeSignTool
+      # refuses ".node" ("Unsupported file format for signing - node", first real run,
+      # 2026-12-17), so a .node addon is staged and signed as a .dll copy: it is a plain
+      # Windows DLL and its signature is embedded in the file. continue-on-error so the
+      # verify below names every failure at once.
+      - name: Sign every native binary under resources (Windows)
         if: matrix.platform == 'win'
+        continue-on-error: true
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path signing-stage | Out-Null
-          $base = 'dist-electron-builder/win-unpacked'
-          $pty = "$base/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64"
-          foreach ($f in "$pty/pty.node", "$pty/conpty.node", "$pty/conpty_console_list.node", "$base/resources/launch-splash/launchsplash.node") {
-            if (-not (Test-Path $f)) { Write-Host "::error::$f is missing, so the packaging layout changed."; exit 1 }
-            Copy-Item $f "signing-stage/$(Split-Path $f -Leaf).dll"
-          }
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sign-windows-natives.ps1 -Root dist-electron-builder/win-unpacked/resources -StageDir signing-stage -PlanPath signing-stage-plan.json
+        env:
+          SSL_COM_USERNAME: ${{ secrets.SSL_COM_USERNAME }}
+          SSL_COM_PASSWORD: ${{ secrets.SSL_COM_PASSWORD }}
+          SSL_COM_CREDENTIAL_ID: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
+          SSL_COM_TOTP_SECRET: ${{ secrets.SSL_COM_TOTP_SECRET }}
 
-      - name: Sign pty.node (Windows)
-        if: matrix.platform == 'win'
-        continue-on-error: true
-        uses: sslcom/esigner-codesign@develop
-        with:
-          command: sign
-          username: ${{ secrets.SSL_COM_USERNAME }}
-          password: ${{ secrets.SSL_COM_PASSWORD }}
-          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
-          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
-          file_path: ${{ github.workspace }}/signing-stage/pty.node.dll
-          malware_block: false
-          override: true
-
-      - name: Sign conpty.node (Windows)
-        if: matrix.platform == 'win'
-        continue-on-error: true
-        uses: sslcom/esigner-codesign@develop
-        with:
-          command: sign
-          username: ${{ secrets.SSL_COM_USERNAME }}
-          password: ${{ secrets.SSL_COM_PASSWORD }}
-          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
-          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
-          file_path: ${{ github.workspace }}/signing-stage/conpty.node.dll
-          malware_block: false
-          override: true
-
-      - name: Sign conpty_console_list.node (Windows)
-        if: matrix.platform == 'win'
-        continue-on-error: true
-        uses: sslcom/esigner-codesign@develop
-        with:
-          command: sign
-          username: ${{ secrets.SSL_COM_USERNAME }}
-          password: ${{ secrets.SSL_COM_PASSWORD }}
-          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
-          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
-          file_path: ${{ github.workspace }}/signing-stage/conpty_console_list.node.dll
-          malware_block: false
-          override: true
-
-      - name: Sign winpty.dll (Windows)
-        if: matrix.platform == 'win'
-        continue-on-error: true
-        uses: sslcom/esigner-codesign@develop
-        with:
-          command: sign
-          username: ${{ secrets.SSL_COM_USERNAME }}
-          password: ${{ secrets.SSL_COM_PASSWORD }}
-          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
-          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
-          file_path: ${{ github.workspace }}/dist-electron-builder/win-unpacked/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/winpty.dll
-          malware_block: false
-          override: true
-
-      - name: Sign winpty-agent.exe (Windows)
-        if: matrix.platform == 'win'
-        continue-on-error: true
-        uses: sslcom/esigner-codesign@develop
-        with:
-          command: sign
-          username: ${{ secrets.SSL_COM_USERNAME }}
-          password: ${{ secrets.SSL_COM_PASSWORD }}
-          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
-          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
-          file_path: ${{ github.workspace }}/dist-electron-builder/win-unpacked/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/winpty-agent.exe
-          malware_block: false
-          override: true
-
-      - name: Sign launchsplash.node (Windows)
-        if: matrix.platform == 'win'
-        continue-on-error: true
-        uses: sslcom/esigner-codesign@develop
-        with:
-          command: sign
-          username: ${{ secrets.SSL_COM_USERNAME }}
-          password: ${{ secrets.SSL_COM_PASSWORD }}
-          credential_id: ${{ secrets.SSL_COM_CREDENTIAL_ID }}
-          totp_secret: ${{ secrets.SSL_COM_TOTP_SECRET }}
-          file_path: ${{ github.workspace }}/signing-stage/launchsplash.node.dll
-          malware_block: false
-          override: true
-
-      - name: Put the signed addons back (Windows)
-        if: matrix.platform == 'win'
-        shell: pwsh
-        run: |
-          $base = 'dist-electron-builder/win-unpacked'
-          $pty = "$base/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64"
-          foreach ($f in "$pty/pty.node", "$pty/conpty.node", "$pty/conpty_console_list.node", "$base/resources/launch-splash/launchsplash.node") {
-            Copy-Item "signing-stage/$(Split-Path $f -Leaf).dll" $f -Force
-          }
-
+      # Walks the whole resources tree, not the files the step above signed. Third-party
+      # files that arrive signed (Microsoft's) pass on a Valid signature
+      # (-AllowValidThirdParty); everything else has to be signed by a listed publisher.
+      # The named files are the ones this build must contain, so a layout change that
+      # drops one of them (and with it the signing of its package) fails here too.
       - name: Verify every native binary is signed (Windows)
         if: matrix.platform == 'win'
         shell: pwsh
         run: |
-          $native = @(Get-ChildItem -Path dist-electron-builder/win-unpacked -Recurse -File |
-            Where-Object { $_.Extension -eq '.node' -or $_.Name -in 'winpty.dll', 'winpty-agent.exe' })
-          # node-pty's three addons, winpty's two files, and the launch splash.
-          if ($native.Count -lt 6) {
-            Write-Host "::error::Found only $($native.Count) native binaries under win-unpacked, expected at least 6, so the packaging layout changed and the sign steps above no longer match it."
+          $native = @(Get-ChildItem -Path dist-electron-builder/win-unpacked/resources -Recurse -File |
+            Where-Object { $_.Extension -in '.node', '.dll', '.exe' })
+          $expected = 'pty.node', 'conpty.node', 'conpty_console_list.node', 'winpty.dll', 'winpty-agent.exe', 'launchsplash.node', 'onnxruntime_binding.node', 'onnxruntime.dll', 'llama-addon.node'
+          $missing = @($expected | Where-Object { $_ -notin $native.Name })
+          if ($missing.Count -gt 0) {
+            Write-Host "::error::No $($missing -join ', ') under win-unpacked/resources, so the packaging layout changed and the signing no longer matches it."
             exit 1
           }
+          Write-Host "Verifying $($native.Count) native binaries."
           $bad = 0
           foreach ($f in $native) {
-            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-signature.ps1 -Path $f.FullName -Label $f.Name -EnforcePublisher
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-signature.ps1 -Path $f.FullName -Label $f.Name -EnforcePublisher -AllowValidThirdParty
             if ($LASTEXITCODE -ne 0) { $bad++ }
           }
-          if ($bad -gt 0) { Write-Host "::error::$bad of $($native.Count) native binaries are not signed by a listed publisher."; exit 1 }
+          if ($bad -gt 0) { Write-Host "::error::$bad of $($native.Count) native binaries are not signed."; exit 1 }
 
       - name: Package — NSIS installer from signed dir (Windows)
         if: matrix.platform == 'win'

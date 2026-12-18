@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -27,57 +27,68 @@ describe('release.yml never publishes an unsigned Windows build', () => {
   const allSignSteps = steps
     .map((s, i) => ({ s, i }))
     .filter(({ s }) => String(s.uses ?? '').startsWith('sslcom/esigner-codesign'))
-  const isNative = (p: unknown) => /\.(node|dll)$|winpty-agent\.exe$/.test(String(p))
-  const signSteps = allSignSteps.filter(({ s }) => !isNative(s.with?.file_path))
-  const nativeSteps = allSignSteps.filter(({ s }) => isNative(s.with?.file_path))
+  const signSteps = allSignSteps
 
-  it('signs both the inner exe and the installer', () => {
+  it('signs both the inner exe and the installer, and nothing else with a hand-kept eSigner step', () => {
+    // The native binaries go through scripts/sign-windows-natives.ps1, which finds them. A per-file eSigner step
+    // for one would be the hand-kept list again, and the next package to ship a binary would not be in it.
     expect(signSteps).toHaveLength(2)
+    expect(signSteps.map(({ s }) => s.name)).toEqual(['Sign inner Termpolis.exe (Windows)', 'Sign Windows installer'])
   })
 
-  it('signs every native binary node-pty and the launch splash ship (S-sign)', () => {
-    expect(nativeSteps.map(({ s }) => String(s.with?.file_path).split('/').pop()).sort()).toEqual(
-      [
-        'conpty.node.dll',
-        'conpty_console_list.node.dll',
-        'launchsplash.node.dll',
-        'pty.node.dll',
-        'winpty-agent.exe',
-        'winpty.dll',
-      ],
-    )
-    for (const { s } of nativeSteps) expect(s.with?.malware_block).toBe(false)
+  const natives = 'Sign every native binary under resources (Windows)'
+  const verifyNatives = 'Verify every native binary is signed (Windows)'
+
+  it('signs every native binary by walking the tree, in a step that runs the discovery script (S-sign)', () => {
+    const i = indexOf(natives)
+    const step = steps[i] as Step & { env?: Record<string, string>; if?: string }
+    const run = String(step.run)
+    expect(run).toContain('scripts/sign-windows-natives.ps1')
+    expect(run).toContain('-Root dist-electron-builder/win-unpacked/resources')
+    expect(step.if).toBe("matrix.platform == 'win'")
+    // The script signs with the CodeSignTool the inner-exe step installed, from these four.
+    for (const v of ['SSL_COM_USERNAME', 'SSL_COM_PASSWORD', 'SSL_COM_CREDENTIAL_ID', 'SSL_COM_TOTP_SECRET']) {
+      expect(step.env?.[v]).toBe(`\${{ secrets.${v} }}`)
+    }
+    // continue-on-error so the verify below names every failure; the verify is the gate.
+    expect(step['continue-on-error']).toBe(true)
+    expect(fs.existsSync(nodePath.join(process.cwd(), 'scripts', 'sign-windows-natives.ps1'))).toBe(true)
   })
 
-  it('signs the .node addons as .dll copies (eSigner refuses ".node") and copies them back before the check', () => {
-    const stage = indexOf('Stage native addons as .dll copies for signing (Windows)')
-    const back = indexOf('Put the signed addons back (Windows)')
-    const addons = nativeSteps.filter(({ s }) => String(s.with?.file_path).includes('/signing-stage/'))
-    expect(addons).toHaveLength(4)
-    expect(stage).toBeLessThan(Math.min(...addons.map(n => n.i)))
+  it('signs the natives after the inner exe (which installs CodeSignTool) and after the other-platform prebuilds are gone', () => {
+    const i = indexOf(natives)
+    expect(i).toBeGreaterThan(signSteps[0].i)
+    expect(i).toBeGreaterThan(indexOf('Verify inner Termpolis.exe is signed (Windows)'))
     // Only win32-x64 is loaded by this x64 installer; the other prebuilds would ship unsigned.
     const drop = indexOf('Remove node-pty prebuilds for other platforms (Windows)')
-    expect(drop).toBeLessThan(stage)
-    expect(drop).toBeGreaterThan(indexOf('Verify inner Termpolis.exe is signed (Windows)'))
+    expect(drop).toBeLessThan(i)
     expect(String(steps[drop].run)).toContain("-ne 'win32-x64'")
-    expect(back).toBeGreaterThan(Math.max(...addons.map(n => n.i)))
-    expect(back).toBeLessThan(indexOf('Verify every native binary is signed (Windows)'))
-    for (const n of ['pty', 'conpty', 'conpty_console_list', 'launchsplash']) {
-      expect(String(steps[stage].run)).toContain(`${n}.node`)
-      expect(String(steps[back].run)).toContain(`${n}.node`)
-    }
   })
 
   it('checks every native binary on disk, after they are signed and before the installer is packed', () => {
-    const verify = indexOf('Verify every native binary is signed (Windows)')
-    expect(verify).toBeGreaterThan(Math.max(...nativeSteps.map(n => n.i)))
+    const verify = indexOf(verifyNatives)
+    expect(verify).toBeGreaterThan(indexOf(natives))
     expect(verify).toBeLessThan(indexOf('Package — NSIS installer from signed dir (Windows)'))
-    expect(nativeSteps[0].i).toBeGreaterThan(indexOf('Verify inner Termpolis.exe is signed (Windows)'))
     const run = String(steps[verify].run)
-    expect(run).toContain('.node')
-    expect(run).toContain('winpty-agent.exe')
+    // Walks the tree, not a list: any .node, .dll or .exe under resources.
+    expect(run).toContain('win-unpacked/resources')
+    expect(run).toContain("'.node', '.dll', '.exe'")
     expect(run).toContain('-EnforcePublisher')
+    // Microsoft's own onnxruntime and conpty arrive signed and are not re-signed.
+    expect(run).toContain('-AllowValidThirdParty')
     expect(steps[verify]['continue-on-error']).toBeUndefined()
+  })
+
+  it('requires the packages whose binaries were once missing from the signing, by file name', () => {
+    const run = String(steps[indexOf(verifyNatives)].run)
+    for (const n of [
+      'pty.node', 'conpty.node', 'conpty_console_list.node', 'winpty.dll', 'winpty-agent.exe', // node-pty
+      'launchsplash.node',
+      'onnxruntime_binding.node', 'onnxruntime.dll', // onnxruntime-node
+      'llama-addon.node', // node-llama-cpp
+    ]) {
+      expect(run).toContain(`'${n}'`)
+    }
   })
 
   it('holds every signature check to the publisherName list the updater carries', () => {
@@ -188,6 +199,46 @@ describe.skipIf(process.platform !== 'win32')('verify-windows-signature.ps1', ()
       expect(r.status).toBe(1)
     })
 
+    it('fails a valid third-party signature unless -AllowValidThirdParty says the file is third-party', () => {
+      const strict = run(process.execPath, ['David Engelhart', 'Termpolis'])
+      expect(strict.status).toBe(1)
+      const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'verify-3p-'))
+      const pkg = nodePath.join(dir, 'package.json')
+      fs.writeFileSync(pkg, JSON.stringify({ build: { win: { signtoolOptions: { publisherName: ['David Engelhart'] } } } }))
+      try {
+        const r = spawnSync(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Path', process.execPath, '-Label', 'Test binary',
+            '-EnforcePublisher', '-AllowValidThirdParty', '-PackageJson', pkg],
+          { encoding: 'utf8' },
+        )
+        expect(r.stdout, r.stderr).toContain('is not a Termpolis publisher, but its signature is Valid')
+        expect(r.status).toBe(0)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('never lets -AllowValidThirdParty pass an unsigned file', () => {
+      const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'verify-3p-unsigned-'))
+      const pkg = nodePath.join(dir, 'package.json')
+      const unsigned = nodePath.join(dir, 'x.dll')
+      fs.writeFileSync(pkg, JSON.stringify({ build: { win: { signtoolOptions: { publisherName: ['David Engelhart'] } } } }))
+      fs.writeFileSync(unsigned, Buffer.alloc(64, 1))
+      try {
+        const r = spawnSync(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Path', unsigned, '-Label', 'Test binary',
+            '-EnforcePublisher', '-AllowValidThirdParty', '-PackageJson', pkg],
+          { encoding: 'utf8' },
+        )
+        expect(r.stdout, r.stderr).toContain('::error::Test binary is NOT signed')
+        expect(r.status).toBe(1)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
     it('fails when package.json lists no publisher at all', () => {
       const r = run(process.execPath, null)
       expect(r.stdout, r.stderr).toContain('needs build.win.signtoolOptions.publisherName')
@@ -199,5 +250,201 @@ describe.skipIf(process.platform !== 'win32')('verify-windows-signature.ps1', ()
     const r = verify(nodePath.join(os.tmpdir(), 'verify-sig-missing', 'Termpolis.exe'))
     expect(r.stdout, r.stderr).toContain('::error::Test binary not found')
     expect(r.status).toBe(1)
+  })
+})
+
+// scripts/sign-windows-natives.ps1 on a fixture tree: what it finds, what it leaves alone, what it stages and puts back.
+// The real signer (CodeSignTool, a Windows runner and the eSigner account) is not here; -SignerScript stands in for it.
+describe.skipIf(process.platform !== 'win32')('sign-windows-natives.ps1', () => {
+  const script = nodePath.join(process.cwd(), 'scripts', 'sign-windows-natives.ps1')
+  const tmp: string[] = []
+  const mkdtemp = (p: string) => {
+    const d = fs.mkdtempSync(nodePath.join(os.tmpdir(), p))
+    tmp.push(d)
+    return d
+  }
+  afterEach(() => {
+    for (const d of tmp.splice(0)) fs.rmSync(d, { recursive: true, force: true })
+  })
+
+  type Plan = { rel: string; status: string; action: string; stage: string; result: string }
+
+  // A resources tree like the packaged one: unpacked packages, a loose addon, a binary that arrived validly signed
+  // (node.exe, Authenticode-signed like Microsoft's onnxruntime.dll), files that are not native, and one outside Root.
+  const makeTree = () => {
+    const base = mkdtemp('sign-natives-')
+    const root = nodePath.join(base, 'resources')
+    const put = (rel: string, data: Buffer) => {
+      const f = nodePath.join(root, rel)
+      fs.mkdirSync(nodePath.dirname(f), { recursive: true })
+      fs.writeFileSync(f, data)
+      return f
+    }
+    const files = {
+      addon: put('app.asar.unpacked/node_modules/pkg/bins/win-x64/llama-addon.node', Buffer.alloc(64, 1)),
+      dll: put('app.asar.unpacked/node_modules/pkg/bins/win-x64/ggml-base.dll', Buffer.alloc(64, 2)),
+      exe: put('app.asar.unpacked/node_modules/pkg/tools/agent.exe', Buffer.alloc(64, 3)),
+      loose: put('launch-splash/launchsplash.node', Buffer.alloc(64, 4)),
+      upper: put('app.asar.unpacked/node_modules/pkg/UPPER.DLL', Buffer.alloc(64, 5)),
+    }
+    const valid = nodePath.join(root, 'app.asar.unpacked/node_modules/ort/onnxruntime.dll')
+    fs.mkdirSync(nodePath.dirname(valid), { recursive: true })
+    fs.copyFileSync(process.execPath, valid)
+    put('app.asar.unpacked/node_modules/pkg/readme.txt', Buffer.alloc(8, 6))
+    put('app.asar.unpacked/node_modules/pkg/index.js', Buffer.alloc(8, 7))
+    const outside = nodePath.join(base, 'outside.dll')
+    fs.writeFileSync(outside, Buffer.alloc(64, 8))
+    return { base, root, files, valid, outside, stage: nodePath.join(base, 'stage'), plan: nodePath.join(base, 'plan.json') }
+  }
+
+  const signer = (body: string) => {
+    const f = nodePath.join(mkdtemp('signer-'), 'fake-signer.ps1')
+    fs.writeFileSync(f, `param([string]$InputFile)\n${body}\n`)
+    return f
+  }
+  const SIGNS = "[IO.File]::AppendAllText($InputFile, 'SIGNED')\nWrite-Output \"Code signed successfully: $InputFile\""
+
+  const run = (args: string[], env: Record<string, string | undefined> = {}) =>
+    spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, CODE_SIGN_TOOL_PATH: undefined, SSL_COM_USERNAME: undefined, ...env } as NodeJS.ProcessEnv,
+    })
+  const readPlan = (p: string) =>
+    (JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) as Plan[]).map(x => ({ ...x, rel: x.rel.replace(/\\/g, '/') }))
+  const tail = (f: string) => fs.readFileSync(f).subarray(-6).toString('latin1')
+
+  it('finds every .node, .dll and .exe under Root and nothing else, and signs and stages nothing with -ListOnly', () => {
+    const t = makeTree()
+    const r = run(['-Root', t.root, '-StageDir', t.stage, '-PlanPath', t.plan, '-ListOnly'])
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    const plan = readPlan(t.plan)
+    expect(plan.map(p => p.rel).sort()).toEqual([
+      'app.asar.unpacked/node_modules/ort/onnxruntime.dll',
+      'app.asar.unpacked/node_modules/pkg/UPPER.DLL',
+      'app.asar.unpacked/node_modules/pkg/bins/win-x64/ggml-base.dll',
+      'app.asar.unpacked/node_modules/pkg/bins/win-x64/llama-addon.node',
+      'app.asar.unpacked/node_modules/pkg/tools/agent.exe',
+      'launch-splash/launchsplash.node',
+    ])
+    expect(fs.existsSync(t.stage)).toBe(false)
+    for (const f of Object.values(t.files)) expect(fs.statSync(f).size).toBe(64)
+  })
+
+  it('leaves a file that is already validly signed alone, so no eSigner signature is spent on it', () => {
+    const t = makeTree()
+    const r = run(['-Root', t.root, '-StageDir', t.stage, '-PlanPath', t.plan, '-ListOnly'])
+    expect(r.stdout, r.stderr).toContain('skip  app.asar.unpacked\\node_modules\\ort\\onnxruntime.dll  (already signed:')
+    const plan = readPlan(t.plan)
+    expect(plan.find(p => p.rel.endsWith('ort/onnxruntime.dll'))).toMatchObject({ status: 'Valid', action: 'skip' })
+    expect(plan.filter(p => p.action === 'sign')).toHaveLength(5)
+    // A .node is staged as a .dll copy (eSigner refuses ".node"); a .dll or .exe keeps its name.
+    expect(plan.find(p => p.rel.endsWith('llama-addon.node'))!.stage).toMatch(/^\d{3}-llama-addon\.node\.dll$/)
+    expect(plan.find(p => p.rel.endsWith('agent.exe'))!.stage).toMatch(/^\d{3}-agent\.exe$/)
+  })
+
+  it('signs each staged copy and puts it back over the original, and touches nothing else', () => {
+    const t = makeTree()
+    const validSize = fs.statSync(t.valid).size
+    const r = run(['-Root', t.root, '-StageDir', t.stage, '-PlanPath', t.plan, '-SignerScript', signer(SIGNS)])
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    for (const f of Object.values(t.files)) {
+      expect(tail(f), f).toBe('SIGNED')
+      expect(fs.statSync(f).size).toBe(64 + 6)
+    }
+    expect(fs.statSync(t.valid).size).toBe(validSize)
+    expect(fs.statSync(t.outside).size).toBe(64)
+    expect(readPlan(t.plan).filter(p => p.result === 'signed')).toHaveLength(5)
+    // The staged copies are what the signer saw: ".node" never reaches it.
+    const staged = fs.readdirSync(t.stage)
+    expect(staged).toHaveLength(5)
+    expect(staged.some(n => n.endsWith('.node'))).toBe(false)
+    expect(staged.some(n => /llama-addon\.node\.dll$/.test(n))).toBe(true)
+  })
+
+  it('signs what it can when one file fails, leaves the failed one as it was, and exits 1', () => {
+    const t = makeTree()
+    const body = "if ($InputFile -like '*agent.exe') { Write-Output 'Error: the credential was refused'; exit 1 }\n" + SIGNS
+    const r = run(['-Root', t.root, '-StageDir', t.stage, '-PlanPath', t.plan, '-RetryDelaySeconds', '0', '-SignerScript', signer(body)])
+    expect(r.status, r.stdout + r.stderr).toBe(1)
+    expect(r.stdout).toContain('::error::Could not sign app.asar.unpacked\\node_modules\\pkg\\tools\\agent.exe')
+    expect(r.stdout).toContain('::error::1 of 5 native files could not be signed.')
+    expect(fs.statSync(t.files.exe).size).toBe(64)
+    expect(tail(t.files.addon)).toBe('SIGNED')
+    expect(tail(t.files.loose)).toBe('SIGNED')
+    const plan = readPlan(t.plan)
+    expect(plan.find(p => p.rel.endsWith('agent.exe'))!.result).toBe('failed')
+    expect(plan.filter(p => p.result === 'signed')).toHaveLength(4)
+  })
+
+  it('tries a failed file once more before giving up', () => {
+    const t = makeTree()
+    const counter = nodePath.join(t.base, 'tries.txt')
+    // Fails the first time it sees agent.exe and signs it the second.
+    const body = `if ($InputFile -like '*agent.exe') { if (-not (Test-Path -LiteralPath '${counter}')) { Set-Content -LiteralPath '${counter}' 'x'; Write-Output 'timed out'; exit 1 } }\n` + SIGNS
+    const r = run(['-Root', t.root, '-StageDir', t.stage, '-PlanPath', t.plan, '-RetryDelaySeconds', '0', '-SignerScript', signer(body)])
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.stdout).toContain('Signing app.asar.unpacked\\node_modules\\pkg\\tools\\agent.exe failed, trying once more')
+    expect(tail(t.files.exe)).toBe('SIGNED')
+  })
+
+  it('does not count a signer that exits cleanly without saying it signed', () => {
+    const t = makeTree()
+    const r = run(['-Root', t.root, '-StageDir', t.stage, '-PlanPath', t.plan, '-RetryDelaySeconds', '0', '-SignerScript', signer("Write-Output 'done'")])
+    expect(r.status, r.stdout + r.stderr).toBe(1)
+    for (const f of Object.values(t.files)) expect(fs.statSync(f).size).toBe(64)
+  })
+
+  it('is a no-op the second time: a signed file is skipped, so a re-run spends nothing', () => {
+    // Needs a file the platform reports Valid after signing, which only the real signer makes; the fixture's Valid
+    // copy of node.exe stands in: a tree holding only validly signed files has nothing to sign and no signer is called.
+    const t = makeTree()
+    for (const f of Object.values(t.files)) fs.rmSync(f)
+    const r = run(['-Root', t.root, '-StageDir', t.stage, '-PlanPath', t.plan, '-SignerScript', signer("throw 'the signer must not run'")])
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.stdout).toContain('Nothing to sign.')
+    expect(fs.existsSync(t.stage)).toBe(false)
+  })
+
+  it('fails when Root is missing or holds no native file, so a layout change cannot pass vacuously', () => {
+    const t = makeTree()
+    const missing = run(['-Root', nodePath.join(t.base, 'nope'), '-SignerScript', signer(SIGNS)])
+    expect(missing.status).toBe(1)
+    expect(missing.stdout).toContain('does not exist, so the packaging layout changed')
+    const empty = mkdtemp('sign-empty-')
+    fs.writeFileSync(nodePath.join(empty, 'a.txt'), 'x')
+    const none = run(['-Root', empty, '-SignerScript', signer(SIGNS)])
+    expect(none.status).toBe(1)
+    expect(none.stdout).toContain('No .node, .dll or .exe file under')
+  })
+
+  describe('without the test signer (the real CodeSignTool)', () => {
+    it('stops at once when CodeSignTool was never installed, before staging anything', () => {
+      const t = makeTree()
+      const r = run(['-Root', t.root, '-StageDir', t.stage])
+      expect(r.status).toBe(1)
+      expect(r.stdout).toContain('CodeSignTool is not installed')
+      expect(fs.existsSync(t.stage)).toBe(false)
+    })
+
+    it('stops when the installed CodeSignTool has no bundled JDK or jar', () => {
+      const t = makeTree()
+      const tool = mkdtemp('cst-')
+      const r = run(['-Root', t.root, '-StageDir', t.stage, '-CodeSignToolDir', tool])
+      expect(r.status).toBe(1)
+      expect(r.stdout).toContain('has no bundled JDK or jar')
+    })
+
+    it('stops when an eSigner login value is not set for the step', () => {
+      const t = makeTree()
+      const tool = mkdtemp('cst-')
+      fs.mkdirSync(nodePath.join(tool, 'jdk-11.0.2', 'bin'), { recursive: true })
+      fs.writeFileSync(nodePath.join(tool, 'jdk-11.0.2', 'bin', 'java.exe'), 'x')
+      fs.mkdirSync(nodePath.join(tool, 'jar'))
+      fs.writeFileSync(nodePath.join(tool, 'jar', 'code_sign_tool-1.3.0.jar'), 'x')
+      const r = run(['-Root', t.root, '-StageDir', t.stage, '-CodeSignToolDir', tool])
+      expect(r.status).toBe(1)
+      expect(r.stdout).toContain('SSL_COM_USERNAME is not set for this step')
+      expect(fs.existsSync(t.stage)).toBe(false)
+    })
   })
 })
