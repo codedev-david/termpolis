@@ -89,6 +89,7 @@ export interface HandControlWebContents {
 
 /** Turns the camera flag off when the window's page navigates away or goes away. */
 export function dropCameraOnLeave(wc: HandControlWebContents, setCamera: (on: boolean) => void): void {
+  if (typeof wc?.on !== 'function') return // like appPage.track: a window without events has nothing to listen to
   // did-start-navigation (event, url, isInPlace, isMainFrame): a main-frame navigation that is not in the same document.
   wc.on('did-start-navigation', (_event: unknown, _url: unknown, isInPlace: unknown, isMainFrame: unknown) => {
     if (isMainFrame === true && isInPlace !== true) setCamera(false)

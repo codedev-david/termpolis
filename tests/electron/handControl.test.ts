@@ -111,4 +111,11 @@ describe('dropCameraOnLeave', () => {
     expect(setCamera).toHaveBeenCalledTimes(3)
     expect(setCamera).toHaveBeenLastCalledWith(false)
   })
+
+  it('does nothing for a window with no events (a test double, or no window)', () => {
+    const setCamera = vi.fn()
+    expect(() => dropCameraOnLeave({} as never, setCamera)).not.toThrow()
+    expect(() => dropCameraOnLeave(undefined as never, setCamera)).not.toThrow()
+    expect(setCamera).not.toHaveBeenCalled()
+  })
 })
