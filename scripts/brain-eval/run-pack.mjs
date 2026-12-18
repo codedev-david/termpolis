@@ -38,7 +38,11 @@ const out = []
 for (let round = 0; round < repeat; round++) {
   for (const rec of pack) {
     const grammar = await llama.createGrammarForJsonSchema(rec.request.schema)
-    const sequence = context.getSequence()
+    // A disposed sequence is handed back a moment later on some models (Gemma 3): wait for it, as the app's own gap between questions does.
+    let sequence = null
+    let waited = 0
+    for (;;) { try { sequence = context.getSequence(); break } catch (e) { if (waited >= 3000) throw e; waited += 50; await new Promise((r) => setTimeout(r, 50)) } }
+    if (waited) console.log(`  getSequence waited ${waited} ms`)
     const session = new LlamaChatSession({ contextSequence: sequence, systemPrompt: rec.request.system })
     const ctl = new AbortController()
     const timer = setTimeout(() => ctl.abort(), timeoutMs)
