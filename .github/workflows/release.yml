@@ -557,6 +557,10 @@ jobs:
           file_path: ${{ steps.find-exe.outputs.EXE_PATH }}
           malware_block: false
           override: true
+          # CodeSignTool reads the whole installer into the JVM heap. The action's default is 1024M and the 2.0
+          # installer (voice, answer and page models) is larger than that: rc.7 died with "Java heap space".
+          # The hosted Windows runner has 16 GB. A Java array also caps a file at 2 GB (see the test).
+          jvm_max_memory: 4096M
 
       - name: Verify Windows installer is signed
         if: matrix.platform == 'win'
