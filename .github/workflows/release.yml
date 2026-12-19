@@ -290,6 +290,9 @@ jobs:
           file_path: ${{ github.workspace }}/dist-electron-builder/win-unpacked/Termpolis.exe
           malware_block: false
           override: true
+          # The action writes this into CodeSignTool.bat only on the FIRST run, when it installs the tool, and later steps
+          # reuse that file. So the installer step's own value was ignored in rc.8 (still -Xmx1024M, Java heap space).
+          jvm_max_memory: 6144M
 
       # Fail closed. Defender quarantines an unsigned Termpolis.exe as
       # Trojan:Win32/Cinjo.O!cl on install, so a missing signature stops this
@@ -560,7 +563,7 @@ jobs:
           # CodeSignTool reads the whole installer into the JVM heap. The action's default is 1024M and the 2.0
           # installer (voice, answer and page models) is larger than that: rc.7 died with "Java heap space".
           # The hosted Windows runner has 16 GB. A Java array also caps a file at 2 GB (see the test).
-          jvm_max_memory: 4096M
+          jvm_max_memory: 6144M
 
       - name: Verify Windows installer is signed
         if: matrix.platform == 'win'

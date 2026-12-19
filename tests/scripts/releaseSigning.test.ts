@@ -55,10 +55,12 @@ describe('release.yml never publishes an unsigned Windows build', () => {
     expect(fs.existsSync(nodePath.join(process.cwd(), 'scripts', 'sign-windows-natives.ps1'))).toBe(true)
   })
 
-  it('gives the installer signing step a JVM heap larger than the installer (rc.7 died with "Java heap space" at the 1024M default)', () => {
-    const installer = signSteps.find(({ s }) => s.name === 'Sign Windows installer')!.s
-    const mb = Number(String(installer.with?.jvm_max_memory ?? '1024M').replace(/M$/, ''))
-    expect(mb).toBeGreaterThanOrEqual(3072)
+  it('gives EVERY eSigner step a JVM heap larger than the installer: the action writes -Xmx only when it first installs CodeSignTool (rc.7 and rc.8 died with "Java heap space")', () => {
+    expect(signSteps.length).toBeGreaterThan(0)
+    for (const { s } of signSteps) {
+      const mb = Number(String(s.with?.jvm_max_memory ?? '1024M').replace(/M$/, ''))
+      expect(mb, `step "${s.name}"`).toBeGreaterThanOrEqual(3072)
+    }
   })
 
   it('signs the natives after the inner exe (which installs CodeSignTool) and after the other-platform prebuilds are gone', () => {
