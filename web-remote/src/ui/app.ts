@@ -18,6 +18,7 @@ import {
   accountsFor,
   canStartAgent,
   chosenAccount,
+  nameWithAccount,
   pickerState,
   type AccountOption,
 } from '../core/accounts'
@@ -459,9 +460,8 @@ export class App {
             h(
               'span',
               { class: 'grow' },
-              h('span', { class: 'name' }, t.name),
+              h('span', { class: 'name' }, nameWithAccount(t.name, client.accountTagFor(t.id))),
               h('span', { class: 'sub' }, st === undefined || st.summary === '' ? t.cwd : st.summary),
-              client.accountTagFor(t.id) !== null && h('span', { class: 'sub' }, client.accountTagFor(t.id) ?? ''),
             ),
             st !== undefined && h('span', { class: needsAttention(st.status) ? 'pill warn' : 'pill' }, statusLabel(st.status)),
           ),
@@ -501,7 +501,7 @@ export class App {
       const s = client.state
       const tag = client.accountTagFor(terminalId)
       const base = s.terminals.find((t) => t.id === terminalId)?.name ?? 'Terminal'
-      title.textContent = tag === null ? base : `${base} (${tag})`
+      title.textContent = nameWithAccount(base, tag)
       const live = client.connected && !s.stale
       pill.textContent = live ? 'Connected' : 'Reconnecting'
       pill.className = `pill ${live ? 'ok' : 'warn'}`

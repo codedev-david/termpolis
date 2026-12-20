@@ -5,6 +5,7 @@ import {
   accountsFor,
   canStartAgent,
   chosenAccount,
+  nameWithAccount,
   parseAccounts,
   pickerState,
 } from '../../web-remote/src/core/accounts'
@@ -84,5 +85,13 @@ describe('the account picker', () => {
     expect(accountTag('codex', 'a')).toBe('Codex: a')
     expect(accountTag('gemini', 'b')).toBe('Gemini: b')
     expect(accountTag('other', 'c')).toBe('other: c')
+  })
+})
+
+describe('nameWithAccount', () => {
+  it('adds the account only when the desktop has not already put it in the name', () => {
+    expect(nameWithAccount('shell', null)).toBe('shell')
+    expect(nameWithAccount('Claude (work) \u00b7 repo', 'Claude: work')).toBe('Claude (work) \u00b7 repo')
+    expect(nameWithAccount('claude', 'Claude: work')).toBe('claude (Claude: work)')
   })
 })

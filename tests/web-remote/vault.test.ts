@@ -137,7 +137,7 @@ describe('vault', () => {
     const key = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt'])
     const iv = new Uint8Array(12).fill(7)
     const aad = new Uint8Array(utf8Encode(`termpolis-web-vault|1|argon2id|${blob.m}|${blob.t}|${blob.p}|${blob.salt}`))
-    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, utf8Encode('not json')))
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, new Uint8Array(utf8Encode('not json'))))
     blob.iv = toHex(iv)
     blob.ct = toHex(sealed)
     store.map.set('vault', JSON.stringify(blob))

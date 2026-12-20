@@ -74,3 +74,12 @@ export function pickerState(
 export function accountTag(agent: RemoteAgent | string, label: string): string {
   return `${AGENT_NAMES[agent] ?? agent}: ${label}`
 }
+
+/** The terminal's name with its account beside it. The desktop already writes the
+ *  account into the name of a terminal started with one ("Claude (work) · repo"),
+ *  so the tag is added only when the name does not carry it. */
+export function nameWithAccount(name: string, tag: string | null): string {
+  if (tag === null) return name
+  const label = tag.slice(tag.indexOf(': ') + 2)
+  return name.includes(`(${label})`) ? name : `${name} (${tag})`
+}
