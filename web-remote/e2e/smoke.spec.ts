@@ -9,10 +9,11 @@ import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import { createServer, type Server } from 'node:http'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
-import { AddressInfo } from 'node:net'
+import { createHash } from 'node:crypto'
+import type { AddressInfo } from 'node:net'
 import { openPairingHello, sealPairingAck, createPairingOffer } from '../../src/main/remoteBridge/pairing'
-import { deviceIdFor } from '../../mobile/src/wire/pairing'
-import { FRAME_SESSION, Handshake, deriveSessionRoomId, generateIdentity } from '../../mobile/src/wire/sessionCrypto'
+import { generateIdentity } from '../../src/main/remoteBridge/sealedChannel'
+import { FRAME_SESSION, Handshake, deriveSessionRoomId, type SealedSession } from '../../src/main/remoteBridge/sessionCrypto'
 
 // Paths are relative to the repository root, where CI and `npx playwright test` run.
 const DIST = resolve('web-remote/dist')
@@ -85,6 +86,10 @@ const claimed: { label: string | null } = { label: null }
 let sessionAttaches = 0
 let generatedPassphrase = ''
 
+/** The desktop's handle for a device: eight bytes of SHA-256 over its public key in hex. */
+const deviceIdFor = (devicePublicKey: string): string =>
+  createHash('sha256').update(devicePublicKey, 'utf8').digest('hex').slice(0, 16)
+
 const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text)
 
 function sendBinary(ws: WebSocketRoute, bytes: Uint8Array): void {
@@ -96,8 +101,8 @@ const ALL_ALLOWED = { read: true, createTerminal: true, writeToTerminal: true, c
 /** The desktop's half of a session room, for the one browser that paired. */
 function sessionRoom(ws: WebSocketRoute, devicePublicKey: string): void {
   sessionAttaches += 1
-  const handshake = new Handshake('desktop', desktopKeys.secretKey, devicePublicKey)
-  let session: ReturnType<Handshake['accept']> = null
+  const handshake = new Handshake({ ownSecretKey: desktopKeys.secretKey, peerPublicKey: devicePublicKey, role: 'desktop' })
+  let session: SealedSession | null = null
   const reply = (message: unknown): void => {
     if (session === null) return
     sendBinary(ws, session.seal(Uint8Array.from([FRAME_SESSION]), utf8(JSON.stringify(message))))
@@ -107,13 +112,21 @@ function sessionRoom(ws: WebSocketRoute, devicePublicKey: string): void {
     if (typeof message === 'string') return
     const frame = new Uint8Array(message)
     if (session === null) {
-      session = handshake.accept(frame)
-      if (session !== null) sendBinary(ws, handshake.greeting())
+      try {
+        session = handshake.accept(frame)
+      } catch {
+        return
+      }
+      sendBinary(ws, handshake.greeting)
       return
     }
     if (frame[0] !== FRAME_SESSION) return
-    const plain = session.open(frame, 1)
-    if (plain === null) return
+    let plain: Uint8Array
+    try {
+      plain = session.open(frame, 1)
+    } catch {
+      return
+    }
     const { id, request } = JSON.parse(new TextDecoder().decode(plain)) as {
       id: number
       request: { kind: string; terminalId?: string; text?: string }
