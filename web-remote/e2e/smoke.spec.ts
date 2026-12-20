@@ -51,7 +51,7 @@ function serveDist(): Promise<{ server: Server; origin: string }> {
     pattern.endsWith('*') ? path.startsWith(pattern.slice(0, -1)) : path === pattern
   const server = createServer((req, res) => {
     const path = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/')
-    let file = normalize(join(DIST, path === '/' ? 'index.html' : path))
+    const file = normalize(join(DIST, path === '/' ? 'index.html' : path))
     const inside = file === DIST || file.startsWith(DIST + sep)
     // Cloudflare never serves the headers file or the assets ignore file.
     const hidden = path === '/_headers' || path === '/.assetsignore'

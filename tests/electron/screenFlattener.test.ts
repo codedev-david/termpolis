@@ -581,7 +581,6 @@ describe('what a paired screen can never carry', () => {
 
   /** Nothing but printable text, line breaks and SGR colour (ESC [ ... m). */
   function onlyTextAndColour(view: string): boolean {
-    // eslint-disable-next-line no-control-regex
     return !/\x1b(?!\[[0-9;]*m)|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f\x9b\x9d]/.test(view.replace(/\r\n|\n|\r/g, ''))
   }
 

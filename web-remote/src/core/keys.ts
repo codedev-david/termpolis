@@ -7,7 +7,6 @@ const PASTE_END = '\x1b[201~'
  *  ESC, so no escape sequence survives), DEL and C1 (0x80-0x9f, which some
  *  terminals read as the one-byte form of an escape sequence). Line breaks are
  *  handled before this runs. */
-// eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g
 
 /** Pasted text, as a terminal wants it. Several lines go as a bracketed paste so
