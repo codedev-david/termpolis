@@ -19,8 +19,9 @@ until the person grants it. A check of the `Origin` header at the relay is plann
 2.1 and is not part of 1.66.0.
 
 Nothing here runs a server, sets a cookie or calls any address other than
-`wss://relay.termpolis.com`. Do not add a deploy workflow for it: it is deployed by
-hand, as below.
+`wss://relay.termpolis.com`. It is deployed only on purpose, never as a side effect of
+a push: by hand as below, or by the manual `Deploy browser Remote` workflow
+(`web-remote-deploy.yml`, dry run by default, dispatch with `dry_run=false` to publish).
 
 ## 1. Build
 

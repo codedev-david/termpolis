@@ -1,0 +1,145 @@
+name: Deploy browser Remote
+
+# Termpolis Remote in a browser (web-remote/) is a static site served from its own
+# origin, https://remote.termpolis.com, as a Cloudflare Workers assets-only Worker
+# (web-remote/wrangler.toml).
+#
+# MANUAL ONLY, and a dry run by default. There is no push trigger: publishing a
+# page that holds pairing keys is a decision, never a side effect of a merge.
+# Dispatch it with dry_run=false only when David has said go.
+#
+# It reuses the repository secret the relay deploy uses, CLOUDFLARE_API_TOKEN
+# (Workers Scripts: Edit, Workers Routes: Edit, DNS: Edit on termpolis.com), and
+# the optional CLOUDFLARE_ACCOUNT_ID. DNS: Edit matters: the custom domain in
+# wrangler.toml is created by the deploy.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build, smoke-test and validate the config without publishing'
+        type: boolean
+        default: true
+
+concurrency:
+  group: web-remote-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PAGE_HOST: remote.termpolis.com
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The same gates test.yml runs on the page, repeated on purpose: this can be
+      # dispatched against any commit, including one Tests never saw.
+      - name: Typecheck the page
+        run: npm run typecheck:web-remote
+
+      - name: Build the browser page
+        run: npm run build:web-remote
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Smoke-test the built page
+        run: npx playwright test -c web-remote/playwright.config.ts
+
+      # Distinguishes "no token" from "bad token" before wrangler's own message.
+      - name: Check for credentials
+        id: creds
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::CLOUDFLARE_API_TOKEN is not set."
+          fi
+
+      - name: Fail a real deploy with no token
+        if: ${{ !inputs.dry_run && steps.creds.outputs.present != 'true' }}
+        run: |
+          echo "This run asked for a deploy, but CLOUDFLARE_API_TOKEN is not set."
+          echo "then: gh secret set CLOUDFLARE_API_TOKEN"
+          exit 1
+
+      # --dry-run needs no credentials: it validates wrangler.toml and the assets
+      # folder. It does NOT prove the token can create the remote.termpolis.com
+      # DNS record; the first real deploy is that test.
+      - name: Dry run
+        if: inputs.dry_run
+        working-directory: web-remote
+        run: npx --yes wrangler@4.148.0 deploy --dry-run
+
+      - name: Deploy
+        id: deploy
+        if: ${{ !inputs.dry_run && steps.creds.outputs.present == 'true' }}
+        working-directory: web-remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eo pipefail
+          # Passed only when set: an empty CLOUDFLARE_ACCOUNT_ID is not an absent one.
+          if [ -n "$ACCOUNT_ID" ]; then
+            export CLOUDFLARE_ACCOUNT_ID="$ACCOUNT_ID"
+          fi
+          npx --yes wrangler@4.148.0 deploy 2>&1 | tee ../deploy.log
+
+      # Proves the live response carries what DEPLOY.md says it must: the page is
+      # up, `_headers` was applied (frame-ancestors can only come from a header)
+      # and HSTS is present. A new custom domain needs a minute for DNS and the
+      # certificate, so retry for up to ~4 minutes before failing.
+      - name: Probe the live headers
+        if: steps.deploy.outcome == 'success'
+        run: |
+          set -o pipefail
+          ok=0
+          for i in $(seq 1 24); do
+            if curl -sS -D headers.txt -o body.html --max-time 20 "https://${PAGE_HOST}/"; then
+              if grep -qi "^content-security-policy:.*frame-ancestors 'none'" headers.txt \
+                 && grep -qi "^strict-transport-security:" headers.txt \
+                 && grep -q "Termpolis Remote" body.html; then
+                ok=1
+                break
+              fi
+              echo "attempt $i: answered, but the headers or page are not right yet"
+            else
+              echo "attempt $i: not reachable yet"
+            fi
+            sleep 10
+          done
+          echo "---- last response headers"
+          cat headers.txt 2>/dev/null || true
+          if [ "$ok" != "1" ]; then
+            echo "https://${PAGE_HOST}/ did not show frame-ancestors 'none', HSTS and the page title."
+            exit 1
+          fi
+          echo "ok: page up, frame-ancestors 'none' and HSTS present"
+
+      - name: Say what still has to be done by hand
+        if: steps.deploy.outcome == 'success'
+        run: |
+          {
+            echo '### Browser Remote deployed'
+            echo
+            echo "Live at https://${PAGE_HOST}. The headers probe passed. Still by hand:"
+            echo
+            echo '1. Open the page in a browser and check the Console shows no CSP message.'
+            echo '2. Pair a real desktop (Settings > Remote > Allow browser pairing).'
+          } >> "$GITHUB_STEP_SUMMARY"
