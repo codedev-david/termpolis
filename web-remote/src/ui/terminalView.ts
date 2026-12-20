@@ -2,6 +2,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import { KeyBatcher, pasteData } from '../core/keys'
 import type { RemoteClient } from '../core/remoteClient'
+import { tailEditWrite, type OutputOp } from '../core/termBuffer'
 import { h } from './dom'
 
 /** One terminal on screen.
@@ -77,24 +78,60 @@ export function mountTerminal(deps: TerminalViewDeps): MountedTerminal {
     return true
   })
 
-  let rewriteQueued = false
-  const redraw = (): void => {
-    rewriteQueued = false
-    term.reset()
-    term.write(client.buffer(terminalId).snapshot())
+  // A status line that redraws in place (an agent's spinner, ten times a second)
+  // arrives as a rewrite. Clearing the terminal and writing everything again for
+  // each one made the screen flicker, so a rewrite is applied as an edit of the
+  // bottom lines instead, and only starts over when it cannot be.
+  //
+  // Placing that edit means reading where xterm's cursor is, which is only right
+  // once everything written before it has been parsed. So output goes to xterm in
+  // order with one write in flight at a time; appends waiting together go as one.
+  const pending: OutputOp[] = []
+  let inFlight = false
+  let startOver = false
+  let disposed = false
+
+  const nextWrite = (): string => {
+    if (!startOver) {
+      let appended = ''
+      for (let op = pending[0]; op?.kind === 'append'; op = pending[0]) {
+        pending.shift()
+        appended += op.text
+      }
+      if (appended !== '' || pending.length === 0) return appended
+      const op = pending.shift() as Extract<OutputOp, { kind: 'rewrite' }>
+      const edit = op.tail === null ? null : tailEditWrite(term.buffer.active, op.tail)
+      if (edit !== null) return edit
+    }
+    // Start over from what the page holds, which already includes everything
+    // still queued. Clearing in the same write as the text, not with reset(),
+    // means no blank frame is drawn in between.
+    startOver = false
+    pending.length = 0
+    return `\x1b[0m\x1b[H\x1b[2J\x1b[3J${client.buffer(terminalId).snapshot()}`
   }
+
+  const pump = (): void => {
+    if (inFlight || disposed) return
+    const data = nextWrite()
+    if (data === '') return
+    inFlight = true
+    term.write(data, () => {
+      inFlight = false
+      pump()
+    })
+  }
+
   const first = client.buffer(terminalId).snapshot()
-  if (first !== '') term.write(first)
+  if (first !== '') pending.push({ kind: 'append', text: first })
+  pump()
   const unsubscribe = client.onOutput((id, op) => {
     if (id !== terminalId) return
-    if (op.kind === 'append') {
-      if (!rewriteQueued) term.write(op.text)
-      return
-    }
-    if (!rewriteQueued) {
-      rewriteQueued = true
-      window.requestAnimationFrame(redraw)
-    }
+    // Far behind (a burst while the tab was in the background): one start-over
+    // is cheaper than working through the queue.
+    if (pending.length >= 200) startOver = true
+    else pending.push(op)
+    pump()
   })
 
   const refit = (): void => {
@@ -132,6 +169,7 @@ export function mountTerminal(deps: TerminalViewDeps): MountedTerminal {
   return {
     element,
     dispose: () => {
+      disposed = true
       unsubscribe()
       observer.disconnect()
       typing.dispose()
