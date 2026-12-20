@@ -92,6 +92,10 @@ export const REMOTE_NOT_RUNNING =
 export const REMOTE_LINKED_DEVICE =
   'That device is a linked computer. Manage it under Settings ▸ Linked machines.'
 
+/** Answered by `remote:begin-pairing` when a browser code is asked for while
+ *  "Allow browser pairing" is off. */
+export const REMOTE_BROWSER_OFF = 'Browser pairing is off. Switch on "Allow browser pairing" first.'
+
 /** Answered by `remote:set-relay-url` for an address a save will not take. */
 export const REMOTE_RELAY_URL_RULE =
   'Relay URL must be a wss:// address (ws:// only to this computer: localhost or 127.0.0.1).'
@@ -312,8 +316,8 @@ export function noteTerminalClosed(terminalId: string): void {
 /** The device label as the user typed it, made safe. The bridge applies the
  *  same treatment to the name the PHONE sends -- see `deviceLabel.ts` -- so
  *  neither end can put an escape sequence in the device list. */
-function sanitizeLabel(raw: unknown): string {
-  return sanitizeDeviceLabel(raw) || 'Phone'
+function sanitizeLabel(raw: unknown, fallback = 'Phone'): string {
+  return sanitizeDeviceLabel(raw) || fallback
 }
 
 function deviceIdOf(input: unknown): string {
@@ -409,7 +413,14 @@ export function registerRemoteIpc(ipc: RemoteIpcLike): void {
       if ('error' in read) return err(read.error)
       capabilities = read.caps
     }
-    host.beginPairing(sanitizeLabel((input as { label?: unknown } | undefined)?.label), capabilities)
+    const label = (input as { label?: unknown } | undefined)?.label
+    // `=== true`, so a malformed flag asks for a phone's QR, never a browser's code.
+    if ((input as { browser?: unknown } | undefined)?.browser === true) {
+      if (!status.allowBrowserPairing) return err(REMOTE_BROWSER_OFF)
+      host.beginPairing(sanitizeLabel(label, 'Browser'), capabilities, true)
+    } else {
+      host.beginPairing(sanitizeLabel(label), capabilities)
+    }
     return ok(host.status())
   })
 
@@ -463,6 +474,13 @@ export function registerRemoteIpc(ipc: RemoteIpcLike): void {
   ipc.handle('remote:set-unattended-agents', (_e, input) => {
     if (!host) return err(REMOTE_UNAVAILABLE)
     host.setUnattendedAgents((input as { enabled?: unknown } | undefined)?.enabled === true)
+    return ok(host.status())
+  })
+
+  // `=== true`, so a malformed payload leaves browser pairing off.
+  ipc.handle('remote:set-allow-browser', (_e, input) => {
+    if (!host) return err(REMOTE_UNAVAILABLE)
+    host.setAllowBrowser((input as { enabled?: unknown } | undefined)?.enabled === true)
     return ok(host.status())
   })
 

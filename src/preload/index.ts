@@ -656,8 +656,8 @@ contextBridge.exposeInMainWorld('remote', {
   status: () => ipcRenderer.invoke('remote:status'),
   setEnabled: (enabled: boolean) => ipcRenderer.invoke('remote:set-enabled', { enabled }),
   setRelayUrl: (relayUrl: string) => ipcRenderer.invoke('remote:set-relay-url', { relayUrl }),
-  beginPairing: (label: string, capabilities?: RemoteCapabilities) =>
-    ipcRenderer.invoke('remote:begin-pairing', { label, capabilities }),
+  beginPairing: (label: string, capabilities?: RemoteCapabilities, browser?: boolean) =>
+    ipcRenderer.invoke('remote:begin-pairing', { label, capabilities, browser }),
   cancelPairing: () => ipcRenderer.invoke('remote:cancel-pairing'),
   revokeDevice: (deviceId: string) => ipcRenderer.invoke('remote:revoke-device', { deviceId }),
   setCapabilities: (deviceId: string, capabilities: RemoteCapabilities) =>
@@ -666,6 +666,7 @@ contextBridge.exposeInMainWorld('remote', {
     ipcRenderer.invoke('remote:verification-phrase', { deviceId }),
   confirmDevice: (deviceId: string) => ipcRenderer.invoke('remote:confirm-device', { deviceId }),
   setUnattendedAgents: (enabled: boolean) => ipcRenderer.invoke('remote:set-unattended-agents', { enabled }),
+  setAllowBrowser: (enabled: boolean) => ipcRenderer.invoke('remote:set-allow-browser', { enabled }),
   encryptKeys: () => ipcRenderer.invoke('remote:encrypt-keys'),
   startOver: () => ipcRenderer.invoke('remote:start-over'),
   onStatus: (cb: (status: RemoteStatusView) => void) => {

@@ -18,6 +18,7 @@ import {
 } from '../../src/main/remoteBridge/protocol'
 import type { RemoteEvent, RemoteStatusView } from '../../src/main/remoteBridgeHost'
 import {
+  REMOTE_BROWSER_OFF,
   REMOTE_KEYS_LOCKED,
   REMOTE_KEYS_NOT_ENCRYPTED,
   REMOTE_KEYS_NOT_LOCKED,
@@ -606,6 +607,44 @@ describe('unattended phone agents over IPC (1.60)', () => {
     expect((harness.call('remote:set-unattended-agents', { enabled: true }).data as RemoteStatusView).unattendedAgents).toBe(true)
     expect(loadRemoteSettings(dir).unattendedAgents).toBe(true)
     expect((harness.call('remote:set-unattended-agents', {}).data as RemoteStatusView).unattendedAgents).toBe(false)
+  })
+})
+
+describe('browser pairing over IPC (1.66)', () => {
+  it('turns on only for a real true, and says so in the status', () => {
+    harness.start()
+    const flag = (input?: unknown) =>
+      (harness.call('remote:set-allow-browser', input).data as RemoteStatusView).allowBrowserPairing
+    expect((harness.call('remote:status').data as RemoteStatusView).allowBrowserPairing).toBe(false)
+    expect(flag({ enabled: 'yes' })).toBe(false)
+    expect(flag({ enabled: true })).toBe(true)
+    expect(loadRemoteSettings(dir).allowBrowser).toBe(true)
+    expect(flag({})).toBe(false)
+    expect(flag(undefined)).toBe(false)
+  })
+
+  it('refuses a browser code while the switch is off, and asks for none', () => {
+    saveRemoteSettings(dir, { enabled: true })
+    harness.start()
+    const res = harness.call('remote:begin-pairing', { label: 'Desk', browser: true })
+    expect(res).toEqual({ success: false, error: REMOTE_BROWSER_OFF })
+    expect(harness.child().posted.some((m) => m.kind === 'beginPairing')).toBe(false)
+  })
+
+  it('asks the bridge for a browser offer once the switch is on', () => {
+    saveRemoteSettings(dir, { enabled: true, allowBrowser: true })
+    harness.start()
+    expect(harness.call('remote:begin-pairing', { label: ' Desk\u0007 ', browser: true }).success).toBe(true)
+    expect(harness.child().posted.at(-1)).toEqual({ kind: 'beginPairing', label: 'Desk', web: true })
+    harness.call('remote:begin-pairing', { browser: true })
+    expect(harness.child().posted.at(-1)).toEqual({ kind: 'beginPairing', label: 'Browser', web: true })
+  })
+
+  it('treats anything but a real true as a phone', () => {
+    saveRemoteSettings(dir, { enabled: true, allowBrowser: true })
+    harness.start()
+    harness.call('remote:begin-pairing', { label: 'Pixel', browser: 'yes' })
+    expect(harness.child().posted.at(-1)).toEqual({ kind: 'beginPairing', label: 'Pixel' })
   })
 })
 

@@ -221,3 +221,99 @@ describe('PairingModal', () => {
     expect(screen.queryByTestId('pairing-waiting')).toBeNull()
   })
 })
+
+describe('PairingModal for a browser', () => {
+  const WEB_CODE = 'termpolis-web:' + 'Q'.repeat(300)
+  const browserOffer = (over: Partial<{ qrPayload: string; expiresAt: number; webCode: string }> = {}) => ({
+    qrPayload: '',
+    expiresAt: NOW + 180_000,
+    webCode: WEB_CODE,
+    ...over,
+  })
+  const writeText = vi.fn()
+  beforeEach(() => {
+    writeText.mockReset()
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  })
+
+  it('shows the code as text with a three-minute countdown, and no QR', () => {
+    render(<PairingModal browser pairing={browserOffer()} awaiting={false} paired={null} onClose={() => {}} />)
+    expect(screen.getByText('Pair a browser')).toBeTruthy()
+    expect(screen.getByTestId('pairing-browser')).toBeTruthy()
+    expect(screen.getByTestId('pairing-text-value').textContent).toBe(WEB_CODE)
+    expect(screen.getByTestId('pairing-countdown').textContent).toContain('3:00')
+    expect(screen.queryByTestId('pairing-qr')).toBeNull()
+    expect(screen.queryByTestId('pairing-qr-fallback')).toBeNull()
+    expect(screen.getByTestId('pairing-dismiss').textContent).toBe('Cancel')
+  })
+
+  it('copies the browser code with one click', async () => {
+    writeText.mockResolvedValue(undefined)
+    render(<PairingModal browser pairing={browserOffer()} awaiting={false} paired={null} onClose={() => {}} />)
+    await act(async () => { fireEvent.click(screen.getByTestId('pairing-copy')) })
+    expect(writeText).toHaveBeenCalledWith(WEB_CODE)
+    expect(screen.getByTestId('pairing-copy').textContent).toBe('Copied')
+  })
+
+  it('leaves the code on screen when the clipboard refuses', async () => {
+    writeText.mockRejectedValue(new Error('denied'))
+    render(<PairingModal browser pairing={browserOffer()} awaiting={false} paired={null} onClose={() => {}} />)
+    await act(async () => { fireEvent.click(screen.getByTestId('pairing-copy')) })
+    expect(screen.getByTestId('pairing-copy').textContent).toBe('Copy')
+    expect(screen.getByTestId('pairing-text-value').textContent).toBe(WEB_CODE)
+  })
+
+  it('copies an empty string rather than throwing if the code is missing', async () => {
+    writeText.mockResolvedValue(undefined)
+    render(
+      <PairingModal browser pairing={{ qrPayload: '', expiresAt: NOW + 60_000 }} awaiting={false} paired={null} onClose={() => {}} />,
+    )
+    expect(screen.getByTestId('pairing-text-value').textContent).toBe('')
+    await act(async () => { fireEvent.click(screen.getByTestId('pairing-copy')) })
+    expect(writeText).toHaveBeenCalledWith('')
+  })
+
+  it('counts down and then says the code expired, in browser words', () => {
+    render(<PairingModal browser pairing={browserOffer()} awaiting={false} paired={null} onClose={() => {}} />)
+    act(() => { vi.advanceTimersByTime(121_000) })
+    expect(screen.getByTestId('pairing-countdown').textContent).toContain('0:59')
+    act(() => { vi.advanceTimersByTime(60_000) })
+    expect(screen.getByTestId('pairing-expired').textContent).toContain('Pair a browser again')
+    expect(screen.queryByTestId('pairing-text-value')).toBeNull()
+  })
+
+  it('says it is asking the desktop while the code is on its way', () => {
+    render(<PairingModal browser pairing={null} awaiting paired={null} onClose={() => {}} />)
+    expect(screen.getByTestId('pairing-waiting')).toBeTruthy()
+  })
+
+  it('asks for the safety words in browser words, before anything is allowed', () => {
+    const onConfirm = vi.fn()
+    render(
+      <PairingModal
+        browser
+        pairing={null}
+        awaiting={false}
+        paired={{ deviceId: 'dev-9', label: 'Chrome on Windows', phrase: 'a b c d' }}
+        onConfirm={onConfirm}
+        onClose={() => {}}
+      />,
+    )
+    expect(screen.getByTestId('pairing-paired').textContent).toContain('Chrome on Windows is paired')
+    expect(screen.getByText(/Compare these words with the ones on your browser/)).toBeTruthy()
+    expect(screen.getByTestId('pairing-confirm').textContent).toContain('The browser can do nothing')
+    fireEvent.click(screen.getByTestId('pairing-words-match'))
+    expect(onConfirm).toHaveBeenCalledWith('dev-9')
+    expect(screen.getByTestId('pairing-dismiss').textContent).toBe('Done')
+  })
+
+  it('says what happened to the browser once the words are answered', () => {
+    const paired = { deviceId: 'dev-9', label: 'Chrome', phrase: 'a b c d' }
+    const { rerender } = render(
+      <PairingModal browser pairing={null} awaiting={false} paired={paired} confirmState="confirmed" onClose={() => {}} />,
+    )
+    expect(screen.getByTestId('pairing-confirmed').textContent).toContain('The browser can now')
+    rerender(<PairingModal browser pairing={null} awaiting={false} paired={paired} confirmState="rejected" onClose={() => {}} />)
+    expect(screen.getByTestId('pairing-rejected').textContent).toContain('The browser was removed')
+  })
+})

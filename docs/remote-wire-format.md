@@ -1058,3 +1058,42 @@ guards:
   `{"kind":"error","id":…,"message":"response too large for the relay"}`;
 - a request that would not fit is refused before it is sent, as
   `request too large`.
+
+## 14. Browser client
+
+A browser pairs as a phone does. **Nothing in the wire changes**:
+`PROTOCOL_VERSION` stays 2, the offer stays `"v": 1`, and the frames, the key
+schedule and the golden vectors in §12 are untouched. The browser plays the
+phone's part from §7 and §9. This section covers the two things that differ.
+
+### 14.1 The web code
+
+```
+termpolis-web:<base64url(utf8(offer JSON))>
+```
+
+The offer JSON is exactly the §7.1 payload, encoded as unpadded base64url. The
+prefix keeps the kinds of code apart in every direction: the phone's scanner
+reads JSON and nothing else, so it refuses a web code; the link box under
+Linked machines refuses it; and the browser refuses a link code and a phone QR.
+It is read under §13.1's rules (hex lengths, whitespace ignored, 4,096
+characters at most, base64url alphabet checked before decoding).
+
+- **Lifetime.** The code is valid for **3 minutes**, and once. It is pasted,
+  not scanned, but it is still the one thing that lets a stranger pair in your
+  place, so it is kept short.
+- **Off unless asked for.** The desktop offers a web code only while
+  *Settings > Remote > Allow browser pairing* is on (off by default). While it
+  is off, no code is made and a hello from a browser pairing is refused.
+
+### 14.2 The platform marker
+
+A paired browser is an ordinary paired device whose registry record carries
+`platform: "web"` (a phone's record has no such field). The desktop sets it from
+the kind of offer that was used, never from anything the browser sends, so the
+hello and the ack are byte-for-byte what a phone's are. The marker only changes
+what the desktop shows ("Browser", its label, when it was last seen) and
+whether the device's room is opened: it opens only while browser pairing is on.
+Everything else follows the phone rules: no capability applies until the user
+confirms the safety words (§8) on the desktop, the four capabilities start off,
+and a device unused for 30 days is forgotten.

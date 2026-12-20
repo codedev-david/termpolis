@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type {
   RemoteCapabilities,
   RemoteDeviceView,
@@ -92,6 +92,10 @@ export function RemoteSettings(): JSX.Element {
     closeTerminal: false,
   })
   const [modalOpen, setModalOpen] = useState(false)
+  // The open dialog is for a browser, not a phone. A ref beside the state: the
+  // event listener below is set up once and has to read the current value.
+  const [browserModal, setBrowserModal] = useState(false)
+  const browserModalRef = useRef(false)
   const [paired, setPaired] = useState<PairedResult | null>(null)
   const [confirmState, setConfirmState] = useState<ConfirmState>('waiting')
   // The unattended-agents switch asks once before it turns on.
@@ -125,7 +129,7 @@ export function RemoteSettings(): JSX.Element {
       if (event.kind === 'error' && event.message) setError(event.message)
       if (event.kind === 'paired' && event.deviceId) {
         const deviceId = event.deviceId
-        const name = event.label ?? 'This phone'
+        const name = event.label ?? (browserModalRef.current ? 'This browser' : 'This phone')
         void window.remote.verificationPhrase(deviceId).then((res) => {
           // Cannot fail for a device that just paired -- the phrase is a pure
           // function of two public keys -- but a race with a revoke could, and a
@@ -163,6 +167,10 @@ export function RemoteSettings(): JSX.Element {
     }
   }
 
+  const toggleBrowserPairing = async (enabled: boolean): Promise<void> => {
+    apply(await window.remote.setAllowBrowser(enabled))
+  }
+
   const toggleEnabled = async (enabled: boolean): Promise<void> => {
     apply(await window.remote.setEnabled(enabled))
   }
@@ -176,16 +184,20 @@ export function RemoteSettings(): JSX.Element {
     apply(res)
   }
 
-  const startPairing = async (): Promise<void> => {
+  const startPairing = async (browser = false): Promise<void> => {
     setPaired(null)
     setConfirmState('waiting')
-    const res = await window.remote.beginPairing(label, pendingCapabilities)
+    const res = browser
+      ? await window.remote.beginPairing(label, pendingCapabilities, true)
+      : await window.remote.beginPairing(label, pendingCapabilities)
     apply(res)
     // Opened only on success. A refused call means no code is coming, so a modal
     // that opened anyway could only tell the user something untrue -- and the
     // one thing it used to say, "this pairing code has expired", sends them
     // round the same loop forever instead of to the switch that is off.
     if (!res.success) return
+    browserModalRef.current = browser
+    setBrowserModal(browser)
     setAwaitingCode(true)
     setModalOpen(true)
   }
@@ -354,6 +366,33 @@ export function RemoteSettings(): JSX.Element {
         </span>
       </label>
 
+      <div className="mb-4" data-testid="remote-browser">
+        <label className="flex items-start gap-2 text-sm text-[#d4d4d4]">
+          <input
+            type="checkbox"
+            data-testid="remote-browser-toggle"
+            checked={status.allowBrowserPairing === true}
+            // A browser rides the same bridge as a phone, so it cannot be
+            // switched on while Remote itself is off.
+            disabled={!status.enabled}
+            onChange={(e) => void toggleBrowserPairing(e.target.checked)}
+            className="mt-1"
+          />
+          <span>
+            <span>Allow browser pairing</span>
+            <span className="block text-xs text-[#6b7280]">
+              Use a browser on another computer to reach this one. Only turn this on if you will use it.
+              Browsers expire after 30 days unused.
+            </span>
+            {!status.enabled && (
+              <span className="block text-xs text-[#6b7280]" data-testid="remote-browser-needs-remote">
+                Switch on &quot;Allow phones to connect&quot; first: browsers use the same connection.
+              </span>
+            )}
+          </span>
+        </label>
+      </div>
+
       <div className="mb-4">
         <div className="text-xs text-[#9ca3af] mb-1">Relay address</div>
         <div className="flex gap-2">
@@ -450,9 +489,22 @@ export function RemoteSettings(): JSX.Element {
           >
             Pair a device
           </button>
+          {status.allowBrowserPairing === true && (
+            <button
+              data-testid="remote-pair-browser-button"
+              onClick={() => void startPairing(true)}
+              className="px-3 py-1 text-xs rounded bg-[#3c3c3c] hover:bg-[#4a4a4a] text-[#e0e0e0] whitespace-nowrap"
+            >
+              Pair a browser
+            </button>
+          )}
         </div>
         <div className="flex flex-col gap-1 mt-2" data-testid="remote-pair-capabilities">
-          <div className="text-xs text-[#6b7280]">What this phone will be allowed to do:</div>
+          <div className="text-xs text-[#6b7280]">
+            {status.allowBrowserPairing === true
+              ? 'What this phone or browser will be allowed to do:'
+              : 'What this phone will be allowed to do:'}
+          </div>
           {CAPABILITIES.map((cap) => (
             <label key={cap.key} className="flex items-start gap-2 text-xs text-[#d4d4d4]">
               <input
@@ -497,6 +549,14 @@ export function RemoteSettings(): JSX.Element {
                     className={`inline-block w-2 h-2 rounded-full ${device.attached ? 'bg-[#7ee2a3]' : 'bg-[#4a4a4a]'}`}
                   />
                   <span className="text-sm text-[#e0e0e0]">{device.label}</span>
+                  {device.platform === 'web' && (
+                    <span
+                      data-testid={`remote-browser-tag-${device.id}`}
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-[#2d2d2d] border border-[#3c3c3c] text-[#9ca3af]"
+                    >
+                      Browser
+                    </span>
+                  )}
                   <span className="text-xs text-[#6b7280]" data-testid={`remote-seen-${device.id}`}>
                     {device.attached ? 'connected' : `last seen ${relativeTime(device.lastSeenAt, now)}`}
                   </span>
@@ -526,8 +586,9 @@ export function RemoteSettings(): JSX.Element {
                   className="text-xs text-[#e5c07b] border border-[#5a4a2d] bg-[#2a2419] rounded px-2 py-2 flex flex-col gap-2"
                 >
                   <span>
-                    Not confirmed. This phone can do nothing until you check that the safety words below match
-                    the ones on the phone.
+                    Not confirmed. This {device.platform === 'web' ? 'browser' : 'phone'} can do nothing until
+                    you check that the safety words below match the ones on the{' '}
+                    {device.platform === 'web' ? 'browser' : 'phone'}.
                   </span>
                   <div className="flex gap-2">
                     <button
@@ -606,6 +667,7 @@ export function RemoteSettings(): JSX.Element {
           paired={paired}
           awaiting={awaitingCode}
           confirmState={confirmState}
+          browser={browserModal}
           onConfirm={(id) => void confirmFromModal(id)}
           onReject={(id) => void rejectFromModal(id)}
           onClose={() => void closeModal()}

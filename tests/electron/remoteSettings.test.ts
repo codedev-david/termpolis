@@ -27,19 +27,19 @@ describe('remoteSettings', () => {
     // Remote opens a network-facing channel into every terminal on this machine.
     // An upgrade that silently turned it on would be indistinguishable from a
     // compromise, so it stays off until the user asks for it.
-    expect(loadRemoteSettings(dir)).toEqual({ enabled: false, relayUrl: DEFAULT_RELAY_URL, unattendedAgents: false })
+    expect(loadRemoteSettings(dir)).toEqual({ enabled: false, relayUrl: DEFAULT_RELAY_URL, unattendedAgents: false, allowBrowser: false })
   })
 
   it('falls back to defaults for a missing, corrupt or wrong-shaped file', () => {
     for (const raw of ['{ not json', '"a string"', '[]', 'null']) {
       fs.writeFileSync(remoteSettingsPath(dir), raw)
-      expect(loadRemoteSettings(dir)).toEqual({ enabled: false, relayUrl: DEFAULT_RELAY_URL, unattendedAgents: false })
+      expect(loadRemoteSettings(dir)).toEqual({ enabled: false, relayUrl: DEFAULT_RELAY_URL, unattendedAgents: false, allowBrowser: false })
     }
   })
 
   it('round-trips a saved value', () => {
     const saved = saveRemoteSettings(dir, { enabled: true, relayUrl: 'wss://relay.example/ws' })
-    expect(saved).toEqual({ enabled: true, relayUrl: 'wss://relay.example/ws', unattendedAgents: false })
+    expect(saved).toEqual({ enabled: true, relayUrl: 'wss://relay.example/ws', unattendedAgents: false, allowBrowser: false })
     expect(loadRemoteSettings(dir)).toEqual(saved)
   })
 
@@ -49,6 +49,7 @@ describe('remoteSettings', () => {
       enabled: false,
       relayUrl: 'wss://relay.example/ws',
       unattendedAgents: false,
+      allowBrowser: false,
     })
   })
 
@@ -96,6 +97,7 @@ describe('remoteSettings', () => {
       enabled: true,
       relayUrl: DEFAULT_RELAY_URL,
       unattendedAgents: false,
+      allowBrowser: false,
       relayReplaced: 'ws://relay.example/ws',
     })
     expect(saveRemoteSettings(dir, { enabled: false }).relayReplaced).toBe('ws://relay.example/ws')
@@ -103,6 +105,7 @@ describe('remoteSettings', () => {
       enabled: false,
       relayUrl: 'ws://relay.example/ws',
       unattendedAgents: false,
+      allowBrowser: false,
     })
     // A rejected save is not an answer to the notice.
     expect(saveRemoteSettings(dir, { relayUrl: 'ws://other.example' }).relayReplaced).toBe('ws://relay.example/ws')
@@ -111,7 +114,7 @@ describe('remoteSettings', () => {
   it('clears the replaced-relay notice once a relay is saved, the default included', () => {
     fs.writeFileSync(remoteSettingsPath(dir), JSON.stringify({ enabled: true, relayUrl: 'ws://relay.example/ws' }))
     const saved = saveRemoteSettings(dir, { relayUrl: DEFAULT_RELAY_URL })
-    expect(saved).toEqual({ enabled: true, relayUrl: DEFAULT_RELAY_URL, unattendedAgents: false })
+    expect(saved).toEqual({ enabled: true, relayUrl: DEFAULT_RELAY_URL, unattendedAgents: false, allowBrowser: false })
     expect(loadRemoteSettings(dir)).toEqual(saved)
   })
 
@@ -125,6 +128,21 @@ describe('remoteSettings', () => {
     expect(saveRemoteSettings(dir, { unattendedAgents: 'yes' }).unattendedAgents).toBe(false)
     fs.writeFileSync(remoteSettingsPath(dir), JSON.stringify({ unattendedAgents: 1 }))
     expect(loadRemoteSettings(dir).unattendedAgents).toBe(false)
+  })
+
+  it('keeps browser pairing off unless turned on with a real true', () => {
+    // A browser reaches every terminal a phone can, so the switch is the
+    // person's: off on a fresh file, off after anything but the boolean true.
+    expect(loadRemoteSettings(dir).allowBrowser).toBe(false)
+    expect(saveRemoteSettings(dir, { allowBrowser: true }).allowBrowser).toBe(true)
+    expect(loadRemoteSettings(dir).allowBrowser).toBe(true)
+    expect(JSON.parse(fs.readFileSync(remoteSettingsPath(dir), 'utf8')).allowBrowser).toBe(true)
+    // An unrelated save leaves it as it is.
+    expect(saveRemoteSettings(dir, { enabled: true }).allowBrowser).toBe(true)
+    // @ts-expect-error -- deliberately wrong: the IPC edge is not type-checked.
+    expect(saveRemoteSettings(dir, { allowBrowser: 'yes' }).allowBrowser).toBe(false)
+    fs.writeFileSync(remoteSettingsPath(dir), JSON.stringify({ allowBrowser: 1 }))
+    expect(loadRemoteSettings(dir).allowBrowser).toBe(false)
   })
 
   it('rejects a non-boolean enabled flag', () => {
@@ -155,6 +173,7 @@ describe('remoteSettings', () => {
       enabled: true,
       relayUrl: DEFAULT_RELAY_URL,
       unattendedAgents: false,
+      allowBrowser: false,
     })
   })
 

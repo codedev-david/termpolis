@@ -53,6 +53,16 @@ export interface PairedDevice {
    *  desktop peer is served the `peer*` request kinds and nothing else, so the
    *  phone capabilities above never apply to it (spec §4.4). */
   kind?: 'desktop'
+  /** `'web'` for a browser paired under Settings ▸ Remote ▸ Pair a browser;
+   *  absent for a phone.
+   *
+   *  Absent rather than `'phone'` for the same reason as `kind`: every record an
+   *  older build wrote reads as what it is. The marker comes from the OFFER the
+   *  device answered (a browser code), never from anything the device says, so
+   *  the wire protocol itself does not change. A browser is otherwise an
+   *  ordinary phone-kind device: unconfirmed until the safety words match, every
+   *  capability off until granted. */
+  platform?: 'web'
   /** `false` from the moment a phone pairs until the desktop user says its safety
    *  words match. While false the phone is granted nothing, whatever
    *  `capabilities` holds: those are what it WILL get once confirmed.
@@ -350,6 +360,11 @@ export type HostToBridge =
        *  turning on Remote never quietly exposes Linked machines -- nor the other
        *  way round, which is why the bridge is told both. */
       linked?: boolean
+      /** Whether "Allow browser pairing" is on. Absent means false: browser
+       *  pairing is a switch the person turns on, so an init that does not say
+       *  never quietly offers it. While false no browser code is minted and the
+       *  rooms of browsers already paired stay shut. */
+      web?: boolean
     }
   /** `capabilities` is what the user granted in Settings before the QR was
    *  shown. Optional so an older host still pairs -- absent means nothing is
@@ -357,8 +372,18 @@ export type HostToBridge =
    *
    *  `link` makes it a code for ANOTHER COMPUTER rather than a phone: it lives
    *  five minutes instead of ninety seconds, is announced with a `linkCode`, and
-   *  accepts only a hello marked `peer: 'desktop'`. */
-  | { kind: 'beginPairing'; label: string; capabilities?: Capabilities; link?: boolean }
+   *  accepts only a hello marked `peer: 'desktop'`.
+   *
+   *  `web` makes it a code for a BROWSER: three minutes, announced with a
+   *  `webCode`, and the device that answers is marked `platform: 'web'`. Refused
+   *  while "Allow browser pairing" is off. */
+  | {
+      kind: 'beginPairing'
+      label: string
+      capabilities?: Capabilities
+      link?: boolean
+      web?: boolean
+    }
   | { kind: 'cancelPairing' }
   | { kind: 'revokeDevice'; deviceId: string }
   | { kind: 'setCapabilities'; deviceId: string; capabilities: Capabilities }
@@ -427,7 +452,12 @@ export type BridgeToHost =
   //
   // `linkCode` is present for a link offer only: the same payload as the QR,
   // wrapped as text a person can carry between two computers (`linkCode.ts`).
-  | { kind: 'pairingCode'; qrPayload: string; expiresAt: number; linkCode?: string }
+  //
+  // `webCode` is present for a browser offer only: the same payload again, behind
+  // the web prefix (`webCode.ts`). A browser offer has no QR, so `qrPayload` is
+  // still sent -- main needs it for nothing but the offer's bookkeeping -- but it
+  // is never shown.
+  | { kind: 'pairingCode'; qrPayload: string; expiresAt: number; linkCode?: string; webCode?: string }
   | { kind: 'verificationPhrase'; deviceId: string; phrase: string }
   | { kind: 'paired'; device: PairedDevice }
   | { kind: 'devicesChanged'; devices: PairedDevice[] }

@@ -118,6 +118,8 @@ export interface RemoteDeviceView {
    *  grants the phone nothing, whatever `capabilities` says. Devices paired
    *  before 1.60 count as confirmed. */
   confirmed: boolean
+  /** `'web'` for a browser paired under Settings ▸ Remote ▸ Pair a browser. */
+  platform: 'phone' | 'web'
 }
 
 /** What the renderer is told when the bridge says something.
@@ -138,8 +140,11 @@ export interface RemoteEvent {
 }
 
 export interface RemotePairingView {
+  /** The phone's QR payload. Empty for a browser offer, which has no QR. */
   qrPayload: string
   expiresAt: number
+  /** The text a browser pastes to pair. Present for a browser offer only. */
+  webCode?: string
 }
 
 export interface RemoteStatusView extends KeyStorageView {
@@ -162,6 +167,9 @@ export interface RemoteStatusView extends KeyStorageView {
   relayReplaced: string | null
   /** Phone-started agents skip their approval prompts. Off by default. */
   unattendedAgents: boolean
+  /** "Allow browser pairing": a browser may be paired and paired browsers may
+   *  connect. Off by default. */
+  allowBrowserPairing: boolean
   /** This desktop's X25519 public key, hex. Safe to show: it is half of what a
    *  device needs to pair, and the half that is meant to be published. Null
    *  while the keys are locked, when there is no identity to show. */
@@ -218,7 +226,7 @@ export interface RemoteHost {
   setRelayUrl(url: string): void
   /** `capabilities` is what the user granted before the QR is shown, so the
    *  device is created with it rather than being granted a moment later. */
-  beginPairing(label: string, capabilities?: Capabilities): void
+  beginPairing(label: string, capabilities?: Capabilities, web?: boolean): void
   cancelPairing(): void
   revokeDevice(deviceId: string): void
   setDeviceCapabilities(deviceId: string, capabilities: Capabilities): void
@@ -227,6 +235,10 @@ export interface RemoteHost {
   confirmDevice(deviceId: string): void
   /** Let phone-started agents skip their approval prompts, or not. */
   setUnattendedAgents(on: boolean): void
+  /** "Allow browser pairing". Turning it off closes the rooms of paired
+   *  browsers and withdraws a browser code on screen; the bridge is restarted
+   *  to do it, like every other switch that changes which rooms it opens. */
+  setAllowBrowser(on: boolean): void
   verificationPhraseFor(deviceId: string): string | null
   noteTerminalOutput(terminalId: string): void
   /** Send the phone everything the output pump is holding, NOW, instead of at its next tick.
@@ -322,7 +334,7 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
   /** What the running bridge was told at init, and the link list it has been
    *  handed since. Null while it is down. Filled in by the init factory itself,
    *  so a crash respawn that read newer state is recorded as what it read. */
-  let launched: { phones: boolean; linked: boolean; links: string } | null = null
+  let launched: { phones: boolean; linked: boolean; web: boolean; links: string } | null = null
   /** The Linked machines switch as `start()` or the last `refreshLinked()` saw
    *  it, so that turning it ON can re-arm the supervisor the way turning Remote
    *  on does. */
@@ -548,7 +560,12 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
         const kind: OfferKind = m.linkCode === undefined ? 'phone' : 'link'
         offerLive = ask?.cancelled ? null : { kind, expiresAt: m.expiresAt }
         if (kind === 'phone') {
-          pairing = { qrPayload: m.qrPayload, expiresAt: m.expiresAt }
+          // A browser offer is a phone-kind offer with no QR: its view carries
+          // the pasteable code and an empty payload.
+          pairing =
+            m.webCode === undefined
+              ? { qrPayload: m.qrPayload, expiresAt: m.expiresAt }
+              : { qrPayload: '', expiresAt: m.expiresAt, webCode: m.webCode }
         } else {
           // A code for another computer. It REPLACED any phone QR, so that goes
           // from the Remote view -- quietly: Remote did not ask for this code.
@@ -672,7 +689,12 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
     // last child's word about the relay is not true of it.
     relay = 'connecting'
     const linked = linkedState()
-    launched = { phones: settings.enabled, linked: linked.enabled, links: linksKey(linked.links) }
+    launched = {
+      phones: settings.enabled,
+      linked: linked.enabled,
+      web: settings.allowBrowser,
+      links: linksKey(linked.links),
+    }
     return {
       mcpPort: deps.mcpPort,
       mcpToken: deps.mcpToken,
@@ -681,6 +703,7 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
       links: linked.links,
       phones: settings.enabled,
       linked: linked.enabled,
+      web: settings.allowBrowser,
     }
   }
 
@@ -750,7 +773,8 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
       running &&
       launched !== null &&
       launched.phones === settings.enabled &&
-      launched.linked === linked.enabled
+      launched.linked === linked.enabled &&
+      launched.web === settings.allowBrowser
     ) {
       if (linksKey(linked.links) !== launched.links) post({ kind: 'setLinks', links: linked.links })
       return false
@@ -774,6 +798,7 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
       relayInsecure: !isSecureRelayUrl(settings.relayUrl),
       relayReplaced: settings.relayReplaced ?? null,
       unattendedAgents: settings.unattendedAgents,
+      allowBrowserPairing: settings.allowBrowser,
       publicKey: resolved.kind === 'ok' ? resolved.identity.publicKey : null,
       // Computed at read time rather than cleared by a timer: a timer would have
       // to be cancelled on every path out of pairing, and forgetting one leaves a
@@ -793,6 +818,7 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
           lastSeenAt: d.lastSeenAt,
           attached: attached.has(d.id),
           confirmed: d.confirmed !== false,
+          platform: d.platform === 'web' ? 'web' : 'phone',
         })),
     }
   }
@@ -882,8 +908,8 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
       emitStatus()
     },
 
-    beginPairing(label: string, capabilities?: Capabilities): void {
-      post({ kind: 'beginPairing', label, capabilities })
+    beginPairing(label: string, capabilities?: Capabilities, web?: boolean): void {
+      post({ kind: 'beginPairing', label, capabilities, ...(web === true ? { web: true } : {}) })
     },
 
     cancelPairing(): void {
@@ -915,6 +941,14 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
     setUnattendedAgents(on: boolean): void {
       // Read where a phone's launch is run (index.ts), so no bridge restart.
       settings = saveRemoteSettings(deps.userDataDir, { unattendedAgents: on === true })
+      emitStatus()
+    },
+
+    setAllowBrowser(on: boolean): void {
+      settings = saveRemoteSettings(deps.userDataDir, { allowBrowser: on === true })
+      // The bridge reads the switch once, at init, so a running one is replaced
+      // (`reconcile`) -- which also withdraws a browser code still on screen.
+      reconcile(linkedState())
       emitStatus()
     },
 

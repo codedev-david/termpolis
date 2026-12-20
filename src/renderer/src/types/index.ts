@@ -1430,6 +1430,8 @@ export interface RemoteDeviceView {
   /** False until the desktop user says the words on both screens match (1.60).
    *  Until then the phone is granted nothing, whatever `capabilities` says. */
   confirmed: boolean
+  /** A browser paired under Pair a browser, or a phone. */
+  platform: 'phone' | 'web'
 }
 
 export interface RemoteCapabilities {
@@ -1444,6 +1446,9 @@ export interface RemotePairingView {
    *  and the one-time pairing secret, and re-formatting it breaks the scan. */
   qrPayload: string
   expiresAt: number
+  /** The text a browser pastes to pair, for a browser offer only. Such an offer
+   *  has no QR, and `qrPayload` is empty. */
+  webCode?: string
 }
 
 /** Where the keys that identify this computer to its phones and linked computers stand. One set of
@@ -1482,6 +1487,8 @@ export interface RemoteStatusView extends KeyStorageView {
   relayReplaced: string | null
   /** Agents a phone starts skip their own approval prompts. Off by default. */
   unattendedAgents: boolean
+  /** "Allow browser pairing": a browser on another computer may be paired. Off by default. */
+  allowBrowserPairing: boolean
   /** Null while the keys are locked: there is no identity to show. */
   publicKey: string | null
   pairing: RemotePairingView | null
@@ -1508,6 +1515,8 @@ export interface RemoteAPI {
   beginPairing: (
     label: string,
     capabilities?: RemoteCapabilities,
+    /** A code for a browser to paste, not a phone's QR. Needs `allowBrowserPairing`. */
+    browser?: boolean,
   ) => Promise<IpcResponse<RemoteStatusView>>
   cancelPairing: () => Promise<IpcResponse<RemoteStatusView>>
   revokeDevice: (deviceId: string) => Promise<IpcResponse<RemoteStatusView>>
@@ -1517,6 +1526,8 @@ export interface RemoteAPI {
   confirmDevice: (deviceId: string) => Promise<IpcResponse<RemoteStatusView>>
   /** Let agents a phone starts run without asking. Dangerous, off by default. */
   setUnattendedAgents: (enabled: boolean) => Promise<IpcResponse<RemoteStatusView>>
+  /** "Allow browser pairing". Off by default; turning it off closes paired browsers' rooms. */
+  setAllowBrowser: (enabled: boolean) => Promise<IpcResponse<RemoteStatusView>>
   /** Seal the key files saved in the clear, now that a keychain can (`keysUnencrypted`). */
   encryptKeys: () => Promise<IpcResponse<RemoteStatusView>>
   /** Only while `keyStorage` is 'locked': a new identity, and no phone or linked computer. */

@@ -28,6 +28,10 @@ export interface RemoteSettings {
    *  turns it on: by default a phone-started agent asks before it acts, like
    *  one started by hand. */
   unattendedAgents: boolean
+  /** "Allow browser pairing": a browser on another computer may be paired, and
+   *  paired browsers may connect. Off until the user turns it on, and it only
+   *  matters while `enabled` is on too. */
+  allowBrowser: boolean
   /** A plain `ws://` relay to another computer that an older version saved.
    *  It is not dialled -- `relayUrl` is the default relay instead -- and it is
    *  kept, on disk too, so the Remote pane can say what was replaced until the
@@ -39,6 +43,7 @@ export const DEFAULT_REMOTE_SETTINGS: RemoteSettings = {
   enabled: false,
   relayUrl: DEFAULT_RELAY_URL,
   unattendedAgents: false,
+  allowBrowser: false,
 }
 
 export function remoteSettingsPath(userDataDir: string): string {
@@ -94,6 +99,7 @@ export function loadRemoteSettings(userDataDir: string): RemoteSettings {
     enabled: raw.enabled === true,
     relayUrl: stored === null || insecure ? DEFAULT_RELAY_URL : stored,
     unattendedAgents: raw.unattendedAgents === true,
+    allowBrowser: raw.allowBrowser === true,
     ...(insecure ? { relayReplaced: stored } : {}),
   }
 }
@@ -114,11 +120,17 @@ export function saveRemoteSettings(
     relayUrl: savable ?? current.relayUrl,
     unattendedAgents:
       patch.unattendedAgents === undefined ? current.unattendedAgents : patch.unattendedAgents === true,
+    allowBrowser: patch.allowBrowser === undefined ? current.allowBrowser : patch.allowBrowser === true,
     ...(replaced ? { relayReplaced: replaced } : {}),
   }
   // On disk the replaced address stays where it was, so the notice outlives a
   // restart, and an older desktop reads the file it wrote.
-  const onDisk = { enabled: next.enabled, relayUrl: replaced ?? next.relayUrl, unattendedAgents: next.unattendedAgents }
+  const onDisk = {
+    enabled: next.enabled,
+    relayUrl: replaced ?? next.relayUrl,
+    unattendedAgents: next.unattendedAgents,
+    allowBrowser: next.allowBrowser,
+  }
   try {
     fs.writeFileSync(remoteSettingsPath(userDataDir), JSON.stringify(onDisk, null, 2), 'utf8')
   } catch {
