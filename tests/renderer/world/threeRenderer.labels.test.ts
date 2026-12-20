@@ -120,6 +120,33 @@ describe('threeRenderer labels', () => {
     r2.dispose()
   })
 
+  it("the hovered or selected line's own label steps off the line it names; a lit line's label not picked stays on its point", () => {
+    // One short, flat line seen from straight across, close: its label's point (just over the arch) lies on the line.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(60)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(18)
+    const model: SceneModel = {
+      districts: [district('d1', [0, 0, 0], 30)],
+      buildings: [bldg('p', [-12, 0, 0]), bldg('q', [12, 0, 0])],
+      conduits: [conduit('l', [-12, 9, 0], [12, 9, 0])],
+      orbs: [],
+    }
+    const text = emptyText({ labels: { p: 'P', q: 'Q' }, edges: { l: 'L' } })
+    const tag = (): HTMLElement => (labelsOf(world(), 'edge').find((l) => l.element.textContent === 'L') as { element: HTMLElement }).element
+    const look = (x: ThreeRenderer, pos: V, target: V): void => { void x.flyTo({ pos, target }, true); h.frames.run(3) }
+    const r = drawn(model, text)
+    r.setFocus({ ids: new Set(), edgeIds: new Set(['l']) })
+    const mid = (labelsOf(world(), 'edge')[0] as unknown as THREE.Object3D).getWorldPosition(new THREE.Vector3())
+    look(r, [mid.x, mid.y + 2, mid.z + 40], [mid.x, mid.y, mid.z])
+    expect(tag().style.marginTop).toBe('')
+    r.setSelected('l')
+    h.frames.step()
+    expect(Math.abs(parseFloat(tag().style.marginTop))).toBeGreaterThanOrEqual(18)
+    // From one end, part of the line behind the camera: the label still steps off the part in front.
+    look(r, [mid.x - 6, mid.y + 1, mid.z + 0.5], [mid.x + 12, mid.y, mid.z])
+    expect(labelsOf(world(), 'edge').find((l) => l.element.textContent === 'L')?.visible).toBe(true)
+    r.dispose()
+  })
+
   it('label sizes come from the page: names measured wide crowd each other out where narrow ones all fit', () => {
     // nine names in a row, a few units apart
     const model: SceneModel = {

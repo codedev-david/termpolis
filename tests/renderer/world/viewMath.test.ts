@@ -1030,6 +1030,43 @@ describe('toleratedPick', () => {
   })
 })
 
+describe('placeLabels: a label kept off its own line (avoid)', () => {
+  const none = new Map<string, readonly [number, number]>()
+  // A short line's close-up: the line, a few boxes in a row, lies right under its tag's point.
+  const line: Rect[] = [[190, 197, 196, 203], [200, 197, 206, 203], [210, 197, 216, 203]]
+  const tag = (over: Partial<LabelCandidate> = {}): LabelCandidate => ({ id: 'e:l', x: 203, y: 200, w: 100, h: 18, tier: 1, nudge: true, avoid: line, ...over })
+
+  it('moves the tag off the line it names to its first clear place, a row up', () => {
+    expect(placeLabels([tag()], none).get('e:l')).toEqual([0, -24])
+  })
+
+  it('leaves a tag that is clear of its line on its point', () => {
+    expect(placeLabels([tag({ y: 260 })], none).get('e:l')).toEqual([0, 0])
+    expect(placeLabels([tag({ avoid: [] })], none).get('e:l')).toEqual([0, 0])
+  })
+
+  it('takes the next place off the line where the first is taken by a label kept before it', () => {
+    const name: LabelCandidate = { id: 'n', x: 203, y: 176, w: 100, h: 18, tier: 0 }
+    expect(placeLabels([name, tag()], none).get('e:l')).toEqual([0, 24])
+  })
+
+  it("does not keep last time's place where it lies on the line", () => {
+    expect(placeLabels([tag()], new Map([['e:l', [0, 0] as const]])).get('e:l')).toEqual([0, -24])
+  })
+
+  it('places the tag as before where no place off the line is clear', () => {
+    // A line crossing every place it may go: it stays on its point rather than dropping out.
+    const everywhere: Rect[] = [[0, 0, 1000, 1000]]
+    expect(placeLabels([tag({ avoid: everywhere })], none).get('e:l')).toEqual([0, 0])
+  })
+
+  it('a name kept off the buildings keeps off its avoided boxes too', () => {
+    const d: LabelCandidate = { id: 'd', x: 200, y: 200, w: 100, h: 20, tier: 3, nudge: 'vertical', solidFree: true, avoid: [[195, 170, 205, 180]] }
+    // The point meets the building; a row up meets the avoided box; a row down is clear of both.
+    expect(placeLabels([d], none, {}, 6, 1, undefined, { solid: [[150, 190, 250, 210]] }).get('d')).toEqual([0, 26])
+  })
+})
+
 describe('placeLabels: names kept off the buildings (solid)', () => {
   const name = (id: string, x: number, y: number, over: Partial<LabelCandidate> = {}): LabelCandidate => ({ id, x, y, w: 100, h: 20, tier: 3, nudge: 'vertical', solidFree: true, ...over })
   const none = new Map<string, readonly [number, number]>()

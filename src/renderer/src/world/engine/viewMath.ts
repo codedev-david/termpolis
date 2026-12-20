@@ -242,6 +242,11 @@ export interface LabelCandidate extends LabelBox {
    * side included when it otherwise moves only up or down; else places as any label, compact, and goes in `solid`.
    */
   solidFree?: boolean
+  /**
+   * Boxes it keeps off where one of its places is clear of them (the line it names, in that line's own close-up: a tag
+   * over its line hides it): the first such place, before any place on them; where none is clear, it places as before.
+   */
+  avoid?: readonly Rect[]
 }
 
 /**
@@ -345,10 +350,13 @@ export function placeLabels(
     const offTries = c.nudge === 'vertical' ? tries.concat(SIDE_STEPS.map(([ux]) => ({ d: [ux * (box.w + gap), 0] as Nudge, g: gap }))) : tries
     // Only the buildings within reach of one of those places: a big world has thousands, each place looks at a few.
     const near = c.solidFree ? solidsNear(room.solid ?? [], box, offTries.map((t) => t.d)) : []
-    const off = c.solidFree ? offTries.find((t) => fits(t) && offAll(near, { ...box, x: box.x + t.d[0], y: box.y + t.d[1] }))?.d : undefined
+    const avoid = c.avoid ?? []
+    const off = c.solidFree ? offTries.find((t) => fits(t) && offAll(near.concat(avoid), { ...box, x: box.x + t.d[0], y: box.y + t.d[1] }))?.d : undefined
+    // A label kept off its own line: the first clear place off it, before any place on it.
+    const aside = !off && avoid.length > 0 ? tries.find((t) => fits(t) && offAll(avoid, { ...box, x: box.x + t.d[0], y: box.y + t.d[1] }))?.d : undefined
     // A kept name with every one of its places taken stacks further out, over and under its point.
     const stacked = c.stack ? STACK_STEPS.map(([ux, uy]): { d: Nudge; g: number } => ({ d: [ux * (box.w + gap), uy * (box.h + gap)], g: gap })) : []
-    const fit = off ?? tries.find(fits)?.d ?? stacked.find(fits)?.d
+    const fit = off ?? aside ?? tries.find(fits)?.d ?? stacked.find(fits)?.d
     // Every place is taken: a label that must show keeps last time's place, or else its own point; a kept name shows
     // at the first of its places in the room. Never under a panel or cut off at the view's edge, though.
     const last: Nudge = was ?? [0, 0]

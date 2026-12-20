@@ -611,6 +611,12 @@ const EXPOSURE = 0.95
 /** The most line labels a hovered building shows at once, and a selection; none overlaps another. */
 const HOVER_EDGE_LABELS = 6
 const FOCUS_EDGE_LABELS = 10
+/**
+ * The hovered or selected line's own label keeps off the line (LINE_AVOID_STEPS points along it, each LINE_AVOID_PX
+ * either side, on screen): in a short line's close-up its tag sat over the whole of it, and the line was hidden.
+ */
+const LINE_AVOID_STEPS = 20
+const LINE_AVOID_PX = 3
 
 type LabelKind = 'district' | 'bldg' | 'floor' | 'proc'
 /** What motionState reports: read from the objects the renderer already drew, never drawn for it. */
@@ -5257,9 +5263,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       return { id: p.id, box: screenBox(p.radius * PLATE_REACH, h * OUTLINE_SCALE, slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])) }
     })
   }
+  const linePt = new THREE.Vector3()
+  /** A line's course on screen, in the label layer's pixels: a small box round each of its points in front of the camera. */
+  function lineBoxes(e: EdgeRec): Rect[] {
+    const out: Rect[] = []
+    for (let k = 0; k <= LINE_AVOID_STEPS; k++) {
+      e.curve.getPoint(k / LINE_AVOID_STEPS, linePt).applyMatrix4(world.matrixWorld).project(camera)
+      if (linePt.z < -1 || linePt.z > 1) continue
+      const x = ((linePt.x + 1) / 2) * width
+      const y = ((1 - linePt.y) / 2) * height
+      out.push([x - LINE_AVOID_PX, y - LINE_AVOID_PX, x + LINE_AVOID_PX, y + LINE_AVOID_PX])
+    }
+    return out
+  }
   function layLabels(): Map<string, Nudge> {
     camera.updateMatrixWorld()
-    const want: { o: CSS2DObject; id: string; tier: number; group?: string; nudge?: boolean | 'vertical'; pin?: boolean | 'edge'; rec?: LabelRec; stack?: boolean }[] = []
+    const want: { o: CSS2DObject; id: string; tier: number; group?: string; nudge?: boolean | 'vertical'; pin?: boolean | 'edge'; rec?: LabelRec; stack?: boolean; avoid?: Rect[] }[] = []
     pinned.clear()
     const targets = new Set([hoveredId, selectedId])
     for (const n of nodes.values()) {
@@ -5270,7 +5289,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     const lit = [...edges.values()].filter((e) => e.focus)
     const near = (e: EdgeRec): number => e.label.getWorldPosition(labelAt).distanceTo(camera.position)
-    for (const e of lit.sort((a, b) => near(a) - near(b))) want.push({ o: e.label, id: 'e:' + e.id, tier: 1, group: 'line', nudge: true })
+    for (const e of lit.sort((a, b) => near(a) - near(b))) {
+      want.push({ o: e.label, id: 'e:' + e.id, tier: 1, group: 'line', nudge: true, ...(targets.has(e.id) ? { avoid: lineBoxes(e) } : {}) })
+    }
     // At the districts tier only district names show (and the hovered or selected part's, and its neighbours'),
     // with those of the parts on no district, drawn from far away: they are ranked among themselves.
     const named = ranked.filter((n) => buildingNamesShown(n.id, tier, districtOf))
@@ -5313,7 +5334,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     for (const w of legible) {
       const c = candidate(w.o, w.id, w.tier, w.group, w.nudge, w.pin)
       // With every line labelled, a line's label shows even when every place it could step to is taken.
-      if (c) cands.push(allLabels && w.id.startsWith('e:') ? { ...c, always: true } : w.stack ? { ...c, stack: true } : c)
+      const own = c && w.avoid ? { ...c, avoid: w.avoid } : c
+      if (own) cands.push(allLabels && w.id.startsWith('e:') ? { ...own, always: true } : w.stack ? { ...own, stack: true } : own)
     }
     const compactNow = new Set<string>()
     onSolid = new Set<string>()
