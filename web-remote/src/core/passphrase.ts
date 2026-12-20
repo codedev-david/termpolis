@@ -166,7 +166,11 @@ export function passphraseStrength(passphrase: string): Strength {
     return { level: 'weak', text: 'Weak: this is among the first things anyone would try.' }
   }
   const words = passphrase.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3).length
-  if (length >= 24 && words >= 4) return { level: 'strong', text: 'Strong, if you chose the words at random.' }
+  // Five words is what the page's own button makes, about 52 bits from the list
+  // however few letters they have, so five short words are as strong as five long ones.
+  if (words >= GENERATED_WORDS || (length >= 24 && words >= 4)) {
+    return { level: 'strong', text: 'Strong, if you chose the words at random.' }
+  }
   if (length >= 16) return { level: 'good', text: 'Good. More words make it stronger.' }
   return { level: 'fair', text: 'Fair. Add another word or two to make it stronger.' }
 }
