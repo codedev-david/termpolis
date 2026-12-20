@@ -220,9 +220,13 @@ test.describe('the built page, in a real browser, under its production headers',
     expect(phrase.trim().split(/[\s-]+/)).toHaveLength(5)
     generatedPassphrase = phrase.trim()
     await page.locator('#code').fill(webCode)
+    const started = Date.now()
     await page.getByRole('button', { name: 'Pair', exact: true }).click()
-    await expect(page.getByText('Check these words')).toBeVisible()
+    // Making the vault runs Argon2id on the page's own thread (the policy allows no worker), so the
+    // screen can stay unchanged for a few seconds on a slow runner; allow for it.
+    await expect(page.getByText('Check these words')).toBeVisible({ timeout: 60_000 })
     await expect(page.locator('button.item')).toHaveCount(1, { timeout: 60_000 })
+    console.log(`create vault + pair (64 MiB Argon2id, 3 passes): ${Date.now() - started} ms`)
     expect(claimed.label).toMatch(/Chrome|Chromium|Linux|Windows|Mac/i)
     await expect(page.locator('.pill', { hasText: 'Connected' }).first()).toBeVisible()
   })
