@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { RemoteIndicator } from '../../src/renderer/src/components/TitleBar/RemoteIndicator'
 import { consumePendingSettingsTab } from '../../src/renderer/src/lib/settingsNav'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
-import type { RemoteStatusView } from '../../src/renderer/src/types'
+import type { LinkedStatusView, RemoteStatusView } from '../../src/renderer/src/types'
 
 const ok = <T,>(data: T) => ({ success: true as const, data })
 
@@ -32,8 +32,21 @@ const statusView = (devices: unknown[] = []): RemoteStatusView =>
   }) as RemoteStatusView
 
 let api: Record<string, ReturnType<typeof vi.fn>>
+let linkedApi: Record<string, ReturnType<typeof vi.fn>>
 let pushStatus: (s: RemoteStatusView) => void
+let pushLinked: (s: LinkedStatusView) => void
 const off = vi.fn()
+
+const machine = (over: Record<string, unknown> = {}) => ({
+  ref: 'device:m1',
+  name: 'Office PC',
+  online: false,
+  confirmed: true,
+  grants: {},
+  linkedAt: 0,
+  ...over,
+})
+const linkedView = (machines: unknown[] = []): LinkedStatusView => ({ machines }) as unknown as LinkedStatusView
 
 beforeEach(() => {
   off.mockClear()
@@ -47,60 +60,83 @@ beforeEach(() => {
     }),
   }
   ;(window as unknown as { remote: unknown }).remote = api
+  linkedApi = {
+    status: vi.fn().mockResolvedValue(ok(linkedView())),
+    onStatus: vi.fn((cb: (s: LinkedStatusView) => void) => {
+      pushLinked = cb
+      return off
+    }),
+  }
+  ;(window as unknown as { linked: unknown }).linked = linkedApi
 })
 
 afterEach(() => cleanup())
 
 describe('RemoteIndicator', () => {
-  it('stays out of the way while nothing is attached', async () => {
+  it('shows nothing while nothing is paired or linked', async () => {
     render(<RemoteIndicator />)
-    await waitFor(() => expect(api.status).toHaveBeenCalled())
+    await waitFor(() => expect(linkedApi.status).toHaveBeenCalled())
     expect(screen.queryByTestId('remote-indicator')).toBeNull()
   })
 
-  it('counts a single attached phone', async () => {
-    api.status.mockResolvedValue(ok(statusView([device({ attached: true }), device({ id: 'b' })])))
+  it('shows a paired phone grey while it is away, green with a count while connected', async () => {
+    api.status.mockResolvedValue(ok(statusView([device(), device({ id: 'b' })])))
     render(<RemoteIndicator />)
-    const badge = await screen.findByTestId('remote-indicator')
-    expect(screen.getByTestId('remote-indicator-count').textContent).toBe('1')
-    expect(badge.getAttribute('aria-label')).toBe('1 phone connected')
+    const phone = await screen.findByTestId('remote-indicator-phone')
+    expect(phone.getAttribute('data-online')).toBe('false')
+    expect(phone.getAttribute('aria-label')).toBe('2 phones paired, none connected')
+    expect(screen.queryByTestId('remote-indicator-phone-count')).toBeNull()
+    act(() => pushStatus(statusView([device({ attached: true }), device({ id: 'b' })])))
+    expect(phone.getAttribute('data-online')).toBe('true')
+    expect(phone.getAttribute('aria-label')).toBe('1 phone connected')
+    expect(screen.getByTestId('remote-indicator-phone-count').textContent).toBe('1')
+    expect(screen.queryByTestId('remote-indicator-browser')).toBeNull()
+    expect(screen.queryByTestId('remote-indicator-computer')).toBeNull()
   })
 
-  it('pluralises for more than one', async () => {
+  it('shows browsers apart from phones', async () => {
     api.status.mockResolvedValue(
-      ok(statusView([device({ attached: true }), device({ id: 'b', attached: true })])),
+      ok(statusView([device({ platform: 'phone' }), device({ id: 'w1', platform: 'web', attached: true }), device({ id: 'w2', platform: 'web', attached: true })])),
     )
     render(<RemoteIndicator />)
-    const badge = await screen.findByTestId('remote-indicator')
-    expect(badge.getAttribute('aria-label')).toBe('2 phones connected')
+    const browser = await screen.findByTestId('remote-indicator-browser')
+    expect(browser.getAttribute('aria-label')).toBe('2 browsers connected')
+    expect(screen.getByTestId('remote-indicator-phone').getAttribute('data-online')).toBe('false')
   })
 
-  it('opens Settings on the Remote tab', async () => {
-    api.status.mockResolvedValue(ok(statusView([device({ attached: true })])))
+  it('shows linked computers, green while one is online', async () => {
+    linkedApi.status.mockResolvedValue(ok(linkedView([machine()])))
     render(<RemoteIndicator />)
-    fireEvent.click(await screen.findByTestId('remote-indicator'))
-    expect(useTerminalStore.getState().showSettings).toBe(true)
-    expect(consumePendingSettingsTab()).toBe('remote')
-  })
-
-  it('appears and disappears as phones come and go', async () => {
-    render(<RemoteIndicator />)
-    await waitFor(() => expect(api.onStatus).toHaveBeenCalled())
-    act(() => pushStatus(statusView([device({ attached: true })])))
-    expect(screen.getByTestId('remote-indicator')).toBeTruthy()
-    act(() => pushStatus(statusView([device()])))
+    const computer = await screen.findByTestId('remote-indicator-computer')
+    expect(computer.getAttribute('aria-label')).toBe('1 linked computer paired, none connected')
+    act(() => pushLinked(linkedView([machine({ online: true }), machine({ ref: 'link:2', online: true })])))
+    expect(computer.getAttribute('data-online')).toBe('true')
+    expect(computer.getAttribute('aria-label')).toBe('2 linked computers connected')
+    act(() => pushLinked(linkedView([])))
     expect(screen.queryByTestId('remote-indicator')).toBeNull()
   })
 
-  it('unsubscribes on unmount', async () => {
+  it('opens Settings on the right tab', async () => {
+    api.status.mockResolvedValue(ok(statusView([device({ attached: true })])))
+    linkedApi.status.mockResolvedValue(ok(linkedView([machine()])))
     render(<RemoteIndicator />)
-    await waitFor(() => expect(api.onStatus).toHaveBeenCalled())
-    cleanup()
-    expect(off).toHaveBeenCalledTimes(1)
+    fireEvent.click(await screen.findByTestId('remote-indicator-phone'))
+    expect(useTerminalStore.getState().showSettings).toBe(true)
+    expect(consumePendingSettingsTab()).toBe('remote')
+    fireEvent.click(await screen.findByTestId('remote-indicator-computer'))
+    expect(consumePendingSettingsTab()).toBe('linked')
   })
 
-  it('renders nothing when this window has no remote bridge', () => {
+  it('unsubscribes from both on unmount', async () => {
+    render(<RemoteIndicator />)
+    await waitFor(() => expect(linkedApi.onStatus).toHaveBeenCalled())
+    cleanup()
+    expect(off).toHaveBeenCalledTimes(2)
+  })
+
+  it('renders nothing when this window has neither bridge', () => {
     delete (window as unknown as { remote?: unknown }).remote
+    delete (window as unknown as { linked?: unknown }).linked
     render(<RemoteIndicator />)
     expect(screen.queryByTestId('remote-indicator')).toBeNull()
     expect(api.status).not.toHaveBeenCalled()
