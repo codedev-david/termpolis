@@ -115,6 +115,9 @@ const UNRECOGNISED_KIND = new CapabilityError(null).message
  *  real window, and a few bytes each. */
 export const MAX_REMEMBERED_STATUS = 256
 
+/** How many wrong-secret "pairing failed" reports one code's room may raise. */
+export const MAX_WRONG_SECRET_REPORTS = 3
+
 const LINK_CODE_FOR_COMPUTER = 'That code is for linking another computer, not a phone.'
 const PHONE_CODE_NOT_LINK =
   'That code is for a phone. Create a code under Settings ▸ Linked machines.'
@@ -356,6 +359,11 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
    *  draining a device's queue into it. */
   let pairingRoom: RelayLike | null = null
   let pairingTimer: ReturnType<typeof setTimeout> | null = null
+  /** How many "pairing failed" reports this code's room has raised. The room's
+   *  name is on screen, so anyone who saw it can send hellos with a wrong secret as
+   *  fast as the relay lets them; each one is still refused, but only the first few
+   *  are shown, or the report becomes a way to flood the pane. */
+  let wrongSecretReports = 0
 
   /** What main was last told about the relay. Null until `init` reports. */
   let reach: RelayReach | null = null
@@ -406,6 +414,7 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
    *  opens, sealed under a root both ends derive from the QR. */
   function openPairingRoom(offer: PairingOffer): void {
     closePairingRoom()
+    wrongSecretReports = 0
     // Fixed for this room's life: it holds this offer, of this kind, and no other.
     const link = requestedKind === 'desktop'
     const open = deps.openRelay ?? ((d: RelayClientDeps) => new RelayClient(d))
@@ -487,7 +496,10 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
       // This one IS worth surfacing: the frame opened, so the sender had the QR's
       // pairing id and public key but not its secret. The offer survives a refusal,
       // so the room stays open and the real phone can still finish.
-      report(`pairing failed: ${(err as Error).message}`, link)
+      // Refused every time, reported only the first few times: after that the user
+      // has been told, and further reports would only bury the pane.
+      wrongSecretReports += 1
+      if (wrongSecretReports <= MAX_WRONG_SECRET_REPORTS) report(`pairing failed: ${(err as Error).message}`, link)
       return
     }
 

@@ -7,6 +7,7 @@ import type {
 } from '../../types'
 import { PairingModal, type ConfirmState, type PairedResult } from './PairingModal'
 import { KeyStorageBanner } from './KeyStorageBanner'
+import { WEB_CODE_LIFETIME_MS } from '../../../../shared/webRemote'
 
 interface CapabilityRow {
   key: keyof RemoteCapabilities
@@ -35,6 +36,45 @@ const CAPABILITIES: CapabilityRow[] = [
   },
   { key: 'closeTerminal', label: 'Close terminals', hint: 'End a running terminal.' },
 ]
+
+const NO_CAPABILITIES: RemoteCapabilities = {
+  read: false,
+  createTerminal: false,
+  writeToTerminal: false,
+  closeTerminal: false,
+}
+
+/** The four tick boxes, for a phone or for a browser. One component so the two
+ *  groups cannot drift apart, with a prefix so each keeps its own test ids. */
+function CapabilityBoxes({
+  idPrefix,
+  value,
+  onToggle,
+}: {
+  idPrefix: string
+  value: RemoteCapabilities
+  onToggle(key: keyof RemoteCapabilities): void
+}): JSX.Element {
+  return (
+    <>
+      {CAPABILITIES.map((cap) => (
+        <label key={cap.key} className="flex items-start gap-2 text-xs text-[#d4d4d4]">
+          <input
+            type="checkbox"
+            data-testid={`${idPrefix}-${cap.key}`}
+            checked={value[cap.key]}
+            onChange={() => onToggle(cap.key)}
+            className="mt-0.5"
+          />
+          <span>
+            <span className={cap.danger ? 'text-[#e5c07b]' : ''}>{cap.label}</span>
+            <span className="block text-[#6b7280]">{cap.hint}</span>
+          </span>
+        </label>
+      ))}
+    </>
+  )
+}
 
 function relativeTime(ts: number, now: number): string {
   if (!ts) return 'never'
@@ -91,6 +131,13 @@ export function RemoteSettings(): JSX.Element {
     writeToTerminal: false,
     closeTerminal: false,
   })
+  // A browser has its OWN choice, never the phone's. A browser is reached by an
+  // address anyone could imitate, so what it may do starts at nothing every
+  // time and is ticked on purpose, for that one pairing.
+  const [browserCapabilities, setBrowserCapabilities] = useState<RemoteCapabilities>(NO_CAPABILITIES)
+  // When the live offer expires, remembered so the confirm screen can say how long
+  // ago the code was made even after the offer itself is spent.
+  const offerExpiresRef = useRef<number | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
   // The open dialog is for a browser, not a phone. A ref beside the state: the
   // event listener below is set up once and has to read the current value.
@@ -130,13 +177,23 @@ export function RemoteSettings(): JSX.Element {
       if (event.kind === 'paired' && event.deviceId) {
         const deviceId = event.deviceId
         const name = event.label ?? (browserModalRef.current ? 'This browser' : 'This phone')
+        const expires = offerExpiresRef.current
+        const codeAgeSeconds =
+          browserModalRef.current && expires !== null
+            ? Math.max(0, Math.round((Date.now() - (expires - WEB_CODE_LIFETIME_MS)) / 1000))
+            : undefined
         void window.remote.verificationPhrase(deviceId).then((res) => {
           // Cannot fail for a device that just paired -- the phrase is a pure
           // function of two public keys -- but a race with a revoke could, and a
           // modal claiming success with no words to compare is worse than none.
           if (res.success) {
             setConfirmState('waiting')
-            setPaired({ deviceId, label: name, phrase: res.data.phrase })
+            setPaired({
+              deviceId,
+              label: name,
+              phrase: res.data.phrase,
+              ...(codeAgeSeconds !== undefined ? { codeAgeSeconds } : {}),
+            })
           }
         })
       }
@@ -155,7 +212,10 @@ export function RemoteSettings(): JSX.Element {
   // The code has arrived (or the offer has since been spent); either way the
   // modal is no longer waiting on the bridge for one.
   useEffect(() => {
-    if (status?.pairing) setAwaitingCode(false)
+    if (status?.pairing) {
+      setAwaitingCode(false)
+      offerExpiresRef.current = status.pairing.expiresAt
+    }
   }, [status?.pairing])
 
   const apply = (res: StatusResult): void => {
@@ -188,8 +248,10 @@ export function RemoteSettings(): JSX.Element {
     setPaired(null)
     setConfirmState('waiting')
     const res = browser
-      ? await window.remote.beginPairing(label, pendingCapabilities, true)
+      ? await window.remote.beginPairing(label, browserCapabilities, true)
       : await window.remote.beginPairing(label, pendingCapabilities)
+    // Whatever happens next, the browser choice starts from nothing again.
+    if (browser) setBrowserCapabilities(NO_CAPABILITIES)
     apply(res)
     // Opened only on success. A refused call means no code is coming, so a modal
     // that opened anyway could only tell the user something untrue -- and the
@@ -500,33 +562,33 @@ export function RemoteSettings(): JSX.Element {
           )}
         </div>
         <div className="flex flex-col gap-1 mt-2" data-testid="remote-pair-capabilities">
-          <div className="text-xs text-[#6b7280]">
-            {status.allowBrowserPairing === true
-              ? 'What this phone or browser will be allowed to do:'
-              : 'What this phone will be allowed to do:'}
-          </div>
-          {CAPABILITIES.map((cap) => (
-            <label key={cap.key} className="flex items-start gap-2 text-xs text-[#d4d4d4]">
-              <input
-                type="checkbox"
-                data-testid={`remote-pair-cap-${cap.key}`}
-                checked={pendingCapabilities[cap.key]}
-                onChange={() =>
-                  setPendingCapabilities((prev) => ({ ...prev, [cap.key]: !prev[cap.key] }))
-                }
-                className="mt-0.5"
-              />
-              <span>
-                <span className={cap.danger ? 'text-[#e5c07b]' : ''}>{cap.label}</span>
-                <span className="block text-[#6b7280]">{cap.hint}</span>
-              </span>
-            </label>
-          ))}
+          <div className="text-xs text-[#6b7280]">What this phone will be allowed to do:</div>
+          <CapabilityBoxes
+            idPrefix="remote-pair-cap"
+            value={pendingCapabilities}
+            onToggle={(key) => setPendingCapabilities((prev) => ({ ...prev, [key]: !prev[key] }))}
+          />
           <div className="text-[#6b7280] text-xs">
             None of these apply until you confirm the safety words match. You can change any of them
             later, from the device&apos;s own row below.
           </div>
         </div>
+        {status.allowBrowserPairing === true && (
+          <div className="flex flex-col gap-1 mt-3" data-testid="remote-browser-capabilities">
+            <div className="text-xs text-[#6b7280]">
+              What the next browser will be allowed to do. Nothing, unless you tick it here:
+            </div>
+            <CapabilityBoxes
+              idPrefix="remote-browser-cap"
+              value={browserCapabilities}
+              onToggle={(key) => setBrowserCapabilities((prev) => ({ ...prev, [key]: !prev[key] }))}
+            />
+            <div className="text-[#6b7280] text-xs">
+              This is separate from the phone choice above and starts again at nothing for every browser.
+              Nothing applies until you confirm the safety words match.
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="text-xs text-[#9ca3af] mb-2">Paired devices</div>

@@ -134,9 +134,10 @@ describe('checkNewPassphrase', () => {
 
   it('refuses a short one, counting characters not UTF-16 units', () => {
     expect(checkNewPassphrase('short', 'short')).toContain(String(MIN_PASSPHRASE_LENGTH))
-    const emoji = '\u{1F600}'.repeat(MIN_PASSPHRASE_LENGTH - 1)
-    expect(checkNewPassphrase(emoji, emoji)).not.toBeNull()
-    const enough = '\u{1F600}'.repeat(MIN_PASSPHRASE_LENGTH)
+    const faces = Array.from({ length: MIN_PASSPHRASE_LENGTH }, (_, i) => String.fromCodePoint(0x1f600 + i * 3))
+    const emoji = faces.slice(0, -1).join('')
+    expect(checkNewPassphrase(emoji, emoji)).toContain(String(MIN_PASSPHRASE_LENGTH))
+    const enough = faces.join('')
     expect(checkNewPassphrase(enough, enough)).toBeNull()
   })
 

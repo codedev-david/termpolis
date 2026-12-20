@@ -3,13 +3,26 @@
 const PASTE_START = '\x1b[200~'
 const PASTE_END = '\x1b[201~'
 
+/** Every control character that is not a line break or a tab: C0 (which includes
+ *  ESC, so no escape sequence survives), DEL and C1 (0x80-0x9f, which some
+ *  terminals read as the one-byte form of an escape sequence). Line breaks are
+ *  handled before this runs. */
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g
+
 /** Pasted text, as a terminal wants it. Several lines go as a bracketed paste so
  *  a raw-mode program reads them as one block rather than as that many Enter
  *  presses (the same reason the phone and the desktop wrap them). One line goes
  *  as it is. Line breaks become CR, which is what Enter sends. No Enter is added
- *  at the end: pasting is not submitting. */
+ *  at the end: pasting is not submitting.
+ *
+ *  Pasted text comes from a page or a document the person did not write, so it is
+ *  cleaned first: ESC and every other control character except a line break and a
+ *  tab is dropped. Without that, a pasted ESC [ 2 0 1 ~ would end the bracketed
+ *  paste early and the rest would arrive as typed commands. Nothing that survives
+ *  can be an escape sequence, so the end marker cannot be rebuilt either. */
 export function pasteData(text: string): string {
-  const body = text.replace(/\r\n|\n/g, '\r')
+  const body = text.replace(/\r\n|\r|\n/g, '\n').replace(CONTROL_CHARS, '').replace(/\n/g, '\r')
   return body.includes('\r') ? PASTE_START + body + PASTE_END : body
 }
 

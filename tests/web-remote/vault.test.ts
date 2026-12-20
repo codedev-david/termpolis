@@ -34,8 +34,25 @@ async function made(pass = 'correct horse battery') {
 }
 
 describe('vault', () => {
-  it('ships a key-stretching cost of 32 MiB, 3 passes, 1 lane', () => {
-    expect(DEFAULT_KDF).toEqual({ m: 32768, t: 3, p: 1 })
+  it('ships a key-stretching cost of 64 MiB, 3 passes, 1 lane', () => {
+    expect(DEFAULT_KDF).toEqual({ m: 65536, t: 3, p: 1 })
+  })
+
+  it('opens a vault made under an older cost, whatever the current default is, and keeps that cost', async () => {
+    const store = new MapStore()
+    const older = await createVault<Data>(store, { ...deps, kdf: { m: 8, t: 1, p: 1 } }, 'correct horse battery', {
+      secret: SECRET,
+    })
+    older.lock()
+    // The page now ships a dearer default; the stored blob's own cost is what counts.
+    const newer: VaultDeps = { ...deps, kdf: { m: 64, t: 2, p: 1 } }
+    const reopened = await openVault<Data>(store, newer, 'correct horse battery')
+    expect(reopened.value).toEqual({ secret: SECRET })
+    await reopened.save({ secret: 'changed' })
+    const blob = JSON.parse(store.map.get('vault') ?? '{}') as Record<string, unknown>
+    expect([blob.m, blob.t, blob.p]).toEqual([8, 1, 1])
+    const again = await openVault<Data>(store, newer, 'correct horse battery')
+    expect(again.value).toEqual({ secret: 'changed' })
   })
 
   it('is not there until created, and can be erased', async () => {

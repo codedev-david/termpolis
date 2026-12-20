@@ -4,6 +4,7 @@ import { render, screen, fireEvent, act, cleanup } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { PairingModal } from '../../src/renderer/src/components/SettingsPane/PairingModal'
 import { buildQrPath } from '../../src/renderer/src/lib/qrPath'
+import { WEB_REMOTE_URL } from '../../src/shared/webRemote'
 
 /** Fixed clock: the countdown is the point of this component, and a real one
  *  makes "2:00" flake to "1:59" whenever the machine is busy. */
@@ -245,6 +246,66 @@ describe('PairingModal for a browser', () => {
     expect(screen.queryByTestId('pairing-qr')).toBeNull()
     expect(screen.queryByTestId('pairing-qr-fallback')).toBeNull()
     expect(screen.getByTestId('pairing-dismiss').textContent).toBe('Cancel')
+  })
+
+  it('shows the one real address with a copy button and the only-this-address line', async () => {
+    writeText.mockResolvedValue(undefined)
+    render(<PairingModal browser pairing={browserOffer()} awaiting={false} paired={null} onClose={() => {}} />)
+    expect(screen.getByTestId('pairing-web-address-value').textContent).toBe(WEB_REMOTE_URL)
+    expect(screen.getByTestId('pairing-web-address').textContent).toContain('Only open this address.')
+    await act(async () => { fireEvent.click(screen.getByTestId('pairing-copy-address')) })
+    expect(writeText).toHaveBeenCalledWith(WEB_REMOTE_URL)
+    expect(screen.getByTestId('pairing-copy-address').textContent).toBe('Copied')
+    // The code's own copy button is a different button and still says Copy.
+    expect(screen.getByTestId('pairing-copy').textContent).toBe('Copy')
+  })
+
+  it('leaves the address on screen when the clipboard refuses it', async () => {
+    writeText.mockRejectedValue(new Error('denied'))
+    render(<PairingModal browser pairing={browserOffer()} awaiting={false} paired={null} onClose={() => {}} />)
+    await act(async () => { fireEvent.click(screen.getByTestId('pairing-copy-address')) })
+    expect(screen.getByTestId('pairing-copy-address').textContent).toBe('Copy address')
+    expect(screen.getByTestId('pairing-web-address-value').textContent).toBe(WEB_REMOTE_URL)
+  })
+
+  it('shows no address in a phone dialog', () => {
+    render(<PairingModal pairing={offer()} awaiting={false} paired={null} onClose={() => {}} />)
+    expect(screen.queryByTestId('pairing-web-address')).toBeNull()
+  })
+
+  it('says what the browser claims and how long ago the code was made, at the words', () => {
+    const paired = { deviceId: 'dev-9', label: 'Chrome on Windows', phrase: 'a b c d', codeAgeSeconds: 42 }
+    const { rerender } = render(
+      <PairingModal browser pairing={null} awaiting={false} paired={paired} onClose={() => {}} />,
+    )
+    expect(screen.getByTestId('pairing-claimed').textContent).toContain('as reported by the browser')
+    expect(screen.getByTestId('pairing-claimed-name').textContent).toBe('Chrome on Windows')
+    expect(screen.getByTestId('pairing-code-age').textContent).toBe('This code was made 42 seconds ago.')
+    // The words are still shown and still asked for.
+    expect(screen.getByTestId('pairing-phrase').textContent).toBe('a b c d')
+    rerender(<PairingModal browser pairing={null} awaiting={false} paired={{ ...paired, codeAgeSeconds: 1 }} onClose={() => {}} />)
+    expect(screen.getByTestId('pairing-code-age').textContent).toBe('This code was made 1 second ago.')
+    rerender(<PairingModal browser pairing={null} awaiting={false} paired={{ ...paired, codeAgeSeconds: 61 }} onClose={() => {}} />)
+    expect(screen.getByTestId('pairing-code-age').textContent).toBe('This code was made 1 minute ago.')
+    rerender(<PairingModal browser pairing={null} awaiting={false} paired={{ ...paired, codeAgeSeconds: 125 }} onClose={() => {}} />)
+    expect(screen.getByTestId('pairing-code-age').textContent).toBe('This code was made 2 minutes ago.')
+  })
+
+  it('cuts a very long browser name and leaves out the age when it is not known', () => {
+    const paired = { deviceId: 'dev-9', label: 'B'.repeat(200), phrase: 'a b c d' }
+    render(<PairingModal browser pairing={null} awaiting={false} paired={paired} onClose={() => {}} />)
+    expect(screen.getByTestId('pairing-claimed-name').textContent).toBe(`${'B'.repeat(80)}…`)
+    expect(screen.queryByTestId('pairing-code-age')).toBeNull()
+  })
+
+  it('shows the claimed name of a browser in full when it is short', () => {
+    render(<PairingModal browser pairing={null} awaiting={false} paired={{ deviceId: 'd', label: 'Firefox', phrase: 'a b' }} onClose={() => {}} />)
+    expect(screen.getByTestId('pairing-claimed-name').textContent).toBe('Firefox')
+  })
+
+  it('shows no claim box for a phone', () => {
+    render(<PairingModal pairing={null} awaiting={false} paired={{ deviceId: 'd', label: 'Pixel', phrase: 'a b' }} onClose={() => {}} />)
+    expect(screen.queryByTestId('pairing-claimed')).toBeNull()
   })
 
   it('copies the browser code with one click', async () => {

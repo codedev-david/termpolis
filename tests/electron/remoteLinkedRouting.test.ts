@@ -10,6 +10,7 @@ import {
   JOIN_TIMEOUT_MS,
   MAX_LINK_CALL_TIMEOUT_MS,
   MAX_PEER_WAIT_MS,
+  MAX_WRONG_SECRET_REPORTS,
   PEER_CALL_TIMEOUT_MS,
   PEER_RESULT_GRACE_MS,
   type RelayLike,
@@ -1103,5 +1104,17 @@ describe('which errors are Linked machines\' to show', () => {
       ['That code is for a phone. Create a code under Settings ▸ Linked machines.', undefined],
       ['pairing failed', undefined],
     ])
+  })
+
+  it('reports only the first few wrong-secret hellos of a code, and starts again with the next code', () => {
+    const ctx = core()
+    ctx.c.handleHostMessage({ kind: 'beginPairing', label: 'Pixel' })
+    for (let i = 0; i < MAX_WRONG_SECRET_REPORTS + 7; i += 1) feed(ctx, badSecretHello(ctx, undefined))
+    const failed = (): number => ctx.all('error').filter((e) => e.message.startsWith('pairing failed')).length
+    expect(failed()).toBe(MAX_WRONG_SECRET_REPORTS)
+    // A new code is a new room, with its own allowance.
+    ctx.c.handleHostMessage({ kind: 'beginPairing', label: 'Pixel' })
+    feed(ctx, badSecretHello(ctx, undefined))
+    expect(failed()).toBe(MAX_WRONG_SECRET_REPORTS + 1)
   })
 })

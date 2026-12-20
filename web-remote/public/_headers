@@ -1,0 +1,17 @@
+# Termpolis Remote in a browser: response headers for Cloudflare (Workers static
+# assets and Pages both read this file from the published folder).
+#
+# The policy is the same one index.html carries in a <meta> tag, plus
+# frame-ancestors, which only a header can carry. If a host ever dropped this file
+# the <meta> tag still applies. web-remote/tests keep the two in step.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src wss://relay.termpolis.com; img-src 'self' data:; worker-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(self), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), serial=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+
+# Built files carry a content hash in their name, so they can be cached for good.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

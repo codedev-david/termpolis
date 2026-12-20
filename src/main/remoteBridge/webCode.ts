@@ -1,3 +1,4 @@
+import { WEB_CODE_LIFETIME_MS } from '../../shared/webRemote'
 import { encodeOfferCode, parseOfferCode, type LinkOffer } from './linkCode'
 
 /** What every browser pairing code starts with.
@@ -12,7 +13,7 @@ export const WEB_CODE_PREFIX = 'termpolis-web:'
 /** How long a browser offer stays valid: three minutes. Longer than the phone's
  *  ninety seconds because the code is copied and pasted between two windows,
  *  not scanned, and short because it is a one-time key. It works once. */
-export const WEB_OFFER_TTL_MS = 3 * 60_000
+export const WEB_OFFER_TTL_MS = WEB_CODE_LIFETIME_MS
 
 /** The offer a browser code carries: the same five fields as the phone's QR. */
 export type WebOffer = LinkOffer

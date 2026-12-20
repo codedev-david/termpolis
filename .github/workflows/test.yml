@@ -48,6 +48,26 @@ jobs:
       # upgrade that compiles the same source differently gets past it. This reads what was built.
       - name: Verify the renderer CSS keeps Tailwind 3 parity
         run: node scripts/verifyRendererCss.cjs out/renderer
+      # Termpolis Remote in a browser (web-remote/): build the page, then load the BUILT folder in
+      # a real Chromium under the headers public/_headers sends in production, with the relay
+      # faked in the browser. jsdom has no Content-Security-Policy, so this is the only step that
+      # can see a policy violation, a console error or an xterm that fails to draw. The folder
+      # is kept as an artifact so the exact files that passed are the ones David uploads to
+      # Cloudflare (DEPLOY.md). Nothing is deployed from here.
+      - name: Build the browser page
+        run: npm run build:web-remote
+      - name: Install Playwright browsers for the browser page
+        run: npx playwright install --with-deps chromium
+      - name: Smoke-test the built browser page
+        run: npx playwright test -c web-remote/playwright.config.ts
+      - name: Keep the built browser page
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-remote-dist
+          path: web-remote/dist
+          # .htaccess and .assetsignore start with a dot, and v4 leaves those out unless told.
+          include-hidden-files: true
+          if-no-files-found: error
 
   # The relay is a separate npm project with its own lockfile, and its tests run
   # inside real workerd rather than a mock -- Durable Object storage, alarms and

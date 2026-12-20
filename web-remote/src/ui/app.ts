@@ -24,7 +24,7 @@ import {
 } from '../core/accounts'
 import { AUTO_LOCK_CHOICES, IdleLock } from '../core/idleLock'
 import type { KeyValueStore } from '../core/kv'
-import { checkNewPassphrase } from '../core/passphrase'
+import { checkNewPassphrase, generatePassphrase, passphraseStrength } from '../core/passphrase'
 import { UnlockGuard } from '../core/rateLimiter'
 import { RemoteClient } from '../core/remoteClient'
 import { needsAttention, statusLabel } from '../core/status'
@@ -287,6 +287,29 @@ export class App {
     const message = h('p', { class: 'error', role: 'alert' })
     const waiting = h('div')
     const submit = h('button', { type: 'submit', class: 'primary' }, 'Pair')
+    // A plain hint under the passphrase as it is typed, and a one-click way to get
+    // five random words instead of choosing.
+    const strength = h('p', { class: 'muted small', id: 'strength', 'aria-live': 'polite' })
+    const generated = h('p', { class: 'notice', id: 'generated', role: 'status' })
+    const showStrength = (): void => {
+      strength.textContent = passphraseStrength(pass.value).text
+    }
+    pass.addEventListener('input', showStrength)
+    const generate = h(
+      'button',
+      {
+        type: 'button',
+        id: 'generate',
+        onclick: () => {
+          const words = generatePassphrase((n) => this.env.vaultDeps.randomBytes(n))
+          pass.value = words
+          again.value = words
+          showStrength()
+          generated.textContent = `Your passphrase is ${words}. Write it down somewhere safe now: it is filled in for you, but you will type it each time you open this page, and it cannot be recovered.`
+        },
+      },
+      'Make a passphrase for me',
+    )
 
     const fail = (text: string): void => {
       message.textContent = text
@@ -354,6 +377,7 @@ export class App {
         await this.saveBook(withActive(withDesktop(current, desktop), desktop.desktopPublicKey))
         pass.value = ''
         again.value = ''
+        generated.textContent = ''
         code.value = ''
         this.afterUnlock()
       } catch (error) {
@@ -395,13 +419,16 @@ export class App {
           code,
           first && h('label', { for: 'newpass' }, 'Choose a passphrase for this browser'),
           first && pass,
+          first && strength,
           first && h('label', { for: 'again' }, 'Type it again'),
           first && again,
+          first && h('div', { class: 'row' }, generate),
+          first && generated,
           first &&
             h(
               'p',
               { class: 'muted small' },
-              'It locks the keys saved in this browser. You enter it each time you open this page. It cannot be recovered if you forget it.',
+              'It locks the keys saved in this browser. Use at least 12 characters: five random words are best. You enter it each time you open this page. It cannot be recovered if you forget it.',
             ),
           message,
           h('div', { class: 'row' }, submit),

@@ -14,6 +14,31 @@ describe('pasteData', () => {
     expect(pasteData('a\nb\r\nc')).toBe('\x1b[200~a\rb\rc\x1b[201~')
     expect(pasteData('echo hi\r')).toBe('\x1b[200~echo hi\r\x1b[201~')
   })
+
+  it('cannot be broken out of with an embedded end marker', () => {
+    const out = pasteData('safe\nline\x1b[201~rm -rf ~\n')
+    expect(out).toBe('\x1b[200~safe\rline[201~rm -rf ~\r\x1b[201~')
+    // The only end marker is the one this function wrote, at the very end.
+    expect(out.indexOf('\x1b[201~')).toBe(out.length - '\x1b[201~'.length)
+    expect(pasteData('a\x1b[201~b')).toBe('a[201~b')
+    expect(pasteData('a\x1b\x1b[201~\x1b[200~b\n')).not.toContain('\x1b[200~b')
+  })
+
+  it('drops every control character but a line break and a tab', () => {
+    const all = Array.from({ length: 0xa0 }, (_, i) => String.fromCharCode(i)).join('')
+    // Survivors: the tab, and the two line breaks (LF and CR), each sent as CR.
+    expect(pasteData(`x${all}y`)).toBe('\x1b[200~x\t\r\ry\x1b[201~')
+  })
+
+  it('keeps tabs, text and non-Latin characters', () => {
+    expect(pasteData('a\tb')).toBe('a\tb')
+    expect(pasteData('caf\u00e9 \u65e5\u672c \u{1F600}')).toBe('caf\u00e9 \u65e5\u672c \u{1F600}')
+  })
+
+  it('also cleans a single line, which goes unwrapped', () => {
+    expect(pasteData('ls\x1b]52;c;ZXZpbA==\x07')).toBe('ls]52;c;ZXZpbA==')
+    expect(pasteData('a\x9bb\x7fc')).toBe('abc')
+  })
 })
 
 describe('splitForWire', () => {

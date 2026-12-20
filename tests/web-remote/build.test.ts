@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
+import { WEB_REMOTE_URL } from '../../src/shared/webRemote'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 const SITE = fileURLToPath(new URL('../../web-remote/', import.meta.url))
@@ -112,6 +113,8 @@ describe('the security policy', () => {
     expect(policy).toContain('connect-src wss://relay.termpolis.com;')
     expect(policy).toContain("base-uri 'none'")
     expect(policy).toContain("form-action 'none'")
+    // Falls back to script-src 'self' otherwise, which would allow a same-origin service worker.
+    expect(policy).toContain("worker-src 'none'")
     expect(policy).not.toMatch(/unsafe-inline|unsafe-eval|\*/)
   })
 
@@ -120,12 +123,72 @@ describe('the security policy', () => {
     expect(header().replace("frame-ancestors 'none'; ", '')).toBe(meta())
   })
 
+  it('is the same in the Cloudflare _headers file, plus frame-ancestors', () => {
+    const headers = read('_headers')
+    const csp = /^\s+Content-Security-Policy: (.+)$/m.exec(headers)?.[1] ?? ''
+    expect(csp).toContain("frame-ancestors 'none'")
+    expect(csp.replace("frame-ancestors 'none'; ", '')).toBe(meta())
+    expect(csp).toBe(header())
+  })
+
+  it('has the other hardening headers in _headers, the same as the Apache file', () => {
+    const headers = read('_headers')
+    expect(headers).toMatch(/^\/\*$/m)
+    expect(headers).toContain('X-Content-Type-Options: nosniff')
+    expect(headers).toContain('Referrer-Policy: no-referrer')
+    expect(headers).toMatch(/Permissions-Policy: [^\n]*camera=\(\)[^\n]*microphone=\(\)/)
+    expect(headers).toContain('Cross-Origin-Opener-Policy: same-origin')
+    expect(headers).toContain('Cross-Origin-Resource-Policy: same-origin')
+    const apache = (name: string): string => new RegExp(`Header always set ${name} "([^"]+)"`).exec(read('.htaccess'))?.[1] ?? ''
+    expect(headers).toContain(`Permissions-Policy: ${apache('Permissions-Policy')}`)
+    // Hashed files may be cached for good; the page itself is not given that rule.
+    expect(headers).toMatch(/^\/assets\/\*\n\s+Cache-Control: public, max-age=31536000, immutable$/m)
+    expect(headers).not.toMatch(/^\/(index\.html)?\s*$/m)
+  })
+
   it('has the other hardening headers', () => {
     const htaccess = read('.htaccess')
     expect(htaccess).toContain('Header always set X-Content-Type-Options "nosniff"')
     expect(htaccess).toContain('Header always set Referrer-Policy "no-referrer"')
     expect(htaccess).toMatch(/Header always set Permissions-Policy "[^"]*camera=\(\)[^"]*microphone=\(\)/)
     expect(htaccess).toContain('Options -Indexes')
+  })
+})
+
+describe('where the page is deployed', () => {
+  const toml = readFileSync(join(SITE, 'wrangler.toml'), 'utf8')
+  const code = toml.replace(/^\s*#.*$/gm, '')
+
+  it('is its own Cloudflare site at the one address, with no workers.dev name and no code', () => {
+    expect(new URL(WEB_REMOTE_URL).hostname).toBe('remote.termpolis.com')
+    expect(code).toMatch(/^name = "termpolis-remote"$/m)
+    expect(code).toMatch(/^workers_dev = false$/m)
+    expect(code).toMatch(/\[\[routes\]\]\s+pattern = "remote\.termpolis\.com"\s+custom_domain = true/)
+    expect(code).toMatch(/\[assets\]\s+directory = "\.\/dist"/)
+    expect(code).not.toMatch(/^main\s*=/m)
+  })
+
+  it('does not publish the Apache file or the ignore file as assets', () => {
+    expect(read('.assetsignore').split('\n')).toEqual(expect.arrayContaining(['.htaccess', '.assetsignore']))
+  })
+
+  it('has a deploy guide that leads with the dashboard upload and names the address', () => {
+    const guide = readFileSync(join(SITE, 'DEPLOY.md'), 'utf8')
+    expect(guide).toContain(WEB_REMOTE_URL)
+    expect(guide.indexOf('Upload assets')).toBeGreaterThan(-1)
+    expect(guide.indexOf('Upload assets')).toBeLessThan(guide.indexOf('wrangler deploy'))
+    expect(guide).toContain('_headers')
+    expect(guide).not.toMatch(/termpolis\.com\/remote/)
+  })
+
+  it('never registers a service worker', () => {
+    const script = readdirSync(join(first, 'assets'))
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => readFileSync(join(first, 'assets', f), 'utf8'))
+      .join('\n')
+    expect(script).not.toMatch(/serviceWorker\s*\.\s*register/)
+    // It does ask for existing registrations, to remove them.
+    expect(script).toMatch(/getRegistrations/)
   })
 })
 

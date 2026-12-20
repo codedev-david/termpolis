@@ -1,4 +1,11 @@
-# Termpolis Remote in a browser: response headers for termpolis.com/remote/.
+# Termpolis Remote in a browser: response headers, FALLBACK ONLY.
+#
+# The real deployment is Cloudflare, at https://remote.termpolis.com as its own
+# site, and its headers come from `_headers` (same policy, same values). This file
+# is for a host that serves the built folder from Apache instead, and only ever
+# as the root of its OWN subdomain (remote.termpolis.com on Apache). Never put the
+# page in a folder of another site: browser storage and scripts are shared per
+# origin, and the keys this page holds must not share one.
 #
 # The same policy ships inside index.html as a <meta> tag, so the page is still
 # locked down if a host drops these headers. Only the header can carry
@@ -7,7 +14,7 @@
 Options -Indexes
 
 <IfModule mod_headers.c>
-  Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src wss://relay.termpolis.com; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+  Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src wss://relay.termpolis.com; img-src 'self' data:; worker-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
   Header always set X-Content-Type-Options "nosniff"
   Header always set Referrer-Policy "no-referrer"
   Header always set Permissions-Policy "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(self), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), serial=(), usb=()"

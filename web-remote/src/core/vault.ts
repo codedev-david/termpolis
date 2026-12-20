@@ -8,14 +8,22 @@ import type { KeyValueStore } from './kv'
  *  pairing is ever stored in the clear.
  *
  *  Argon2id, from @noble/hashes (audited, already a dependency of the wire code,
- *  so no new package ships in the page). Cost: 32 MiB of memory, 3 passes, one
- *  lane. That is above the OWASP floor (19 MiB, 2 passes) and below RFC 9106's
- *  second profile (64 MiB, 3 passes, 4 lanes), chosen because the library is
- *  plain JavaScript, so the same settings take a few seconds in a browser tab
- *  where native code would take a fraction of one. Unlocking happens once per
- *  visit, so seconds are affordable; a phone-class device is still usable.
- *  The cost is stored inside the blob, so a later version can raise it without
- *  stranding an old vault.
+ *  so no new package ships in the page). Cost: 64 MiB of memory, 3 passes, one
+ *  lane. That is above the OWASP floor (19 MiB, 2 passes) and the same memory
+ *  and passes as RFC 9106's second profile, with one lane instead of four
+ *  because the library is plain JavaScript on one thread. The figure this was
+ *  chosen for: about 2 seconds to unlock on a normal laptop, once per visit
+ *  (the smoke test in web-remote/e2e prints the measured time on every run). A
+ *  phone-class device takes longer and is still usable.
+ *  The cost is stored inside each blob and is what that blob opens with, so a
+ *  vault made under an older, cheaper setting (32 MiB) still opens; it keeps its
+ *  own cost until the person erases it and pairs again.
+ *
+ *  What the cost buys, honestly: a COPY of this browser's storage can be guessed
+ *  against offline, on hardware that is faster than a browser tab, and the
+ *  stretching only slows that down. A copied vault is only as strong as its
+ *  passphrase, which is why the page refuses short and common ones and offers to
+ *  generate one.
  *
  *  What cannot be non-extractable: the AES key IS (WebCrypto `extractable:
  *  false`), but the device's X25519 private key must exist as bytes in script
@@ -33,7 +41,7 @@ export interface KdfParams {
   p: number
 }
 
-export const DEFAULT_KDF: KdfParams = { m: 32 * 1024, t: 3, p: 1 }
+export const DEFAULT_KDF: KdfParams = { m: 64 * 1024, t: 3, p: 1 }
 
 /** Anything a stored blob asks for beyond this is refused instead of run: a
  *  tampered vault must not be able to hang the tab or exhaust its memory. */
@@ -107,13 +115,20 @@ async function deriveKey(
 ): Promise<CryptoKey> {
   // NFKC so the same words typed on another keyboard or input method unlock it.
   const secret = utf8Encode(passphrase.normalize('NFKC'))
-  const raw = await argon2idAsync(secret, salt, {
-    m: params.m,
-    t: params.t,
-    p: params.p,
-    dkLen: 32,
-    asyncTick: 10,
-  })
+  let raw: Uint8Array
+  try {
+    raw = await argon2idAsync(secret, salt, {
+      m: params.m,
+      t: params.t,
+      p: params.p,
+      dkLen: 32,
+      asyncTick: 10,
+    })
+  } finally {
+    // The encoded passphrase is a copy only this function holds; clear it as soon
+    // as the stretching is done (the string the person typed is not ours to clear).
+    secret.fill(0)
+  }
   try {
     return await deps.subtle.importKey('raw', bs(raw), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
   } finally {

@@ -27,5 +27,11 @@ export function helpPanel(): HTMLElement {
       { class: 'muted small' },
       'The keys that pair this browser with your computer are kept in this browser only, locked with your passphrase. If you forget the passphrase, forget the computer here and pair again.',
     ),
+    h('h2', {}, 'How strong the lock is'),
+    h(
+      'p',
+      {},
+      'If someone copies the saved data out of this browser (from a shared computer, or one with malware on it), they can try passphrases against it on their own machine, as fast as it will go. This page makes each try slow, but it cannot stop them. A copied vault is only as strong as its passphrase, so use five random words or longer, and not one you use anywhere else.',
+    ),
   )
 }

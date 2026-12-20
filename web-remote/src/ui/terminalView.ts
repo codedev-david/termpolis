@@ -2,7 +2,6 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import { KeyBatcher, pasteData } from '../core/keys'
 import type { RemoteClient } from '../core/remoteClient'
-import { bridgeInlineStyles } from './cspStyleBridge'
 import { h } from './dom'
 
 /** One terminal on screen.
@@ -32,7 +31,6 @@ export function mountTerminal(deps: TerminalViewDeps): MountedTerminal {
   const host = h('div', { class: 'termhost' })
   const wrap = h('div', { class: 'termwrap' }, host)
 
-  const unbridge = bridgeInlineStyles(host)
   const term = new Terminal({
     fontFamily: FONT,
     fontSize: 14,
@@ -139,7 +137,6 @@ export function mountTerminal(deps: TerminalViewDeps): MountedTerminal {
       typing.dispose()
       batcher.clear()
       host.removeEventListener('paste', onPaste, true)
-      unbridge()
       term.dispose()
     },
   }

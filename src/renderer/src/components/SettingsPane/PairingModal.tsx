@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { buildQrPath } from '../../lib/qrPath'
 import type { RemotePairingView } from '../../types'
+import { WEB_REMOTE_ONLY_ADDRESS, WEB_REMOTE_URL } from '../../../../shared/webRemote'
 
 export interface PairedResult {
   /** Absent only in tests that predate the confirm step. Without it the modal
@@ -8,6 +9,8 @@ export interface PairedResult {
   deviceId?: string
   label: string
   phrase: string
+  /** Browser only: how many seconds before the pairing the code was made. */
+  codeAgeSeconds?: number
 }
 
 /** Where the desktop half of pairing stands (1.60). A phone is paired with no
@@ -43,6 +46,17 @@ function secondsLeft(expiresAt: number, now: number): number {
   return Math.max(0, Math.ceil((expiresAt - now) / 1000))
 }
 
+/** "12 seconds ago", "2 minutes ago". Whole units, because the point is to tell a
+ *  code made a moment ago from one that has been lying around. */
+function formatAge(seconds: number): string {
+  if (seconds < 60) return `${seconds} second${seconds === 1 ? '' : 's'} ago`
+  const minutes = Math.floor(seconds / 60)
+  return `${minutes} minute${minutes === 1 ? '' : 's'} ago`
+}
+
+/** The most of a browser's own name the dialog shows. The browser chose it. */
+const CLAIMED_NAME_MAX = 80
+
 function formatCountdown(seconds: number): string {
   const m = Math.floor(seconds / 60)
   const s = seconds % 60
@@ -70,6 +84,7 @@ export function PairingModal({
 }: PairingModalProps): JSX.Element {
   const [now, setNow] = useState(() => Date.now())
   const [copied, setCopied] = useState(false)
+  const [copiedAddress, setCopiedAddress] = useState(false)
 
   useEffect(() => {
     // Only while a live offer is on screen: nothing else here is time-dependent,
@@ -102,6 +117,15 @@ export function PairingModal({
     }
   }
 
+  const copyAddress = async (text: string): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedAddress(true)
+    } catch {
+      setCopiedAddress(false)
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 animate-fadeIn"
@@ -126,6 +150,27 @@ export function PairingModal({
               <p className="text-sm text-[#7ee2a3]">
                 {paired.label} is paired.
               </p>
+              {browser && (
+                <div
+                  data-testid="pairing-claimed"
+                  className="text-xs text-[#9ca3af] border border-[#3c3c3c] rounded px-3 py-2 flex flex-col gap-1"
+                >
+                  <span>
+                    The browser calls itself{' '}
+                    <span data-testid="pairing-claimed-name" className="text-[#e0e0e0]">
+                      {paired.label.length > CLAIMED_NAME_MAX
+                        ? `${paired.label.slice(0, CLAIMED_NAME_MAX)}…`
+                        : paired.label}
+                    </span>{' '}
+                    (as reported by the browser, so it proves nothing).
+                  </span>
+                  {paired.codeAgeSeconds !== undefined && (
+                    <span data-testid="pairing-code-age">
+                      This code was made {formatAge(paired.codeAgeSeconds)}.
+                    </span>
+                  )}
+                </div>
+              )}
               <p className="text-xs text-[#9ca3af]">
                 Compare these words with the ones on your {noun}. If they match, nobody is sitting in the
                 middle of the connection. If they do not, revoke the device and pair again.
@@ -176,6 +221,27 @@ export function PairingModal({
                 Open Termpolis Remote in your browser and paste this code. It works once, and only while
                 the countdown is running.
               </p>
+              <div
+                data-testid="pairing-web-address"
+                className="flex flex-col gap-1 border border-[#3c3c3c] rounded px-3 py-2"
+              >
+                <div className="flex gap-2 items-center">
+                  <span
+                    data-testid="pairing-web-address-value"
+                    className="flex-1 font-mono text-sm text-[#e0e0e0] select-all"
+                  >
+                    {WEB_REMOTE_URL}
+                  </span>
+                  <button
+                    data-testid="pairing-copy-address"
+                    onClick={() => void copyAddress(WEB_REMOTE_URL)}
+                    className="px-2 py-1 text-xs rounded bg-[#3c3c3c] hover:bg-[#4a4a4a] text-[#e0e0e0] whitespace-nowrap"
+                  >
+                    {copiedAddress ? 'Copied' : 'Copy address'}
+                  </button>
+                </div>
+                <span className="text-xs text-[#e5c07b]">{WEB_REMOTE_ONLY_ADDRESS}</span>
+              </div>
               <div data-testid="pairing-countdown" className="text-xs text-[#9ca3af]">
                 Expires in {formatCountdown(remaining)}
               </div>

@@ -32,7 +32,9 @@ function subresourceIntegrity(): Plugin {
 
 export default defineConfig({
   root: fileURLToPath(new URL('./', import.meta.url)),
-  // Relative URLs: the page is served from termpolis.com/remote/, not from a root.
+  // Relative URLs, so the built folder works wherever it is served from: the root of
+  // https://remote.termpolis.com (the real deployment), a local test server, or a
+  // preview. The page itself refuses to run anywhere but its own origin.
   base: './',
   plugins: [subresourceIntegrity()],
   build: {

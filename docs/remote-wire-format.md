@@ -1082,6 +1082,18 @@ characters at most, base64url alphabet checked before decoding).
 - **Lifetime.** The code is valid for **3 minutes**, and once. It is pasted,
   not scanned, but it is still the one thing that lets a stranger pair in your
   place, so it is kept short.
+- **One address.** The page that reads a web code is served from
+  `https://remote.termpolis.com`, its own origin, and the desktop's pairing
+  dialog shows that address (with "Only open this address.") beside the code.
+  The page refuses to show its pairing or unlock screens anywhere else
+  (`http://localhost` and `http://127.0.0.1` excepted, for development), and it
+  registers no service worker. None of this is on the wire: a copy of the page
+  at another address would speak the same bytes, which is why the address is
+  the check.
+- **Its own choice of capabilities.** The dialog for a browser has its own
+  capability tick boxes, all off every time, separate from the phone's; the
+  choice rides in the same `beginPairing` request and takes effect only when
+  the words are confirmed (§14.2).
 - **Off unless asked for.** The desktop offers a web code only while
   *Settings > Remote > Allow browser pairing* is on (off by default). While it
   is off, no code is made and a hello from a browser pairing is refused.
@@ -1096,7 +1108,26 @@ what the desktop shows ("Browser", its label, when it was last seen) and
 whether the device's room is opened: it opens only while browser pairing is on.
 Everything else follows the phone rules: no capability applies until the user
 confirms the safety words (§8) on the desktop, the four capabilities start off,
-and a device unused for 30 days is forgotten.
+and a device unused for 30 days is forgotten. The confirm screen also shows the
+label the browser reported (marked as the browser's own claim, since the hello
+is the only place it comes from) and how long ago the code was made, worked
+out from the code's three-minute lifetime; neither is on the wire beyond the
+hello's existing `label`.
+
+### 14.2a What the page does with what it holds
+
+Not wire format, but what keeps a copied vault and a pasted line from being
+more than they seem. The vault is the page's identity key and its paired-device
+records, sealed with AES-256-GCM under a key from Argon2id; its cost (memory,
+passes, parallelism) is stored in the vault and bound into the sealed data, so a
+vault made under an older cost still opens. A new vault uses 64 MiB and 3
+passes (about two seconds on a normal laptop, a figure assumed rather than
+measured here). A passphrase needs 12 characters, may not be a common,
+repeating or sequential one, and can be generated as five random words from a
+bundled list of 1,376. A copied vault is only as strong as its passphrase.
+Text pasted into the terminal has every control character other than newline and
+tab removed before it is sent, so a paste cannot carry an escape sequence (or an
+embedded end-of-paste marker) into the desktop's shell.
 
 ### 14.3 Launching on an account
 
