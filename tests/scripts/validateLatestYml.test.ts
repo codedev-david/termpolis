@@ -700,6 +700,16 @@ describe('release.yml cannot ship to users before the gate runs', () => {
     expect(stepText('create-release')).toMatch(/gh release edit "\$TAG" --draft=true/)
   })
 
+  it('never publishes a release-candidate tag: the publish job is skipped, so the channels and the snap are too', () => {
+    // v1.66.0-rc.N is built, signed and validated as a draft for testing. Without this guard the publish job
+    // would flip the rc live for every 1.x user the moment the checks pass.
+    expect(String(wf.jobs['publish-release'].if)).toMatch(/!contains\(github\.ref_name, '-rc'\)/)
+    expect(wf.jobs['publish-windows-channels'].needs).toBe('publish-release')
+    expect(wf.jobs['publish-snap'].needs).toBe('publish-release')
+    // The draft carries package.json's version (no -rc), so the version checks strip the suffix.
+    expect(stepText('validate-draft')).toMatch(/--version "\$\{GITHUB_REF_NAME%%-rc\*\}"/)
+  })
+
   it('creates the release as a draft', () => {
     expect(stepText('create-release')).toMatch(/gh release create .*--draft/)
   })
