@@ -13,6 +13,14 @@ import {
   type StoredDesktop,
 } from '../core/book'
 import { describeBrowser } from '../core/deviceName'
+import {
+  ACCOUNTS_UNAVAILABLE,
+  accountsFor,
+  canStartAgent,
+  chosenAccount,
+  pickerState,
+  type AccountOption,
+} from '../core/accounts'
 import { AUTO_LOCK_CHOICES, IdleLock } from '../core/idleLock'
 import type { KeyValueStore } from '../core/kv'
 import { checkNewPassphrase } from '../core/passphrase'
@@ -34,6 +42,8 @@ import {
   deriveVerificationPhrase,
   generateIdentity,
   pairWithDesktop,
+  publicKeyFor,
+  type Capabilities,
   type DirectoryListing,
   type RemoteAgent,
   type SocketLike,
@@ -61,6 +71,13 @@ const AGENTS: { id: RemoteAgent; name: string }[] = [
   { id: 'claude', name: 'Claude Code' },
   { id: 'codex', name: 'Codex' },
   { id: 'gemini', name: 'Gemini CLI' },
+]
+
+const CAPABILITY_LABELS: Array<[keyof Capabilities, string]> = [
+  ['read', 'Read terminal output'],
+  ['createTerminal', 'Start new AI terminals'],
+  ['writeToTerminal', 'Type into terminals'],
+  ['closeTerminal', 'Close terminals'],
 ]
 
 function messageOf(error: unknown, fallback: string): string {
@@ -444,6 +461,7 @@ export class App {
               { class: 'grow' },
               h('span', { class: 'name' }, t.name),
               h('span', { class: 'sub' }, st === undefined || st.summary === '' ? t.cwd : st.summary),
+              client.accountTagFor(t.id) !== null && h('span', { class: 'sub' }, client.accountTagFor(t.id) ?? ''),
             ),
             st !== undefined && h('span', { class: needsAttention(st.status) ? 'pill warn' : 'pill' }, statusLabel(st.status)),
           ),
@@ -481,7 +499,9 @@ export class App {
 
     const update = (): void => {
       const s = client.state
-      title.textContent = s.terminals.find((t) => t.id === terminalId)?.name ?? 'Terminal'
+      const tag = client.accountTagFor(terminalId)
+      const base = s.terminals.find((t) => t.id === terminalId)?.name ?? 'Terminal'
+      title.textContent = tag === null ? base : `${base} (${tag})`
       const live = client.connected && !s.stale
       pill.textContent = live ? 'Connected' : 'Reconnecting'
       pill.className = `pill ${live ? 'ok' : 'warn'}`
@@ -621,6 +641,68 @@ export class App {
       })
     }
 
+    // An AI terminal runs under an account the person names, every time. Nothing
+    // is pre-selected and nothing is remembered; without a list from the desktop
+    // there is no AI terminal at all, only the plain one above.
+    const agentCard = h('div', { class: 'card' })
+    let accounts: AccountOption[] | null | undefined
+    const account = h('select', { id: 'account' })
+    const start = h('button', { type: 'button', class: 'primary', id: 'start-agent' }, 'Start in this folder')
+    const agentNote = h('p', { class: 'notice' })
+
+    const renderAgent = (): void => {
+      const kind = agent.value
+      const state = pickerState(accounts, kind)
+      const previous = account.value
+      replaceChildren(
+        account,
+        h('option', { value: '' }, 'Choose an account'),
+        ...(accounts === undefined || accounts === null
+          ? []
+          : accountsFor(accounts, kind).map((a) => h('option', { value: a.accountId }, a.label))),
+      )
+      account.value = chosenAccount(accounts ?? null, kind, previous) === null ? '' : previous
+      agentNote.textContent = !caps.createTerminal
+        ? 'Your computer has not let browsers open terminals yet. You can allow it in Termpolis, Settings, Remote.'
+        : state === 'unavailable'
+          ? ACCOUNTS_UNAVAILABLE
+          : state === 'loading'
+            ? 'Loading your accounts...'
+            : ''
+      account.disabled = state !== 'choose'
+      start.disabled = !caps.createTerminal || !canStartAgent(accounts ?? null, kind, account.value)
+    }
+
+    start.onclick = () => {
+      const chosen = chosenAccount(accounts ?? null, agent.value, account.value)
+      if (chosen === null) return
+      run(async () => {
+        const launched = await client.launchAgent(agent.value as RemoteAgent, this.chosenFolder, chosen)
+        if (launched === null) throw new Error('Your computer did not say which terminal it opened.')
+        this.showTerminal(launched.terminalId)
+      })
+    }
+    agent.onchange = renderAgent
+    account.onchange = renderAgent
+    replaceChildren(
+      agentCard,
+      h('h2', {}, 'Start an agent'),
+      h('label', { for: 'agent' }, 'Agent'),
+      agent,
+      h('label', { for: 'account' }, 'Account'),
+      account,
+      h('p', { class: 'muted small' }, 'The agent runs under the account you pick, and nothing is chosen for you.'),
+      h('div', { class: 'row' }, start),
+      agentNote,
+    )
+    renderAgent()
+    if (caps.createTerminal) {
+      void client.listAccounts().then((list) => {
+        accounts = list
+        renderAgent()
+      })
+    }
+
     this.show(
       {},
       this.bar('New', h('button', { type: 'button', onclick: () => this.showHome() }, 'Back')),
@@ -680,38 +762,7 @@ export class App {
             ),
           ),
         ),
-        h(
-          'div',
-          { class: 'card' },
-          h('h2', {}, 'Start an agent'),
-          h('label', { for: 'agent' }, 'Agent'),
-          agent,
-          h(
-            'div',
-            { class: 'row' },
-            h(
-              'button',
-              {
-                type: 'button',
-                class: 'primary',
-                disabled: !caps.createTerminal,
-                onclick: () =>
-                  run(async () => {
-                    const launched = await client.launchAgent(agent.value as RemoteAgent, this.chosenFolder)
-                    if (launched === null) throw new Error('Your computer did not say which terminal it opened.')
-                    this.showTerminal(launched.terminalId)
-                  }),
-              },
-              'Start in this folder',
-            ),
-          ),
-          !caps.createTerminal &&
-            h(
-              'p',
-              { class: 'notice' },
-              'Your computer has not let browsers open terminals yet. You can allow it in Termpolis, Settings, Remote.',
-            ),
-        ),
+        agentCard,
         message,
       ),
     )
@@ -784,6 +835,28 @@ export class App {
               }),
             ),
             h('p', { class: 'muted small' }, 'Forgetting tells your computer to remove this browser, and deletes its keys from here.'),
+          ),
+        desktop !== null &&
+          h(
+            'div',
+            { class: 'card' },
+            h('h2', {}, 'Safety words'),
+            h('div', { class: 'phrase' }, deriveVerificationPhrase(publicKeyFor(desktop.secretKey), desktop.desktopPublicKey)),
+            h(
+              'p',
+              { class: 'muted small' },
+              'These should be the same words your computer shows for this browser. If they are not, forget this computer and pair again.',
+            ),
+            h('h2', {}, 'What this computer allows'),
+            ...CAPABILITY_LABELS.map(([key, label]) =>
+              h(
+                'div',
+                { class: 'row' },
+                h('span', {}, label),
+                h('span', { class: 'muted' }, this.client.state.capabilities[key] ? 'Allowed' : 'Not allowed'),
+              ),
+            ),
+            h('p', { class: 'muted small' }, 'You allow these in Termpolis, Settings, Remote. This page can only show them.'),
           ),
         others.length > 0 &&
           h(

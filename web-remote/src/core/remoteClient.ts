@@ -1,3 +1,4 @@
+import { accountTag, parseAccounts, type AccountOption } from './accounts'
 import type { StoredDesktop } from './book'
 import { OutputBuffer, type OutputOp } from './termBuffer'
 import {
@@ -73,6 +74,8 @@ export class RemoteClient {
   private readonly listeners = new Set<() => void>()
   private readonly outputListeners = new Set<(terminalId: string, op: OutputOp) => void>()
   private readonly buffers = new Map<string, OutputBuffer>()
+  /** Which account each terminal started from this page runs under, kept in memory only. */
+  private readonly accountTags = new Map<string, string>()
 
   constructor(private readonly deps: ClientDeps) {}
 
@@ -159,6 +162,7 @@ export class RemoteClient {
     this.session = null
     this.watching = null
     this.buffers.clear()
+    this.accountTags.clear()
     this.state = initialState()
     this.emit()
   }
@@ -181,6 +185,7 @@ export class RemoteClient {
       const terminals = parseTerminalList(await this.ask({ kind: 'listTerminals' }))
       const live = new Set(terminals.map((t) => t.id))
       for (const id of [...this.buffers.keys()]) if (!live.has(id)) this.buffers.delete(id)
+      for (const id of [...this.accountTags.keys()]) if (!live.has(id)) this.accountTags.delete(id)
       this.patch({ terminals })
     } catch (error) {
       this.patch({ error: messageOf(error) })
@@ -192,10 +197,34 @@ export class RemoteClient {
     await this.refreshTerminals()
   }
 
-  async launchAgent(agent: RemoteAgent, cwd: string): Promise<LaunchedAgent | null> {
-    const launched = parseLaunchedAgent(await this.ask({ kind: 'launchAgent', agent, cwd }))
+  /** The accounts the desktop offers to run an AI terminal under, or null when it
+   *  cannot say: the request failed, the answer was not a list, or the desktop is
+   *  too old to know the request. The caller must treat null as "do not launch". */
+  async listAccounts(): Promise<AccountOption[] | null> {
+    try {
+      return parseAccounts(await this.ask({ kind: 'listAccounts' } as unknown as RemoteRequest))
+    } catch {
+      return null
+    }
+  }
+
+  /** Starts an agent under a named account. It refuses without one, and sends
+   *  nothing: there is no default to fall back to. */
+  async launchAgent(agent: RemoteAgent, cwd: string, account: AccountOption): Promise<LaunchedAgent | null> {
+    if (typeof account.accountId !== 'string' || account.accountId === '') {
+      throw new Error('Choose which account this AI terminal should run under.')
+    }
+    const launched = parseLaunchedAgent(
+      await this.ask({ kind: 'launchAgent', agent, cwd, accountId: account.accountId } as unknown as RemoteRequest),
+    )
+    if (launched !== null) this.accountTags.set(launched.terminalId, accountTag(agent, account.label))
     await this.refreshTerminals()
     return launched
+  }
+
+  /** "Claude: work" for a terminal this page started, otherwise null. */
+  accountTagFor(terminalId: string): string | null {
+    return this.accountTags.get(terminalId) ?? null
   }
 
   async closeTerminal(terminalId: string): Promise<void> {

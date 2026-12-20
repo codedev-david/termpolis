@@ -348,10 +348,16 @@ describe('RemoteClient: asking the desktop', () => {
 
   it('launches an agent and returns what the desktop made', async () => {
     const r = await connected()
-    expect(await r.client.launchAgent('claude', 'C:\\work')).toEqual({ terminalId: 't2', name: 'claude' })
-    expect(r.requests.find((q) => q.kind === 'launchAgent')).toEqual({ kind: 'launchAgent', agent: 'claude', cwd: 'C:\\work' })
+    const work = { accountId: 'acct-work', label: 'work', agent: 'claude' }
+    expect(await r.client.launchAgent('claude', 'C:\\work', work)).toEqual({ terminalId: 't2', name: 'claude' })
+    expect(r.requests.find((q) => q.kind === 'launchAgent')).toEqual({
+      kind: 'launchAgent',
+      agent: 'claude',
+      cwd: 'C:\\work',
+      accountId: 'acct-work',
+    })
     r.replies.handler = (req) => (req.kind === 'launchAgent' ? 'garbage' : [])
-    expect(await r.client.launchAgent('codex', 'C:\\')).toBeNull()
+    expect(await r.client.launchAgent('codex', 'C:\\', { accountId: 'c1', label: 'one', agent: 'codex' })).toBeNull()
   })
 
   it('lists folders, with and without a starting path', async () => {
@@ -519,5 +525,64 @@ describe('RemoteClient: leaving', () => {
     await r.client.sayGoodbye()
     expect(r.requests).toHaveLength(before)
     expect(r.client.connected).toBe(false)
+  })
+})
+
+describe('RemoteClient: choosing the account an AI terminal runs under', () => {
+  const personal = { accountId: 'a1', label: 'personal', agent: 'claude' }
+
+  it('lists the accounts the desktop offers', async () => {
+    const r = await connected()
+    r.replies.handler = (req) =>
+      (req.kind as string) === 'listAccounts' ? [{ accountId: 'a1', label: 'personal', agent: 'claude' }] : []
+    expect(await r.client.listAccounts()).toEqual([personal])
+    expect(r.requests.map((q) => q.kind as string)).toContain('listAccounts')
+  })
+
+  it('says nothing is available when the list fails, is not a list, or the desktop is too old', async () => {
+    const r = await connected()
+    r.replies.handler = () => ({ error: 'Unknown request.' })
+    expect(await r.client.listAccounts()).toBeNull()
+    r.replies.handler = () => 'garbage'
+    expect(await r.client.listAccounts()).toBeNull()
+  })
+
+  it('never sends launchAgent without an account', async () => {
+    const r = await connected()
+    const before = r.requests.length
+    await expect(r.client.launchAgent('claude', 'C:\\', { accountId: '', label: '', agent: 'claude' })).rejects.toThrow(
+      'Choose which account',
+    )
+    await expect(r.client.launchAgent('claude', 'C:\\', undefined as never)).rejects.toThrow()
+    expect(r.requests.length).toBe(before)
+    expect(r.requests.some((q) => q.kind === 'launchAgent')).toBe(false)
+  })
+
+  it('keeps the account on a terminal it started, in memory only, and drops it with the terminal', async () => {
+    const r = await connected()
+    expect(r.client.accountTagFor('t2')).toBeNull()
+    r.replies.handler = (req) => {
+      if (req.kind === 'launchAgent') return { terminalId: 't1', name: 'claude' }
+      if (req.kind === 'listTerminals') return [{ id: 't1', name: 'one', shellType: 'pwsh', cwd: 'C:\\' }]
+      return []
+    }
+    await r.client.launchAgent('claude', 'C:\\', { accountId: 'a2', label: 'work', agent: 'claude' })
+    expect(r.client.accountTagFor('t1')).toBe('Claude: work')
+    r.replies.handler = (req) => (req.kind === 'listTerminals' ? [] : [])
+    await r.client.refreshTerminals()
+    expect(r.client.accountTagFor('t1')).toBeNull()
+  })
+
+  it('forgets the tags when it disconnects', async () => {
+    const r = await connected()
+    r.replies.handler = (req) => {
+      if (req.kind === 'launchAgent') return { terminalId: 't1', name: 'claude' }
+      if (req.kind === 'listTerminals') return [{ id: 't1', name: 'one', shellType: 'pwsh', cwd: 'C:\\' }]
+      return []
+    }
+    await r.client.launchAgent('codex', 'C:\\', { accountId: 'a3', label: 'codedev', agent: 'codex' })
+    expect(r.client.accountTagFor('t1')).toBe('Codex: codedev')
+    r.client.disconnect()
+    expect(r.client.accountTagFor('t1')).toBeNull()
   })
 })
