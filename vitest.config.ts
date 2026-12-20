@@ -107,6 +107,12 @@ export default defineConfig({
         // explicitly: it is under none of the trees above, so without this line moving a
         // file into src/shared/ silently drops it from the gate.
         'src/shared/**/*.ts',
+        // The browser client's logic (web-remote/). Its screens under web-remote/src/ui/
+        // are not listed: they are DOM and xterm.js wiring that jsdom cannot meaningfully run
+        // (no WebCrypto, no layout, no WebSocket), so they are checked by typecheck + lint and
+        // by running the built page in a real browser instead. Everything with a decision in
+        // it lives in web-remote/src/core/ on purpose, and is gated here.
+        'web-remote/src/core/**/*.ts',
       ],
       exclude: [
         '**/*.d.ts',

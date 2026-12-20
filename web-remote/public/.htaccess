@@ -1,0 +1,20 @@
+# Termpolis Remote in a browser: response headers for termpolis.com/remote/.
+#
+# The same policy ships inside index.html as a <meta> tag, so the page is still
+# locked down if a host drops these headers. Only the header can carry
+# frame-ancestors (browsers ignore it in a <meta>), which is the one difference.
+# web-remote/tests keep the two in step.
+Options -Indexes
+
+<IfModule mod_headers.c>
+  Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src wss://relay.termpolis.com; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "no-referrer"
+  Header always set Permissions-Policy "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(self), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), serial=(), usb=()"
+  Header always set Cross-Origin-Opener-Policy "same-origin"
+  Header always set Cross-Origin-Resource-Policy "same-origin"
+</IfModule>
+
+<IfModule mod_mime.c>
+  AddType text/javascript .js
+</IfModule>
