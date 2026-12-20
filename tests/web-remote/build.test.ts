@@ -15,12 +15,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 const SITE = fileURLToPath(new URL('../../web-remote/', import.meta.url))
 const CONFIG = join(SITE, 'vite.config.ts')
 
-function listFiles(dir: string): string[] {
+function listFiles(root: string, dir: string = root): string[] {
   const out: string[] = []
   for (const name of readdirSync(dir)) {
     const full = join(dir, name)
-    if (statSync(full).isDirectory()) out.push(...listFiles(full))
-    else out.push(relative(dir, full).split('\\').join('/'))
+    if (statSync(full).isDirectory()) out.push(...listFiles(root, full))
+    else out.push(relative(root, full).split('\\').join('/'))
   }
   return out.sort()
 }
