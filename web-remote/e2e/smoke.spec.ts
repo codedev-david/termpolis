@@ -249,8 +249,12 @@ test.describe('the built page, in a real browser, under its production headers',
     await page.reload()
     await page.locator('#pass').fill('not the right passphrase at all')
     await page.getByRole('button', { name: 'Unlock', exact: true }).click()
-    await expect(page.getByRole('alert').filter({ hasText: 'That passphrase did not open it' })).toBeVisible({ timeout: 60_000 })
+    // After the first wrong try the page makes you wait a second, and its countdown line replaces
+    // "That passphrase did not open it" almost at once; either is the refusal.
+    await expect(page.getByRole('alert').filter({ hasText: /did not open it|Too many tries/ })).toBeVisible({ timeout: 60_000 })
     await expect(page.locator('button.item')).toHaveCount(0)
+    // The button is disabled for the one-second wait, then comes back.
+    await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeEnabled({ timeout: 15_000 })
     await page.locator('#pass').fill(generatedPassphrase)
     await page.getByRole('button', { name: 'Unlock', exact: true }).click()
     await expect(page.locator('button.item')).toHaveCount(1, { timeout: 60_000 })
