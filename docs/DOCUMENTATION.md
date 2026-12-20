@@ -1290,8 +1290,11 @@ every agent a phone started was launched this way.
   *Start terminals* for a terminal the phone started. The phone asks first.
   Desktops before 1.60 accept it only with *Close terminals* and say so on the
   phone.
-- **On the desktop**, the title bar shows a phone icon while a phone is
-  connected, and each device row shows connected / last seen, its four
+- **On the desktop**, the title bar shows a phone icon when a phone is paired,
+  a globe when a browser is, and a computer when a linked machine is: green
+  with a count while one of that kind is connected, grey while none is, and
+  nothing at all when none of that kind is paired. Clicking one opens its
+  Settings tab. Each device row shows connected / last seen, its four
   permissions, **Show safety words** and **Revoke**.
 
 ### Unpairing and revoking
