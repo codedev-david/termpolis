@@ -97,6 +97,10 @@ describe('the strength hint', () => {
     expect(passphraseStrength('my dog is rex').level).toBe('fair')
     expect(passphraseStrength('my dog is called rex').level).toBe('good')
     expect(passphraseStrength('blue-river-stone-glow-mint').level).toBe('strong')
+    // Five short words, as the button can make them (19 characters): strong all the same.
+    expect(passphraseStrength('ant-bee-cow-dog-elk').level).toBe('strong')
+    // Four short words stay good.
+    expect(passphraseStrength('ant-bee-cow-dog-x').level).toBe('good')
     // Long, but one word: not called strong.
     expect(passphraseStrength('supercalifragilisticexpialidocious').level).toBe('good')
   })
