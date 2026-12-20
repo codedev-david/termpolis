@@ -14,7 +14,7 @@ import {
   type HostToBridge,
   type PairedDevice,
 } from '../../src/main/remoteBridge/protocol'
-import type { PairingRelayDeps, RelayClientDeps } from '../../src/main/remoteBridge/relayClient'
+import type { PairingRelayDeps, RelayClientDeps, RelayState } from '../../src/main/remoteBridge/relayClient'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -27,6 +27,7 @@ const WEB_CODE_NOT_LINK = 'That code is for a browser. Create a code under Setti
 interface Room extends RelayLike {
   deps: RelayClientDeps
   stopped: boolean
+  state: RelayState
 }
 
 function core(init: Partial<Extract<HostToBridge, { kind: 'init' }>> = {}) {
@@ -41,6 +42,7 @@ function core(init: Partial<Extract<HostToBridge, { kind: 'init' }>> = {}) {
       const room: Room = {
         deps,
         stopped: false,
+        state: 'offline',
         start() {},
         send() {},
         sendFrame() {},
