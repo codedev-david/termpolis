@@ -7,6 +7,17 @@ itself: opened at any other address (or from a file), it shows "This is not the 
 Termpolis Remote" and never asks for a code or a passphrase. The desktop's pairing
 dialog shows the same address, from one shared constant (`src/shared/webRemote.ts`).
 
+**What that check does not do.** It stops an unmodified copy of this page served from
+another address. It does not stop a page somebody wrote themselves, which can look the
+same, skip the check and speak the same bytes: the relay does not look at the page's
+address, so it cannot tell the two apart. The protection against a lookalike page is
+therefore not the page. It is (1) the address shown in the desktop's pairing dialog,
+which the person is told to type or copy and nothing else, (2) the safety-word
+confirmation on the desktop, without which a paired browser may do nothing, and (3)
+capabilities that default to none, so a browser that does get paired holds no power
+until the person grants it. A check of the `Origin` header at the relay is planned for
+2.1 and is not part of 1.66.0.
+
 Nothing here runs a server, sets a cookie or calls any address other than
 `wss://relay.termpolis.com`. Do not add a deploy workflow for it: it is deployed by
 hand, as below.

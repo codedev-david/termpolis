@@ -8,6 +8,9 @@ export interface PairedResult {
    *  cannot confirm, so it shows the words and leaves that to the device row. */
   deviceId?: string
   label: string
+  /** Browser only: what the browser called itself in its hello, apart from `label`,
+   *  which may be the name the user typed. Absent when it said nothing usable. */
+  claimedLabel?: string
   phrase: string
   /** Browser only: how many seconds before the pairing the code was made. */
   codeAgeSeconds?: number
@@ -156,13 +159,21 @@ export function PairingModal({
                   className="text-xs text-[#9ca3af] border border-[#3c3c3c] rounded px-3 py-2 flex flex-col gap-1"
                 >
                   <span>
-                    The browser calls itself{' '}
-                    <span data-testid="pairing-claimed-name" className="text-[#e0e0e0]">
-                      {paired.label.length > CLAIMED_NAME_MAX
-                        ? `${paired.label.slice(0, CLAIMED_NAME_MAX)}…`
-                        : paired.label}
-                    </span>{' '}
-                    (as reported by the browser, so it proves nothing).
+                    {paired.claimedLabel ? (
+                      <>
+                        The browser calls itself{' '}
+                        <bdi data-testid="pairing-claimed-name" className="text-[#e0e0e0]">
+                          {paired.claimedLabel.length > CLAIMED_NAME_MAX
+                            ? `${paired.claimedLabel.slice(0, CLAIMED_NAME_MAX)}…`
+                            : paired.claimedLabel}
+                        </bdi>{' '}
+                        (as reported by the browser, so it proves nothing).
+                      </>
+                    ) : (
+                      <span data-testid="pairing-claimed-name">
+                        The browser did not say what it is.
+                      </span>
+                    )}
                   </span>
                   {paired.codeAgeSeconds !== undefined && (
                     <span data-testid="pairing-code-age">

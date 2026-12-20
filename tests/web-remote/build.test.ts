@@ -143,6 +143,11 @@ describe('the security policy', () => {
     expect(headers).toContain('Cross-Origin-Resource-Policy: same-origin')
     const apache = (name: string): string => new RegExp(`Header always set ${name} "([^"]+)"`).exec(read('.htaccess'))?.[1] ?? ''
     expect(headers).toContain(`Permissions-Policy: ${apache('Permissions-Policy')}`)
+    // HSTS: one year, this host only. No includeSubDomains and no preload: the
+    // parent domain serves other things, and a preload entry cannot be taken back.
+    const hsts = /^\s+Strict-Transport-Security: (.+)$/m.exec(headers)?.[1]
+    expect(hsts).toBe('max-age=31536000')
+    expect(apache('Strict-Transport-Security')).toBe(hsts)
     // Hashed files may be cached for good; the page itself is not given that rule.
     expect(headers).toMatch(/^\/assets\/\*\n\s+Cache-Control: public, max-age=31536000, immutable$/m)
     expect(headers).not.toMatch(/^\/(index\.html)?\s*$/m)

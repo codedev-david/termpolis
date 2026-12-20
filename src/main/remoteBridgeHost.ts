@@ -135,6 +135,8 @@ export interface RemoteEvent {
   kind: BridgeToHost['kind']
   deviceId?: string
   label?: string
+  /** What the other end called itself, apart from `label` (paired events). */
+  claimedLabel?: string
   phrase?: string
   message?: string
 }
@@ -453,6 +455,7 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
     if (m.kind === 'paired') {
       e.deviceId = m.device.id
       e.label = m.device.label
+      if (m.claimedLabel) e.claimedLabel = m.claimedLabel
     }
     if (m.kind === 'deviceConnected' || m.kind === 'deviceDisconnected') e.deviceId = m.deviceId
     if (m.kind === 'verificationPhrase') {

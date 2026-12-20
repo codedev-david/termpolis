@@ -191,6 +191,7 @@ export function RemoteSettings(): JSX.Element {
             setPaired({
               deviceId,
               label: name,
+              ...(event.claimedLabel ? { claimedLabel: event.claimedLabel } : {}),
               phrase: res.data.phrase,
               ...(codeAgeSeconds !== undefined ? { codeAgeSeconds } : {}),
             })

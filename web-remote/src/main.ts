@@ -37,7 +37,10 @@ async function main(): Promise<void> {
   installCspStyleBridge()
   // Before anything else, before storage is touched: a copy of this page served
   // from any other address is a lookalike, and it must not ask for a pairing code
-  // or a passphrase. The check is the address, not how the page looks.
+  // or a passphrase. The check is the address, not how the page looks. It stops an
+  // unmodified copy only: a page someone wrote themselves does not run this. The
+  // protection against that is the address in the desktop dialog, the safety words
+  // and capabilities that default to none (DEPLOY.md, wire format section 14.1).
   if (!isAllowedPageOrigin(window.location.origin)) {
     root.appendChild(
       h(

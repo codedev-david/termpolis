@@ -17,6 +17,12 @@
  *  device row cannot push the rest of the table off screen. */
 export const MAX_DEVICE_LABEL = 64
 
+/** DEL, the C1 controls, and the characters that change which way text runs:
+ *  the marks (U+200E, U+200F, U+061C), the embeddings and overrides
+ *  (U+202A-202E) and the isolates (U+2066-2069). A label may not reorder the
+ *  sentence it is printed in. U+200D (the joiner inside an emoji) is not here. */
+const UNSAFE_IN_LABEL = /[\u007f-\u009f\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/
+
 /**
  * Strip, trim and cap a label.
  *
@@ -35,7 +41,7 @@ export function sanitizeDeviceLabel(raw: unknown): string {
       // Compared as strings so an astral character survives whole: `[...text]`
       // yields the surrogate pair, and its high surrogate sorts well above the
       // control range.
-      .filter((c) => c > '\u001f' && c !== '\u007f')
+      .filter((c) => c > '\u001f' && !UNSAFE_IN_LABEL.test(c))
       .join('')
       .trim()
       .slice(0, MAX_DEVICE_LABEL)

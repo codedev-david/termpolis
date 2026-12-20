@@ -1501,6 +1501,8 @@ export interface RemoteEvent {
   kind: string
   deviceId?: string
   label?: string
+  /** What the other end called itself, apart from `label` (paired events). */
+  claimedLabel?: string
   phrase?: string
   message?: string
 }

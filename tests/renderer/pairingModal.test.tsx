@@ -274,7 +274,7 @@ describe('PairingModal for a browser', () => {
   })
 
   it('says what the browser claims and how long ago the code was made, at the words', () => {
-    const paired = { deviceId: 'dev-9', label: 'Chrome on Windows', phrase: 'a b c d', codeAgeSeconds: 42 }
+    const paired = { deviceId: 'dev-9', label: 'Desk', claimedLabel: 'Chrome on Windows', phrase: 'a b c d', codeAgeSeconds: 42 }
     const { rerender } = render(
       <PairingModal browser pairing={null} awaiting={false} paired={paired} onClose={() => {}} />,
     )
@@ -292,15 +292,41 @@ describe('PairingModal for a browser', () => {
   })
 
   it('cuts a very long browser name and leaves out the age when it is not known', () => {
-    const paired = { deviceId: 'dev-9', label: 'B'.repeat(200), phrase: 'a b c d' }
+    const paired = { deviceId: 'dev-9', label: 'Desk', claimedLabel: 'B'.repeat(200), phrase: 'a b c d' }
     render(<PairingModal browser pairing={null} awaiting={false} paired={paired} onClose={() => {}} />)
     expect(screen.getByTestId('pairing-claimed-name').textContent).toBe(`${'B'.repeat(80)}…`)
     expect(screen.queryByTestId('pairing-code-age')).toBeNull()
   })
 
   it('shows the claimed name of a browser in full when it is short', () => {
-    render(<PairingModal browser pairing={null} awaiting={false} paired={{ deviceId: 'd', label: 'Firefox', phrase: 'a b' }} onClose={() => {}} />)
+    render(<PairingModal browser pairing={null} awaiting={false} paired={{ deviceId: 'd', label: 'Desk', claimedLabel: 'Firefox', phrase: 'a b' }} onClose={() => {}} />)
     expect(screen.getByTestId('pairing-claimed-name').textContent).toBe('Firefox')
+  })
+
+  it('shows the claim apart from the name the user typed, and in an isolated run', () => {
+    render(
+      <PairingModal
+        browser
+        pairing={null}
+        awaiting={false}
+        paired={{ deviceId: 'd', label: 'My own label', claimedLabel: 'Safari', phrase: 'a b' }}
+        onClose={() => {}}
+      />,
+    )
+    // The user's own label is in the headline; the claim box holds only the browser's words.
+    expect(screen.getByTestId('pairing-paired').textContent).toContain('My own label is paired.')
+    expect(screen.getByTestId('pairing-claimed').textContent).not.toContain('My own label')
+    expect(screen.getByTestId('pairing-claimed-name').textContent).toBe('Safari')
+    // <bdi> keeps a right-to-left name from reordering the sentence around it.
+    expect(screen.getByTestId('pairing-claimed-name').tagName).toBe('BDI')
+  })
+
+  it('says so when the browser did not name itself, instead of showing the user label as a claim', () => {
+    render(
+      <PairingModal browser pairing={null} awaiting={false} paired={{ deviceId: 'd', label: 'Desk', phrase: 'a b' }} onClose={() => {}} />,
+    )
+    expect(screen.getByTestId('pairing-claimed-name').textContent).toBe('The browser did not say what it is.')
+    expect(screen.getByTestId('pairing-claimed').textContent).not.toContain('Desk')
   })
 
   it('shows no claim box for a phone', () => {

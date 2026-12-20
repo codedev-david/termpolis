@@ -475,7 +475,10 @@ export type BridgeToHost =
   // is never shown.
   | { kind: 'pairingCode'; qrPayload: string; expiresAt: number; linkCode?: string; webCode?: string }
   | { kind: 'verificationPhrase'; deviceId: string; phrase: string }
-  | { kind: 'paired'; device: PairedDevice }
+  // `claimedLabel` is what the other end said about itself in its hello, cleaned,
+  // and nothing else: `device.label` is the name the user typed here when they
+  // typed one. Browser pairing shows the first as the browser's claim.
+  | { kind: 'paired'; device: PairedDevice; claimedLabel?: string }
   | { kind: 'devicesChanged'; devices: PairedDevice[] }
   | { kind: 'attachedChanged'; attachedDeviceIds: string[] }
   // Which terminals at least one phone is watching. Main pumps PTY output for

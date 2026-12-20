@@ -228,6 +228,7 @@ export interface BridgeCore {
     oneTimeSecret: string
     devicePublicKey: string
     label: string
+    claimedLabel?: string
     capabilities?: Capabilities
     now?: number
   }): { device: PairedDevice; verificationPhrase: string }
@@ -491,6 +492,7 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
           sanitizeDeviceLabel(hello.label) ||
           (link ? 'Linked computer' : requestedKind === 'web' ? 'Browser' : 'Phone'),
         capabilities: requestedCapabilities,
+        claimedLabel: hello.label,
       })
     } catch (err) {
       // This one IS worth surfacing: the frame opened, so the sender had the QR's
@@ -1497,6 +1499,8 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
     oneTimeSecret: string
     devicePublicKey: string
     label: string
+    /** What the device called itself in its hello, kept apart from `label`. */
+    claimedLabel?: string
     capabilities?: Capabilities
     now?: number
   }): { device: PairedDevice; verificationPhrase: string } {
@@ -1525,7 +1529,11 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
         }
     registry.add(device)
     openRoom(device)
-    deps.send({ kind: 'paired', device })
+    // The browser's own words about itself, apart from the name this desktop gave
+    // the device: the pairing screen shows it as a claim, and a claim is only
+    // worth showing if the user cannot mistake it for their own label.
+    const claimedLabel = sanitizeDeviceLabel(input.claimedLabel ?? '')
+    deps.send({ kind: 'paired', device, ...(claimedLabel ? { claimedLabel } : {}) })
     deps.send({
       kind: 'verificationPhrase',
       deviceId: device.id,

@@ -282,6 +282,18 @@ describe('remote bridge host', () => {
     })
   })
 
+  it('passes on what the browser called itself, apart from the device label', () => {
+    saveRemoteSettings(dir, { enabled: true })
+    harness.host.start()
+    harness.fromBridge({ kind: 'paired', device: pairedDevice(), claimedLabel: 'Firefox on Linux' })
+    expect(harness.events).toContainEqual({
+      kind: 'paired',
+      deviceId: 'dev1',
+      label: 'Pixel 9 Pro',
+      claimedLabel: 'Firefox on Linux',
+    })
+  })
+
   it('names the device that attached and detached', () => {
     saveRemoteSettings(dir, { enabled: true })
     harness.host.start()

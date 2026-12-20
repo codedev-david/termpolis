@@ -1088,8 +1088,14 @@ characters at most, base64url alphabet checked before decoding).
   The page refuses to show its pairing or unlock screens anywhere else
   (`http://localhost` and `http://127.0.0.1` excepted, for development), and it
   registers no service worker. None of this is on the wire: a copy of the page
-  at another address would speak the same bytes, which is why the address is
-  the check.
+  at another address would speak the same bytes, so the relay cannot tell the
+  two apart.
+- **A documented limit.** The page's origin check stops an unmodified copy of
+  the page only. A page an attacker wrote themselves does not run it. The real
+  protection against a lookalike page is the address shown in the desktop's
+  pairing dialog, the safety-word confirmation (§14.2), and capabilities that
+  default to none. The relay does not check the browser's `Origin` in 1.66.0;
+  a relay `Origin` check is planned for 2.1.
 - **Its own choice of capabilities.** The dialog for a browser has its own
   capability tick boxes, all off every time, separate from the phone's; the
   choice rides in the same `beginPairing` request and takes effect only when

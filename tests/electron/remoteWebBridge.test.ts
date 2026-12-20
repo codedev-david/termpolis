@@ -161,6 +161,26 @@ describe('a browser offer', () => {
     expect(device.label).toBe('Chrome on Windows')
   })
 
+  it('sends what the browser said about itself apart from the name the user typed', () => {
+    const ctx = core({ web: true })
+    ctx.c.handleHostMessage({ kind: 'beginPairing', label: 'Desk', web: true })
+    feed(ctx, hello(ctx, { label: 'Firefox on Linux' }))
+    expect(ctx.last('paired')?.device.label).toBe('Desk')
+    expect(ctx.last('paired')?.claimedLabel).toBe('Firefox on Linux')
+  })
+
+  it('cleans the claim: no control, C1 or direction-changing character, and none when nothing is left', () => {
+    const ctx = core({ web: true })
+    ctx.c.handleHostMessage({ kind: 'beginPairing', label: '', web: true })
+    feed(ctx, hello(ctx, { label: 'Chrome\u202e\u0085 on\u2066 Windows\u200f' }))
+    expect(ctx.last('paired')?.claimedLabel).toBe('Chrome on Windows')
+
+    const empty = core({ web: true })
+    empty.c.handleHostMessage({ kind: 'beginPairing', label: '', web: true })
+    feed(empty, hello(empty, { label: '\u0000\u202e' }))
+    expect(empty.last('paired')?.claimedLabel).toBeUndefined()
+  })
+
   it('names a browser that sent nothing usable "Browser", and keeps the name the user typed', () => {
     const a = core({ web: true })
     a.c.handleHostMessage({ kind: 'beginPairing', label: '', web: true })

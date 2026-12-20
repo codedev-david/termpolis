@@ -884,9 +884,10 @@ describe('RemoteSettings browsers', () => {
     fireEvent.click(screen.getByTestId('remote-pair-browser-button'))
     await screen.findByTestId('pairing-browser')
     expect(screen.getByTestId('pairing-web-address-value').textContent).toBe('https://remote.termpolis.com')
-    act(() => pushEvent({ kind: 'paired', deviceId: 'dev-1', label: 'Chrome on Windows' }))
+    act(() => pushEvent({ kind: 'paired', deviceId: 'dev-1', label: 'Desk', claimedLabel: 'Chrome on Windows' }))
     await screen.findByTestId('pairing-paired')
     expect(screen.getByTestId('pairing-claimed-name').textContent).toBe('Chrome on Windows')
+    expect(screen.getByTestId('pairing-claimed').textContent).not.toContain('Desk')
     // 150 s left of 180 s: the code is 30 s old.
     expect(screen.getByTestId('pairing-code-age').textContent).toMatch(/This code was made (29|30|31|32) seconds ago/)
   })
