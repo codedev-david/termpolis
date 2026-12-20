@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { KeyBatcher, MAX_PIECE_CHARS, pasteData, SEND_INTERVAL_MS, splitForWire } from '../../web-remote/src/core/keys'
-import { MAX_OUTPUT_CHARS, OutputBuffer, toCrlf } from '../../web-remote/src/core/termBuffer'
+import { MAX_OUTPUT_CHARS, OutputBuffer, tailEditWrite, toCrlf } from '../../web-remote/src/core/termBuffer'
 import type { OutputChunk } from '../../web-remote/src/core/wire'
 import { FakeClock } from './helpers'
 
@@ -188,7 +188,7 @@ describe('OutputBuffer', () => {
     b.apply(chunk('line one\nstatus 1'))
     const op = b.apply(chunk('status 2', { replaceFrom: 9 }))
     expect(b.text).toBe('line one\nstatus 2')
-    expect(op).toEqual({ kind: 'rewrite', text: 'line one\r\nstatus 2' })
+    expect(op).toEqual({ kind: 'rewrite', text: 'line one\r\nstatus 2', tail: { rewind: 0, text: 'status 2' } })
     // A later append carries on from the rewritten end.
     expect(b.apply(chunk('!'))).toEqual({ kind: 'append', text: '!' })
     expect(b.text).toBe('line one\nstatus 2!')
@@ -241,5 +241,82 @@ describe('OutputBuffer', () => {
     b.clear()
     expect(b.text).toBe('')
     expect(b.apply(chunk('\nx'))).toEqual({ kind: 'append', text: '\r\nx' })
+  })
+})
+
+describe('rewrites as an edit of the end', () => {
+  it('goes back to the start of the line the change begins on', () => {
+    const c = new OutputBuffer()
+    c.apply(chunk('one\ntwo\nthree\nfour'))
+    // The change starts inside "three": back the one break below it, rewrite from "three".
+    const op = c.apply(chunk('X\nfive', { replaceFrom: 10 }))
+    expect(c.text).toBe('one\ntwo\nthX\nfive')
+    expect(op).toMatchObject({ tail: { rewind: 1, text: 'thX\r\nfive' } })
+    // Right after a break, the line it opens is the start.
+    const d = new OutputBuffer()
+    d.apply(chunk('a\nb\n'))
+    expect(d.apply(chunk('c', { replaceFrom: 4 }))).toMatchObject({ tail: { rewind: 0, text: 'c' } })
+  })
+
+  it('leaves a change on the first line, or one past the cap, to starting over', () => {
+    const b = new OutputBuffer()
+    b.apply(chunk('abc\ndef'))
+    expect(b.apply(chunk('Z', { replaceFrom: 1 }))).toMatchObject({ tail: null })
+    const c = new OutputBuffer()
+    c.apply(chunk('a\nb'))
+    expect(c.apply(chunk('c'.repeat(MAX_OUTPUT_CHARS), { replaceFrom: 2 }))).toMatchObject({ tail: null })
+  })
+
+  it('draws exactly what starting over draws, at any width (real emulator)', async () => {
+    const { Terminal } = await import('@xterm/headless')
+    const write = (t: InstanceType<typeof Terminal>, data: string): Promise<void> =>
+      new Promise((resolve) => t.write(data, resolve))
+    const screen = (t: InstanceType<typeof Terminal>): string => {
+      const buf = t.buffer.active
+      const rows: string[] = []
+      for (let y = 0; y < buf.length; y += 1) rows.push((buf.getLine(y) as { translateToString(trim: boolean): string }).translateToString(true))
+      while (rows.length > 0 && rows[rows.length - 1] === '') rows.pop()
+      return `${rows.join('\n')}|${buf.cursorX},${buf.baseY + buf.cursorY}`
+    }
+    // A seeded mix of appends and in-place redraws, with long lines that wrap.
+    let seed = 7
+    const rand = (n: number): number => {
+      // mulberry32: a plain LCG's low bits repeat, which made "redraw?" alternate.
+      seed = (seed + 0x6d2b79f5) | 0
+      let x = Math.imul(seed ^ (seed >>> 15), seed | 1)
+      x ^= x + Math.imul(x ^ (x >>> 7), x | 61)
+      return ((x ^ (x >>> 14)) >>> 0) % n
+    }
+    const word = (): string => ['ok', 'status', '\x1b[0;1;32mgreen\x1b[0m', 'x'.repeat(rand(30)), '⠋ Thinking'][rand(5)]
+    for (const cols of [20, 80]) {
+      const edited = new Terminal({ cols, rows: 24, scrollback: 20000, allowProposedApi: true })
+      const b = new OutputBuffer()
+      let fellBack = 0
+      let edits = 0
+      for (let step = 0; step < 300; step += 1) {
+        const text = Array.from({ length: 1 + rand(4) }, () => word() + (rand(3) === 0 ? '\n' : ' ')).join('')
+        const redraw = rand(2) === 0 && b.text.length > 0
+        // The desktop's text always holds whole escape sequences, so never cut inside one.
+        let from = b.text.length - rand(Math.min(b.text.length, 60) + 1)
+        const esc = b.text.lastIndexOf('\x1b', from - 1)
+        if (esc !== -1 && !b.text.slice(esc, from).includes('m')) from = esc
+        const op = b.apply(chunk(text, redraw ? { replaceFrom: from } : {}))
+        let data = op.text
+        if (op.kind === 'rewrite') {
+          const edit = op.tail === null ? null : tailEditWrite(edited.buffer.active, op.tail)
+          if (edit === null) fellBack += 1
+          else edits += 1
+          data = edit ?? `\x1b[0m\x1b[H\x1b[2J\x1b[3J${op.text}`
+        }
+        await write(edited, data)
+        const fresh = new Terminal({ cols, rows: 24, scrollback: 20000, allowProposedApi: true })
+        await write(fresh, b.snapshot())
+        // The whole buffer, row for row from the top, and the cursor.
+        expect(screen(edited), `cols ${cols} step ${step}`).toBe(screen(fresh))
+        fresh.dispose()
+      }
+      expect(edits).toBeGreaterThan(fellBack * 3)
+      edited.dispose()
+    }
   })
 })
