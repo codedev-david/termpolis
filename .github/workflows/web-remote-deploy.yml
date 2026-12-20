@@ -41,8 +41,19 @@ jobs:
           node-version: 22
           cache: npm
 
+      # `npm install`, as test.yml does: `npm ci` refuses this lockfile on Linux
+      # (esbuild's other-platform packages are missing from it). Retried, same as there.
       - name: Install dependencies
-        run: npm ci
+        shell: bash
+        run: |
+          ok=0
+          for i in 1 2 3; do
+            if npm install; then ok=1; break; fi
+            echo "npm install failed (attempt $i), cleaning cache and retrying..."
+            npm cache clean --force || true
+            sleep 10
+          done
+          [ "$ok" = "1" ]
 
       # The same gates test.yml runs on the page, repeated on purpose: this can be
       # dispatched against any commit, including one Tests never saw.
