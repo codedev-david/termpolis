@@ -136,7 +136,17 @@ export function PairingModal({
     >
       <div className="bg-[#252526] rounded-lg shadow-xl border border-[#3c3c3c] w-[420px] max-h-[88vh] overflow-y-auto">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#3c3c3c]">
-          <h2 className="text-sm font-semibold flex items-center gap-2 text-[#e0e0e0]">Pair a {noun}</h2>
+          <h2 className="text-sm font-semibold flex items-center gap-2 text-[#e0e0e0]">
+            Pair a {noun}
+            {browser && (
+              <span
+                data-testid="pairing-beta"
+                className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded border border-[#4a4a4a] text-[#9ca3af] font-normal"
+              >
+                Beta
+              </span>
+            )}
+          </h2>
           <button
             onClick={onClose}
             aria-label="Close"

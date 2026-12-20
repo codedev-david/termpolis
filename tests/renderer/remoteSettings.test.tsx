@@ -794,6 +794,15 @@ describe('RemoteSettings browsers', () => {
     expect(screen.getByTestId('remote-pair-capabilities').textContent).toContain('What this phone will be allowed to do')
   })
 
+  it('is labelled Beta, with one plain line of help, and stays off', async () => {
+    await mount()
+    expect(screen.getByTestId('remote-browser-beta').textContent).toBe('Beta')
+    expect(screen.getByTestId('remote-browser-beta-note').textContent).toBe(
+      'Beta: free while we test it. Only you can pair a browser to your computer.',
+    )
+    expect((screen.getByTestId('remote-browser-toggle') as HTMLInputElement).checked).toBe(false)
+  })
+
   it('cannot be switched on while Remote itself is off, and says why', async () => {
     await mount()
     expect((screen.getByTestId('remote-browser-toggle') as HTMLInputElement).disabled).toBe(true)

@@ -442,7 +442,16 @@ export function RemoteSettings(): JSX.Element {
             className="mt-1"
           />
           <span>
-            <span>Allow browser pairing</span>
+            <span>Allow browser pairing</span>{' '}
+            <span
+              data-testid="remote-browser-beta"
+              className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded border border-[#4a4a4a] text-[#9ca3af] align-middle"
+            >
+              Beta
+            </span>
+            <span className="block text-xs text-[#6b7280]" data-testid="remote-browser-beta-note">
+              Beta: free while we test it. Only you can pair a browser to your computer.
+            </span>
             <span className="block text-xs text-[#6b7280]">
               Use a browser on another computer to reach this one. Only turn this on if you will use it.
               Browsers expire after 30 days unused.

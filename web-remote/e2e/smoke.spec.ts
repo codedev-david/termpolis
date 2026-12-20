@@ -205,6 +205,12 @@ test.describe('the built page, in a real browser, under its production headers',
     await expect(page.locator('#code')).toBeVisible()
   })
 
+  test('is labelled Beta in its heading, and the tab title stays plain', async () => {
+    await page.goto(origin)
+    await expect(page).toHaveTitle('Termpolis Remote')
+    await expect(page.locator('.bar h1 .beta')).toHaveText('Beta')
+  })
+
   test('refuses a pasted code of the wrong kind in plain words', async () => {
     await page.locator('#code').fill('termpolis:not-a-browser-code')
     await page.locator('#newpass').fill('correct horse battery staple')

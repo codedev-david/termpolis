@@ -143,7 +143,9 @@ export class App {
   }
 
   private bar(title: string, ...actions: Child[]): HTMLElement {
-    return h('div', { class: 'bar' }, h('h1', {}, title), ...actions)
+    // The product's own heading says it is a Beta; the <title> stays "Termpolis Remote".
+    const beta = title === 'Termpolis Remote' ? [' ', h('span', { class: 'beta' }, 'Beta')] : []
+    return h('div', { class: 'bar' }, h('h1', {}, title, ...beta), ...actions)
   }
 
   private lock(note: string): void {

@@ -237,6 +237,14 @@ describe('PairingModal for a browser', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
   })
 
+  it('labels the browser dialog Beta, and leaves the phone dialog without it', () => {
+    const { unmount } = render(<PairingModal browser pairing={browserOffer()} awaiting={false} paired={null} onClose={() => {}} />)
+    expect(screen.getByTestId('pairing-beta').textContent).toBe('Beta')
+    unmount()
+    render(<PairingModal pairing={offer()} awaiting={false} paired={null} onClose={() => {}} />)
+    expect(screen.queryByTestId('pairing-beta')).toBeNull()
+  })
+
   it('shows the code as text with a three-minute countdown, and no QR', () => {
     render(<PairingModal browser pairing={browserOffer()} awaiting={false} paired={null} onClose={() => {}} />)
     expect(screen.getByText('Pair a browser')).toBeTruthy()
