@@ -16,7 +16,9 @@ on:
 jobs:
   # Fast static checks — run on every push/PR.
   static:
-    runs-on: ubuntu-latest
+    # Pinned like e2e-full: ubuntu-latest is 26.04 now, and Playwright 1.58 cannot install Chromium's
+    # system libraries there, which the browser-page smoke test below needs.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
