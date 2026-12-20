@@ -789,6 +789,16 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     }
     // The line itself is in sight, not hidden behind the towers in front of it: seen from the
     // camera, some stretch of it has no building in front of it and no panel over it.
+    // DIAGNOSTIC (temporary): what covers the line's points, where the camera stands and at which tier, when it fails.
+    if (!(await lineInSight(line!.id))) console.log(`[world-visual] ${tag} ${theme} line-hidden diag`, JSON.stringify(await page.evaluate(([id, a, b]) => {
+      const probe = (window as unknown as { __termpolis_world?: Record<string, (...x: unknown[]) => unknown> }).__termpolis_world
+      if (!probe) return null
+      const pts = probe.linePoints(id) as Array<{ x: number; y: number }>
+      const at = pts.map((p) => { const el = document.elementFromPoint(p.x, p.y) as HTMLElement | null; return { x: Math.round(p.x), y: Math.round(p.y), tag: el?.tagName, cls: String(el?.className ?? '').slice(0, 40), text: (el?.textContent ?? '').slice(0, 24) } })
+      const d = probe.drawn() as Record<string, unknown>
+      const host = document.querySelector('[data-testid="world-canvas-host"] canvas')?.getBoundingClientRect()
+      return { at, camera: probe.cameraState(), tier: d.tier, arrival: d.arrival, drawnCamera: d.drawnCamera, ends: [probe.position(a), probe.position(b)], endPts: [probe.screenPoint(a), probe.screenPoint(b)], host }
+    }, [line!.id, line!.from, line!.to] as const)))
     expect(await lineInSight(line!.id), `${tag}/${theme}: "${tagPt!.text}" is hidden in its own close-up`).toBe(true)
     expect(await overlappingLabels(), `${tag}/${theme}: labels overlap on the line card`).toEqual([])
     expect(await panelsOverLabels(), `${tag}/${theme}: a label is drawn over the line card`).toEqual([])
