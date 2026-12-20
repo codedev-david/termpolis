@@ -1,0 +1,5 @@
+# The files in this folder are uploaded as they are. A CRLF checkout on Windows would put a carriage
+# return at the end of every line of the headers and ignore files, and Cloudflare would read the
+# patterns with it.
+web-remote/public/* text eol=lf
+web-remote/wrangler.toml text eol=lf

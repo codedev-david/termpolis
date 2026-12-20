@@ -611,7 +611,8 @@ describe('what a paired screen can never carry', () => {
   it('removes device-control and application-command strings too, and keeps colour', async () => {
     const view = await flattened(`x\x1bP1$r${'q'.repeat(20)}${ST}y\x1b_Gf=24;AAAA${ST}z\x1b[31mred\x1b[0m\r\n`)
     expect(text(view)).toBe('xyzred')
-    expect(view).toContain('\x1b[31m')
+    // The flattener writes red as palette colour 1 (ESC [ 0 ; 38 ; 5 ; 1 m), not as ESC [ 31 m.
+    expect(view).toContain('38;5;1')
     expect(onlyTextAndColour(view)).toBe(true)
   })
 })

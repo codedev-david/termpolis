@@ -48,7 +48,9 @@ afterAll(() => {
   for (const dir of [first, second]) if (dir !== '') rmSync(dir, { recursive: true, force: true })
 })
 
-const read = (name: string): string => readFileSync(join(first, name), 'utf8')
+// Line endings are normalised: a Windows checkout may turn the repository's LF into CRLF.
+const lf = (text: string): string => text.replace(/\r\n/g, '\n')
+const read = (name: string): string => lf(readFileSync(join(first, name), 'utf8'))
 
 describe('the built page', () => {
   it('is one page, one script, one stylesheet and the Apache file, with no source maps', () => {
@@ -156,7 +158,7 @@ describe('the security policy', () => {
 })
 
 describe('where the page is deployed', () => {
-  const toml = readFileSync(join(SITE, 'wrangler.toml'), 'utf8')
+  const toml = lf(readFileSync(join(SITE, 'wrangler.toml'), 'utf8'))
   const code = toml.replace(/^\s*#.*$/gm, '')
 
   it('is its own Cloudflare site at the one address, with no workers.dev name and no code', () => {
@@ -173,7 +175,7 @@ describe('where the page is deployed', () => {
   })
 
   it('has a deploy guide that leads with the dashboard upload and names the address', () => {
-    const guide = readFileSync(join(SITE, 'DEPLOY.md'), 'utf8')
+    const guide = lf(readFileSync(join(SITE, 'DEPLOY.md'), 'utf8'))
     expect(guide).toContain(WEB_REMOTE_URL)
     expect(guide.indexOf('Upload assets')).toBeGreaterThan(-1)
     expect(guide.indexOf('Upload assets')).toBeLessThan(guide.indexOf('wrangler deploy'))

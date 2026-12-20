@@ -25,7 +25,9 @@ describe('pasteData', () => {
   })
 
   it('drops every control character but a line break and a tab', () => {
-    const all = Array.from({ length: 0xa0 }, (_, i) => String.fromCharCode(i)).join('')
+    // C0 (0x00-0x1f), DEL and C1 (0x7f-0x9f): everything that is a control, none of the printable range.
+    const codes = [...Array.from({ length: 0x20 }, (_, i) => i), ...Array.from({ length: 0x21 }, (_, i) => 0x7f + i)]
+    const all = codes.map((c) => String.fromCharCode(c)).join('')
     // Survivors: the tab, and the two line breaks (LF and CR), each sent as CR.
     expect(pasteData(`x${all}y`)).toBe('\x1b[200~x\t\r\ry\x1b[201~')
   })
