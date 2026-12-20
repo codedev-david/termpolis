@@ -7,6 +7,7 @@ import type {
   Capabilities,
   DirectoryListing,
   LaunchedAgent,
+  RemoteAccount,
   RemoteAgent,
   RemoteRequest,
 } from './protocol'
@@ -25,6 +26,30 @@ const AGENT_BINARY: Record<RemoteAgent, string> = { claude: 'claude', codex: 'co
 /** Human label for each agent -- names the terminal and rides back to the phone
  *  so it can say which agent it just started. */
 const AGENT_LABEL: Record<RemoteAgent, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
+
+/** What a browser is told when the account it picked is not usable. Main refuses the same ids with
+ *  the same words (accountsIpc.ts); this side asks first so no terminal is opened for a refusal. */
+export const ACCOUNT_GONE = "That account isn't on this computer any more. Pick one from the list again."
+
+/** The registry's account id shape (agentAccounts.ts): `acc_` and twelve lowercase hex digits. */
+const ACCOUNT_ID = /^acc_[0-9a-f]{12}$/
+
+/** The accounts main answered with, rebuilt field by field. Only the three that may cross the wire
+ *  are copied, so nothing else an answer carried (an email, a folder) can reach a browser, and an
+ *  entry that is not exactly that shape is dropped rather than passed on. */
+function accountsOf(raw: unknown): RemoteAccount[] {
+  if (!Array.isArray(raw)) return []
+  const out: RemoteAccount[] = []
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object') continue
+    const { accountId, label, agent } = item as Record<string, unknown>
+    if (typeof accountId !== 'string' || !ACCOUNT_ID.test(accountId)) continue
+    if (typeof label !== 'string' || label.length === 0) continue
+    if (typeof agent !== 'string' || !Object.prototype.hasOwnProperty.call(AGENT_BINARY, agent)) continue
+    out.push({ accountId, label, agent: agent as RemoteAgent })
+  }
+  return out
+}
 
 /** Recovers the terminal id from `create_terminal`'s result. That tool is
  *  Headroom-exempt and returns `{ terminalId, name }`, which the MCP client
@@ -139,8 +164,10 @@ export class RequestDispatcher {
         // that is not text, a network or device path, or a real folder -- before
         // touching it -- so it is safe to hand straight over.
         return this.listDir(request.path)
+      case 'listAccounts':
+        return this.listAccounts(deviceId)
       case 'launchAgent': {
-        const launched = await this.launchAgent(request.agent, request.cwd, deviceId)
+        const launched = await this.launchAgent(request.agent, request.cwd, deviceId, request.accountId)
         this.remember(deviceId, launched.terminalId)
         return launched
       }
@@ -227,7 +254,7 @@ export class RequestDispatcher {
    * workspace relaunching it -- the way its own launch does. Main honours it
    * only on a request tagged with a paired device.
    */
-  private async launchAgent(agent: RemoteAgent, cwd: unknown, deviceId: string): Promise<LaunchedAgent> {
+  private async launchAgent(agent: RemoteAgent, cwd: unknown, deviceId: string, accountId?: unknown): Promise<LaunchedAgent> {
     if (!Object.prototype.hasOwnProperty.call(AGENT_BINARY, agent)) {
       throw new Error('remote device asked to launch an unknown agent')
     }
@@ -238,13 +265,29 @@ export class RequestDispatcher {
       throw new Error('remote device asked to launch an agent on a network or device path')
     }
 
+    // An account is the desktop's to resolve: the id is looked up in its registry, and an unknown
+    // one, or one of another agent, is refused before any terminal opens. Main checks it again
+    // (the profile folder too) when it creates the terminal.
+    let account: RemoteAccount | undefined
+    if (accountId !== undefined) {
+      if (typeof accountId !== 'string' || !ACCOUNT_ID.test(accountId)) throw new Error(ACCOUNT_GONE)
+      account = (await this.listAccounts(deviceId)).find((a) => a.accountId === accountId)
+      if (account === undefined) throw new Error(ACCOUNT_GONE)
+      if (account.agent !== agent) {
+        throw new Error(`That account is for ${AGENT_LABEL[account.agent]}, not ${AGENT_LABEL[agent]}.`)
+      }
+    }
+
     // The terminal starts in the REAL folder the fence approved, not the path
     // the phone spelled, so a link swapped in afterwards cannot move it.
     const folder = await this.fenced(cwd)
-    const name = `${AGENT_LABEL[agent]} · ${basename(folder) || folder}`
+    // The account's label rides in the name, so the browser and the desktop sidebar both say which
+    // account the terminal runs under.
+    const who = account === undefined ? AGENT_LABEL[agent] : `${AGENT_LABEL[agent]} (${account.label})`
+    const name = `${who} · ${basename(folder) || folder}`
     const created = await this.mcp.callTool(
       'create_terminal',
-      { name, cwd: folder, agentCommand: AGENT_BINARY[agent] },
+      { name, cwd: folder, agentCommand: AGENT_BINARY[agent], ...(account === undefined ? {} : { accountId: account.accountId }) },
       deviceId,
     )
     const terminalId = terminalIdOf(created)
@@ -255,6 +298,11 @@ export class RequestDispatcher {
     await this.settle(SUBMIT_SETTLE_MS)
     await this.mcp.callTool('run_command', { terminalId, command: AGENT_BINARY[agent] }, deviceId)
     return { terminalId, name }
+  }
+
+  /** The agent accounts a launch may name: labels only, as main's registry holds them. */
+  private async listAccounts(deviceId: string): Promise<RemoteAccount[]> {
+    return accountsOf(await this.mcp.callTool('remote_accounts', {}, deviceId))
   }
 
   /**

@@ -1796,7 +1796,7 @@ declare global {
     mcpEvents: {
       /** `remote`: a paired phone opened it, so it is the user's own terminal, not a swarm
        *  worker. `agentCommand`: the agent the phone launched in it. */
-      onTerminalCreated: (cb: (data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string }) => void) => () => void
+      onTerminalCreated: (cb: (data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string; agentAccountId?: string }) => void) => () => void
       onTerminalClosed: (cb: (terminalId: string) => void) => () => void
       /** PHONE1645: a paired phone wrote to that terminal; absent on an older preload. */
       onRemoteInput?: (cb: (terminalId: string) => void) => () => void

@@ -258,7 +258,61 @@ const wiring: {
   paths?: () => Pick<AgentIntegrationPaths, 'userData' | 'home'>
   env?: Readonly<Record<string, string | undefined>>
   fsx?: AccountFs
+  launchLine?: (input: Record<string, unknown>) => LaunchLineResult
 } = {}
+
+// ── A browser's launch on an account (1.66) ────────────────────────────────────────────
+
+/** An account as a paired browser may see it: its id, its label and its agent, by the remote
+ *  protocol's names (agy is `gemini` there). Never an email, a profile folder or a path. */
+export interface RemoteAccountView {
+  accountId: string
+  label: string
+  agent: 'claude' | 'codex' | 'gemini'
+}
+
+const REMOTE_AGENT_OF: Readonly<Record<AccountAgent, RemoteAccountView['agent']>> = { claude: 'claude', codex: 'codex', agy: 'gemini' }
+const REMOTE_AGENT_NAME: Readonly<Record<AccountAgent, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini' }
+/** The longest label a browser is shown. */
+const REMOTE_LABEL_MAX = 60
+
+/** The registered accounts, in Settings ▸ Accounts order, as a browser may see them. A registry
+ *  that can't be read, or no accounts at all, gives none. */
+export function remoteAccountList(): RemoteAccountView[] {
+  if (!wiring.paths) return []
+  const loaded = loadAccounts(wiring.paths().userData, wiring.fsx)
+  if (!loaded.ok) return []
+  return sortedAccounts(loaded.doc).map((a) => ({
+    accountId: a.id,
+    label: a.label.slice(0, REMOTE_LABEL_MAX),
+    agent: REMOTE_AGENT_OF[a.agent],
+  }))
+}
+
+/** The account a browser asked for, or the plain reason it may not have it: unknown to the
+ *  registry (launchAccountOf would quietly pick another one, which a browser's choice must never
+ *  do), an account of another agent, or a profile folder that is gone. */
+export function checkRemoteAccount(accountId: unknown, agent: AccountAgent): AgentAccount {
+  if (!wiring.paths) throw new Error('Termpolis can\'t read its accounts list.')
+  const { userData, home } = wiring.paths()
+  const loaded = loadAccounts(userData, wiring.fsx)
+  if (!loaded.ok) throw new Error('Termpolis can\'t read its accounts list.')
+  const account = typeof accountId === 'string' ? loaded.doc.file.accounts.find((a) => a.id === accountId) : undefined
+  if (!account) throw new Error('That account isn\'t on this computer any more. Pick one from the list again.')
+  if (account.agent !== agent) throw new Error(`That account is for ${REMOTE_AGENT_NAME[account.agent]}, not ${REMOTE_AGENT_NAME[agent]}.`)
+  if (isProfileAgent(account.agent) && !liveProfileDir(account, home, wiring.fsx)) {
+    throw new Error('That account\'s sign-in folder is missing on the desktop. Check Settings ▸ Accounts.')
+  }
+  return account
+}
+
+/** The line to type for a browser's launch of `command` on `accountId`: the in-app launch's own
+ *  (launchLine), checked first so an unknown or foreign account is refused, never swapped. */
+export function remoteAccountLine(input: { terminalId: string; agent: AccountAgent; accountId: string; shellType: string; command: string }): string {
+  const account = checkRemoteAccount(input.accountId, input.agent)
+  // checkRemoteAccount has just found wiring.paths, which registerAccountsIpc sets together with launchLine.
+  return wiring.launchLine!({ terminalId: input.terminalId, agent: input.agent, shellType: input.shellType, command: input.command, accountId: account.id }).line
+}
 
 /** An account's colour, as the registry keeps it. */
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
@@ -1450,7 +1504,7 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
     return { accountId: loaded.ok && accounts.length > 0 ? launchAccountOf(loaded.doc, accounts, input.accountId).id : null }
   })
 
-  handle(ACCOUNTS_IPC.launchLine, (input): LaunchLineResult => {
+  const launchLineFor = (input: Record<string, unknown>): LaunchLineResult => {
     const terminalId = typeof input.terminalId === 'string' ? input.terminalId : ''
     const agent = ACCOUNT_AGENTS.find((a) => a === input.agent)
     const command = typeof input.command === 'string' ? input.command.trim() : ''
@@ -1496,7 +1550,10 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
     if (agent === 'claude') noteTerminalSession(terminalId, sessionId ?? null)
     noteOwnLine(terminalId, line, now(), agent)
     return { line, accountId: account.id, explicit, ...(sessionId ? { sessionId } : {}) }
-  })
+  }
+  handle(ACCOUNTS_IPC.launchLine, launchLineFor)
+  // A browser's launch on an account (1.66) builds its line through this same function.
+  wiring.launchLine = launchLineFor
 
   // The usage-limit chooser's look at a terminal whose screen changed (§8.1): judged here, next to
   // the buffer, with main's record of the agent started there and of the terminal's account.

@@ -1064,7 +1064,7 @@ guards:
 A browser pairs as a phone does. **Nothing in the wire changes**:
 `PROTOCOL_VERSION` stays 2, the offer stays `"v": 1`, and the frames, the key
 schedule and the golden vectors in §12 are untouched. The browser plays the
-phone's part from §7 and §9. This section covers the two things that differ.
+phone's part from §7 and §9. This section covers what differs.
 
 ### 14.1 The web code
 
@@ -1097,3 +1097,46 @@ whether the device's room is opened: it opens only while browser pairing is on.
 Everything else follows the phone rules: no capability applies until the user
 confirms the safety words (§8) on the desktop, the four capabilities start off,
 and a device unused for 30 days is forgotten.
+
+### 14.3 Launching on an account
+
+A browser can start an agent on one of the desktop's agent accounts (Settings ▸
+Accounts). It adds one request kind and one optional field, both under the
+existing `createTerminal` capability. No new frame, key or capability exists.
+
+**`listAccounts`** takes no fields and answers a bare array, in the order of
+Settings ▸ Accounts:
+
+```json
+[{ "accountId": "acc_0123456789ab", "label": "Work", "agent": "claude" }]
+```
+
+`accountId` is the registry's `acc_` plus 12 lowercase hex, `label` is the name
+shown in Settings (60 characters at most), and `agent` is `claude`, `codex` or
+`gemini`. Nothing else is sent: no email, no profile folder, no path, nothing
+read from a sign-in file. The work account is listed like any other.
+
+**`launchAgent`** takes an optional `accountId`. Without it, the launch is
+exactly what it was (a phone never sends one). With it, the desktop looks the id
+up in its own registry and builds the launch line the in-app account picker
+builds; the client never sends a path or an environment variable. The request is
+refused, with these words, when:
+
+- the id is not an `acc_` id, or the desktop does not hold it: *That account isn't
+  on this computer any more. Pick one from the list again.*
+- it belongs to another agent: *That account is for Claude, not Codex.*
+- its sign-in folder is missing: *That account's sign-in folder is missing on the
+  desktop. Check Settings ▸ Accounts.*
+- the desktop cannot read its accounts list: *Termpolis can't read its accounts
+  list.*
+
+A terminal launched on an account is named `<Agent> (<label>) · <folder>` (for
+example `Claude (Work) · termpolis`), which is also the `name` the
+`launchAgent` answer returns, so the account is visible in `listTerminals`
+without any new field.
+
+**Versioning.** `PROTOCOL_VERSION` does not change (§11): an optional field is
+ignored by a peer that does not know it, and an old desktop refuses an unknown
+request kind through its capability policy, which the browser shows as an
+ordinary refusal. A client that finds `listAccounts` refused should launch
+without an `accountId` only if the person says so.

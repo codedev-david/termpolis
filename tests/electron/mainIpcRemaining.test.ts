@@ -202,6 +202,17 @@ vi.mock('../../src/main/completionService', () => ({
 
 // Real rule table, real settings, real scanner — only the audit SINK is a spy, because "what did
 // we write to the audit log, and did the secret's VALUE appear in it" is exactly what we assert.
+// A browser's launch on an account (1.66): the registry check and the line it types are accountsIpc's own
+// (tested in accountsLaunchLine.test.ts); here they are stood in for to follow what index.ts does with them.
+const ACCOUNT = vi.hoisted(() => ({
+  check: vi.fn(),
+  line: vi.fn((o: { command: string }) => `export CLAUDE_CONFIG_DIR='/p/work' && ${o.command}`),
+  list: vi.fn(() => [{ accountId: 'acc_0123456789ab', label: 'Work', agent: 'claude' }]),
+}))
+vi.mock('../../src/main/accountsIpc', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/main/accountsIpc')>()
+  return { ...actual, checkRemoteAccount: ACCOUNT.check, remoteAccountLine: ACCOUNT.line, remoteAccountList: ACCOUNT.list }
+})
 vi.mock('../../src/main/aiSecurity', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/main/aiSecurity')>()
   return { ...actual, appendAudit: M.appendAudit }
@@ -1359,6 +1370,77 @@ describe('MCP tool handlers', () => {
         await invoke('terminal:kill', { id })
         mcp().runCommand(id, 'claude')
         expect((await sanitizer()).sanitizeAgentCommand).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('the account a browser launches on (1.66)', () => {
+      const WORK = 'acc_0123456789ab'
+      beforeEach(() => {
+        ACCOUNT.check.mockReset()
+        ACCOUNT.line.mockClear()
+        M.writeToTerminal.mockClear()
+      })
+
+      it('is checked before anything opens, and a refusal leaves no terminal behind', async () => {
+        ACCOUNT.check.mockImplementationOnce(() => { throw new Error('That account is for Codex, not Claude.') })
+        mockWebContents.send.mockClear()
+        await expect(phoneTerminal('Claude (Work) · repo', '/repo', { ...PHONE, agentCommand: 'claude', accountId: WORK }))
+          .rejects.toThrow('That account is for Codex, not Claude.')
+        expect(ACCOUNT.check).toHaveBeenCalledWith(WORK, 'claude')
+        expect(mockWebContents.send).not.toHaveBeenCalledWith('mcp:terminal-created', expect.anything())
+        expect(mcp().listTerminals()).toEqual([])
+      })
+
+      it('needs an agent to run on', async () => {
+        for (const agentCommand of [undefined, 'bash']) {
+          await expect(phoneTerminal('x', '/repo', { ...PHONE, ...(agentCommand ? { agentCommand } : {}), accountId: WORK }))
+            .rejects.toThrow('An account needs an agent to run.')
+        }
+        expect(ACCOUNT.check).not.toHaveBeenCalled()
+      })
+
+      it('reaches the renderer with the account, so the terminal is that account\'s', async () => {
+        mockWebContents.send.mockClear()
+        const id = await phoneTerminal('Claude (Work) · repo', '/repo', { ...PHONE, agentCommand: 'claude', accountId: WORK })
+        expect(mockWebContents.send).toHaveBeenCalledWith('mcp:terminal-created', {
+          id, name: 'Claude (Work) · repo', shell: 'powershell', cwd: '/repo', remote: true, agentCommand: 'claude', agentAccountId: WORK,
+        })
+      })
+
+      it('types the in-app launch line for the account instead of the bare agent, once', async () => {
+        const id = await phoneTerminal('Claude (Work) · repo', '/repo', { ...PHONE, agentCommand: 'claude', accountId: WORK })
+        mcp().runCommand(id, 'claude')
+        expect(ACCOUNT.line).toHaveBeenCalledWith({ terminalId: id, agent: 'claude', accountId: WORK, shellType: 'powershell', command: 'claude' })
+        expect(M.writeToTerminal).toHaveBeenLastCalledWith(id, "export CLAUDE_CONFIG_DIR='/p/work' && claude\r")
+        // Spent: a later `claude` is the user's own.
+        mcp().runCommand(id, 'claude')
+        expect(ACCOUNT.line).toHaveBeenCalledTimes(1)
+        expect(M.writeToTerminal).toHaveBeenLastCalledWith(id, 'claude\r')
+      })
+
+      it('leaves any other command, and a launch with no account, as they were', async () => {
+        const other = await phoneTerminal('Claude (Work) · repo', '/repo', { ...PHONE, agentCommand: 'claude', accountId: WORK })
+        mcp().runCommand(other, 'npm test')
+        expect(M.writeToTerminal).toHaveBeenLastCalledWith(other, 'npm test\r')
+        const plain = await phoneTerminal('Claude · repo', '/repo', { ...PHONE, agentCommand: 'claude' })
+        mcp().runCommand(plain, 'claude')
+        expect(ACCOUNT.line).not.toHaveBeenCalled()
+        expect(M.writeToTerminal).toHaveBeenLastCalledWith(plain, 'claude\r')
+      })
+
+      it('forgets the account of a terminal that closed before the agent was typed', async () => {
+        const id = await phoneTerminal('Claude (Work) · repo', '/repo', { ...PHONE, agentCommand: 'claude', accountId: WORK })
+        await invoke('terminal:kill', { id })
+        mcp().runCommand(id, 'claude')
+        expect(ACCOUNT.line).not.toHaveBeenCalled()
+        const closed = await phoneTerminal('Claude (Work) · repo', '/repo', { ...PHONE, agentCommand: 'claude', accountId: WORK })
+        mcp().closeTerminal(closed)
+        mcp().runCommand(closed, 'claude')
+        expect(ACCOUNT.line).not.toHaveBeenCalled()
+      })
+
+      it('answers the accounts list from the registry', () => {
+        expect(mcp().remoteAccounts()).toEqual([{ accountId: WORK, label: 'Work', agent: 'claude' }])
       })
     })
 

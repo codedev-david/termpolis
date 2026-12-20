@@ -41,7 +41,7 @@ vi.mock('../../src/renderer/src/hooks/useAutoCodeIndex', () => ({ startRepoReswe
 import App from '../../src/renderer/src/App'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
 
-type Created = { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string }
+type Created = { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string; agentAccountId?: string }
 
 let emitCreated: ((data: Created) => void) | null = null
 
@@ -113,6 +113,18 @@ describe('App: terminals created over MCP', () => {
     await afterSave()
     const saved = api.saveSession.mock.calls.at(-1)?.[0]
     expect(saved?.terminals.map((x: { id: string }) => x.id)).toEqual(['p1'])
+  })
+
+  it('keeps the account a browser launched an agent on, so the terminal is that account\'s like an in-app launch', async () => {
+    bridge()
+    render(<App />)
+    await settle()
+
+    act(() => emitCreated!({
+      id: 'p3', name: 'Claude (Work) · repo', shell: 'bash', cwd: '/repo', remote: true, agentCommand: 'claude', agentAccountId: 'acc_0123456789ab',
+    }))
+
+    expect(terminal('p3')).toMatchObject({ agentCommand: 'claude', agentAccountId: 'acc_0123456789ab' })
   })
 
   it('adds a phone’s terminal with no agent as a plain terminal', async () => {

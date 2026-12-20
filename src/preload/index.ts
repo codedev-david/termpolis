@@ -770,8 +770,8 @@ contextBridge.exposeInMainWorld('accounts', accounts)
 
 // MCP server events — terminals created/closed by AI agents
 contextBridge.exposeInMainWorld('mcpEvents', {
-  onTerminalCreated: (cb: (data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string }) => void) => {
-    const handler = (_: Electron.IpcRendererEvent, data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string }) => cb(data)
+  onTerminalCreated: (cb: (data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string; agentAccountId?: string }) => void) => {
+    const handler = (_: Electron.IpcRendererEvent, data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string; agentAccountId?: string }) => cb(data)
     ipcRenderer.on('mcp:terminal-created', handler)
     return () => ipcRenderer.removeListener('mcp:terminal-created', handler)
   },

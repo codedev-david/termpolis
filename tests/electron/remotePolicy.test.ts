@@ -47,13 +47,17 @@ describe('remotePolicy', () => {
     expect(requiredCapability({ kind: 'listDirectory' })).toBe('createTerminal')
     expect(requiredCapability({ kind: 'listDirectory', path: '/home/dev' })).toBe('createTerminal')
     expect(requiredCapability({ kind: 'launchAgent', agent: 'claude', cwd: '/repo' })).toBe('createTerminal')
+    expect(requiredCapability({ kind: 'launchAgent', agent: 'claude', cwd: '/repo', accountId: 'acc_0123456789ab' })).toBe('createTerminal')
+    expect(requiredCapability({ kind: 'listAccounts' })).toBe('createTerminal')
 
     const readOnly: Capabilities = { ...NO_CAPABILITIES, read: true }
     expect(isAllowed({ kind: 'listDirectory' }, readOnly)).toBe(false)
+    expect(isAllowed({ kind: 'listAccounts' }, readOnly)).toBe(false)
     expect(isAllowed({ kind: 'launchAgent', agent: 'codex', cwd: '/repo' }, readOnly)).toBe(false)
 
     const canCreate: Capabilities = { ...NO_CAPABILITIES, createTerminal: true }
     expect(isAllowed({ kind: 'listDirectory' }, canCreate)).toBe(true)
+    expect(isAllowed({ kind: 'listAccounts' }, canCreate)).toBe(true)
     expect(isAllowed({ kind: 'launchAgent', agent: 'gemini', cwd: '/repo' }, canCreate)).toBe(true)
   })
 

@@ -116,6 +116,15 @@ export interface LaunchedAgent {
   name: string
 }
 
+/** One agent account a browser may launch under (1.66): the desktop's own registry id, the name
+ *  the user gave it and the agent it is for. Nothing else crosses the wire -- no email, no profile
+ *  folder, no path -- and `launchAgent` takes the id back and resolves the profile on the desktop. */
+export interface RemoteAccount {
+  accountId: string
+  label: string
+  agent: RemoteAgent
+}
+
 /** Requests a remote device may send. */
 export type RemoteRequest =
   // Needs no grant, and deliberately has no case in `requiredCapability`: it is
@@ -154,7 +163,14 @@ export type RemoteRequest =
   // a folder the desktop offered; the dispatcher does not re-derive it, so it is
   // validated as a non-empty string that is not a network or device path, and
   // trusted only as far as `create_terminal` itself trusts a cwd.
-  | { kind: 'launchAgent'; agent: RemoteAgent; cwd: string }
+  //
+  // `accountId` (1.66, optional) names the agent account to run it under: a registry id from
+  // `listAccounts`, never a path. Absent is today's launch on the default account. An unknown id,
+  // one of another agent, or one whose profile folder is gone is refused before a terminal opens.
+  | { kind: 'launchAgent'; agent: RemoteAgent; cwd: string; accountId?: string }
+  // The accounts `launchAgent` may be given, labels only (RemoteAccount). Rides `createTerminal`
+  // like the folder picker, since it exists only to feed `launchAgent`.
+  | { kind: 'listAccounts' }
 
 /** One terminal's output as it crosses the wire.
  *

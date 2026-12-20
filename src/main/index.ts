@@ -691,6 +691,9 @@ const remoteTerminals = createRemoteTerminals()
 // with the swarm's --dangerously-skip-permissions or `-a never`.
 const phoneTerminals = new Set<string>()
 const phoneLaunches = new Map<string, string>()
+/** The account a browser picked for the agent it launched in each terminal (1.66): its registry id and the
+ *  shell it is typed into, until the launch line is typed. Main resolves the id; the browser sent no path. */
+const phoneAccounts = new Map<string, { accountId: string; shellType: string }>()
 
 /** What the user called a terminal, or '' when nothing is on record.
  *
@@ -752,6 +755,7 @@ import {
 import { LEAN_RULE } from '../shared/leanText'
 import {
   accountSettingsEnv, codexHomeFor, connectedProfileTargets, endAccountSignIns, forgetTerminalAccount, isTerminalAccountConnected,
+  checkRemoteAccount, remoteAccountLine, remoteAccountList,
   firstPromptTerminal, noteSwarmWorker, noteTypedInput, noteWorkerCommand, noteWorkerInput, registerAccountsIpc, resolveAccountTarget, resolveLaunchTarget, withLimitChooser, workerStopCarried,
 } from './accountsIpc'
 import { relaunchLockReason, locks as relaunchLocks } from './accountSwitch'
@@ -1301,6 +1305,7 @@ ipcMain.handle('terminal:kill', async (_, { id }) => {
     remoteTerminals.remove(id)
     phoneTerminals.delete(id)
     phoneLaunches.delete(id)
+    phoneAccounts.delete(id)
     forgetTerminalAccount(id)
     forgetTerminal(id)
     try { detachWatchers(id) } catch {}
@@ -4313,6 +4318,13 @@ async function semanticPoolOptions(
         if (mcpCreatedTerminals.size >= MAX_MCP_TERMINALS) {
           throw new Error(`Agent terminal limit reached (${MAX_MCP_TERMINALS}). Close existing agent terminals before creating more.`)
         }
+        // A browser's choice of account is checked before anything opens: an unknown id, one of another
+        // agent, or a profile folder that is gone is refused here, with no terminal left behind.
+        if (remote?.accountId !== undefined) {
+          const agent = remote.agentCommand
+          if (agent !== 'claude' && agent !== 'codex' && agent !== 'agy') throw new Error('An account needs an agent to run.')
+          checkRemoteAccount(remote.accountId, agent)
+        }
         const id = uuidv4()
         const resolvedCwd = cwd || homedir()
         const shells = await detectAvailableShells()
@@ -4348,15 +4360,17 @@ async function semanticPoolOptions(
           remoteTerminals.add({ id, name, shellType, cwd: resolvedCwd })
           phoneTerminals.add(id)
           if (remote.agentCommand) phoneLaunches.set(id, remote.agentCommand)
+          if (remote.accountId) phoneAccounts.set(id, { accountId: remote.accountId, shellType })
         }
         // Notify renderer to add the terminal to the store. A phone's terminal goes in the
         // sidebar as the user's own; an agent's becomes a hidden swarm worker.
         mainWindow?.webContents.send('mcp:terminal-created', {
           id, name, shell: shellType, cwd: resolvedCwd,
-          ...(remote ? { remote: true, ...(remote.agentCommand ? { agentCommand: remote.agentCommand } : {}) } : {}),
+          ...(remote ? { remote: true, ...(remote.agentCommand ? { agentCommand: remote.agentCommand } : {}), ...(remote.accountId ? { agentAccountId: remote.accountId } : {}) } : {}),
         })
         return id
       },
+      remoteAccounts: () => remoteAccountList(),
       runCommand: (terminalId, command) => {
         // Enforce correct agent commands on swarm terminals. A phone's terminal is not a
         // swarm worker: its agent gets the swarm's flags only when the desktop user allowed
@@ -4365,8 +4379,15 @@ async function semanticPoolOptions(
         if (phoneTerminals.has(terminalId)) {
           const launch = phoneLaunches.get(terminalId)
           phoneLaunches.delete(terminalId)
+          const account = phoneAccounts.get(terminalId)
+          phoneAccounts.delete(terminalId)
           if (launch === command && isAgentBinary(command) && loadRemoteSettings(app.getPath('userData')).unattendedAgents) {
             safeCommand = sanitizeAgentCommand(command)
+          }
+          // The launch a browser asked for on an account types the in-app launch's own line for it
+          // (the profile variable and then the agent), never the bare binary.
+          if (account && launch === command && (command === 'claude' || command === 'codex' || command === 'agy')) {
+            safeCommand = remoteAccountLine({ terminalId, agent: command, accountId: account.accountId, shellType: account.shellType, command: safeCommand })
           }
         } else if (mcpCreatedTerminals.has(terminalId)) {
           safeCommand = sanitizeAgentCommand(command)
@@ -4429,6 +4450,7 @@ async function semanticPoolOptions(
         remoteTerminals.remove(terminalId)
         phoneTerminals.delete(terminalId)
         phoneLaunches.delete(terminalId)
+        phoneAccounts.delete(terminalId)
         mainWindow?.webContents.send('mcp:terminal-closed', terminalId)
       },
       // PHONE1645: the phone typed here, so the window's automatic fresh session waits for the user to be away.

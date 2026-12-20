@@ -1231,6 +1231,59 @@ describe('MCP HTTP server', () => {
     expect(handlers.createTerminal).toHaveBeenCalledWith('W', 'bash', '/repo')
   })
 
+  it('tools/call create_terminal from a paired phone passes the account id on, and only a text one', async () => {
+    await jsonRpcRequest(port, token, {
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'create_terminal', arguments: { name: 'C', cwd: '/repo', agentCommand: 'claude', accountId: 'acc_0123456789ab' } },
+      id: 514,
+    }, PHONE_HEADER)
+    expect(handlers.createTerminal).toHaveBeenLastCalledWith('C', 'bash', '/repo', {
+      device: '0123456789abcdef', agentCommand: 'claude', accountId: 'acc_0123456789ab',
+    })
+    await jsonRpcRequest(port, token, {
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'create_terminal', arguments: { name: 'C', cwd: '/repo', agentCommand: 'claude', accountId: { path: 'C:\\x' } } },
+      id: 515,
+    }, PHONE_HEADER)
+    expect(handlers.createTerminal).toHaveBeenLastCalledWith('C', 'bash', '/repo', { device: '0123456789abcdef', agentCommand: 'claude' })
+  })
+
+  it('tools/call create_terminal ignores an account id from a caller that is not a phone', async () => {
+    await jsonRpcRequest(port, token, {
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'create_terminal', arguments: { name: 'W', cwd: '/repo', accountId: 'acc_0123456789ab' } },
+      id: 516,
+    })
+    expect(handlers.createTerminal).toHaveBeenLastCalledWith('W', 'bash', '/repo')
+  })
+
+  it('tools/call remote_accounts answers a paired phone with what main lists, and an agent nothing', async () => {
+    const accounts = [{ accountId: 'acc_0123456789ab', label: 'Work', agent: 'claude' }]
+    handlers.remoteAccounts = vi.fn(() => accounts)
+    const asPhone = await jsonRpcRequest(port, token, {
+      jsonrpc: '2.0', method: 'tools/call', params: { name: 'remote_accounts', arguments: {} }, id: 517,
+    }, PHONE_HEADER)
+    expect(JSON.parse(JSON.parse(asPhone.body).result.content[0].text)).toEqual(accounts)
+    const asAgent = await jsonRpcRequest(port, token, {
+      jsonrpc: '2.0', method: 'tools/call', params: { name: 'remote_accounts', arguments: {} }, id: 518,
+    })
+    expect(JSON.parse(asAgent.body).result.isError).toBe(true)
+    expect(handlers.remoteAccounts).toHaveBeenCalledTimes(1)
+  })
+
+  it('tools/call remote_accounts answers none when main has no accounts list, and is not an advertised tool', async () => {
+    delete handlers.remoteAccounts
+    const res = await jsonRpcRequest(port, token, {
+      jsonrpc: '2.0', method: 'tools/call', params: { name: 'remote_accounts', arguments: {} }, id: 519,
+    }, PHONE_HEADER)
+    expect(JSON.parse(JSON.parse(res.body).result.content[0].text)).toEqual([])
+    const list = await jsonRpcRequest(port, token, { jsonrpc: '2.0', method: 'tools/list', id: 520 })
+    expect(JSON.stringify(JSON.parse(list.body).result.tools)).not.toContain('remote_accounts')
+  })
+
   it('tools/call read_output uses default 50 lines when omitted', async () => {
     const res = await jsonRpcRequest(port, token, {
       jsonrpc: '2.0',

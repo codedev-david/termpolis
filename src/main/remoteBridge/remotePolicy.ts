@@ -48,6 +48,7 @@ export function requiredCapability(request: RemoteRequest): keyof Capabilities |
     // grant.
     case 'listDirectory':
     case 'launchAgent':
+    case 'listAccounts':
       return 'createTerminal'
     default:
       // Fail closed. This input arrives over the network from a device that may be
