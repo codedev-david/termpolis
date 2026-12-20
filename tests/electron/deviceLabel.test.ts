@@ -29,6 +29,21 @@ describe('sanitizeDeviceLabel', () => {
     expect(sanitizeDeviceLabel(`a${DEL}b`)).toBe('ab')
   })
 
+  it('drops the C1 controls, which a terminal may read as escape introducers', () => {
+    const c1 = Array.from({ length: 0x21 }, (_, i) => String.fromCharCode(0x7f + i)).join('')
+    expect(sanitizeDeviceLabel(`a${c1}b`)).toBe('ab')
+    // The first character past C1 is a printable no-break space and stays.
+    expect(sanitizeDeviceLabel('a\u00a0b')).toBe('a\u00a0b')
+  })
+
+  it('drops the characters that change which way text runs, and keeps an emoji joiner', () => {
+    const bidi = ['\u200e', '\u200f', '\u061c', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069']
+    expect(sanitizeDeviceLabel(`a${bidi.join('')}b`)).toBe('ab')
+    expect(sanitizeDeviceLabel('\u202eenohPi')).toBe('enohPi')
+    // U+200D joins the parts of one emoji; removing it would split a family into four people.
+    expect(sanitizeDeviceLabel('\u{1F468}\u200d\u{1F469}')).toBe('\u{1F468}\u200d\u{1F469}')
+  })
+
   it('keeps the space that ends the control range', () => {
     // 0x20 is the first printable character. An off-by-one here would collapse
     // every multi-word label into one word.

@@ -1,7 +1,7 @@
 export type Route = 'exempt' | 'array' | 'object'
 
 export const EXEMPT_TOOLS: readonly string[] = [
-  'list_terminals', 'create_terminal', 'run_command', 'close_terminal', 'write_to_terminal',
+  'list_terminals', 'remote_accounts', 'create_terminal', 'run_command', 'close_terminal', 'write_to_terminal',
   'retrieve_full',
   // `termpolis-cli exec` JSON.parses this result. A compacted one swaps the long output for a
   // retrieve_full token and is no longer JSON.

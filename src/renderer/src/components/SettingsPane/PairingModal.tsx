@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import { buildQrPath } from '../../lib/qrPath'
 import type { RemotePairingView } from '../../types'
+import { WEB_REMOTE_ONLY_ADDRESS, WEB_REMOTE_URL } from '../../../../shared/webRemote'
 
 export interface PairedResult {
   /** Absent only in tests that predate the confirm step. Without it the modal
    *  cannot confirm, so it shows the words and leaves that to the device row. */
   deviceId?: string
   label: string
+  /** Browser only: what the browser called itself in its hello, apart from `label`,
+   *  which may be the name the user typed. Absent when it said nothing usable. */
+  claimedLabel?: string
   phrase: string
+  /** Browser only: how many seconds before the pairing the code was made. */
+  codeAgeSeconds?: number
 }
 
 /** Where the desktop half of pairing stands (1.60). A phone is paired with no
@@ -29,6 +35,9 @@ export interface PairingModalProps {
   /** The words differ: the phone is removed. */
   onReject?(deviceId: string): void
   confirmState?: ConfirmState
+  /** The dialog is for a browser: a code to paste rather than a QR to scan, and
+   *  "browser" wherever the phone's would say "phone". */
+  browser?: boolean
   onClose(): void
 }
 
@@ -39,6 +48,17 @@ const QUIET = 4
 function secondsLeft(expiresAt: number, now: number): number {
   return Math.max(0, Math.ceil((expiresAt - now) / 1000))
 }
+
+/** "12 seconds ago", "2 minutes ago". Whole units, because the point is to tell a
+ *  code made a moment ago from one that has been lying around. */
+function formatAge(seconds: number): string {
+  if (seconds < 60) return `${seconds} second${seconds === 1 ? '' : 's'} ago`
+  const minutes = Math.floor(seconds / 60)
+  return `${minutes} minute${minutes === 1 ? '' : 's'} ago`
+}
+
+/** The most of a browser's own name the dialog shows. The browser chose it. */
+const CLAIMED_NAME_MAX = 80
 
 function formatCountdown(seconds: number): string {
   const m = Math.floor(seconds / 60)
@@ -62,10 +82,12 @@ export function PairingModal({
   onConfirm,
   onReject,
   confirmState = 'waiting',
+  browser = false,
   onClose,
 }: PairingModalProps): JSX.Element {
   const [now, setNow] = useState(() => Date.now())
   const [copied, setCopied] = useState(false)
+  const [copiedAddress, setCopiedAddress] = useState(false)
 
   useEffect(() => {
     // Only while a live offer is on screen: nothing else here is time-dependent,
@@ -76,7 +98,9 @@ export function PairingModal({
     return () => clearInterval(id)
   }, [pairing, paired])
 
-  const qr = useMemo(() => (pairing ? buildQrPath(pairing.qrPayload) : null), [pairing])
+  // A browser's offer has no QR: its code is text only.
+  const qr = useMemo(() => (pairing && !browser ? buildQrPath(pairing.qrPayload) : null), [pairing, browser])
+  const noun = browser ? 'browser' : 'phone'
 
   const remaining = pairing ? secondsLeft(pairing.expiresAt, now) : 0
   // Narrowed rather than a boolean flag, so the branches below can read the
@@ -96,6 +120,15 @@ export function PairingModal({
     }
   }
 
+  const copyAddress = async (text: string): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedAddress(true)
+    } catch {
+      setCopiedAddress(false)
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 animate-fadeIn"
@@ -103,7 +136,17 @@ export function PairingModal({
     >
       <div className="bg-[#252526] rounded-lg shadow-xl border border-[#3c3c3c] w-[420px] max-h-[88vh] overflow-y-auto">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#3c3c3c]">
-          <h2 className="text-sm font-semibold flex items-center gap-2 text-[#e0e0e0]">Pair a phone</h2>
+          <h2 className="text-sm font-semibold flex items-center gap-2 text-[#e0e0e0]">
+            Pair a {noun}
+            {browser && (
+              <span
+                data-testid="pairing-beta"
+                className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded border border-[#4a4a4a] text-[#9ca3af] font-normal"
+              >
+                Beta
+              </span>
+            )}
+          </h2>
           <button
             onClick={onClose}
             aria-label="Close"
@@ -120,8 +163,37 @@ export function PairingModal({
               <p className="text-sm text-[#7ee2a3]">
                 {paired.label} is paired.
               </p>
+              {browser && (
+                <div
+                  data-testid="pairing-claimed"
+                  className="text-xs text-[#9ca3af] border border-[#3c3c3c] rounded px-3 py-2 flex flex-col gap-1"
+                >
+                  <span>
+                    {paired.claimedLabel ? (
+                      <>
+                        The browser calls itself{' '}
+                        <bdi data-testid="pairing-claimed-name" className="text-[#e0e0e0]">
+                          {paired.claimedLabel.length > CLAIMED_NAME_MAX
+                            ? `${paired.claimedLabel.slice(0, CLAIMED_NAME_MAX)}…`
+                            : paired.claimedLabel}
+                        </bdi>{' '}
+                        (as reported by the browser, so it proves nothing).
+                      </>
+                    ) : (
+                      <span data-testid="pairing-claimed-name">
+                        The browser did not say what it is.
+                      </span>
+                    )}
+                  </span>
+                  {paired.codeAgeSeconds !== undefined && (
+                    <span data-testid="pairing-code-age">
+                      This code was made {formatAge(paired.codeAgeSeconds)}.
+                    </span>
+                  )}
+                </div>
+              )}
               <p className="text-xs text-[#9ca3af]">
-                Compare these words with the ones on your phone. If they match, nobody is sitting in the
+                Compare these words with the ones on your {noun}. If they match, nobody is sitting in the
                 middle of the connection. If they do not, revoke the device and pair again.
               </p>
               <div
@@ -133,7 +205,7 @@ export function PairingModal({
               {paired.deviceId && confirmState === 'waiting' && (
                 <div className="flex flex-col gap-2" data-testid="pairing-confirm">
                   <p className="text-xs text-[#e5c07b]">
-                    The phone can do nothing until you confirm the words match.
+                    The {noun} can do nothing until you confirm the words match.
                   </p>
                   <div className="flex gap-2">
                     <button
@@ -155,14 +227,60 @@ export function PairingModal({
               )}
               {confirmState === 'confirmed' && (
                 <p data-testid="pairing-confirmed" className="text-xs text-[#7ee2a3]">
-                  Confirmed. The phone can now do what you allowed.
+                  Confirmed. The {noun} can now do what you allowed.
                 </p>
               )}
               {confirmState === 'rejected' && (
                 <p data-testid="pairing-rejected" className="text-xs text-[#f28b82]">
-                  The phone was removed. Pair again and compare the new words.
+                  The {noun} was removed. Pair again and compare the new words.
                 </p>
               )}
+            </div>
+          ) : live && browser ? (
+            <div className="flex flex-col gap-3" data-testid="pairing-browser">
+              <p className="text-xs text-[#9ca3af]">
+                Open Termpolis Remote in your browser and paste this code. It works once, and only while
+                the countdown is running.
+              </p>
+              <div
+                data-testid="pairing-web-address"
+                className="flex flex-col gap-1 border border-[#3c3c3c] rounded px-3 py-2"
+              >
+                <div className="flex gap-2 items-center">
+                  <span
+                    data-testid="pairing-web-address-value"
+                    className="flex-1 font-mono text-sm text-[#e0e0e0] select-all"
+                  >
+                    {WEB_REMOTE_URL}
+                  </span>
+                  <button
+                    data-testid="pairing-copy-address"
+                    onClick={() => void copyAddress(WEB_REMOTE_URL)}
+                    className="px-2 py-1 text-xs rounded bg-[#3c3c3c] hover:bg-[#4a4a4a] text-[#e0e0e0] whitespace-nowrap"
+                  >
+                    {copiedAddress ? 'Copied' : 'Copy address'}
+                  </button>
+                </div>
+                <span className="text-xs text-[#e5c07b]">{WEB_REMOTE_ONLY_ADDRESS}</span>
+              </div>
+              <div data-testid="pairing-countdown" className="text-xs text-[#9ca3af]">
+                Expires in {formatCountdown(remaining)}
+              </div>
+              <div className="flex gap-2 items-start">
+                <div
+                  data-testid="pairing-text-value"
+                  className="flex-1 font-mono text-[10px] leading-tight break-all text-[#d4d4d4] bg-[#1e1e1e] border border-[#3c3c3c] rounded px-2 py-1 select-all max-h-24 overflow-y-auto"
+                >
+                  {live.webCode ?? ''}
+                </div>
+                <button
+                  data-testid="pairing-copy"
+                  onClick={() => void copyPairingText(live.webCode ?? '')}
+                  className="px-2 py-1 text-xs rounded bg-[#3c3c3c] hover:bg-[#4a4a4a] text-[#e0e0e0] whitespace-nowrap"
+                >
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
             </div>
           ) : live && qr ? (
             <div className="flex flex-col items-center gap-3">
@@ -243,7 +361,8 @@ export function PairingModal({
             <div className="flex flex-col gap-2" data-testid="pairing-expired">
               <p className="text-sm text-[#e5c07b]">This pairing code has expired.</p>
               <p className="text-xs text-[#9ca3af]">
-                Close this and choose Pair a device again to get a fresh one.
+                Close this and choose Pair a {browser ? 'browser' : 'device'} again to get a
+                fresh one.
               </p>
             </div>
           )}
@@ -255,7 +374,7 @@ export function PairingModal({
             data-testid="pairing-dismiss"
             className="px-4 py-1.5 text-sm rounded bg-[#0078d4] hover:bg-[#106ebe] text-white"
           >
-            {paired ? 'Done' : 'Close'}
+            {paired ? 'Done' : live && browser ? 'Cancel' : 'Close'}
           </button>
         </div>
       </div>

@@ -282,6 +282,18 @@ describe('remote bridge host', () => {
     })
   })
 
+  it('passes on what the browser called itself, apart from the device label', () => {
+    saveRemoteSettings(dir, { enabled: true })
+    harness.host.start()
+    harness.fromBridge({ kind: 'paired', device: pairedDevice(), claimedLabel: 'Firefox on Linux' })
+    expect(harness.events).toContainEqual({
+      kind: 'paired',
+      deviceId: 'dev1',
+      label: 'Pixel 9 Pro',
+      claimedLabel: 'Firefox on Linux',
+    })
+  })
+
   it('names the device that attached and detached', () => {
     saveRemoteSettings(dir, { enabled: true })
     harness.host.start()
@@ -1166,5 +1178,86 @@ describe('keys saved in the clear', () => {
     // And they are read once: a file sealed since is not looked at again unasked.
     writeSecret(remoteIdentityPath(dir), 'ab'.repeat(32))
     expect(harness.host.linkedPort().keys().keysUnencrypted).toBe(false)
+  })
+})
+
+describe('browser pairing (1.66)', () => {
+  it('is off until switched on, and the switch is saved', () => {
+    expect(harness.host.status().allowBrowserPairing).toBe(false)
+    harness.host.setAllowBrowser(true)
+    expect(harness.host.status().allowBrowserPairing).toBe(true)
+    expect(loadRemoteSettings(dir).allowBrowser).toBe(true)
+    expect(harness.statuses.at(-1)?.allowBrowserPairing).toBe(true)
+    harness.host.setAllowBrowser(false)
+    expect(loadRemoteSettings(dir).allowBrowser).toBe(false)
+  })
+
+  it('tells the bridge at init, and replaces a running bridge when the switch changes', () => {
+    saveRemoteSettings(dir, { enabled: true })
+    harness.host.start()
+    expect(harness.started).toHaveLength(1)
+    expect(harness.started[0].init.web).toBe(false)
+    harness.host.setAllowBrowser(true)
+    expect(harness.started).toHaveLength(2)
+    expect(harness.started[1].init.web).toBe(true)
+    // The same value again is not a reason to drop every live session.
+    harness.host.setAllowBrowser(true)
+    expect(harness.started).toHaveLength(2)
+    harness.host.setAllowBrowser(false)
+    expect(harness.started).toHaveLength(3)
+    expect(harness.started[2].init.web).toBe(false)
+  })
+
+  it('starts nothing for the switch alone while Remote is off', () => {
+    harness.host.start()
+    harness.host.setAllowBrowser(true)
+    expect(harness.started).toEqual([])
+  })
+
+  it('withdraws a browser code on screen when the switch goes off', () => {
+    saveRemoteSettings(dir, { enabled: true, allowBrowser: true })
+    harness.host.start()
+    harness.host.beginPairing('', undefined, true)
+    harness.fromBridge({ kind: 'pairingCode', qrPayload: 'qr', expiresAt: 9e15, webCode: 'termpolis-web:abc' })
+    expect(harness.host.status().pairing).not.toBeNull()
+    harness.host.setAllowBrowser(false)
+    expect(harness.host.status().pairing).toBeNull()
+  })
+
+  it('asks the bridge for a browser offer only when told to', () => {
+    saveRemoteSettings(dir, { enabled: true, allowBrowser: true })
+    harness.host.start()
+    harness.host.beginPairing('Desk', undefined, true)
+    harness.host.beginPairing('Pixel', undefined, false)
+    harness.host.beginPairing('Pixel')
+    expect(harness.posted.filter((m) => m.kind === 'beginPairing')).toEqual([
+      { kind: 'beginPairing', label: 'Desk', web: true },
+      { kind: 'beginPairing', label: 'Pixel' },
+      { kind: 'beginPairing', label: 'Pixel' },
+    ])
+  })
+
+  it('shows the code and no QR for a browser offer, and the QR for a phone offer', () => {
+    saveRemoteSettings(dir, { enabled: true, allowBrowser: true })
+    harness.host.start()
+    harness.host.beginPairing('', undefined, true)
+    harness.fromBridge({ kind: 'pairingCode', qrPayload: '{"v":1}', expiresAt: 9e15, webCode: 'termpolis-web:abc' })
+    expect(harness.host.status().pairing).toEqual({ qrPayload: '', expiresAt: 9e15, webCode: 'termpolis-web:abc' })
+    harness.host.beginPairing('Pixel')
+    harness.fromBridge({ kind: 'pairingCode', qrPayload: '{"v":1}', expiresAt: 9e15 })
+    expect(harness.host.status().pairing).toEqual({ qrPayload: '{"v":1}', expiresAt: 9e15 })
+  })
+
+  it('lists a browser as a browser and a phone as a phone', () => {
+    saveRemoteSettings(dir, { enabled: true })
+    harness.host.start()
+    harness.fromBridge({
+      kind: 'devicesChanged',
+      devices: [pairedDevice(), pairedDevice({ id: 'web1', label: 'Chrome on Windows', platform: 'web' })],
+    })
+    expect(harness.host.status().devices.map((d) => [d.id, d.platform])).toEqual([
+      ['dev1', 'phone'],
+      ['web1', 'web'],
+    ])
   })
 })

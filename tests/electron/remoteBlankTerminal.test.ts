@@ -15,7 +15,6 @@ import {
   type HostToBridge,
   type PairedDevice,
   type RemoteEnvelope,
-  type RemoteRequest,
 } from '../../src/main/remoteBridge/protocol'
 import type { RelayState, SessionRelayDeps } from '../../src/main/remoteBridge/relayClient'
 import { saveRemoteDevices } from '../../src/main/remoteDeviceStore'
@@ -31,7 +30,8 @@ import {
 } from '../../src/main/terminalOutputBuffer'
 import { RemoteSession, type StatusUpdate } from '../../mobile/src/net/remoteSession'
 import { utf8Decode, utf8Encode } from '../../mobile/src/wire/bytes'
-import type { OutputChunk } from '../../mobile/src/wire/protocol'
+// The phone's own request type: this test speaks as the phone, and the desktop's adds kinds a phone has no part in.
+import type { OutputChunk, RemoteRequest } from '../../mobile/src/wire/protocol'
 
 // "When I click into a terminal it does not show the output or what the agent
 // is working on until I type any kind of message."

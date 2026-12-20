@@ -18,6 +18,7 @@ const device = (over: Record<string, unknown> = {}) => ({
   lastSeenAt: Date.now() - 5_000,
   attached: false,
   confirmed: true,
+  platform: 'phone',
   ...over,
 })
 
@@ -31,6 +32,7 @@ const statusView = (over: Record<string, unknown> = {}): RemoteStatusView =>
     relayInsecure: false,
     relayReplaced: null,
     unattendedAgents: false,
+    allowBrowserPairing: false,
     publicKey: 'a'.repeat(64),
     pairing: null,
     devices: [],
@@ -61,6 +63,7 @@ beforeEach(() => {
     verificationPhrase: vi.fn().mockResolvedValue(ok({ deviceId: 'dev-1', phrase: 'anchor basil cobra delta' })),
     confirmDevice: vi.fn().mockResolvedValue(ok(statusView({ devices: [device()] }))),
     setUnattendedAgents: vi.fn().mockResolvedValue(ok(statusView({ unattendedAgents: true }))),
+    setAllowBrowser: vi.fn().mockResolvedValue(ok(statusView({ enabled: true, allowBrowserPairing: true }))),
     onStatus: vi.fn((cb: (s: RemoteStatusView) => void) => {
       pushStatus = cb
       return offStatus
@@ -771,5 +774,203 @@ describe('RemoteSettings: the keys', () => {
     fireEvent.click(screen.getByTestId('remote-keys-encrypt'))
     await waitFor(() => expect(api.encryptKeys).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByTestId('remote-keys-warning')).toBeNull())
+  })
+})
+
+describe('RemoteSettings browsers', () => {
+  const none = { read: false, createTerminal: false, writeToTerminal: false, closeTerminal: false }
+  const browserOffer = { qrPayload: '', expiresAt: Date.now() + 180_000, webCode: 'termpolis-web:' + 'Q'.repeat(200) }
+  const on = (over: Record<string, unknown> = {}): RemoteStatusView =>
+    statusView({ enabled: true, running: true, allowBrowserPairing: true, ...over })
+
+  it('is off by default, says what it is for, and offers no browser button', async () => {
+    await mount()
+    expect((screen.getByTestId('remote-browser-toggle') as HTMLInputElement).checked).toBe(false)
+    expect(screen.getByTestId('remote-browser').textContent).toContain(
+      'Use a browser on another computer to reach this one. Only turn this on if you will use it.',
+    )
+    expect(screen.getByTestId('remote-browser').textContent).toContain('Browsers expire after 30 days unused.')
+    expect(screen.queryByTestId('remote-pair-browser-button')).toBeNull()
+    expect(screen.getByTestId('remote-pair-capabilities').textContent).toContain('What this phone will be allowed to do')
+  })
+
+  it('is labelled Beta, with one plain line of help, and stays off', async () => {
+    await mount()
+    expect(screen.getByTestId('remote-browser-beta').textContent).toBe('Beta')
+    expect(screen.getByTestId('remote-browser-beta-note').textContent).toBe(
+      'Beta: free while we test it. Only you can pair a browser to your computer.',
+    )
+    expect((screen.getByTestId('remote-browser-toggle') as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('cannot be switched on while Remote itself is off, and says why', async () => {
+    await mount()
+    expect((screen.getByTestId('remote-browser-toggle') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.getByTestId('remote-browser-needs-remote')).toBeTruthy()
+  })
+
+  it('switches on and adopts the status that comes back', async () => {
+    api.status.mockResolvedValue(ok(statusView({ enabled: true, running: true })))
+    await mount()
+    expect((screen.getByTestId('remote-browser-toggle') as HTMLInputElement).disabled).toBe(false)
+    expect(screen.queryByTestId('remote-browser-needs-remote')).toBeNull()
+    fireEvent.click(screen.getByTestId('remote-browser-toggle'))
+    await waitFor(() => expect(api.setAllowBrowser).toHaveBeenCalledWith(true))
+    expect(await screen.findByTestId('remote-pair-browser-button')).toBeTruthy()
+    // The phone's group still speaks of phones only; a browser has its own, below it.
+    expect(screen.getByTestId('remote-pair-capabilities').textContent).toContain('What this phone will be allowed to do')
+    expect(screen.getByTestId('remote-pair-capabilities').textContent).not.toContain('browser')
+    expect(screen.getByTestId('remote-browser-capabilities').textContent).toContain('Nothing, unless you tick it here')
+  })
+
+  it('switches off again', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    api.setAllowBrowser.mockResolvedValue(ok(statusView({ enabled: true, running: true })))
+    await mount()
+    fireEvent.click(screen.getByTestId('remote-browser-toggle'))
+    await waitFor(() => expect(api.setAllowBrowser).toHaveBeenCalledWith(false))
+    await waitFor(() => expect(screen.queryByTestId('remote-pair-browser-button')).toBeNull())
+  })
+
+  it('pairs a browser: asks for a browser code and shows it as text', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    api.beginPairing.mockResolvedValue(ok(on({ pairing: browserOffer })))
+    await mount()
+    fireEvent.change(screen.getByTestId('remote-pair-label'), { target: { value: 'Desk' } })
+    fireEvent.click(screen.getByTestId('remote-pair-browser-button'))
+    await waitFor(() => expect(api.beginPairing).toHaveBeenCalledWith('Desk', none, true))
+    expect(await screen.findByTestId('pairing-browser')).toBeTruthy()
+    expect(screen.getByTestId('pairing-text-value').textContent).toBe(browserOffer.webCode)
+    expect(screen.queryByTestId('pairing-qr')).toBeNull()
+  })
+
+  it('keeps a browser grant of its own: all off, never the phone ticks', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    api.beginPairing.mockResolvedValue(ok(on({ pairing: browserOffer })))
+    await mount()
+    for (const key of ['read', 'createTerminal', 'writeToTerminal', 'closeTerminal']) {
+      expect((screen.getByTestId(`remote-browser-cap-${key}`) as HTMLInputElement).checked).toBe(false)
+    }
+    // Ticking the phone's boxes does not tick the browser's.
+    fireEvent.click(screen.getByTestId('remote-pair-cap-read'))
+    fireEvent.click(screen.getByTestId('remote-pair-cap-writeToTerminal'))
+    expect((screen.getByTestId('remote-browser-cap-read') as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(screen.getByTestId('remote-pair-browser-button'))
+    await waitFor(() => expect(api.beginPairing).toHaveBeenCalledWith('', none, true))
+    // And the phone's choice is untouched by the browser pairing.
+    expect((screen.getByTestId('remote-pair-cap-read') as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByTestId('remote-pair-cap-writeToTerminal') as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('sends what was ticked for the browser, then starts again at nothing', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    api.beginPairing.mockResolvedValue(ok(on({ pairing: browserOffer })))
+    await mount()
+    fireEvent.click(screen.getByTestId('remote-browser-cap-read'))
+    fireEvent.click(screen.getByTestId('remote-browser-cap-closeTerminal'))
+    fireEvent.click(screen.getByTestId('remote-pair-browser-button'))
+    await waitFor(() =>
+      expect(api.beginPairing).toHaveBeenCalledWith('', { ...none, read: true, closeTerminal: true }, true),
+    )
+    await screen.findByTestId('pairing-browser')
+    expect((screen.getByTestId('remote-browser-cap-read') as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByTestId('remote-browser-cap-closeTerminal') as HTMLInputElement).checked).toBe(false)
+    // The phone's choice never carried into it, and the browser's never carries out.
+    fireEvent.click(screen.getByTestId('pairing-dismiss'))
+    fireEvent.click(screen.getByTestId('remote-pair-button'))
+    await waitFor(() => expect(api.beginPairing).toHaveBeenLastCalledWith('', none))
+  })
+
+  it('offers no browser tick boxes while browser pairing is off', async () => {
+    await mount()
+    expect(screen.queryByTestId('remote-browser-capabilities')).toBeNull()
+  })
+
+  it('shows the real address, and what the browser called itself and how old the code is, at the words', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    api.beginPairing.mockResolvedValue(ok(on({ pairing: { ...browserOffer, expiresAt: Date.now() + 150_000 } })))
+    await mount()
+    fireEvent.click(screen.getByTestId('remote-pair-browser-button'))
+    await screen.findByTestId('pairing-browser')
+    expect(screen.getByTestId('pairing-web-address-value').textContent).toBe('https://remote.termpolis.com')
+    act(() => pushEvent({ kind: 'paired', deviceId: 'dev-1', label: 'Desk', claimedLabel: 'Chrome on Windows' }))
+    await screen.findByTestId('pairing-paired')
+    expect(screen.getByTestId('pairing-claimed-name').textContent).toBe('Chrome on Windows')
+    expect(screen.getByTestId('pairing-claimed').textContent).not.toContain('Desk')
+    // 150 s left of 180 s: the code is 30 s old.
+    expect(screen.getByTestId('pairing-code-age').textContent).toMatch(/This code was made (29|30|31|32) seconds ago/)
+  })
+
+  it('a phone pairing shows no browser details', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    api.beginPairing.mockResolvedValue(ok(on({ pairing: offer })))
+    await mount()
+    fireEvent.click(screen.getByTestId('remote-pair-button'))
+    await screen.findByTestId('pairing-qr')
+    act(() => pushEvent({ kind: 'paired', deviceId: 'dev-1', label: 'Pixel' }))
+    await screen.findByTestId('pairing-paired')
+    expect(screen.queryByTestId('pairing-claimed')).toBeNull()
+  })
+
+  it('a phone pairing never sends the browser flag', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    await mount()
+    fireEvent.click(screen.getByTestId('remote-pair-button'))
+    await waitFor(() => expect(api.beginPairing).toHaveBeenCalledWith('', none))
+    expect(api.beginPairing.mock.calls[0]).toHaveLength(2)
+  })
+
+  it('does not open the dialog when the desktop refuses the browser code', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    api.beginPairing.mockResolvedValue(fail('Browser pairing is off.'))
+    await mount()
+    fireEvent.click(screen.getByTestId('remote-pair-browser-button'))
+    expect((await screen.findByTestId('remote-error')).textContent).toContain('Browser pairing is off')
+    expect(screen.queryByTestId('pairing-modal')).toBeNull()
+  })
+
+  it('names a browser that pairs without a label, and asks for the words in browser terms', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    api.beginPairing.mockResolvedValue(ok(on({ pairing: browserOffer })))
+    await mount()
+    fireEvent.click(screen.getByTestId('remote-pair-browser-button'))
+    await screen.findByTestId('pairing-browser')
+    act(() => pushEvent({ kind: 'paired', deviceId: 'dev-1' }))
+    expect((await screen.findByTestId('pairing-paired')).textContent).toContain('This browser is paired')
+    expect(screen.getByTestId('pairing-confirm').textContent).toContain('The browser can do nothing')
+  })
+
+  it('a phone that pairs after a browser dialog was closed is a phone again', async () => {
+    api.status.mockResolvedValue(ok(on()))
+    api.beginPairing
+      .mockResolvedValueOnce(ok(on({ pairing: browserOffer })))
+      .mockResolvedValueOnce(ok(on({ pairing: offer })))
+    await mount()
+    fireEvent.click(screen.getByTestId('remote-pair-browser-button'))
+    await screen.findByTestId('pairing-browser')
+    fireEvent.click(screen.getByTestId('pairing-dismiss'))
+    await waitFor(() => expect(screen.queryByTestId('pairing-modal')).toBeNull())
+    fireEvent.click(screen.getByTestId('remote-pair-button'))
+    await screen.findByTestId('pairing-qr')
+    act(() => pushEvent({ kind: 'paired', deviceId: 'dev-1' }))
+    expect((await screen.findByTestId('pairing-paired')).textContent).toContain('This phone is paired')
+  })
+
+  it('tags a paired browser and words the unconfirmed notice for it', async () => {
+    api.status.mockResolvedValue(
+      ok(on({ devices: [device({ id: 'web-1', label: 'Chrome on Windows', platform: 'web', confirmed: false })] })),
+    )
+    await mount()
+    expect(screen.getByTestId('remote-browser-tag-web-1').textContent).toBe('Browser')
+    expect(screen.getByTestId('remote-unconfirmed-web-1').textContent).toContain('This browser can do nothing')
+    expect(screen.getByTestId('remote-unconfirmed-web-1').textContent).toContain('the ones on the browser')
+    expect(screen.getByTestId('remote-revoke-web-1')).toBeTruthy()
+  })
+
+  it('tags no browser on a phone', async () => {
+    api.status.mockResolvedValue(ok(on({ devices: [device({ confirmed: false })] })))
+    await mount()
+    expect(screen.queryByTestId('remote-browser-tag-dev-1')).toBeNull()
+    expect(screen.getByTestId('remote-unconfirmed-dev-1').textContent).toContain('This phone can do nothing')
   })
 })

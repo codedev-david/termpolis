@@ -727,7 +727,7 @@ export default function App() {
         // sidebar, in the saved session that the phone's list is read from, and an AI terminal
         // when the phone launched an agent in it. As a hidden swarm worker it was in neither
         // place, and vanished from the phone the moment the user left it.
-        addTerminal({ ...terminal, ...(data.agentCommand ? { agentCommand: data.agentCommand } : {}) })
+        addTerminal({ ...terminal, ...(data.agentCommand ? { agentCommand: data.agentCommand } : {}), ...(data.agentAccountId ? { agentAccountId: data.agentAccountId } : {}) })
         return
       }
       addTerminal({ ...terminal, isSwarm: true, hidden: true })

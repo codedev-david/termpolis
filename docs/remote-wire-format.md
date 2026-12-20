@@ -1058,3 +1058,122 @@ guards:
   `{"kind":"error","id":…,"message":"response too large for the relay"}`;
 - a request that would not fit is refused before it is sent, as
   `request too large`.
+
+## 14. Browser client
+
+A browser pairs as a phone does. **Nothing in the wire changes**:
+`PROTOCOL_VERSION` stays 2, the offer stays `"v": 1`, and the frames, the key
+schedule and the golden vectors in §12 are untouched. The browser plays the
+phone's part from §7 and §9. This section covers what differs.
+
+### 14.1 The web code
+
+```
+termpolis-web:<base64url(utf8(offer JSON))>
+```
+
+The offer JSON is exactly the §7.1 payload, encoded as unpadded base64url. The
+prefix keeps the kinds of code apart in every direction: the phone's scanner
+reads JSON and nothing else, so it refuses a web code; the link box under
+Linked machines refuses it; and the browser refuses a link code and a phone QR.
+It is read under §13.1's rules (hex lengths, whitespace ignored, 4,096
+characters at most, base64url alphabet checked before decoding).
+
+- **Lifetime.** The code is valid for **3 minutes**, and once. It is pasted,
+  not scanned, but it is still the one thing that lets a stranger pair in your
+  place, so it is kept short.
+- **One address.** The page that reads a web code is served from
+  `https://remote.termpolis.com`, its own origin, and the desktop's pairing
+  dialog shows that address (with "Only open this address.") beside the code.
+  The page refuses to show its pairing or unlock screens anywhere else
+  (`http://localhost` and `http://127.0.0.1` excepted, for development), and it
+  registers no service worker. None of this is on the wire: a copy of the page
+  at another address would speak the same bytes, so the relay cannot tell the
+  two apart.
+- **A documented limit.** The page's origin check stops an unmodified copy of
+  the page only. A page an attacker wrote themselves does not run it. The real
+  protection against a lookalike page is the address shown in the desktop's
+  pairing dialog, the safety-word confirmation (§14.2), and capabilities that
+  default to none. The relay does not check the browser's `Origin` in 1.66.0;
+  a relay `Origin` check is planned for 2.1.
+- **Its own choice of capabilities.** The dialog for a browser has its own
+  capability tick boxes, all off every time, separate from the phone's; the
+  choice rides in the same `beginPairing` request and takes effect only when
+  the words are confirmed (§14.2).
+- **Off unless asked for.** The desktop offers a web code only while
+  *Settings > Remote > Allow browser pairing* is on (off by default). While it
+  is off, no code is made and a hello from a browser pairing is refused.
+
+### 14.2 The platform marker
+
+A paired browser is an ordinary paired device whose registry record carries
+`platform: "web"` (a phone's record has no such field). The desktop sets it from
+the kind of offer that was used, never from anything the browser sends, so the
+hello and the ack are byte-for-byte what a phone's are. The marker only changes
+what the desktop shows ("Browser", its label, when it was last seen) and
+whether the device's room is opened: it opens only while browser pairing is on.
+Everything else follows the phone rules: no capability applies until the user
+confirms the safety words (§8) on the desktop, the four capabilities start off,
+and a device unused for 30 days is forgotten. The confirm screen also shows the
+label the browser reported (marked as the browser's own claim, since the hello
+is the only place it comes from) and how long ago the code was made, worked
+out from the code's three-minute lifetime; neither is on the wire beyond the
+hello's existing `label`.
+
+### 14.2a What the page does with what it holds
+
+Not wire format, but what keeps a copied vault and a pasted line from being
+more than they seem. The vault is the page's identity key and its paired-device
+records, sealed with AES-256-GCM under a key from Argon2id; its cost (memory,
+passes, parallelism) is stored in the vault and bound into the sealed data, so a
+vault made under an older cost still opens. A new vault uses 64 MiB and 3
+passes (about two seconds on a normal laptop, a figure assumed rather than
+measured here). A passphrase needs 12 characters, may not be a common,
+repeating or sequential one, and can be generated as five random words from a
+bundled list of 1,376. A copied vault is only as strong as its passphrase.
+Text pasted into the terminal has every control character other than newline and
+tab removed before it is sent, so a paste cannot carry an escape sequence (or an
+embedded end-of-paste marker) into the desktop's shell.
+
+### 14.3 Launching on an account
+
+A browser can start an agent on one of the desktop's agent accounts (Settings ▸
+Accounts). It adds one request kind and one optional field, both under the
+existing `createTerminal` capability. No new frame, key or capability exists.
+
+**`listAccounts`** takes no fields and answers a bare array, in the order of
+Settings ▸ Accounts:
+
+```json
+[{ "accountId": "acc_0123456789ab", "label": "Work", "agent": "claude" }]
+```
+
+`accountId` is the registry's `acc_` plus 12 lowercase hex, `label` is the name
+shown in Settings (60 characters at most), and `agent` is `claude`, `codex` or
+`gemini`. Nothing else is sent: no email, no profile folder, no path, nothing
+read from a sign-in file. The work account is listed like any other.
+
+**`launchAgent`** takes an optional `accountId`. Without it, the launch is
+exactly what it was (a phone never sends one). With it, the desktop looks the id
+up in its own registry and builds the launch line the in-app account picker
+builds; the client never sends a path or an environment variable. The request is
+refused, with these words, when:
+
+- the id is not an `acc_` id, or the desktop does not hold it: *That account isn't
+  on this computer any more. Pick one from the list again.*
+- it belongs to another agent: *That account is for Claude, not Codex.*
+- its sign-in folder is missing: *That account's sign-in folder is missing on the
+  desktop. Check Settings ▸ Accounts.*
+- the desktop cannot read its accounts list: *Termpolis can't read its accounts
+  list.*
+
+A terminal launched on an account is named `<Agent> (<label>) · <folder>` (for
+example `Claude (Work) · termpolis`), which is also the `name` the
+`launchAgent` answer returns, so the account is visible in `listTerminals`
+without any new field.
+
+**Versioning.** `PROTOCOL_VERSION` does not change (§11): an optional field is
+ignored by a peer that does not know it, and an old desktop refuses an unknown
+request kind through its capability policy, which the browser shows as an
+ordinary refusal. A client that finds `listAccounts` refused should launch
+without an `accountId` only if the person says so.

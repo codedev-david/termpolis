@@ -1766,6 +1766,9 @@ describe('preload: the keys under Remote and Linked machines', () => {
   it.each([
     ['confirmDevice', ['dev-1'], 'remote:confirm-device', { deviceId: 'dev-1' }],
     ['setUnattendedAgents', [true], 'remote:set-unattended-agents', { enabled: true }],
+    // 1.66: a browser may be paired only once this switch is on.
+    ['setAllowBrowser', [true], 'remote:set-allow-browser', { enabled: true }],
+    ['beginPairing', ['Desk', undefined, true], 'remote:begin-pairing', { label: 'Desk', capabilities: undefined, browser: true }],
   ])('remote.%s invokes its channel with its payload', async (method, args, channel, payload) => {
     await exposed.remote[method as string](...(args as unknown[]))
     expect(mockIpcRenderer.invoke.mock.calls.at(-1)).toEqual([channel, payload])

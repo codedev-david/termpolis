@@ -42,12 +42,13 @@ function isHex(value: unknown, re: RegExp): value is string {
 /** The QR payload, as text a person can carry: prefix + base64url(utf8).
  *
  *  base64url rather than base64 because `+`, `/` and `=` are exactly the
- *  characters chat apps and URL bars rewrite. */
-export function encodeLinkCode(qrPayloadJson: string): string {
-  return LINK_CODE_PREFIX + Buffer.from(qrPayloadJson, 'utf8').toString('base64url')
+ *  characters chat apps and URL bars rewrite. Shared with the browser code
+ *  (`webCode.ts`), which differs only in its prefix. */
+export function encodeOfferCode(prefix: string, qrPayloadJson: string): string {
+  return prefix + Buffer.from(qrPayloadJson, 'utf8').toString('base64url')
 }
 
-/** Read a pasted link code, or return `null`.
+/** Read a pasted code that starts with `prefix`, or return `null`.
  *
  *  `null` rather than a throw because the input is whatever the user pasted.
  *  Validated exactly as the phone validates a scanned QR (`mobile/src/wire/qr.ts`)
@@ -56,11 +57,11 @@ export function encodeLinkCode(qrPayloadJson: string): string {
  *
  *  Whitespace anywhere is ignored: a code that crossed a chat window can come
  *  back wrapped, and base64url has no whitespace of its own to lose. */
-export function parseLinkCode(text: string): LinkOffer | null {
+export function parseOfferCode(prefix: string, text: string): LinkOffer | null {
   if (typeof text !== 'string' || text.length > MAX_LINK_CODE_CHARS) return null
   const trimmed = text.trim()
-  if (!trimmed.startsWith(LINK_CODE_PREFIX)) return null
-  const body = trimmed.slice(LINK_CODE_PREFIX.length).replace(/\s+/g, '')
+  if (!trimmed.startsWith(prefix)) return null
+  const body = trimmed.slice(prefix.length).replace(/\s+/g, '')
   // Checked before decoding: Node's base64url decoder skips characters it does
   // not know rather than refusing them, so a mangled code would otherwise decode
   // to something that is merely wrong.
@@ -85,6 +86,16 @@ export function parseLinkCode(text: string): LinkOffer | null {
   // Rebuilt field by field, so nothing a future desktop adds reaches the bridge
   // unvalidated.
   return { v: 1, relayUrl, pairingId, desktopPublicKey, oneTimeSecret }
+}
+
+/** A link code: the offer, behind the link prefix. */
+export function encodeLinkCode(qrPayloadJson: string): string {
+  return encodeOfferCode(LINK_CODE_PREFIX, qrPayloadJson)
+}
+
+/** Read a pasted link code, or return `null` (see `parseOfferCode`). */
+export function parseLinkCode(text: string): LinkOffer | null {
+  return parseOfferCode(LINK_CODE_PREFIX, text)
 }
 
 /** Whether a joined link, as main hands it down, is safe to dial.

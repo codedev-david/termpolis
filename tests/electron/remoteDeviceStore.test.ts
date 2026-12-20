@@ -153,6 +153,18 @@ describe('remoteDeviceStore', () => {
     },
   )
 
+  it('keeps a browser marked as one across a restart', () => {
+    saveRemoteDevices(dir, [device({ platform: 'web' }), device({ id: 'second' })])
+    const loaded = loadRemoteDevices(dir)
+    expect(loaded[0].platform).toBe('web')
+    expect('platform' in loaded[1]).toBe(false)
+  })
+
+  it.each([['WEB'], ['phone'], [true], [1], [null]])('reads a platform it does not know (%j) as a phone', (platform) => {
+    writeRaw([{ ...device(), platform }])
+    expect('platform' in loadRemoteDevices(dir)[0]).toBe(false)
+  })
+
   it('swallows a write error rather than taking the app down', () => {
     // Persistence failing is bad; an unhandled throw out of a pairing handler is
     // worse -- the device is already paired in memory by the time we save.

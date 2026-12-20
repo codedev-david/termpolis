@@ -673,6 +673,8 @@ export interface LinkedToolArgs {
 export interface RemoteOrigin {
   device: string
   agentCommand?: string
+  /** The agent account a browser picked (1.66): a registry id, resolved to a profile by main. */
+  accountId?: string
 }
 
 export interface McpToolHandlers {
@@ -686,6 +688,9 @@ export interface McpToolHandlers {
    *  the sidebar; an agent's is a swarm worker, which the renderer keeps hidden. */
   createTerminal: (name: string, shell: string, cwd: string, remote?: RemoteOrigin) => Promise<string>
   runCommand: (terminalId: string, command: string) => void
+  /** Remote only: the agent accounts a browser may launch under, labels only (never an email or a
+   *  folder). Answered for a tagged device alone, by the hidden `remote_accounts` call. */
+  remoteAccounts?: () => { accountId: string; label: string; agent: string }[]
   /** PHONE1645: a paired phone wrote to this terminal, so the user is there (the automatic fresh session waits). */
   remoteInput?: (terminalId: string) => void
   runAndWait: (opts: { command: string; cwd?: string; shell?: string; timeoutMs?: number }) => Promise<{ exitCode: number; output: string; timedOut?: boolean }>
@@ -1512,6 +1517,12 @@ export async function executeTool(
   switch (name) {
     case 'list_terminals':
       return handlers.listTerminals()
+    case 'remote_accounts': {
+      // Not in TOOLS: it is the remote bridge's, so an agent's tool list does not grow by it, and it
+      // answers a tagged device alone. Labels only; the registry's emails and folders stay here.
+      if (!device) throw new Error('remote_accounts is for a paired device')
+      return handlers.remoteAccounts?.() ?? []
+    }
     case 'create_terminal': {
       // `agentCommand` is the remote bridge's, not part of the tool's schema, and counts only
       // on a phone's request. It becomes the terminal's launch command in the renderer, which
@@ -1522,6 +1533,8 @@ export async function executeTool(
         ? await handlers.createTerminal(args.name, shell, cwd, {
             device,
             ...(isAgentBinary(args.agentCommand) ? { agentCommand: args.agentCommand } : {}),
+            // A registry id, never a path: main looks it up and refuses one it does not hold.
+            ...(typeof args.accountId === 'string' ? { accountId: args.accountId } : {}),
           })
         : await handlers.createTerminal(args.name, shell, cwd)
       return { terminalId: tid, name: args.name }

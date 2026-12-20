@@ -731,3 +731,96 @@ describe('RequestDispatcher — launching an agent', () => {
     })
   })
 })
+
+describe('RequestDispatcher — launching on an account (1.66)', () => {
+  const WORK = 'acc_0123456789ab'
+  const PERSONAL = 'acc_ba9876543210'
+  const CODEX = 'acc_aaaaaaaaaaaa'
+  const registry = [
+    { accountId: PERSONAL, label: 'Personal', agent: 'claude' },
+    { accountId: WORK, label: 'Work', agent: 'claude' },
+    { accountId: CODEX, label: 'Codex main', agent: 'codex' },
+  ]
+
+  /** remote_accounts answers the registry; create_terminal names a terminal; the rest succeeds. */
+  const accountMcp = (accounts: unknown = registry) => ({
+    callTool: vi.fn(async (name: string) => {
+      if (name === 'remote_accounts') return accounts
+      if (name === 'create_terminal') return { terminalId: 't7' }
+      return { ok: true }
+    }),
+  })
+  const noWait = async (): Promise<void> => {}
+
+  it('listAccounts answers the three fields and nothing else, from main\'s hidden call', async () => {
+    const mcp = accountMcp([
+      { accountId: WORK, label: 'Work', agent: 'claude', email: 'someone@example.com', profile: 'C:\\Users\\x\\.claude-work' },
+    ])
+    const out = await new RequestDispatcher(mcp).dispatch({ kind: 'listAccounts' }, all, DEVICE)
+    expect(mcp.callTool).toHaveBeenCalledWith('remote_accounts', {}, DEVICE)
+    expect(out).toEqual([{ accountId: WORK, label: 'Work', agent: 'claude' }])
+    expect(JSON.stringify(out)).not.toMatch(/example\.com|claude-work/)
+  })
+
+  it('listAccounts drops anything that is not exactly an account, and a non-list answers none', async () => {
+    const out = await new RequestDispatcher(accountMcp([
+      null, 'x', { accountId: 42, label: 'a', agent: 'claude' },
+      { accountId: 'acc_short', label: 'a', agent: 'claude' },
+      { accountId: WORK, label: '', agent: 'claude' },
+      { accountId: WORK, label: 7, agent: 'claude' },
+      { accountId: WORK, label: 'Work', agent: 'rogue' },
+      { accountId: WORK, label: 'Work', agent: 'constructor' },
+      { accountId: PERSONAL, label: 'Personal', agent: 'gemini' },
+    ])).dispatch({ kind: 'listAccounts' }, all, DEVICE)
+    expect(out).toEqual([{ accountId: PERSONAL, label: 'Personal', agent: 'gemini' }])
+    expect(await new RequestDispatcher(accountMcp({ not: 'a list' })).dispatch({ kind: 'listAccounts' }, all, DEVICE)).toEqual([])
+  })
+
+  it('listAccounts needs the createTerminal grant, before main is asked', async () => {
+    const mcp = accountMcp()
+    const readOnly: Capabilities = { ...NO_CAPABILITIES, read: true }
+    await expect(new RequestDispatcher(mcp).dispatch({ kind: 'listAccounts' }, readOnly, DEVICE)).rejects.toThrow(CapabilityError)
+    expect(mcp.callTool).not.toHaveBeenCalled()
+  })
+
+  it('launches on the account asked for: its id goes to main and its label names the terminal', async () => {
+    const mcp = accountMcp()
+    const launched = await new RequestDispatcher(mcp, noWait).dispatch(
+      { kind: 'launchAgent', agent: 'claude', cwd: '/home/dev/api', accountId: WORK }, all, DEVICE)
+    expect(mcp.callTool).toHaveBeenCalledWith(
+      'create_terminal',
+      { name: 'Claude (Work) · api', cwd: '/home/dev/api', agentCommand: 'claude', accountId: WORK },
+      DEVICE,
+    )
+    expect(mcp.callTool).toHaveBeenLastCalledWith('run_command', { terminalId: 't7', command: 'claude' }, DEVICE)
+    expect(launched).toEqual({ terminalId: 't7', name: 'Claude (Work) · api' })
+  })
+
+  it.each([
+    ['an id main does not hold', 'acc_ffffffffffff'],
+    ['text that is not a registry id', '../../etc'],
+    ['an id that is not text', 42],
+    ['an empty id', ''],
+  ])('refuses %s, before any terminal opens', async (_why, accountId) => {
+    const mcp = accountMcp()
+    const req = { kind: 'launchAgent', agent: 'claude', cwd: '/repo', accountId } as unknown as RemoteRequest
+    await expect(new RequestDispatcher(mcp, noWait).dispatch(req, all, DEVICE)).rejects.toThrow(/isn't on this computer any more/)
+    expect(mcp.callTool).not.toHaveBeenCalledWith('create_terminal', expect.anything(), expect.anything())
+    expect(mcp.callTool).not.toHaveBeenCalledWith('run_command', expect.anything(), expect.anything())
+  })
+
+  it('refuses an account of another agent, naming both', async () => {
+    const mcp = accountMcp()
+    await expect(new RequestDispatcher(mcp, noWait).dispatch(
+      { kind: 'launchAgent', agent: 'codex', cwd: '/repo', accountId: WORK }, all, DEVICE,
+    )).rejects.toThrow('That account is for Claude, not Codex.')
+    expect(mcp.callTool).not.toHaveBeenCalledWith('create_terminal', expect.anything(), expect.anything())
+  })
+
+  it('launches exactly as before when no accountId is sent: no registry lookup, no accountId to main', async () => {
+    const mcp = accountMcp()
+    await new RequestDispatcher(mcp, noWait).dispatch({ kind: 'launchAgent', agent: 'claude', cwd: '/repo' }, all, DEVICE)
+    expect(mcp.callTool).not.toHaveBeenCalledWith('remote_accounts', expect.anything(), expect.anything())
+    expect(mcp.callTool).toHaveBeenNthCalledWith(1, 'create_terminal', { name: 'Claude · repo', cwd: '/repo', agentCommand: 'claude' }, DEVICE)
+  })
+})

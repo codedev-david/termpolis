@@ -5,12 +5,12 @@
 // change of account by hand, which never flags the line main built (R1). Same sandbox as
 // accountsIpc.test.ts: a scratch home under TERMPOLIS_TEST_AGENT_HOME, never a real profile.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdirSync } from 'fs'
+import { mkdirSync, rmSync } from 'fs'
 import { join } from 'path'
 import {
-  OWN_LINE_MS, _resetTerminalAccountsForTest, claudeSessionOf, forgetTerminalAccount, isAccountChangedByHand,
+  OWN_LINE_MS, _resetTerminalAccountsForTest, checkRemoteAccount, claudeSessionOf, forgetTerminalAccount, isAccountChangedByHand,
   isTerminalAccountConnected, launchAccountOf, noteAgentStart, noteTerminalAccount, noteTerminalSession, noteTypedInput,
-  registerAccountsIpc, terminalAccountId, terminalAgentStart, terminalSessionId,
+  registerAccountsIpc, remoteAccountLine, remoteAccountList, terminalAccountId, terminalAgentStart, terminalSessionId,
 } from '../../src/main/accountsIpc'
 import type { AccountsIpcDeps } from '../../src/main/accountsIpc'
 import { ACCOUNTS_IPC } from '../../src/shared/agentAccounts'
@@ -335,5 +335,50 @@ describe('the typed-line watch (§6.1, R1)', () => {
     expect(terminalAgentStart('t1')).toBeUndefined()
     // Its half-typed line went too.
     expect(noteTypedInput('t1', '_HOME=x\r', clock)).toBeNull()
+  })
+})
+
+describe('a browser\'s launch on an account (1.66)', () => {
+  it('lists the registry by label and agent only: no email, no profile folder, agy as gemini', async () => {
+    expect(remoteAccountList()).toEqual([])
+    const { main, b } = await twoClaude()
+    const g = await ok<AddAccountResult>(ACCOUNTS_IPC.add, { agent: 'agy', label: 'G'.repeat(40) })
+    const out = remoteAccountList()
+    expect(out.map((a) => a.accountId).sort()).toEqual([main, b, g.account.id].sort())
+    expect(out.find((a) => a.accountId === b)).toEqual({ accountId: b, label: 'b', agent: 'claude' })
+    expect(out.find((a) => a.accountId === g.account.id)).toEqual({ accountId: g.account.id, label: 'G'.repeat(40), agent: 'gemini' })
+    expect(JSON.stringify(out)).not.toMatch(/example\.test|\.claude/)
+  })
+
+  it('lists none when the registry can\'t be read', async () => {
+    await twoClaude()
+    writeText(join(sb.paths.userData, 'agent-accounts.json'), '{ broken')
+    expect(remoteAccountList()).toEqual([])
+    expect(() => checkRemoteAccount('acc_0123456789ab', 'claude')).toThrow('Termpolis can\'t read its accounts list.')
+  })
+
+  it('refuses an id the registry does not hold, an id of another agent, and a profile folder that is gone', async () => {
+    const { b, bDir } = await twoClaude()
+    expect(() => checkRemoteAccount('acc_ffffffffffff', 'claude')).toThrow('That account isn\'t on this computer any more. Pick one from the list again.')
+    expect(() => checkRemoteAccount(42, 'claude')).toThrow(/isn't on this computer any more/)
+    expect(() => checkRemoteAccount(b, 'codex')).toThrow('That account is for Claude, not Codex.')
+    expect(checkRemoteAccount(b, 'claude').id).toBe(b)
+    rmSync(bDir, { recursive: true, force: true })
+    expect(() => checkRemoteAccount(b, 'claude')).toThrow('That account\'s sign-in folder is missing on the desktop. Check Settings ▸ Accounts.')
+  })
+
+  it('types the same line the in-app launch builds, and records the account as main\'s own', async () => {
+    const { b } = await twoClaude()
+    const typed = remoteAccountLine({ terminalId: 't9', agent: 'claude', accountId: b, shellType: 'gitbash', command: 'claude' })
+    const inApp = await line({ terminalId: 't8', accountId: b })
+    expect(typed.replace(/--session-id [0-9a-f-]{36}/, '--session-id X')).toBe(inApp.line.replace(/--session-id [0-9a-f-]{36}/, '--session-id X'))
+    expect(terminalAccountId('t9')).toBe(b)
+  })
+
+  it('refuses to type a line for an account it would not launch, and types nothing', async () => {
+    const { b } = await twoClaude()
+    expect(() => remoteAccountLine({ terminalId: 't9', agent: 'codex', accountId: b, shellType: 'gitbash', command: 'codex' })).toThrow('That account is for Claude, not Codex.')
+    expect(() => remoteAccountLine({ terminalId: 't9', agent: 'claude', accountId: 'acc_ffffffffffff', shellType: 'gitbash', command: 'claude' })).toThrow(/isn't on this computer any more/)
+    expect(terminalAccountId('t9')).toBeUndefined()
   })
 })

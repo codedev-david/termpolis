@@ -1,0 +1,32 @@
+# Termpolis Remote in a browser, as Cloudflare Workers static assets.
+#
+# An assets-only Worker: no `main`, no code, nothing to run. Cloudflare serves the
+# files of `dist/` (built by `npm run build:web-remote`) and applies the headers in
+# `dist/_headers`. The relay is deployed the same way, see relay/wrangler.toml.
+#
+# Deploy by hand from this folder, after building:
+#   npx wrangler deploy
+# See DEPLOY.md, which also has the no-command-line route (the dashboard upload).
+name = "termpolis-remote"
+compatibility_date = "2026-08-22"
+
+# No workers.dev hostname. The page must be reachable at exactly one name,
+# https://remote.termpolis.com, because the page refuses to run anywhere else and
+# the desktop tells people to open only that address. A second public address
+# serving the same keys-holding page is attack surface with no user behind it.
+workers_dev = false
+preview_urls = false
+
+# Its OWN origin, never a path of termpolis.com. Browser storage and scripts are
+# shared per origin, so a page that holds pairing keys must not share one with the
+# marketing site or any other page. `custom_domain` (not a route) so the deploy
+# creates the DNS record and the certificate, as for the relay.
+[[routes]]
+pattern = "remote.termpolis.com"
+custom_domain = true
+
+[assets]
+directory = "./dist"
+# A path that is not a file is a plain 404, never the page: nothing here is a
+# single-page app with routes of its own.
+not_found_handling = "none"

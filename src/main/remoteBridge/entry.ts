@@ -20,6 +20,7 @@ import { RelayClient, type RelayClientDeps, type RelayState } from './relayClien
 import { Handshake, deriveSessionRoomId } from './sessionCrypto'
 import { deriveVerificationPhrase, fromHex, toHex } from './sealedChannel'
 import { LINK_OFFER_TTL_MS, encodeLinkCode, isBridgeLink, parseLinkCode } from './linkCode'
+import { WEB_OFFER_TTL_MS, encodeWebCode } from './webCode'
 import { isSecureRelayUrl } from './relayUrl'
 import { CapabilityError } from './remotePolicy'
 import {
@@ -114,11 +115,17 @@ const UNRECOGNISED_KIND = new CapabilityError(null).message
  *  real window, and a few bytes each. */
 export const MAX_REMEMBERED_STATUS = 256
 
+/** How many wrong-secret "pairing failed" reports one code's room may raise. */
+export const MAX_WRONG_SECRET_REPORTS = 3
+
 const LINK_CODE_FOR_COMPUTER = 'That code is for linking another computer, not a phone.'
 const PHONE_CODE_NOT_LINK =
   'That code is for a phone. Create a code under Settings ▸ Linked machines.'
 const LINKED_OFF = 'Linked machines is off. Switch it on under Settings ▸ Linked machines first.'
 const PHONES_OFF = 'Phone pairing is off. Switch on "Allow phones to connect" first.'
+const WEB_OFF = 'Browser pairing is off. Switch on "Allow browser pairing" first.'
+const WEB_CODE_NOT_LINK =
+  'That code is for a browser. Create a code under Settings ▸ Linked machines.'
 const LINK_CAP = `This computer already has ${MAX_LINKED_MACHINES} linked machines. Unlink one before linking another.`
 const LINK_RELAY_UNENCRYPTED =
   'Linked machines needs an encrypted relay (wss://). Change the relay under Settings ▸ Remote.'
@@ -221,6 +228,7 @@ export interface BridgeCore {
     oneTimeSecret: string
     devicePublicKey: string
     label: string
+    claimedLabel?: string
     capabilities?: Capabilities
     now?: number
   }): { device: PairedDevice; verificationPhrase: string }
@@ -268,13 +276,16 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
   /** Whether the offer currently open is for a phone or for another computer.
    *  Reset with every offer, like the grant: it decides which hello the offer
    *  takes, and what the device it makes may ask. */
-  let requestedKind: 'phone' | 'desktop' = 'phone'
+  let requestedKind: 'phone' | 'desktop' | 'web' = 'phone'
   /** Which kinds of room this bridge opens, from `init`. Phones default on and
    *  links default off, so an init written before linked machines existed means
    *  exactly what it meant then -- and turning on one feature never opens the
    *  other's rooms. */
   let phonesEnabled = true
   let linkedEnabled = false
+  /** "Allow browser pairing". Off until `init` says otherwise: a browser is a
+   *  phone-kind device, so the phones switch alone must never offer or open one. */
+  let webEnabled = false
   /** One room per link this machine JOINED, keyed by link id. Kept apart from
    *  `rooms` because this end sits in the DEVICE seat here, holds a per-link key
    *  instead of the identity, and serves nothing but `peer*` -- and so that the
@@ -349,6 +360,11 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
    *  draining a device's queue into it. */
   let pairingRoom: RelayLike | null = null
   let pairingTimer: ReturnType<typeof setTimeout> | null = null
+  /** How many "pairing failed" reports this code's room has raised. The room's
+   *  name is on screen, so anyone who saw it can send hellos with a wrong secret as
+   *  fast as the relay lets them; each one is still refused, but only the first few
+   *  are shown, or the report becomes a way to flood the pane. */
+  let wrongSecretReports = 0
 
   /** What main was last told about the relay. Null until `init` reports. */
   let reach: RelayReach | null = null
@@ -399,6 +415,7 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
    *  opens, sealed under a root both ends derive from the QR. */
   function openPairingRoom(offer: PairingOffer): void {
     closePairingRoom()
+    wrongSecretReports = 0
     // Fixed for this room's life: it holds this offer, of this kind, and no other.
     const link = requestedKind === 'desktop'
     const open = deps.openRelay ?? ((d: RelayClientDeps) => new RelayClient(d))
@@ -446,9 +463,10 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
       report(LINK_CODE_FOR_COMPUTER, true)
       return
     }
-    // The PHONE code's error, shown with the QR it is about.
+    // The PHONE code's error, shown with the QR it is about -- or the browser
+    // code's, shown with the code.
     if (!link && hello.peer === 'desktop') {
-      report(PHONE_CODE_NOT_LINK)
+      report(requestedKind === 'web' ? WEB_CODE_NOT_LINK : PHONE_CODE_NOT_LINK)
       return
     }
     // Checked again here, not only when the code was made: a join can finish
@@ -470,14 +488,20 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
         // choice entirely. Unsanitised, a paired phone could park an escape
         // sequence or a few kilobytes of text in the desktop's settings file.
         label:
-          requestedLabel || sanitizeDeviceLabel(hello.label) || (link ? 'Linked computer' : 'Phone'),
+          requestedLabel ||
+          sanitizeDeviceLabel(hello.label) ||
+          (link ? 'Linked computer' : requestedKind === 'web' ? 'Browser' : 'Phone'),
         capabilities: requestedCapabilities,
+        claimedLabel: hello.label,
       })
     } catch (err) {
       // This one IS worth surfacing: the frame opened, so the sender had the QR's
       // pairing id and public key but not its secret. The offer survives a refusal,
       // so the room stays open and the real phone can still finish.
-      report(`pairing failed: ${(err as Error).message}`, link)
+      // Refused every time, reported only the first few times: after that the user
+      // has been told, and further reports would only bury the pane.
+      wrongSecretReports += 1
+      if (wrongSecretReports <= MAX_WRONG_SECRET_REPORTS) report(`pairing failed: ${(err as Error).message}`, link)
       return
     }
 
@@ -551,9 +575,12 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
     reportRelay()
   }
 
-  /** Whether a paired device's room may open, by the switch for its kind. */
+  /** Whether a paired device's room may open, by the switch for its kind. A
+   *  browser needs both the phones switch and its own: with "Allow browser
+   *  pairing" off its room stays shut, so it can neither say hello nor connect. */
   function roomAllowed(dev: PairedDevice): boolean {
-    return dev.kind === 'desktop' ? linkedEnabled : phonesEnabled
+    if (dev.kind === 'desktop') return linkedEnabled
+    return dev.platform === 'web' ? phonesEnabled && webEnabled : phonesEnabled
   }
 
   /** Linked machines, hosted and joined together -- what the cap counts. */
@@ -1011,6 +1038,8 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
    *  rooms, or an expired device is briefly live again every time the app
    *  starts. */
   function expireIdleDevices(): void {
+    // Read before `expireIdle` forgets them: the message names what was lost.
+    const browsers = new Set(registry.list().filter((d) => d.platform === 'web').map((d) => d.id))
     const expired = registry.expireIdle(DEVICE_IDLE_EXPIRY_MS)
     if (expired.length === 0) return
     for (const id of expired) {
@@ -1019,7 +1048,7 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
       announcedSeenAt.delete(id)
       deps.send({
         kind: 'error',
-        message: `a paired phone was forgotten after ${Math.round(
+        message: `a paired ${browsers.has(id) ? 'browser' : 'phone'} was forgotten after ${Math.round(
           DEVICE_IDLE_EXPIRY_MS / 86_400_000,
         )} days without contact -- pair it again to reconnect`,
       })
@@ -1099,6 +1128,7 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
         identitySecretKey = msg.identitySecretKey
         phonesEnabled = msg.phones !== false
         linkedEnabled = msg.linked === true
+        webEnabled = msg.web === true
         const mcp = deps.mcp ?? new LocalMcpClient(msg.mcpPort, msg.mcpToken)
         dispatcher = new RequestDispatcher(mcp)
         publicKey = Buffer.from(
@@ -1129,6 +1159,11 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
           report(link ? LINKED_OFF : PHONES_OFF, link)
           return
         }
+        const web = !link && msg.web === true
+        if (web && !webEnabled) {
+          report(WEB_OFF)
+          return
+        }
         if (link && linkCount() >= MAX_LINKED_MACHINES) {
           report(LINK_CAP, true)
           return
@@ -1141,7 +1176,7 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
           report(link ? LINK_RELAY_UNENCRYPTED : PHONE_RELAY_UNENCRYPTED, link)
           return
         }
-        requestedKind = link ? 'desktop' : 'phone'
+        requestedKind = link ? 'desktop' : web ? 'web' : 'phone'
         // What the user typed in Settings. It is already sanitised on the way in,
         // but this process does not get to assume that about anything it is sent.
         requestedLabel = sanitizeDeviceLabel(msg.label)
@@ -1153,6 +1188,7 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
           relayUrl: deps.relayUrl,
           desktopPublicKey: publicKey,
           ...(link ? { ttlMs: LINK_OFFER_TTL_MS } : {}),
+          ...(web ? { ttlMs: WEB_OFFER_TTL_MS } : {}),
         })
         pairing = new PairingSession(offer, publicKey, identitySecretKey)
         openPairingRoom(offer)
@@ -1169,6 +1205,8 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
           expiresAt: offer.expiresAt,
           // The same offer, as text a person can carry to another computer.
           ...(link ? { linkCode: encodeLinkCode(offer.qrPayload) } : {}),
+          // A browser has no QR to scan: it gets the same offer as pasteable text.
+          ...(web ? { webCode: encodeWebCode(offer.qrPayload) } : {}),
         })
         return
       }
@@ -1461,6 +1499,8 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
     oneTimeSecret: string
     devicePublicKey: string
     label: string
+    /** What the device called itself in its hello, kept apart from `label`. */
+    claimedLabel?: string
     capabilities?: Capabilities
     now?: number
   }): { device: PairedDevice; verificationPhrase: string } {
@@ -1478,10 +1518,22 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
     // live from the scan, so a relay that swapped in its own key was trusted by
     // the time anyone read the words. Old phones need nothing new for this:
     // they are told "nothing granted", and the push that follows the confirm.
-    const device: PairedDevice = link ? { ...result.device, kind: 'desktop' } : { ...result.device, confirmed: false }
+    // A browser is marked from the offer it answered (`platform`), never from
+    // anything in its hello, so the wire format is the phone's.
+    const device: PairedDevice = link
+      ? { ...result.device, kind: 'desktop' }
+      : {
+          ...result.device,
+          confirmed: false,
+          ...(requestedKind === 'web' ? { platform: 'web' as const } : {}),
+        }
     registry.add(device)
     openRoom(device)
-    deps.send({ kind: 'paired', device })
+    // The browser's own words about itself, apart from the name this desktop gave
+    // the device: the pairing screen shows it as a claim, and a claim is only
+    // worth showing if the user cannot mistake it for their own label.
+    const claimedLabel = sanitizeDeviceLabel(input.claimedLabel ?? '')
+    deps.send({ kind: 'paired', device, ...(claimedLabel ? { claimedLabel } : {}) })
     deps.send({
       kind: 'verificationPhrase',
       deviceId: device.id,

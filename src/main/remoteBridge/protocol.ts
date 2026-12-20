@@ -53,6 +53,16 @@ export interface PairedDevice {
    *  desktop peer is served the `peer*` request kinds and nothing else, so the
    *  phone capabilities above never apply to it (spec §4.4). */
   kind?: 'desktop'
+  /** `'web'` for a browser paired under Settings ▸ Remote ▸ Pair a browser;
+   *  absent for a phone.
+   *
+   *  Absent rather than `'phone'` for the same reason as `kind`: every record an
+   *  older build wrote reads as what it is. The marker comes from the OFFER the
+   *  device answered (a browser code), never from anything the device says, so
+   *  the wire protocol itself does not change. A browser is otherwise an
+   *  ordinary phone-kind device: unconfirmed until the safety words match, every
+   *  capability off until granted. */
+  platform?: 'web'
   /** `false` from the moment a phone pairs until the desktop user says its safety
    *  words match. While false the phone is granted nothing, whatever
    *  `capabilities` holds: those are what it WILL get once confirmed.
@@ -106,6 +116,15 @@ export interface LaunchedAgent {
   name: string
 }
 
+/** One agent account a browser may launch under (1.66): the desktop's own registry id, the name
+ *  the user gave it and the agent it is for. Nothing else crosses the wire -- no email, no profile
+ *  folder, no path -- and `launchAgent` takes the id back and resolves the profile on the desktop. */
+export interface RemoteAccount {
+  accountId: string
+  label: string
+  agent: RemoteAgent
+}
+
 /** Requests a remote device may send. */
 export type RemoteRequest =
   // Needs no grant, and deliberately has no case in `requiredCapability`: it is
@@ -144,7 +163,14 @@ export type RemoteRequest =
   // a folder the desktop offered; the dispatcher does not re-derive it, so it is
   // validated as a non-empty string that is not a network or device path, and
   // trusted only as far as `create_terminal` itself trusts a cwd.
-  | { kind: 'launchAgent'; agent: RemoteAgent; cwd: string }
+  //
+  // `accountId` (1.66, optional) names the agent account to run it under: a registry id from
+  // `listAccounts`, never a path. Absent is today's launch on the default account. An unknown id,
+  // one of another agent, or one whose profile folder is gone is refused before a terminal opens.
+  | { kind: 'launchAgent'; agent: RemoteAgent; cwd: string; accountId?: string }
+  // The accounts `launchAgent` may be given, labels only (RemoteAccount). Rides `createTerminal`
+  // like the folder picker, since it exists only to feed `launchAgent`.
+  | { kind: 'listAccounts' }
 
 /** One terminal's output as it crosses the wire.
  *
@@ -350,6 +376,11 @@ export type HostToBridge =
        *  turning on Remote never quietly exposes Linked machines -- nor the other
        *  way round, which is why the bridge is told both. */
       linked?: boolean
+      /** Whether "Allow browser pairing" is on. Absent means false: browser
+       *  pairing is a switch the person turns on, so an init that does not say
+       *  never quietly offers it. While false no browser code is minted and the
+       *  rooms of browsers already paired stay shut. */
+      web?: boolean
     }
   /** `capabilities` is what the user granted in Settings before the QR was
    *  shown. Optional so an older host still pairs -- absent means nothing is
@@ -357,8 +388,18 @@ export type HostToBridge =
    *
    *  `link` makes it a code for ANOTHER COMPUTER rather than a phone: it lives
    *  five minutes instead of ninety seconds, is announced with a `linkCode`, and
-   *  accepts only a hello marked `peer: 'desktop'`. */
-  | { kind: 'beginPairing'; label: string; capabilities?: Capabilities; link?: boolean }
+   *  accepts only a hello marked `peer: 'desktop'`.
+   *
+   *  `web` makes it a code for a BROWSER: three minutes, announced with a
+   *  `webCode`, and the device that answers is marked `platform: 'web'`. Refused
+   *  while "Allow browser pairing" is off. */
+  | {
+      kind: 'beginPairing'
+      label: string
+      capabilities?: Capabilities
+      link?: boolean
+      web?: boolean
+    }
   | { kind: 'cancelPairing' }
   | { kind: 'revokeDevice'; deviceId: string }
   | { kind: 'setCapabilities'; deviceId: string; capabilities: Capabilities }
@@ -427,9 +468,17 @@ export type BridgeToHost =
   //
   // `linkCode` is present for a link offer only: the same payload as the QR,
   // wrapped as text a person can carry between two computers (`linkCode.ts`).
-  | { kind: 'pairingCode'; qrPayload: string; expiresAt: number; linkCode?: string }
+  //
+  // `webCode` is present for a browser offer only: the same payload again, behind
+  // the web prefix (`webCode.ts`). A browser offer has no QR, so `qrPayload` is
+  // still sent -- main needs it for nothing but the offer's bookkeeping -- but it
+  // is never shown.
+  | { kind: 'pairingCode'; qrPayload: string; expiresAt: number; linkCode?: string; webCode?: string }
   | { kind: 'verificationPhrase'; deviceId: string; phrase: string }
-  | { kind: 'paired'; device: PairedDevice }
+  // `claimedLabel` is what the other end said about itself in its hello, cleaned,
+  // and nothing else: `device.label` is the name the user typed here when they
+  // typed one. Browser pairing shows the first as the browser's claim.
+  | { kind: 'paired'; device: PairedDevice; claimedLabel?: string }
   | { kind: 'devicesChanged'; devices: PairedDevice[] }
   | { kind: 'attachedChanged'; attachedDeviceIds: string[] }
   // Which terminals at least one phone is watching. Main pumps PTY output for

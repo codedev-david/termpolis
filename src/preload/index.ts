@@ -749,8 +749,8 @@ contextBridge.exposeInMainWorld('remote', {
   status: () => ipcRenderer.invoke('remote:status'),
   setEnabled: (enabled: boolean) => ipcRenderer.invoke('remote:set-enabled', { enabled }),
   setRelayUrl: (relayUrl: string) => ipcRenderer.invoke('remote:set-relay-url', { relayUrl }),
-  beginPairing: (label: string, capabilities?: RemoteCapabilities) =>
-    ipcRenderer.invoke('remote:begin-pairing', { label, capabilities }),
+  beginPairing: (label: string, capabilities?: RemoteCapabilities, browser?: boolean) =>
+    ipcRenderer.invoke('remote:begin-pairing', { label, capabilities, browser }),
   cancelPairing: () => ipcRenderer.invoke('remote:cancel-pairing'),
   revokeDevice: (deviceId: string) => ipcRenderer.invoke('remote:revoke-device', { deviceId }),
   setCapabilities: (deviceId: string, capabilities: RemoteCapabilities) =>
@@ -759,6 +759,7 @@ contextBridge.exposeInMainWorld('remote', {
     ipcRenderer.invoke('remote:verification-phrase', { deviceId }),
   confirmDevice: (deviceId: string) => ipcRenderer.invoke('remote:confirm-device', { deviceId }),
   setUnattendedAgents: (enabled: boolean) => ipcRenderer.invoke('remote:set-unattended-agents', { enabled }),
+  setAllowBrowser: (enabled: boolean) => ipcRenderer.invoke('remote:set-allow-browser', { enabled }),
   encryptKeys: () => ipcRenderer.invoke('remote:encrypt-keys'),
   startOver: () => ipcRenderer.invoke('remote:start-over'),
   onStatus: (cb: (status: RemoteStatusView) => void) => {
@@ -862,8 +863,8 @@ contextBridge.exposeInMainWorld('accounts', accounts)
 
 // MCP server events — terminals created/closed by AI agents
 contextBridge.exposeInMainWorld('mcpEvents', {
-  onTerminalCreated: (cb: (data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string }) => void) => {
-    const handler = (_: Electron.IpcRendererEvent, data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string }) => cb(data)
+  onTerminalCreated: (cb: (data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string; agentAccountId?: string }) => void) => {
+    const handler = (_: Electron.IpcRendererEvent, data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string; agentAccountId?: string }) => cb(data)
     ipcRenderer.on('mcp:terminal-created', handler)
     return () => ipcRenderer.removeListener('mcp:terminal-created', handler)
   },
