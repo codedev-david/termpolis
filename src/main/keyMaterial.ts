@@ -572,12 +572,24 @@ export function decodeHead(text: string, runs: Run[]): (Structure & { offset: nu
 // ---------------------------------------------------------------------------------------------
 // Randomness: key material is random; test values, templates, alphabets and placeholders are not.
 // ---------------------------------------------------------------------------------------------
+/** How many distinct characters `n` drawn at random from `a` show, at the least that is not a 1 in millions chance: the expected count
+ *  less five standard deviations. */
+function fewestDistinct(n: number, a: number): number {
+  const miss = (1 - 1 / a) ** n
+  const mean = a * (1 - miss)
+  const variance = a * (a - 1) * (1 - 2 / a) ** n + a * miss - a * a * miss * miss
+  return mean - 5 * Math.sqrt(Math.max(0, variance))
+}
+
 export function looksRandom(s: string): boolean {
   if (s.length < 32) return false
   const sample = s.length > 4096 ? s.slice(0, 4096) : s
   const hex = /^[0-9a-fA-F]+$/.test(sample)
   const distinct = new Set(sample).size
-  if (distinct < (hex ? Math.min(13, sample.length * 0.3) : Math.min(40, sample.length * 0.45))) return false
+  // (and never more than a random string's own count can fall to: 0.45 of 88 characters is 40, but the 88 of a cut key's
+  // partial line and short last line show about 48 of the 64 at random, and fewer than 40 about once in 1,000)
+  const floor = Math.min(hex ? Math.min(13, sample.length * 0.3) : Math.min(40, sample.length * 0.45), fewestDistinct(sample.length, hex ? 16 : 64))
+  if (distinct < floor) return false
   // (a run of six equal characters is a placeholder's, but 512 random hex digits hold one about once in 2,000 keys: an
   // OpenVPN static key was only reported then. Nine in a row is one in ten million.)
   const maxRun = hex ? 8 : 5
