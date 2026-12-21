@@ -5,6 +5,7 @@ import {
   generatePassphrase,
   GENERATED_WORDS,
   MIN_PASSPHRASE_LENGTH,
+  RECOMMENDED_PASSPHRASE_LENGTH,
   passphraseStrength,
   randomBelow,
   weakReason,
@@ -24,14 +25,27 @@ function playback(values: number[]): (n: number) => Uint8Array {
 }
 
 describe('the length rule', () => {
-  it('asks for at least 12 characters', () => {
-    expect(MIN_PASSPHRASE_LENGTH).toBe(12)
-    expect(checkNewPassphrase('elevenchars', 'elevenchars')).toContain('12')
-    expect(checkNewPassphrase('twelve chars', 'twelve chars')).toBeNull()
+  it('asks for at least 8 characters', () => {
+    expect(MIN_PASSPHRASE_LENGTH).toBe(8)
+    expect(RECOMMENDED_PASSPHRASE_LENGTH).toBe(12)
+    expect(checkNewPassphrase('sevench', 'sevench')).toContain('8')
+    expect(checkNewPassphrase('eightch!', 'eightch!')).toBeNull()
+    expect(checkNewPassphrase('tenletters', 'tenletters')).toBeNull()
   })
 
-  it('no longer takes ten characters', () => {
-    expect(checkNewPassphrase('tenletters', 'tenletters')).not.toBeNull()
+  it('takes digits alone, as long as they are not a run or a repeat', () => {
+    expect(checkNewPassphrase('83920174', '83920174')).toBeNull()
+    expect(checkNewPassphrase('4071936285', '4071936285')).toBeNull()
+    expect(checkNewPassphrase('8392017', '8392017')).toContain('8')
+    for (const easy of ['12345678', '87654321', '11111111', '12121212', '11223344', '12344321']) {
+      expect(checkNewPassphrase(easy, easy), easy).not.toBeNull()
+    }
+  })
+
+  it('refuses the commonest eight-character passwords', () => {
+    for (const common of ['password', 'Password1', 'iloveyou', 'sunshine', 'abc12345', 'qwerty12', 'termpolis']) {
+      expect(checkNewPassphrase(common, common), common).toContain('common')
+    }
   })
 })
 
@@ -85,7 +99,17 @@ describe('refusing the commonest, same and sequential passphrases', () => {
 describe('the strength hint', () => {
   it('says nothing for nothing, and how far short a short one falls', () => {
     expect(passphraseStrength('')).toEqual({ level: 'empty', text: '' })
-    expect(passphraseStrength('abc')).toEqual({ level: 'weak', text: 'Too short: 3 of 12 characters.' })
+    expect(passphraseStrength('abc')).toEqual({ level: 'weak', text: 'Too short: 3 of 8 characters.' })
+  })
+
+  it('allows 8 to 11 characters but says plainly that they are short', () => {
+    for (const short of ['83920174', 'blue fox 7', 'river-stone']) {
+      const hint = passphraseStrength(short)
+      expect(hint.level, short).toBe('fair')
+      expect(hint.text, short).toContain('short')
+      expect(hint.text, short).toContain('12')
+    }
+    expect(passphraseStrength('12345678').level).toBe('weak')
   })
 
   it('calls a listed passphrase weak even when it is long enough', () => {

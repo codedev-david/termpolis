@@ -217,6 +217,23 @@ export async function createVault<T>(
   return vault
 }
 
+/** Changes the passphrase: opens the stored vault with `current` (so a wrong one
+ *  throws `WrongPassphraseError` and nothing changes), then seals the same
+ *  contents under `next` with a fresh salt and the current default cost. The new
+ *  blob replaces the old one in a single write, so an interruption leaves either
+ *  the old passphrase working or the new one, never neither. */
+export async function rekeyVault<T>(
+  store: KeyValueStore,
+  deps: VaultDeps,
+  current: string,
+  next: string,
+): Promise<UnlockedVault<T>> {
+  const opened = await openVault<T>(store, deps, current)
+  const data = opened.value
+  opened.lock()
+  return createVault<T>(store, deps, next, data)
+}
+
 function readBlob(raw: string): { blob: Blob; salt: Uint8Array; iv: Uint8Array; ct: Uint8Array } {
   let blob: Blob
   try {

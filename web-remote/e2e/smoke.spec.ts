@@ -266,6 +266,21 @@ test.describe('the built page, in a real browser, under its production headers',
     await expect(page.locator('button.item')).toHaveCount(1, { timeout: 60_000 })
   })
 
+  test('changes the passphrase in Settings to eight digits, keeps the pairing, and unlocks with the new one', async () => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.locator('#oldpass').fill(generatedPassphrase)
+    await page.locator('#changepass').fill('83920174')
+    await expect(page.locator('#changestrength')).toContainText('short')
+    await page.locator('#changeagain').fill('83920174')
+    await page.getByRole('button', { name: 'Change passphrase', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Passphrase changed' })).toBeVisible({ timeout: 60_000 })
+    generatedPassphrase = '83920174'
+    await page.reload()
+    await page.locator('#pass').fill('83920174')
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click()
+    await expect(page.locator('button.item')).toHaveCount(1, { timeout: 60_000 })
+  })
+
   test('draws terminal output with xterm.js under the policy, colour included', async () => {
     await page.locator('button.item').first().click()
     const rows = page.locator('.termhost .xterm-rows')

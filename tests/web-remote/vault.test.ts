@@ -7,6 +7,7 @@ import {
   DEFAULT_KDF,
   eraseVault,
   openVault,
+  rekeyVault,
   vaultExists,
   VaultCorruptError,
   WrongPassphraseError,
@@ -202,5 +203,35 @@ describe('vault: damaged or hostile stored data is refused before any key work',
     store.map.set('vault', JSON.stringify({ ...base, m: 8, t: 10, p: 4 }))
     // m=8 with p=4 is below the 8-per-lane floor, so it is refused as damaged.
     await expect(openVault(store, deps, 'x')).rejects.toBeInstanceOf(VaultCorruptError)
+  })
+})
+
+describe('rekeyVault: changing the passphrase', () => {
+  it('reseals the same contents under the new passphrase with a fresh salt, and the old one stops working', async () => {
+    const { store, vault } = await made('old pass 1234')
+    await vault.save({ secret: SECRET, n: 7 })
+    const before = JSON.parse(store.map.get('vault') ?? '{}') as Record<string, unknown>
+    const rekeyed = await rekeyVault<Data>(store, deps, 'old pass 1234', '83920174')
+    expect(rekeyed.value).toEqual({ secret: SECRET, n: 7 })
+    const after = JSON.parse(store.map.get('vault') ?? '{}') as Record<string, unknown>
+    expect(after.salt).not.toBe(before.salt)
+    await expect(openVault<Data>(store, deps, 'old pass 1234')).rejects.toBeInstanceOf(WrongPassphraseError)
+    expect((await openVault<Data>(store, deps, '83920174')).value).toEqual({ secret: SECRET, n: 7 })
+  })
+
+  it('changes nothing when the current passphrase is wrong', async () => {
+    const { store } = await made('old pass 1234')
+    const before = store.map.get('vault')
+    await expect(rekeyVault<Data>(store, deps, 'not it at all', '83920174')).rejects.toBeInstanceOf(WrongPassphraseError)
+    expect(store.map.get('vault')).toBe(before)
+    expect((await openVault<Data>(store, deps, 'old pass 1234')).value).toEqual({ secret: SECRET })
+  })
+
+  it('moves a vault made under an older cost to the current default', async () => {
+    const store = new MapStore()
+    await createVault<Data>(store, { ...deps, kdf: { m: 8, t: 1, p: 1 } }, 'old pass 1234', { secret: SECRET })
+    await rekeyVault<Data>(store, { ...deps, kdf: { m: 16, t: 2, p: 1 } }, 'old pass 1234', 'new pass 5678')
+    const blob = JSON.parse(store.map.get('vault') ?? '{}') as Record<string, unknown>
+    expect([blob.m, blob.t, blob.p]).toEqual([16, 2, 1])
   })
 })

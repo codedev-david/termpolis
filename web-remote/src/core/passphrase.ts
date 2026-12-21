@@ -2,10 +2,16 @@ import { WORDLIST } from './wordlist'
 
 /** The shortest passphrase that can lock the keys held in this browser. The
  *  passphrase is the only thing between a copy of the browser's storage and the
- *  pairing keys, and the key stretching only slows guessing, so a short one is
- *  not accepted. A few ordinary words clear it easily, and the page can make five
- *  random ones for you. */
-export const MIN_PASSPHRASE_LENGTH = 12
+ *  pairing keys, and the key stretching only slows guessing. Eight characters,
+ *  digits alone included, is the floor David chose (2026-12-21) so a PIN-like
+ *  passphrase is possible: under Argon2id at 64 MiB, eight random digits hold out
+ *  for hours to days against one graphics card with a copy of the
+ *  vault. The strength hint says so for anything shorter than
+ *  `RECOMMENDED_PASSPHRASE_LENGTH`, and the page can make five random words. */
+export const MIN_PASSPHRASE_LENGTH = 8
+
+/** The length the hint stops calling a passphrase short. */
+export const RECOMMENDED_PASSPHRASE_LENGTH = 12
 
 /** Words per generated passphrase. Five from a list of about 1,400 is about 52
  *  bits: out of reach of a guesser who has a copy of the vault and a fast
@@ -17,6 +23,36 @@ export const GENERATED_WORDS = 5
  *  short list on purpose: it catches the guesses that come first, and the length
  *  rule and the hint carry the rest. */
 const COMMON = new Set([
+  'password',
+  'password1',
+  'password12',
+  'password123',
+  'passw0rd',
+  'iloveyou',
+  'iloveyou1',
+  'sunshine',
+  'princess',
+  'football',
+  'baseball',
+  'superman',
+  'trustno1',
+  'letmein1',
+  'welcome1',
+  'welcome123',
+  'changeme',
+  'abc12345',
+  'abcd1234',
+  'admin123',
+  'admin1234',
+  'qwerty12',
+  'qwerty123',
+  '1qaz2wsx',
+  '11223344',
+  '12344321',
+  '11112222',
+  'termpolis',
+  'termpolis1',
+  'termpolis123',
   'passwordpassword',
   'password1234',
   'password12345',
@@ -137,7 +173,7 @@ export function weakReason(passphrase: string): string | null {
 /** Why a new passphrase is not acceptable, or null when it is. */
 export function checkNewPassphrase(passphrase: string, confirmation: string): string | null {
   if ([...passphrase].length < MIN_PASSPHRASE_LENGTH) {
-    return `Use at least ${MIN_PASSPHRASE_LENGTH} characters. Five random words work well, and the button below can make them for you.`
+    return `Use at least ${MIN_PASSPHRASE_LENGTH} characters. Five random words are safest, and the button below can make them for you.`
   }
   const weak = weakReason(passphrase)
   if (weak !== null) return weak
@@ -164,6 +200,12 @@ export function passphraseStrength(passphrase: string): Strength {
   }
   if (weakReason(passphrase) !== null) {
     return { level: 'weak', text: 'Weak: this is among the first things anyone would try.' }
+  }
+  if (length < RECOMMENDED_PASSPHRASE_LENGTH) {
+    return {
+      level: 'fair',
+      text: `Allowed, but short: anyone with a copy of this browser's data could guess it within hours or days. ${RECOMMENDED_PASSPHRASE_LENGTH} or more characters, or random words, are much safer.`,
+    }
   }
   const words = passphrase.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3).length
   // Five words is what the page's own button makes, about 52 bits from the list

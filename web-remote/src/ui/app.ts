@@ -32,6 +32,7 @@ import {
   createVault,
   eraseVault,
   openVault,
+  rekeyVault,
   vaultExists,
   VaultCorruptError,
   WrongPassphraseError,
@@ -430,7 +431,7 @@ export class App {
             h(
               'p',
               { class: 'muted small' },
-              'It locks the keys saved in this browser. Use at least 12 characters: five random words are best. You enter it each time you open this page. It cannot be recovered if you forget it.',
+              'It locks the keys saved in this browser. Use at least 8 characters (digits alone are fine); 12 or more, or five random words, are much safer. You enter it each time you open this page. It cannot be recovered if you forget it.',
             ),
           message,
           h('div', { class: 'row' }, submit),
@@ -821,6 +822,64 @@ export class App {
 
     const others = book.desktops.filter((d) => d.desktopPublicKey !== book.activeId)
 
+    // Change passphrase: the current one first (counted by the same guard as the
+    // unlock screen, so this is no faster way to guess it), then the new one twice.
+    const oldPass = h('input', { type: 'password', id: 'oldpass', autocomplete: 'current-password' })
+    const newPass = h('input', { type: 'password', id: 'changepass', autocomplete: 'new-password' })
+    const newAgain = h('input', { type: 'password', id: 'changeagain', autocomplete: 'new-password' })
+    const newStrength = h('p', { class: 'muted small', id: 'changestrength', 'aria-live': 'polite' })
+    const changeMessage = h('p', { class: 'error', role: 'alert' })
+    const changeButton = h('button', { type: 'submit' }, 'Change passphrase')
+    newPass.addEventListener('input', () => {
+      newStrength.textContent = passphraseStrength(newPass.value).text
+    })
+    const changePassphrase = async (): Promise<void> => {
+      changeMessage.textContent = ''
+      const wait = await this.guard.remaining()
+      if (wait > 0) {
+        changeMessage.textContent = `Too many tries. You can try again in ${Math.ceil(wait / 1000)} seconds.`
+        return
+      }
+      const problem = checkNewPassphrase(newPass.value, newAgain.value)
+      if (problem !== null) {
+        changeMessage.textContent = problem
+        return
+      }
+      changeButton.disabled = true
+      try {
+        const rekeyed = await rekeyVault<Book>(this.store, this.env.vaultDeps, oldPass.value, newPass.value)
+        await this.guard.succeed()
+        if (this.vault === null) {
+          // The page locked itself while the keys were being stretched.
+          rekeyed.lock()
+          return
+        }
+        this.vault.lock()
+        this.vault = rekeyed
+        oldPass.value = ''
+        newPass.value = ''
+        newAgain.value = ''
+        newStrength.textContent = ''
+        changeMessage.textContent = ''
+        this.idle.touch()
+        replaceChildren(changeStatus, 'Passphrase changed. Use the new one next time you unlock this page.')
+      } catch (error) {
+        oldPass.value = ''
+        if (error instanceof WrongPassphraseError) {
+          const delay = await this.guard.fail()
+          changeMessage.textContent =
+            delay > 0
+              ? `That is not the current passphrase. Wait ${Math.ceil(delay / 1000)} seconds before trying again.`
+              : 'That is not the current passphrase.'
+        } else {
+          changeMessage.textContent = messageOf(error, 'The passphrase was not changed. Try again.')
+        }
+      } finally {
+        changeButton.disabled = false
+      }
+    }
+    const changeStatus = h('p', { class: 'notice', role: 'status' })
+
     this.show(
       {},
       this.bar('Settings', h('button', { type: 'button', onclick: () => this.showHome() }, 'Back')),
@@ -944,6 +1003,32 @@ export class App {
             h('button', { type: 'button', onclick: () => this.lock('Locked.') }, 'Lock now'),
             book.desktops.length < MAX_DESKTOPS &&
               h('button', { type: 'button', onclick: () => this.showPair() }, 'Pair another computer'),
+          ),
+        ),
+        h(
+          'form',
+          {
+            class: 'card',
+            onsubmit: (event) => {
+              event.preventDefault()
+              void changePassphrase()
+            },
+          },
+          h('h2', {}, 'Change passphrase'),
+          h('label', { for: 'oldpass' }, 'Current passphrase'),
+          oldPass,
+          h('label', { for: 'changepass' }, 'New passphrase'),
+          newPass,
+          newStrength,
+          h('label', { for: 'changeagain' }, 'Type the new one again'),
+          newAgain,
+          changeMessage,
+          h('div', { class: 'row' }, changeButton),
+          changeStatus,
+          h(
+            'p',
+            { class: 'muted small' },
+            'At least 8 characters; digits alone are fine. This browser keeps its pairings, so you do not pair again.',
           ),
         ),
         message,
