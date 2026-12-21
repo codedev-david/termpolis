@@ -1031,6 +1031,22 @@ describe('F4: a key with no END line, an older computer cut it, in a listing who
       }
     }
   })
+  it("reports the cut tails that showed too few distinct characters for the old floor: 88 of a key's characters, 64 and 24 or 61 and 28, show 38 or 39 of the 64 (found on macOS CI, about 1 key in 1,500 cut so)", () => {
+    // Fixed strings of three fresh RSA keys, each a cut `rg -n` listing that showed its key with no note before looksRandom's floor
+    // for a run of 60 to 110 characters stopped asking more than a random string's own count can fall to.
+    const tails = [
+      "GXIRIFTsR6GMubgTQ2Qj+m3FJ62T3MStM0gs3+S0wy8FGbG44RmR+nvh6+FE6\n/Users/alice/Projects/PaymentService/src/main/resources/certs/private.key:27:47RW6eQqvPvztznyEDRGse0PyQ==",
+      "/alice/Projects/PaymentService/src/main/resources/certs/private.key:26:XF+db6iq+Ghj/9oI8hLJZNI5jxNpS7RRGNzGFx5+/+VSR9A+9DNVFBM6U+WzNGqS\n/Users/alice/Projects/PaymentService/src/main/resources/certs/private.key:27:WXIi69uAEV1ikjqWiqViFZDz",
+      "/alice/Projects/PaymentService/src/main/resources/certs/private.key:26:V6K8z0LqkkAFj6xZVqKV5n5v3pvJDsLQddjz8BpkW03F6Q9iztxb9ApvAcdvd0V4\n/Users/alice/Projects/PaymentService/src/main/resources/certs/private.key:27:ql44KEE8sbd5NXM58z9XMwk=",
+    ]
+    for (const [i, tail] of tails.entries()) {
+      const r = screenKeys(tail, { cutStart: true })
+      expect({ ...r.removed, ...r.flagged }, `tail ${i + 1}`).not.toEqual({})
+    }
+    const run = tails[1].split('\n').map((l) => l.slice(l.lastIndexOf(':') + 1)).join('')
+    expect(new Set(run).size).toBe(38)
+    expect(looksRandom(run)).toBe(true)
+  })
 })
 
 describe('T1 K5: a key file stored base64 encoded', () => {
