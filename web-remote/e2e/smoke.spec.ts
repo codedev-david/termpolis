@@ -20,6 +20,7 @@ const DIST = resolve('web-remote/dist')
 const HEADERS_FILE = resolve('web-remote/public/_headers')
 const RELAY = 'wss://relay.termpolis.com'
 const DESKTOP_NAME = 'Smoke Desktop'
+const SECOND_NAME = 'Second Desktop'
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -77,9 +78,28 @@ function serveDist(): Promise<{ server: Server; origin: string }> {
 
 // -- the fake relay and the desktop behind it ------------------------------------
 
-const desktopKeys = generateIdentity()
-const offer = createPairingOffer({ relayUrl: RELAY, desktopPublicKey: desktopKeys.publicKey, ttlMs: 10 * 60_000 })
-const webCode = `termpolis-web:${Buffer.from(offer.qrPayload, 'utf8').toString('base64url')}`
+/** One fake computer: its keys, the browser code it offers, the shell it lists, and
+ *  the browser key it learns when that code is used. */
+interface FakeDesktop {
+  name: string
+  shell: string
+  keys: ReturnType<typeof generateIdentity>
+  offer: ReturnType<typeof createPairingOffer>
+  webCode: string
+  devicePublicKey: string
+}
+
+function fakeDesktop(name: string, shell: string): FakeDesktop {
+  const keys = generateIdentity()
+  const offer = createPairingOffer({ relayUrl: RELAY, desktopPublicKey: keys.publicKey, ttlMs: 10 * 60_000 })
+  const webCode = `termpolis-web:${Buffer.from(offer.qrPayload, 'utf8').toString('base64url')}`
+  return { name, shell, keys, offer, webCode, devicePublicKey: '' }
+}
+
+const first = fakeDesktop(DESKTOP_NAME, 'smoke shell')
+const second = fakeDesktop(SECOND_NAME, 'second shell')
+const desktops = [first, second]
+const webCode = first.webCode
 
 const writes: string[] = []
 const claimed: { label: string | null } = { label: null }
@@ -98,10 +118,14 @@ function sendBinary(ws: WebSocketRoute, bytes: Uint8Array): void {
 
 const ALL_ALLOWED = { read: true, createTerminal: true, writeToTerminal: true, closeTerminal: true }
 
-/** The desktop's half of a session room, for the one browser that paired. */
-function sessionRoom(ws: WebSocketRoute, devicePublicKey: string): void {
+/** A desktop's half of a session room, for the browser that paired with it. */
+function sessionRoom(ws: WebSocketRoute, desktop: FakeDesktop): void {
   sessionAttaches += 1
-  const handshake = new Handshake({ ownSecretKey: desktopKeys.secretKey, peerPublicKey: devicePublicKey, role: 'desktop' })
+  const handshake = new Handshake({
+    ownSecretKey: desktop.keys.secretKey,
+    peerPublicKey: desktop.devicePublicKey,
+    role: 'desktop',
+  })
   let session: SealedSession | null = null
   const reply = (message: unknown): void => {
     if (session === null) return
@@ -134,7 +158,7 @@ function sessionRoom(ws: WebSocketRoute, devicePublicKey: string): void {
     let data: unknown = null
     if (request.kind === 'getCapabilities') data = ALL_ALLOWED
     if (request.kind === 'listTerminals') {
-      data = [{ id: 't1', name: 'smoke shell', shellType: 'pwsh', cwd: 'C:\\' }]
+      data = [{ id: 't1', name: desktop.shell, shellType: 'pwsh', cwd: 'C:\\' }]
     }
     if (request.kind === 'writeToTerminal' && typeof request.text === 'string') writes.push(request.text)
     reply({ kind: 'ok', id, data })
@@ -329,6 +353,39 @@ test.describe('the built page, in a real browser, under its production headers',
     expect(multi.indexOf('and then more')).toBeLessThan(multi.lastIndexOf('\x1b[201~'))
   })
 
+  test('pairs a second computer, and the names in the top bar switch between the two', async () => {
+    await page.reload()
+    await page.locator('#pass').fill(generatedPassphrase)
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click()
+    await expect(page.locator('button.item')).toHaveCount(1, { timeout: 60_000 })
+    // One computer: its name is the heading, with nothing to switch to.
+    await expect(page.getByRole('navigation', { name: 'Computers' })).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('button', { name: 'Pair another computer', exact: true }).click()
+    await page.locator('#code').fill(second.webCode)
+    await page.getByRole('button', { name: 'Pair', exact: true }).click()
+
+    const tabs = page.getByRole('navigation', { name: 'Computers' })
+    await expect(tabs.getByRole('button')).toHaveText([DESKTOP_NAME, SECOND_NAME], { timeout: 60_000 })
+    await expect(tabs.getByRole('button', { name: SECOND_NAME })).toHaveAttribute('aria-current', 'true')
+    await expect(page.locator('button.item')).toHaveCount(1)
+    await expect(page.locator('button.item')).toContainText('second shell')
+
+    await tabs.getByRole('button', { name: DESKTOP_NAME }).click()
+    await expect(tabs.getByRole('button', { name: DESKTOP_NAME })).toHaveAttribute('aria-current', 'true')
+    await expect(tabs.getByRole('button', { name: SECOND_NAME })).toHaveAttribute('aria-current', 'false')
+    await expect(page.locator('button.item')).toContainText('smoke shell', { timeout: 30_000 })
+    await expect(page.locator('button.item')).toHaveCount(1)
+    await expect(page.locator('.pill', { hasText: 'Connected' }).first()).toBeVisible({ timeout: 30_000 })
+
+    // The choice is saved: after a reload the page opens on the same computer.
+    await page.reload()
+    await page.locator('#pass').fill(generatedPassphrase)
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click()
+    await expect(tabs.getByRole('button', { name: DESKTOP_NAME })).toHaveAttribute('aria-current', 'true', { timeout: 60_000 })
+  })
+
   test('registered no service worker, raised no policy violation and logged no error', async () => {
     const workers = await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)
     expect(workers).toBe(0)
@@ -338,36 +395,46 @@ test.describe('the built page, in a real browser, under its production headers',
   })
 })
 
-/** Wires the fake relay so the session room knows the device key the page paired with. */
+/** Wires the fake relay: each fake computer answers its own pairing and session rooms. */
 async function fakeRelay(page: Page): Promise<void> {
-  let devicePublicKey = ''
   await page.routeWebSocket(/^wss:\/\/relay\.termpolis\.com\//, (ws) => {
     const room = new URL(ws.url()).pathname.split('/').pop() ?? ''
-    if (room === offer.pairingId) {
-      ws.send(JSON.stringify({ kind: 'hello', role: 'device', peer: true }))
-      ws.onMessage((message) => {
-        if (typeof message === 'string') return
-        const frame = new Uint8Array(message)
-        const hello = openPairingHello({ desktopSecretKey: desktopKeys.secretKey, pairingId: offer.pairingId, frame })
-        if (hello.oneTimeSecret !== offer.oneTimeSecret) return
-        claimed.label = hello.label
-        devicePublicKey = hello.devicePublicKey
-        sendBinary(
-          ws,
-          sealPairingAck({
-            desktopSecretKey: desktopKeys.secretKey,
-            devicePublicKey: hello.devicePublicKey,
-            pairingId: offer.pairingId,
-            deviceId: deviceIdFor(hello.devicePublicKey),
-            name: DESKTOP_NAME,
-          }),
-        )
-      })
-      return
-    }
-    // Only the room the paired browser derives is answered; anything else is a bug in the page.
-    if (devicePublicKey !== '' && room === deriveSessionRoomId(desktopKeys.secretKey, devicePublicKey)) {
-      sessionRoom(ws, devicePublicKey)
+    for (const desktop of desktops) {
+      if (answer(ws, room, desktop)) return
     }
   })
+}
+
+/** Answers `room` as `desktop` would: its pairing room, or its session room once a browser
+ *  has paired. False when the room is not one of its own; a room no computer owns is left
+ *  unanswered, since only a bug in the page would dial it. */
+function answer(ws: WebSocketRoute, room: string, desktop: FakeDesktop): boolean {
+  const { keys: desktopKeys, offer } = desktop
+  if (room === offer.pairingId) {
+    ws.send(JSON.stringify({ kind: 'hello', role: 'device', peer: true }))
+    ws.onMessage((message) => {
+      if (typeof message === 'string') return
+      const frame = new Uint8Array(message)
+      const hello = openPairingHello({ desktopSecretKey: desktopKeys.secretKey, pairingId: offer.pairingId, frame })
+      if (hello.oneTimeSecret !== offer.oneTimeSecret) return
+      claimed.label = hello.label
+      desktop.devicePublicKey = hello.devicePublicKey
+      sendBinary(
+        ws,
+        sealPairingAck({
+          desktopSecretKey: desktopKeys.secretKey,
+          devicePublicKey: hello.devicePublicKey,
+          pairingId: offer.pairingId,
+          deviceId: deviceIdFor(hello.devicePublicKey),
+          name: desktop.name,
+        }),
+      )
+    })
+    return true
+  }
+  if (desktop.devicePublicKey !== '' && room === deriveSessionRoomId(desktopKeys.secretKey, desktop.devicePublicKey)) {
+    sessionRoom(ws, desktop)
+    return true
+  }
+  return false
 }

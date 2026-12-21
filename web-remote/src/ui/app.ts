@@ -143,6 +143,47 @@ export class App {
     replaceChildren(this.root, ...children)
   }
 
+  /** One button per paired computer, the one in use marked; `null` with fewer than two. */
+  private computerTabs(onError: (message: string) => void): HTMLElement | null {
+    const book = this.book()
+    if (book.desktops.length < 2) return null
+    return h(
+      'nav',
+      { class: 'computers', 'aria-label': 'Computers' },
+      ...book.desktops.map((d) => {
+        const current = d.desktopPublicKey === book.activeId
+        return h(
+          'button',
+          {
+            type: 'button',
+            class: current ? 'computer on' : 'computer',
+            title: d.label,
+            'aria-current': current ? 'true' : 'false',
+            onclick: () => {
+              if (current) return
+              this.switchComputer(d.desktopPublicKey).catch((e: unknown) => {
+                onError(messageOf(e, 'Could not switch to that computer.'))
+              })
+            },
+          },
+          d.label,
+        )
+      }),
+    )
+  }
+
+  /** Makes another paired computer the one in use: saved as active, then this browser
+   *  hangs up on the old one, dials the new one and shows its terminals. */
+  private async switchComputer(desktopPublicKey: string): Promise<void> {
+    const next = withActive(this.book(), desktopPublicKey)
+    const desktop = activeDesktop(next)
+    if (desktop === null) return
+    await this.saveBook(next)
+    this.client.disconnect()
+    this.client.connect(desktop)
+    this.showHome()
+  }
+
   private bar(title: string, ...actions: Child[]): HTMLElement {
     // The product's own heading says it is a Beta; the <title> stays "Termpolis Remote".
     const beta = title === 'Termpolis Remote' ? [' ', h('span', { class: 'beta' }, 'Beta')] : []
@@ -276,6 +317,9 @@ export class App {
       this.showPair()
       return
     }
+    // Pairing another computer lands here still connected to the old one, and connect()
+    // does nothing while a connection is open; hang up first so the new one is dialled.
+    this.client.disconnect()
     this.client.connect(desktop)
     this.showHome()
   }
@@ -504,17 +548,25 @@ export class App {
     render()
     refresh()
 
+    const actions = [
+      pill,
+      h('button', { type: 'button', onclick: refresh }, 'Refresh'),
+      h('button', { type: 'button', class: 'primary', onclick: () => this.showNew() }, 'New'),
+      h('button', { type: 'button', onclick: () => this.showSettings() }, 'Settings'),
+      h('button', { type: 'button', onclick: () => this.lock('Locked.') }, 'Lock now'),
+    ]
+    // With two or more computers their names stand in for the heading, left of the
+    // badge, so one click switches. The heading stays for screen readers.
+    const switchError = h('p', { class: 'error switch', role: 'alert' })
+    const tabs = this.computerTabs((message) => {
+      switchError.textContent = message
+    })
     this.show(
       { dispose: unsubscribe },
-      this.bar(
-        desktop.label,
-        pill,
-        h('button', { type: 'button', onclick: refresh }, 'Refresh'),
-        h('button', { type: 'button', class: 'primary', onclick: () => this.showNew() }, 'New'),
-        h('button', { type: 'button', onclick: () => this.showSettings() }, 'Settings'),
-        h('button', { type: 'button', onclick: () => this.lock('Locked.') }, 'Lock now'),
-      ),
-      h('div', { class: 'page' }, body),
+      tabs === null
+        ? this.bar(desktop.label, ...actions)
+        : h('div', { class: 'bar' }, h('h1', { class: 'visually-hidden' }, desktop.label), tabs, ...actions),
+      h('div', { class: 'page' }, switchError, body),
     )
   }
 
@@ -964,12 +1016,7 @@ export class App {
                       type: 'button',
                       class: 'item',
                       onclick: () =>
-                        guarded(async () => {
-                          await this.saveBook(withActive(this.book(), d.desktopPublicKey))
-                          this.client.disconnect()
-                          this.client.connect(d)
-                          this.showHome()
-                        }),
+                        guarded(() => this.switchComputer(d.desktopPublicKey)),
                     },
                     h('span', { class: 'name' }, d.label),
                   ),

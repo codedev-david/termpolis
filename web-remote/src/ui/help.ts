@@ -16,6 +16,11 @@ export function helpPanel(): HTMLElement {
       {},
       'To connect, open Termpolis on your computer, go to Settings, Remote, and choose Pair a browser. Paste the code here within three minutes. Check that the words shown here match the ones on your computer, then confirm there.',
     ),
+    h(
+      'p',
+      {},
+      'To add another computer, choose Settings here, then Pair another computer. Once two or more are paired, their names sit in the top bar: click one to switch to it.',
+    ),
     h('h2', {}, 'What we collect'),
     h(
       'p',
