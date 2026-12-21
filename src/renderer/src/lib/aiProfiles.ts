@@ -389,8 +389,9 @@ async function launchAgentProfileSteps(
   // is no prompt: a PowerShell still starting took the flush Enter and the line ahead of its first prompt, as typeahead (the Windows
   // soak of 46357186073), so no reading was taken at a prompt before the line went, and every announce of the agent was refused. On
   // Windows each of the two writes waits on main's reading too (terminalBaselineReady): the Enter goes at the shell's first prompt,
-  // the line at the prompt that Enter drew. Main caps each wait; its cap is no reading, so nothing is typed then: the pane shows a
-  // card whose Try again asks again (launchStall.ts), and a launch the card ends, or whose terminal goes, is marked failed above.
+  // the line at the prompt that Enter drew. Main caps each wait; its cap is no reading, so nothing is typed then: launchStall.ts asks
+  // again for LAUNCH_PATIENCE_MS, then the pane shows a card whose Try again asks again, and a launch the card ends, or whose
+  // terminal goes, is marked failed above.
   const baseline = (): Promise<boolean> => (hostPlatform() === 'win32'
     ? untilBaseline(id, profile.name, (t) => window.termpolis.terminalBaselineReady?.(t), () => setLaunchingAgent(null))
     : Promise.resolve(true))

@@ -2,7 +2,8 @@
 // its cap (or any answer that is not one of main's) types nothing and holds the launch at the card, whose Try again asks again.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  BASELINE_CAP_SECONDS, agentLabel, baselineAnswer, dismissLaunch, retryLaunch, untilBaseline, useLaunchStalls,
+  BASELINE_CAP_SECONDS, LAUNCH_PATIENCE_MS, LAUNCH_REASK_MS, agentLabel, baselineAnswer, dismissLaunch, retryLaunch, untilBaseline,
+  useLaunchStalls,
 } from '../../src/renderer/src/lib/launchStall'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
 import { readFileSync } from 'fs'
@@ -78,7 +79,7 @@ describe('untilBaseline', () => {
     const ask = vi.fn(fn)
     const onStall = vi.fn()
     let result: boolean | null = null
-    void untilBaseline('s1', 'OpenAI Codex', ask, onStall).then((r) => { result = r })
+    void untilBaseline('s1', 'OpenAI Codex', ask, onStall, 0).then((r) => { result = r })
     await flush()
     expect(stallOf('s1')).toEqual({ agent: 'OpenAI Codex', waiting: false })
     expect(onStall).toHaveBeenCalledTimes(1)
@@ -98,7 +99,7 @@ describe('untilBaseline', () => {
     const ask = vi.fn(() => new Promise((r) => { answers.push(r) }))
     const onStall = vi.fn()
     let result: boolean | null = null
-    void untilBaseline('s1', 'Claude Code', ask, onStall).then((r) => { result = r })
+    void untilBaseline('s1', 'Claude Code', ask, onStall, 0).then((r) => { result = r })
     await flush()
     answers[0](TIMEOUT)
     await flush()
@@ -130,7 +131,7 @@ describe('untilBaseline', () => {
   it('Try again that main answers gone ends it false, quietly', async () => {
     const ask = vi.fn().mockResolvedValueOnce(TIMEOUT).mockResolvedValueOnce(GONE)
     let result: boolean | null = null
-    void untilBaseline('s1', 'Claude Code', ask).then((r) => { result = r })
+    void untilBaseline('s1', 'Claude Code', ask, undefined, 0).then((r) => { result = r })
     await flush()
     expect(stallOf('s1')).toBeDefined()
     retryLaunch('s1')
@@ -143,7 +144,7 @@ describe('untilBaseline', () => {
     const answers: Array<(v: unknown) => void> = []
     const ask = vi.fn(() => new Promise((r) => { answers.push(r) }))
     let result: boolean | null = null
-    void untilBaseline('s1', 'Claude Code', ask).then((r) => { result = r })
+    void untilBaseline('s1', 'Claude Code', ask, undefined, 0).then((r) => { result = r })
     await flush()
     answers[0](TIMEOUT)
     await flush()
@@ -162,7 +163,7 @@ describe('untilBaseline', () => {
   it('the terminal leaving the store ends it false; a store change that keeps it does not; nor does a terminal never in the store', async () => {
     useTerminalStore.setState({ terminals: [term('s1'), term('s2')] })
     let result: boolean | null = null
-    void untilBaseline('s1', 'Claude Code', () => Promise.resolve(TIMEOUT)).then((r) => { result = r })
+    void untilBaseline('s1', 'Claude Code', () => Promise.resolve(TIMEOUT), undefined, 0).then((r) => { result = r })
     await flush()
     useTerminalStore.setState({ terminals: [term('s1')] })
     await flush()
@@ -174,7 +175,7 @@ describe('untilBaseline', () => {
     expect(stallOf('s1')).toBeUndefined()
     // A terminal not yet in the store (the launch made it before the store saw it) waits for it to come, then go.
     let late: boolean | null = null
-    void untilBaseline('s3', 'Claude Code', () => Promise.resolve(TIMEOUT)).then((r) => { late = r })
+    void untilBaseline('s3', 'Claude Code', () => Promise.resolve(TIMEOUT), undefined, 0).then((r) => { late = r })
     await flush()
     useTerminalStore.setState({ terminals: [term('s2')] })
     await flush()
@@ -189,11 +190,11 @@ describe('untilBaseline', () => {
 
   it('a second launch held in the same terminal owns the card; the first one ending leaves it', async () => {
     let first: boolean | null = null
-    void untilBaseline('s1', 'Claude Code', () => Promise.resolve(TIMEOUT)).then((r) => { first = r })
+    void untilBaseline('s1', 'Claude Code', () => Promise.resolve(TIMEOUT), undefined, 0).then((r) => { first = r })
     await flush()
     let second: boolean | null = null
     const ask = vi.fn().mockResolvedValueOnce(TIMEOUT).mockResolvedValueOnce(READY)
-    void untilBaseline('s1', 'OpenAI Codex', ask).then((r) => { second = r })
+    void untilBaseline('s1', 'OpenAI Codex', ask, undefined, 0).then((r) => { second = r })
     await flush()
     expect(stallOf('s1')).toEqual({ agent: 'OpenAI Codex', waiting: false })
     retryLaunch('s1')
@@ -211,7 +212,7 @@ describe('untilBaseline', () => {
     const ask = vi.fn((_id: string) => new Promise((r) => { answers.push(r) }))
     const onStall = vi.fn()
     let result: boolean | null = null
-    void untilBaseline('s4', 'Claude Code', ask, onStall).then((r) => { result = r })
+    void untilBaseline('s4', 'Claude Code', ask, onStall, 0).then((r) => { result = r })
     await flush()
     answers[0](TIMEOUT)
     await flush()
@@ -237,5 +238,105 @@ describe('untilBaseline', () => {
   it('the buttons for a terminal with nothing held do nothing', () => {
     expect(() => { retryLaunch('none'); dismissLaunch('none') }).not.toThrow()
     expect(useLaunchStalls.getState().stalls).toEqual({})
+  })
+})
+
+// 2.0 rc.10 (David's 2.0.0 run of 2026-12-19, a managed laptop holding each Termpolis.exe start): main's cap within the patience is
+// asked again by itself, the card saying the agent is starting; only a cap after it says the agent didn't start. Only 'ready' types.
+describe('untilBaseline: patience on a slow machine', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it('caps within the patience ask again by themselves, with the starting card and one onStall, and ready then resolves true', async () => {
+    vi.useFakeTimers()
+    const ask = vi.fn().mockResolvedValueOnce(TIMEOUT).mockResolvedValueOnce(TIMEOUT).mockResolvedValueOnce(READY)
+    const onStall = vi.fn()
+    let result: boolean | null = null
+    void untilBaseline('p1', 'Claude Code', ask, onStall).then((r) => { result = r })
+    await flush()
+    expect(stallOf('p1')).toEqual({ agent: 'Claude Code', waiting: true, starting: true })
+    expect(onStall).toHaveBeenCalledTimes(1)
+    expect(ask).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(LAUNCH_REASK_MS - 1)
+    expect(ask).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(ask).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(LAUNCH_REASK_MS)
+    await flush()
+    expect(ask).toHaveBeenCalledTimes(3)
+    expect(result).toBe(true)
+    expect(onStall).toHaveBeenCalledTimes(1)
+    expect(stallOf('p1')).toBeUndefined()
+  })
+
+  it('a cap past the patience shows the card that the agent didn\'t start, and asks nothing more by itself', async () => {
+    vi.useFakeTimers()
+    const ask = vi.fn().mockResolvedValue(TIMEOUT)
+    const onStall = vi.fn()
+    let result: boolean | null = null
+    void untilBaseline('p2', 'OpenAI Codex', ask, onStall).then((r) => { result = r })
+    await flush()
+    await vi.advanceTimersByTimeAsync(LAUNCH_PATIENCE_MS + LAUNCH_REASK_MS)
+    await flush()
+    expect(stallOf('p2')).toEqual({ agent: 'OpenAI Codex', waiting: false })
+    expect(onStall).toHaveBeenCalledTimes(2)
+    const asked = ask.mock.calls.length
+    await vi.advanceTimersByTimeAsync(LAUNCH_PATIENCE_MS)
+    expect(ask).toHaveBeenCalledTimes(asked)
+    expect(result).toBeNull()
+    // Try again starts a new patience: its caps keep the card waiting and ask again.
+    retryLaunch('p2')
+    await flush()
+    expect(stallOf('p2')).toEqual({ agent: 'OpenAI Codex', waiting: true })
+    await vi.advanceTimersByTimeAsync(LAUNCH_REASK_MS)
+    await flush()
+    expect(ask).toHaveBeenCalledTimes(asked + 2)
+    expect(stallOf('p2')).toEqual({ agent: 'OpenAI Codex', waiting: true })
+  })
+
+  it('an answer that is not main\'s cap (an error) goes to the card at once, within the patience', async () => {
+    const ask = vi.fn(() => Promise.reject(new Error('ipc')))
+    void untilBaseline('p3', 'Claude Code', ask)
+    await flush()
+    expect(stallOf('p3')).toEqual({ agent: 'Claude Code', waiting: false })
+    await new Promise((r) => setTimeout(r, LAUNCH_REASK_MS + 20))
+    expect(ask).toHaveBeenCalledTimes(1)
+  })
+
+  it('Cancel on the starting card ends it false, and its pending ask never goes', async () => {
+    vi.useFakeTimers()
+    const ask = vi.fn().mockResolvedValue(TIMEOUT)
+    let result: boolean | null = null
+    void untilBaseline('p4', 'Claude Code', ask).then((r) => { result = r })
+    await flush()
+    expect(stallOf('p4')?.starting).toBe(true)
+    dismissLaunch('p4')
+    await flush()
+    expect(result).toBe(false)
+    await vi.advanceTimersByTimeAsync(LAUNCH_REASK_MS * 3)
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(stallOf('p4')).toBeUndefined()
+  })
+
+  it('a second launch in the same terminal takes the card; the first asks nothing more and ignores a late ready', async () => {
+    vi.useFakeTimers()
+    const answers: Array<(v: unknown) => void> = []
+    const first = vi.fn(() => new Promise((r) => { answers.push(r) }))
+    let firstResult: boolean | null = null
+    void untilBaseline('p5', 'Claude Code', first).then((r) => { firstResult = r })
+    await flush()
+    answers[0](TIMEOUT)
+    await flush()
+    expect(stallOf('p5')?.agent).toBe('Claude Code')
+    void untilBaseline('p5', 'OpenAI Codex', () => Promise.resolve(TIMEOUT), undefined, 0)
+    await flush()
+    expect(stallOf('p5')).toEqual({ agent: 'OpenAI Codex', waiting: false })
+    await vi.advanceTimersByTimeAsync(LAUNCH_REASK_MS * 3)
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(firstResult).toBeNull()
+  })
+
+  it('the patience covers a held shell and console helper (at least 74 s)', () => {
+    expect(LAUNCH_PATIENCE_MS).toBeGreaterThanOrEqual(74_000)
+    expect(BASELINE_CAP_SECONDS * 1000).toBeLessThan(LAUNCH_PATIENCE_MS)
   })
 })

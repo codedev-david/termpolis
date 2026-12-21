@@ -12,7 +12,7 @@ import {
   PROMPT_WAIT_MS,
 } from '../../src/renderer/src/lib/agentLaunch'
 import { __setPlatformForTests } from '../../src/renderer/src/lib/platform'
-import { dismissLaunch, retryLaunch, useLaunchStalls } from '../../src/renderer/src/lib/launchStall'
+import { LAUNCH_PATIENCE_MS, LAUNCH_REASK_MS, dismissLaunch, retryLaunch, useLaunchStalls } from '../../src/renderer/src/lib/launchStall'
 
 describe('agentLaunch', () => {
   beforeEach(() => {
@@ -325,7 +325,8 @@ describe('agentLaunch', () => {
     ])('types NOTHING when the wait %s: the card shows, the launch stays pending, and Dismiss leaves it a plain shell marked failed', async (_why, baselineReady) => {
       const write = vi.fn()
       launchAgents([{ id: 'w1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null, baselineReady })
-      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS + 60_000)
+      // Main's cap is asked again for LAUNCH_PATIENCE_MS (2.0 rc.10), never typing; the card that it didn't start comes after.
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS + LAUNCH_PATIENCE_MS + 60_000)
       expect(write.mock.calls).toEqual([])
       expect(stallOf('w1')).toEqual({ agent: 'Claude Code', waiting: false })
       expect(pendingOf('w1')).toBe(true)
@@ -339,34 +340,39 @@ describe('agentLaunch', () => {
     })
 
     it('Try again after the cap: a second cap shows the card again with nothing typed, and main\'s ready types the flush, then the line', async () => {
-      const baselineReady = vi.fn()
-        .mockResolvedValueOnce({ success: true, data: 'timeout' })
-        .mockResolvedValueOnce({ success: true, data: 'timeout' })
-        .mockResolvedValueOnce({ success: true, data: 'ready' })
-        .mockResolvedValueOnce({ success: true, data: 'timeout' })
-        .mockResolvedValueOnce({ success: true, data: 'ready' })
+      let answer = 'timeout'
+      const baselineReady = vi.fn(() => Promise.resolve({ success: true, data: answer }))
       const write = vi.fn()
       launchAgents([{ id: 'w1', agentCommand: 'codex --yolo', shellType: 'powershell' }], { write, accounts: null, baselineReady })
       await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS)
+      // Within the patience the cap is asked again by itself, the card saying the agent is starting; nothing is typed.
+      expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: true, starting: true })
+      await vi.advanceTimersByTimeAsync(LAUNCH_PATIENCE_MS + LAUNCH_REASK_MS)
       expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: false })
+      const asked = baselineReady.mock.calls.length
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(baselineReady).toHaveBeenCalledTimes(asked) // past the patience: only Try again asks again
+      expect(write.mock.calls).toEqual([])
       retryLaunch('w1')
       expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: true })
       retryLaunch('w1') // pressed again while it waits: no second ask
       await vi.advanceTimersByTimeAsync(0)
-      expect(baselineReady).toHaveBeenCalledTimes(2)
-      expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: false })
-      await vi.advanceTimersByTimeAsync(60_000)
-      expect(baselineReady).toHaveBeenCalledTimes(2) // no loop: only Try again asks again
-      expect(write.mock.calls).toEqual([])
-      retryLaunch('w1')
-      await vi.advanceTimersByTimeAsync(0)
+      expect(baselineReady).toHaveBeenCalledTimes(asked + 1)
+      expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: true })
+      answer = 'ready'
+      await vi.advanceTimersByTimeAsync(LAUNCH_REASK_MS)
       expect(write.mock.calls).toEqual([['w1', '\r']])
       expect(stallOf('w1')).toBeUndefined()
-      // The line's own wait hits the cap too: the card again, the line not typed, until Try again finds the flush's prompt read.
+      // The line's own wait hits the cap too: the starting card, then the card, the line not typed, until Try again finds the
+      // flush's prompt read.
+      answer = 'timeout'
       await vi.advanceTimersByTimeAsync(COMMAND_DELAY_MS)
+      expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: true, starting: true })
+      await vi.advanceTimersByTimeAsync(LAUNCH_PATIENCE_MS + LAUNCH_REASK_MS)
       expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: false })
       expect(write.mock.calls).toEqual([['w1', '\r']])
       expect(pendingOf('w1')).toBe(true)
+      answer = 'ready'
       retryLaunch('w1')
       await vi.advanceTimersByTimeAsync(0)
       expect(write.mock.calls).toEqual([['w1', '\r'], ['w1', 'codex --yolo\r']])
@@ -386,7 +392,7 @@ describe('agentLaunch', () => {
       const ask = vi.fn().mockResolvedValue({ success: true, data: 'timeout' })
       launchAgents([{ id: 'w1', agentCommand: 'agy', shellType: 'powershell' }], { write, accounts: null, baselineReady: ask })
       await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS)
-      expect(stallOf('w1')).toEqual({ agent: 'Gemini / Antigravity CLI', waiting: false })
+      expect(stallOf('w1')).toEqual({ agent: 'Gemini / Antigravity CLI', waiting: true, starting: true })
       useTerminalStore.setState({ terminals: [] })
       await vi.advanceTimersByTimeAsync(0)
       expect(stallOf('w1')).toBeUndefined()

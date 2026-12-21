@@ -35,8 +35,11 @@ export const CONSOLE_LIST_SERVE_ENV = 'TERMPOLIS_CONSOLE_LIST_SERVE'
 export const CONSOLE_LIST_BACKOFF_MS = [250, 1_000, 4_000] as const
 export const CONSOLE_LIST_CRASH_LIMIT = 3
 export const CONSOLE_LIST_CRASH_WINDOW_MS = 60_000
-/** A helper that has not said it is ready this long after its start is ended and counted as a failure. */
-export const CONSOLE_LIST_READY_MAX_MS = 20_000
+/** A helper that has not said it is ready this long after its start is ended and counted as a failure. Two minutes (2.0 rc.10; was
+ *  20 s): a managed laptop's endpoint security holds each Termpolis.exe start 10 to 74 s, one after another (a new build's hash the
+ *  longest). Ended at 20 s, the helper was started again into the same hold, and three such ends put the host on the one-shot for
+ *  good, which never answers inside CONSOLE_LIST_TIMEOUT_MS there: every launch on Windows then waited on a reading that never came. */
+export const CONSOLE_LIST_READY_MAX_MS = 120_000
 
 /** What an ask settles with: runExec's shape, so shellAlone reads it as it read the one-shot's. */
 export interface ConsoleListOutcome { stdout: string; stderr: string; error?: Error & { killed?: boolean; signal?: string } }

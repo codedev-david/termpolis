@@ -21,7 +21,7 @@ function Pane({ id = 't1' }: { id?: string }) {
 
 async function hold(id: string, ask: (id: string) => unknown, agent = 'Claude Code'): Promise<{ result: () => boolean | null }> {
   let result: boolean | null = null
-  void untilBaseline(id, agent, ask).then((r) => { result = r })
+  void untilBaseline(id, agent, ask, undefined, 0).then((r) => { result = r })
   await flush()
   return { result: () => result }
 }
@@ -47,7 +47,7 @@ describe('LaunchStallCard', () => {
     await hold('t1', () => Promise.resolve({ success: true, data: 'timeout' }), 'OpenAI Codex')
     const status = screen.getByRole('status')
     expect(status).toHaveTextContent('OpenAI Codex didn\'t start')
-    expect(status).toHaveTextContent('This terminal\'s shell wasn\'t ready after 10 seconds, so Termpolis didn\'t type anything into it.')
+    expect(status).toHaveTextContent('This terminal\'s shell wasn\'t ready in time, so Termpolis didn\'t type anything into it.')
     expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeEnabled()
     expect(screen.queryByTestId('launch-stall-waiting')).toBeNull()
@@ -125,5 +125,21 @@ describe('LaunchStallCard', () => {
       spy.mockRestore()
     }
     expect(focus).toHaveBeenCalled()
+  })
+
+  it('while a launch still waits by itself, says the agent is starting, with only Cancel, which ends the launch', async () => {
+    render(<Pane />)
+    let result: boolean | null = null
+    void untilBaseline('t1', 'Claude Code', () => Promise.resolve({ success: true, data: 'timeout' })).then((r) => { result = r })
+    await flush()
+    const status = screen.getByRole('status')
+    expect(status).toHaveTextContent('Starting Claude Code…')
+    expect(status).toHaveTextContent('This terminal\'s shell is slow to get ready, so Termpolis is waiting before it types the command.')
+    expect(screen.getByTestId('launch-stall-waiting')).toHaveTextContent('Waiting for the shell…')
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await flush()
+    expect(result).toBe(false)
+    expect(screen.queryByTestId('launch-stall')).toBeNull()
   })
 })

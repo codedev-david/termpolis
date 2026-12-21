@@ -19,7 +19,7 @@ import {
 } from '../../src/renderer/src/lib/launchSequence'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
 import { __setPlatformForTests } from '../../src/renderer/src/lib/platform'
-import { dismissLaunch, retryLaunch, useLaunchStalls } from '../../src/renderer/src/lib/launchStall'
+import { LAUNCH_PATIENCE_MS, LAUNCH_REASK_MS, dismissLaunch, retryLaunch, useLaunchStalls } from '../../src/renderer/src/lib/launchStall'
 import type { ShellInfo } from '../../src/renderer/src/types'
 
 const shells: ShellInfo[] = [{ type: 'bash', label: 'Bash', executable: '/bin/bash' }]
@@ -383,35 +383,37 @@ describe('launchAgentProfile — on Windows the flush and the line each wait on 
   // typed: the pane shows "{Agent} didn't start", and Try again asks main again, typing only on its 'ready'.
   it('the cap expires: nothing is written, the card shows, a second timeout on Try again shows it again without typing, and Try again types once main answers ready', async () => {
     __setPlatformForTests('win32')
-    api().terminalBaselineReady = vi.fn().mockResolvedValueOnce(TIMEOUT).mockResolvedValueOnce(TIMEOUT)
-      .mockResolvedValueOnce(READY).mockResolvedValueOnce(READY)
+    let answer = TIMEOUT
+    api().terminalBaselineReady = vi.fn(() => Promise.resolve(answer))
     const { done: p } = await startLaunch()
     const id = createdId()
     await shellSpeaksAndEchoes()
     await vi.advanceTimersByTimeAsync(30_000)
+    // Within the patience (2.0 rc.10) the cap is asked again by itself and the card says the agent is starting; nothing is typed.
     expect(typed()).toEqual([])
-    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(1)
-    expect(stallOf(id)).toEqual({ agent: 'Claude Code', waiting: false })
+    expect(stallOf(id)).toEqual({ agent: 'Claude Code', waiting: true, starting: true })
     expect(setLaunchingAgent).toHaveBeenLastCalledWith(null)
-    // Try again, and main's cap again: the card again, nothing typed, no second ask by itself.
+    await vi.advanceTimersByTimeAsync(LAUNCH_PATIENCE_MS)
+    expect(typed()).toEqual([])
+    expect(stallOf(id)).toEqual({ agent: 'Claude Code', waiting: false })
+    const asked = vi.mocked(api().terminalBaselineReady).mock.calls.length
+    // Try again, and main's cap again: the card stays waiting and asks again, nothing typed.
     retryLaunch(id)
     expect(stallOf(id)).toEqual({ agent: 'Claude Code', waiting: true })
     retryLaunch(id) // pressed again while it waits: one ask, not two
     await vi.advanceTimersByTimeAsync(0)
-    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(2)
-    expect(stallOf(id)).toEqual({ agent: 'Claude Code', waiting: false })
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(2)
+    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(asked + 1)
+    expect(stallOf(id)).toEqual({ agent: 'Claude Code', waiting: true })
     expect(typed()).toEqual([])
-    // Try again, and main says ready: the flush goes, then the line at the flush's own prompt.
-    retryLaunch(id)
-    await vi.advanceTimersByTimeAsync(0)
+    // Main says ready: the flush goes, then the line at the flush's own prompt.
+    answer = READY
+    await vi.advanceTimersByTimeAsync(LAUNCH_REASK_MS)
     expect(stallOf(id)).toBeUndefined()
     expect(typed()).toEqual(['\r'])
     emit(id, '\r\nPS C:\\project> ')
     await vi.advanceTimersByTimeAsync(PROMPT_ECHO_CEILING_MS)
     expect(typed()).toEqual(['\r', 'claude\r'])
-    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(4)
+    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(asked + 3)
     await vi.advanceTimersByTimeAsync(20_000)
     await p
   })
@@ -427,7 +429,7 @@ describe('launchAgentProfile — on Windows the flush and the line each wait on 
     const { done: p } = await startLaunch(codex)
     const id = createdId()
     await shellSpeaksAndEchoes()
-    await vi.advanceTimersByTimeAsync(PROMPT_ECHO_CEILING_MS + 30_000)
+    await vi.advanceTimersByTimeAsync(PROMPT_ECHO_CEILING_MS + LAUNCH_PATIENCE_MS + 30_000)
     expect(typed()).toEqual(before)
     expect(stallOf(id)).toEqual({ agent: 'OpenAI Codex', waiting: false })
     let finished = false

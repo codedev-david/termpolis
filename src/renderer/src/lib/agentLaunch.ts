@@ -189,8 +189,8 @@ export function launchAgents(targets: AgentLaunchTarget[], options: AgentLaunchO
   const notify = options.notify ?? ((message: string) => useTerminalStore.getState().setMemoryNotice(message))
   // Windows proves an agent against the console read at its prompt, with the shell alone there (HOLD-C R8 H8-7): typed before
   // that one reading came back, or ahead of the prompt as typeahead, the reading shows the agent, and its announce is refused (the
-  // Windows soak of 46323573837). The wait has a cap in main, which is no reading: nothing is typed then, and the terminal's pane
-  // shows a card whose Try again asks again (launchStall.ts). Only 'ready' types.
+  // Windows soak of 46323573837). The wait has a cap in main, which is no reading: nothing is typed then. launchStall.ts asks again by
+  // itself for LAUNCH_PATIENCE_MS (a "Starting" card), then shows a card whose Try again asks again. Only 'ready' types.
   const baselineReady = options.baselineReady !== undefined ? options.baselineReady
     : hostPlatform() === 'win32' ? (id: string) => Promise.resolve(window.termpolis?.terminalBaselineReady?.(id)) : null
 
