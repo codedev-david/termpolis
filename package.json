@@ -300,7 +300,7 @@
     "@typescript-eslint/eslint-plugin": "8.71.1",
     "@typescript-eslint/parser": "8.71.1",
     "@vitejs/plugin-react": "4.7.0",
-    "@vitest/coverage-v8": "4.1.11",
+    "@vitest/coverage-v8": "4.1.12",
     "@wllama/wllama": "4.1.0",
     "electron": "43.8.1",
     "electron-builder": "26.15.3",
@@ -314,11 +314,11 @@
     "tailwindcss": "4.3.3",
     "tree-sitter-wasms": "^0.1.13",
     "typescript": "5.9.3",
-    "vite": "7.3.7",
-    "vitest": "4.1.11"
+    "vite": "7.3.8",
+    "vitest": "4.1.12"
   },
   "overrides": {
-    "dompurify": "3.4.16",
+    "dompurify": "3.5.2",
     "global-agent": "4.1.3"
   }
 }
