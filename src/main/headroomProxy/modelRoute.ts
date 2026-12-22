@@ -54,8 +54,8 @@ const MAX_TRACKED = 500
 
 /** Ids used until the session's own traffic shows the ones this account has. */
 export const DEFAULT_MODEL_IDS: Readonly<Record<RouteFamily, string>> = {
-  opus: 'claude-opus-5-5',
-  sonnet: 'claude-sonnet-5-5',
+  opus: 'claude-opus-5-6',
+  sonnet: 'claude-sonnet-5-6',
   haiku: 'claude-haiku-5-5',
   fable: 'claude-fable-5-2',
 }

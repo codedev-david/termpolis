@@ -23,8 +23,8 @@ export interface PriceCard extends Rates {
   long?: Rates & { above: number }
 }
 
-/** Anthropic published first-party rates, 2026-11-03: USD per million tokens, for claude-haiku-5-5,
- *  claude-sonnet-5-5, claude-opus-5-5 and claude-fable-5-2. Haiku's first 100K of prompt is billed at
+/** Anthropic published first-party rates, 2026-12-22: USD per million tokens, for claude-haiku-5-5,
+ *  claude-sonnet-5-6, claude-opus-5-6 (the same as the 5.5 models) and claude-fable-5-2. Haiku's first 100K of prompt is billed at
  *  0.10 / 0.50; a longer prompt is billed at 0.50 / 2.50 for every token of it. The cache shares are
  *  assumed to apply to whichever card is in force. */
 export const PRICE: Readonly<Record<RouteFamily, PriceCard>> = {

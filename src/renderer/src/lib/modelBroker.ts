@@ -26,7 +26,7 @@ export interface AgentModelTiers {
 }
 
 // Per-agent model tiers. Claude only, for now — aliases match Claude Code's
-// --model (opus = claude-opus-5-5, sonnet = claude-sonnet-5-5, haiku = claude-haiku-5-5;
+// --model (opus = claude-opus-5-6, sonnet = claude-sonnet-5-6, haiku = claude-haiku-5-5;
 // Anthropic published first-party rates, 2026-11-03, are in switchEconomics.PRICE). Cost
 // weights use the output price ratio to Opus, the dominant cost in agentic coding, read from
 // that one price list, so a price change moves both. Keep the alias strings in
