@@ -236,6 +236,16 @@ async function hush(): Promise<void> {
   if (await byId('world-ask-talk').getAttribute('aria-pressed') === 'true') await byId('world-ask-talk').click()
 }
 
+/** Leaves everything alone for a while and says what that costs: how often the window is drawn, and who is busy. */
+async function leftAlone(what: string): Promise<void> {
+  await measure()
+  const { draws } = await page.evaluate(read)
+  const from = Date.now()
+  await page.waitForTimeout(15_000)
+  const now = await page.evaluate(read)
+  console.log(`[everything] left alone, ${what}: ${((now.draws - draws) * 1000 / (Date.now() - from)).toFixed(1)} frames a second, ${load(await measure())}`)
+}
+
 async function handsOn(): Promise<void> {
   const hand = byId('world-hand')
   if (await hand.getAttribute('aria-checked') !== 'true') await hand.click()
@@ -592,8 +602,9 @@ test('Everything at once, and nothing freezes', async () => {
       return (await api.worldGet(top.success && top.data ? top.data : root)).data?.buildings.map((b) => b.id) ?? []
     }, project)).length, { message: 'the whole map is compiled', timeout: 60_000, intervals: [1000] }).toBeGreaterThanOrEqual(BUILDINGS)
     await expect(byId('wake-light').or(byId('convo-state')).first()).toBeVisible({ timeout: 60_000 })
+    await leftAlone('hands off')
     await handsOn()
-    await measure()
+    await leftAlone('hands on')
     console.log(`[everything] ${buildingIds.length} buildings; hand control: ${await byId('world-hand-state').or(byId('world-hand-error')).first().innerText()}`)
   })
 
