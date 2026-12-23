@@ -5,13 +5,14 @@
  * the app (2026-12-23), so this uses it for him. A fake microphone says "Hey Lumo", asks something and goes quiet, again and again; a
  * fake camera shows a hand turning, choosing and lifting the map; and meanwhile every action in ACTIONS is done.
  *
+ * One test, so all of it happens in one run of the app:
  *   1. The map opens, "Hey Lumo" listens and the hand is tracked.
  *   2. With nobody touching the mouse, the gestures move the map and a conversation starts by itself.
  *   3. Every action once, in order. One that cannot be done fails here, by name.
  *   4. Actions at random (SEED) for RANDOM_MS.
  *   5. The same with every processor kept busy by something else, as during a build.
  *   6. Everything off: the camera, the microphone and the models' processes are let go.
- *   7. The verdict: how long the window and the main process ever stood still, and during which action; no crash; memory not growing.
+ *   7. The verdict: how long the window and the main process ever stood still, and during which action; no crash. Memory is printed.
  *
  * Nothing leaves the machine: transcription is answered here, the agent is e2e/mocks/mock-claude.cjs, and system dialogs are answered.
  * With the answer model downloaded (scripts/download-brain-model.sh) answers come from it; else a placeholder stands in for the file.
@@ -37,6 +38,8 @@ const RANDOM_MS = 150_000
 const BUSY_MS = 60_000
 const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
 const PER_AREA = 14
+/** The most the map draws: src/main/world/group.ts folds the rest together. */
+const BUILDINGS = 60
 const QUESTIONS = ['How does it fit together?', 'What does billing do?', 'Show me the search district.', 'What depends on core?']
 const FIXTURES = path.resolve('tests', 'fixtures')
 
@@ -371,6 +374,13 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   },
 }
 
+const short = (e: unknown): string => String((e as Error).message ?? e).replace(/\u001b\[[0-9;]*m/g, '').split('\n').filter((l) => l.trim()).slice(0, 6).join(' | ').slice(0, 500)
+
+async function picture(of: string): Promise<void> {
+  const body = await page.screenshot({ timeout: 15_000 }).catch(() => undefined)
+  if (body) await test.info().attach(`${of}.png`, { body, contentType: 'image/png' })
+}
+
 /** Does one action and puts the app back as it was. What goes wrong is written down, so the rest is still tried. */
 async function act(name: string): Promise<void> {
   const entry: Done = { name, from: Date.now(), to: 0 }
@@ -378,7 +388,8 @@ async function act(name: string): Promise<void> {
     await ACTIONS[name]()
     await home()
   } catch (e) {
-    entry.error = String((e as Error).message ?? e).replace(/\u001b\[[0-9;]*m/g, '').split('\n').filter((l) => l.trim()).slice(0, 6).join(' | ').slice(0, 500)
+    entry.error = short(e)
+    await picture(name)
     await home().catch((again: Error) => { entry.error += ` | and then: ${again.message.split('\n')[0]}` })
   }
   entry.to = Date.now()
@@ -471,12 +482,24 @@ test.afterAll(async () => {
   removeDirs([madeDir, project, userDataDir, work])
 })
 
-// Not serial on purpose: a failed action must not hide the verdict. One window, one worker, in order all the same.
-test.describe('Everything at once, and nothing freezes', () => {
-  test.setTimeout(900_000)
-  test.describe.configure({ retries: 0 })
+/** One part of the run. What goes wrong is written down with a picture, and the next part still runs in the same app. */
+const problems: string[] = []
+const part = (name: string, run: () => Promise<void>): Promise<void> => test.step(name, async () => {
+  try {
+    await run()
+  } catch (e) {
+    problems.push(`${name}: ${short(e)}`)
+    console.log(`[everything] PROBLEM ${problems[problems.length - 1]}`)
+    await picture(name)
+  }
+})
 
-  test('1. the map opens, Hey Lumo listens, and the hand is tracked', async () => {
+// One test on purpose: after a failed test Playwright starts the app again, and the verdict must be about the app all of this was done in.
+test.describe.configure({ retries: 0 })
+test('Everything at once, and nothing freezes', async () => {
+  test.setTimeout(1_800_000)
+
+  await test.step('1. the map opens, Hey Lumo listens, and the hand is tracked', async () => {
     await createTerminal(page, 'Everything', project)
     await palette('Open Lumopolis')
     await expectPaneOpens(page)
@@ -485,14 +508,14 @@ test.describe('Everything at once, and nothing freezes', () => {
       const api = (window as unknown as { termpolis: { gitFindRoot(c: string): Promise<{ success: boolean; data?: string }>; worldGet(r: string): Promise<{ data?: { buildings: Array<{ id: string }> } }> } }).termpolis
       const top = await api.gitFindRoot(root)
       return (await api.worldGet(top.success && top.data ? top.data : root)).data?.buildings.map((b) => b.id) ?? []
-    }, project)).length, { message: 'the whole map is compiled', timeout: 60_000, intervals: [1000] }).toBeGreaterThanOrEqual(100)
+    }, project)).length, { message: 'the whole map is compiled', timeout: 60_000, intervals: [1000] }).toBeGreaterThanOrEqual(BUILDINGS)
     await expect(byId('wake-light').or(byId('convo-state')).first()).toBeVisible({ timeout: 60_000 })
     await handsOn()
     await measureMemory()
     console.log(`[everything] ${buildingIds.length} buildings; hand control: ${await byId('world-hand-state').or(byId('world-hand-error')).first().innerText()}`)
   })
 
-  test('2. hands move the map and "Hey Lumo" starts a conversation, with nobody at the mouse', async () => {
+  await part('2. hands move the map and "Hey Lumo" starts a conversation, with nobody at the mouse', async () => {
     const camera = () => page.evaluate(() => JSON.stringify((window as unknown as { __termpolis_world?: { cameraState(): unknown } }).__termpolis_world?.cameraState()))
     const before = await camera()
     const asked = () => app.evaluate(() => (globalThis as unknown as { __asked: number }).__asked)
@@ -509,17 +532,17 @@ test.describe('Everything at once, and nothing freezes', () => {
     }
   })
 
-  test('3. every action, once', async () => {
+  await part('3. every action, once', async () => {
     const first = done.length
     for (const name of Object.keys(ACTIONS)) await act(name)
-    expect(failed(done.slice(first))).toEqual([])
+    problems.push(...failed(done.slice(first)))
   })
 
-  test('4. actions at random', async () => {
-    expect(failed(await atRandom(RANDOM_MS))).toEqual([])
+  await part('4. actions at random', async () => {
+    problems.push(...failed(await atRandom(RANDOM_MS)))
   })
 
-  test('5. actions at random while every processor is busy', async () => {
+  await part('5. actions at random while every processor is busy', async () => {
     for (const _ of os.cpus()) busy.push(spawn(process.execPath, ['-e', 'for(;;);'], { stdio: 'ignore' }))
     const some = await atRandom(BUSY_MS)
     for (const c of busy.splice(0)) c.kill()
@@ -528,7 +551,7 @@ test.describe('Everything at once, and nothing freezes', () => {
     console.log(`[everything] busy: ${some.length} actions, ${failed(some).length} ran out of time`)
   })
 
-  test('6. everything off lets go of the camera and the models', async () => {
+  await part('6. everything off lets go of the camera and the models', async () => {
     await home()
     await hush()
     if (await byId('world-hand').getAttribute('aria-checked') === 'true') await byId('world-hand').click()
@@ -539,7 +562,9 @@ test.describe('Everything at once, and nothing freezes', () => {
     await expect.poll(() => page.workers().map((w) => w.url()).filter((u) => /hand|tracker/i.test(u)), { timeout: 20_000 }).toEqual([])
   })
 
-  test('7. nothing froze, crashed or kept growing', async () => {
+  await part('7. nothing froze or crashed', async () => {
+    crashes.push(...await app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone))
+    problems.push(...crashes)
     const main = await app.evaluate(() => {
       const s = (globalThis as unknown as { __still: Sampler }).__still
       return { ...s, gaps: [...s.gaps, { at: Date.now(), ms: Date.now() - s.last }] }
@@ -550,10 +575,10 @@ test.describe('Everything at once, and nothing freezes', () => {
     const pick = memory.filter((_, i) => i % Math.ceil(memory.length / 15) === 0 || i === memory.length - 1)
     console.log(pick.map((m) => `[everything] memory ${m.total} MB (heap ${m.heap}): ${JSON.stringify(m.processes)}`).join('\n'))
     await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
-    crashes.push(...await app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone))
-    expect(crashes).toEqual([])
     expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
     const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' }))].filter((g) => g.ms >= MAX_GAP_MS)
-    expect(froze.map((g) => `${g.who} ${g.ms} ms: ${during(g)}`)).toEqual([])
+    problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
   })
+
+  expect(problems).toEqual([])
 })
