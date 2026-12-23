@@ -458,14 +458,57 @@ if (-not $global:__termpolis_wrapped) {
  *  then reads the login files itself (HOLD-C R8 H8-5). */
 export const BASH_LOGIN_ENV = 'TERMPOLIS_BASH_LOGIN'
 
+// What bash's PROMPT_COMMAND runs at each prompt: the folder report, then the marks (integrationEnv says where it goes).
+// `builtin printf`: an alias or function of the person's named printf (a .bashrc can have either) is never run in
+// its place, which would stop the report and leave the globe, the git dot and the file tree on an old folder.
+// The prompt mark's nonce (H4-3) is taken by the rcfile (BASH_RCFILE) before any startup file of the person's runs (R8 H8-5),
+// never here: a bash started without the rcfile has none to print. At every prompt it is out of the environment again and its
+// variable unexported (allexport would export it).
+const BASH_REPORT = `builtin unset ${PROMPT_NONCE_ENV}; builtin export -n __termpolis_pn 2>/dev/null; ` +
+  `builtin printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
+// The prompt mark (HOLD-C R5) ends PS1, which names the nonce's variable and not the nonce: put back at every prompt, after the
+// person's own command, which may set PS1 (a prompt theme). What follows the nonce is in __termpolis_ht, worked out at each prompt.
+// bash 4.4 and later print PS0 as they take a line to run it: the accepted mark (HOLD-C R6 H6-3), put back at the end of PS0 at
+// every prompt like the prompt mark, which then says ";H". PS0 is no readline prompt, so it has no \[ \]. bash before 4.4 has no
+// PS0, and gets none of these marks (see the mark below).
+// The continuation mark (R7 H7-2) ends PS2 the same way: bash prints PS2 for a line that is not done (an open loop, quote or
+// heredoc). Under ConPTY (Git Bash, MSYS2, Cygwin) the prompt mark also carries the prompt's last line as drawn (R7 H7-1):
+// ConPTY passes the mark ahead of the text it paints, so the switch reads the line off the screen against it. That is PS1's last
+// line through ${..@P} with its \[ \] parts taken out (eval, so bash 3.2 never parses @P); none when a control character is left
+// in it or it is longer than 1000 characters.
+const BASH_MARK_TAIL = `__termpolis_t="\${PS1%"$__termpolis_ps"}"; __termpolis_t="\${__termpolis_t##*$'\\n'}"; __termpolis_t="\${__termpolis_t##*\\\\n}"; ` +
+  `eval '__termpolis_t="\${__termpolis_t@P}"'; ` +
+  `while [[ $__termpolis_t == *$'\\001'*$'\\002'* ]]; do __termpolis_r="\${__termpolis_t#*$'\\001'}"; ` +
+  `__termpolis_t="\${__termpolis_t%%$'\\001'*}\${__termpolis_r#*$'\\002'}"; done; ` +
+  `if [[ $__termpolis_t != *[[:cntrl:]]* ]] && (( \${#__termpolis_t} <= 1000 )); then __termpolis_ht=";H;$__termpolis_t"; fi`
+// bash before 4.4 (macOS's own /bin/bash is 3.2) gets none of these marks in its prompts (HOLD-C R8 HC-8): its readline miscounts
+// a prompt's invisible characters past the first row of a wrapped prompt and draws the cursor too far right. It prints a plain
+// prompt mark from PROMPT_COMMAND instead, before the prompt is drawn, which says no ";H": the switch types nothing into it.
+const BASH_MARK = `__termpolis_ht=''; if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then __termpolis_ht=';H'; ` +
+  `__termpolis_ps='\\[\\e]7378;\${__termpolis_pn}\${__termpolis_ht}\\a\\]'; __termpolis_p2='\\[\\e]7378;\${__termpolis_pn};2\\a\\]'; ` +
+  `__termpolis_p0='\\e]7378;\${__termpolis_pn};C\\a'; ` +
+  `case "\${PS0-}" in *"$__termpolis_p0") ;; *) PS0="\${PS0-}$__termpolis_p0";; esac; ` +
+  `case "$PS1" in *"$__termpolis_ps") ;; *) PS1="$PS1$__termpolis_ps";; esac; ` +
+  `case "\${PS2-}" in *"$__termpolis_p2") ;; *) PS2="\${PS2-}$__termpolis_p2";; esac; ` +
+  `case "\${OSTYPE-}" in msys*|cygwin*) ${BASH_MARK_TAIL};; esac; ` +
+  `else builtin printf '\\033]7378;%s\\007' "\${__termpolis_pn-}"; fi`
+
 /**
  * bash's rcfile (--rcfile), which bash reads in place of ~/.bashrc (HOLD-C R8 H8-5): it takes the prompt mark's nonce out of the
  * environment into a variable that is never exported before any file of the person's runs, so nothing their startup files start can
  * read it, then reads the files bash would have: as a login shell (BASH_LOGIN_ENV) /etc/profile and the first of ~/.bash_profile,
- * ~/.bash_login and ~/.profile, otherwise ~/.bashrc. Everything else (the folder report, the marks) is still PROMPT_COMMAND's.
+ * ~/.bash_login and ~/.profile, otherwise ~/.bashrc.
+ *
+ * The folder report and the marks are PROMPT_COMMAND's, which those files may have set outright (a prompt function, starship) or added
+ * to: the shell then printed no mark and an agent launch waited minutes for one (2.0.0-rc.10). So unless it still ends in
+ * what Termpolis put there, the report and the marks go on its end: last, because their command may set PS1 outright and reads the $?
+ * of the line before it. Twice in one prompt changes nothing (a mark already there is left). On a line of its own, so theirs may end
+ * in ; or a comment. bash 5.1 and later run every element of an array, older ones only the first. A PROMPT_COMMAND they made readonly
+ * stays theirs, and a launch there types without the marks (terminalManager.ts typeAnyway).
  */
 export const BASH_RCFILE = `# Termpolis shell integration for bash, written by Termpolis on each run.
 __termpolis_pn="\${${PROMPT_NONCE_ENV}-}"; builtin unset ${PROMPT_NONCE_ENV}; builtin export -n __termpolis_pn 2>/dev/null
+__termpolis_pc="\${PROMPT_COMMAND-}"
 if [ -n "\${${BASH_LOGIN_ENV}-}" ]; then
   builtin unset ${BASH_LOGIN_ENV}
   if [ -r /etc/profile ]; then builtin source /etc/profile; fi
@@ -476,6 +519,15 @@ if [ -n "\${${BASH_LOGIN_ENV}-}" ]; then
 elif [ -r ~/.bashrc ]; then
   builtin source ~/.bashrc
 fi
+__termpolis_hook='${`${BASH_REPORT}; ${BASH_MARK}`.replace(/'/g, `'\\''`)}'
+if [[ "\${PROMPT_COMMAND-}" != *"$__termpolis_pc" || -n "\${PROMPT_COMMAND[1]-}" ]]; then
+  if [[ -n "\${PROMPT_COMMAND[1]-}" ]] && (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    { PROMPT_COMMAND+=("$__termpolis_hook"); } 2>/dev/null
+  else
+    { PROMPT_COMMAND="\${PROMPT_COMMAND-}"$'\\n'"$__termpolis_hook"; } 2>/dev/null
+  fi
+fi
+builtin unset __termpolis_pc __termpolis_hook
 builtin true
 `
 
@@ -842,43 +894,10 @@ export function integrationEnv(
       // BEL terminates the sequence instead of ST purely to keep the escaping legible:
       // ST is ESC-backslash, which would need four levels of backslash by the time it
       // reaches printf through a JS string and an env var.
-      // `builtin printf`: an alias or function of the person's named printf (a .bashrc can have either) is never run in
-      // its place, which would stop the report and leave the globe, the git dot and the file tree on an old folder.
-      // The prompt mark's nonce (H4-3) is taken by the rcfile (BASH_RCFILE) before any startup file of the person's runs (R8 H8-5),
-      // never here: a bash started without the rcfile has none to print. At every prompt it is out of the environment again and its
-      // variable unexported (allexport would export it).
-      const report = `builtin unset ${PROMPT_NONCE_ENV}; builtin export -n __termpolis_pn 2>/dev/null; ` +
-        `builtin printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
-      // The prompt mark (HOLD-C R5) ends PS1, which names the nonce's variable and not the nonce: put back at every prompt, after the
-      // person's own command, which may set PS1 (a prompt theme). What follows the nonce is in __termpolis_ht, worked out at each prompt.
-      // bash 4.4 and later print PS0 as they take a line to run it: the accepted mark (HOLD-C R6 H6-3), put back at the end of PS0 at
-      // every prompt like the prompt mark, which then says ";H". PS0 is no readline prompt, so it has no \[ \]. bash before 4.4 has no
-      // PS0, and gets none of these marks (see the mark below).
-      // The continuation mark (R7 H7-2) ends PS2 the same way: bash prints PS2 for a line that is not done (an open loop, quote or
-      // heredoc). Under ConPTY (Git Bash, MSYS2, Cygwin) the prompt mark also carries the prompt's last line as drawn (R7 H7-1):
-      // ConPTY passes the mark ahead of the text it paints, so the switch reads the line off the screen against it. That is PS1's last
-      // line through ${..@P} with its \[ \] parts taken out (eval, so bash 3.2 never parses @P); none when a control character is left
-      // in it or it is longer than 1000 characters.
-      const tail = `__termpolis_t="\${PS1%"$__termpolis_ps"}"; __termpolis_t="\${__termpolis_t##*$'\\n'}"; __termpolis_t="\${__termpolis_t##*\\\\n}"; ` +
-        `eval '__termpolis_t="\${__termpolis_t@P}"'; ` +
-        `while [[ $__termpolis_t == *$'\\001'*$'\\002'* ]]; do __termpolis_r="\${__termpolis_t#*$'\\001'}"; ` +
-        `__termpolis_t="\${__termpolis_t%%$'\\001'*}\${__termpolis_r#*$'\\002'}"; done; ` +
-        `if [[ $__termpolis_t != *[[:cntrl:]]* ]] && (( \${#__termpolis_t} <= 1000 )); then __termpolis_ht=";H;$__termpolis_t"; fi`
-      // bash before 4.4 (macOS's own /bin/bash is 3.2) gets none of these marks in its prompts (HOLD-C R8 HC-8): its readline miscounts
-      // a prompt's invisible characters past the first row of a wrapped prompt and draws the cursor too far right. It prints a plain
-      // prompt mark from PROMPT_COMMAND instead, before the prompt is drawn, which says no ";H": the switch types nothing into it.
-      const mark = `__termpolis_ht=''; if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then __termpolis_ht=';H'; ` +
-        `__termpolis_ps='\\[\\e]7378;\${__termpolis_pn}\${__termpolis_ht}\\a\\]'; __termpolis_p2='\\[\\e]7378;\${__termpolis_pn};2\\a\\]'; ` +
-        `__termpolis_p0='\\e]7378;\${__termpolis_pn};C\\a'; ` +
-        `case "\${PS0-}" in *"$__termpolis_p0") ;; *) PS0="\${PS0-}$__termpolis_p0";; esac; ` +
-        `case "$PS1" in *"$__termpolis_ps") ;; *) PS1="$PS1$__termpolis_ps";; esac; ` +
-        `case "\${PS2-}" in *"$__termpolis_p2") ;; *) PS2="\${PS2-}$__termpolis_p2";; esac; ` +
-        `case "\${OSTYPE-}" in msys*|cygwin*) ${tail};; esac; ` +
-        `else builtin printf '\\033]7378;%s\\007' "\${__termpolis_pn-}"; fi`
       const prior = existing.PROMPT_COMMAND
       // Ours first: if the user's own command errors or exits non-zero, the report has
       // already been written.
-      out.PROMPT_COMMAND = prior ? `${report}; ${prior}; ${mark}` : `${report}; ${mark}`
+      out.PROMPT_COMMAND = prior ? `${BASH_REPORT}; ${prior}; ${BASH_MARK}` : `${BASH_REPORT}; ${BASH_MARK}`
       out[BASH_FUNCTION_ENV] = BASH_LUMOPOLIS_FUNCTION
       break
     }

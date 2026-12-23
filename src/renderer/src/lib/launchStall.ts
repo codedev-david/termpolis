@@ -1,8 +1,8 @@
 // HOLD-C R8 (the lead's ruling of 2026-11-30): a Windows launch types into its terminal only once main says the console was read
-// with the shell alone at the prompt the write lands at (terminalBaselineReady, H8-7 (e)). Main's wait has a cap (10 s). Reaching it
-// is no reading, so nothing is typed: typing then would be the typing-ahead bug again, on a slow machine. The terminal's pane shows a
-// card instead ("{Agent} didn't start", LaunchStallCard), whose Try again asks main again and types only on its 'ready'. The cap is a
-// backstop and never leads to typing.
+// with the shell alone at the prompt the write lands at (terminalBaselineReady, H8-7 (e)), or that the reading is not to be had and
+// typing is safe without it (typeAnyway there). Main's wait has a cap (10 s). Reaching it is neither, so nothing is typed: typing then
+// would be the typing-ahead bug again, on a slow machine. The terminal's pane shows a card instead ("{Agent} didn't start",
+// LaunchStallCard), whose Try again asks main again and types only on its 'ready'.
 //
 // 2.0 rc.10: main's cap alone stranded every launch on a managed laptop whose endpoint security holds each Termpolis.exe start 10 to 74 s
 // (the console helper main reads with is one; David's 2.0.0 run of 2026-12-19). A cap from main is now asked again by itself for
@@ -11,8 +11,8 @@
 import { create } from 'zustand'
 import { useTerminalStore } from '../store/terminalStore'
 
-/** Main's word on a terminal's baseline: read at a prompt with the shell alone ('ready'), not within its cap ('timeout'), or the
- *  terminal ended or was replaced ('gone'). */
+/** Main's word on a terminal's baseline: read at a prompt with the shell alone, or safe to type without it ('ready'); neither within
+ *  its cap ('timeout'); or the terminal ended or was replaced ('gone'). */
 export type BaselineAnswer = 'ready' | 'timeout' | 'gone'
 
 /** Main's cap on one wait (terminalManager.ts BASELINE_WAIT_MS), in the card's words. */

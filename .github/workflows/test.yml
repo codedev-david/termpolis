@@ -969,6 +969,8 @@ jobs:
         run: npx playwright test e2e/report-problem.spec.ts
       - name: Workflow Orchestrator author→run→green (macOS)
         run: npx playwright test e2e/workflow-orchestrator.spec.ts
+      - name: Agents start from the sidebar whatever the shell files do (macOS)
+        run: npx playwright test e2e/agent-launch-shells.spec.ts
       - name: Linked machines settings (macOS)
         run: npx playwright test e2e/linked-machines.spec.ts
       - name: Launch intro and its reference frames (macOS)

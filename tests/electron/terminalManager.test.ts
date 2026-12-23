@@ -1292,14 +1292,144 @@ describe('terminalManager', () => {
             held.asks[1].answer({ shell: true, pids: [12345, 777], own: 1 })
             await step(3_000)
             expect(held.asks).toHaveLength(2)
-            await step(6_000)
-            expect(done).toBe('timeout')
+            // At a verified prompt, still: the launch types without that baseline (typeAnyway).
+            await step(1_000)
+            expect(done).toBe('ready')
             expect(held.asks).toHaveLength(2)
           } finally {
             vi.useRealTimers()
             killTerminal('bl-n8')
             vi.mocked(inputHolder).mockReset()
           }
+        })
+
+        // 2.0.0-rc.10: a launch must open its agent, with or without the reading its proof needs (typeAnyway).
+        const SHELL = { shell: true, pids: [12345, 777], own: 1 }
+        const waitFrom = (id: string): { done: () => string | null } => {
+          let done: string | null = null
+          void terminalBaselineReady(id).then((v) => { done = v })
+          return { done: () => done }
+        }
+
+        it('at a verified prompt, more than the shell on the console: types once it has been there STILL_MS, not after a write or an accepted line', async () => {
+          vi.mocked(inputHolder).mockResolvedValue(SHELL)
+          try {
+            const { out, nonce } = pwsh('bl-a1')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            const first = waitFrom('bl-a1')
+            await step(4_900)
+            expect(first.done()).toBeNull()
+            await step(200)
+            expect(first.done()).toBe('ready')
+            // The launch's Enter: the prompt before it is not where the command lands.
+            writeToTerminal('bl-a1', '\r')
+            const second = waitFrom('bl-a1')
+            await step(10_100)
+            expect(second.done()).toBe('timeout')
+            out(markOf(nonce, ';H'))
+            await step(0)
+            const third = waitFrom('bl-a1')
+            await step(4_900)
+            expect(third.done()).toBeNull()
+            await step(200)
+            expect(third.done()).toBe('ready')
+            out(markOf(nonce, ';C'))
+            const running = waitFrom('bl-a1')
+            await step(10_100)
+            expect(running.done()).toBe('timeout')
+          } finally { vi.useRealTimers(); killTerminal('bl-a1'); vi.mocked(inputHolder).mockReset() }
+        })
+
+        it('at a verified prompt, a reading that never comes: waited for READING_PATIENCE_MS from the first prompt, then types', async () => {
+          vi.mocked(inputHolder).mockImplementation(() => new Promise(() => {}))
+          try {
+            const { out, nonce } = pwsh('bl-a2')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            for (let i = 0; i < 2; i++) {
+              const w = waitFrom('bl-a2')
+              await step(10_100)
+              expect(w.done()).toBe('timeout')
+            }
+            const last = waitFrom('bl-a2')
+            await step(9_600)
+            expect(last.done()).toBeNull()
+            await step(300)
+            expect(last.done()).toBe('ready')
+          } finally { vi.useRealTimers(); killTerminal('bl-a2'); vi.mocked(inputHolder).mockReset() }
+        })
+
+        it('no prompt mark ever: types NO_MARK_MS on, once the shell is still and the OS says it holds the input', async () => {
+          vi.mocked(inputHolder).mockResolvedValue(SHELL)
+          try {
+            fake()
+            const { out } = pwsh('bl-a3')
+            vi.mocked(inputHolder).mockClear()
+            out('PS C:\\> ')
+            const early = waitFrom('bl-a3')
+            await step(10_050)
+            expect(early.done()).toBe('timeout')
+            const w = waitFrom('bl-a3')
+            await step(9_900)
+            expect(w.done()).toBeNull()
+            expect(vi.mocked(inputHolder)).not.toHaveBeenCalled()
+            await step(150)
+            expect(w.done()).toBe('ready')
+            // After the launch's Enter it must go still again, and be asked about again.
+            writeToTerminal('bl-a3', '\r')
+            const next = waitFrom('bl-a3')
+            await step(4_900)
+            expect(next.done()).toBeNull()
+            await step(300)
+            expect(next.done()).toBe('ready')
+          } finally { vi.useRealTimers(); killTerminal('bl-a3'); vi.mocked(inputHolder).mockReset() }
+        })
+
+        it.each([
+          ['a program holds the input', 'Load the agent? ', { shell: false, pids: [12345, 600], own: 1 }, null],
+          ['the OS cannot tell', 'PS> ', null, null],
+          ['nothing to read was printed', '\x1b]0;title\x07\x1b[?25h', SHELL, null],
+          ['a half line was typed', 'PS> ', SHELL, 'dir'],
+        ])('no prompt mark ever: never types where %s', async (_what, printed, answer, typed) => {
+          vi.mocked(inputHolder).mockResolvedValue(answer as never)
+          try {
+            fake()
+            const { out } = pwsh('bl-a4')
+            out(printed)
+            if (typed) writeToTerminal('bl-a4', typed)
+            for (let i = 0; i < 5; i++) {
+              const w = waitFrom('bl-a4')
+              await step(10_050)
+              expect(w.done()).toBe('timeout')
+            }
+          } finally { vi.useRealTimers(); killTerminal('bl-a4'); vi.mocked(inputHolder).mockReset() }
+        })
+
+        const ONE_MORE = { shell: false, pids: [12345, 600], own: 1 }
+        it.each([
+          ['a prompt, plain', '\r\nme@pc ~ $ ', ONE_MORE, true],
+          ['a prompt, coloured, with a title and the cursor shown after it', '\x1b]0;~\x07\x1b[32mme@pc\x1b[0m $ \x1b[?25h', ONE_MORE, true],
+          ['a start-up file asking something', 'Start ssh-agent? [y/n] ', ONE_MORE, false],
+          ['a start-up file asking for a name', '$ \r\nYour name: ', ONE_MORE, false],
+          ['a program at its progress', 'Updating tools: 45%', ONE_MORE, false],
+          ['a prompt, but two programs more', 'me@pc ~ $ ', { ...ONE_MORE, pids: [12345, 600, 601] }, false],
+        ])('no prompt mark ever, one process more than the shell (exec bash in a .bashrc): %s', async (_what, printed, answer, types) => {
+          vi.mocked(inputHolder).mockResolvedValue(answer as never)
+          try {
+            fake()
+            const { out } = pwsh('bl-a5')
+            out(printed)
+            const ends: Array<string | null> = []
+            for (let i = 0; i < 4; i++) {
+              const w = waitFrom('bl-a5')
+              await step(10_050)
+              ends.push(w.done())
+            }
+            expect(ends.includes('ready')).toBe(types)
+          } finally { vi.useRealTimers(); killTerminal('bl-a5'); vi.mocked(inputHolder).mockReset() }
         })
 
         it('never two asks in flight: a slow ask is waited out, and a prompt meanwhile is owed one ask after it', async () => {

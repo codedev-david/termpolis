@@ -767,7 +767,11 @@ describe("bash's rcfile (HOLD-C R8 H8-5)", () => {
     expect(lines[1]).toBe('__termpolis_pn="${TERMPOLIS_PROMPT_NONCE-}"; builtin unset TERMPOLIS_PROMPT_NONCE; builtin export -n __termpolis_pn 2>/dev/null')
     expect(BASH_RCFILE).toContain(`if [ -n "\${${BASH_LOGIN_ENV}-}" ]; then\n  builtin unset ${BASH_LOGIN_ENV}\n  if [ -r /etc/profile ]; then builtin source /etc/profile; fi`)
     expect(BASH_RCFILE).toContain('  if [ -r ~/.bash_profile ]; then builtin source ~/.bash_profile\n  elif [ -r ~/.bash_login ]; then builtin source ~/.bash_login\n  elif [ -r ~/.profile ]; then builtin source ~/.profile\n  fi')
-    expect(BASH_RCFILE).toContain('elif [ -r ~/.bashrc ]; then\n  builtin source ~/.bashrc\nfi\nbuiltin true\n')
+    expect(BASH_RCFILE).toContain('elif [ -r ~/.bashrc ]; then\n  builtin source ~/.bashrc\nfi\n__termpolis_hook=')
+    // PROMPT_COMMAND as Termpolis set it is kept before their files run, and its report and marks go on the end of one they changed.
+    expect(lines[2]).toBe('__termpolis_pc="${PROMPT_COMMAND-}"')
+    expect(BASH_RCFILE).toContain('{ PROMPT_COMMAND="${PROMPT_COMMAND-}"$\'\\n\'"$__termpolis_hook"; } 2>/dev/null')
+    expect(BASH_RCFILE.endsWith('builtin unset __termpolis_pc __termpolis_hook\nbuiltin true\n')).toBe(true)
     expect(BASH_LOGIN_ENV).toBe('TERMPOLIS_BASH_LOGIN')
   })
 })

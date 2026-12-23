@@ -246,6 +246,67 @@ describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windo
     } finally { await sh.end() }
   }, 120_000)
 
+  // 2.0.0-rc.10: a .bashrc that sets PROMPT_COMMAND outright (a prompt function, starship) replaced Termpolis's, so the shell printed no
+  // mark and an agent launch waited minutes for one. Each start-up file here takes PROMPT_COMMAND for itself; the marks, the folder
+  // report and the person's own prompt and $? must all still be there.
+  const OWN_PROMPT = 'custom_prompt() { local rc=$?; PS1="mine:$rc> "; }\n'
+  for (const [name, rc] of [
+    ['set outright', `${OWN_PROMPT}PROMPT_COMMAND=custom_prompt\n`],
+    ['set outright, ending in a comment, under set -u', `${OWN_PROMPT}PROMPT_COMMAND='custom_prompt; # mine'\nset -u\n`],
+    ['set to an array', `${OWN_PROMPT}PROMPT_COMMAND=(custom_prompt true)\n`],
+    ['added to in front', `${OWN_PROMPT}PROMPT_COMMAND="custom_prompt; $PROMPT_COMMAND"\n`],
+    ['added to behind', `${OWN_PROMPT}PROMPT_COMMAND="$PROMPT_COMMAND; custom_prompt"\n`],
+  ] as const) {
+    it.runIf(existsSync(GIT_BASH))(`Git Bash: the marks survive a .bashrc whose PROMPT_COMMAND is ${name}`, async () => {
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-pc-')))
+      roots.push(root)
+      const home = join(root, 'home')
+      mkdirSync(join(home, 'sub'), { recursive: true })
+      writeFileSync(join(home, '.bash_profile'), '. "$HOME/.bashrc"\n', 'utf8')
+      writeFileSync(join(home, '.bashrc'), rc, 'utf8')
+      const nonce = promptNonce()
+      const base: Record<string, string> = { ...plainEnv(), HOME: home }
+      delete base.PROMPT_COMMAND
+      delete base.PS1
+      const file = integrationFile('bash')!
+      const script = join(root, 'data', file.name)
+      mkdirSync(join(script, '..'), { recursive: true })
+      for (const f of integrationFileSet(file, script)) writeFileSync(f.path, f.content, 'utf8')
+      const env = { ...base, ...integrationEnv('bash', base, script, nonce), [PROMPT_NONCE_ENV]: nonce, [BASH_LOGIN_ENV]: '1' }
+      const sh = start(GIT_BASH, integrationArgs('bash', script), env, root)
+      const filter = createPromptMarkFilter(nonce)
+      let fed = 0
+      let shown = ''
+      const state = (): PromptState => {
+        shown += filter.push(sh.out().slice(fed))
+        fed = sh.out().length
+        return filter.state()
+      }
+      const marksPast = async (n: number, what: string): Promise<void> => {
+        for (const t0 = Date.now(); Date.now() - t0 < 20_000;) {
+          const st = state()
+          if (st.marks > n && !st.entered) return
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        throw new Error(`no ${what}; the terminal showed:\n${JSON.stringify(shown.slice(-2000))}`)
+      }
+      try {
+        await marksPast(0, 'mark at the first prompt')
+        await waitFor(() => (state(), shown), /mine:0> /, "the person's own prompt")
+        expect(state().hooked).toBe(true)
+        const at = state().marks
+        sh.write('cd ~/sub\r')
+        await marksPast(at, 'mark after cd')
+        await waitFor(() => (state(), shown), /\x1b\]7;file:\/\/[^\x07]*\/home\/sub\x07/, 'the new folder report')
+        const next = state().marks
+        sh.write('(exit 3)\r')
+        await marksPast(next, 'mark after a failed command')
+        if (name !== 'added to behind') await waitFor(() => (state(), shown), /mine:3> /, "the failed command's $? in the person's prompt")
+        expect(shown).not.toMatch(/syntax error|unbound variable|command not found/)
+      } finally { await sh.end() }
+    }, 120_000)
+  }
+
   // H7-3: cmd has no prompt mark and no nonce: its PROMPT is in the environment of every program it runs. Its integration keeps the folder
   // report (the git dot) and the prompt's start and end; the gate refuses every key to it, shell and agent, as cmd-unsupported.
   for (const own of [null, '[$P]$G']) {
