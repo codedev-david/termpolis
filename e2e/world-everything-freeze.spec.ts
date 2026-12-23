@@ -520,6 +520,7 @@ test.beforeAll(async () => {
   if (process.platform === 'win32') {
     fs.writeFileSync(path.join(shimDir, 'claude.ps1'), `& node '${path.resolve('e2e', 'mocks', 'mock-claude.cjs')}' @args\nexit $LASTEXITCODE\n`)
   }
+  if (process.platform === 'darwin') process.env.TERMPOLIS_PERF_HW = '1'
   const launched = await launchWorldApp({
     worldSettings: { worldAnswerLocal: true, worldWakeWord: true, worldSpeakAnswers: true, handControl: true, quality: 'auto' },
     env: { ...shims, PATH: `${shimDir}${path.delimiter}${shims.PATH}`, PSExecutionPolicyPreference: 'Bypass', MOCK_CLAUDE_WORLD_ANSWER: '1', TERMPOLIS_TEST_PROJECT_CWD: project },
@@ -536,6 +537,7 @@ test.beforeAll(async () => {
   page = launched.page
   userDataDir = launched.userDataDir
   page.setDefaultTimeout(20_000)
+  console.log(`[everything] drawn by ${await page.evaluate(() => { const g = document.createElement('canvas').getContext('webgl'); const x = g?.getExtension('WEBGL_debug_renderer_info'); return g ? String(x ? g.getParameter(x.UNMASKED_RENDERER_WEBGL) : 'hidden') : 'no webgl' })}`)
   page.on('crash', () => crashes.push('the window crashed'))
   page.on('pageerror', (e) => crashes.push(`page error: ${e.message}`))
   await app.evaluate(({ app: a, BrowserWindow, dialog, shell, systemPreferences }, { questions, folder }) => {

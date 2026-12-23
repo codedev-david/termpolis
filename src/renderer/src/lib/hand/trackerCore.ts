@@ -42,3 +42,30 @@ export async function createTrackerCore(make: LandmarkerFactory, software = fals
     close: () => lm.close(),
   }
 }
+
+/** The part of a WebGL2 context linkWithoutHolding uses. */
+export interface Linker {
+  linkProgram(program: object): void
+  getExtension(name: 'KHR_parallel_shader_compile'): { COMPLETION_STATUS_KHR: number } | null
+  getProgramParameter(program: object, what: number): unknown
+  flush(): void
+}
+
+/** Naps on one program before it is asked for anyway (about 10 s of them): a graphics process that died never says "made". */
+const MOST_NAPS = 2_500
+
+/**
+ * MediaPipe makes some 57 graphics programs at its first picture and uses each at once, which holds the one graphics process
+ * the map draws through until that program is made (half a second at a time on a laptop, 5 s on a small Mac). With this the
+ * worker asks whether it is made, and naps in between, so the map draws meanwhile. `gl`: the context, or its prototype.
+ */
+export function linkWithoutHolding(gl: Linker, nap: () => void): void {
+  const link = gl.linkProgram
+  gl.linkProgram = function (this: Linker, program) {
+    link.call(this, program)
+    const ext = this.getExtension('KHR_parallel_shader_compile')
+    if (ext === null) return
+    this.flush()
+    for (let i = 0; i < MOST_NAPS && !this.getProgramParameter(program, ext.COMPLETION_STATUS_KHR); i++) nap()
+  }
+}

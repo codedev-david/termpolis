@@ -8,7 +8,11 @@ import { HAND_ASSETS } from './handAssets'
 import { createWorkerHost, type ToWorker } from './trackerProtocol'
 import { probeRenderer } from '../webglSupport'
 import { softwareRenderer } from '../../world/engine/viewMath'
-import type { RawLandmarker } from './trackerCore'
+import { linkWithoutHolding, type Linker, type RawLandmarker } from './trackerCore'
+
+// A shared memory is the one thing a worker can wait on (SharedArrayBuffer itself is not there in a page from a file).
+const clock = new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer)
+linkWithoutHolding(WebGL2RenderingContext.prototype as unknown as Linker, () => { Atomics.wait(clock, 0, 0, 4) })
 
 const host = createWorkerHost(
   (m) => postMessage(m),

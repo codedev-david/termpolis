@@ -1,7 +1,7 @@
 // @vitest-environment node
 // Hand control's tracker: the GPU-then-CPU choice, the mirrored landmarks, and the worker's messages (no worker, no model).
 import { describe, expect, it, vi } from 'vitest'
-import { createTrackerCore, mirror, type RawLandmarker } from '../../../src/renderer/src/lib/hand/trackerCore'
+import { createTrackerCore, linkWithoutHolding, mirror, type RawLandmarker } from '../../../src/renderer/src/lib/hand/trackerCore'
 import { BROKEN_AFTER, createWorkerHost, type FromWorker } from '../../../src/renderer/src/lib/hand/trackerProtocol'
 
 const pt = (x: number) => ({ x, y: 0.25, z: -0.1 })
@@ -38,6 +38,43 @@ describe('trackerCore', () => {
     const make = vi.fn(async (d: string) => { if (d === 'GPU') throw new Error('no gpu'); return lm })
     expect((await createTrackerCore(make)).delegate).toBe('CPU')
     await expect(createTrackerCore(async () => { throw new Error('none') })).rejects.toThrow('none')
+  })
+})
+
+describe('linkWithoutHolding', () => {
+  /** A context whose programs are ready after `after` looks. */
+  const setup = (after: number, extension = true) => {
+    const did: string[] = []
+    let looks = 0
+    const gl = {
+      linkProgram: (p: object) => { did.push(`link ${(p as { name: string }).name}`) },
+      getExtension: (name: string) => (extension && name === 'KHR_parallel_shader_compile' ? { COMPLETION_STATUS_KHR: 7 } : null),
+      flush: () => { did.push('flush') },
+      getProgramParameter: (_p: object, what: number) => { expect(what).toBe(7); return ++looks > after },
+    }
+    let naps = 0
+    linkWithoutHolding(gl, () => { naps++ })
+    return { gl, did, naps: () => naps }
+  }
+
+  it('looks and naps until the program is made, so the map can draw between the looks', () => {
+    const s = setup(3)
+    s.gl.linkProgram({ name: 'a' })
+    expect(s.did).toEqual(['link a', 'flush'])
+    expect(s.naps()).toBe(3)
+  })
+
+  it('only links where the graphics cannot say when a program is made', () => {
+    const s = setup(3, false)
+    s.gl.linkProgram({ name: 'a' })
+    expect(s.did).toEqual(['link a'])
+    expect(s.naps()).toBe(0)
+  })
+
+  it('gives up waiting on a program that is never made (the graphics process died)', () => {
+    const s = setup(Infinity)
+    s.gl.linkProgram({ name: 'a' })
+    expect(s.naps()).toBeGreaterThan(100)
   })
 })
 
