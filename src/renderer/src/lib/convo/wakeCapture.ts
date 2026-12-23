@@ -80,9 +80,14 @@ export function createWakeCapture(d: WakeCaptureDeps): WakeCapture {
         const src = ctx.createMediaStreamSource(stream)
         const node = ctx.createScriptProcessor(2048, 1, 1)
         const cut = createFrameCutter(ctx.sampleRate, d.send)
-        node.onaudioprocess = (e) => cut(e.inputBuffer.getChannelData(0))
+        node.onaudioprocess = (e) => {
+          cut(e.inputBuffer.getChannelData(0))
+          // Never exact silence (this is -180 dB, far below hearing): after 30 seconds of that a Mac ran the listening at a quarter speed, and the phrase
+          // was not heard again.
+          e.outputBuffer.getChannelData(0)[0] = 1e-9
+        }
         src.connect(node)
-        // A script processor only runs when it is connected on; its own output is silence, so nothing is played.
+        // A script processor only runs when it is connected on; its own output is as good as silence, so nothing is heard.
         node.connect(ctx.destination)
         live = { stream, ctx, node }
         return true

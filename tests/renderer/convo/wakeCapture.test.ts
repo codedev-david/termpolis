@@ -52,6 +52,15 @@ describe('wake capture', () => {
     const cap = createWakeCapture({ getUserMedia, createContext: makeCtx ?? (() => c.ctx), send: (f) => sent.push(f) })
     return { cap, s, c, sent, getUserMedia }
   }
+  const block = (out = new Float32Array(2560)) => ({ inputBuffer: { getChannelData: () => new Float32Array(2560).fill(0.1) }, outputBuffer: { getChannelData: () => out } })
+  it('never plays exact silence, which a Mac slows to a quarter speed after 30 seconds, nor anything a person can hear', async () => {
+    const t = setup()
+    await t.cap.open()
+    const out = new Float32Array(2560)
+    t.c.node.onaudioprocess?.(block(out))
+    expect(out.some((v) => v !== 0)).toBe(true)
+    expect(Math.max(...out.map(Math.abs))).toBeLessThan(1e-6)
+  })
   it('does nothing until open(): no getUserMedia, not open', () => {
     const t = setup()
     expect(t.getUserMedia).not.toHaveBeenCalled()
@@ -64,7 +73,7 @@ describe('wake capture', () => {
     expect(t.cap.isOpen()).toBe(true)
     expect(await t.cap.open()).toBe(true)
     expect(t.getUserMedia).toHaveBeenCalledTimes(1)
-    t.c.node.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(2560).fill(0.1) } })
+    t.c.node.onaudioprocess?.(block())
     expect(t.sent).toHaveLength(2)
     t.cap.close()
     expect(t.cap.isOpen()).toBe(false)
@@ -107,7 +116,7 @@ describe('wake capture', () => {
     try {
       const t = setup()
       await t.cap.open()
-      t.c.node.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(2560).fill(0.1) } })
+      t.c.node.onaudioprocess?.(block())
       t.cap.close()
       expect(rec).not.toHaveBeenCalled(); expect(fetchSpy).not.toHaveBeenCalled(); expect(setItem).not.toHaveBeenCalled()
     } finally { vi.unstubAllGlobals(); setItem.mockRestore() }
