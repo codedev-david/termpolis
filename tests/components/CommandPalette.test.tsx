@@ -343,10 +343,36 @@ describe('CommandPalette', () => {
     fireEvent.keyDown(input, { key: 'ArrowUp' })
   })
 
+  // A busy computer: Enter arrives before React has come round to the effects of the typing. The keys are
+  // dispatched bare, because fireEvent's act() would run those effects first.
+  it('Enter straight after typing takes the first match, wherever the selection was', async () => {
+    const onAction = vi.fn()
+    render(<CommandPalette onAction={onAction} onClose={vi.fn()} />)
+    const input = screen.getByPlaceholderText('Type a command...') as HTMLInputElement
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const was = env.IS_REACT_ACT_ENVIRONMENT
+    env.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Launch Claude')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await Promise.resolve()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = was
+    }
+    expect(onAction).toHaveBeenCalledWith('launch_claude', undefined)
+  })
+
   it('hovering a command updates the selection highlight', () => {
     render(<CommandPalette onAction={vi.fn()} onClose={vi.fn()} />)
     const splitRight = screen.getByText('Split Right').closest('button') as HTMLButtonElement
+    // The list opened under a resting mouse: Chromium says "enter", never "move". Nobody pointed at anything.
     fireEvent.mouseEnter(splitRight)
+    expect(splitRight.className).not.toContain('bg-[#094771]')
+    fireEvent.mouseMove(splitRight)
     expect(splitRight.className).toContain('bg-[#094771]')
   })
 

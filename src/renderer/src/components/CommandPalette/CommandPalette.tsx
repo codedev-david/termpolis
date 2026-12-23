@@ -138,11 +138,6 @@ export function CommandPalette({ onAction, onClose }: Props) {
     return [...commandResults, ...templateResults, ...terminalResults]
   }, [query, allTemplates, terminals, accountsOn])
 
-  // Reset selection only when the query changes (not when matches recompute from store updates)
-  useEffect(() => {
-    setSelectedIndex(0)
-  }, [query])
-
   // Scroll selected item into view
   useEffect(() => {
     if (!listRef.current) return
@@ -203,7 +198,12 @@ export function CommandPalette({ onAction, onClose }: Props) {
             autoFocus
             placeholder="Type a command..."
             value={query}
-            onChange={e => setQuery(e.target.value)}
+            onChange={e => {
+              setQuery(e.target.value)
+              // Together with the query, not in an effect after it: on a busy computer Enter came in between,
+              // and found no match (or another one) at the old place.
+              setSelectedIndex(0)
+            }}
             onKeyDown={handleKeyDown}
             className="flex-1 bg-transparent text-sm text-[#d4d4d4] outline-hidden placeholder-[#9ca3af]"
           />
@@ -222,7 +222,7 @@ export function CommandPalette({ onAction, onClose }: Props) {
                 i === selectedIndex ? 'bg-[#094771]' : 'hover:bg-[#37373d]'
               }`}
               onClick={() => executeMatch(i)}
-              onMouseEnter={() => setSelectedIndex(i)}
+              onMouseMove={() => setSelectedIndex(i)}
             >
               <i className={`${match.icon} text-[12px] w-4 text-center text-[#9ca3af]`}></i>
               <span className="text-sm text-[#d4d4d4] flex-1">{match.label}</span>
