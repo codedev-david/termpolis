@@ -22,15 +22,15 @@ export interface WorkerHost {
   handle(msg: ToWorker): Promise<void>
 }
 
-/** The worker's brain: `post` sends to the page, `make` builds the landmarker, `now` reads a clock (ms). */
-export function createWorkerHost(post: (m: FromWorker) => void, make: LandmarkerFactory, now: () => number): WorkerHost {
+/** The worker's brain: `post` sends to the page, `make` builds the landmarker, `now` reads a clock (ms), `software` says whether the graphics are drawn in software. */
+export function createWorkerHost(post: (m: FromWorker) => void, make: LandmarkerFactory, now: () => number, software: () => boolean = () => false): WorkerHost {
   let core: TrackerCore | null = null
   let thrown = 0
   return {
     async handle(msg) {
       if (msg.type === 'init') {
         try {
-          core = await createTrackerCore(make)
+          core = await createTrackerCore(make, software())
           post({ type: 'ready', delegate: core.delegate })
         } catch (e) {
           post({ type: 'failed', reason: e instanceof Error ? e.message : String(e) })

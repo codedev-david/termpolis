@@ -24,6 +24,15 @@ describe('trackerCore', () => {
     expect(lm.close).toHaveBeenCalled()
   })
 
+  it('asks for the CPU first where the graphics are drawn in software: there the "GPU" is every processor at once', async () => {
+    const asked: string[] = []
+    const make = async (d: string) => { asked.push(d); if (asked.length === 3) throw new Error('no CPU build'); return raw() }
+    expect((await createTrackerCore(make, true)).delegate).toBe('CPU')
+    expect((await createTrackerCore(make, false)).delegate).toBe('GPU')
+    expect((await createTrackerCore(make, true)).delegate).toBe('GPU')
+    expect(asked).toEqual(['CPU', 'GPU', 'CPU', 'GPU'])
+  })
+
   it('falls back to the CPU when the GPU will not, and throws when neither will', async () => {
     const lm = raw()
     const make = vi.fn(async (d: string) => { if (d === 'GPU') throw new Error('no gpu'); return lm })
@@ -45,6 +54,12 @@ describe('createWorkerHost', () => {
     const { sent, host } = setup()
     await host.handle({ type: 'init' })
     expect(sent).toEqual([{ type: 'ready', delegate: 'GPU' }])
+  })
+
+  it('hands on whether the graphics are drawn in software', async () => {
+    const said: FromWorker[] = []
+    await createWorkerHost((m) => said.push(m), async () => raw(), () => 0, () => true).handle({ type: 'init' })
+    expect(said).toEqual([{ type: 'ready', delegate: 'CPU' }])
   })
 
   it('says failed with the reason when no landmarker can be made (an Error or a bare value)', async () => {

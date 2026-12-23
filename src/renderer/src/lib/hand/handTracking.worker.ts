@@ -6,6 +6,8 @@
 import { HandLandmarker } from '@mediapipe/tasks-vision'
 import { HAND_ASSETS } from './handAssets'
 import { createWorkerHost, type ToWorker } from './trackerProtocol'
+import { probeRenderer } from '../webglSupport'
+import { softwareRenderer } from '../../world/engine/viewMath'
 import type { RawLandmarker } from './trackerCore'
 
 const host = createWorkerHost(
@@ -24,6 +26,7 @@ const host = createWorkerHost(
     return lm as unknown as RawLandmarker
   },
   () => performance.now(),
+  () => softwareRenderer(probeRenderer(() => new OffscreenCanvas(1, 1).getContext('webgl2'))),
 )
 
 self.onmessage = (e: MessageEvent<ToWorker>): void => { void host.handle(e.data) }
