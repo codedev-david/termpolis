@@ -2,7 +2,7 @@
 // Hand control's controller driven by fakes: the camera only while on, one frame at a time, the recognizer's events become
 // the viewer's own camera and click paths, every failure says its plain words, and stop() releases everything from any state.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cameraWords, createHandController, FEEL, IDLE_UI, START_LIMITS, type HandControllerDeps, type HandUi, type WorkerLike } from '../../../src/renderer/src/lib/hand/handController'
+import { cameraWords, createHandController, FEEL, IDLE_UI, SILENT_MS, START_LIMITS, type HandControllerDeps, type HandUi, type WorkerLike } from '../../../src/renderer/src/lib/hand/handController'
 import { HAND_WORDS } from '../../../src/renderer/src/lib/hand/handEvents'
 import type { GestureEvent, Recognizer, RecognizerState } from '../../../src/renderer/src/lib/hand/recognizer'
 import type { FromWorker } from '../../../src/renderer/src/lib/hand/trackerProtocol'
@@ -565,5 +565,72 @@ describe('a start whose step never answers ends in a sentence', () => {
     const c = await settle(r, START_LIMITS.picture)
     expect(c.ui.error).toBe(HAND_WORDS.failed)
     expect(r.track.stop).toHaveBeenCalled()
+  })
+})
+
+describe('createHandController: the tracker or the camera stops answering while it is on', () => {
+  /** `ms` of the map's frames going by, 60 a second, each with a new camera picture unless `frozen`. */
+  const pass = async (r: Rig, ms: number, frozen = false): Promise<void> => {
+    for (let t = 0; t < ms; t += 16) {
+      r.clock.t += 16
+      if (!frozen) r.video.currentTime += 0.016
+      r.tick()
+      await Promise.resolve()
+    }
+  }
+  const off = (r: Rig, c: ReturnType<typeof createHandController>): void => {
+    expect(c.ui).toMatchObject({ status: 'off', error: HAND_WORDS.stopped })
+    expect(r.track.stop).toHaveBeenCalled()
+    expect(r.worker.terminate).toHaveBeenCalled()
+    expect(r.grant).toHaveBeenLastCalledWith(false)
+  }
+
+  it('a worker that crashes turns it off in plain words and lets the camera go; it can be started again', async () => {
+    const r = rig()
+    const c = await on(r)
+    r.worker.onerror?.({})
+    off(r, c)
+    await c.start()
+    expect(c.ui).toMatchObject({ status: 'on', error: null })
+  })
+
+  it('a worker that says its tracker is broken does the same', async () => {
+    const r = rig()
+    const c = await on(r)
+    r.worker.onmessage?.({ data: { type: 'failed', reason: 'context lost' } })
+    off(r, c)
+  })
+
+  it('a worker that never answers a picture does the same, after SILENT_MS and not before', async () => {
+    const r = rig()
+    const c = await on(r)
+    await pass(r, SILENT_MS - 500)
+    expect(c.ui.status).toBe('on')
+    await pass(r, 1000)
+    off(r, c)
+  })
+
+  it('a camera that stops sending pictures (unplugged) does the same', async () => {
+    const r = rig()
+    const c = await on(r)
+    await flush()
+    r.answer()
+    await pass(r, SILENT_MS + 500, true)
+    off(r, c)
+  })
+
+  it('stays on while answers come, however long it runs', async () => {
+    const r = rig()
+    const c = await on(r)
+    for (let i = 0; i < 6; i++) { await pass(r, SILENT_MS / 2); r.answer() }
+    expect(c.ui.status).toBe('on')
+  })
+
+  it('time the map drew nothing (a hidden window, a sleeping computer) does not count', async () => {
+    const r = rig()
+    const c = await on(r)
+    r.clock.t += SILENT_MS * 10
+    r.tick()
+    expect(c.ui.status).toBe('on')
   })
 })

@@ -1,0 +1,559 @@
+/**
+ * Everything a person does in the app, with Lumopolis, voice and hand control all running, and nothing may freeze.
+ *
+ * e2e/world-voice-freeze.spec.ts proves the one freeze of 2.0.0-rc.10. This one looks for the next: David found each of them by using
+ * the app (2026-12-23), so this uses it for him. A fake microphone says "Hey Lumo", asks something and goes quiet, again and again; a
+ * fake camera shows a hand turning, choosing and lifting the map; and meanwhile every action in ACTIONS is done.
+ *
+ *   1. The map opens, "Hey Lumo" listens and the hand is tracked.
+ *   2. With nobody touching the mouse, the gestures move the map and a conversation starts by itself.
+ *   3. Every action once, in order. One that cannot be done fails here, by name.
+ *   4. Actions at random (SEED) for RANDOM_MS.
+ *   5. The same with every processor kept busy by something else, as during a build.
+ *   6. Everything off: the camera, the microphone and the models' processes are let go.
+ *   7. The verdict: how long the window and the main process ever stood still, and during which action; no crash; memory not growing.
+ *
+ * Nothing leaves the machine: transcription is answered here, the agent is e2e/mocks/mock-claude.cjs, and system dialogs are answered.
+ * With the answer model downloaded (scripts/download-brain-model.sh) answers come from it; else a placeholder stands in for the file.
+ */
+import { test, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
+import { spawn, type ChildProcess } from 'child_process'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { dismissOverlays, e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/launch'
+import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
+import { closeMore, toolbarControl } from './helpers/worldToolbar'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { MODEL } from '../src/shared/brain/config'
+
+attachRendererLogOnFailure()
+
+/** The longest either process may stand still: Windows writes "Not Responding" on a window after 5 s. */
+const MAX_GAP_MS = 4_000
+/** Gaps shorter than this are not written down. */
+const NOTED_MS = 250
+const RANDOM_MS = 150_000
+const BUSY_MS = 60_000
+const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
+const PER_AREA = 14
+const QUESTIONS = ['How does it fit together?', 'What does billing do?', 'Show me the search district.', 'What depends on core?']
+const FIXTURES = path.resolve('tests', 'fixtures')
+
+let app: ElectronApplication
+let page: Page
+let project: string
+let userDataDir: string
+let work: string
+let madeModel: string | undefined
+let madeDir: string | undefined
+let buildingIds: string[] = []
+const crashes: string[] = []
+const busy: ChildProcess[] = []
+
+/** bigFiles, with every file also importing its namesake in each other folder: a line between nearly every two parts. */
+function denseFiles(): Record<string, string> {
+  const files = bigFiles(PER_AREA)
+  for (const area of BIG_AREAS) {
+    for (let i = 0; i < PER_AREA; i++) {
+      const cross = BIG_AREAS.filter((o) => o !== area).map((o) => `import { f${i} as ${o}${i} } from '../${o}/m${i}'\n`).join('')
+      files[`src/${area}/m${i}.ts`] = cross + files[`src/${area}/m${i}.ts`]
+    }
+  }
+  return files
+}
+
+/** The fake microphone: "Hey Lumo", someone talking, then quiet long enough to be answered. Chromium plays it round and round. */
+function writeSpeech(to: string): void {
+  const pcm = (name: string) => fs.readFileSync(path.join(FIXTURES, 'wake', name)).subarray(44)
+  const quiet = (seconds: number) => Buffer.alloc(seconds * 32_000)
+  const data = Buffer.concat([pcm('hey-lumo.wav'), pcm('not-hey-lumo-1.wav'), quiet(25)])
+  const header = Buffer.from(fs.readFileSync(path.join(FIXTURES, 'wake', 'hey-lumo.wav')).subarray(0, 44))
+  header.writeUInt32LE(36 + data.length, 4)
+  header.writeUInt32LE(data.length, 40)
+  fs.writeFileSync(to, Buffer.concat([header, data]))
+}
+
+/** The fake camera: tests/fixtures/hand/hands.mjpeg with each picture three times (Chromium plays 30 a second). */
+function writeHands(to: string): void {
+  const all = fs.readFileSync(path.join(FIXTURES, 'hand', 'hands.mjpeg'))
+  const out: Buffer[] = []
+  for (let from = 0; from < all.length;) {
+    const next = all.indexOf(Buffer.from([0xff, 0xd8, 0xff]), from + 3)
+    const frame = all.subarray(from, next === -1 ? all.length : next)
+    out.push(frame, frame, frame)
+    from += frame.length
+  }
+  fs.writeFileSync(to, Buffer.concat(out))
+}
+
+/** As brainFiles.ts looks for it: in the checkout. A downloaded model is left alone and used. */
+function installModel(): boolean {
+  const dir = path.resolve('resources', 'models', 'brain', MODEL.dir)
+  const file = path.join(dir, MODEL.file)
+  if (fs.existsSync(file)) return true
+  madeDir = fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(file, 'not a model: e2e/world-everything-freeze.spec.ts')
+  madeModel = file
+  return false
+}
+
+// ---- What is measured ----
+
+interface Gap { at: number; ms: number }
+interface Sampler { last: number; ticks: number; gaps: Gap[]; states?: string[] }
+interface Done { name: string; from: number; to: number; error?: string }
+interface Memory { at: number; total: number; heap: number; processes: Record<string, number> }
+const done: Done[] = []
+const memory: Memory[] = []
+
+/** Runs in either process: notes every time the thread did nothing else for longer than `noted`. */
+const sample = (noted: number): void => {
+  const g = globalThis as unknown as { __still: Sampler; document?: Document }
+  const s: Sampler = (g.__still = { last: Date.now(), ticks: 0, gaps: [], states: [] })
+  setInterval(() => {
+    const now = Date.now()
+    if (now - s.last - 20 > noted) s.gaps.push({ at: now, ms: now - s.last - 20 })
+    s.last = now
+    s.ticks++
+    const said = g.document?.querySelector('[data-testid="world-hand-state"]')?.textContent
+    if (said && !s.states?.includes(said)) s.states?.push(said)
+  }, 20)
+}
+const read = (): Sampler => {
+  const s = (globalThis as unknown as { __still: Sampler }).__still
+  const now = Date.now()
+  return { ...s, gaps: [...s.gaps, { at: now, ms: now - s.last }] }
+}
+
+const during = (gap: Gap): string => done.filter((d) => d.from <= gap.at && d.to + 1_000 >= gap.at - gap.ms).map((d) => d.name).join(' + ') || '(between actions)'
+
+async function measureMemory(): Promise<void> {
+  const processes = await app.evaluate(({ app: a }) => {
+    const by: Record<string, number> = {}
+    for (const m of a.getAppMetrics()) by[m.name ?? m.serviceName ?? m.type] = (by[m.name ?? m.serviceName ?? m.type] ?? 0) + m.memory.workingSetSize / 1024
+    return by
+  })
+  const heap = await page.evaluate(() => ((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1_048_576)
+  for (const k of Object.keys(processes)) processes[k] = Math.round(processes[k])
+  memory.push({ at: Date.now(), total: Object.values(processes).reduce((a, b) => a + b, 0), heap: Math.round(heap), processes })
+}
+
+// ---- What a person does ----
+
+const byId = (id: string): Locator => page.getByTestId(id)
+const ask = () => byId('world-ask')
+const canvas = () => page.locator('[data-testid="world-canvas-host"] canvas')
+const elements = () => page.evaluate(() => document.querySelectorAll('*').length)
+const press = async (keys: string) => {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await page.keyboard.press(keys)
+}
+
+async function palette(text: string): Promise<void> {
+  await paletteType(page, text)
+  await page.keyboard.press('Enter')
+}
+
+/** Back to the map with nothing in front of it. */
+async function home(): Promise<void> {
+  await dismissOverlays(page)
+  const settings = page.getByRole('button', { name: 'Settings', exact: true }).first()
+  if (await page.locator('[data-testid^="settings-tab-"]').first().isVisible()) await settings.click()
+  if (!(await byId('world-view').isVisible())) {
+    await press('ControlOrMeta+Shift+R')
+    await expectPaneOpens(page)
+  }
+  await closeMore(page)
+}
+
+/** Ends a conversation that is going, so the chat box is free. */
+async function hush(): Promise<void> {
+  if (await byId('world-ask-talk').getAttribute('aria-pressed') === 'true') await byId('world-ask-talk').click()
+}
+
+async function handsOn(): Promise<void> {
+  const hand = byId('world-hand')
+  if (await hand.getAttribute('aria-checked') !== 'true') await hand.click()
+  await expect(byId('world-hand-state').or(byId('world-hand-error')).first()).toBeVisible({ timeout: 140_000 })
+}
+
+/** Opens a panel with its shortcut, looks at it, and shuts it the same way or with Escape. */
+const panel = (keys: string, shut = keys) => async (): Promise<void> => {
+  const before = await elements()
+  await press(keys)
+  await expect.poll(async () => Math.abs(await elements() - before), { timeout: 20_000 }).toBeGreaterThanOrEqual(5)
+  await page.waitForTimeout(1_500)
+  await page.keyboard.press(shut)
+}
+
+const toggle = (testid: string) => async (): Promise<void> => {
+  for (let i = 0; i < 2; i++) {
+    await (await toolbarControl(page, testid)).click()
+    await page.waitForTimeout(700)
+  }
+}
+
+const everyOption = (testid: string) => async (): Promise<void> => {
+  const select = await toolbarControl(page, testid)
+  const first = await select.inputValue()
+  const values = await select.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value))
+  for (const v of [...values.filter((x) => x !== first), first]) {
+    await (await toolbarControl(page, testid)).selectOption(v)
+    await page.waitForTimeout(1_200)
+  }
+}
+
+const settingsTab = (tab: string) => async (): Promise<void> => {
+  if (!(await byId(`settings-tab-${tab}`).isVisible())) await page.getByRole('button', { name: 'Settings', exact: true }).first().click()
+  await byId(`settings-tab-${tab}`).click()
+  await page.waitForTimeout(1_000)
+}
+
+async function inTerminal(line: string): Promise<void> {
+  await page.locator('.xterm-helper-textarea:visible, .xterm-screen:visible').first().click({ force: true })
+  await page.keyboard.type(line, { delay: 15 })
+  await page.keyboard.press('Enter')
+}
+
+const terminals = () => page.evaluate(() => ((window as unknown as { __termpolis_test_state?(): { terminals?: unknown[] } }).__termpolis_test_state?.().terminals ?? []).length)
+
+const ACTIONS: Record<string, () => Promise<void>> = {
+  'map: turn it with the mouse': async () => {
+    const b = await canvas().boundingBox()
+    if (!b) throw new Error('no canvas')
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
+    await page.mouse.down()
+    for (let i = 1; i <= 30; i++) await page.mouse.move(b.x + b.width / 2 + i * 6, b.y + b.height / 2 + Math.sin(i / 4) * 40)
+    await page.mouse.up()
+  },
+  'map: zoom with the wheel': async () => {
+    const b = await canvas().boundingBox()
+    if (!b) throw new Error('no canvas')
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
+    for (const d of [-300, -300, -300, 300, 300, 300]) { await page.mouse.wheel(0, d); await page.waitForTimeout(120) }
+  },
+  'map: choose buildings': async () => {
+    for (let i = 0; i < 4; i++) {
+      const id = buildingIds[(done.length * 7 + i * 13) % buildingIds.length]
+      await page.evaluate((b) => (window as unknown as { __termpolis_world?: { apply(a: unknown): Promise<void> } }).__termpolis_world?.apply({ type: 'focus', id: b }), id)
+      await page.waitForTimeout(600)
+    }
+  },
+  'map: labels': toggle('world-layer-labels'),
+  'map: processes': toggle('world-layer-processes'),
+  'map: line labels': toggle('world-layer-allLineLabels'),
+  'map: planned': toggle('world-layer-planned'),
+  'map: every theme': everyOption('world-theme'),
+  'map: every quality': everyOption('world-quality'),
+  'map: a tour': async () => {
+    const tours = await toolbarControl(page, 'world-tours')
+    if (await tours.isDisabled()) return
+    await tours.selectOption({ index: 1 })
+    await page.waitForTimeout(6_000)
+    await press('Escape')
+  },
+  'map: 2D and back': async () => {
+    await toggle('world-map2d')()
+    await expect(canvas()).toBeVisible({ timeout: 60_000 })
+    await handsOn()
+  },
+  'map: a saved view': async () => {
+    await (await toolbarControl(page, 'world-bookmarks')).click()
+    await byId('world-bookmark-name').fill(`View ${done.length}`)
+    await byId('world-bookmark-save').click()
+    if (!(await byId('world-bookmark-go').first().isVisible())) await byId('world-bookmarks').click()
+    await byId('world-bookmark-go').first().click()
+    if (!(await byId('world-bookmark-remove').first().isVisible())) await byId('world-bookmarks').click()
+    await byId('world-bookmark-remove').first().click()
+  },
+  'map: reset the view': async () => { await (await toolbarControl(page, 'world-reset')).click() },
+  'map: lay it out again': async () => {
+    await (await toolbarControl(page, 'world-relayout')).click()
+    await byId('world-relayout-go').click()
+    await page.waitForTimeout(5_000)
+  },
+  'map: the export window': async () => {
+    await byId('world-export').click()
+    await byId('world-export-world').click()
+    await expect(byId('world-export-dialog')).toBeVisible()
+    await page.waitForTimeout(4_000)
+    await page.keyboard.press('Escape')
+  },
+  'map: the document window': async () => {
+    await byId('world-export').click()
+    await byId('world-export-document').click()
+    await expect(byId('world-document-dialog')).toBeVisible()
+    await page.waitForTimeout(1_500)
+    await page.keyboard.press('Escape')
+  },
+  'map: close and open': async () => {
+    await press('ControlOrMeta+Shift+R')
+    await expect(byId('world-view')).toHaveCount(0)
+    await press('ControlOrMeta+Shift+R')
+    await expectPaneOpens(page)
+    await expect(canvas()).toBeVisible({ timeout: 90_000 })
+    await handsOn()
+  },
+  'hands: off and on': async () => {
+    await handsOn()
+    await byId('world-hand').click()
+    await expect(byId('world-hand')).toHaveAttribute('aria-checked', 'false')
+    await handsOn()
+  },
+  'voice: ask in writing': async () => {
+    await hush()
+    const box = ask().locator('input').first()
+    await expect(box).toBeEnabled({ timeout: 60_000 })
+    await box.fill('What does the billing part do?')
+    await box.press('Enter')
+    await expect(byId('world-answer').or(byId('world-ask-thinking')).first()).toBeVisible({ timeout: 60_000 })
+  },
+  'voice: ask by microphone': async () => {
+    await hush()
+    const mic = ask().getByRole('button', { name: 'Ask by voice' })
+    await expect(mic).toBeEnabled({ timeout: 60_000 })
+    await mic.hover()
+    await page.mouse.down()
+    await page.waitForTimeout(5_000)
+    await page.mouse.up()
+    await page.waitForTimeout(2_000)
+  },
+  'voice: a conversation': async () => {
+    await hush()
+    await byId('world-ask-talk').click()
+    await page.waitForTimeout(8_000)
+    await hush()
+  },
+  ...Object.fromEntries(['general', 'memory', 'security', 'voice', 'keybindings', 'agents', 'shell', 'tokenSavings', 'remote', 'linked', 'agentIntegration', 'accounts', 'mcp', 'processes']
+    .map((t) => [`settings: ${t}`, settingsTab(t)])),
+  'panel: context': panel('ControlOrMeta+Shift+E'),
+  'panel: activity': panel('ControlOrMeta+Shift+A'),
+  'panel: pins': panel('ControlOrMeta+Shift+B'),
+  'panel: changes': panel('ControlOrMeta+Shift+J'),
+  'panel: redundancy': panel('ControlOrMeta+Shift+D'),
+  'panel: efficiency': panel('ControlOrMeta+Shift+Y'),
+  'panel: memory': panel('ControlOrMeta+Shift+M'),
+  'panel: prompts': panel('ControlOrMeta+Shift+P', 'Escape'),
+  'panel: swarm': panel('ControlOrMeta+Shift+S', 'Escape'),
+  'panel: past conversations': panel('ControlOrMeta+Shift+I', 'Escape'),
+  'panel: command history': panel('ControlOrMeta+Shift+H', 'Escape'),
+  'panel: app log': panel('ControlOrMeta+Shift+O', 'Escape'),
+  'app: the sidebar': async () => { await press('ControlOrMeta+b'); await page.waitForTimeout(600); await press('ControlOrMeta+b') },
+  'app: tabs and split': async () => { await press('ControlOrMeta+Shift+G'); await page.waitForTimeout(1_000); await press('ControlOrMeta+Shift+G') },
+  'app: resize the window': async () => {
+    for (const [w, h] of [[1000, 700], [1500, 900], [1280, 800]]) {
+      await app.evaluate(({ BrowserWindow }, [x, y]) => BrowserWindow.getAllWindows()[0].setSize(x, y), [w, h])
+      await page.waitForTimeout(700)
+    }
+  },
+  'app: save the workspace': async () => { await palette('Save Workspace') },
+  'terminal: type': async () => { await inTerminal('echo the quick brown fox jumps over the lazy dog') },
+  'terminal: a flood of output': async () => {
+    await inTerminal(process.platform === 'win32' ? '1..20000 | % { "line $_ of a long build log" }' : 'seq 1 60000')
+    await page.waitForTimeout(4_000)
+  },
+  'terminal: split and close': async () => {
+    const before = await terminals()
+    await palette('Split Right')
+    await expect.poll(terminals, { timeout: 20_000 }).toBeGreaterThan(before)
+    await page.waitForTimeout(1_500)
+    await palette('Close Terminal')
+    await expect.poll(terminals, { timeout: 20_000 }).toBe(before)
+  },
+  'terminal: launch Claude and close it': async () => {
+    const before = await terminals()
+    await palette('Launch Claude')
+    await expect.poll(terminals, { timeout: 60_000 }).toBeGreaterThan(before)
+    await page.waitForTimeout(6_000)
+    await palette('Close Terminal')
+    await expect.poll(terminals, { timeout: 20_000 }).toBe(before)
+  },
+}
+
+/** Does one action and puts the app back as it was. What goes wrong is written down, so the rest is still tried. */
+async function act(name: string): Promise<void> {
+  const entry: Done = { name, from: Date.now(), to: 0 }
+  try {
+    await ACTIONS[name]()
+    await home()
+  } catch (e) {
+    entry.error = String((e as Error).message ?? e).replace(/\u001b\[[0-9;]*m/g, '').split('\n').filter((l) => l.trim()).slice(0, 6).join(' | ').slice(0, 500)
+    await home().catch((again: Error) => { entry.error += ` | and then: ${again.message.split('\n')[0]}` })
+  }
+  entry.to = Date.now()
+  done.push(entry)
+  console.log(`[everything] ${entry.error ? 'FAILED ' : ''}${name} ${entry.to - entry.from} ms${entry.error ? `: ${entry.error}` : ''}`)
+  await measureMemory()
+}
+
+/** mulberry32: the same order for the same SEED. */
+let state = SEED
+const random = (): number => {
+  state = (state + 0x6d2b79f5) | 0
+  let t = Math.imul(state ^ (state >>> 15), 1 | state)
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+}
+
+async function atRandom(ms: number): Promise<Done[]> {
+  const names = Object.keys(ACTIONS)
+  const first = done.length
+  for (const end = Date.now() + ms; Date.now() < end;) await act(names[Math.floor(random() * names.length)])
+  return done.slice(first)
+}
+
+const failed = (some: Done[]): string[] => some.filter((d) => d.error).map((d) => `${d.name}: ${d.error}`)
+
+test.beforeAll(async () => {
+  ensureE2eBuild()
+  project = makeRepo('everything', denseFiles())
+  work = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-everything-'))
+  writeSpeech(path.join(work, 'speech.wav'))
+  writeHands(path.join(work, 'hands.mjpeg'))
+  console.log(`[everything] seed ${SEED}, ${os.cpus().length} processors, answer model: ${installModel() ? 'real' : 'placeholder'}`)
+  // As e2e/world-ask.spec.ts: Termpolis refuses a .cmd agent on Windows, so there the mock is a PowerShell script first on PATH.
+  const shims = e2eShimEnv('world-everything')
+  const shimDir = path.join(work, 'shim')
+  fs.mkdirSync(shimDir)
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(shimDir, 'claude.ps1'), `& node '${path.resolve('e2e', 'mocks', 'mock-claude.cjs')}' @args\nexit $LASTEXITCODE\n`)
+  }
+  const launched = await launchWorldApp({
+    worldSettings: { worldAnswerLocal: true, worldWakeWord: true, worldSpeakAnswers: true, handControl: true, quality: 'auto' },
+    env: { ...shims, PATH: `${shimDir}${path.delimiter}${shims.PATH}`, PSExecutionPolicyPreference: 'Bypass', MOCK_CLAUDE_WORLD_ANSWER: '1', TERMPOLIS_TEST_PROJECT_CWD: project },
+    extraArgs: [
+      '--use-fake-device-for-media-stream',
+      '--use-fake-ui-for-media-stream',
+      `--use-file-for-fake-audio-capture=${path.join(work, 'speech.wav')}`,
+      `--use-file-for-fake-video-capture=${path.join(work, 'hands.mjpeg')}`,
+      '--no-sandbox',
+      '--disable-features=AudioServiceSandbox',
+    ],
+  })
+  app = launched.app
+  page = launched.page
+  userDataDir = launched.userDataDir
+  page.setDefaultTimeout(20_000)
+  page.on('crash', () => crashes.push('the window crashed'))
+  page.on('pageerror', (e) => crashes.push(`page error: ${e.message}`))
+  await app.evaluate(({ app: a, BrowserWindow, dialog, shell }, { questions, folder }) => {
+    const g = globalThis as unknown as { fetch: typeof fetch; __asked: number; __gone: string[] }
+    g.__asked = 0
+    g.__gone = []
+    const real = g.fetch
+    g.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (!url.startsWith('https://api.groq.com/')) return real(input, init)
+      return new Response(JSON.stringify({ text: questions[g.__asked++ % questions.length] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+    // A system dialog would stop everything until a person answered it.
+    const d = dialog as unknown as Record<string, unknown>
+    d.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+    d.showSaveDialog = async () => ({ canceled: true, filePath: '' })
+    d.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
+    const s = shell as unknown as Record<string, unknown>
+    s.openExternal = async () => undefined
+    s.openPath = async () => ''
+    a.on('child-process-gone', (_e, x) => { if (x.reason !== 'clean-exit' && x.reason !== 'killed') g.__gone.push(`${x.name ?? x.serviceName ?? x.type}: ${x.reason} (${x.exitCode})`) })
+    a.on('render-process-gone', (_e, _w, x) => g.__gone.push(`window: ${x.reason}`))
+    BrowserWindow.getAllWindows()[0].on('unresponsive', () => g.__gone.push('the window was reported as not responding'))
+  }, { questions: QUESTIONS, folder: project })
+  await app.evaluate((_e, { body, noted }) => { (new Function(`return (${body})`)() as (n: number) => void)(noted) }, { body: sample.toString(), noted: NOTED_MS })
+  await page.evaluate(sample, NOTED_MS)
+  await page.evaluate(() => (window as unknown as { termpolis: { groqSetApiKey(k: string): Promise<unknown> } }).termpolis.groqSetApiKey('gsk_e2e_dummy_not_used_for_network'))
+})
+
+test.afterAll(async () => {
+  for (const c of busy) c.kill()
+  await quitApp(app)
+  if (madeModel) fs.rmSync(madeModel, { force: true })
+  removeDirs([madeDir, project, userDataDir, work])
+})
+
+// Not serial on purpose: a failed action must not hide the verdict. One window, one worker, in order all the same.
+test.describe('Everything at once, and nothing freezes', () => {
+  test.setTimeout(900_000)
+  test.describe.configure({ retries: 0 })
+
+  test('1. the map opens, Hey Lumo listens, and the hand is tracked', async () => {
+    await createTerminal(page, 'Everything', project)
+    await palette('Open Lumopolis')
+    await expectPaneOpens(page)
+    await expect(canvas()).toBeVisible({ timeout: 120_000 })
+    await expect.poll(async () => (buildingIds = await page.evaluate(async (root) => {
+      const api = (window as unknown as { termpolis: { gitFindRoot(c: string): Promise<{ success: boolean; data?: string }>; worldGet(r: string): Promise<{ data?: { buildings: Array<{ id: string }> } }> } }).termpolis
+      const top = await api.gitFindRoot(root)
+      return (await api.worldGet(top.success && top.data ? top.data : root)).data?.buildings.map((b) => b.id) ?? []
+    }, project)).length, { message: 'the whole map is compiled', timeout: 60_000, intervals: [1000] }).toBeGreaterThanOrEqual(100)
+    await expect(byId('wake-light').or(byId('convo-state')).first()).toBeVisible({ timeout: 60_000 })
+    await handsOn()
+    await measureMemory()
+    console.log(`[everything] ${buildingIds.length} buildings; hand control: ${await byId('world-hand-state').or(byId('world-hand-error')).first().innerText()}`)
+  })
+
+  test('2. hands move the map and "Hey Lumo" starts a conversation, with nobody at the mouse', async () => {
+    const camera = () => page.evaluate(() => JSON.stringify((window as unknown as { __termpolis_world?: { cameraState(): unknown } }).__termpolis_world?.cameraState()))
+    const before = await camera()
+    const asked = () => app.evaluate(() => (globalThis as unknown as { __asked: number }).__asked)
+    const from = Date.now()
+    await expect.poll(asked, { message: 'a spoken question was heard', timeout: 120_000 }).toBeGreaterThan(0)
+    await page.waitForTimeout(Math.max(0, 50_000 - (Date.now() - from)))
+    done.push({ name: 'hands and voice alone', from, to: Date.now() })
+    await measureMemory()
+    const states = (await page.evaluate(read)).states ?? []
+    console.log(`[everything] hand states seen: ${states.join(' / ') || 'none'}; error: ${await byId('world-hand-error').allInnerTexts()}`)
+    if (await byId('world-hand-error').count() === 0) {
+      expect(await camera(), 'a gesture moved the map').not.toBe(before)
+      expect(states.length, 'gestures were seen').toBeGreaterThan(1)
+    }
+  })
+
+  test('3. every action, once', async () => {
+    const first = done.length
+    for (const name of Object.keys(ACTIONS)) await act(name)
+    expect(failed(done.slice(first))).toEqual([])
+  })
+
+  test('4. actions at random', async () => {
+    expect(failed(await atRandom(RANDOM_MS))).toEqual([])
+  })
+
+  test('5. actions at random while every processor is busy', async () => {
+    for (const _ of os.cpus()) busy.push(spawn(process.execPath, ['-e', 'for(;;);'], { stdio: 'ignore' }))
+    const some = await atRandom(BUSY_MS)
+    for (const c of busy.splice(0)) c.kill()
+    for (const d of some) d.name = `busy, ${d.name}`
+    // Slow is allowed here, so an action may run out of time; standing still is not (test 7).
+    console.log(`[everything] busy: ${some.length} actions, ${failed(some).length} ran out of time`)
+  })
+
+  test('6. everything off lets go of the camera and the models', async () => {
+    await home()
+    await hush()
+    if (await byId('world-hand').getAttribute('aria-checked') === 'true') await byId('world-hand').click()
+    await page.evaluate(() => (window as unknown as { termpolis: { worldSettingsSet(p: object): Promise<unknown> } }).termpolis.worldSettingsSet({ worldWakeWord: false, handControl: false }))
+    await press('ControlOrMeta+Shift+R')
+    await expect(byId('world-view')).toHaveCount(0)
+    await expect.poll(async () => { await measureMemory(); return Object.keys(memory[memory.length - 1].processes) }, { message: 'the answer model was let go', timeout: 60_000, intervals: [3000] }).not.toContain('termpolis-brain')
+    await expect.poll(() => page.workers().map((w) => w.url()).filter((u) => /hand|tracker/i.test(u)), { timeout: 20_000 }).toEqual([])
+  })
+
+  test('7. nothing froze, crashed or kept growing', async () => {
+    const main = await app.evaluate(() => {
+      const s = (globalThis as unknown as { __still: Sampler }).__still
+      return { ...s, gaps: [...s.gaps, { at: Date.now(), ms: Date.now() - s.last }] }
+    })
+    const win = await page.evaluate(read)
+    const table = (who: string, s: Sampler) => [...s.gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
+    console.log([...table('main', main), ...table('window', win)].join('\n'))
+    const pick = memory.filter((_, i) => i % Math.ceil(memory.length / 15) === 0 || i === memory.length - 1)
+    console.log(pick.map((m) => `[everything] memory ${m.total} MB (heap ${m.heap}): ${JSON.stringify(m.processes)}`).join('\n'))
+    await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
+    crashes.push(...await app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone))
+    expect(crashes).toEqual([])
+    expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
+    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' }))].filter((g) => g.ms >= MAX_GAP_MS)
+    expect(froze.map((g) => `${g.who} ${g.ms} ms: ${during(g)}`)).toEqual([])
+  })
+})

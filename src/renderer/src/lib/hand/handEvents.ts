@@ -15,6 +15,7 @@ export const HAND_WORDS = {
   refused: 'Hand control is switched off. Turn it on in Settings, under Lumopolis.',
   noGraphics: 'Hand control needs graphics acceleration, and this computer is not giving it to the app.',
   flat: 'Hand control works on the 3D map. Switch the 2D map off first.',
+  stopped: 'Hand control stopped because the camera or the tracking stopped answering. Turn it on again.',
   failed: 'Hand control could not start. Try again, or turn it off in Settings.',
 } as const
 export type HandWord = keyof typeof HAND_WORDS

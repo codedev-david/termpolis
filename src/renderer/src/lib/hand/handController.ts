@@ -94,6 +94,11 @@ export function cameraWords(e: unknown): string {
  *  The permission's is the longest: macOS may be asking the user for it. */
 export const START_LIMITS = { permission: 60_000, tracker: 40_000, camera: 20_000, picture: 10_000 } as const
 
+/** How long it may run with no answer to a picture, or no new picture, before it turns itself off (ms of the map's frames going by). */
+export const SILENT_MS = 20_000
+/** The most one frame of the map adds to that: a window that was hidden, or a computer that slept, is not a tracker that hung. */
+const FRAME_MS = 250
+
 /** The step's answer, or a rejection when it takes longer than `ms`. */
 function within<T>(step: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout>
@@ -121,6 +126,8 @@ export function createHandController(deps: HandControllerDeps): HandController {
   let cursorAt = ''
   let rate = 0
   let lastResult = 0
+  let silent = 0
+  let lastTick = 0
   let key = ''
 
   const publish = (patch: Partial<HandUi>, force = false): void => {
@@ -190,8 +197,11 @@ export function createHandController(deps: HandControllerDeps): HandController {
   }
 
   function onResult(msg: FromWorker, mine: number): void {
-    if (mine !== run || msg.type !== 'hands') return
+    if (mine !== run) return
+    if (msg.type === 'failed') { fail(HAND_WORDS.stopped); return }
+    if (msg.type !== 'hands') return
     inFlight = false
+    silent = 0
     const now = deps.now()
     if (lastResult > 0) rate = rate === 0 ? 1000 / (now - lastResult) : rate * 0.8 + (1000 / Math.max(1, now - lastResult)) * 0.2
     lastResult = now
@@ -206,6 +216,10 @@ export function createHandController(deps: HandControllerDeps): HandController {
 
   function tick(mine: number): void {
     if (mine !== run) return
+    const at = deps.now()
+    silent += Math.min(at - lastTick, FRAME_MS)
+    lastTick = at
+    if (silent > SILENT_MS) { fail(HAND_WORDS.stopped); return }
     cancel = deps.nextFrame(() => tick(mine))
     const v = video
     // Only a new picture goes, and only when the worker is not still on the last.
@@ -260,7 +274,10 @@ export function createHandController(deps: HandControllerDeps): HandController {
     try { await within(v.play(), START_LIMITS.picture) } catch { if (mine === run) fail(HAND_WORDS.failed); return }
     if (mine !== run) return
     w.onmessage = (e) => onResult(e.data, mine)
+    w.onerror = () => { if (mine === run) fail(HAND_WORDS.stopped) }
     lastResult = 0
+    silent = 0
+    lastTick = deps.now()
     publish({ status: 'on', error: null, delegate: ready.delegate }, true)
     tick(mine)
   }

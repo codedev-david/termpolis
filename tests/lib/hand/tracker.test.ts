@@ -2,7 +2,7 @@
 // Hand control's tracker: the GPU-then-CPU choice, the mirrored landmarks, and the worker's messages (no worker, no model).
 import { describe, expect, it, vi } from 'vitest'
 import { createTrackerCore, mirror, type RawLandmarker } from '../../../src/renderer/src/lib/hand/trackerCore'
-import { createWorkerHost, type FromWorker } from '../../../src/renderer/src/lib/hand/trackerProtocol'
+import { BROKEN_AFTER, createWorkerHost, type FromWorker } from '../../../src/renderer/src/lib/hand/trackerProtocol'
 
 const pt = (x: number) => ({ x, y: 0.25, z: -0.1 })
 const raw = (hands = [[pt(0.2), pt(0.9)]]): RawLandmarker & { close: ReturnType<typeof vi.fn> } => ({ detectForVideo: vi.fn(() => ({ landmarks: hands })), close: vi.fn() })
@@ -84,6 +84,26 @@ describe('createWorkerHost', () => {
     await s.host.handle({ type: 'frame', bitmap: bm2, t: 2 })
     expect(s.sent[1]).toMatchObject({ type: 'hands', t: 2, hands: [] })
     expect(bm2.close).toHaveBeenCalled()
+  })
+
+  it('says failed once the landmarker throws on BROKEN_AFTER pictures in a row (a graphics reset); one good picture starts the count again', async () => {
+    const lm = raw()
+    const said: FromWorker[] = []
+    const host = createWorkerHost((m) => said.push(m), async () => lm, () => 0)
+    await host.handle({ type: 'init' })
+    const good = lm.detectForVideo
+    const frames = async (n: number): Promise<void> => { for (let i = 0; i < n; i++) await host.handle({ type: 'frame', bitmap: { close: () => undefined }, t: i }) }
+    const failed = (): number => said.filter((m) => m.type === 'failed').length
+    lm.detectForVideo = () => { throw new Error('context lost') }
+    await frames(BROKEN_AFTER - 1)
+    lm.detectForVideo = good
+    await frames(1)
+    lm.detectForVideo = () => { throw new Error('context lost') }
+    await frames(BROKEN_AFTER - 1)
+    expect(failed()).toBe(0)
+    await frames(1)
+    expect(said.at(-1)).toEqual({ type: 'failed', reason: 'context lost' })
+    expect(failed()).toBe(1)
   })
 
   it('closes the landmarker on close, and a close with none is harmless', async () => {

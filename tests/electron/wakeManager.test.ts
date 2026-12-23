@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
-import { createWakeWord, frameOf, type WakeWorkerHandle, type WakeWorkerMessage, type WakeState } from '../../src/main/wakeManager'
+import { createWakeWord, frameOf, WAKE_BACKLOG_FRAMES, type WakeWorkerHandle, type WakeWorkerMessage, type WakeState } from '../../src/main/wakeManager'
 
 function handle() {
   let msg: (m: WakeWorkerMessage) => void = () => undefined
@@ -113,6 +113,36 @@ describe('the wake gate', () => {
   it('works with no state listener', () => {
     const w = createWakeWord({ enabled: () => true, spawn: () => handle().h, onDetected: () => undefined })
     expect(w.feed(frame())).toBe(true)
+  })
+})
+
+describe('a detector slower than the microphone', () => {
+  const feed = (r: ReturnType<typeof rig>, n: number): number => { let took = 0; for (let i = 0; i < n; i++) if (r.w.feed(frame())) took++; return took }
+
+  it('never holds more than WAKE_BACKLOG_FRAMES, however long it is stalled', () => {
+    const r = rig()
+    expect(feed(r, WAKE_BACKLOG_FRAMES * 40)).toBe(WAKE_BACKLOG_FRAMES)
+    expect(r.hs[0].h.post).toHaveBeenCalledTimes(WAKE_BACKLOG_FRAMES)
+    expect(r.spawn).toHaveBeenCalledTimes(1)
+  })
+  it('once full it catches up first, then hears an unbroken stretch again', () => {
+    const r = rig()
+    feed(r, WAKE_BACKLOG_FRAMES + 5)
+    for (let i = 1; i < WAKE_BACKLOG_FRAMES; i++) r.hs[0].say({ type: 'done' })
+    expect(r.w.feed(frame())).toBe(false)
+    r.hs[0].say({ type: 'done' })
+    expect(feed(r, 10)).toBe(10)
+  })
+  it('one that keeps up drops nothing', () => {
+    const r = rig()
+    for (let i = 0; i < WAKE_BACKLOG_FRAMES * 4; i++) { expect(r.w.feed(frame())).toBe(true); r.hs[0].say({ type: 'done' }) }
+  })
+  it('a new worker starts with nothing waiting', () => {
+    const r = rig()
+    feed(r, WAKE_BACKLOG_FRAMES + 1)
+    r.w.stop()
+    expect(r.w.feed(frame())).toBe(true)
+    expect(r.spawn).toHaveBeenCalledTimes(2)
   })
 })
 

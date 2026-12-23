@@ -15,6 +15,9 @@ export type FromWorker =
   | { type: 'failed'; reason: string }
   | { type: 'hands'; t: number; hands: Landmark[][]; ms: number }
 
+/** Pictures in a row the landmarker may fail on before it counts as broken (about two seconds): after a graphics reset it fails on every one. */
+export const BROKEN_AFTER = 40
+
 export interface WorkerHost {
   handle(msg: ToWorker): Promise<void>
 }
@@ -22,6 +25,7 @@ export interface WorkerHost {
 /** The worker's brain: `post` sends to the page, `make` builds the landmarker, `now` reads a clock (ms). */
 export function createWorkerHost(post: (m: FromWorker) => void, make: LandmarkerFactory, now: () => number): WorkerHost {
   let core: TrackerCore | null = null
+  let thrown = 0
   return {
     async handle(msg) {
       if (msg.type === 'init') {
@@ -42,13 +46,18 @@ export function createWorkerHost(post: (m: FromWorker) => void, make: Landmarker
       // landmarker cannot read, answers with no hands, so the page's one-frame-at-a-time loop never waits for nothing.
       const t0 = now()
       let hands: Landmark[][] = []
+      let broken: string | null = null
       try {
         if (core !== null) hands = core.detect(msg.bitmap, msg.t)
-      } catch {
+        thrown = 0
+      } catch (e) {
         hands = []
+        thrown++
+        if (thrown === BROKEN_AFTER) broken = e instanceof Error ? e.message : String(e)
       }
       msg.bitmap.close()
-      post({ type: 'hands', t: msg.t, hands, ms: now() - t0 })
+      if (broken !== null) post({ type: 'failed', reason: broken })
+      else post({ type: 'hands', t: msg.t, hands, ms: now() - t0 })
     },
   }
 }

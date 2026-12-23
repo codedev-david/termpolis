@@ -4,12 +4,17 @@
 //     started, the models are never loaded, and a running worker is shut down.
 //   * A frame is exactly 80 ms of 16 kHz audio. It goes to the worker and is gone; this file never keeps one, and
 //     nothing in the wake-word code writes audio anywhere (tests assert it).
+//   * The worker answers each frame ('done'). When it falls behind the microphone (a busy computer) at most two seconds
+//     wait for it: more is dropped until it has caught up, so nothing piles up and "Hey Lumo" is never heard late.
 //   * The worker says when it has heard the phrase, or that it cannot run (a model missing): both are passed on.
 
 import { WAKE_FRAME_SAMPLES } from './wakePipeline'
 
 /** What a worker says back. */
-export type WakeWorkerMessage = { type: 'detected'; score: number } | { type: 'failed' } | { type: 'ready' }
+export type WakeWorkerMessage = { type: 'detected'; score: number } | { type: 'failed' } | { type: 'ready' } | { type: 'done' }
+
+/** The most frames that may wait for the detector (80 ms each: two seconds). */
+export const WAKE_BACKLOG_FRAMES = 25
 
 export interface WakeWorkerHandle {
   /** One 80 ms frame; the handle owns the array from here on. */
@@ -52,6 +57,8 @@ export function frameOf(raw: unknown): Int16Array | null {
 export function createWakeWord(d: WakeWordDeps): WakeWord {
   let worker: WakeWorkerHandle | null = null
   let state: WakeState = 'off'
+  let waiting = 0
+  let full = false
   const set = (s: WakeState): void => {
     if (s === state) return
     state = s
@@ -73,16 +80,23 @@ export function createWakeWord(d: WakeWordDeps): WakeWord {
         const w = d.spawn()
         if (!w) { set('unavailable'); return false }
         worker = w
+        waiting = 0
+        full = false
         set('starting')
         w.onMessage((m) => {
           if (worker !== w) return
-          if (m.type === 'ready') set('listening')
+          if (m.type === 'done') { waiting--; if (waiting === 0) full = false }
+          else if (m.type === 'ready') set('listening')
           else if (m.type === 'failed') { stop(); set('unavailable') }
           else if (m.type === 'detected' && d.enabled()) d.onDetected()
         })
         w.onGone(() => { if (worker === w) { worker = null; set('unavailable') } })
       }
+      if (full) return false
       worker.post(frame)
+      waiting++
+      // Full until it is empty again, not until one leaves: the phrase needs an unbroken stretch of audio.
+      full = waiting >= WAKE_BACKLOG_FRAMES
       return true
     },
     stop,

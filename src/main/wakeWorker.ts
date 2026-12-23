@@ -1,6 +1,6 @@
 // "Hey Lumo": the worker_thread that runs the three nets (onnxruntime-web WASM, one thread) over the frames main sends.
 // Two halves, the same shape as rerankWorker.ts:
-//   * WORKER side (run AS a worker): load the three models once, then answer every 80 ms frame; say 'detected' when the
+//   * WORKER side (run AS a worker): load the three models once, then answer every 80 ms frame ('done'); say 'detected' when the
 //     phrase is heard, 'failed' if a model cannot be loaded.
 //   * MAIN side (createWakeWorkerHandle): spawn it and adapt it to WakeWorkerHandle.
 // INTEGRATION code (a real worker_thread + ORT), exercised in the running app and by the spike's numbers, not in the
@@ -49,6 +49,7 @@ if (parentPort && data?.wakeWorker === true) {
         const score = await (await pipeline).push(frame)
         if (detector.push(score)) say({ type: 'detected', score: score ?? 0 })
       } catch { /* a failed load was already reported */ }
+      say({ type: 'done' })
     })
   })
 }
