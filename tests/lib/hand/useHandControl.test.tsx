@@ -25,10 +25,10 @@ vi.mock('../../../src/renderer/src/lib/hand/handController', async (importOrigin
 import { useHandControl } from '../../../src/renderer/src/lib/hand/useHandControl'
 
 const viewer = { gestureMove: vi.fn(), resetView: vi.fn() }
-function Probe(p: { setting: boolean; viewer: typeof viewer | null }): JSX.Element {
+function Probe(p: { setting: boolean; viewer: typeof viewer | null; bottom?: number; brief?: boolean }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const hand = useHandControl({ setting: p.setting, viewer: p.viewer, host: ref })
-  return <div ref={ref}>{hand.button}<div data-testid="over">{hand.overlay}</div></div>
+  return <div ref={ref}>{hand.button}<div data-testid="over">{hand.overlay(p.bottom ?? 8, p.brief ?? false)}</div></div>
 }
 const ui = (over: Partial<HandUi>): HandUi => ({ ...IDLE_UI, ...over })
 const last = () => h.made[h.made.length - 1]
@@ -38,6 +38,18 @@ beforeEach(() => { h.made.length = 0; viewer.gestureMove.mockClear(); try { wind
 afterEach(() => { cleanup(); delete (window as unknown as { __handDebug?: boolean }).__handDebug })
 
 describe('useHandControl', () => {
+  it('sits where the pane puts it, never runs past the top of the map, and leaves the how-to out where there is no room for it', () => {
+    const { rerender } = render(<Probe setting viewer={viewer} bottom={150} />)
+    push(ui({ status: 'on' }))
+    expect(screen.getByTestId('world-hand-panel').style.bottom).toBe('150px')
+    expect(screen.getByTestId('world-hand-panel').style.maxHeight).toBe('calc(100% - 158px)')
+    expect(screen.getByTestId('world-hand-legend')).toBeTruthy()
+    rerender(<Probe setting viewer={viewer} bottom={150} brief />)
+    expect(screen.queryByTestId('world-hand-legend')).toBeNull()
+    expect(screen.queryByText(HAND_PRIVACY_COPY)).toBeNull()
+    expect(screen.getByTestId('world-hand-state')).toBeTruthy()
+    expect(screen.getByTestId('world-hand-off')).toBeTruthy()
+  })
   it('has no toggle and draws nothing while Settings has hand control off, and holds no camera', () => {
     render(<Probe setting={false} viewer={viewer} />)
     expect(screen.queryByTestId('world-hand')).toBeNull()

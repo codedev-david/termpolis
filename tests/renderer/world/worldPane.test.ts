@@ -2,13 +2,28 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import {
-  ASK_BOTTOM_PX, ASK_SLOT_WIDTH, askReserve, CARD_FREE_SHARE, CARD_INSET_PX, CARD_MIN_FREE_PX, CARD_MIN_HEIGHT_PX, CARD_READABLE_PX, CARD_WIDTH_PX, cardMaxHeight, cardMeetsLegend, cardReserve, clampWorldPaneWidth, noticeBox, NOTICE_MIN_PX, loadWorldPaneWidth, saveWorldPaneWidth, worldPaneOverlays, worldPaneStyle, useWorldPaneWidth,
+  ASK_BOTTOM_PX, ASK_SLOT_WIDTH, askReserve, CARD_FREE_SHARE, CARD_INSET_PX, CARD_MIN_FREE_PX, CARD_MIN_HEIGHT_PX, CARD_READABLE_PX, CARD_WIDTH_PX, cardMaxHeight, cardMeetsLegend, cardReserve, clampWorldPaneWidth, handPanelBottom, noticeBox, NOTICE_MIN_PX, loadWorldPaneWidth, saveWorldPaneWidth, worldPaneOverlays, worldPaneStyle, useWorldPaneWidth,
   UiScaleContext, useUiScale, useUiZoom,
   WORLD_PANE_MIN_PX, TERMINAL_MIN_PX, WORLD_PANE_DEFAULT_FRACTION,
 } from '../../../src/renderer/src/components/World/worldPane'
 import { freeArea, MIN_FREE_PX } from '../../../src/renderer/src/world/engine/viewMath'
 
 afterEach(() => { localStorage.clear(); vi.restoreAllMocks() })
+
+describe('handPanelBottom', () => {
+  it('puts the hand control panel above the question box where they would meet, and in the corner where they do not', () => {
+    // The pane the everything-at-once run found it in: 360 px wide, and the panel lay over the microphone button.
+    expect(handPanelBottom(360, 1, 140)).toBe(140)
+    // The box is 544 px wide and in the middle; the panel, 276 px with a margin each side, meets it up to 1096 px.
+    expect(handPanelBottom(1095, 1, 140)).toBe(140)
+    expect(handPanelBottom(1096, 1, 140)).toBe(8)
+    // The box grows with the text size.
+    expect(handPanelBottom(1096, 1.5, 140)).toBe(140)
+    // No question box, or a pane not measured yet.
+    expect(handPanelBottom(360, 1, 0)).toBe(8)
+    expect(handPanelBottom(0, 1, 140)).toBe(8)
+  })
+})
 
 describe('clampWorldPaneWidth', () => {
   it('keeps the terminals at TERMINAL_MIN_PX and the pane at its minimum', () => {
@@ -40,6 +55,10 @@ describe('worldPaneStyle', () => {
     const s = worldPaneStyle('#03050a', 528, { left: 240 })
     expect(s).toMatchObject({ position: 'absolute', top: 0, bottom: 0, left: 240, width: 528, zIndex: 30, background: '#03050a', overflow: 'hidden' })
     expect(s.flex).toBeUndefined()
+    expect(s.visibility).toBeUndefined()
+  })
+  it('is out of sight, out of the tab order and still laid out while it gives way to Settings', () => {
+    expect(worldPaneStyle('#03050a', 528, { left: 240, hidden: true })).toMatchObject({ visibility: 'hidden', width: 528, left: 240 })
   })
 })
 
@@ -121,6 +140,18 @@ describe('useWorldPaneWidth', () => {
     expect(el.current.inert).toBe(true)
     rerender({ active: false }) // the pane closed
     expect(el.current.inert).toBe(false)
+  })
+
+  it('gives way in a row too narrow for both: hidden, with the column live, and over the column again after', () => {
+    const el = { current: { clientWidth: 1000, offsetLeft: 0, inert: false } as HTMLElement }
+    const { result, rerender } = renderHook(({ yields }) => useWorldPaneWidth(el, true, yields), { initialProps: { yields: true } })
+    expect(result.current.overlay).toBeNull() // beside the terminals: both show, nothing gives way
+    act(() => { (el.current as { clientWidth: number }).clientWidth = 100; window.dispatchEvent(new Event('resize')) })
+    expect(result.current.overlay).toEqual({ left: 0, hidden: true })
+    expect(el.current.inert).toBe(false)
+    rerender({ yields: false })
+    expect(result.current.overlay).toEqual({ left: 0 })
+    expect(el.current.inert).toBe(true)
   })
 
   it('leaves the column alone while no pane is open, even in a row too narrow for one', () => {

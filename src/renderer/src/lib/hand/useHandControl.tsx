@@ -13,14 +13,18 @@ import { HAND_LEGEND, HAND_PRIVACY_COPY } from './handEvents'
 import { handDebugOn } from './handDebug'
 import { realHandDeps } from './handRuntime'
 import type { RecognizerConfig } from './recognizer'
+import { HAND_PANEL_WIDTH_PX } from '../../components/World/worldPane'
 
 type MapViewer = { gestureMove(d: { yaw: number; pitch: number; panX: number; panY: number; dolly: number }): void; resetView(): void }
 
 export interface UseHandControl {
   /** The toolbar toggle; undefined while the setting is off. */
   button: ReactNode
-  /** What is drawn over the map (indicator, legend, cursor, tuning); null while off. */
-  overlay: ReactNode
+  /**
+   * What is drawn over the map (indicator, legend, cursor, tuning); null while off. The panel sits `bottom` px above the
+   * map's bottom edge (worldPane handPanelBottom); `brief` leaves out the how-to, where there is no room for it.
+   */
+  overlay: (bottom: number, brief: boolean) => ReactNode
 }
 
 const btn = 'text-xs px-2 py-1 rounded border border-[#3c3c3c] hover:bg-[#37373d] inline-flex items-center gap-1.5'
@@ -74,7 +78,7 @@ export function useHandControl(args: { setting: boolean; viewer: MapViewer | nul
     </button>
   ) : undefined
 
-  const overlay = !setting ? null : (
+  const overlay = (bottom: number, brief: boolean): ReactNode => !setting ? null : (
     <>
       {on && ui.cursor !== null && (
         <div style={{ display: 'contents' }} aria-hidden="true">
@@ -92,7 +96,7 @@ export function useHandControl(args: { setting: boolean; viewer: MapViewer | nul
           data-testid="world-hand-panel"
           data-map-panel
           className="text-xs text-[#cccccc] rounded border border-[#3c3c3c] p-2 flex flex-col gap-1"
-          style={{ position: 'absolute', left: 8, bottom: 8, zIndex: 4, background: 'rgba(37,37,38,0.92)', maxWidth: 260 }}
+          style={{ position: 'absolute', left: 8, bottom, zIndex: 4, background: 'rgba(37,37,38,0.92)', maxWidth: HAND_PANEL_WIDTH_PX, maxHeight: `calc(100% - ${bottom + 8}px)`, overflowY: 'auto' }}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold text-white" role="status">
@@ -109,10 +113,14 @@ export function useHandControl(args: { setting: boolean; viewer: MapViewer | nul
               <p data-testid="world-hand-state" className="text-[#9ca3af]">
                 {ui.paused ? 'Paused (fist). Show an open hand to carry on.' : ui.hands === 0 ? 'Hold a hand up to the camera.' : ui.op !== null ? `Doing: ${ui.op}` : 'Hand seen. Hold still to start.'}
               </p>
-              <ul className="m-0 p-0 list-none flex flex-col gap-0.5" data-testid="world-hand-legend">
-                {HAND_LEGEND.map((l) => <li key={l.shape}><span className="text-white">{l.shape}</span>: {l.does}</li>)}
-              </ul>
-              <p className="text-[#9ca3af]">{HAND_PRIVACY_COPY}</p>
+              {!brief && (
+                <>
+                  <ul className="m-0 p-0 list-none flex flex-col gap-0.5" data-testid="world-hand-legend">
+                    {HAND_LEGEND.map((l) => <li key={l.shape}><span className="text-white">{l.shape}</span>: {l.does}</li>)}
+                  </ul>
+                  <p className="text-[#9ca3af]">{HAND_PRIVACY_COPY}</p>
+                </>
+              )}
             </>
           )}
           {on && debug && (

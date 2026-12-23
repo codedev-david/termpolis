@@ -44,6 +44,8 @@ export interface WorldAskProps {
   link?: WorldAskLink
   /** The proposal selected in the toolbar; null or absent: none. A question carries it to the agent. */
   proposal?: string | null
+  /** The pane gave way to Settings: nothing listens or speaks while its lights cannot be seen. */
+  hidden?: boolean
 }
 
 const SUGGESTIONS = [
@@ -56,7 +58,7 @@ const SUGGESTIONS = [
 // Both voices stop together: the system voice's queue, and the natural voice's audio (which stops inside this call).
 const stopSpeech = (): void => { window.speechSynthesis?.cancel(); naturalVoice().stop() }
 
-export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, proposal }: WorldAskProps): JSX.Element {
+export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, proposal, hidden = false }: WorldAskProps): JSX.Element {
   const { ask, cancel, retry, replay, dismiss, stop, state, answer, cited, revealed, error, playing, cost, noMemory, answerer } = useWorldAsk(viewer, root, link?.setDoc, proposal ?? undefined, link?.whenComplete, link?.confirmRemoval, link?.dropRemoval)
   const design = isDesignKey(root)
   const [text, setText] = useState('')
@@ -227,6 +229,9 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
     document.addEventListener('visibilitychange', away)
     return () => document.removeEventListener('visibilitychange', away)
   }, [])
+  useEffect(() => { if (hidden) { hushRef.current(); convoRef.current?.stop(); dropMicRef.current() } }, [hidden])
+  const hiddenRef = useRef(hidden)
+  hiddenRef.current = hidden
   useEffect(() => {
     if (!speak || state !== 'answered' || !answer || spoken.current === answer) return
     spoken.current = answer
@@ -234,7 +239,7 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
     if (convoRef.current !== null && convoRef.current.now() !== 'idle') return
     // An answer that lands while the app is hidden is shown, never read: hidden stops speech, so it starts none either,
     // and coming back does not read it late (T7).
-    if (document.visibilityState === 'hidden') return
+    if (document.visibilityState === 'hidden' || hiddenRef.current) return
     const synth = window.speechSynthesis
     const nv = naturalVoice()
     // The natural voice (on this computer, bundled) reads when it is ready; the system voice reads when it is not, and
@@ -354,7 +359,7 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   // "Hey Lumo" (Settings, off by default): the microphone is open only while the setting is on, this map is in view and no
   // conversation runs; the light below says so. Hearing it starts a conversation, as Talk does.
   const wake = useWakeWord({
-    allowed: !disabled,
+    allowed: !disabled && !hidden,
     convoIdle,
     onWake: () => { hush(); dropMic(); convo.start() },
   })

@@ -1263,6 +1263,20 @@ describe('WorldAsk: speech stops with a different project and when the app is hi
     return { l, view }
   }
 
+  it('the pane giving way to Settings stops the speech, and an answer landing meanwhile is not read', async () => {
+    const { l, view } = await speaking()
+    view.rerender(<WorldAsk viewer={makeViewer() as never} doc={minimal()} root="C:/a" link={l.link} hidden />)
+    expect(speech.cancel).toHaveBeenCalled()
+    expect(lastBusy(l.link)).toBe(false)
+    fireEvent.change(input(), { target: { value: 'q2' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    await settle()
+    expect(speech.speak).toHaveBeenCalledTimes(1)
+    view.rerender(<WorldAsk viewer={makeViewer() as never} doc={minimal()} root="C:/a" link={l.link} />)
+    await settle()
+    expect(speech.speak).toHaveBeenCalledTimes(1) // coming back does not read it late
+  })
+
   it('a different project stops the speech, and the reading has moved on before the engine is told', async () => {
     const { l, view } = await speaking()
     // An engine that ends the utterance as it is cancelled: that end must not start the next piece.

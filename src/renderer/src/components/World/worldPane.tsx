@@ -84,6 +84,18 @@ export function cardReserve(width: number, height: number): [number, number] {
   return [step(width), step(height)]
 }
 
+/** Hand control's panel (useHandControl), and the height below which its how-to is left out. */
+export const HAND_PANEL_WIDTH_PX = 260
+export const HAND_PANEL_FULL_PX = 280
+/**
+ * The hand control panel's gap to the bottom of the map, in a stage `width` px wide at text size `scale`: the corner's
+ * 8 px, or above the `ask` px strip the question box covers (askReserve) where the two would meet. They did in a narrow
+ * pane, and the panel lay over the box's field and microphone button.
+ */
+export function handPanelBottom(width: number, scale: number, ask: number): number {
+  return width > 0 && ask > 0 && (width - Math.min(width, 544 * scale)) / 2 < HAND_PANEL_WIDTH_PX + 16 ? ask : 8
+}
+
 /** The card's width (WorldCard). */
 export const CARD_WIDTH_PX = 330
 
@@ -176,15 +188,18 @@ export function noticeBox(width: number, legend: number, card: boolean, ask: num
   return { ...box(CARD_INSET_PX), bottom: Math.max(CARD_INSET_PX, ask) }
 }
 
-/** Where the pane lies over the terminals' column when the row is too narrow for both (null: beside them). */
-export interface WorldPaneOverlay { left: number }
+/**
+ * Where the pane lies over the terminals' column when the row is too narrow for both (null: beside them). `hidden`: it
+ * gives way to what the column shows (Settings), mounted and laid out but out of sight.
+ */
+export interface WorldPaneOverlay { left: number; hidden?: true }
 
 /** Over the terminals (xterm's layers go to z-index 7) and under the app's dialogs (z-50). */
 const OVERLAY_Z = 30
 
 export function worldPaneStyle(background: string, width: number, overlay: WorldPaneOverlay | null = null): CSSProperties {
   const frame: CSSProperties = { overflow: 'hidden', display: 'flex', flexDirection: 'column', background, color: '#cccccc' }
-  if (overlay) return { ...frame, position: 'absolute', top: 0, bottom: 0, left: overlay.left, width, zIndex: OVERLAY_Z }
+  if (overlay) return { ...frame, position: 'absolute', top: 0, bottom: 0, left: overlay.left, width, zIndex: OVERLAY_Z, ...(overlay.hidden && { visibility: 'hidden' }) }
   return { ...frame, position: 'relative', flex: '0 0 auto', width, minWidth: width }
 }
 
@@ -193,9 +208,9 @@ export function worldPaneStyle(background: string, width: number, overlay: World
  * terminals' column: the room is its width plus the pane and divider beside it, so it holds whatever else
  * shares the row; while the pane overlays the column, the column alone is the room. The row (the column's
  * parent) is what an overlay is placed in, at the column's left edge. While the pane overlays the column, the
- * column is inert.
+ * column is inert; with `yields` (Settings is open in the column) the pane gives way instead, and the column is live.
  */
-export function useWorldPaneWidth(mainRef: RefObject<HTMLElement | null>, active: boolean): {
+export function useWorldPaneWidth(mainRef: RefObject<HTMLElement | null>, active: boolean, yields = false): {
   width: number; min: number; max: number; onDrag: (dx: number) => void; overlay: WorldPaneOverlay | null
 } {
   const [room, setRoom] = useState(() => window.innerWidth)
@@ -233,7 +248,7 @@ export function useWorldPaneWidth(mainRef: RefObject<HTMLElement | null>, active
   // Over the terminals, their column is inert: Tab, clicks and a screen reader stay in the pane, the only thing
   // drawn there. Live again when the row grows or the pane closes; a layout effect, so it is live before the
   // pane's closing hands the focus back to a terminal (a passive effect, after this).
-  const covering = active && overlays
+  const covering = active && overlays && !yields
   useLayoutEffect(() => {
     if (!covering) return
     const main = mainRef.current as HTMLElement
@@ -253,7 +268,7 @@ export function useWorldPaneWidth(mainRef: RefObject<HTMLElement | null>, active
   }, [])
   return {
     width, min: clampWorldPaneWidth(0, room), max: clampWorldPaneWidth(Infinity, room), onDrag,
-    overlay: overlays ? { left } : null,
+    overlay: overlays ? { left, ...(yields && { hidden: true }) } : null,
   }
 }
 

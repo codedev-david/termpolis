@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { TabView } from './components/TabView/TabView'
 import { SplitView } from './components/SplitView/SplitView'
@@ -29,11 +29,11 @@ const SwarmCompleteDialog = lazy(() => import('./components/SwarmDashboard/Swarm
 const AddTerminalModal = lazy(() => import('./components/Sidebar/AddTerminalModal').then(m => ({ default: m.AddTerminalModal })))
 const AppLogModal = lazy(() => import('./components/AppLogModal/AppLogModal').then(m => ({ default: m.AppLogModal })))
 import { TitleBar } from './components/TitleBar/TitleBar'
-import { useWorldPaneWidth } from './components/World/worldPane'
+import { useWorldPaneWidth, worldPaneOverlays } from './components/World/worldPane'
 import { WorldPaneBoundary } from './components/World/WorldPaneBoundary'
 import { loadWorldView } from './components/World/worldChunk'
 import { WorldPaneDivider } from './components/World/WorldPaneDivider'
-import { useWorldPane } from './components/World/worldOpen'
+import { OPEN_WORLD_EVENT, useWorldPane } from './components/World/worldOpen'
 import { LumopolisNotice } from './components/World/LumopolisNotice'
 import { LaunchIntro } from './components/LaunchIntro/LaunchIntro'
 import { StatusBar } from './components/StatusBar/StatusBar'
@@ -152,12 +152,26 @@ export default function App() {
   // The Lumopolis pane: shown or not, and the folder last asked for (worldOpen.ts listens for termpolis:openWorld).
   const worldPane = useWorldPane()
   const showWorld = worldPane.show
-  const toggleWorld = worldPane.toggle
   // The palette's export asks: each one counts up, so the pane opens its dialog once per ask; a closed pane forgets it.
   const [worldExportRequest, setWorldExportRequest] = useState<{ kind: 'world' | 'document'; seq: number } | undefined>(undefined)
   useEffect(() => { if (!showWorld) setWorldExportRequest(undefined) }, [showWorld])
   const mainRef = useRef<HTMLElement>(null)
-  const { width: worldWidth, min: worldMin, max: worldMax, onDrag: onWorldDrag, overlay: worldOverlay } = useWorldPaneWidth(mainRef, showWorld)
+  const { width: worldWidth, min: worldMin, max: worldMax, onDrag: onWorldDrag, overlay: worldOverlay } = useWorldPaneWidth(mainRef, showWorld, showSettings)
+  // In a row too narrow for both, Settings and the pane take turns: Settings opening hides the pane (worldOverlay.hidden),
+  // and an ask for the pane, closed or hidden, closes Settings.
+  const worldHidden = showWorld && worldOverlay?.hidden === true
+  const worldForward = useRef(() => {})
+  worldForward.current = () => {
+    if (worldHidden || (!showWorld && worldPaneOverlays((mainRef.current as HTMLElement).clientWidth))) setShowSettings(false)
+  }
+  useEffect(() => {
+    const forward = (): void => worldForward.current()
+    window.addEventListener(OPEN_WORLD_EVENT, forward)
+    return () => window.removeEventListener(OPEN_WORLD_EVENT, forward)
+  }, [])
+  const openWorld = (): void => { worldForward.current(); worldPane.open() }
+  const toggleWorldPane = worldPane.toggle
+  const toggleWorld = useCallback(() => { worldForward.current(); if (!worldHidden) toggleWorldPane() }, [worldHidden, toggleWorldPane])
   // Bumped to open the Memory panel on its This week tab.
   const [memoryWeekRequest, setMemoryWeekRequest] = useState(0)
   const [showMemoryTour, setShowMemoryTour] = useState(false)
@@ -1067,12 +1081,12 @@ export default function App() {
         setShowMemory(v => !v)
         break
       case 'show_world':
-        worldPane.open()
+        openWorld()
         break
       case 'world_export':
       case 'world_document': {
         const kind = action === 'world_export' ? 'world' : 'document'
-        worldPane.open()
+        openWorld()
         setWorldExportRequest((r) => ({ kind, seq: (r?.seq ?? 0) + 1 }))
         break
       }
@@ -1299,7 +1313,7 @@ export default function App() {
                 width={worldWidth}
                 overlay={worldOverlay}
                 onClose={worldPane.close}
-                askSlot={(v, d, r, link, proposal) => <WorldAsk viewer={v} doc={d} root={r ?? ''} link={link} proposal={proposal} />}
+                askSlot={(v, d, r, link, proposal) => <WorldAsk viewer={v} doc={d} root={r ?? ''} link={link} proposal={proposal} hidden={worldHidden} />}
                 buildIt={worldBuildIt}
                 exportRequest={worldExportRequest}
               />

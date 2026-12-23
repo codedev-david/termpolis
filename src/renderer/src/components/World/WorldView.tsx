@@ -58,7 +58,7 @@ import { ExportDialog, ExportToast } from './ExportDialog'
 import { DocumentDialog } from './DocumentDialog'
 import type { ExportKind } from './ExportMenu'
 import { LEGEND_CHIP_RESERVE, LEGEND_RESERVE, legendDefaultOpen, legendReserveFrom, legendReserveScaled, WorldLegend } from './WorldLegend'
-import { ASK_BOTTOM_PX, ASK_SLOT_MAX_HEIGHT, ASK_SLOT_WIDTH, askReserve, cardMaxHeight, cardMeetsLegend, cardReserve, noticeBox, UiScaleContext, useUiScale, worldPaneStyle } from './worldPane'
+import { ASK_BOTTOM_PX, ASK_SLOT_MAX_HEIGHT, ASK_SLOT_WIDTH, askReserve, cardMaxHeight, cardMeetsLegend, cardReserve, HAND_PANEL_FULL_PX, handPanelBottom, noticeBox, UiScaleContext, useUiScale, worldPaneStyle } from './worldPane'
 import type { WorldPaneOverlay } from './worldPane'
 import { WorldChromeStyle } from './worldChrome'
 import { rightInset } from '../../world/engine/viewMath'
@@ -519,7 +519,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const viewerRef = useRef<WorldViewer | null>(null)
   viewerRef.current = viewer
   // Hand control: its toggle in the toolbar and its indicator over the 3D map (the 2D map has no camera to move).
-  const hand = useHandControl({ setting: handSetting, viewer: shows2d ? null : viewer, host: hostRef })
+  const hand = useHandControl({ setting: handSetting, viewer: shows2d || overlay?.hidden ? null : viewer, host: hostRef })
   const asProjectRef = useRef(asProject)
   asProjectRef.current = asProject
   /** True after an Esc reset with nothing done since: the next Esc closes. */
@@ -907,6 +907,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // The cap is a length on the zoomed card: worked out in its pixels.
   const cardCap = cardMaxHeight(stageSize[0] / scale, stageSize[1] / scale, rightInset(stageSize[0], reserve, reserveFrom) / scale, below / scale, cardNeed)
   useEffect(() => { viewer?.setCardReserve(cardW, cardH) }, [viewer, cardW, cardH])
+  const handBottom = handPanelBottom(stageSize[0], scale, below)
   // Where the open card would reach the legend (a narrow pane), the legend steps aside until it closes.
   const legendAside = card !== null && cardMeetsLegend(stageSize[0] / scale, legendOpen ? LEGEND_RESERVE : LEGEND_CHIP_RESERVE)
   // The map's labels grow with the panels, and keep out from under every panel over the map: the
@@ -1701,7 +1702,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             onKeyDown={(e) => { if (/^[wasdqe]$/i.test(e.key)) cancelBookmark() }}
           />
         )}
-        {hand.overlay}
+        {hand.overlay(handBottom, card !== null || (stageSize[1] > 0 && stageSize[1] - handBottom < HAND_PANEL_FULL_PX))}
         {rateLine !== null && doc && (
           <div
             data-testid="world-frame-rate"

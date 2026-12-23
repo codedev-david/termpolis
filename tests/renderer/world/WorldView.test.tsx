@@ -51,7 +51,7 @@ vi.mock('../../../src/renderer/src/lib/hand/useHandControl', async () => {
       handCalls.args.push(a)
       return {
         button: a.setting ? React.createElement('button', { 'data-testid': 'hand-button' }, 'Hand control') : undefined,
-        overlay: a.setting ? React.createElement('div', { 'data-testid': 'hand-overlay', 'data-viewer': a.viewer ? 'yes' : 'no' }) : null,
+        overlay: (bottom: number, brief: boolean) => a.setting ? React.createElement('div', { 'data-testid': 'hand-overlay', 'data-viewer': a.viewer ? 'yes' : 'no', 'data-bottom': bottom, 'data-brief': brief }) : null,
       }
     },
   }
@@ -115,9 +115,9 @@ const player2d = {
 }
 type Player = { apply: (a: unknown) => Promise<void>; play: (s: unknown[]) => Promise<void>; cancelActions: () => void; getSelection: () => string[]; cameraRegion: () => string[] }
 
-async function mount(props: Partial<{ root: string; onClose: () => void; askSlot: (v: unknown) => React.ReactNode }> = {}) {
+async function mount(props: Partial<{ root: string; onClose: () => void; askSlot: (v: unknown) => React.ReactNode; overlay: { left: number; hidden?: true } }> = {}) {
   const onClose = props.onClose ?? vi.fn()
-  const utils = render(<WorldView root={props.root ?? '/repo'} onClose={onClose} askSlot={props.askSlot as never} />)
+  const utils = render(<WorldView root={props.root ?? '/repo'} onClose={onClose} askSlot={props.askSlot as never} overlay={props.overlay} />)
   await settle()
   return { ...utils, onClose }
 }
@@ -1576,6 +1576,40 @@ describe('WorldView', () => {
       act(() => { window.dispatchEvent(new CustomEvent(HAND_CONTROL_EVENT, { detail: 'yes' })) })
       expect(screen.queryByTestId('hand-button')).toBeNull()
       a.unmount()
+    })
+
+    it('Hand control: in a narrow pane its panel sits above the question box, and leaves its how-to out beside a card or in a short pane', async () => {
+      const stage = { h: 900 }
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === 'world-stage' ? 400 : 0
+      })
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === 'world-stage' ? stage.h : 0
+      })
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === 'world-ask-slot' ? 160 : 0
+      })
+      try {
+        bridge({ worldSettingsGet: vi.fn(async () => ok({ worldLabelling: true, handControl: true })) })
+        const a = await mount({ askSlot: () => <input aria-label="ask" /> })
+        // The question box's reserve: 160 + 16 + 8.
+        expect(screen.getByTestId('hand-overlay')).toHaveAttribute('data-bottom', '184')
+        expect(screen.getByTestId('hand-overlay')).toHaveAttribute('data-brief', 'false')
+        act(() => viewer().opts.renderCard(buildingCard(minimal(), 'b1')))
+        expect(screen.getByTestId('hand-overlay')).toHaveAttribute('data-brief', 'true')
+        a.unmount()
+        stage.h = 400
+        await mount({ askSlot: () => <input aria-label="ask" /> })
+        expect(screen.getByTestId('hand-overlay')).toHaveAttribute('data-brief', 'true')
+      } finally {
+        vi.restoreAllMocks()
+      }
+    })
+
+    it('Hand control: a pane that gave way to Settings gives the hand no viewer, so the camera ends', async () => {
+      bridge({ worldSettingsGet: vi.fn(async () => ok({ worldLabelling: true, handControl: true })) })
+      await mount({ overlay: { left: 0, hidden: true } })
+      expect(screen.getByTestId('hand-overlay')).toHaveAttribute('data-viewer', 'no')
     })
 
     it('Hand control: reads the stored setting, and the 2D map gives the hand no viewer', async () => {

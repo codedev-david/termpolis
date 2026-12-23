@@ -47,8 +47,8 @@ type BuildItProp = { agents: { id: string; name: string }[]; defaultAgent?: stri
 const BUILT = { root: '/build/pets', key: 'design:d1', title: 'Pets', prompt: 'Build the app.' }
 vi.mock('../../../src/renderer/src/components/World', () => ({
   // The real pane resolves `root` to its git root; this stand-in says the cwd's root is /repos/app.
-  WorldView: ({ root, width, onClose, askSlot, buildIt, exportRequest, overlay }: { root: string; width?: number; onClose: () => void; askSlot?: (...a: unknown[]) => React.ReactNode; buildIt?: BuildItProp; exportRequest?: { kind: string; seq: number }; overlay?: { left: number } | null }) => (
-    <div role="region" aria-label="Lumopolis" data-testid="world-view" style={{ width }} data-overlay={overlay ? String(overlay.left) : ''} data-root={root} data-agents={buildIt?.agents.map((a) => a.id).join(',')} data-default={buildIt?.defaultAgent} data-export={exportRequest ? `${exportRequest.kind}:${exportRequest.seq}` : ''}>
+  WorldView: ({ root, width, onClose, askSlot, buildIt, exportRequest, overlay }: { root: string; width?: number; onClose: () => void; askSlot?: (...a: unknown[]) => React.ReactNode; buildIt?: BuildItProp; exportRequest?: { kind: string; seq: number }; overlay?: { left: number; hidden?: boolean } | null }) => (
+    <div role="region" aria-label="Lumopolis" data-testid="world-view" style={{ width }} data-overlay={overlay ? String(overlay.left) : ''} data-hidden={overlay?.hidden === true} data-root={root} data-agents={buildIt?.agents.map((a) => a.id).join(',')} data-default={buildIt?.defaultAgent} data-export={exportRequest ? `${exportRequest.kind}:${exportRequest.seq}` : ''}>
       <button onClick={onClose}>Close Lumopolis</button>
       <button onClick={() => buildIt?.launch(BUILT, 'claude')}>Build with claude</button>
       <button onClick={() => buildIt?.launch(BUILT, 'nobody')}>Build with nobody</button>
@@ -57,8 +57,8 @@ vi.mock('../../../src/renderer/src/components/World', () => ({
   ),
 }))
 vi.mock('../../../src/renderer/src/components/World/WorldAsk', () => ({
-  WorldAsk: ({ root, link }: { root: string; link?: unknown }) => (
-    <div data-testid="world-ask-stub" data-root={root} data-linked={String(link === askLink)} />
+  WorldAsk: ({ root, link, hidden }: { root: string; link?: unknown; hidden?: boolean }) => (
+    <div data-testid="world-ask-stub" data-hidden={hidden === true} data-root={root} data-linked={String(link === askLink)} />
   ),
 }))
 
@@ -130,6 +130,53 @@ describe('App Lumopolis wiring', () => {
     expect(pane.parentElement).toBe(screen.getByRole('main').parentElement)
     expect(pane.parentElement).toHaveClass('relative')
     expect(pane).toHaveAttribute('data-overlay', '0') // at the terminals' column's left edge
+  })
+
+  // The everything-at-once run on macOS: with a side panel open, Settings opened behind the map and nothing showed.
+  it('in a row too narrow for both, Settings shows instead of the pane, which comes back when Settings closes', async () => {
+    render(<App />)
+    await settle()
+    act(() => { window.dispatchEvent(new CustomEvent('termpolis:openWorld')) })
+    const pane = await screen.findByTestId('world-view')
+    expect(pane).toHaveAttribute('data-hidden', 'false')
+    expect(screen.getByRole('main').inert).toBe(true)
+    act(() => { useTerminalStore.getState().setShowSettings(true) })
+    expect(pane).toHaveAttribute('data-hidden', 'true')
+    expect(screen.getByTestId('world-ask-stub')).toHaveAttribute('data-hidden', 'true')
+    expect(screen.getByRole('main').inert).toBe(false)
+    act(() => { useTerminalStore.getState().setShowSettings(false) })
+    expect(screen.getByTestId('world-view')).toBe(pane) // the same pane, with what it was showing
+    expect(pane).toHaveAttribute('data-hidden', 'false')
+  })
+
+  it.each([
+    ['the globe', () => { window.dispatchEvent(new CustomEvent('termpolis:openWorld')) }],
+    ['Ctrl+Shift+R', () => { fireEvent.keyDown(window, { key: 'R', ctrlKey: true, shiftKey: true }) }],
+  ])('in a row too narrow for both, %s puts Settings away for the pane, whether it was closed or behind Settings', async (_name, ask) => {
+    render(<App />)
+    await settle()
+    act(() => { useTerminalStore.getState().setShowSettings(true) })
+    act(ask)
+    const pane = await screen.findByTestId('world-view')
+    expect(useTerminalStore.getState().showSettings).toBe(false)
+    expect(pane).toHaveAttribute('data-hidden', 'false')
+    act(() => { useTerminalStore.getState().setShowSettings(true) })
+    expect(pane).toHaveAttribute('data-hidden', 'true')
+    act(ask)
+    expect(useTerminalStore.getState().showSettings).toBe(false)
+    expect(screen.getByTestId('world-view')).toHaveAttribute('data-hidden', 'false')
+  })
+
+  it('in a row wide enough for both, opening the pane leaves Settings open beside it', async () => {
+    const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200)
+    render(<App />)
+    await settle()
+    act(() => { useTerminalStore.getState().setShowSettings(true) })
+    act(() => { window.dispatchEvent(new CustomEvent('termpolis:openWorld')) })
+    expect(await screen.findByTestId('world-view')).toHaveAttribute('data-hidden', 'false')
+    expect(useTerminalStore.getState().showSettings).toBe(true)
+    act(() => { useTerminalStore.getState().setShowSettings(false) })
+    client.mockRestore()
   })
 
   it("a lumopolis notice shows in the app, and its Open opens the pane on that folder", async () => {
