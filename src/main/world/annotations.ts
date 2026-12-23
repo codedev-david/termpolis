@@ -1328,7 +1328,8 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       prior: { notes: stored.text, moved: movedText }
     })
     // DSN R10 (D10-4): settled now it is durable: a final add's op applied, one taken back refused.
-    for (const p of stored.pending) if (!back.left.includes(p)) settleTracked(p.op, back.dropped.has(p.op) ? 'refused' : 'applied')
+    const settled = stored.pending.filter((p) => !back.left.includes(p))
+    for (const p of settled) settleTracked(p.op, back.dropped.has(p.op) ? 'refused' : 'applied')
   }
 
   /** A transaction's first read: the annotations, with a change a failure left not committed put back (D9-1) and any
