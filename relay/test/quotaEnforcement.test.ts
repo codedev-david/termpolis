@@ -1,6 +1,6 @@
 import { SELF, env, runInDurableObject } from 'cloudflare:test'
 import { describe, it, expect } from 'vitest'
-import { MAX_FRAME_BYTES, FRAME_BURST } from '../src/quota'
+import { MAX_FRAME_BYTES } from '../src/quota'
 import type { PairingRoom } from '../src/pairingRoom'
 
 function room(seed: string): string {
@@ -93,17 +93,24 @@ describe('quota enforcement', () => {
     expect(await arrived).toBe(MAX_FRAME_BYTES)
   })
 
-  it('cuts a peer that floods past the burst allowance', async () => {
+  it('forwards every frame however fast they come', async () => {
+    // Fast typing in the browser Remote is answered key by key while the screen is
+    // pushed as well. A cap on frames per second cut the desktop in the middle of it.
     const id = room('0')
     const desktop = await connect(id, 'desktop')
-    await connect(id, 'device')
+    const device = await connect(id, 'device')
 
-    const said = collect(desktop)
-    const closed = closeEvent(desktop)
-    for (let i = 0; i < FRAME_BURST * 5; i++) desktop.send(new Uint8Array([i & 0xff]))
+    const SENT = 1000
+    let got = 0
+    const all = new Promise<string>((resolve) => {
+      device.addEventListener('message', (e) => {
+        if (typeof e.data !== 'string' && ++got === SENT) resolve('all of them')
+      })
+    })
+    const cut = closeEvent(desktop).then((e) => `cut with ${e.code}`)
+    for (let i = 0; i < SENT; i++) desktop.send(new Uint8Array([i & 0xff]))
 
-    expect((await closed).code).toBe(1008) // "policy violation"
-    expect(said.text.map((s) => JSON.parse(s).limit)).toContain('frame-rate')
+    expect(await Promise.race([all, cut])).toBe('all of them')
   })
 
   it('frees the role when a peer is cut, so an honest client can reconnect', async () => {
@@ -145,9 +152,7 @@ describe('per-connection byte budget', () => {
 
     const said = collect(desktop)
     const closed = closeEvent(desktop)
-    // 4 MiB budget (vitest.config.ts) against 1 MiB frames: five frames overruns
-    // it, and the burst allowance of 40 leaves the rate limit out of the way so
-    // this test can only fail for the reason it is named after.
+    // 4 MiB budget (vitest.config.ts) against 1 MiB frames: five frames overruns it.
     for (let i = 0; i < 5; i++) desktop.send(new Uint8Array(MAX_FRAME_BYTES))
 
     expect((await closed).code).toBe(1008)
@@ -182,7 +187,7 @@ describe('a cut connection cannot spend its successor budget', () => {
     const device = await connect(id, 'device')
 
     const closed = closeEvent(stale)
-    for (let i = 0; i < FRAME_BURST * 5; i++) stale.send(new Uint8Array([1]))
+    for (let i = 0; i < 8; i++) stale.send(new Uint8Array(MAX_FRAME_BYTES))
     await closed
 
     const fresh = await connect(id, 'desktop')
@@ -251,7 +256,7 @@ describe('a flood does not take the room down with it', () => {
     // message handler takes the whole room down -- evicting the peer that did
     // nothing wrong, which then reconnects, which is how one client's bug becomes
     // everyone's outage.
-    for (let i = 0; i < FRAME_BURST * 5; i++) desktop.send(new Uint8Array([i & 0xff]))
+    for (let i = 0; i < 8; i++) desktop.send(new Uint8Array(MAX_FRAME_BYTES))
     await closed
     await new Promise((r) => setTimeout(r, 60))
 
@@ -299,9 +304,9 @@ describe('cutting a socket that has already closed', () => {
       // and the close itself -- and every call site is an event listener or the
       // alarm handler, where the throw is an uncaught exception inside the
       // Durable Object rather than an error anyone can catch. A client that
-      // floods past the frame rate arrives here once per frame it had already
+      // overruns its byte budget arrives here once per frame it had already
       // queued behind the one that tripped the limit.
-      expect(() => cutOf(instance)(sock, 1008, 'frame-rate')).not.toThrow()
+      expect(() => cutOf(instance)(sock, 1008, 'connection-bytes')).not.toThrow()
     })
   })
 
@@ -328,11 +333,11 @@ describe('cutting a socket that has already closed', () => {
       // through would pass the test above and silently stop telling clients why
       // they were disconnected, which is the reconnect loop `cut` exists to
       // prevent.
-      cutOf(instance)(sock, 1008, 'frame-rate')
+      cutOf(instance)(sock, 1008, 'connection-bytes')
 
       expect(await closed).toBe(1008)
       expect(said.map((s) => JSON.parse(s))).toEqual([
-        { kind: 'quota-exceeded', limit: 'frame-rate' },
+        { kind: 'quota-exceeded', limit: 'connection-bytes' },
       ])
     })
   })

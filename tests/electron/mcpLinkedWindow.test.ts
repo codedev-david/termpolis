@@ -66,6 +66,14 @@ describe('the linked-job window', () => {
     }
   })
 
+  it('puts no per-minute limit on the bridge, and keeps the one on local callers', async () => {
+    // Every key typed in the browser Remote is a call. Past 200 a minute they were refused, and the letters lost.
+    for (let i = 0; i < 250; i++) expect((await call(mcp.getMcpBridgeKey(), 'list_terminals')).status).toBe(200)
+    // Nor do they use up what the agents here are allowed.
+    for (let i = 0; i < 200; i++) expect((await call(fileKey, 'list_terminals')).status).toBe(200)
+    expect((await call(fileKey, 'list_terminals')).status).toBe(429)
+  })
+
   it('issues a session key for the file key only', async () => {
     const key = await session()
     expect(key).toMatch(/^[0-9a-f]{64}$/)
