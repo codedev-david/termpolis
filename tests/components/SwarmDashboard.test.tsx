@@ -177,6 +177,16 @@ beforeEach(() => {
 // ==========================================================================
 
 describe('SwarmDashboard', () => {
+  it('takes the keyboard from what is behind it, and gives it back when it closes', async () => {
+    const behind = document.body.appendChild(document.createElement('button'))
+    behind.focus()
+    const { unmount } = render(<SwarmDashboard onClose={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+    unmount()
+    expect(behind).toHaveFocus()
+    behind.remove()
+  })
+
   // ------------------------------------------------------------------
   // Basic rendering (existing)
   // ------------------------------------------------------------------

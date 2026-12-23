@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import type { SwarmMessage, SwarmTask } from '../../types'
 import { useTerminalStore } from '../../store/terminalStore'
+import { useFocusTrap } from '../../hooks/useFocusTrap'
 import { subscribe, unsubscribe } from '../../lib/pollingService'
 import { StartSwarmModal } from './StartSwarmModal'
 import { stopAllBridges } from '../../lib/swarmBridgeManager'
@@ -24,6 +25,8 @@ interface SwarmDashboardProps {
 type TabId = 'tasks' | 'messages' | 'trace' | 'review' | 'debug'
 
 export function SwarmDashboard({ onClose, initialCwd, reviewRequest = 0 }: SwarmDashboardProps) {
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(dialogRef)
   const [activeTab, setActiveTab] = useState<TabId>('tasks')
   const [messages, setMessages] = useState<SwarmMessage[]>([])
   const [tasks, setTasks] = useState<SwarmTask[]>([])
@@ -263,6 +266,7 @@ export function SwarmDashboard({ onClose, initialCwd, reviewRequest = 0 }: Swarm
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="bg-[#1e1e1e] border border-[#3c3c3c] rounded-xl shadow-2xl w-[800px] max-w-[90vw] max-h-[80vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
@@ -320,7 +324,7 @@ export function SwarmDashboard({ onClose, initialCwd, reviewRequest = 0 }: Swarm
                 {conductorStatus === 'done' ? 'Start New Swarm' : 'Start Swarm'}
               </button>
             )}
-            <button onClick={onClose} className="text-[#9ca3af] hover:text-white px-2 py-1 rounded hover:bg-[#37373d]">
+            <button onClick={onClose} aria-label="Close" data-autofocus className="text-[#9ca3af] hover:text-white px-2 py-1 rounded hover:bg-[#37373d]">
               <i className="fa-solid fa-xmark"></i>
             </button>
           </div>

@@ -113,6 +113,16 @@ describe('filterEntries', () => {
 })
 
 describe('AppLogModal', () => {
+  it('takes the keyboard from what is behind it, and gives it back when it closes', async () => {
+    const behind = document.body.appendChild(document.createElement('button'))
+    behind.focus()
+    const { unmount } = await mount()
+    expect(screen.getByTestId('app-log-close')).toHaveFocus()
+    unmount()
+    expect(behind).toHaveFocus()
+    behind.remove()
+  })
+
   it('reads the ring buffer on open and renders one row per entry', async () => {
     seed(FIVE, LOG_PATH)
     await mount()

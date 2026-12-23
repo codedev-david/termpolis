@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useFocusTrap } from '../../hooks/useFocusTrap'
 import type { ShellInfo, ShellType } from '../../types'
 import { TERMINAL_THEMES, THEME_IDS, getTheme } from '../../themes/terminalThemes'
 import { FONT_FAMILY_OPTIONS, getTerminalDefaults } from '../../lib/terminalDefaults'
@@ -31,6 +32,8 @@ export function AddTerminalModal({ shells, nextIndex, defaultShell, defaultCwd, 
   const [cwd, setCwd] = useState(defaultCwd ?? '')
 
   const selectedTheme = getTheme(theme)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(dialogRef)
 
   // Esc cancels, as in the app's other dialogs. On the window, so it works before anything in the dialog has focus.
   useEffect(() => {
@@ -59,7 +62,7 @@ export function AddTerminalModal({ shells, nextIndex, defaultShell, defaultCwd, 
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 animate-fadeIn">
-      <div className="bg-[#252526] rounded-lg p-6 w-96 shadow-xl flex flex-col gap-4">
+      <div ref={dialogRef} className="bg-[#252526] rounded-lg p-6 w-96 shadow-xl flex flex-col gap-4">
         <h2 className="text-base font-semibold">New Terminal</h2>
 
         {/* Name */}

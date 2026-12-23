@@ -47,6 +47,16 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => ({
 import { PromptTemplates } from '../../src/renderer/src/components/PromptTemplates/PromptTemplates'
 
 describe('PromptTemplates', () => {
+  it('takes the keyboard from what is behind it, and gives it back when it closes', async () => {
+    const behind = document.body.appendChild(document.createElement('button'))
+    behind.focus()
+    const { unmount } = render(<PromptTemplates onClose={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+    unmount()
+    expect(behind).toHaveFocus()
+    behind.remove()
+  })
+
   it('renders overlay with Prompt Templates heading', () => {
     render(<PromptTemplates onClose={vi.fn()} />)
     expect(screen.getByText('Prompt Templates')).toBeInTheDocument()

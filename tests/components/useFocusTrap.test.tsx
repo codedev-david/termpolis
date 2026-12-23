@@ -347,6 +347,16 @@ describe('where the focus goes when a sheet closes', () => {
     expect(document.activeElement).toBe(screen.getByTestId('term'))
   })
 
+  it('is left where it is when something else took it meanwhile (the terminal the dialog made)', () => {
+    const opener = document.body.appendChild(document.createElement('button'))
+    const made = document.body.appendChild(document.createElement('button'))
+    opener.focus()
+    const { unmount } = render(<Form />)
+    made.focus()
+    unmount()
+    expect(document.activeElement).toBe(made)
+  })
+
   it('is left where it falls when there is no terminal to give it to', () => {
     render(<Opener />)
     screen.getByTestId('opener').focus()

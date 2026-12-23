@@ -9,6 +9,16 @@ const shells = [
 ]
 
 describe('AddTerminalModal', () => {
+  it('takes the keyboard from what is behind it, and gives it back when it closes', async () => {
+    const behind = document.body.appendChild(document.createElement('button'))
+    behind.focus()
+    const { unmount } = render(<AddTerminalModal shells={shells} nextIndex={1} defaultShell="bash" onCreate={vi.fn()} onCancel={vi.fn()} />)
+    expect(screen.getByLabelText('Name')).toHaveFocus()
+    unmount()
+    expect(behind).toHaveFocus()
+    behind.remove()
+  })
+
   it('renders name input pre-filled with Terminal 1', () => {
     render(<AddTerminalModal shells={shells} nextIndex={1} defaultShell="bash" onCreate={vi.fn()} onCancel={vi.fn()} />)
     expect(screen.getByDisplayValue('Terminal 1')).toBeInTheDocument()

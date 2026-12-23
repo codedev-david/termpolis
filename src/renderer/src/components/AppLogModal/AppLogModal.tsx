@@ -11,6 +11,7 @@
 // already holds the history, a push channel would add IPC traffic to every console
 // call in the app, and a log you are reading is a log that has stopped moving anyway.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useFocusTrap } from '../../hooks/useFocusTrap'
 import { formatLogLine, type AppLogEntry, type AppLogLevel } from '../../../../shared/appLog'
 
 interface AppLogModalProps {
@@ -46,6 +47,8 @@ export function filterEntries(
 }
 
 export function AppLogModal({ onClose }: AppLogModalProps): React.JSX.Element {
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(dialogRef)
   const [entries, setEntries] = useState<AppLogEntry[]>([])
   const [path, setPath] = useState<string | null>(null)
   const [minLevel, setMinLevel] = useState<AppLogLevel>('debug')
@@ -107,6 +110,7 @@ export function AppLogModal({ onClose }: AppLogModalProps): React.JSX.Element {
       data-testid="app-log-overlay"
     >
       <div
+        ref={dialogRef}
         className="bg-[#1e1e1e] border border-[#3c3c3c] rounded-lg shadow-2xl flex flex-col"
         style={{ width: '86vw', maxWidth: 1100, height: '82vh' }}
         onClick={e => e.stopPropagation()}
@@ -168,6 +172,7 @@ export function AppLogModal({ onClose }: AppLogModalProps): React.JSX.Element {
               onClick={onClose}
               aria-label="Close"
               data-testid="app-log-close"
+              data-autofocus
             >
               <i className="fa-solid fa-xmark text-lg"></i>
             </button>

@@ -107,7 +107,9 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, options: FocusT
       observer.disconnect()
       el.removeEventListener('keydown', onKey)
       document.removeEventListener('focusin', onFocusIn)
-      if (!restore) return
+      // Something else has the focus already (the terminal a dialog made): it keeps it.
+      const at = document.activeElement
+      if (!restore || (at !== null && at !== document.body && !el.contains(at))) return
       // Back where it was: the control that opened the sheet; else the pane it is modal in, or the terminal the sheet
       // opened over.
       if (before && before !== document.body && document.contains(before)) before.focus()

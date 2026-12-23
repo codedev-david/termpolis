@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
+import { useFocusTrap } from '../../hooks/useFocusTrap'
 import { useTerminalStore } from '../../store/terminalStore'
 import { v4 as uuid } from 'uuid'
 import type { PromptTemplate } from '../../types'
@@ -64,6 +65,8 @@ interface PromptTemplatesProps {
 export function PromptTemplates({ onClose }: PromptTemplatesProps) {
   const { activeTerminalId, promptTemplates, addPromptTemplate, removePromptTemplate } = useTerminalStore()
   const [showAdd, setShowAdd] = useState(false)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(dialogRef)
 
   const allTemplates = [...DEFAULT_TEMPLATES, ...promptTemplates]
 
@@ -93,6 +96,7 @@ export function PromptTemplates({ onClose }: PromptTemplatesProps) {
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 animate-fadeIn" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="bg-[#2d2d2d] rounded-lg w-[420px] max-h-[70vh] flex flex-col border border-[#3c3c3c] shadow-2xl"
         onClick={e => e.stopPropagation()}
       >
@@ -108,7 +112,7 @@ export function PromptTemplates({ onClose }: PromptTemplatesProps) {
             >
               <i className="fa-solid fa-plus mr-1"></i>Add
             </button>
-            <button className="text-[#9ca3af] hover:text-white px-2 py-1" onClick={onClose}>
+            <button className="text-[#9ca3af] hover:text-white px-2 py-1" onClick={onClose} aria-label="Close" data-autofocus>
               <i className="fa-solid fa-xmark"></i>
             </button>
           </div>
