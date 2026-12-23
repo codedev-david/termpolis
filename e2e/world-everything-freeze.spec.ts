@@ -13,7 +13,8 @@
  *   5. The same with every processor kept busy by something else, as during a build.
  *   6. The same with the computer's memory nearly full (Linux and Windows: a Mac does not say how much is free).
  *   7. Everything off: the camera, the microphone and the models' processes are let go.
- *   8. The verdict: how long the window and the main process ever stood still, and during which action; no crash. Memory is printed.
+ *   8. The verdict: how long the window, its drawing and the main process ever stood still, and during which action; no crash.
+ *      Memory and how busy the computer was are printed.
  *
  * Nothing leaves the machine: transcription is answered here, the agent is e2e/mocks/mock-claude.cjs, and system dialogs are answered.
  * With the answer model downloaded (scripts/download-brain-model.sh) answers come from it; else a placeholder stands in for the file.
@@ -25,7 +26,7 @@ import os from 'os'
 import path from 'path'
 import { dismissOverlays, e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/launch'
 import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
-import { closeMore, toolbarControl } from './helpers/worldToolbar'
+import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { MODEL } from '../src/shared/brain/config'
 
@@ -122,50 +123,76 @@ function installModel(): boolean {
 // ---- What is measured ----
 
 interface Gap { at: number; ms: number }
-interface Sampler { last: number; ticks: number; gaps: Gap[]; states?: string[] }
+/** `frames`: the times nothing was drawn while the window was in view (a thread can be free and the window still stand still). */
+interface Sampler { last: number; ticks: number; gaps: Gap[]; states: string[]; drawn: number; draws: number; frames: Gap[] }
 interface Done { name: string; from: number; to: number; error?: string }
-interface Memory { at: number; total: number; heap: number; processes: Record<string, number> }
+interface Memory { at: number; total: number; processes: Record<string, number>; cpu: Record<string, number>; busy: number; free: number; view: string }
 const done: Done[] = []
 const memory: Memory[] = []
 
 /** Runs in either process: notes every time the thread did nothing else for longer than `noted`. */
 const sample = (noted: number): void => {
-  const g = globalThis as unknown as { __still: Sampler; document?: Document }
-  const s: Sampler = (g.__still = { last: Date.now(), ticks: 0, gaps: [], states: [] })
+  const g = globalThis as unknown as { __still: Sampler; document?: Document; requestAnimationFrame?(f: () => void): void }
+  const s: Sampler = (g.__still = { last: Date.now(), ticks: 0, gaps: [], states: [], drawn: 0, draws: 0, frames: [] })
+  const draw = () => {
+    const now = Date.now()
+    if (s.drawn > 0 && now - s.drawn > noted) s.frames.push({ at: now, ms: now - s.drawn })
+    s.drawn = now
+    s.draws++
+    g.requestAnimationFrame?.(draw)
+  }
+  g.requestAnimationFrame?.(draw)
+  // A window out of view draws nothing, and need not: counting starts again when it is back.
+  g.document?.addEventListener('visibilitychange', () => { s.drawn = g.document?.visibilityState === 'visible' ? Date.now() : 0 })
   setInterval(() => {
     const now = Date.now()
     if (now - s.last - 20 > noted) s.gaps.push({ at: now, ms: now - s.last - 20 })
     s.last = now
     s.ticks++
     const said = g.document?.querySelector('[data-testid="world-hand-state"]')?.textContent
-    if (said && !s.states?.includes(said)) s.states?.push(said)
+    if (said && !s.states.includes(said)) s.states.push(said)
   }, 20)
 }
 const read = (): Sampler => {
   const s = (globalThis as unknown as { __still: Sampler }).__still
   const now = Date.now()
-  return { ...s, gaps: [...s.gaps, { at: now, ms: now - s.last }] }
+  return { ...s, gaps: [...s.gaps, { at: now, ms: now - s.last }], frames: s.drawn > 0 ? [...s.frames, { at: now, ms: now - s.drawn }] : s.frames }
 }
 
 const during = (gap: Gap): string => done.filter((d) => d.from <= gap.at && d.to + 1_000 >= gap.at - gap.ms).map((d) => d.name).join(' + ') || '(between actions)'
 
-async function measureMemory(): Promise<void> {
-  const processes = await app.evaluate(({ app: a }) => {
-    const by: Record<string, number> = {}
-    for (const m of a.getAppMetrics()) by[m.name ?? m.serviceName ?? m.type] = (by[m.name ?? m.serviceName ?? m.type] ?? 0) + m.memory.workingSetSize / 1024
-    return by
+let clock = { idle: 0, all: 0 }
+/** Memory (MB) and processor use (% of one processor, since the last time) of each process, and how busy the computer was (%). */
+async function measure(): Promise<Memory> {
+  const { processes, cpu, view } = await app.evaluate(({ app: a, BrowserWindow }) => {
+    const processes: Record<string, number> = {}
+    const cpu: Record<string, number> = {}
+    for (const m of a.getAppMetrics()) {
+      const name = m.name ?? m.serviceName ?? m.type
+      processes[name] = (processes[name] ?? 0) + Math.round(m.memory.workingSetSize / 1024)
+      cpu[name] = (cpu[name] ?? 0) + Math.round(m.cpu.percentCPUUsage)
+    }
+    const w = BrowserWindow.getAllWindows()[0]
+    return { processes, cpu, view: [w.isVisible() ? '' : 'not shown', w.isMinimized() ? 'minimized' : '', w.isFocused() ? '' : 'no focus'].filter(Boolean).join(', ') }
   })
-  const heap = await page.evaluate(() => ((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1_048_576)
-  for (const k of Object.keys(processes)) processes[k] = Math.round(processes[k])
-  memory.push({ at: Date.now(), total: Object.values(processes).reduce((a, b) => a + b, 0), heap: Math.round(heap), processes })
+  const now = { idle: 0, all: 0 }
+  for (const { times } of os.cpus()) {
+    now.idle += times.idle
+    now.all += Object.values(times).reduce((a, b) => a + b, 0)
+  }
+  const busyShare = Math.round(100 * (1 - (now.idle - clock.idle) / Math.max(1, now.all - clock.all)))
+  clock = now
+  const m = { at: Date.now(), total: Object.values(processes).reduce((a, b) => a + b, 0), processes, cpu, busy: busyShare, free: Math.round(os.freemem() / 1_048_576), view }
+  memory.push(m)
+  return m
 }
+const load = (m: Memory): string => `computer ${m.busy}% busy, ${m.free} MB free; ${Object.entries(m.cpu).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${k} ${v}%`).join(', ')}${m.view && ` (window ${m.view})`}`
 
 // ---- What a person does ----
 
 const byId = (id: string): Locator => page.getByTestId(id)
 const ask = () => byId('world-ask')
 const canvas = () => page.locator('[data-testid="world-canvas-host"] canvas')
-const elements = () => page.evaluate(() => document.querySelectorAll('*').length)
 const press = async (keys: string) => {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
   await page.keyboard.press(keys)
@@ -174,13 +201,29 @@ const press = async (keys: string) => {
 async function palette(text: string): Promise<void> {
   await paletteType(page, text)
   await page.keyboard.press('Enter')
+  await expect(page.getByPlaceholder('Type a command...'), `the palette took "${text}"`).toHaveCount(0, { timeout: 20_000 })
 }
+
+/** A toolbar control. Once more when More shut again meanwhile: a hand choosing a building is a press outside the menu. */
+async function toolbarControl(p: Page, testid: string): Promise<Locator> {
+  try {
+    return await toolbarOnce(p, testid)
+  } catch (e) {
+    console.log(`[everything] More shut before ${testid} was reached: ${short(e)}`)
+    return toolbarOnce(p, testid)
+  }
+}
+
+const settingsButton = () => page.getByRole('button', { name: 'Settings', exact: true }).first()
+const settingsTabs = () => page.locator('[data-testid^="settings-tab-"]')
 
 /** Back to the map with nothing in front of it. */
 async function home(): Promise<void> {
   await dismissOverlays(page)
-  const settings = page.getByRole('button', { name: 'Settings', exact: true }).first()
-  if (await page.locator('[data-testid^="settings-tab-"]').first().isVisible()) await settings.click()
+  if (await settingsTabs().first().isVisible()) {
+    await settingsButton().click()
+    await expect(settingsTabs()).toHaveCount(0)
+  }
   if (!(await byId('world-view').isVisible())) {
     await press('ControlOrMeta+Shift+R')
     await expectPaneOpens(page)
@@ -199,14 +242,17 @@ async function handsOn(): Promise<void> {
   await expect(byId('world-hand-state').or(byId('world-hand-error')).first()).toBeVisible({ timeout: 140_000 })
 }
 
-/** Opens a panel with its shortcut, looks at it, and shuts it the same way or with Escape. */
-const panel = (keys: string, shut = keys) => async (): Promise<void> => {
-  const before = await elements()
+/** Opens a panel with its shortcut, looks at it, and shuts it the same way or with Escape. `shows`: what only that panel has. */
+const panel = (keys: string, shows: () => Locator, shut = keys) => async (): Promise<void> => {
   await press(keys)
-  await expect.poll(async () => Math.abs(await elements() - before), { timeout: 20_000 }).toBeGreaterThanOrEqual(5)
+  await expect(shows()).toBeVisible()
   await page.waitForTimeout(1_500)
   await page.keyboard.press(shut)
+  await expect(shows()).toHaveCount(0)
 }
+const button = (name: string) => () => page.getByRole('button', { name, exact: true })
+const hint = (text: string | RegExp) => () => page.getByPlaceholder(text)
+const heading = (name: string) => () => page.getByRole('heading', { name, exact: true })
 
 const toggle = (testid: string) => async (): Promise<void> => {
   for (let i = 0; i < 2; i++) {
@@ -226,7 +272,7 @@ const everyOption = (testid: string) => async (): Promise<void> => {
 }
 
 const settingsTab = (tab: string) => async (): Promise<void> => {
-  if (!(await byId(`settings-tab-${tab}`).isVisible())) await page.getByRole('button', { name: 'Settings', exact: true }).first().click()
+  if (!(await byId(`settings-tab-${tab}`).isVisible())) await settingsButton().click()
   await byId(`settings-tab-${tab}`).click()
   await page.waitForTimeout(1_000)
 }
@@ -257,7 +303,7 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   'map: choose buildings': async () => {
     for (let i = 0; i < 4; i++) {
       const id = buildingIds[(done.length * 7 + i * 13) % buildingIds.length]
-      await page.evaluate((b) => (window as unknown as { __termpolis_world?: { apply(a: unknown): Promise<void> } }).__termpolis_world?.apply({ type: 'focus', id: b }), id)
+      await page.evaluate((b) => (window as unknown as { __termpolis_world?: { apply(a: unknown): Promise<void> } }).__termpolis_world?.apply({ type: 'focus', ids: [b] }), id)
       await page.waitForTimeout(600)
     }
   },
@@ -318,6 +364,7 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   },
   'hands: off and on': async () => {
     await handsOn()
+    if (await byId('world-hand-error').count() > 0) return
     await byId('world-hand').click()
     await expect(byId('world-hand')).toHaveAttribute('aria-checked', 'false')
     await handsOn()
@@ -348,18 +395,32 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   },
   ...Object.fromEntries(['general', 'memory', 'security', 'voice', 'keybindings', 'agents', 'shell', 'tokenSavings', 'remote', 'linked', 'agentIntegration', 'accounts', 'mcp', 'processes']
     .map((t) => [`settings: ${t}`, settingsTab(t)])),
-  'panel: context': panel('ControlOrMeta+Shift+E'),
-  'panel: activity': panel('ControlOrMeta+Shift+A'),
-  'panel: pins': panel('ControlOrMeta+Shift+B'),
-  'panel: changes': panel('ControlOrMeta+Shift+J'),
-  'panel: redundancy': panel('ControlOrMeta+Shift+D'),
-  'panel: efficiency': panel('ControlOrMeta+Shift+Y'),
-  'panel: memory': panel('ControlOrMeta+Shift+M'),
-  'panel: prompts': panel('ControlOrMeta+Shift+P', 'Escape'),
-  'panel: swarm': panel('ControlOrMeta+Shift+S', 'Escape'),
-  'panel: past conversations': panel('ControlOrMeta+Shift+I', 'Escape'),
-  'panel: command history': panel('ControlOrMeta+Shift+H', 'Escape'),
-  'panel: app log': panel('ControlOrMeta+Shift+O', 'Escape'),
+  // No room for Settings and the map side by side: they take turns. The camera ends with the map out of sight.
+  'settings: in a narrow window': async () => {
+    try {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 700))
+      await settingsTab('voice')()
+      await expect(byId('world-view')).toBeHidden()
+      await press('ControlOrMeta+Shift+R')
+      await expect(byId('world-view')).toBeVisible()
+      await expect(settingsTabs()).toHaveCount(0)
+    } finally {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 800))
+    }
+    await handsOn()
+  },
+  'panel: context': panel('ControlOrMeta+Shift+E', () => page.getByTitle('Close panel (Ctrl+Shift+E)')),
+  'panel: activity': panel('ControlOrMeta+Shift+A', button('Close activity feed')),
+  'panel: pins': panel('ControlOrMeta+Shift+B', () => byId('context-pins-panel')),
+  'panel: changes': panel('ControlOrMeta+Shift+J', () => page.getByText(/^Changes( \(\d+\))?$/)),
+  'panel: redundancy': panel('ControlOrMeta+Shift+D', button('Close redundancy panel')),
+  'panel: efficiency': panel('ControlOrMeta+Shift+Y', button('Close efficiency panel')),
+  'panel: memory': panel('ControlOrMeta+Shift+M', button('Close memory panel')),
+  'panel: prompts': panel('ControlOrMeta+Shift+P', heading('Prompt Templates'), 'Escape'),
+  'panel: swarm': panel('ControlOrMeta+Shift+S', heading('Swarm Dashboard'), 'Escape'),
+  'panel: past conversations': panel('ControlOrMeta+Shift+I', hint('Search AI conversations...'), 'Escape'),
+  'panel: command history': panel('ControlOrMeta+Shift+H', hint(/^Search command history/), 'Escape'),
+  'panel: app log': panel('ControlOrMeta+Shift+O', () => page.getByRole('dialog', { name: 'Application log' }), 'Escape'),
   'app: the sidebar': async () => { await press('ControlOrMeta+b'); await page.waitForTimeout(600); await press('ControlOrMeta+b') },
   'app: tabs and split': async () => { await press('ControlOrMeta+Shift+G'); await page.waitForTimeout(1_000); await press('ControlOrMeta+Shift+G') },
   'app: resize the window': async () => {
@@ -407,13 +468,14 @@ async function act(name: string): Promise<void> {
     await home()
   } catch (e) {
     entry.error = short(e)
+    const focus = await page.evaluate(() => { const f = document.activeElement; return f ? `${f.tagName} ${f.getAttribute('data-testid') ?? f.getAttribute('aria-label') ?? f.className}`.slice(0, 80) : 'nothing' }).catch(() => 'unknown')
+    entry.error += ` | focus on ${focus}`
     await picture(name)
     await home().catch((again: Error) => { entry.error += ` | and then: ${again.message.split('\n')[0]}` })
   }
   entry.to = Date.now()
   done.push(entry)
-  console.log(`[everything] ${entry.error ? 'FAILED ' : ''}${name} ${entry.to - entry.from} ms${entry.error ? `: ${entry.error}` : ''}`)
-  await measureMemory()
+  console.log(`[everything] ${entry.error ? 'FAILED ' : ''}${name} ${entry.to - entry.from} ms, ${load(await measure())}${entry.error ? `: ${entry.error}` : ''}`)
 }
 
 /** mulberry32: the same order for the same SEED. */
@@ -466,7 +528,7 @@ test.beforeAll(async () => {
   page.setDefaultTimeout(20_000)
   page.on('crash', () => crashes.push('the window crashed'))
   page.on('pageerror', (e) => crashes.push(`page error: ${e.message}`))
-  await app.evaluate(({ app: a, BrowserWindow, dialog, shell }, { questions, folder }) => {
+  await app.evaluate(({ app: a, BrowserWindow, dialog, shell, systemPreferences }, { questions, folder }) => {
     const g = globalThis as unknown as { fetch: typeof fetch; __asked: number; __gone: string[] }
     g.__asked = 0
     g.__gone = []
@@ -484,6 +546,8 @@ test.beforeAll(async () => {
     const s = shell as unknown as Record<string, unknown>
     s.openExternal = async () => undefined
     s.openPath = async () => ''
+    // So would a Mac's question about the camera; the camera is a fake one.
+    if (process.platform === 'darwin') (systemPreferences as unknown as Record<string, unknown>).askForMediaAccess = async () => true
     a.on('child-process-gone', (_e, x) => { if (x.reason !== 'clean-exit' && x.reason !== 'killed') g.__gone.push(`${x.name ?? x.serviceName ?? x.type}: ${x.reason} (${x.exitCode})`) })
     a.on('render-process-gone', (_e, _w, x) => g.__gone.push(`window: ${x.reason}`))
     BrowserWindow.getAllWindows()[0].on('unresponsive', () => g.__gone.push('the window was reported as not responding'))
@@ -529,7 +593,7 @@ test('Everything at once, and nothing freezes', async () => {
     }, project)).length, { message: 'the whole map is compiled', timeout: 60_000, intervals: [1000] }).toBeGreaterThanOrEqual(BUILDINGS)
     await expect(byId('wake-light').or(byId('convo-state')).first()).toBeVisible({ timeout: 60_000 })
     await handsOn()
-    await measureMemory()
+    await measure()
     console.log(`[everything] ${buildingIds.length} buildings; hand control: ${await byId('world-hand-state').or(byId('world-hand-error')).first().innerText()}`)
   })
 
@@ -538,11 +602,33 @@ test('Everything at once, and nothing freezes', async () => {
     const before = await camera()
     const asked = () => app.evaluate(() => (globalThis as unknown as { __asked: number }).__asked)
     const from = Date.now()
-    await expect.poll(asked, { message: 'a spoken question was heard', timeout: 120_000 }).toBeGreaterThan(0)
+    try {
+      await expect.poll(asked, { message: 'a spoken question was heard', timeout: 120_000 }).toBeGreaterThan(0)
+    } catch (e) {
+      // Was there anything to hear? The loudest of one round of the fake microphone, 0 to 1.
+      const loudest = await page.evaluate(async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        const context = new AudioContext()
+        const analyser = context.createAnalyser()
+        context.createMediaStreamSource(stream).connect(analyser)
+        const wave = new Float32Array(analyser.fftSize)
+        let most = 0
+        for (const end = Date.now() + 32_000; Date.now() < end;) {
+          analyser.getFloatTimeDomainData(wave)
+          most = Math.max(most, ...wave.map(Math.abs))
+          await new Promise((r) => setTimeout(r, 20))
+        }
+        stream.getTracks().forEach((t) => t.stop())
+        await context.close()
+        return most
+      }).catch((x: Error) => x.message)
+      console.log(`[everything] nothing was heard; the microphone's loudest: ${loudest}; ${load(await measure())}`)
+      throw e
+    }
     await page.waitForTimeout(Math.max(0, 50_000 - (Date.now() - from)))
     done.push({ name: 'hands and voice alone', from, to: Date.now() })
-    await measureMemory()
-    const states = (await page.evaluate(read)).states ?? []
+    console.log(`[everything] hands and voice alone: ${load(await measure())}`)
+    const states = (await page.evaluate(read)).states
     console.log(`[everything] hand states seen: ${states.join(' / ') || 'none'}; error: ${await byId('world-hand-error').allInnerTexts()}`)
     if (await byId('world-hand-error').count() === 0) {
       expect(await camera(), 'a gesture moved the map').not.toBe(before)
@@ -593,7 +679,7 @@ test('Everything at once, and nothing freezes', async () => {
     await page.evaluate(() => (window as unknown as { termpolis: { worldSettingsSet(p: object): Promise<unknown> } }).termpolis.worldSettingsSet({ worldWakeWord: false, handControl: false }))
     await press('ControlOrMeta+Shift+R')
     await expect(byId('world-view')).toHaveCount(0)
-    await expect.poll(async () => { await measureMemory(); return Object.keys(memory[memory.length - 1].processes) }, { message: 'the answer model was let go', timeout: 60_000, intervals: [3000] }).not.toContain('termpolis-brain')
+    await expect.poll(async () => Object.keys((await measure()).processes), { message: 'the answer model was let go', timeout: 60_000, intervals: [3000] }).not.toContain('termpolis-brain')
     await expect.poll(() => page.workers().map((w) => w.url()).filter((u) => /hand|tracker/i.test(u)), { timeout: 20_000 }).toEqual([])
   })
 
@@ -605,13 +691,13 @@ test('Everything at once, and nothing freezes', async () => {
       return { ...s, gaps: [...s.gaps, { at: Date.now(), ms: Date.now() - s.last }] }
     })
     const win = await page.evaluate(read)
-    const table = (who: string, s: Sampler) => [...s.gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
-    console.log([...table('main', main), ...table('window', win)].join('\n'))
+    const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
+    console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), `[everything] ${win.draws} frames drawn`].join('\n'))
     const pick = memory.filter((_, i) => i % Math.ceil(memory.length / 15) === 0 || i === memory.length - 1)
-    console.log(pick.map((m) => `[everything] memory ${m.total} MB (heap ${m.heap}): ${JSON.stringify(m.processes)}`).join('\n'))
+    console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
     await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
     expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
-    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' }))].filter((g) => g.ms >= MAX_GAP_MS)
+    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= MAX_GAP_MS)
     problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
   })
 
