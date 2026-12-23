@@ -11,8 +11,9 @@
  *   3. Every action once, in order. One that cannot be done fails here, by name.
  *   4. Actions at random (SEED) for RANDOM_MS.
  *   5. The same with every processor kept busy by something else, as during a build.
- *   6. Everything off: the camera, the microphone and the models' processes are let go.
- *   7. The verdict: how long the window and the main process ever stood still, and during which action; no crash. Memory is printed.
+ *   6. The same with the computer's memory nearly full (Linux and Windows: a Mac does not say how much is free).
+ *   7. Everything off: the camera, the microphone and the models' processes are let go.
+ *   8. The verdict: how long the window and the main process ever stood still, and during which action; no crash. Memory is printed.
  *
  * Nothing leaves the machine: transcription is answered here, the agent is e2e/mocks/mock-claude.cjs, and system dialogs are answered.
  * With the answer model downloaded (scripts/download-brain-model.sh) answers come from it; else a placeholder stands in for the file.
@@ -36,6 +37,8 @@ const MAX_GAP_MS = 4_000
 const NOTED_MS = 250
 const RANDOM_MS = 150_000
 const BUSY_MS = 60_000
+/** What the memory filler leaves free. */
+const LEFT_FREE = 1_000_000_000
 const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
 const PER_AREA = 14
 /** The most the map draws: src/main/world/group.ts folds the rest together. */
@@ -64,6 +67,21 @@ function denseFiles(): Record<string, string> {
     }
   }
   return files
+}
+
+/** Runs in a node of its own: takes memory, with random bytes so it cannot be compressed away, until little is left. */
+const fill = (left: number): void => {
+  const held: Buffer[] = []
+  const more = () => {
+    if (require('os').freemem() > left && held.length < 400) {
+      held.push(require('crypto').randomFillSync(Buffer.allocUnsafe(134_217_728)))
+      setImmediate(more)
+    } else {
+      console.log('full')
+      setInterval(() => held.length, 60_000)
+    }
+  }
+  more()
 }
 
 /** The fake microphone: "Hey Lumo", someone talking, then quiet long enough to be answered. Chromium plays it round and round. */
@@ -547,11 +565,28 @@ test('Everything at once, and nothing freezes', async () => {
     const some = await atRandom(BUSY_MS)
     for (const c of busy.splice(0)) c.kill()
     for (const d of some) d.name = `busy, ${d.name}`
-    // Slow is allowed here, so an action may run out of time; standing still is not (test 7).
+    // Slow is allowed here, so an action may run out of time; standing still is not (part 8).
     console.log(`[everything] busy: ${some.length} actions, ${failed(some).length} ran out of time`)
   })
 
-  await part('6. everything off lets go of the camera and the models', async () => {
+  await part('6. actions at random while the memory is nearly full', async () => {
+    if (process.platform === 'darwin') return
+    const free = () => Math.round(os.freemem() / 1_048_576)
+    const before = free()
+    const filler = spawn(process.execPath, ['-e', `(${fill.toString()})(${LEFT_FREE})`], { stdio: ['ignore', 'pipe', 'inherit'] })
+    busy.push(filler)
+    await new Promise<void>((resolve, reject) => {
+      filler.stdout.once('data', () => resolve())
+      filler.once('exit', (code) => reject(new Error(`the memory filler ended: ${code}`)))
+    })
+    const full = free()
+    const some = await atRandom(BUSY_MS)
+    console.log(`[everything] memory nearly full: ${before} MB free before, ${full} at the start, ${free()} at the end; ${some.length} actions, ${failed(some).length} ran out of time`)
+    busy.splice(0).forEach((c) => c.kill())
+    for (const d of some) d.name = `memory full, ${d.name}`
+  })
+
+  await part('7. everything off lets go of the camera and the models', async () => {
     await home()
     await hush()
     if (await byId('world-hand').getAttribute('aria-checked') === 'true') await byId('world-hand').click()
@@ -562,7 +597,7 @@ test('Everything at once, and nothing freezes', async () => {
     await expect.poll(() => page.workers().map((w) => w.url()).filter((u) => /hand|tracker/i.test(u)), { timeout: 20_000 }).toEqual([])
   })
 
-  await part('7. nothing froze or crashed', async () => {
+  await part('8. nothing froze or crashed', async () => {
     crashes.push(...await app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone))
     problems.push(...crashes)
     const main = await app.evaluate(() => {
