@@ -8,7 +8,9 @@
  *      of someone saying "hey lumo": a conversation starts by itself (the conversation bar appears).
  *   2. With the microphone playing other speech, the light shows for a good while and no conversation starts.
  *   3. With the setting off, the microphone is never opened: no light, and the page never asked for a stream.
- *   4. Last: the renderer logged no console error and threw no page error.
+ *   4. Forty seconds of quiet, then the phrase: it is still heard. (A Mac slowed the listening to a quarter speed once
+ *      it had been open for 30 seconds, and never heard the phrase again.)
+ *   5. Last: the renderer logged no console error and threw no page error.
  *
  * The recordings are tests/fixtures/wake/*.wav (synthetic speech, see the README beside them). The agent is never
  * asked anything: this spec starts the conversation and does not finish it.
@@ -17,6 +19,7 @@ import { test, expect, type ElectronApplication, type Page } from '@playwright/t
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import fs from 'node:fs'
 import path from 'node:path'
 
 attachRendererLogOnFailure()
@@ -33,7 +36,7 @@ async function openMap(wav: string, wake: boolean): Promise<{ app: ElectronAppli
     extraArgs: [
       '--use-fake-device-for-media-stream',
       '--use-fake-ui-for-media-stream',
-      `--use-file-for-fake-audio-capture=${path.join(FIXTURES, wav)}`,
+      `--use-file-for-fake-audio-capture=${path.resolve(FIXTURES, wav)}`,
       // The audio service is sandboxed, and a sandboxed one cannot read the recording the fake microphone plays ("Failed to read ... as input to the fake device").
       '--no-sandbox',
       '--disable-features=AudioServiceSandbox',
@@ -113,7 +116,24 @@ test.describe.serial('Hey Lumo in the real app, with a fake microphone', () => {
     }
   })
 
-  test('4. the renderer logged no console error and threw no page error', () => {
+  test('4. after a long quiet it still hears the phrase', async () => {
+    const phrase = fs.readFileSync(path.join(FIXTURES, 'hey-lumo.wav'))
+    const quiet = Buffer.alloc(40 * 32_000)
+    const wav = Buffer.concat([phrase.subarray(0, 44), quiet, phrase.subarray(44)])
+    wav.writeUInt32LE(wav.length - 8, 4)
+    wav.writeUInt32LE(wav.length - 44, 40)
+    const file = path.join(project, 'long-quiet.wav')
+    fs.writeFileSync(file, wav)
+    const { app, page } = await openMap(file, true)
+    try {
+      await expect(page.getByTestId('wake-light')).toHaveText(/Listening for Hey Lumo/, { timeout: 60_000 })
+      await expect.poll(() => saw(page), { message: 'the phrase was heard after the quiet', timeout: 100_000, intervals: [500] }).toBe(true)
+    } finally {
+      await quitApp(app)
+    }
+  })
+
+  test('5. the renderer logged no console error and threw no page error', () => {
     expect(consoleErrors).toEqual([])
   })
 })
