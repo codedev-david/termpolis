@@ -2,11 +2,8 @@ import { encode, isRole, byteLength, type Role, type QuotaLimit } from './wire'
 import type { Env } from './index'
 import {
   ByteBudget,
-  TokenBucket,
   resolveByteBudget,
   IDLE_TIMEOUT_MS,
-  FRAME_BURST,
-  FRAME_RATE_PER_SEC,
   MAX_FRAME_BYTES,
 } from './quota'
 
@@ -44,9 +41,6 @@ const PARTNER: Record<Role, Role> = { desktop: 'device', device: 'desktop' }
  *  keeps it. */
 interface Conn {
   role: Role
-  /** `TokenBucket` mid-flight -- see `BucketState`. */
-  tokens: number
-  last: number
   /** `ByteBudget` mid-flight. */
   spent: number
   /** When this connection last sent a frame the relay accepted. */
@@ -91,8 +85,6 @@ export class PairingRoom {
     // by the runtime, so that hazard has no way to arise.
     const conn: Conn = {
       role,
-      tokens: FRAME_BURST,
-      last: 0,
       spent: 0,
       lastSeen: Date.now(),
     }
@@ -172,14 +164,11 @@ export class PairingRoom {
     // cost -- it is not a punishment attached to an identity the relay cannot
     // even see. Reading them off the socket makes that structural, so a frame
     // still queued behind a cut cannot spend its successor's allowance.
-    const frames = new TokenBucket(FRAME_BURST, FRAME_RATE_PER_SEC / 1000, conn)
-    if (!frames.take(now)) return this.cut(ws, 1008, 'frame-rate')
     const bytes = new ByteBudget(this.budget, conn.spent)
     if (!bytes.spend(size)) return this.cut(ws, 1008, 'connection-bytes')
 
     ws.serializeAttachment({
       ...conn,
-      ...frames.snapshot(),
       spent: bytes.used,
       lastSeen: now,
     } as Conn)

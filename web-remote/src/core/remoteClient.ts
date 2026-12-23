@@ -46,7 +46,7 @@ export interface ClientState {
 
 export const NOT_CONNECTED = 'Not connected to your desktop right now. It will reconnect on its own.'
 export const BLOCKED_MESSAGE =
-  'The relay paused this page for sending too fast. Reload the page to connect again.'
+  'The relay stopped this page because a message was too large. Reload the page to connect again.'
 /** How long forgetting a desktop waits for the desktop to acknowledge it. */
 export const GOODBYE_TIMEOUT_MS = 2000
 

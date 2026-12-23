@@ -126,7 +126,7 @@ export const KEEPALIVE_MS = 120_000
  *  a new connection greets at once. */
 export const GREET_INTERVAL_MS = 1000
 
-/** Limits that mean this client is the problem, and so must stop dialing.
+/** The limit that means this client is the problem, and so must stop dialing.
  *
  *  The relay names the limit precisely so a client can tell "you sent too much"
  *  from "the network broke" (`relay/src/pairingRoom.ts`); the alternative is a
@@ -137,8 +137,10 @@ export const GREET_INTERVAL_MS = 1000
  *  fault -- it is a lost keepalive, and never redialing after one would take
  *  remote dark until the app restarts. `connection-bytes` takes 256 MiB to reach,
  *  so a loop on it is self-limiting: worth reporting, not worth stranding a heavy
- *  user for. */
-const FATAL_LIMITS: readonly QuotaLimit[] = ['frame-size', 'frame-rate']
+ *  user for. `frame-rate` is an older relay's answer to a burst of typing, which is
+ *  over by the redial: latching on it left the browser Remote on "Connecting" until
+ *  the app restarted. */
+const FATAL_LIMITS: readonly QuotaLimit[] = ['frame-size']
 
 /** Doubling backoff with a one-minute ceiling and jitter over the lower half.
  *

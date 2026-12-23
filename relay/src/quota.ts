@@ -15,69 +15,18 @@
  *  budget to abuse. */
 export const MAX_FRAME_BYTES = 1024 * 1024
 
-/** Frames per connection per second, and the burst allowance. A phone that is
- *  typing produces a few frames a second; 20/s with a burst of 40 sits far above
- *  any real use and far below what it takes to make the relay a useful amplifier. */
-export const FRAME_RATE_PER_SEC = 20
-export const FRAME_BURST = 40
+/** There is no limit on frames per second, on purpose. Fast typing in the browser
+ *  Remote is answered key by key while the screen is pushed as well, and a cap cut
+ *  the desktop in the middle of it. What one connection can cost is bounded below. */
 
 /** Bytes one connection may forward before it is cut. 256 MiB is roughly a day of
  *  heavy terminal output; past it, something is wrong. */
 export const CONNECTION_BYTE_BUDGET = 256 * 1024 * 1024
 
-/** A bucket mid-flight.
- *
- *  Two plain numbers rather than the instance itself, because this is what gets
- *  handed to `serializeAttachment`: that takes structured-clonable data, and a
- *  class instance comes back from it as an object with no `take` on it. */
-export interface BucketState {
-  tokens: number
-  last: number
-}
-
-export class TokenBucket {
-  private tokens: number
-  private last: number
-
-  /** `restored` is how a bucket survives an isolate eviction. Without it a
-   *  hibernating room rebuilds every connection at a FULL allowance on each
-   *  wake-up, which is a rate limit that an idle-then-flood client never meets. */
-  constructor(
-    private readonly capacity: number,
-    private readonly refillPerMs: number,
-    restored?: BucketState,
-  ) {
-    this.tokens = restored ? restored.tokens : capacity
-    this.last = restored ? restored.last : 0
-  }
-
-  /** The whole of the bucket, for a caller that has to persist it. */
-  snapshot(): BucketState {
-    return { tokens: this.tokens, last: this.last }
-  }
-
-  /** Take one token, refilling for elapsed time first.
-   *
-   *  `elapsed` is clamped at zero and `last` never moves backwards: a Durable
-   *  Object can be evicted and revived, and a clock that reads BACKWARDS across
-   *  that boundary would otherwise subtract tokens and strand `last` in the
-   *  future, throttling an innocent connection for as long as it lives. Refusing
-   *  to move backwards is the safe direction -- the worst case is a peer briefly
-   *  getting a slightly more generous refill than the wall clock earned. */
-  take(now: number, cost = 1): boolean {
-    const elapsed = Math.max(0, now - this.last)
-    this.last = Math.max(this.last, now)
-    this.tokens = Math.min(this.capacity, this.tokens + elapsed * this.refillPerMs)
-    if (this.tokens < cost) return false
-    this.tokens -= cost
-    return true
-  }
-}
-
 export class ByteBudget {
-  /** `spent` is a constructor parameter for the same reason `TokenBucket` takes
-   *  a snapshot: a budget rebuilt from zero on every wake-up is a 256 MiB cap
-   *  that nothing can ever reach. */
+  /** `spent` is a constructor parameter so the count survives an isolate eviction:
+   *  a budget rebuilt from zero on every wake-up is a 256 MiB cap that nothing can
+   *  ever reach. */
   constructor(
     private readonly limit: number,
     private spent = 0,

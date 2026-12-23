@@ -1,47 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import {
-  TokenBucket,
   ByteBudget,
   MAX_FRAME_BYTES,
   CONNECTION_BYTE_BUDGET,
   resolveByteBudget,
 } from '../src/quota'
 import { byteLength } from '../src/wire'
-
-describe('token bucket', () => {
-  it('allows a burst up to capacity then refuses', () => {
-    const b = new TokenBucket(3, 0)
-    expect([b.take(0), b.take(0), b.take(0), b.take(0)]).toEqual([true, true, true, false])
-  })
-
-  it('refills over time but never banks more than capacity', () => {
-    const b = new TokenBucket(2, 1 / 1000) // one token per second
-    expect(b.take(0)).toBe(true)
-    expect(b.take(0)).toBe(true)
-    expect(b.take(0)).toBe(false)
-    expect(b.take(1000)).toBe(true)
-    // A long idle must not bank an unbounded burst: after any gap the ceiling is
-    // still `capacity`, so an attacker cannot wait an hour and then flood.
-    expect(b.take(1_000_000)).toBe(true)
-    expect(b.take(1_000_000)).toBe(true)
-    expect(b.take(1_000_000)).toBe(false)
-  })
-
-  it('does not go backwards when a clock reading regresses', () => {
-    const b = new TokenBucket(2, 1 / 1000)
-    expect(b.take(5000)).toBe(true)
-    // A Durable Object can be evicted and revived, and a clock that reads BACKWARDS
-    // across that boundary must not subtract tokens or push `last` into the future
-    // -- that would throttle an innocent connection permanently.
-    expect(b.take(1000)).toBe(true)
-    expect(b.take(1000)).toBe(false)
-    expect(b.take(6000)).toBe(true)
-  })
-
-  it('treats a zero-capacity bucket as closed', () => {
-    expect(new TokenBucket(0, 1).take(0)).toBe(false)
-  })
-})
 
 describe('byte budget', () => {
   it('spends down to exactly the limit and then refuses', () => {
