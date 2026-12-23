@@ -167,7 +167,7 @@ const during = (gap: Gap): string => done.filter((d) => d.from <= gap.at && d.to
 let clock = { idle: 0, all: 0 }
 /** Memory (MB) and processor use (% of one processor, since the last time) of each process, and how busy the computer was (%). */
 async function measure(): Promise<Memory> {
-  const { processes, cpu, view } = await app.evaluate(({ app: a, BrowserWindow }) => {
+  const ask = () => app.evaluate(({ app: a, BrowserWindow }) => {
     const processes: Record<string, number> = {}
     const cpu: Record<string, number> = {}
     for (const m of a.getAppMetrics()) {
@@ -178,6 +178,8 @@ async function measure(): Promise<Memory> {
     const w = BrowserWindow.getAllWindows()[0]
     return { processes, cpu, view: [w.isVisible() ? '' : 'not shown', w.isMinimized() ? 'minimized' : '', w.isFocused() ? '' : 'no focus'].filter(Boolean).join(', ') }
   })
+  // Playwright calls nearly any lost reply "context was destroyed". Asked again, a main process that is really gone still fails.
+  const { processes, cpu, view } = await ask().catch((e: Error) => { if (/context was destroyed/.test(e.message)) return ask(); throw e })
   const now = { idle: 0, all: 0 }
   for (const { times } of os.cpus()) {
     now.idle += times.idle
