@@ -44,7 +44,7 @@ export type EmbedBackend = (texts: string[]) => Promise<number[][]>
 export interface EmbedOptions {
   /** Prefix with the bge query instruction. True for search queries, false for stored passages. */
   isQuery?: boolean
-  /** Many texts from Electron's main thread: embedded on the worker or not at all (null slots), each text with the background
+  /** Asked from Electron's main thread: embedded on the worker or not at all (null slots), each text with the background
    *  bound. In process they would hold every window, terminal and click for as long as they take: 73 s for a 708-part map
    *  (2.0.0-rc.10: "Not Responding" on opening Lumopolis). */
   workerOnly?: boolean

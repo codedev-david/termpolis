@@ -131,7 +131,7 @@ export async function routerClassify(dir: string, text: string): Promise<Classif
   const t = String(text ?? '').slice(0, 2000)
   const s = await loadSeeds(d)
   if (!s || !t.trim()) return { cls: null, ms: Date.now() - started }
-  const q = unit(await embedText(t))
+  const q = unit(await embedText(t, { workerOnly: true }))
   if (!q) return { cls: null, ms: Date.now() - started }
   return { cls: knnClassify(q, [...s, ...(await loadUser(d))]), ms: Date.now() - started }
 }
@@ -140,7 +140,7 @@ export async function routerClassify(dir: string, text: string): Promise<Classif
 export async function routerLearn(dir: string, text: string, label: string): Promise<boolean> {
   const file = dataFile(String(dir ?? ''), USER_FILE)
   if (!isSeedLabel(label) || !file) return false
-  const q = unit(await embedText(String(text ?? '').slice(0, 2000)))
+  const q = unit(await embedText(String(text ?? '').slice(0, 2000), { workerOnly: true }))
   if (!q) return false
   const list = [...(await loadUser(String(dir))), { label, vec: q, weight: USER_WEIGHT }].slice(-MAX_USER_EXAMPLES)
   user = list
