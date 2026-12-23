@@ -412,16 +412,14 @@ describe('quota', () => {
     expect(h.sockets).toHaveLength(1)
   })
 
-  it('latches on frame-rate too', () => {
-    // Both mean this client is the problem. Redialing is the loop the relay is
-    // defending itself against, and it becomes a denial of service for everyone
-    // else on it.
+  it('reconnects after a frame-rate cut', () => {
+    // A burst of typing is over by the time this redials. Latching left Remote dead until a restart.
     const h = attached()
     h.latest().control({ kind: 'quota-exceeded', limit: 'frame-rate' })
     h.latest().drop()
-    h.advance(60 * 60 * 1000)
-    expect(h.sockets).toHaveLength(1)
-    expect(h.socket.state).toBe('blocked')
+    h.advance(60 * 1000)
+    expect(h.sockets.length).toBeGreaterThan(1)
+    expect(h.socket.state).not.toBe('blocked')
   })
 
   it('reconnects after an idle cut', () => {
