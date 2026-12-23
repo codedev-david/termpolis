@@ -1,8 +1,8 @@
 // @vitest-environment node
 // Hand control's controller driven by fakes: the camera only while on, one frame at a time, the recognizer's events become
 // the viewer's own camera and click paths, every failure says its plain words, and stop() releases everything from any state.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { cameraWords, createHandController, FEEL, IDLE_UI, type HandControllerDeps, type HandUi, type WorkerLike } from '../../../src/renderer/src/lib/hand/handController'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cameraWords, createHandController, FEEL, IDLE_UI, START_LIMITS, type HandControllerDeps, type HandUi, type WorkerLike } from '../../../src/renderer/src/lib/hand/handController'
 import { HAND_WORDS } from '../../../src/renderer/src/lib/hand/handEvents'
 import type { GestureEvent, Recognizer, RecognizerState } from '../../../src/renderer/src/lib/hand/recognizer'
 import type { FromWorker } from '../../../src/renderer/src/lib/hand/trackerProtocol'
@@ -77,7 +77,7 @@ function rig(opts: { initAnswer?: FromWorker | 'never'; canvas?: boolean; getStr
   })
   return r
 }
-const flush = async (): Promise<void> => { for (let i = 0; i < 6; i++) await Promise.resolve() }
+const flush = async (): Promise<void> => { for (let i = 0; i < 20; i++) await Promise.resolve() }
 /** Starts it and runs until on. */
 async function on(r: Rig) {
   const c = createHandController(r.deps)
@@ -487,5 +487,51 @@ describe('createHandController: stopping', () => {
     const r = rig()
     const c = createHandController({ ...r.deps, recognizer: undefined })
     expect(typeof c.recognizer.update).toBe('function')
+  })
+})
+
+describe('a start whose step never answers ends in a sentence', () => {
+  const never = (): Promise<never> => new Promise(() => undefined)
+  const settle = async (r: Rig, ms: number): Promise<ReturnType<typeof createHandController>> => {
+    const c = createHandController(r.deps)
+    void c.start()
+    await vi.advanceTimersByTimeAsync(ms - 1)
+    expect(c.ui.status).toBe('starting')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(c.ui.status).toBe('off')
+    expect(r.grant).toHaveBeenLastCalledWith(false)
+    expect(r.worker.terminate).toHaveBeenCalled()
+    return c
+  }
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('the tracker', async () => {
+    const c = await settle(rig({ initAnswer: 'never' }), START_LIMITS.tracker)
+    expect(c.ui.error).toBe(HAND_WORDS.failed)
+  })
+
+  it('the camera; one that opens after that is let go, and a new start can follow', async () => {
+    let open: (s: unknown) => void = () => undefined
+    const r = rig({ getStream: () => new Promise((res) => { open = res }) })
+    const c = await settle(r, START_LIMITS.camera)
+    expect(c.ui.error).toBe(HAND_WORDS.silent)
+    open({ getTracks: () => [r.track] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(r.track.stop).toHaveBeenCalledTimes(1)
+    expect(c.ui.status).toBe('off')
+    void c.start()
+    await vi.advanceTimersByTimeAsync(0)
+    open({ getTracks: () => [r.track] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(c.ui).toMatchObject({ status: 'on', error: null })
+    c.stop()
+  })
+
+  it('the picture', async () => {
+    const r = rig({ play: never })
+    const c = await settle(r, START_LIMITS.picture)
+    expect(c.ui.error).toBe(HAND_WORDS.failed)
+    expect(r.track.stop).toHaveBeenCalled()
   })
 })

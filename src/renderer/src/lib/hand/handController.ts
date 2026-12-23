@@ -86,7 +86,19 @@ export function cameraWords(e: unknown): string {
   if (name === 'NotAllowedError' || name === 'SecurityError') return HAND_WORDS.denied
   if (name === 'NotFoundError' || name === 'OverconstrainedError' || name === 'DevicesNotFoundError') return HAND_WORDS.noCamera
   if (name === 'NotReadableError' || name === 'AbortError' || name === 'TrackStartError') return HAND_WORDS.busy
+  if (name === 'TimeoutError') return HAND_WORDS.silent
   return HAND_WORDS.failed
+}
+
+/** How long each step of a start may take (ms). A step that never answers ends in a sentence, not in "Starting the camera" for good.
+ *  The camera's is the longest: macOS may be asking the user for it. */
+export const START_LIMITS = { tracker: 40_000, camera: 60_000, picture: 10_000 } as const
+
+/** The step's answer, or a rejection when it takes longer than `ms`. */
+function within<T>(step: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>
+  const late = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new DOMException('no answer', 'TimeoutError')), ms) })
+  return Promise.race([step, late]).finally(() => clearTimeout(timer))
 }
 
 export interface HandController {
@@ -144,6 +156,7 @@ export function createHandController(deps: HandControllerDeps): HandController {
   }
 
   function fail(words: string): void {
+    run++ // a step that answers after this belongs to no start
     release()
     void deps.grant(false).catch(() => undefined)
     publish({ ...IDLE_UI, error: words }, true)
@@ -217,24 +230,30 @@ export function createHandController(deps: HandControllerDeps): HandController {
     // The tracker first, the camera after it: the camera is on only when something is ready to look through it.
     const w = deps.makeWorker()
     worker = w
-    const ready = await new Promise<FromWorker>((resolve) => {
+    const ready = await within(new Promise<FromWorker>((resolve) => {
       w.onmessage = (e) => { if (e.data.type !== 'hands') resolve(e.data) }
       w.onerror = () => resolve({ type: 'failed', reason: 'worker error' })
       w.postMessage({ type: 'init' })
-    })
+    }), START_LIMITS.tracker).catch(() => null)
     if (mine !== run) return
+    if (ready === null) { fail(HAND_WORDS.failed); return }
     if (ready.type !== 'ready') { fail(HAND_WORDS.noGraphics); return }
+    const opening = deps.getStream()
+    let opened: StreamLike
     try {
-      stream = await deps.getStream()
+      opened = await within(opening, START_LIMITS.camera)
     } catch (e) {
       if (mine === run) fail(cameraWords(e))
+      // A camera that opens after the limit is let go at once.
+      void opening.then((s) => s.getTracks().forEach((t) => t.stop()), () => undefined)
       return
     }
-    if (mine !== run) { stream.getTracks().forEach((t) => t.stop()); stream = null; return }
+    if (mine !== run) { opened.getTracks().forEach((t) => t.stop()); return }
+    stream = opened
     const v = deps.makeVideo()
     video = v
     v.srcObject = stream as unknown as MediaStream
-    try { await v.play() } catch { if (mine === run) fail(HAND_WORDS.failed); return }
+    try { await within(v.play(), START_LIMITS.picture) } catch { if (mine === run) fail(HAND_WORDS.failed); return }
     if (mine !== run) return
     w.onmessage = (e) => onResult(e.data, mine)
     lastResult = 0

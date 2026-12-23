@@ -183,6 +183,7 @@ test.describe.serial('Lumopolis with voice on keeps the app answering', () => {
     await expect(page.getByTestId('world-hand-panel')).toBeVisible({ timeout: 30_000 })
     // Tracking, or a plain sentence why this runner cannot (e2e/hand-control.spec.ts checks which).
     await expect(page.getByTestId('world-hand-state').or(page.getByTestId('world-hand-error')).first()).toBeVisible({ timeout: 90_000 })
+    console.log(`[world-voice] hand control: ${await page.getByTestId('world-hand-state').or(page.getByTestId('world-hand-error')).first().innerText()}`)
     if (await hand.getAttribute('aria-checked') === 'true') await hand.click()
     await expect(hand).toHaveAttribute('aria-checked', 'false')
   })
