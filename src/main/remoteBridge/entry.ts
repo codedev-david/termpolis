@@ -554,7 +554,7 @@ export function createBridgeCore(deps: BridgeCoreDeps): BridgeCore {
       onRequest: (env) => handleRemoteRequest(dev.id, env),
       onStateChange: (state) => onRoomState(dev.id, state),
       // Reported, not swallowed. A quota cut is the relay saying this desktop is
-      // the problem, and for `frame-size`/`frame-rate` the client also stops
+      // the problem, and for `frame-size` the client also stops
       // redialing -- so without this the room goes quiet permanently and the only
       // symptom the user gets is a phone that stopped working. A linked
       // computer's cut is Linked machines' to show, not the phone pane's.

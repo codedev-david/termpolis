@@ -38,7 +38,6 @@ function stub(id: string) {
 /** What one connection is allowed, as the room persists it. */
 interface Conn {
   role: string
-  tokens: number
   spent: number
   lastSeen: number
 }

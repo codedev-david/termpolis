@@ -9,7 +9,7 @@ export function isRole(value: string | null): value is Role {
 }
 
 /** Which limit a peer hit, sent to it before it is cut. */
-export type QuotaLimit = 'frame-size' | 'frame-rate' | 'connection-bytes' | 'idle'
+export type QuotaLimit = 'frame-size' | 'connection-bytes' | 'idle'
 
 /** Relay-to-peer control messages.
  *

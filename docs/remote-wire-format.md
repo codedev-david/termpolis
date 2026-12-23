@@ -117,10 +117,11 @@ single fact shapes the whole handshake: see §3.4.
 {"kind":"hello","role":"desktop","peer":false}
 {"kind":"peer-joined","role":"device"}
 {"kind":"peer-gone","role":"device"}
-{"kind":"quota-exceeded","limit":"frame-rate"}
+{"kind":"quota-exceeded","limit":"connection-bytes"}
 ```
 
-`limit` is one of `frame-size`, `frame-rate`, `connection-bytes`, `idle`.
+`limit` is one of `frame-size`, `connection-bytes`, `idle`. Relays before 1.66.3 also sent `frame-rate`
+(20 frames/s, burst 40); there is no limit on frames per second now.
 
 `hello.peer` says whether the partner was **already seated** when you arrived.
 Anything unparseable, or of a kind you do not know, must be dropped: the relay
@@ -153,13 +154,12 @@ connected, attached and permanently mute.
 | Limit | Value | Close code |
 | --- | --- | --- |
 | Max frame | 1 MiB (`1048576` bytes) — the **sealed** frame, header included | `1009` |
-| Frame rate | 20/s, burst 40 | `1008` |
 | Connection bytes | 256 MiB | `1008` |
 | Idle | 300 s since the last **binary** frame | `1000` |
 
-The relay sends `quota-exceeded` and then closes. `frame-size` and `frame-rate`
-mean *this client is the problem*: latch and stop dialing. `idle` and
-`connection-bytes` are normal enough to redial after — never redialing on an
+The relay sends `quota-exceeded` and then closes. `frame-size` means
+*this client is the problem*: latch and stop dialing. `idle`, `connection-bytes`
+and an older relay's `frame-rate` are normal enough to redial after — never redialing on an
 idle cut takes remote dark until the app restarts.
 
 ### 3.6 Keepalive

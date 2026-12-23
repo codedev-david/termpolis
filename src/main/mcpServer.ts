@@ -1995,8 +1995,9 @@ export function startMcpServer(handlers: McpToolHandlers): http.Server {
     }
 
     if (req.method === 'POST' && req.url === '/mcp') {
-      // Global rate limit
-      if (!checkRateLimit('_global')) {
+      // Global rate limit, for local callers. The bridge has none: it carries a person typing on a
+      // paired phone or browser, one call a key, and a refused call is a lost letter.
+      if (caller !== 'bridge' && !checkRateLimit('_global')) {
         logMcpRequest('POST', null, 'rate_limited', 'global limit exceeded', device)
         res.writeHead(429, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Rate limit exceeded' }, id: null }))
