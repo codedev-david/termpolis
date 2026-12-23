@@ -65,6 +65,12 @@ html, body, #root { height: 100%; margin: 0; padding: 0; background: #1e1e1e; co
   animation: fadeIn 150ms ease;
 }
 
+/* Endless animations move in steps, a few a second. A smooth one redraws the window 60 times a second for as long as it
+   runs, and without a graphics card each of those is the whole window drawn by the processor. */
+@theme {
+  --animate-pulse: pulse 2s steps(6) infinite;
+}
+
 /* Pulsing border glow — signals active work on swarm in-progress tasks */
 @keyframes pulse-border {
   0%, 100% {
@@ -75,7 +81,7 @@ html, body, #root { height: 100%; margin: 0; padding: 0; background: #1e1e1e; co
   }
 }
 .animate-pulse-border {
-  animation: pulse-border 2s ease-in-out infinite;
+  animation: pulse-border 2s steps(6) infinite;
 }
 
 /* Pulsing amber — the per-terminal git dot, when that repo has work you haven't
@@ -89,7 +95,7 @@ html, body, #root { height: 100%; margin: 0; padding: 0; background: #1e1e1e; co
   50% { opacity: 0.35; }
 }
 .animate-pulse-git {
-  animation: pulse-git 1.6s ease-in-out infinite;
+  animation: pulse-git 1.6s steps(6) infinite;
 }
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse-git { animation: none; }
@@ -101,7 +107,7 @@ html, body, #root { height: 100%; margin: 0; padding: 0; background: #1e1e1e; co
   100% { transform: translateX(100%); }
 }
 .animate-shimmer {
-  animation: shimmer 2s linear infinite;
+  animation: shimmer 2s steps(24) infinite;
 }
 
 /* Terminal scrollbar (every xterm pane: AI agents, swarm, plain shells).

@@ -69,6 +69,16 @@ describe('Tailwind v3 parity setup', () => {
     expect(lastImport).toBeLessThan(firstOther)
   })
 
+  it('moves every endless animation in steps, never as a smooth fade', () => {
+    // Without a graphics card a smooth one redraws the whole window 60 times a second: the sidebar's git dot alone took
+    // 40% of a 4-core Windows machine, and Electron's main process stood still for seconds. Steps redraw only on a change.
+    const endless = INDEX_CSS.match(/^\s*(?:animation|--animate-[\w-]+):[^;]*\binfinite\b[^;]*;/gm) ?? []
+    expect(endless.length).toBeGreaterThanOrEqual(4)
+    expect(endless.filter(a => !/\bsteps\(/.test(a))).toEqual([])
+    // Tailwind's own animate-pulse is smooth until the theme says otherwise.
+    expect(INDEX_CSS).toMatch(/@theme \{\s*--animate-pulse: pulse 2s steps\(/)
+  })
+
   it('keeps Lightning CSS from rewriting colours (optimize: false)', () => {
     const config = fs.readFileSync(path.join(ROOT, 'postcss.config.js'), 'utf8')
     expect(config).toMatch(/'@tailwindcss\/postcss':\s*\{\s*optimize:\s*false\s*\}/)
