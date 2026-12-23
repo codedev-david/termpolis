@@ -884,6 +884,87 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # Everything a person does, with Lumopolis, voice and hand control all on, in one run of the app, and nothing may
+  # stand still (e2e/world-everything-freeze.spec.ts). A job of its own: about 15 minutes, with the answer model loaded.
+  e2e-everything:
+    needs: [static, model]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            npm install && break
+            echo "npm install failed (attempt $i), cleaning cache and retrying..."
+            npm cache clean --force || true
+            sleep 10
+          done
+      - name: Restore the embedding model
+        uses: actions/cache/restore@v4
+        with:
+          path: resources/models
+          key: ${{ needs.model.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      # The answer model of the shipped app, so the spec runs with it loaded. The script checks its sha256. When Hugging
+      # Face is down the spec runs with a placeholder instead, and this says so.
+      - name: Restore the answer model
+        id: answers
+        uses: actions/cache@v4
+        with:
+          path: resources/models/brain
+          key: answers-${{ hashFiles('scripts/brain-model.json') }}
+          enableCrossOsArchive: true
+      - name: Download the answer model
+        if: steps.answers.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/download-brain-model.sh || { rm -rf resources/models/brain; echo "::warning::no answer model, so the everything-at-once run used a placeholder"; }
+      - name: Install Playwright's system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          for i in 1 2 3; do
+            npx playwright install --with-deps chromium && exit 0
+            echo "playwright install failed (attempt $i), retrying..."
+            sleep 15
+          done
+          exit 1
+      - name: Build
+        run: npm run build
+      # As in e2e-smoke-macos: node-pty's prebuilt spawn-helper can land without +x.
+      - name: Fix spawn-helper permissions (macOS)
+        if: runner.os == 'macOS'
+        run: find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
+      # As in e2e-lumopolis-macos: indexing its own checkout holds most of a core of the runner's 3.
+      - name: Turn off Spotlight indexing (macOS)
+        if: runner.os == 'macOS'
+        run: sudo -n mdutil -a -i off || true
+      - name: Everything at once
+        timeout-minutes: 40
+        shell: bash
+        env:
+          TERMPOLIS_E2E_PREBUILT: '1'
+        run: |
+          run=(npx playwright test e2e/world-everything-freeze.spec.ts --reporter=list)
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run --auto-servernum "${run[@]}"; else "${run[@]}"; fi
+      - name: Upload what was measured
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: everything-${{ matrix.os }}
+          path: test-results/
+          retention-days: 14
+          overwrite: true
+
   # macOS e2e smoke: Darwin runner exercising the core boot + first-run
   # flows. e2e-full above is Linux-only, so this is the sole Darwin coverage —
   # a handful of specs intentionally, not the whole suite, because what it is
@@ -1053,6 +1134,7 @@ jobs:
       # default width, and 1440x900 dragged to 480 px. Its blocking form runs on Linux and Windows, not on macOS:
       # 768x1024 (the pane over the terminals), 1366x768, 1920x1080 and a software-rendered 3840x2160, with 4K
       # also dragged to 640 and 480. On a Windows laptop the reduced form took 270 s (one size) and the full 833 s.
+      # The everything-at-once spec has a job of its own, e2e-everything.
       - name: Lumopolis world specs (macOS)
         timeout-minutes: 50
         env:
@@ -1061,7 +1143,7 @@ jobs:
           # open fails at 20 s with a dump, Try again's outcome and, when its retry stalls too, one extra launch.
           # OF-3's cause is not known yet, so every push watches for the next natural stall and keeps its evidence.
           TERMPOLIS_E2E_OF3_CAPTURE: '1'
-        run: npx playwright test e2e/world --reporter=list
+        run: npx playwright test e2e/world --grep-invert "Everything at once" --reporter=list
       - name: Upload Lumopolis screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

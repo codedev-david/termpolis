@@ -189,6 +189,20 @@ jobs:
           key: ${{ needs.model.outputs.key }}
           enableCrossOsArchive: true
           fail-on-cache-miss: true
+      # The answer model of the shipped app, so the spec runs with it loaded. The script checks its sha256. When Hugging
+      # Face is down the spec runs with a placeholder instead, and this says so.
+      - name: Restore the answer model
+        id: answers
+        if: contains(inputs.specs, 'everything')
+        uses: actions/cache@v4
+        with:
+          path: resources/models/brain
+          key: answers-${{ hashFiles('scripts/brain-model.json') }}
+          enableCrossOsArchive: true
+      - name: Download the answer model
+        if: contains(inputs.specs, 'everything') && steps.answers.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/download-brain-model.sh || { rm -rf resources/models/brain; echo "::warning::no answer model, so the everything-at-once run used a placeholder"; }
       - name: Build
         run: npm run build
       # The native launch splash (1.65.1, native/launchsplash), as Tests' e2e-windows builds it: the app loads it
