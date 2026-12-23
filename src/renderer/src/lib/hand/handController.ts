@@ -91,8 +91,8 @@ export function cameraWords(e: unknown): string {
 }
 
 /** How long each step of a start may take (ms). A step that never answers ends in a sentence, not in "Starting the camera" for good.
- *  The camera's is the longest: macOS may be asking the user for it. */
-export const START_LIMITS = { tracker: 40_000, camera: 60_000, picture: 10_000 } as const
+ *  The permission's is the longest: macOS may be asking the user for it. */
+export const START_LIMITS = { permission: 60_000, tracker: 40_000, camera: 20_000, picture: 10_000 } as const
 
 /** The step's answer, or a rejection when it takes longer than `ms`. */
 function within<T>(step: Promise<T>, ms: number): Promise<T> {
@@ -224,8 +224,12 @@ export function createHandController(deps: HandControllerDeps): HandController {
     if (deps.canvas() === null) { publish({ ...IDLE_UI, error: HAND_WORDS.flat }, true); return }
     const mine = ++run
     publish({ ...IDLE_UI, status: 'starting' }, true)
-    const granted = await deps.grant(true)
-    if (mine !== run) { if (granted.ok) void deps.grant(false).catch(() => undefined); return }
+    const asking = deps.grant(true)
+    // A yes that no start is waiting for any more is given back, unless a newer start is on: main has one permission, and it is that one's.
+    void asking.then((g) => { if (g.ok && mine !== run && ui.status === 'off') void deps.grant(false).catch(() => undefined) }, () => undefined)
+    let granted: Awaited<typeof asking>
+    try { granted = await within(asking, START_LIMITS.permission) } catch (e) { if (mine === run) fail(cameraWords(e)); return }
+    if (mine !== run) return
     if (!granted.ok) { fail(granted.error); return }
     // The tracker first, the camera after it: the camera is on only when something is ready to look through it.
     const w = deps.makeWorker()

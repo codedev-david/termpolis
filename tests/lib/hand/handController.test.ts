@@ -500,15 +500,47 @@ describe('a start whose step never answers ends in a sentence', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(c.ui.status).toBe('off')
     expect(r.grant).toHaveBeenLastCalledWith(false)
-    expect(r.worker.terminate).toHaveBeenCalled()
     return c
   }
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
+  it('the permission; a yes that comes after that is given back, and nothing was opened', async () => {
+    let answer: (v: { ok: true }) => void = () => undefined
+    const r = rig({ grant: (on) => (on ? new Promise((res) => { answer = res }) : Promise.resolve({ ok: true as const })) })
+    const c = await settle(r, START_LIMITS.permission)
+    expect(c.ui.error).toBe(HAND_WORDS.silent)
+    expect(r.grant.mock.calls.map((x) => x[0])).toEqual([true, false])
+    answer({ ok: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(r.grant.mock.calls.map((x) => x[0])).toEqual([true, false, false])
+    expect(r.worker.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('the permission; a late yes never turns the camera off under a newer start', async () => {
+    const answers: Array<(v: { ok: true }) => void> = []
+    const r = rig({ grant: (on) => (on ? new Promise((res) => { answers.push(res) }) : Promise.resolve({ ok: true as const })) })
+    const c = await settle(r, START_LIMITS.permission)
+    void c.start()
+    answers.forEach((yes) => yes({ ok: true })) // one system prompt answers both
+    await vi.advanceTimersByTimeAsync(0)
+    expect(c.ui).toMatchObject({ status: 'on', error: null })
+    expect(r.grant.mock.calls.map((x) => x[0])).toEqual([true, false, true])
+    c.stop()
+  })
+
+  it('the permission, when asking for it breaks', async () => {
+    const r = rig({ grant: (on) => (on ? Promise.reject(new Error('ipc gone')) : Promise.resolve({ ok: true as const })) })
+    const c = createHandController(r.deps)
+    await c.start()
+    expect(c.ui).toMatchObject({ status: 'off', error: HAND_WORDS.failed })
+  })
+
   it('the tracker', async () => {
-    const c = await settle(rig({ initAnswer: 'never' }), START_LIMITS.tracker)
+    const r = rig({ initAnswer: 'never' })
+    const c = await settle(r, START_LIMITS.tracker)
     expect(c.ui.error).toBe(HAND_WORDS.failed)
+    expect(r.worker.terminate).toHaveBeenCalled()
   })
 
   it('the camera; one that opens after that is let go, and a new start can follow', async () => {

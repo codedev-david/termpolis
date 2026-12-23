@@ -63,7 +63,7 @@ test.afterAll(async () => {
 })
 
 test.describe.serial('Hand control (real app, synthetic camera)', () => {
-  test.setTimeout(120_000)
+  test.setTimeout(200_000)
 
   test('1. off by default: no control on the toolbar, and the camera is refused', async () => {
     await createTerminal(page, 'Hand', project)
@@ -95,7 +95,7 @@ test.describe.serial('Hand control (real app, synthetic camera)', () => {
     await expect
       .poll(async () => (await page.locator('[data-testid="world-hand-state"]').count()) + (await page.locator('[data-testid="world-hand-error"]').count()), {
         message: 'the panel shows its state or a plain-words error',
-        timeout: 90_000,
+        timeout: 140_000,
       })
       .toBeGreaterThan(0)
     const error = page.locator('[data-testid="world-hand-error"]')
