@@ -133,9 +133,12 @@ function client(
   return build(p, () => sock as never, { onRequest, onStateChange })
 }
 
+/** An older relay's cut for sending too fast. The relay has no such limit now. */
+type OldRateCut = { kind: 'quota-exceeded'; limit: 'frame-rate' }
+
 /** Push one of the relay's control frames in, encoded by the relay's own encoder. */
-function control(sock: ReturnType<typeof fakeSocket>, frame: ControlFrame): void {
-  sock.emit('message', Buffer.from(encode(frame)), false)
+function control(sock: ReturnType<typeof fakeSocket>, frame: ControlFrame | OldRateCut): void {
+  sock.emit('message', Buffer.from(encode(frame as ControlFrame)), false)
 }
 
 /** Take a seat in the room. `peer` is whether the phone is already in it. */
