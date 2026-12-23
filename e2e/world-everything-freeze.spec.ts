@@ -24,7 +24,6 @@
  */
 import { test, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { spawn, type ChildProcess } from 'child_process'
-import { createRequire } from 'module'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -81,18 +80,14 @@ function denseFiles(): Record<string, string> {
   return files
 }
 
-/** For `available`, which also runs in a node of its own. */
-const require = createRequire(import.meta.url)
-/** The memory programs can still have. A Mac's freemem leaves out what it would give back at once, so there the system is asked. */
-const available = (): number => process.platform === 'darwin'
-  ? Number(require('child_process').execFileSync('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) / 100 * require('os').totalmem()
-  : require('os').freemem()
-
-/** Runs in a node of its own: takes memory, with random bytes so it cannot be compressed away, until little is left. */
-const fill = (free: () => number, left: number, everyMs: number): void => {
+/**
+ * Runs in a node of its own: takes memory, with random bytes so it cannot be compressed away, until little is left. A Mac
+ * always has little left, and moves memory to disk to make room, so there it takes as much as the computer has in all.
+ */
+const fill = (left: number, everyMs: number): void => {
   const held: Buffer[] = []
   const more = () => {
-    if (free() > left && held.length < 400) {
+    if (process.platform === 'darwin' ? held.length * 134_217_728 < require('os').totalmem() : require('os').freemem() > left) {
       held.push(require('crypto').randomFillSync(Buffer.allocUnsafe(134_217_728)))
       setTimeout(more, everyMs)
     } else {
@@ -179,6 +174,9 @@ const read = (): Sampler => {
 
 const during = (gap: Gap): string => done.filter((d) => d.from <= gap.at && d.to + 1_000 >= gap.at - gap.ms).map((d) => d.name).join(' + ') || '(between actions)'
 
+/** Playwright calls nearly any lost reply "context was destroyed". Asked again, a main process that is really gone still fails. */
+const sure = <T>(ask: () => Promise<T>): Promise<T> => ask().catch((e: Error) => { if (/context was destroyed/.test(e.message)) return ask(); throw e })
+
 let clock = { idle: 0, all: 0 }
 /** Memory (MB) and processor use (% of one processor, since the last time) of each process, and how busy the computer was (%). */
 async function measure(): Promise<Memory> {
@@ -193,8 +191,7 @@ async function measure(): Promise<Memory> {
     const w = BrowserWindow.getAllWindows()[0]
     return { processes, cpu, view: [w.isVisible() ? '' : 'not shown', w.isMinimized() ? 'minimized' : '', w.isFocused() ? '' : 'no focus'].filter(Boolean).join(', ') }
   })
-  // Playwright calls nearly any lost reply "context was destroyed". Asked again, a main process that is really gone still fails.
-  const { processes, cpu, view } = await ask().catch((e: Error) => { if (/context was destroyed/.test(e.message)) return ask(); throw e })
+  const { processes, cpu, view } = await sure(ask)
   const now = { idle: 0, all: 0 }
   for (const { times } of os.cpus()) {
     now.idle += times.idle
@@ -430,14 +427,14 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   // No room for Settings and the map side by side: they take turns. The camera ends with the map out of sight.
   'settings: in a narrow window': async () => {
     try {
-      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 700))
+      await sure(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 700)))
       await settingsTab('voice')()
       await expect(byId('world-view')).toBeHidden()
       await press('ControlOrMeta+Shift+R')
       await expect(byId('world-view')).toBeVisible()
       await expect(settingsTabs()).toHaveCount(0)
     } finally {
-      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 800))
+      await sure(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 800)))
     }
     await handsOn()
   },
@@ -457,7 +454,7 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   'app: tabs and split': async () => { await press('ControlOrMeta+Shift+G'); await page.waitForTimeout(1_000); await press('ControlOrMeta+Shift+G') },
   'app: resize the window': async () => {
     for (const [w, h] of [[1000, 700], [1500, 900], [1280, 800]]) {
-      await app.evaluate(({ BrowserWindow }, [x, y]) => BrowserWindow.getAllWindows()[0].setSize(x, y), [w, h])
+      await sure(() => app.evaluate(({ BrowserWindow }, [x, y]) => BrowserWindow.getAllWindows()[0].setSize(x, y), [w, h]))
       await page.waitForTimeout(700)
     }
   },
@@ -638,7 +635,7 @@ test('Everything at once, and nothing freezes', async () => {
   await part('2. hands move the map and "Hey Lumo" starts a conversation, with nobody at the mouse', async () => {
     const camera = () => page.evaluate(() => JSON.stringify((window as unknown as { __termpolis_world?: { cameraState(): unknown } }).__termpolis_world?.cameraState()))
     const before = await camera()
-    const asked = () => app.evaluate(() => (globalThis as unknown as { __asked: number }).__asked)
+    const asked = () => sure(() => app.evaluate(() => (globalThis as unknown as { __asked: number }).__asked))
     const from = Date.now()
     try {
       await expect.poll(asked, { message: 'a spoken question was heard', timeout: 120_000 }).toBeGreaterThan(0)
@@ -694,13 +691,13 @@ test('Everything at once, and nothing freezes', async () => {
   })
 
   await part('6. actions at random while the memory fills up, little by little and then at once', async () => {
-    const free = () => Math.round(available() / 1_048_576)
+    const free = () => Math.round(os.freemem() / 1_048_576)
     for (const everyMs of [FILL_EVERY_MS, 0]) {
       const name = everyMs ? 'memory filling slowly' : 'memory filled at once'
       const before = free()
       const from = Date.now()
       let full = 0
-      const filler = spawn(process.execPath, ['-e', `(${fill.toString()})(${available.toString()}, ${LEFT_FREE}, ${everyMs})`], { stdio: ['ignore', 'pipe', 'inherit'] })
+      const filler = spawn(process.execPath, ['-e', `(${fill.toString()})(${LEFT_FREE}, ${everyMs})`], { stdio: ['ignore', 'pipe', 'inherit'] })
       busy.push(filler)
       filler.stdout.once('data', () => { full = Date.now() })
       const some: Done[] = []
@@ -713,9 +710,11 @@ test('Everything at once, and nothing freezes', async () => {
       console.log(`[everything] ${name}: ${before} MB free before, ${atFull} when full (after ${full - from} ms), ${free()} at the end; ${some.length} actions, ${failed(some).length} ran out of time`)
       for (const d of some) d.name = `${name}, ${d.name}`
       expect(after.some((d) => !d.error), `${name}: the app still does what it is asked`).toBe(true)
-      busy.splice(0).forEach((c) => c.kill())
+      filler.kill()
+      await expect.poll(() => filler.signalCode ?? filler.exitCode, { message: 'the memory is given back', timeout: 60_000 }).not.toBeNull()
     }
   })
+  for (const c of busy.splice(0)) c.kill()
 
   await part('7. everything off lets go of the camera and the models', async () => {
     await home()
@@ -729,12 +728,12 @@ test('Everything at once, and nothing freezes', async () => {
   })
 
   await part('8. nothing froze or crashed', async () => {
-    crashes.push(...await app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone))
+    crashes.push(...await sure(() => app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone)))
     problems.push(...crashes)
-    const main = await app.evaluate(() => {
+    const main = await sure(() => app.evaluate(() => {
       const s = (globalThis as unknown as { __still: Sampler }).__still
       return { ...s, gaps: [...s.gaps, { at: Date.now(), ms: Date.now() - s.last }] }
-    })
+    }))
     const win = await page.evaluate(read)
     const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
     console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), `[everything] ${win.draws} frames drawn`].join('\n'))
