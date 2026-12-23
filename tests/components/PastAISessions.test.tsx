@@ -23,13 +23,13 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => ({
       }
       return selector(state)
     },
-    { getState: vi.fn(() => ({ defaultShell: 'bash', updateTerminal: vi.fn() })), setState: vi.fn() },
+    { getState: vi.fn(() => ({ defaultShell: 'bash', updateTerminal: vi.fn(), terminals: terminalsValue })), setState: vi.fn() },
   ),
 }))
 
 vi.mock('uuid', () => ({ v4: () => 'fake-uuid-1234' }))
 
-import { PastAISessions } from '../../src/renderer/src/components/PastAISessions/PastAISessions'
+import { PastAISessions, SESSION_ROWS } from '../../src/renderer/src/components/PastAISessions/PastAISessions'
 import type { AISessionSummary } from '../../src/renderer/src/types'
 
 const sampleSessions: AISessionSummary[] = [
@@ -88,6 +88,28 @@ describe('PastAISessions', () => {
   it('returns null when not open (no overlay rendered)', () => {
     render(<PastAISessions open={false} onClose={vi.fn()} />)
     expect(screen.queryByTestId('past-ai-sessions-overlay')).not.toBeInTheDocument()
+  })
+
+  it('thousands of sessions: draws the newest hundred, more on request, and the filter searches them all', async () => {
+    const many: AISessionSummary[] = Array.from({ length: 2132 }, (_, i) => ({
+      id: `sess-${i}`, filePath: `/p/${i}.jsonl`, projectFolder: `p${i % 198}`, cwd: `C:\\repos\\project-${i % 198}`,
+      firstUserMessage: `message number ${i}.`, lastModified: Date.now() - i * 60_000, sizeBytes: 1_000,
+    }))
+    ;(window as any).termpolis.listAISessions.mockResolvedValue({ success: true, data: many })
+    render(<PastAISessions open={true} onClose={vi.fn()} />)
+    await waitFor(() => expect(screen.getAllByTestId('past-ai-session-row')).toHaveLength(SESSION_ROWS))
+    expect(screen.getByText('message number 0.')).toBeInTheDocument()
+    expect(screen.queryByText(`message number ${SESSION_ROWS}.`)).not.toBeInTheDocument()
+    expect(screen.getByText(/2132 sessions across 198 projects/)).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('past-ai-sessions-more'))
+    expect(screen.getAllByTestId('past-ai-session-row')).toHaveLength(2 * SESSION_ROWS)
+    // The oldest one, far past what is drawn, is still found; a new filter starts from the first rows again.
+    const box = screen.getByPlaceholderText(/filter/i)
+    fireEvent.change(box, { target: { value: 'number 2131.' } })
+    expect(screen.getAllByTestId('past-ai-session-row')).toHaveLength(1)
+    expect(screen.queryByTestId('past-ai-sessions-more')).not.toBeInTheDocument()
+    fireEvent.change(box, { target: { value: 'message' } })
+    expect(screen.getAllByTestId('past-ai-session-row')).toHaveLength(SESSION_ROWS)
   })
 
   it('fetches sessions when opened and renders rows grouped by cwd', async () => {

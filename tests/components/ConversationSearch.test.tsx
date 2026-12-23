@@ -330,6 +330,19 @@ describe('ConversationSearch', () => {
     expect(readActiveConversation).toHaveBeenCalledWith('C:/repo', 'claude')
   })
 
+  it('two terminals in one folder: the transcript is read once and found under both', async () => {
+    mockTerminals = [{ id: 'term-1', cwd: 'C:/repo' }, { id: 'term-2', cwd: 'C:/repo' }]
+    mockConversations = [1, 2].map((n) => ({ terminalId: `term-${n}`, terminalName: `Terminal ${n}`, agentName: 'Claude Code', turns: [] }))
+    const readActiveConversation = vi.fn(async () => ({ success: true, data: [{ role: 'user', text: 'one zebra', ts: 10 }] }))
+    ;(window as any).termpolis = { readActiveConversation }
+
+    render(<ConversationSearch onClose={vi.fn()} />)
+    fireEvent.change(screen.getByPlaceholderText('Search AI conversations...'), { target: { value: 'zebra' } })
+    expect(await screen.findByText('in Terminal 1')).toBeInTheDocument()
+    expect(screen.getByText('in Terminal 2')).toBeInTheDocument()
+    expect(readActiveConversation).toHaveBeenCalledTimes(1)
+  })
+
   it('falls back to the on-screen parse when there is no live transcript', async () => {
     mockTerminals = [{ id: 'term-1', cwd: 'C:/repo' }]
     mockConversations = [

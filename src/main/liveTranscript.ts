@@ -5,7 +5,7 @@
 // screen. The COMPLETE conversation does exist, though: Claude writes it
 // continuously to a per-session JSONL on disk. This module locates the active
 // session for a working directory and parses it into clean dialogue turns (tool
-// calls / command noise already stripped by parseClaudeTranscript) so the renderer
+// calls / command noise already stripped by parseClaudeTranscriptSliced) so the renderer
 // can search the ENTIRE current conversation — not the repaint-mangled buffer.
 //
 // "The active session" is the newest one that is this computer's own. A job another
@@ -21,7 +21,7 @@
 
 import { promises as fsp } from 'fs'
 import { listSessionFiles } from './transcriptWatchers/claudeCodeWatcher'
-import { parseClaudeTranscript, parseBySource, newestTranscriptFiles, type ConversationSource } from './conversationIngest'
+import { parseClaudeTranscriptSliced, parseBySource, newestTranscriptFiles, type ConversationSource } from './conversationIngest'
 import { ownDialogue } from '../shared/headlessPrompt'
 
 /** How many of the newest sessions are read looking for this computer's own. A computer runs at
@@ -35,19 +35,21 @@ export interface LiveTurn {
   ts: number
 }
 
+type Turns = Array<{ role: 'user' | 'assistant'; text: string; ts?: number }>
+
 export interface TranscriptDeps {
   /** cwd → its session JSONL paths, newest first. */
   findFiles: (cwd: string) => string[] | Promise<string[]>
   /** Read a transcript file's UTF-8 content. */
   readFile: (file: string) => Promise<string>
   /** Parse JSONL content into clean turns (ts optional — missing on older lines). */
-  parse: (content: string) => Array<{ role: 'user' | 'assistant'; text: string; ts?: number }>
+  parse: (content: string) => Turns | Promise<Turns>
 }
 
 const defaultDeps: TranscriptDeps = {
   findFiles: listSessionFiles,
   readFile: (file) => fsp.readFile(file, 'utf8'),
-  parse: parseClaudeTranscript,
+  parse: (content) => parseClaudeTranscriptSliced(content),
 }
 
 /** The turns of the newest of `files` that is this computer's own, read and parsed with `read`
@@ -55,7 +57,7 @@ const defaultDeps: TranscriptDeps = {
 async function newestOwn<T extends { role: 'user' | 'assistant'; text: string }>(
   files: string[],
   read: (file: string) => Promise<string>,
-  parse: (content: string) => T[],
+  parse: (content: string) => T[] | Promise<T[]>,
 ): Promise<T[]> {
   for (const file of files.slice(0, MAX_SESSION_CANDIDATES)) {
     let content: string
@@ -66,7 +68,7 @@ async function newestOwn<T extends { role: 'user' | 'assistant'; text: string }>
     }
     let own: T[] | null
     try {
-      own = ownDialogue(parse(content))
+      own = ownDialogue(await parse(content))
     } catch {
       return [] // malformed transcript — never crash the search or the reflex
     }

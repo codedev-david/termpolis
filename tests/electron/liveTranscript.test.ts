@@ -26,7 +26,7 @@ vi.mock('../../src/main/transcriptWatchers/claudeCodeWatcher', () => ({
   listSessionFiles: mockListSessionFiles,
 }))
 vi.mock('../../src/main/conversationIngest', () => ({
-  parseClaudeTranscript: mockParseClaudeTranscript,
+  parseClaudeTranscriptSliced: mockParseClaudeTranscript,
   parseBySource: mockParseBySource,
   newestTranscriptFiles: mockNewestTranscriptFiles,
 }))

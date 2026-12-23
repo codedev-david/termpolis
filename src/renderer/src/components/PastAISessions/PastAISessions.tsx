@@ -13,6 +13,10 @@ interface Props {
   onClose: () => void
 }
 
+/** Rows drawn at once. A person can have thousands of sessions, and drawing them all held the window for seconds on a busy computer
+ *  (2.0.0-rc.10, 2,132 sessions). The filter still searches every session. */
+export const SESSION_ROWS = 100
+
 type HandoffAgent = 'claude' | 'codex' | 'gemini'
 
 const AGENT_COMMANDS: Record<HandoffAgent, string> = {
@@ -104,11 +108,11 @@ export function PastAISessions({ open, onClose }: Props) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
+  const [rowLimit, setRowLimit] = useState(SESSION_ROWS)
   const defaultShell = useTerminalStore(s => s.defaultShell)
   const addTerminal = useTerminalStore(s => s.addTerminal)
   const setActiveTerminal = useTerminalStore(s => s.setActiveTerminal)
   const activeTerminalId = useTerminalStore(s => s.activeTerminalId)
-  const terminals = useTerminalStore(s => s.terminals)
   const [handoffMenu, setHandoffMenu] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
@@ -116,13 +120,15 @@ export function PastAISessions({ open, onClose }: Props) {
   // Inject only works when the focused tab is actually an AI agent — pasting
   // a multi-paragraph CONTEXT HANDOFF prompt into bash/PowerShell just dumps
   // a giant garbled command at the prompt. `agentCommand` is set on terminals
-  // launched as Claude / Codex / Gemini.
-  const activeIsAIShell = !!terminals?.find(t => t.id === activeTerminalId)?.agentCommand
+  // launched as Claude / Codex / Gemini. Only the answer is subscribed to: any change to any terminal
+  // makes a new `terminals`, and would redraw every row here.
+  const activeIsAIShell = useTerminalStore(s => !!s.terminals?.find(t => t.id === s.activeTerminalId)?.agentCommand)
 
   useEffect(() => {
     if (!open) return
     setLoading(true)
     setError(null)
+    setRowLimit(SESSION_ROWS)
     window.termpolis.listAISessions()
       .then(res => {
         if (res.success && res.data) setSessions(res.data)
@@ -150,15 +156,18 @@ export function PastAISessions({ open, onClose }: Props) {
     )
   }, [sessions, filter])
 
+  // Main lists them newest first (listAISessions), so the rows left out are the oldest.
+  const shown = useMemo(() => filtered.slice(0, rowLimit), [filtered, rowLimit])
+
   const grouped = useMemo(() => {
     const m = new Map<string, AISessionSummary[]>()
-    for (const s of filtered) {
+    for (const s of shown) {
       const key = s.cwd
       if (!m.has(key)) m.set(key, [])
       m.get(key)!.push(s)
     }
     return [...m.entries()].sort((a, b) => b[1][0].lastModified - a[1][0].lastModified)
-  }, [filtered])
+  }, [shown])
 
   const resume = async (session: AISessionSummary) => {
     const newId = uuidv4()
@@ -212,7 +221,7 @@ export function PastAISessions({ open, onClose }: Props) {
     }
     // Claude will start in the ACTIVE terminal's folder, not the session's, so that
     // is the folder to pre-approve.
-    const active = terminals.find(t => t.id === activeTerminalId)
+    const active = useTerminalStore.getState().terminals.find(t => t.id === activeTerminalId)
     const accountId = await launchAccountFor('claude')
     await trustFolder(active?.cwd, accountId)
     const built = await accountLaunchLine(activeTerminalId, active?.shellType ?? defaultShell, 'claude --resume ' + session.id, 'claude', accountId)
@@ -339,7 +348,7 @@ export function PastAISessions({ open, onClose }: Props) {
             type="text"
             placeholder="Filter by project, branch, or first message..."
             value={filter}
-            onChange={e => setFilter(e.target.value)}
+            onChange={e => { setFilter(e.target.value); setRowLimit(SESSION_ROWS) }}
             className="w-full bg-[#2d2d2d] border border-[#3c3c3c] rounded px-2 py-1.5 text-xs text-[#e0e0e0] focus:outline-hidden focus:border-[#0078d4]"
           />
         </div>
@@ -453,6 +462,15 @@ export function PastAISessions({ open, onClose }: Props) {
               ))}
             </div>
           ))}
+          {filtered.length > shown.length && (
+            <button
+              onClick={() => setRowLimit(n => n + SESSION_ROWS)}
+              className="w-full text-xs text-[#7ee2a3] hover:bg-[#2a2a2a] rounded px-2 py-2"
+              data-testid="past-ai-sessions-more"
+            >
+              Show {Math.min(SESSION_ROWS, filtered.length - shown.length)} more ({shown.length} of {filtered.length} shown, newest first)
+            </button>
+          )}
         </div>
 
         <div className="px-4 py-2 border-t border-[#3c3c3c] text-[10px] text-[#666] flex items-center justify-between">

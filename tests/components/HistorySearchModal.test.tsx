@@ -1,7 +1,7 @@
 import React from 'react'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { HistorySearchModal } from '../../src/renderer/src/components/HistorySearch/HistorySearchModal'
+import { HISTORY_ROWS, HistorySearchModal } from '../../src/renderer/src/components/HistorySearch/HistorySearchModal'
 
 const mockResults = [
   { terminalId: 't1', terminalName: 'Terminal 1', command: 'git status', timestamp: Date.now() },
@@ -40,6 +40,16 @@ describe('HistorySearchModal', () => {
     fireEvent.click(screen.getByText('git status'))
     expect((window as any).termpolis.clipboardWriteText).toHaveBeenCalledWith('git status')
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('a letter that matches thousands of commands draws the newest few hundred and says how many there are', async () => {
+    const many = Array.from({ length: 8685 }, (_, i) => ({ terminalId: 't1', terminalName: 'Terminal 1', command: `echo ${i}`, timestamp: Date.now() - i }))
+    ;(window as any).termpolis.searchHistory.mockResolvedValue({ success: true, data: many })
+    render(<HistorySearchModal onClose={vi.fn()} />)
+    fireEvent.change(screen.getByPlaceholderText(/search/i), { target: { value: 'e' } })
+    await waitFor(() => expect(screen.getByText('echo 0')).toBeInTheDocument(), { timeout: 2000 })
+    expect(screen.getAllByRole('button')).toHaveLength(HISTORY_ROWS)
+    expect(screen.getByText(/newest 200 of 8685 matches/)).toBeInTheDocument()
   })
 
   it('shows no results message for unmatched query', async () => {

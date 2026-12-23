@@ -6,6 +6,9 @@ interface Props {
   onClose: () => void
 }
 
+/** Matches drawn. One letter can match every command ever typed (8,685 on a real profile), and drawing them all held the window. */
+export const HISTORY_ROWS = 200
+
 export function HistorySearchModal({ onClose }: Props) {
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<HistoryEntry[]>([])
@@ -46,7 +49,7 @@ export function HistorySearchModal({ onClose }: Props) {
           {results.length === 0 && query && (
             <p className="text-center text-sm text-[#9ca3af] py-6">No results for "{query}"</p>
           )}
-          {results.map((r, i) => (
+          {results.slice(0, HISTORY_ROWS).map((r, i) => (
             <button
               key={i}
               onClick={() => handleSelect(r)}
@@ -57,6 +60,11 @@ export function HistorySearchModal({ onClose }: Props) {
               <span className="text-xs text-[#4b5563] shrink-0">{new Date(r.timestamp).toLocaleTimeString()}</span>
             </button>
           ))}
+          {results.length > HISTORY_ROWS && (
+            <p className="text-center text-xs text-[#9ca3af] py-3">
+              Showing the newest {HISTORY_ROWS} of {results.length} matches. Type more to narrow them.
+            </p>
+          )}
         </div>
         <div className="px-4 py-2 text-xs text-[#9ca3af] border-t border-[#3c3c3c]">
           Click a result to copy to clipboard • Esc to close

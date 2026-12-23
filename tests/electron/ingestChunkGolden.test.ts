@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest'
 import * as crypto from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
-import { chunkTurns, parseBySource, parseClaudeTranscript, parseCodexRollout, type ChunkOptions, type IngestTurn } from '../../src/main/conversationIngest'
+import { chunkTurns, parseBySource, parseClaudeTranscript, parseClaudeTranscriptSliced, parseCodexRollout, type ChunkOptions, type IngestTurn } from '../../src/main/conversationIngest'
 import { ownDialogue } from '../../src/shared/headlessPrompt'
 import { claudeGolden, codexGolden, delegatedGolden, geminiGolden, GEMINI_GOLDEN_PATH, prose } from './_ingestGolden'
 import { referenceChunkTurns, referenceParseClaude, referenceParseCodex } from './_ingestOracle'
@@ -201,6 +201,22 @@ describe('parseClaudeTranscript and parseCodexRollout equal the v1.54.4 parsers 
       const file = randomClaudeFile(seed)
       expect(parseClaudeTranscript(file), `seed ${seed}`).toEqual(referenceParseClaude(file))
     }
+  })
+
+  it('the sliced parser: the same turns on 300 random Claude files, CRLF and a last line end included', async () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const file = randomClaudeFile(seed)
+      const text = seed % 3 === 0 ? file.replace(/\n/g, '\r\n') : seed % 3 === 1 ? `${file}\n` : file
+      expect(await parseClaudeTranscriptSliced(text), `seed ${seed}`).toEqual(referenceParseClaude(text))
+    }
+  })
+
+  it('the sliced parser lets the event loop run during a long transcript', async () => {
+    const line = JSON.stringify({ type: 'user', timestamp: '2026-12-22T10:00:00.000Z', message: { role: 'user', content: 'x'.repeat(2_000) } })
+    let ran = 0
+    const turns = await parseClaudeTranscriptSliced(Array.from({ length: 20_000 }, () => line).join('\n'), async () => { ran++ })
+    expect(turns).toHaveLength(20_000)
+    expect(ran).toBeGreaterThan(1)
   })
 
   it('300 random Codex files', () => {

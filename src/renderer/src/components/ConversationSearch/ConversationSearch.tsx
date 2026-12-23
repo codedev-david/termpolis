@@ -61,12 +61,17 @@ export function ConversationSearch({ onClose }: Props) {
     let cancelled = false
     void (async () => {
       const out: Record<string, ConversationTurn[]> = {}
+      // Terminals in one folder share its newest session: read once, not once per terminal.
+      const reads = new Map<string, ReturnType<typeof window.termpolis.readActiveConversation>>()
       for (const conv of storeConversations) {
         const term = terminals.find(t => t.id === conv.terminalId)
         const agentType = AGENT_TYPE_BY_NAME[conv.agentName]
         if (!term?.cwd || !agentType) continue
         try {
-          const res = await window.termpolis?.readActiveConversation?.(term.cwd, agentType)
+          const key = `${agentType} ${term.cwd}`
+          const read = reads.get(key) ?? window.termpolis?.readActiveConversation?.(term.cwd, agentType)
+          if (read) reads.set(key, read)
+          const res = await read
           if (res?.success && Array.isArray(res.data) && res.data.length) {
             out[conv.terminalId] = res.data.map(t => ({
               role: t.role,

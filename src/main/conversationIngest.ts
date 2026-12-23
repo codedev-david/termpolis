@@ -142,6 +142,28 @@ export function parseClaudeTranscript(content: string): IngestTurn[] {
   return st.turns
 }
 
+/** Longest stretch of parsing before the event loop runs again, in ms. */
+const PARSE_SLICE_MS = 10
+
+/** parseClaudeTranscript for a transcript of any size on the main process: line by line, letting the event loop run between slices.
+ *  A 300 MB session parsed in one go held the whole app for most of a second, and for seconds on a busy computer. */
+export async function parseClaudeTranscriptSliced(content: string, letLoopRun: () => Promise<void> = yieldToEventLoop): Promise<IngestTurn[]> {
+  const st = newClaudeState()
+  let since = performance.now()
+  for (let from = 0; from < content.length;) {
+    const nl = content.indexOf('\n', from)
+    const end = nl < 0 ? content.length : nl
+    const obj = parseJsonLine(content.slice(from, end))
+    if (obj) claudeStep(st, obj)
+    from = end + 1
+    if (performance.now() - since >= PARSE_SLICE_MS) {
+      await letLoopRun()
+      since = performance.now()
+    }
+  }
+  return st.turns
+}
+
 // ---- OpenAI Codex CLI: ~/.codex/sessions/**/rollout-*.jsonl ----
 function joinCodexText(content: unknown): string {
   if (typeof content === 'string') return content.trim()
