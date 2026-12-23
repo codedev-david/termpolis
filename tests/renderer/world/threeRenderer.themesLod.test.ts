@@ -457,7 +457,11 @@ describe('threeRenderer quality tiers (look spec §5)', () => {
 
     r.setTier('flat')
     expect(composer.disposed).toBe(1) // its render targets freed
-    expect([gpu.bloomPasses[0].disposed, gpu.renderPasses[0].disposed, gpu.outputPasses[0].disposed]).toEqual([1, 1, 1])
+    const glow = gpu.bloomPasses[0]
+    expect([glow.renderTargetBright, ...glow.renderTargetsHorizontal, ...glow.renderTargetsVertical].map((t) => t.disposed)).toEqual([1, 1, 1, 1, 1])
+    // Its passes are kept: they hold the glow's shader programs, which the next High or Low would wait for (up to 5 s
+    // on a busy computer) were they built again.
+    expect([glow.disposed, gpu.renderPasses[0].disposed, gpu.outputPasses[0].disposed]).toEqual([0, 0, 0])
     expect(gl.pixelRatios[gl.pixelRatios.length - 1]).toBe(1)
     expect(r.motionState()).toMatchObject({ bloom: false, dust: 0 })
     const straight = gl.renders.length
@@ -467,13 +471,14 @@ describe('threeRenderer quality tiers (look spec §5)', () => {
     expect(composer.renders).toBe(composed)
 
     r.setTier('high')
-    expect(gpu.composers).toHaveLength(2) // a new composer, with the city's bloom strength
-    expect(gpu.bloomPasses[1].strength).toBe(strength)
-    expect(lastBloomSize(1)).toEqual([1600, 1200])
+    expect(gpu.composers).toHaveLength(1) // the composer kept, at the view's size and ratio, with the city's bloom strength
+    expect(glow.strength).toBe(strength)
+    expect(lastBloomSize()).toEqual([1600, 1200])
+    expect(composer.buffers[composer.buffers.length - 1]).toEqual([1600, 1200])
     expect(gl.pixelRatios[gl.pixelRatios.length - 1]).toBe(2)
     expect(r.motionState()).toMatchObject({ bloom: true, dust: 1800 })
     h.frames.step()
-    expect(gpu.composers[1].renders).toBe(1)
+    expect(composer.renders).toBe(composed + 1)
     // nothing in the scene was built again or taken away: the dust drawn is a range of the points built once
     const after = built()
     expect([...before].filter((o) => !after.has(o))).toEqual([])
@@ -485,8 +490,28 @@ describe('threeRenderer quality tiers (look spec §5)', () => {
     expect(gl.sizes.length).toBe(sizes)
     r.dispose()
     r.setTier('low')
-    expect(gpu.composers).toHaveLength(2)
+    expect(gpu.composers).toHaveLength(1)
     expect(gl.sizes.length).toBe(sizes)
+  })
+
+  it('the glow kept through Flat comes back at the ratio of the new tier, at the strength of the city, off if it was set off meanwhile; closed while Flat, it is freed', () => {
+    vi.stubGlobal('devicePixelRatio', 1)
+    const r = createThreeRenderer(h.host, { quality: 'low', reducedMotion: false })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    h.frames.step()
+    const glow = gpu.bloomPasses[0]
+    const composer = gpu.composers[0]
+    r.setTier('flat') // from Low's 0.75 to 1, which is High's here too: no ratio change tells the composer
+    glow.strength = -1 // stale: the strength is the city's, set again as the glow comes back
+    r.setBloom(false)
+    r.setTier('high')
+    expect(composer.buffers[composer.buffers.length - 1]).toEqual([800, 600])
+    expect(glow.strength).toBeGreaterThan(0)
+    expect(glow.enabled).toBe(false)
+    r.setTier('flat')
+    r.dispose()
+    expect([glow.disposed, gpu.renderPasses[0].disposed, gpu.outputPasses[0].disposed]).toEqual([1, 1, 1])
   })
 
   it('a tier change wakes a sleeping loop, and the frames after it are not counted', () => {

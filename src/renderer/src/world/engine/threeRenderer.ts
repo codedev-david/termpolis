@@ -1407,7 +1407,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   host.addEventListener('wheel', onWheel, { capture: true, passive: false })
   undo.push(() => { host.removeEventListener('wheel', onWheel, { capture: true }) })
 
-  // The composer (bloom and grade), at the tiers that draw one (TIER_LOOK): built and freed as the tier changes.
+  // The composer (bloom and grade), at the tiers that draw one (TIER_LOOK): built at the first of them, and put by at one
+  // without (restComposer).
   let composer: EffectComposer | null = null
   let renderPass: RenderPass | null = null
   let bloom: UnrealBloomPass | null = null
@@ -1416,7 +1417,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let grade: ShaderPass | null = null
   /** The bloom's strength for the city drawn (a busy city glows less): kept, so a composer built later has it. */
   let bloomStrength = EXTRAS[DEFAULT_THEME].bloom
+  /** The composer put by at a tier without one, its targets freed: null while it draws, or before it is built. */
+  let rested: { composer: EffectComposer; renderPass: RenderPass; bloom: UnrealBloomPass; outputPass: OutputPass; grade: ShaderPass } | null = null
   const buildComposer = (): void => {
+    if (rested) {
+      // The one put by, brought up to what changed meanwhile; its size, the caller's fitBuffer gives it.
+      ;({ composer, renderPass, bloom, outputPass, grade } = rested)
+      rested = null
+      composer.setPixelRatio(renderer.getPixelRatio())
+      bloom.strength = bloomStrength
+      bloom.enabled = !bloomOff
+      return
+    }
     composer = new EffectComposer(renderer)
     renderPass = new RenderPass(scene, camera)
     composer.addPass(renderPass)
@@ -1437,18 +1449,31 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     grade = new ShaderPass({ uniforms: { ...gradeUniforms(look) }, vertexShader: GRADE_VERT, fragmentShader: GRADE_FRAG })
     composer.addPass(grade)
   }
-  /** Frees the composer, its passes and their render targets (a tier without one, or the view closing). */
-  const freeComposer = (): void => {
-    bloom?.dispose()
-    outputPass?.dispose()
-    grade?.dispose()
-    renderPass?.dispose()
-    composer?.dispose()
+  /**
+   * Puts the composer by (a tier without one): its render targets, nearly all of its memory, are freed (three makes them
+   * again at their next use), and its passes are kept, for they hold the nine programs of the glow. Freed with them,
+   * the programs were built again at each return to High or Low, and the window waited for them: up to 5 s with every
+   * processor busy (the everything-at-once freeze test, Linux).
+   */
+  const restComposer = (): void => {
+    if (!composer || !renderPass || !bloom || !outputPass || !grade) return
+    composer.dispose() // its two targets, and a copy pass it never draws
+    for (const t of [bloom.renderTargetBright, ...bloom.renderTargetsHorizontal, ...bloom.renderTargetsVertical]) t.dispose()
+    rested = { composer, renderPass, bloom, outputPass, grade }
     composer = null
     renderPass = null
     outputPass = null
     grade = null
     bloom = null
+  }
+  /** Frees the composer, drawing or put by, its passes and their render targets (the view closing). */
+  const freeComposer = (): void => {
+    restComposer()
+    rested?.bloom.dispose()
+    rested?.outputPass.dispose()
+    rested?.grade.dispose()
+    rested?.renderPass.dispose()
+    rested = null
   }
   if (TIER_LOOK[look].composer) buildComposer()
   scene.add(new THREE.AmbientLight(0xffffff, 0.35))
@@ -6347,7 +6372,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const owed = timers.settle !== null
     disarm('settle')
     if (TIER_LOOK[t].composer && !composer) buildComposer()
-    else if (!TIER_LOOK[t].composer && composer) freeComposer()
+    else if (!TIER_LOOK[t].composer && composer) restComposer()
     fitStage()
     fitBuffer() // the tier's pixel ratio and budget, and the bloom's size; the next frames are not counted
     if (owed) armSettle()

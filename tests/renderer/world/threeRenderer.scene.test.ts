@@ -538,10 +538,11 @@ describe('threeRenderer Holotable stage', () => {
     let freed = 0
     grade.material.addEventListener('dispose', () => { freed++ })
     r.setTier('flat')
-    expect(freed).toBe(1) // freed with the composer
+    expect(freed).toBe(0) // kept with the composer, for its shader program
     r.setTier('high')
-    expect([gradeAt(1).uniforms.uVignette.value, gradeAt(1).uniforms.uGrain.value]).toEqual([0.5, 0.03])
+    expect([grade.uniforms.uVignette.value, grade.uniforms.uGrain.value]).toEqual([0.5, 0.03])
     r.dispose()
+    expect(freed).toBe(1)
     gpu.reset()
     const low = createThreeRenderer(host, { quality: 'low', reducedMotion: false })
     expect([gradeAt(0).uniforms.uVignette.value, gradeAt(0).uniforms.uGrain.value]).toEqual([0.5, 0])

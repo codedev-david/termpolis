@@ -264,11 +264,17 @@ export class FakeRenderPass {
   dispose(): void { this.disposed++ }
 }
 
+const fakeTarget = (): { disposed: number; dispose(): void } => ({ disposed: 0, dispose() { this.disposed++ } })
+
 export class FakeUnrealBloomPass {
   enabled = true
   disposed = 0
   /** The sizes it was given (setSize), as the real one takes them: its bright pass and mips are half of each. */
   readonly sizes: Array<[number, number]> = []
+  /** Its render targets, counting their dispose calls: freed on their own where the pass is kept. */
+  readonly renderTargetBright = fakeTarget()
+  readonly renderTargetsHorizontal = [fakeTarget(), fakeTarget()]
+  readonly renderTargetsVertical = [fakeTarget(), fakeTarget()]
   constructor(readonly resolution: THREE.Vector2, public strength: number, public radius: number, public threshold: number) {
     gpu.bloomPasses.push(this)
   }

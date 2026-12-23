@@ -204,20 +204,20 @@ describe('the renderer: coverage, holdLoops, loopState and setBloom', () => {
     r.dispose()
   })
 
-  it('draws without the bloom while set off, on a composer built later too, and with it again', () => {
+  it('draws without the bloom while set off, on a composer put by and drawn again too, and with it again', () => {
     const r = made()
     expect(gpu.bloomPasses[0].enabled).not.toBe(false)
     r.setBloom(false)
     expect(gpu.bloomPasses[0].enabled).toBe(false)
     expect(r.motionState().bloom).toBe(true) // the tier's bloom: only the frames go without it
-    // A composer built again (Flat has none): its bloom is off too.
+    // The composer put by (Flat draws none) and drawn again: its bloom is off still.
     r.setTier('flat')
     r.setTier('high')
     h.frames.step()
-    expect(gpu.bloomPasses).toHaveLength(2)
-    expect(gpu.bloomPasses[gpu.bloomPasses.length - 1].enabled).toBe(false)
+    expect(gpu.bloomPasses).toHaveLength(1)
+    expect(gpu.bloomPasses[0].enabled).toBe(false)
     r.setBloom(true)
-    expect(gpu.bloomPasses[gpu.bloomPasses.length - 1].enabled).toBe(true)
+    expect(gpu.bloomPasses[0].enabled).toBe(true)
     r.dispose()
   })
 
