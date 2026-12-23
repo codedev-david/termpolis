@@ -1,7 +1,7 @@
 // The sidebar's labelled Lumopolis entry: it opens the pane, wears a New badge until the first open, and
 // shows the one-time hint until it is dismissed or Lumopolis is opened. Both flags live in worldSettings.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { LUMOPOLIS_HINT, LUMOPOLIS_HINT_UNTYPED, LumopolisSidebarEntry } from '../../../src/renderer/src/components/World/LumopolisSidebarEntry'
 import { useTerminalStore } from '../../../src/renderer/src/store/terminalStore'
 import { LUMOPOLIS_READY_EVENT, OPEN_WORLD_EVENT, WORLD_OPENED_EVENT } from '../../../src/renderer/src/components/World/worldOpen'
@@ -37,6 +37,22 @@ describe('LumopolisSidebarEntry', () => {
     window.removeEventListener(OPEN_WORLD_EVENT, onOpen)
     expect(onOpen).toHaveBeenCalledTimes(1)
     expect((onOpen.mock.calls[0][0] as CustomEvent).detail).toBeNull()
+  })
+
+  it('has the info button Workspaces and Workflows have: it says what Lumopolis is, and does not open it', async () => {
+    await mount()
+    const onOpen = vi.fn()
+    window.addEventListener(OPEN_WORLD_EVENT, onOpen)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    for (const close of ['Got it', 'Close']) {
+      fireEvent.click(screen.getByRole('button', { name: 'What is Lumopolis?' }))
+      const dialog = screen.getByRole('dialog', { name: 'Lumopolis' })
+      expect(dialog).toHaveTextContent('Lumopolis turns any project into a 3D city you can explore')
+      fireEvent.click(within(dialog).getByRole('button', { name: close }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+    }
+    window.removeEventListener(OPEN_WORLD_EVENT, onOpen)
+    expect(onOpen).not.toHaveBeenCalled()
   })
 
   it('shows the New badge and the hint, word for word, until Lumopolis has been opened', async () => {

@@ -20,6 +20,7 @@ interface Flags { opened: boolean; dismissed: boolean }
 
 export function LumopolisSidebarEntry(): JSX.Element {
   const [flags, setFlags] = useState<Flags | null>(null)
+  const [showInfo, setShowInfo] = useState(false)
   useEffect(() => {
     let live = true
     // Through a promise, so a build without these settings (or a test's partial bridge) only shows nothing.
@@ -85,19 +86,72 @@ export function LumopolisSidebarEntry(): JSX.Element {
 
   return (
     <div className="px-1.5 py-1.5">
-      <button
-        type="button"
-        onClick={() => openLumopolis()}
-        title="Open Lumopolis on the active terminal's project (Ctrl+Shift+R)"
-        data-testid="sidebar-lumopolis-entry"
-        className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-sm text-[#d4d4d4] hover:text-white hover:bg-[#37373d]"
-      >
-        <i aria-hidden="true" className="fa-solid fa-earth-americas text-[#4fc1ff] w-4 text-center"></i>
-        <span>Lumopolis</span>
-        {isNew && (
-          <span data-testid="sidebar-lumopolis-new" className="ml-auto rounded-full bg-[#0078d4] px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-white">New</span>
-        )}
-      </button>
+      <div className="flex items-center">
+        <button
+          type="button"
+          onClick={() => openLumopolis()}
+          title="Open Lumopolis on the active terminal's project (Ctrl+Shift+R)"
+          data-testid="sidebar-lumopolis-entry"
+          className="flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 rounded text-sm text-[#d4d4d4] hover:text-white hover:bg-[#37373d]"
+        >
+          <i aria-hidden="true" className="fa-solid fa-earth-americas text-[#4fc1ff] w-4 text-center"></i>
+          <span>Lumopolis</span>
+          {isNew && (
+            <span data-testid="sidebar-lumopolis-new" className="ml-auto rounded-full bg-[#0078d4] px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-white">New</span>
+          )}
+        </button>
+        {/* As beside Workspaces and Workflows, and in line with them: px-1.5 here and pr-1.5 on the button make their px-3. */}
+        <button
+          type="button"
+          onClick={() => setShowInfo(true)}
+          title="What is Lumopolis?"
+          aria-label="What is Lumopolis?"
+          data-testid="lumopolis-info"
+          className="pl-2 pr-1.5 text-[#9ca3af] hover:text-[#22D3EE]"
+        ><i aria-hidden="true" className="fa-solid fa-circle-info text-xs"></i></button>
+      </div>
+      {showInfo && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 animate-fadeIn">
+          <div role="dialog" aria-modal="true" aria-label="Lumopolis" className="bg-[#252526] rounded-lg p-6 w-96 shadow-xl flex flex-col gap-4 border border-[#3c3c3c]">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold flex items-center gap-2">
+                <i aria-hidden="true" className="fa-solid fa-earth-americas text-[#22D3EE]"></i>
+                Lumopolis
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowInfo(false)}
+                aria-label="Close"
+                className="text-[#9ca3af] hover:text-white text-lg px-1"
+              >&times;</button>
+            </div>
+            <p className="text-sm text-[#d4d4d4] leading-relaxed">
+              Lumopolis turns any project into <strong>a 3D city you can explore</strong>: its parts are the
+              buildings, and the lines between them show how they connect. Ask a question and it answers in
+              plain words while it takes you to the parts it is talking about.
+            </p>
+            <div className="text-sm text-[#999] flex flex-col gap-2">
+              <div className="flex items-start gap-2">
+                <i aria-hidden="true" className="fa-solid fa-microphone text-[#A5D6A7] mt-0.5"></i>
+                <span><strong>Ask</strong> — type or talk. You can also turn on &quot;Hey Lumo&quot;, spoken answers and hand control in Settings.</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <i aria-hidden="true" className="fa-solid fa-pen-ruler text-[#FFE082] mt-0.5"></i>
+                <span><strong>Design</strong> — describe a new app, see it planned as a city, then have an agent build it.</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <i aria-hidden="true" className="fa-solid fa-folder-open text-[#22D3EE] mt-0.5"></i>
+                <span><strong>Open</strong> — map the active terminal&apos;s project, any folder, or a git repository.</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowInfo(false)}
+              className="self-end px-4 py-1.5 text-sm rounded bg-[#0078d4] hover:bg-[#106ebe] text-white"
+            >Got it</button>
+          </div>
+        </div>
+      )}
       {hint && (
         <div role="note" data-testid="sidebar-lumopolis-hint" className="relative mt-1 rounded border border-[#0078d4]/60 bg-[#0078d4]/10 px-2.5 py-2 pr-7 text-xs leading-snug text-[#d4d4d4]">
           {/* Points up at the entry it describes. */}
