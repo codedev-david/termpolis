@@ -143,6 +143,8 @@ export interface WorldAppOptions {
   noWebGL?: boolean
   /** Added to the profile's world settings (labelling is always off), e.g. a Quality the map is held at. */
   worldSettings?: Record<string, unknown>
+  /** Puts more into the new profile before the app starts. */
+  seed?: (userDataDir: string) => void
   /** What Electron runs instead of out/main/index.js, e.g. an app.asar packed from out/. */
   appPath?: string
   /** Added to the launch's arguments, e.g. the OF-3 capture's net-log (worldProbe.ts). */
@@ -198,6 +200,7 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
   )
   // Names from the code alone: no model is asked to describe the parts.
   fs.writeFileSync(path.join(userDataDir, 'world-settings.json'), JSON.stringify({ worldLabelling: false, ...opts.worldSettings }))
+  opts.seed?.(userDataDir)
 
   const app = await electron.launch({
     args: [

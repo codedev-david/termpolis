@@ -5,6 +5,8 @@
  * the app (2026-12-23), so this uses it for him. A fake microphone says "Hey Lumo", asks something and goes quiet, again and again; a
  * fake camera shows a hand turning, choosing and lifting the map; and meanwhile every action in ACTIONS is done.
  *
+ * The profile has months of history (e2e/helpers/monthsOfHistory.ts), which the memory takes in meanwhile.
+ *
  * One test, so all of it happens in one run of the app:
  *   1. The map opens, "Hey Lumo" listens and the hand is tracked.
  *   2. With nobody touching the mouse, the gestures move the map and a conversation starts by itself.
@@ -27,6 +29,7 @@ import path from 'path'
 import { dismissOverlays, e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/launch'
 import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar'
+import { seedMonthsOfHistory } from './helpers/monthsOfHistory'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { MODEL } from '../src/shared/brain/config'
 
@@ -253,9 +256,11 @@ async function handsOn(): Promise<void> {
 }
 
 /** Opens a panel with its shortcut, looks at it, and shuts it the same way or with Escape. `shows`: what only that panel has. */
-const panel = (keys: string, shows: () => Locator, shut = keys) => async (): Promise<void> => {
+/** `typed` goes into the panel's box: one letter matches nearly all of the history. */
+const panel = (keys: string, shows: () => Locator, shut = keys, typed = '') => async (): Promise<void> => {
   await press(keys)
   await expect(shows()).toBeVisible()
+  if (typed) await shows().fill(typed)
   await page.waitForTimeout(1_500)
   await page.keyboard.press(shut)
   await expect(shows()).toHaveCount(0)
@@ -428,8 +433,8 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   'panel: memory': panel('ControlOrMeta+Shift+M', button('Close memory panel')),
   'panel: prompts': panel('ControlOrMeta+Shift+P', heading('Prompt Templates'), 'Escape'),
   'panel: swarm': panel('ControlOrMeta+Shift+S', heading('Swarm Dashboard'), 'Escape'),
-  'panel: past conversations': panel('ControlOrMeta+Shift+I', hint('Search AI conversations...'), 'Escape'),
-  'panel: command history': panel('ControlOrMeta+Shift+H', hint(/^Search command history/), 'Escape'),
+  'panel: past conversations': panel('ControlOrMeta+Shift+I', hint('Search AI conversations...'), 'Escape', 'item'),
+  'panel: command history': panel('ControlOrMeta+Shift+H', hint(/^Search command history/), 'Escape', 'e'),
   'panel: app log': panel('ControlOrMeta+Shift+O', () => page.getByRole('dialog', { name: 'Application log' }), 'Escape'),
   'app: the sidebar': async () => { await press('ControlOrMeta+b'); await page.waitForTimeout(600); await press('ControlOrMeta+b') },
   'app: tabs and split': async () => { await press('ControlOrMeta+Shift+G'); await page.waitForTimeout(1_000); await press('ControlOrMeta+Shift+G') },
@@ -521,9 +526,13 @@ test.beforeAll(async () => {
     fs.writeFileSync(path.join(shimDir, 'claude.ps1'), `& node '${path.resolve('e2e', 'mocks', 'mock-claude.cjs')}' @args\nexit $LASTEXITCODE\n`)
   }
   if (process.platform === 'darwin') process.env.TERMPOLIS_PERF_HW = '1'
+  const home = path.join(work, 'home')
   const launched = await launchWorldApp({
+    seed: (userData) => seedMonthsOfHistory({ home, project, userData }),
     worldSettings: { worldAnswerLocal: true, worldWakeWord: true, worldSpeakAnswers: true, handControl: true, quality: 'auto' },
-    env: { ...shims, PATH: `${shimDir}${path.delimiter}${shims.PATH}`, PSExecutionPolicyPreference: 'Bypass', MOCK_CLAUDE_WORLD_ANSWER: '1', TERMPOLIS_TEST_PROJECT_CWD: project },
+    env: { ...shims, PATH: `${shimDir}${path.delimiter}${shims.PATH}`, PSExecutionPolicyPreference: 'Bypass', MOCK_CLAUDE_WORLD_ANSWER: '1', TERMPOLIS_TEST_PROJECT_CWD: project, TERMPOLIS_TEST_AGENT_HOME: home,
+      // On macOS a changed HOME also moves the login keychain.
+      ...(process.platform === 'darwin' ? {} : { HOME: home, USERPROFILE: home }) },
     extraArgs: [
       '--use-fake-device-for-media-stream',
       '--use-fake-ui-for-media-stream',
