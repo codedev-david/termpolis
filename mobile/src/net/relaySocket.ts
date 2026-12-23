@@ -86,13 +86,14 @@ const MAX_DELAY_MS = 60_000
  *  for one lost frame. */
 export const KEEPALIVE_MS = 120_000
 
-/** Limits that mean this client is the problem, and so must stop it dialing.
+/** The limit that means this client is the problem, and so must stop it dialing.
  *
  *  `idle` and `connection-bytes` are deliberately absent. An idle cut is a lost
  *  keepalive, not a fault, and never redialing after one takes remote dark until
  *  the app is force-quit. `connection-bytes` takes 256 MiB to reach, so a loop on
- *  it is self-limiting. */
-const FATAL_LIMITS: readonly QuotaLimit[] = ['frame-size', 'frame-rate']
+ *  it is self-limiting. `frame-rate` is an older relay's answer to a burst of typing,
+ *  which is over by the redial. */
+const FATAL_LIMITS: readonly QuotaLimit[] = ['frame-size']
 
 /** Doubling backoff with a one-minute ceiling and jitter over the lower half.
  *

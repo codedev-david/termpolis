@@ -1,6 +1,5 @@
 import { SELF, env, runInDurableObject } from 'cloudflare:test'
 import { describe, it, expect } from 'vitest'
-import { FRAME_BURST } from '../src/quota'
 import type { PairingRoom } from '../src/pairingRoom'
 
 function room(seed: string): string {
@@ -39,7 +38,6 @@ function stub(id: string) {
 /** What one connection is allowed, as the room persists it. */
 interface Conn {
   role: string
-  tokens: number
   spent: number
   lastSeen: number
 }
@@ -72,12 +70,10 @@ describe('hibernation', () => {
     await runInDurableObject(stub(id), (_instance: PairingRoom, state) => {
       const ws = state.getWebSockets('desktop')[0]
       const conn = ws!.deserializeAttachment() as Conn
-      // Held in an isolate field, every one of these silently resets to a full
-      // allowance each time the room wakes: a frame rate an idle-then-flood
-      // client never meets, and a 256 MiB budget that never runs out.
+      // Held in an isolate field, this silently resets to a full allowance each
+      // time the room wakes: a 256 MiB budget that never runs out.
       expect(conn.role).toBe('desktop')
       expect(conn.spent).toBe(64)
-      expect(conn.tokens).toBeLessThan(FRAME_BURST)
       expect(conn.lastSeen).toBeGreaterThan(0)
     })
   })

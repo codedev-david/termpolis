@@ -463,9 +463,9 @@ describe('RemoteClient: losing and regaining the connection', () => {
     expect(r.client.state.error).toBeNull()
   })
 
-  it('says so when the relay blocks the page for sending too fast', async () => {
+  it('says so when the relay blocks the page for a message it will not carry', async () => {
     const r = await connected()
-    r.sockets[0]?.control({ kind: 'quota-exceeded', limit: 'frame-rate' })
+    r.sockets[0]?.control({ kind: 'quota-exceeded', limit: 'frame-size' })
     expect(r.client.state.link).toBe('blocked')
     expect(r.client.state.stale).toBe(true)
     expect(r.client.state.error).toBe(BLOCKED_MESSAGE)

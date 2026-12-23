@@ -133,9 +133,12 @@ function client(
   return build(p, () => sock as never, { onRequest, onStateChange })
 }
 
+/** An older relay's cut for sending too fast. The relay has no such limit now. */
+type OldRateCut = { kind: 'quota-exceeded'; limit: 'frame-rate' }
+
 /** Push one of the relay's control frames in, encoded by the relay's own encoder. */
-function control(sock: ReturnType<typeof fakeSocket>, frame: ControlFrame): void {
-  sock.emit('message', Buffer.from(encode(frame)), false)
+function control(sock: ReturnType<typeof fakeSocket>, frame: ControlFrame | OldRateCut): void {
+  sock.emit('message', Buffer.from(encode(frame as ControlFrame)), false)
 }
 
 /** Take a seat in the room. `peer` is whether the phone is already in it. */
@@ -698,10 +701,10 @@ describe('relay client', () => {
     expect(c.state).toBe('attached')
   })
 
-  it.each(['frame-size', 'frame-rate'] as const)(
+  it.each(['frame-size'] as const)(
     'stops redialing when the relay cuts it for %s',
     (limit) => {
-      // Both mean this desktop is the problem, and reconnecting does not fix a
+      // It means this desktop is the problem, and reconnecting does not fix a
       // frame this desktop will just send again. A client that cannot tell "you
       // sent too much" from "the network broke" turns its own bug into a denial
       // of service against everyone else on the relay.
@@ -727,8 +730,8 @@ describe('relay client', () => {
     },
   )
 
-  it.each(['idle', 'connection-bytes'] as const)('redials after a %s cut', (limit) => {
-    // Neither is a fault worth latching. An idle cut means a keepalive was lost,
+  it.each(['idle', 'connection-bytes', 'frame-rate'] as const)('redials after a %s cut', (limit) => {
+    // None is a fault worth latching: a burst of typing is over by the redial. An idle cut means a keepalive was lost,
     // and never redialing after one takes remote dark until the app restarts.
     // `connection-bytes` takes 256 MiB to reach, so a loop on it is self-limiting
     // -- worth reporting, not worth stranding a heavy user for.
