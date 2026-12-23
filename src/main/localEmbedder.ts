@@ -44,6 +44,10 @@ export type EmbedBackend = (texts: string[]) => Promise<number[][]>
 export interface EmbedOptions {
   /** Prefix with the bge query instruction. True for search queries, false for stored passages. */
   isQuery?: boolean
+  /** Many texts from Electron's main thread: embedded on the worker or not at all (null slots), each text with the background
+   *  bound. In process they would hold every window, terminal and click for as long as they take: 73 s for a 708-part map
+   *  (2.0.0-rc.10: "Not Responding" on opening Lumopolis). */
+  workerOnly?: boolean
 }
 
 // Minimal shape of the onnxruntime-web runtime API we use (runtime-only dep,
@@ -458,7 +462,7 @@ export async function embedBatch(texts: string[], opts?: EmbedOptions): Promise<
   // A blank text is never sent to the worker: it answers null for one, which would read as a crash. Its slot is null, as
   // the worker and embedText give a blank, and the rest of the batch still goes to the worker (RESP fix-2 R2-2). A batch of
   // blanks only stays here, as before.
-  const background = inBackgroundEmbeds()
+  const background = opts?.workerOnly === true || inBackgroundEmbeds()
   const isBlank = (p: unknown): boolean => typeof p !== 'string' || !p.trim()
   const worker = !prepared.every(isBlank) && (!workerBackgroundOnly || background) ? await ensureWorker() : null
   if (worker) {
@@ -474,6 +478,7 @@ export async function embedBatch(texts: string[], opts?: EmbedOptions): Promise<
     }
     if (ok) { noteWorkerStatus(true); return out }
   }
+  if (opts?.workerOnly) return texts.map(() => null)
   noteWorkerStatus(false)
   const be = await getBackend()
   if (!be) return texts.map(() => null)

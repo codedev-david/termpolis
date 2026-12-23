@@ -1420,7 +1420,7 @@ ipcMain.handle('terminal:shell-alone', async (_, { id }: { id?: unknown } = {}) 
 registerConsoleListTestIpc(ipcMain, process.env)
 
 // HOLD-C R8 H8-7 (e): a Windows launch waits on this before it types its agent, so the console was read with the shell alone at the
-// prompt the agent's line lands at, the baseline its announce is weighed against. It reads what main already holds; it asks the OS nothing.
+// prompt the agent's line lands at, the baseline its announce is weighed against, or typing is safe without one (typeAnyway).
 // A failed wait is no reading: 'timeout', on which the launch types nothing.
 ipcMain.handle('terminal:baseline-ready', async (_, { id }: { id?: unknown } = {}) => {
   if (typeof id !== 'string' || !id) return err('Invalid terminal id')
@@ -3345,7 +3345,7 @@ const localAsker = createLocalAsker({
   client: worldClient,
   enabled: () => worldSettings.get().worldAnswerLocal,
   brain: brainClient,
-  smart: createSmartScorer((texts, opts) => embedBatch(texts, opts)),
+  smart: createSmartScorer((texts, opts) => embedBatch(texts, { ...opts, workerOnly: true })),
   counters: brainCounters,
   summarize: summarizeAsk,
   citedLabels,
@@ -3424,7 +3424,7 @@ registerWorldExportIpc(ipcMain, {
   userDataDir: worldUserData,
   assets: () => resolveExportAssets({ resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
   pageAi: () => resolvePageAiAssets({ resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
-  embed: (texts) => embedBatch(texts),
+  embed: (texts) => embedBatch(texts, { workerOnly: true }),
   fs: fsPromises,
   send: (channel, payload) => {
     const win = mainWindow

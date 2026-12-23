@@ -30,7 +30,10 @@ export function createSmartScorer(embed: EmbedFn): SmartScorer {
       (rows) => (rows.length === texts.length && rows.every((r): r is number[] => Array.isArray(r)) ? rows : null),
       () => null,
     )
-    cached = { key, vectors }
+    const entry = { key, vectors }
+    cached = entry
+    // A failed try is not kept: the worker may be back by the next question.
+    void vectors.then((v) => { if (v === null && cached === entry) cached = null })
     return vectors
   }
 

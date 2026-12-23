@@ -82,7 +82,7 @@ async function buildSeeds(dir: string): Promise<LabeledVec[] | null> {
     const items = parseItems(cached.items)
     if (items.length === flat.length) return items
   }
-  const vecs = await embedBatch(flat.map((s) => s.text))
+  const vecs = await embedBatch(flat.map((s) => s.text), { workerOnly: true })
   const items: LabeledVec[] = []
   for (let i = 0; i < flat.length; i++) {
     const v = unit(vecs[i])

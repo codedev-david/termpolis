@@ -341,6 +341,32 @@ describe('bucketByTokens (BB12)', () => {
 describe('worker-backed embedding orchestration (BB11)', () => {
   afterEach(() => setWorkerSpawner(null))
 
+  // 2.0.0-rc.10: opening Lumopolis embedded a 708-part map in one call; its one 10 s bound passed, and the whole map was then
+  // embedded on Electron's main thread (73 s of "Not Responding", measured).
+  it('workerOnly: a batch longer than the 10 s bound stays on the worker, each text with its own bound', async () => {
+    vi.useFakeTimers()
+    try {
+      const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [9]))
+      _setBackendForTests(inProcess)
+      setWorkerSpawner(() => ({ embed: (t) => new Promise((r) => setTimeout(() => r([t.length]), 4_000)) }))
+      const p = embedBatch(['a', 'bb', 'ccc', 'dddd'], { workerOnly: true })
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(await p).toEqual([[1], [2], [3], [4]])
+      expect(inProcess).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each([
+    ['no worker', null],
+    ['a worker that fails', () => ({ embed: async () => null })],
+  ])('workerOnly: %s gives nulls, never an in-process embed', async (_what, spawner) => {
+    const inProcess = vi.fn(async (texts: string[]) => texts.map(() => [9]))
+    _setBackendForTests(inProcess)
+    setWorkerSpawner(spawner)
+    expect(await embedBatch(['a', 'b'], { workerOnly: true })).toEqual([null, null])
+    expect(inProcess).not.toHaveBeenCalled()
+  })
+
   it('uses the injected worker when a spawner is set and it succeeds', async () => {
     const workerEmbed = vi.fn(async (text: string) => [text.length, 0, 0])
     setWorkerSpawner(() => ({ embed: workerEmbed }))

@@ -27,6 +27,13 @@ describe('smart scores', () => {
     await s.scores('k2', ['a'], 'q', 1000)
     expect(calls.filter((c) => !c.isQuery)).toHaveLength(2)
   })
+  it('tries a world again after its vectors failed', async () => {
+    let up = false
+    const s = createSmartScorer(async (t) => t.map(() => (up ? [1, 0] : null)))
+    expect(await s.scores('k', ['a'], 'q', 100)).toBeUndefined()
+    up = true
+    expect(await s.scores('k', ['a'], 'q', 100)).toEqual([1])
+  })
   it('gives nothing when the vectors are not ready in time', async () => {
     vi.useFakeTimers()
     const s = createSmartScorer(() => new Promise(() => undefined))
