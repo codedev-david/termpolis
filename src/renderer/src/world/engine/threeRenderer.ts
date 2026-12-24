@@ -2870,8 +2870,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function draw(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void {
     const open = framingOpen()
+    const awaited = stage
     movePose(() => drawWorld(model, text, allEdgeLabels))
     if (open) rig.reissue()
+    // A build not ready yet that this draw took (a theme change over a world built again as it is): whoever waits for
+    // it is never told, so it is begun again. One the draw was asked for is freed by its owner (prepare(null)).
+    if (awaited !== null && !awaited.done && stage === null) startStage(awaited.model, awaited.text, awaited.all, awaited.ready)
   }
   /** Whether a framing's shot is still to come: its search under way, or its flight not landed (draw, setExploded). */
   function framingOpen(): boolean {

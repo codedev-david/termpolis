@@ -1390,3 +1390,24 @@ describe('a tier changed while a world is built', () => {
     }
   })
 })
+
+describe('a build of the very world shown', () => {
+  it.each([
+    ['a theme change', (r: ThreeRenderer) => { r.setTheme('blueprint', BLUEPRINT) }],
+    ['a draw of the world shown', (r: ThreeRenderer) => { r.draw(first(), smallText(), false) }],
+  ])('%s that redraws it leaves whoever waits for the build a build, said ready once', (_what, redraw) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const r = made()
+      const ready = vi.fn()
+      r.prepare({ model: first(), text: smallText(), allEdgeLabels: false }, ready)
+      redraw(r)
+      expect(ready).not.toHaveBeenCalled()
+      tasks(() => ready.mock.calls.length > 0)
+      expect(ready).toHaveBeenCalledTimes(1)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

@@ -37,6 +37,12 @@ export const OLD_BROWSER = 'This browser is too old to open this Lumopolis page.
 /** Resolves after the next frame has painted: rAF runs before the paint, the timeout after it. */
 const afterPaint = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
 
+/** Resolves once the city is on the page: built, a slice at a time, then painted (the 2D map: after the next frame). */
+async function cityPainted(viewer: WorldViewer | null): Promise<void> {
+  while (viewer?.loading?.()) await afterPaint()
+  await afterPaint()
+}
+
 const domReady = (): Promise<void> => new Promise((resolve) => {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => resolve(), { once: true })
   else resolve()
@@ -130,7 +136,7 @@ async function boot(): Promise<AskState> {
     viewer = mountViewer(page, doc, meta)
     // Smart Ask only on a page that carries the model (and the vectors it ranks), and only after the city has painted.
     smart = vectors && document.getElementById('model')
-      ? afterPaint().then(() => {
+      ? cityPainted(viewer).then(() => {
         if (failed) throw new Error('the page did not start')
         return startSmartAsk(readBlock)
       })
@@ -139,7 +145,7 @@ async function boot(): Promise<AskState> {
     // only after the city has painted and smart Ask has settled: its weights never hold the first view up.
     const brain = (globalThis as { TermpolisBrain?: Brain }).TermpolisBrain
     if (brain && document.getElementById('brain')) {
-      ai = startPageAi({ load: readBlockSliced, brain, after: afterPaint().then(() => smart ?? undefined).then(() => undefined, () => undefined) })
+      ai = startPageAi({ load: readBlockSliced, brain, after: cityPainted(viewer).then(() => smart ?? undefined).then(() => undefined, () => undefined) })
       Object.defineProperty(window, '__worldExportAi', { value: Object.freeze({ ready: ai.ready, state: ai.state, stats: ai.stats }), configurable: true })
     }
     const box = mountAskBox(page.askHost, { entries, bm25: buildBm25(entries.map((e) => e.text)), vectors, smart, onPick: page.pick, ai })

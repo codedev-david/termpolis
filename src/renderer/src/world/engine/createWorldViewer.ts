@@ -851,10 +851,12 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let regroupWaiting: WorldDoc | null = null
   /** A regrouped world being built off the scene (loadRegrouped): drawn when the renderer says it is ready. */
   let staging: WorldDoc | null = null
+  /** A world given to load(): `follow` when a regrouped one is in it, so the selection goes where its files went. */
+  type Given = { d: WorldDoc; o: WorldLoadOptions; follow?: boolean }
   /** Any other world being built off the scene (build), `opens` when the view is empty until it is drawn. */
-  let making: { d: WorldDoc; o: WorldLoadOptions; opens: boolean } | null = null
+  let making: (Given & { opens: boolean }) | null = null
   /** The newest world of the project that came while `making` was built: loaded once that one is drawn. */
-  let next: { d: WorldDoc; o: WorldLoadOptions } | null = null
+  let next: Given | null = null
   // Chromium reports a click's (and a double-click's) clientX/clientY as whole pixels, cut down,
   // while the pointer events around it carry the true fractional point. A click near a building's
   // edge was picked up to a pixel left of and above where the press landed and missed it (the e2e
@@ -1072,7 +1074,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     const latest = next ?? making
     making = null
     next = null
-    if (latest) show(latest.d, latest.o)
+    if (latest) show(latest)
     else redraw()
     graphics(state)
   }
@@ -1332,12 +1334,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       else drawRegrouped(d)
     })
   }
-  /**
-   * Draws a regrouped world in place (load's `regrouped`, ls11): see WorldLoadOptions. The camera is never touched: no
-   * overview, no frameOn, no flight stopped.
-   */
-  function drawRegrouped(d: WorldDoc): void {
-    const before = doc as WorldDoc
+  /** The selection and the open building go where their files went in `d`, a regroup of `before`; none left ends each. */
+  function follow(before: WorldDoc, d: WorldDoc): void {
     doc = d
     if (selection !== null && !kindMatches(selection.id, selection.kind)) {
       const to = regroupFollow(before, d, selection.id, selection.kind)
@@ -1345,6 +1343,13 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       emitSelect()
     }
     if (exploded !== null && !d.buildings.some((b) => b.id === exploded)) exploded = regroupFollow(before, d, exploded, 'building')
+  }
+  /**
+   * Draws a regrouped world in place (load's `regrouped`, ls11): see WorldLoadOptions. The camera is never touched: no
+   * overview, no frameOn, no flight stopped.
+   */
+  function drawRegrouped(d: WorldDoc): void {
+    follow(doc as WorldDoc, d)
     // The open card is drawn again from the regrouped world (its files changed); a selection with none left closes it.
     renderCard(selection ? cardFor(selection) : null)
     if (!selection) baseFocus = null
@@ -1385,16 +1390,16 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       r3?.setPaused(paused)
     }
     try {
-      show(m.d, m.o)
+      show(m)
       r3?.prepare?.(null) // a build the draw did not take is freed (no renderer: the draw gave the 3D map up)
+      const w = next
+      next = null
+      if (w) load(w.d, w.o, w.follow)
     } catch (e) {
       // No caller to tell: the 2D map shows the world the 3D map could not draw.
       console.error('[lumopolis] the 3D map could not draw this world', e)
       dropToFlat()
     }
-    const w = next
-    next = null
-    if (w) load(w.d, w.o)
   }
   /** The newest world given to load() is needed now: what is left of its build is done at once, and it is drawn. */
   function landNow(): void {
@@ -1405,14 +1410,17 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     if (making?.opens) land()
   }
   /** `d` in place of `w`, which waited and is never drawn: changed since what `w` changed from, and quiet if both are. */
-  function instead(w: { d: WorldDoc; o: WorldLoadOptions }, d: WorldDoc, o: WorldLoadOptions): { d: WorldDoc; o: WorldLoadOptions } {
+  function instead(w: Given, d: WorldDoc, o: WorldLoadOptions): Given {
     const animateFrom = w.o.animateFrom ?? o.animateFrom
     const quiet = [w.o, o].every((x) => x.regrouped === true || x.statusOnly === true)
     const regrouped = w.o.regrouped === true || o.regrouped === true
-    return { d, o: { ...(animateFrom ? { animateFrom } : {}), ...(quiet ? (regrouped ? { regrouped: true as const } : { statusOnly: true as const }) : {}) } }
+    return {
+      d, follow: regrouped || w.follow,
+      o: { ...(animateFrom ? { animateFrom } : {}), ...(quiet ? (regrouped ? { regrouped: true as const } : { statusOnly: true as const }) : {}) },
+    }
   }
 
-  function load(d: WorldDoc, loadOpts: WorldLoadOptions = {}): void {
+  function load(d: WorldDoc, loadOpts: WorldLoadOptions = {}, followed = false): void {
     if (disposed) return
     if (making) {
       // Worlds that come one after another wait their turn, the newest only: each replacing the last, none would show.
@@ -1444,7 +1452,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (selection) renderCard(cardFor(selection))
       return
     }
-    if (!r3 || typeof r3.prepare !== 'function') { show(d, loadOpts); return }
+    if (!r3 || typeof r3.prepare !== 'function') { show({ d, o: loadOpts }); return }
     const opens = doc === null || doc.projectKey !== d.projectKey
     if (opens) {
       if (doc !== null) {
@@ -1456,11 +1464,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       for (const el of mapLayers) el.style.visibility = 'hidden'
       r3.setPaused(true) // no frame of an empty map
     }
-    making = { d, o: loadOpts, opens }
+    making = { d, o: loadOpts, opens, follow: followed }
     build()
   }
   /** Shows `d` in place of the world held (load): drawn from its build when there is one. */
-  function show(d: WorldDoc, loadOpts: WorldLoadOptions): void {
+  function show({ d, o: loadOpts, follow: followed }: Given): void {
     // What plays stops (cancelActions, less the flight: whether it stops waits on the view kept, below).
     const played = queue.busy()
     queue.cancel()
@@ -1477,14 +1485,17 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     // building closes, and the camera flies to the kept selection at its new spot, or to the overview.
     const same = doc !== null && doc.projectKey === d.projectKey
     const relaid = same && relaidSince(doc as WorldDoc, d)
+    const had = selection !== null
+    if (same && followed) follow(doc as WorldDoc, d)
     doc = d
     revealProposal = undefined
     fogged.clear()
     if (!same || relaid || (exploded !== null && !d.buildings.some((b) => b.id === exploded))) exploded = null
     const kept = same && selection !== null && kindMatches(selection.id, selection.kind) ? selection : null
-    const dropped = selection !== null && kept === null
+    const dropped = had && kept === null
+    const said = selection === null // follow told of it
     selection = kept
-    if (dropped) emitSelect()
+    if (dropped && !said) emitSelect()
     // A flight to the kept selection flies on: the redraw asks its framing again in the newer world (draw, LR13-4), so
     // the camera lands on it there; after a Re-layout the frame below re-aims it at the selection's new spot. Stopped
     // here, before the redraw, it left the camera where the world arrived, part of the way (OF-27). A play's flight and
@@ -1510,7 +1521,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   }
 
   return {
-    load,
+    load: (d, o) => load(d, o),
     loading: () => making !== null,
     setLayers(l) {
       if (disposed) return

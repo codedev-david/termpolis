@@ -216,6 +216,17 @@ describe('boot', () => {
     expect(await ask('anything')).toHaveLength(Math.min(5, askEntries(minimal()).length))
   })
 
+  it('starts smart Ask only once the city is built and drawn, not at the first frame of the page', async () => {
+    writePage({ smart: true })
+    let building = true
+    createWorldViewer.mockImplementation(() => ({ ...fakeViewer(), loading: () => building }))
+    await boot()
+    await new Promise((r) => setTimeout(r, 120))
+    expect(startSmartAsk).not.toHaveBeenCalled()
+    building = false
+    await vi.waitFor(() => { expect(startSmartAsk).toHaveBeenCalledTimes(1) })
+  })
+
   it('never starts smart Ask on a page without the model block', async () => {
     writePage({ smart: true, skip: ['model'] })
     await boot()

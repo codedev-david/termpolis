@@ -442,6 +442,48 @@ describe('a newer world is built off the scene too', () => {
     expect(r.animateChanges).toHaveBeenCalledTimes(moves ? 1 : 0)
   })
 
+  it('a regroup that replaces an edit still waiting is followed: the selection goes where its files went, its card open', () => {
+    const a = before()
+    const { viewer, r, cards, aim, at, open } = setup(a)
+    aim({ kind: 'node', id: 'b2' })
+    at('dblclick') // opens b2 floor by floor and selects it
+    expect(viewer.getSelection()).toEqual(['b2'])
+    const picked = vi.fn()
+    viewer.on('select', picked)
+    const [b, c] = [grown(a), grown(a, 'c9')]
+    viewer.load(b, { animateFrom: a })
+    viewer.load(c, { animateFrom: b })
+    viewer.load(regrouped(c), { animateFrom: c, regrouped: true })
+    open()
+    expect(viewer.getSelection()).toEqual(['b2'])
+    open()
+    expect(viewer.getSelection()).toEqual(['b5'])
+    expect(picked).toHaveBeenCalledTimes(1)
+    expect(cards[cards.length - 1]).not.toBeNull()
+    expect(r.setExploded).toHaveBeenLastCalledWith('b5')
+  })
+
+  it('and one whose files are all gone closes its card, said once', () => {
+    const a = before()
+    const { viewer, cards, open } = setup(a)
+    void viewer.apply({ type: 'openCard', id: 'b2' })
+    const picked = vi.fn()
+    viewer.on('select', picked)
+    const [b, c] = [grown(a), grown(a, 'c9')]
+    viewer.load(b, { animateFrom: a })
+    viewer.load(c, { animateFrom: b })
+    const d = regrouped(c)
+    d.buildings = d.buildings.filter((x) => x.id !== 'b5')
+    d.buildings.find((x) => x.id === 'b1')!.members = ['a.ts', 'b.ts', 'c.ts']
+    d.edges = d.edges.filter((e) => e.from !== 'b5' && e.to !== 'b5')
+    viewer.load(d, { animateFrom: c, regrouped: true })
+    open()
+    open()
+    expect(viewer.getSelection()).toEqual([])
+    expect(picked).toHaveBeenCalledTimes(1)
+    expect(cards[cards.length - 1]).toBeNull()
+  })
+
   it('new test statuses that come one after another behind an edit are restyled in place, the newest only', () => {
     const a = before()
     const { viewer, r, open } = setup(a)
