@@ -579,7 +579,7 @@ describe('threeRenderer quality tiers (look spec §5)', () => {
 })
 
 describe('a renderer that can compile ahead: the first frame, a new world, and a tier change that turns the glow on or off', () => {
-  interface Prog { type: string; name: string; cacheKey: string; isReady(): boolean }
+  interface Prog { type: string; name: string; cacheKey: string; isReady(): boolean; getUniforms(): unknown }
   /** Whether the programs asked about now are built (one found built stays so). */
   let linked = false
   /** compile as three has it: a program for each scene at each target, listed at once and ready when `linked` says. */
@@ -601,7 +601,7 @@ describe('a renderer that can compile ahead: the first frame, a new world, and a
       const cacheKey = `${String(target)} ${extra}`
       if (!list.some((p) => p.cacheKey === cacheKey)) {
         let ready = false
-        list.push({ type: 'x', name: '', cacheKey, isReady: () => (ready ||= linked) })
+        list.push({ type: 'x', name: '', cacheKey, isReady: () => (ready ||= linked), getUniforms: () => ({}) })
       }
     }
     try {
@@ -917,6 +917,139 @@ describe('a renderer that can compile ahead: the first frame, a new world, and a
       expect(r.perf().tier).toBe('high')
       for (let i = 0; i < 30; i++) look()
       expect(r.perf().tier).toBe('flat')
+      r.dispose()
+    })
+  })
+
+  /** `n` programs just built, the first use of each `ms` long (three asks the GPU process about it, and waits); how many were used. */
+  const unused = (n: number, ms: number): (() => number) => {
+    let used = 0
+    for (let i = 0; i < n; i++) {
+      let known = false
+      const p: Prog = { type: 'x', name: '', cacheKey: `unused ${i}`, isReady: () => true, getUniforms: () => { if (!known) { known = true; used++; h.frames.advance(ms) } } }
+      ;(gpu.renderers[0].info.programs as unknown as Prog[]).push(p)
+    }
+    return () => used
+  }
+
+  it('the first use of each program comes before the change lands, a few at a time, never all of them in one go', () => {
+    compiles(({ link }) => {
+      const r = shown('flat')
+      r.setTier('high')
+      const used = unused(20, 100)
+      link(true)
+      let longest = 0
+      for (let i = 0; i < 200 && r.perf().tier === 'flat'; i++) {
+        const from = performance.now()
+        vi.advanceTimersToNextTimer()
+        longest = Math.max(longest, performance.now() - from)
+      }
+      expect(r.perf().tier).toBe('high')
+      expect(used(), 'none left for the frame that lands').toBe(20)
+      expect(longest, 'the window held by one at a time').toBeLessThan(200)
+      r.dispose()
+    })
+  })
+
+  it('no frame is drawn while the programs are used the first time: each would wait for it; the map draws on once it lands', () => {
+    compiles(({ link }) => {
+      const r = shown('flat')
+      r.setTier('high')
+      unused(20, 100)
+      link(true)
+      vi.advanceTimersToNextTimer()
+      const drawn = r.drawnCounts().presented
+      r.setHovered('b1')
+      h.frames.step()
+      expect([r.perf().tier, r.drawnCounts().presented]).toEqual(['flat', drawn])
+      vi.advanceTimersByTime(1_000)
+      expect(r.perf().tier).toBe('high')
+      h.frames.step()
+      expect(r.drawnCounts().presented).toBeGreaterThan(drawn)
+      r.dispose()
+    })
+  })
+
+  it('a new world drawn while the programs are used the first time: the map draws on while its own are built', () => {
+    compiles(({ link, more }) => {
+      const r = shown('flat')
+      r.setTier('high')
+      const used = unused(2, 100)
+      link(true)
+      vi.advanceTimersToNextTimer()
+      link(false)
+      more()
+      r.setHovered('b1')
+      h.frames.step()
+      const drawn = r.drawnCounts().presented
+      vi.advanceTimersByTime(1_000)
+      expect([used(), r.perf().tier]).toEqual([2, 'flat'])
+      h.frames.step()
+      expect(r.drawnCounts().presented).toBe(drawn + 1)
+      link(true)
+      vi.advanceTimersByTime(1_000)
+      expect(r.perf().tier).toBe('high')
+      r.dispose()
+    })
+  })
+
+  it('changed back while the programs are used the first time, the map draws on', () => {
+    compiles(({ link }) => {
+      const r = shown('flat')
+      r.setTier('high')
+      unused(20, 100)
+      link(true)
+      vi.advanceTimersToNextTimer()
+      const drawn = r.drawnCounts().presented
+      h.frames.step()
+      r.setTier('flat')
+      h.frames.step()
+      expect([r.perf().tier, r.drawnCounts().presented]).toEqual(['flat', drawn + 1])
+      r.dispose()
+    })
+  })
+
+  it('drawn in software, the programs are used only once the last frame is off the GPU', () => {
+    gpu.gpuName = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)'
+    gpu.fences.on = true
+    gpu.fences.signalAfter = null
+    compiles(({ link }) => {
+      const r = shown('flat')
+      r.setTier('high')
+      const used = unused(3, 1)
+      link(true)
+      vi.advanceTimersByTime(500)
+      expect([used(), r.perf().tier]).toEqual([0, 'flat'])
+      gpu.fences.signalAfter = 0
+      vi.advanceTimersByTime(500)
+      expect([used(), r.perf().tier]).toEqual([3, 'high'])
+      r.dispose()
+    })
+  })
+
+  it('what only the tier asked for shows is compiled with the rest, and stays hidden until it lands', () => {
+    compiles(({ link }) => {
+      const proto = FakeWebGLRenderer.prototype as unknown as { compile(s: THREE.Object3D, c: THREE.Camera): void }
+      const own = proto.compile
+      const seen = new Set<string>()
+      proto.compile = function (s, c) {
+        s.traverse((o) => { seen.add((o.userData.stage as string | undefined) ?? o.name) })
+        own.call(this, s, c)
+      }
+      const r = shown('flat')
+      const parts = (): string[] => {
+        const on: string[] = []
+        sceneOf().traverseVisible((o) => { on.push((o.userData.stage as string | undefined) ?? o.name) })
+        return ['beams', 'shafts', 'holo-dust'].filter((n) => on.includes(n))
+      }
+      expect(parts()).toEqual([])
+      expect(seen.has('beams'), 'nothing more is built for the tier drawn').toBe(false)
+      r.setTier('high')
+      expect(['beams', 'shafts', 'holo-dust'].filter((n) => seen.has(n))).toEqual(['beams', 'shafts', 'holo-dust'])
+      expect(parts()).toEqual([])
+      link(true)
+      vi.advanceTimersByTime(1_000)
+      expect(parts()).toEqual(['beams', 'shafts', 'holo-dust'])
       r.dispose()
     })
   })

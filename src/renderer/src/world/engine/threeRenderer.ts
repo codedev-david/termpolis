@@ -759,7 +759,9 @@ const PROGRAMS_WAIT_MS = 3000
 /** The longest a tier change waits for its programs: the map draws on meanwhile, but a computer that needs a lesser tier gets it. */
 const TIER_WAIT_MS = 10_000
 /** A shader program three holds (renderer.info.programs). */
-interface HeldProgram { type: string; name: string; cacheKey: string; isReady(): boolean }
+interface HeldProgram { type: string; name: string; cacheKey: string; isReady(): boolean; getUniforms(): unknown }
+/** The longest a tier change uses programs the first time in one go (the one under way is finished). */
+const FIRST_USE_SLICE_MS = 10
 /** A held program's name in a perf window: its material's type, the head of three's key, a ShaderMaterial's look key, the material's name. */
 function programName(p: HeldProgram): string {
   const key = p.cacheKey.split(',')
@@ -1481,6 +1483,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The tier asked for while its programs are built (setTier), and the timer that looks whether they are. */
   let nextTier: TierName | null = null
   let nextTimer: ReturnType<typeof setTimeout> | undefined
+  /** Its programs are built and now used the first time: no frame is drawn, as each use would wait for it. */
+  let usingFirst = false
   /** The next frame may use programs not built yet: the first one, and the first of a world drawn (programsBuilt). */
   let programsDue = true
   let programsTimer: ReturnType<typeof setTimeout> | undefined
@@ -5900,7 +5904,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         return
       }
     }
-    if (programsDue && !programsBuilt()) return
+    if (usingFirst || (programsDue && !programsBuilt())) return
     if (fitOwed) {
       fitBuffer()
       if (disposed) return // a buffer that cannot be had may give the 3D map up (onBufferShrunk)
@@ -6410,6 +6414,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       try { renderer.compile(o, c) } finally { delete (o as { traverse?: unknown }).traverse }
     }
     try {
+      holo.fit(stageMarks(NO_TABLE, palette, t), t, null) // the shafts, beams and dust show at some tiers only
       if (TIER_LOOK[t].composer) {
         if (!composer) buildComposer()
         renderer.render = ask
@@ -6422,6 +6427,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       renderer.render = draw
       renderer.setRenderTarget(own)
       if (TIER_LOOK[t].composer && !TIER_LOOK[look].composer) restComposer() // until it lands
+      fitStage()
     }
   }
   /** Whether programs are built in the background here, so that a frame can wait for them (programsBuilt). */
@@ -6463,30 +6469,57 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * frame that uses a program not built yet waits for it: 23 at once held the window 6.6 s on a busy computer (the
    * everything-at-once freeze test, Linux). So the map draws on as it was while they are built, and changes when they
    * all are, or after TIER_WAIT_MS. At once when there is no picture to keep, or nothing to wait for.
+   *
+   * Built is not all: three asks the GPU process about each program as it is first used, and waits for the answers.
+   * Those of 21 programs in the one frame that landed held the window 5.1 s there. So each is used here first, with
+   * the GPU at rest and the window let go in between.
    */
   function setTier(t: TierName): boolean {
     // Asked for already, unless it waits for a picture that is gone: then it lands now.
     if (disposed || (t === (nextTier ?? look) && (pictured || nextTier === null))) return false
     clearTimeout(nextTimer)
     nextTier = null
+    usingFirst = false
     if (t === look) {
       newWindow()
+      wake() // held by the first uses, the loop sleeps
       return true
     }
     if (t === 'flat') endArrival() // Flat draws no arrival (look spec §3.8)
     const ahead = typeof (renderer as { compile?: unknown }).compile === 'function' && pictured && !renderer.getContext().isContextLost()
     if (!ahead || TIER_LOOK[t].composer === TIER_LOOK[look].composer) return landTier(t)
     const built = (): boolean => programsHeld().every((p) => p.isReady())
+    /** Uses programs the first time (one used before costs nothing) for a slice, once the last frame is off the GPU: true when none is left. */
+    const used = (): boolean => {
+      usingFirst = true
+      const gl = fences()
+      if (fence && gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED) return false
+      const from = performance.now()
+      return programsHeld().every((p) => {
+        p.getUniforms()
+        return performance.now() - from < FIRST_USE_SLICE_MS
+      })
+    }
+    const ready = (): boolean => built() && used()
     const until = performance.now() + TIER_WAIT_MS
     const check = (): void => {
       try {
-        // Asked again once built: a world drawn meanwhile may need more.
-        if (built()) warm(t)
-        if (!built() && performance.now() < until) {
-          nextTimer = setTimeout(check, TIER_POLL_MS)
+        // Asked again once ready: a world drawn meanwhile may need more.
+        let done = ready()
+        if (done) {
+          warm(t)
+          done = ready()
+        }
+        if (!done && performance.now() < until) {
+          if (usingFirst && !built()) { // more to build: the map draws on meanwhile
+            usingFirst = false
+            wake()
+          }
+          nextTimer = setTimeout(check, usingFirst ? 0 : TIER_POLL_MS)
           return
         }
       } catch { /* a compile that fails leaves the cost to the first frame, as before */ }
+      usingFirst = false
       nextTier = null
       named('setTier', () => landTier(t))
       opts.onTierLanded?.()
