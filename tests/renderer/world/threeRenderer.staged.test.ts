@@ -1,7 +1,6 @@
 // threeRenderer.prepare (DRAG-RESID, option C, the lead's rulings of 20:08:14Z and 20:09:18Z): a regrouped world is
 // built off the scene, a slice at a time, each slice within its budget (counted here in units, never in wall-clock
-// time), while the old world stays drawn and picked. Its shaders are compiled before it is ready (compileAsync, or a
-// timed compile where there is none). The draw() that follows swaps the built world in whole, at the old world's place
+// time), while the old world stays drawn and picked. Its shaders are compiled before it is ready. The draw() that follows swaps the built world in whole, at the old world's place
 // in the scene, its labels with it, and frees the old one. A newer prepare, prepare(null), a theme change and dispose
 // each drop a build under way. A draw with nothing built runs the same build and swap back to back: the scene is the
 // same either way.
@@ -56,6 +55,33 @@ function made(over: StageOpts = {}): ThreeRenderer {
   r.draw(first(), smallText(), false)
   h.frames.step()
   return r
+}
+/**
+ * compile and properties as three.js's: each compile answers its materials (`asked` of them so far), whose program is
+ * linked once the test says so of all asked for so far (link), and is gone once the material is freed: as three.js, get answers {} for it then.
+ * Asked for after made(), whose draw compiles too.
+ */
+function pendingCompiles(during: (root: THREE.Object3D, target: THREE.Scene) => void = () => {}): { link: () => void; asked: () => number; reads: () => number; done: () => void } {
+  const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
+  const programs = new Map<THREE.Material, { isReady: () => boolean }>()
+  let linked = 0
+  let asked = 0
+  let reads = 0
+  proto.compile = vi.fn((root: THREE.Object3D, _cam: THREE.Camera, target: THREE.Scene) => {
+    during(root, target)
+    const n = asked++
+    const all = new Set<THREE.Material>()
+    root.traverse((o) => { const m = (o as THREE.Mesh).material; if (m) for (const x of ([] as THREE.Material[]).concat(m)) all.add(x) })
+    for (const m of all) {
+      programs.set(m, { isReady: () => n < linked })
+      m.addEventListener('dispose', () => programs.delete(m))
+    }
+    return all
+  })
+  proto.getRenderTarget = () => null
+  proto.setRenderTarget = () => {}
+  proto.properties = { get: (m: THREE.Material) => { reads++; return programs.has(m) ? { currentProgram: programs.get(m) } : {} } }
+  return { link: () => { linked = asked }, asked: () => asked, reads: () => reads, done: () => { for (const k of ['compile', 'properties', 'getRenderTarget', 'setRenderTarget']) delete proto[k] } }
 }
 /** Timer tasks (faked) one at a time until `done`, or `most` of them. */
 function tasks(done: () => boolean, most = 500): number {
@@ -263,21 +289,18 @@ describe('a world built off the scene (prepare)', () => {
     }
   })
 
-  it('compiles the built world\'s shaders before it is ready, with the old world hidden, and reports the cost; a renderer with only compile is timed', async () => {
+  it('compiles the built world\'s shaders before it is ready, with the old world hidden, and reports the cost; shaders that never link are waited for 2 s', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
+    const asked: Array<{ root: unknown; target: unknown; oldShown: boolean }> = []
+    let old: THREE.Group | null = null
+    const built: THREE.Group[] = []
+    const compiled: number[] = []
+    const r = made({ stageWorld: (g) => built.push(g), stageCompiled: (ms) => compiled.push(ms) })
+    const c = pendingCompiles((root, target) => {
+      asked.push({ root, target, oldShown: old?.visible ?? true })
+      h.frames.advance(37) // what the compile itself takes
+    })
     try {
-      const built: THREE.Group[] = []
-      const compiled: Array<[string, number]> = []
-      const asked: Array<{ root: unknown; target: unknown; oldShown: boolean }> = []
-      let old: THREE.Group | null = null
-      let settle: (() => void) | null = null
-      proto.compileAsync = vi.fn((root: THREE.Object3D, _cam: THREE.Camera, target: THREE.Scene) => {
-        asked.push({ root, target, oldShown: old?.visible ?? true })
-        h.frames.advance(37) // the compile's own synchronous part
-        return new Promise<void>((res) => { settle = res })
-      })
-      const r = made({ stageWorld: (g) => built.push(g), stageCompiled: (how, ms) => compiled.push([how, ms]) })
       const scene = sceneOf()
       old = worldOf(scene)
       const ready = vi.fn()
@@ -288,34 +311,27 @@ describe('a world built off the scene (prepare)', () => {
       expect(asked[0].target, 'lit and fogged as the scene it joins').toBe(scene)
       expect(asked[0].oldShown, 'the old world (its lamps) hidden while compiling').toBe(false)
       expect(old.visible, 'and shown again after').toBe(true)
-      expect(compiled).toEqual([['async', 37]])
+      expect(compiled).toEqual([37])
+      vi.advanceTimersByTime(500)
       expect(ready, 'not ready until the shaders are').not.toHaveBeenCalled()
-      settle!()
-      await Promise.resolve()
-      await Promise.resolve()
+      c.link()
+      vi.advanceTimersByTime(10)
       expect(ready).toHaveBeenCalledTimes(1)
 
-      // A compile that never settles (a lost context): ready all the same, after its wait.
+      // Shaders that never link (a lost context): ready all the same, after the wait.
       const late = vi.fn()
       r.prepare({ model: other(), text: smallText(), allEdgeLabels: false }, late)
       tasks(() => asked.length > 1)
+      vi.advanceTimersByTime(1_900)
       expect(late).not.toHaveBeenCalled()
-      vi.advanceTimersByTime(5_000)
+      vi.advanceTimersByTime(200)
       expect(late).toHaveBeenCalledTimes(1)
-
-      // Only compile: timed, and ready without waiting.
-      delete proto.compileAsync
-      proto.compile = vi.fn(() => { h.frames.advance(12) })
-      const now = vi.fn()
-      r.prepare({ model: smallCity(), text: smallText(), allEdgeLabels: false }, now)
-      tasks(() => now.mock.calls.length > 0)
-      expect(proto.compile).toHaveBeenCalledTimes(1)
-      expect(compiled.at(-1)).toEqual(['sync', 12])
-      expect(now).toHaveBeenCalledTimes(1)
+      const reads = c.reads()
+      vi.advanceTimersByTime(5_000)
+      expect(c.reads(), 'asked no more').toBe(reads)
       r.dispose()
     } finally {
-      delete proto.compileAsync
-      delete proto.compile
+      c.done()
       vi.useRealTimers()
     }
   })
@@ -612,50 +628,46 @@ describe('the compile, where a composer draws the frame', () => {
 })
 
 describe('a build dropped while its shaders compile', () => {
-  /** compileAsync that settles when the test says (each call's resolver kept). */
-  function pendingCompiles(): { settles: Array<() => void>; asked: () => number; done: () => void } {
-    const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
-    const settles: Array<() => void> = []
-    proto.compileAsync = vi.fn(() => new Promise<void>((res) => { settles.push(res) }))
-    return { settles, asked: () => settles.length, done: () => { delete proto.compileAsync } }
-  }
-
-  it('is freed once the compile settles, never before; one whose compile never settles is freed after the wait, and the wait timer is cleared once it is freed', async () => {
+  it('is freed at once, and its materials are not asked for again: three.js\'s compileAsync did, and threw from its timer when the map was closed', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const built: THREE.Group[] = []
+    const r = made({ stageWorld: (g) => built.push(g) })
     const c = pendingCompiles()
     try {
-      const built: THREE.Group[] = []
-      const r = made({ stageWorld: (g) => built.push(g) })
       const timers = vi.getTimerCount()
-      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
-      tasks(() => c.asked() > 0)
-      const freed = watchFreed(built[0])
-      r.prepare(null)
-      expect(freed().some(Boolean), 'three still reads its materials').toBe(false)
-      expect(built[0].children.length).toBeGreaterThan(0)
-      c.settles[0]()
-      await Promise.resolve()
-      await Promise.resolve()
-      expect(freed().every(Boolean), 'freed when it settled').toBe(true)
-      expect(vi.getTimerCount(), 'the wait timer went with it').toBe(timers)
+      const drops = [() => r.prepare(null), () => r.dispose()]
+      for (const [n, drop] of drops.entries()) {
+        const ready = vi.fn()
+        r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+        tasks(() => c.asked() > n)
+        vi.advanceTimersByTime(50)
+        const freed = watchFreed(built[n])
+        const reads = c.reads()
+        expect(reads).toBeGreaterThan(0)
+        drop()
+        expect(freed().every(Boolean)).toBe(true)
+        expect(vi.getTimerCount(), 'nothing waits on').toBeLessThanOrEqual(timers)
+        vi.advanceTimersByTime(5_000)
+        expect(c.reads()).toBe(reads)
+        expect(ready).not.toHaveBeenCalled()
+      }
+    } finally {
+      c.done()
+      vi.useRealTimers()
+    }
+  })
 
-      r.prepare({ model: other(), text: smallText(), allEdgeLabels: false }, vi.fn())
-      tasks(() => c.asked() > 1)
-      const never = watchFreed(built[1])
-      const disposals = vi.fn()
-      const mats: THREE.Material[] = []
-      built[1].traverse((o) => { const m = (o as THREE.Mesh).material; if (m) mats.push(...([] as THREE.Material[]).concat(m)) })
-      mats[0].addEventListener('dispose', disposals)
-      r.prepare(null)
-      vi.advanceTimersByTime(1_900)
-      expect(never().some(Boolean)).toBe(false)
-      vi.advanceTimersByTime(200)
-      expect(never().every(Boolean), 'freed after the wait, the compile never settling').toBe(true)
-      // A compile that settles after all, after the wait: the build is not freed twice.
-      c.settles[1]()
-      await Promise.resolve()
-      await Promise.resolve()
-      expect(disposals, 'freed once').toHaveBeenCalledTimes(1)
+  it('a program taken away while it is waited for (the context lost and given back) is waited for no longer', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const r = made()
+    const c = pendingCompiles()
+    try {
+      const ready = vi.fn()
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+      tasks(() => c.asked() > 0)
+      ;(rendererOf() as unknown as { properties: unknown }).properties = { get: () => ({}) }
+      vi.advanceTimersByTime(10)
+      expect(ready).toHaveBeenCalledTimes(1)
       r.dispose()
     } finally {
       c.done()
@@ -663,26 +675,25 @@ describe('a build dropped while its shaders compile', () => {
     }
   })
 
-  it('a theme change while it compiles starts the build over in the new theme: the old one is freed when its compile settles and is never ready', async () => {
+  it('a theme change while it compiles starts the build over in the new theme: the old one is freed once its shaders link and is never ready', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = pendingCompiles()
+    const built: THREE.Group[] = []
+    const r = made({ stageWorld: (g) => built.push(g) })
+    const roots: unknown[] = []
+    const c = pendingCompiles((root) => roots.push(root))
     try {
-      const built: THREE.Group[] = []
-      const r = made({ stageWorld: (g) => built.push(g) })
       const ready = vi.fn()
       r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
-      tasks(() => c.asked() > 0)
+      tasks(() => roots.includes(built[0]))
       r.setTheme('blueprint', BLUEPRINT)
-      c.settles[0]()
-      await Promise.resolve()
-      await Promise.resolve()
+      c.link()
+      vi.advanceTimersByTime(10)
       expect(ready, 'a build of the old theme is not ready').not.toHaveBeenCalled()
       expect(built, 'built again').toHaveLength(2)
       expect(built[0].children, 'the old one freed').toHaveLength(0)
-      tasks(() => c.asked() > 1)
-      c.settles[1]()
-      await Promise.resolve()
-      await Promise.resolve()
+      tasks(() => roots.includes(built[1])) // the change of theme compiles things of its own too
+      c.link()
+      vi.advanceTimersByTime(10)
       expect(ready).toHaveBeenCalledTimes(1)
       r.draw(rich(), smallText(), false)
       expect(worldOf(sceneOf()), 'the new build is the one drawn, not one made at the draw').toBe(built[1])
@@ -698,19 +709,20 @@ describe('a build dropped while its shaders compile', () => {
     const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
     try {
       const built: THREE.Group[] = []
-      proto.compileAsync = vi.fn(() => { throw new Error('context lost') })
       const r = made({ stageWorld: (g) => built.push(g), stageCompiled: () => { throw new Error('report failed') } })
+      proto.compile = vi.fn(() => { throw new Error('context lost') })
       const ready = vi.fn()
       r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
       expect(() => tasks(() => ready.mock.calls.length > 0)).not.toThrow()
       expect(ready).toHaveBeenCalledTimes(1)
       expect(built[0].children, 'freed').toHaveLength(0)
+      delete proto.compile
       r.draw(rich(), smallText(), false)
       expect(r.isShown('a')).toBe(true)
       expect(worldOf(sceneOf())).not.toBe(built[0])
       r.dispose()
     } finally {
-      delete proto.compileAsync
+      delete proto.compile
       vi.useRealTimers()
     }
   })

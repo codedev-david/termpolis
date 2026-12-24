@@ -115,10 +115,10 @@ export interface RendererOptions {
    */
   onBufferShrunk?: () => void
   /**
-   * The shaders of a world built off the scene were compiled before it was ready (prepare): with compileAsync (`async`,
-   * the ms of its synchronous part) or with compile where there is none (`sync`, its ms). Raw, for the DIAG trace.
+   * The shaders of a world built off the scene were compiled before it was ready (prepare), and the ms compile took.
+   * Raw, for the DIAG trace.
    */
-  stageCompiled?: (how: 'async' | 'sync', ms: number) => void
+  stageCompiled?: (ms: number) => void
   /** Test only (never set in use): the units of work a slice of a world built off the scene may spend (STAGE_UNITS when unset). */
   stageUnits?: number
   /** Test only (never set in use): how many ms of the thread a slice of that build takes at most (STAGE_SLICE_MS when unset). */
@@ -850,8 +850,9 @@ function ensureStyle(): void {
 const STAGE_SLICE_MS = LOOK_SLICE_MS
 const STAGE_UNITS = 200
 const STAGE_CONDUIT_UNITS = 4
-/** How long a built world waits for its shaders (compileAsync) before it is ready all the same (a lost context never settles). */
+/** How long a built world waits for its shaders before it is ready all the same (a lost context never links them), and how often it looks. */
 const STAGE_COMPILE_WAIT_MS = 2000
+const STAGE_COMPILE_LOOK_MS = 10
 
 function trackBase<M extends THREE.Material>(m: M): M {
   m.userData.base = m.opacity
@@ -2004,8 +2005,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     /** The view that first fit read (fitInputs), null before it: a draw in another view fits again (refit). */
     view: string | null
     timer: ReturnType<typeof setTimeout> | undefined
-    /** Its shaders' compile under way (compileAsync): three reads its materials until it settles. */
-    compiling: Promise<unknown> | null
     done: boolean
   }
   let stage: Stage | null = null
@@ -2122,7 +2121,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return steps
   }
   function newStage(model: SceneModel, text: SceneText, all: boolean, ready?: () => void): Stage {
-    const s: Stage = { model, text, all, ready, theme, extras, reduced, bank: emptyBank(), steps: [], at: 0, dist1: overviewDist, base: null, view: null, timer: undefined, compiling: null, done: false }
+    const s: Stage = { model, text, all, ready, theme, extras, reduced, bank: emptyBank(), steps: [], at: 0, dist1: overviewDist, base: null, view: null, timer: undefined, done: false }
     s.steps = stepsOf(s)
     return s
   }
@@ -2142,7 +2141,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (!fresh(s)) {
       // The theme changed under it: started over in the new one.
       stage = null
-      release(s)
+      freeBank(s.bank)
       startStage(s.model, s.text, s.all, s.ready)
       return
     }
@@ -2170,18 +2169,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /**
    * Compiles the built world's shaders before it is ready, lit and fogged as the scene it joins, with the shown world
-   * hidden (its lamps are not the new one's) and into the target the frame draws the scene to: compileAsync, waited for
-   * at most STAGE_COMPILE_WAIT_MS, or a compile where there is none. Its cost is reported raw (stageCompiled).
+   * hidden (its lamps are not the new one's) and into the target the frame draws the scene to, then looks until they are
+   * linked, for at most STAGE_COMPILE_WAIT_MS. Not three's compileAsync: it goes on looking at the materials of a build
+   * dropped meanwhile (the map closed), and throws from its timer. This look stops with the build's timer.
    */
   function compileStage(s: Stage): void {
     const finish = (): void => {
-      if (stage !== s || s.done) return
-      clearTimeout(s.timer)
       s.timer = undefined
       if (!fresh(s)) {
         // The theme changed under it while its shaders compiled: built again.
         stage = null
-        release(s)
+        freeBank(s.bank)
         startStage(s.model, s.text, s.all, s.ready)
         return
       }
@@ -2189,62 +2187,37 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       s.done = true
       s.ready?.()
     }
-    const settled = (): void => {
-      s.compiling = null
-      finish()
-    }
-    const gl = renderer as unknown as {
-      compileAsync?: (o: THREE.Object3D, c: THREE.Camera, t: THREE.Scene) => Promise<unknown>
-      compile?: (o: THREE.Object3D, c: THREE.Camera, t: THREE.Scene) => unknown
-    }
-    const how = typeof gl.compileAsync === 'function' ? 'async' : typeof gl.compile === 'function' ? 'sync' : null
-    if (how === null) { finish(); return }
+    if (typeof renderer.compile !== 'function') { finish(); return }
     const shown = world.visible
     const into = composer?.readBuffer ?? null
     const was = into ? renderer.getRenderTarget() : null
-    let wait: Promise<unknown> | null = null
+    let left: Set<THREE.Material> | undefined
     const t0 = performance.now()
     world.visible = false
     if (into) renderer.setRenderTarget(into)
     try {
       try {
-        if (how === 'async') {
-          // Held at once: a build dropped from here on is freed when this settles (release).
-          wait = (gl.compileAsync as NonNullable<typeof gl.compileAsync>)(s.bank.world, camera, scene)
-          s.compiling = wait
-          wait.then(settled, settled)
-        } else (gl.compile as NonNullable<typeof gl.compile>)(s.bank.world, camera, scene)
+        left = renderer.compile(s.bank.world, camera, scene)
       } finally {
         world.visible = shown
         if (into) renderer.setRenderTarget(was)
       }
-      opts.stageCompiled?.(how, performance.now() - t0)
+      opts.stageCompiled?.(performance.now() - t0)
     } catch {
       // A compile that fails (a lost context) drops the build and says it ready: the draw builds the world itself.
       dropStage()
       s.ready?.()
       return
     }
-    if (wait === null) { finish(); return }
-    s.timer = setTimeout(finish, STAGE_COMPILE_WAIT_MS)
-  }
-  /**
-   * Frees a build: at once, or, while its shaders compile, once the compile settles (three reads each material's program
-   * until then, and freeing takes it away), or after STAGE_COMPILE_WAIT_MS if it never does.
-   */
-  function release(s: Stage): void {
-    const b = s.bank
-    if (s.compiling === null) { freeBank(b); return }
-    let freed = false
-    let wait: ReturnType<typeof setTimeout> | undefined
-    const free = (): void => {
-      if (freed) return
-      freed = true
-      clearTimeout(wait)
-      freeBank(b)
+    const waiting = left ?? new Set<THREE.Material>()
+    let looks = STAGE_COMPILE_WAIT_MS / STAGE_COMPILE_LOOK_MS
+    const look = (): void => {
+      // No program: the context was lost and given back meanwhile, and the draw compiles it.
+      for (const m of waiting) if (renderer.properties.get(m).currentProgram?.isReady() !== false) waiting.delete(m)
+      if (waiting.size === 0 || looks-- === 0) finish()
+      else s.timer = setTimeout(look, STAGE_COMPILE_LOOK_MS)
     }
-    s.compiling.then(free, free)
-    wait = setTimeout(free, STAGE_COMPILE_WAIT_MS)
+    look()
   }
   function dropStage(): void {
     const s = stage
@@ -2252,7 +2225,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     stage = null
     clearTimeout(s.timer)
     s.timer = undefined
-    release(s)
+    freeBank(s.bank)
   }
   function prepare(next: { model: SceneModel; text: SceneText; allEdgeLabels: boolean } | null, ready?: () => void): void {
     if (next === null) { dropStage(); return }
@@ -2277,13 +2250,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     stage = null
     clearTimeout(s.timer)
     s.timer = undefined
-    if (!fresh(s)) { release(s); return null }
+    if (!fresh(s)) { freeBank(s.bank); return null }
     try {
       if (s.at < s.steps.length) withBank(s.bank, () => { while (s.at < s.steps.length) s.steps[s.at++].run() })
       // The view it was fitted in is not the one now (a drag, a resize): fitted again (its scale is the world's own).
       refit(s)
     } catch (e) {
-      release(s)
+      freeBank(s.bank)
       throw e
     }
     return s
