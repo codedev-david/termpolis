@@ -169,6 +169,8 @@ export interface RendererOptions {
    * whichever comes first, with the time its counted frames cover. A tier change starts a new window.
    */
   onFrameWindow?: (stats: FrameStats, spanMs: number) => void
+  /** A tier change that waited for its programs (setTier) is drawn from the next frame on. */
+  onTierLanded?: () => void
   /**
    * The map came to rest: the first frame after one that moved (the camera, the view's area as a panel grows or
    * shrinks, a part rising or falling) or that drew a change at once (reduced motion's jumps), in which nothing moves
@@ -400,6 +402,8 @@ export interface ThreeRenderer {
   /**
    * Draws at another quality tier (look spec §5) from the next frame, without building the city again: its pixel
    * ratio and budget, the composer (freed at Flat), the bloom's size and the dust. The frames after it are not counted.
+   * A change that turns the glow on or off lands a little later (onTierLanded), its programs built meanwhile while the
+   * map draws on as it was; perf().tier is the tier drawn.
    */
   setTier(tier: TierName): void
   /**
@@ -748,8 +752,10 @@ export interface FirstUse { frame: number; renderMs: number; programs: string[];
  * against the frame drawn next, named as FirstUse names them: one drawn again later is built again, a first use again.
  */
 export interface ProgramRelease { frame: number; programs: string[] }
+/** How often a tier change looks whether its programs are built (setTier). */
+const TIER_POLL_MS = 50
 /** A shader program three holds (renderer.info.programs). */
-interface HeldProgram { type: string; name: string; cacheKey: string }
+interface HeldProgram { type: string; name: string; cacheKey: string; isReady(): boolean }
 /** A held program's name in a perf window: its material's type, the head of three's key, a ShaderMaterial's look key, the material's name. */
 function programName(p: HeldProgram): string {
   const key = p.cacheKey.split(',')
@@ -1466,6 +1472,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     grade = null
     bloom = null
   }
+  /** The tier asked for while its programs are built (setTier), and the timer that looks whether they are. */
+  let nextTier: TierName | null = null
+  let nextTimer: ReturnType<typeof setTimeout> | undefined
   /** Frees the composer, drawing or put by, its passes and their render targets (the view closing). */
   const freeComposer = (): void => {
     restComposer()
@@ -1715,6 +1724,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const st = sampler.window()
     winFrames = 0
     winMs = 0
+    if (nextTier !== null) return // the old look's frames say nothing of the tier asked for
     opts.onFrameWindow?.(st, span) // may change the tier (setTier) before this frame is drawn
   }
   const breakChain = (): void => {
@@ -6360,8 +6370,74 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     wake()
     return true
   }
+  /**
+   * Asks for every program the world needs at tier `t`, drawing nothing. The composer's own render says what is drawn
+   * into what, so its passes run with the renderer's render only compiling.
+   */
+  function warm(t: TierName): void {
+    const own = renderer.getRenderTarget()
+    const draw = renderer.render
+    // Only what is shown: three's compile goes through hidden parts as well (each floor's own mesh, drawn by a batch).
+    const ask = (o: THREE.Object3D, c: THREE.Camera): void => {
+      o.traverse = o.traverseVisible
+      try { renderer.compile(o, c) } finally { delete (o as { traverse?: unknown }).traverse }
+    }
+    try {
+      if (TIER_LOOK[t].composer) {
+        buildComposer()
+        renderer.render = ask
+        ;(composer as unknown as EffectComposer).render()
+      } else {
+        renderer.setRenderTarget(null)
+        ask(scene, camera)
+      }
+    } finally {
+      renderer.render = draw
+      renderer.setRenderTarget(own)
+      if (TIER_LOOK[t].composer) restComposer() // until it lands
+    }
+  }
+  /**
+   * The glow turned on or off changes the program of nearly everything drawn (they write to another target), and a
+   * frame that uses a program not built yet waits for it: 23 at once held the window 6.6 s on a busy computer (the
+   * everything-at-once freeze test, Linux). So the map draws on as it was while they are built, and changes when they
+   * all are. At once when there is no picture to keep, or nothing to wait for.
+   */
   function setTier(t: TierName): boolean {
-    if (disposed || t === look) return false
+    if (disposed || t === (nextTier ?? look)) return false
+    clearTimeout(nextTimer)
+    nextTier = null
+    if (t === look) {
+      newWindow()
+      return true
+    }
+    if (t === 'flat') endArrival() // Flat draws no arrival (look spec §3.8)
+    const ahead = typeof (renderer as { compile?: unknown }).compile === 'function' && presented > 0 && !renderer.getContext().isContextLost()
+    if (!ahead || TIER_LOOK[t].composer === TIER_LOOK[look].composer) return landTier(t)
+    const built = (): boolean => programsHeld().every((p) => p.isReady())
+    const check = (): void => {
+      try {
+        // Asked again once built: a world drawn meanwhile may need more.
+        if (built()) warm(t)
+        if (!built()) {
+          nextTimer = setTimeout(check, TIER_POLL_MS)
+          return
+        }
+      } catch { /* a compile that fails leaves the cost to the first frame, as before */ }
+      nextTier = null
+      named('setTier', () => landTier(t))
+      opts.onTierLanded?.()
+    }
+    try {
+      warm(t)
+    } catch {
+      return landTier(t)
+    }
+    nextTier = t
+    nextTimer = setTimeout(check, TIER_POLL_MS)
+    return true
+  }
+  function landTier(t: TierName): boolean {
     look = t
     if (t === 'flat') endArrival() // Flat draws no arrival (look spec §3.8)
     hologram.setTier(t)
@@ -6748,6 +6824,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       cancelAnimationFrame(raf)
       raf = 0
       dropProbe()
+      clearTimeout(nextTimer)
       window.removeEventListener('keydown', onTyped, true)
       cancelAnimationFrame(startRaf) // not started yet: it never will be
       dropFence(true)

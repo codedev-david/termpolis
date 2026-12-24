@@ -537,6 +537,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
           const t = (gov as Governor).onWindow(stats, span)
           if (t) setTier(t)
         },
+        onTierLanded: () => { sayTier() },
         // A loss forgets the context found before (hasWebGL), so the next open probes again: after repeated losses Chromium
         // blocks WebGL for the page, and a cached yes would show the 3D legend over the 2D map (RESP review I-2).
         // The terminals' probe forgets on its own (webglSupport watches every loss in the page). The first loss is waited out for
@@ -606,7 +607,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     tierSaid = t
     opts.onTier?.(t)
   }
-  /** Draws at tier `t` from this frame on, and tells the host (onTier). */
+  /** Draws at tier `t`, from this frame on or once its programs are built (onTierLanded), and tells the host (onTier). */
   function setTier(t: TierName): void {
     ;(r3 as ThreeRenderer).setTier(t)
     sayTier()

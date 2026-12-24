@@ -2324,7 +2324,7 @@ function mount3d(opts: Parameters<typeof createWorldViewer>[1] = {}) {
   const f = fake as unknown as ReturnType<typeof fakeRenderer>
   const made = createThreeRenderer.mock.calls[0][1] as {
     quality: TierName | 'auto'; ladder?: boolean; reducedMotion: boolean
-    onContextLost: () => void; onContextRestored: () => void; onBufferShrunk: () => void; onFrameWindow: (s: FrameStats, spanMs: number) => void
+    onContextLost: () => void; onContextRestored: () => void; onBufferShrunk: () => void; onFrameWindow: (s: FrameStats, spanMs: number) => void; onTierLanded: () => void
   }
   return { host, viewer, cards, ...f, made }
 }
@@ -3126,6 +3126,19 @@ describe('the tier drawn, told to the host (look spec §3.7: the panels blur the
     made.onContextLost()
     made.onContextRestored() // back one tier down
     expect(tiers).toEqual(['high', 'low', 'flat'])
+    viewer.dispose()
+  })
+
+  it('a change that lands later is told when it does, not when it is asked for', () => {
+    const tiers: TierName[] = []
+    const { viewer, made, r } = mount3d({ reducedMotion: true, onTier: (t) => { tiers.push(t) } })
+    const land = r.setTier.getMockImplementation()!
+    r.setTier.mockImplementation(() => {}) // the renderer builds the new look first, drawing the old one
+    viewer.setQuality('flat')
+    expect(tiers).toEqual(['high'])
+    land('flat')
+    made.onTierLanded()
+    expect(tiers).toEqual(['high', 'flat'])
     viewer.dispose()
   })
 

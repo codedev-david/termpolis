@@ -200,14 +200,23 @@ const readMotion = (): Promise<Visual> => page.evaluate(() => {
 async function stageAtHighWorking(): Promise<void> {
   await page.waitForSelector('body[data-ready="1"]', { timeout: 30_000 })
   await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().presented), { timeout: 30_000 }).toBeGreaterThan(0)
-  const before = await page.evaluate((a) => {
+  await page.evaluate((a) => {
     const t = (window as unknown as HarnessWindow).__worldTest
     t.setQuality('high')
     t.setWorking(true)
     t.load(a)
-    return t.drawn().frames
   }, WORLD_A)
-  await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().perf.tier), { timeout: 30_000 }).toBe('high')
+  await drawnAt('high')
+}
+
+/** Waits until the map draws at `tier` (the old look is drawn on until the new one's programs are built) and has drawn a frame of it. */
+async function drawnAt(tier: string): Promise<void> {
+  await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().perf.tier), { timeout: 30_000 }).toBe(tier)
+  const before = await page.evaluate(() => {
+    const t = (window as unknown as HarnessWindow).__worldTest
+    t.requestFrame()
+    return t.drawn().frames
+  })
   await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().frames), { timeout: 30_000 }).toBeGreaterThan(before)
 }
 
@@ -361,16 +370,13 @@ test('every Holotable shader compiles', async () => {
   await page.waitForSelector('body[data-ready="1"]', { timeout: 30_000 })
   await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().presented), { timeout: 30_000 }).toBeGreaterThan(0)
   for (const tier of ['high', 'low', 'flat'] as const) {
-    const before = await page.evaluate(([a, q]) => {
+    await page.evaluate(([a, q]) => {
       const t = (window as unknown as HarnessWindow).__worldTest
       t.setQuality(q)
       t.setWorking(true)
       t.load(a)
-      return t.drawn().frames
     }, [WORLD_A, tier] as const)
-    await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().perf.tier), { timeout: 30_000 }).toBe(tier)
-    // A frame drawn at the tier since: its programs are compiled and linked by then.
-    await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().frames), { timeout: 30_000 }).toBeGreaterThan(before)
+    await drawnAt(tier) // its programs are compiled, linked and used by then
     expect(await page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().shaderErrors), `shader errors at ${tier}`).toBe(0)
   }
 })

@@ -174,8 +174,21 @@ const read = (): Sampler => {
 
 const during = (gap: Gap): string => done.filter((d) => d.from <= gap.at && d.to + 1_000 >= gap.at - gap.ms).map((d) => d.name).join(' + ') || '(between actions)'
 
-/** Playwright calls nearly any lost reply "context was destroyed". Asked again, a main process that is really gone still fails. */
-const sure = <T>(ask: () => Promise<T>): Promise<T> => ask().catch((e: Error) => { if (/context was destroyed/.test(e.message)) return ask(); throw e })
+/**
+ * Playwright calls nearly any lost reply "context was destroyed", and a busy computer can lose two in a row. Asked again
+ * for a few seconds, a main process that is really gone still fails.
+ */
+async function sure<T>(ask: () => Promise<T>): Promise<T> {
+  for (let left = 5; ; left--) {
+    try {
+      return await ask()
+    } catch (e) {
+      if (left === 0 || !/context was destroyed/.test((e as Error).message)) throw e
+      console.log(`[everything] a reply was lost, asked again (${left} left)`)
+      await new Promise((r) => setTimeout(r, 500))
+    }
+  }
+}
 
 let clock = { idle: 0, all: 0 }
 /** Memory (MB) and processor use (% of one processor, since the last time) of each process, and how busy the computer was (%). */

@@ -577,3 +577,191 @@ describe('threeRenderer quality tiers (look spec §5)', () => {
     r.dispose()
   })
 })
+
+describe('a tier change that turns the glow on or off, on a renderer that can compile ahead', () => {
+  interface Prog { type: string; name: string; cacheKey: string; isReady(): boolean }
+  /** compile as three has it: a program for each scene at each target, listed at once and ready when `linked` says. */
+  function compiles(run: (c: { asked: unknown[]; hidden(): number; target(): unknown; link(on: boolean): void; more(): void }) => void): void {
+    const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
+    let target: unknown = 'own'
+    let linked = false
+    let extra = 0
+    let hidden = 0
+    const asked: unknown[] = []
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    proto.getRenderTarget = () => target
+    proto.setRenderTarget = (t: unknown) => { target = t }
+    proto.compile = function (this: FakeWebGLRenderer, scene: THREE.Object3D, camera: THREE.Camera) {
+      expect(camera).toBeInstanceOf(THREE.Camera)
+      asked.push(scene)
+      hidden = 0
+      scene.traverse((o) => { if (!o.visible) hidden++ })
+      const list = this.info.programs as unknown as Prog[]
+      const cacheKey = `${String(target)} ${extra}`
+      if (!list.some((p) => p.cacheKey === cacheKey)) {
+        let ready = false
+        list.push({ type: 'x', name: '', cacheKey, isReady: () => (ready ||= linked) })
+      }
+    }
+    try {
+      run({ asked, hidden: () => hidden, target: () => target, link: (on) => { linked = on }, more: () => { extra++ } })
+    } finally {
+      for (const k of ['getRenderTarget', 'setRenderTarget', 'compile']) delete proto[k]
+      vi.useRealTimers()
+    }
+  }
+  const shown = (quality: 'flat' | 'high', over: Partial<Parameters<typeof createThreeRenderer>[1]> = {}): ReturnType<typeof createThreeRenderer> => {
+    const r = createThreeRenderer(h.host, { quality, reducedMotion: false, ...over })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    h.frames.step()
+    return r
+  }
+
+  it('draws on without the glow until its programs are built, then with it, and tells the viewer', () => {
+    compiles(({ asked, hidden, target, link }) => {
+      const landed = vi.fn()
+      const r = shown('flat', { onTierLanded: landed })
+      const gl = gpu.renderers[0]
+      asked.length = 0
+      const renders = gl.renders.length
+      r.setTier('high')
+      expect(asked.map((o) => o === sceneOf()), 'the scene compiled as the composer draws it').toEqual([true])
+      expect(hidden(), 'no program built for a part that is not shown').toBe(0)
+      let parts = 0
+      sceneOf().traverse((o) => { if (!o.visible) parts++ })
+      expect(parts, 'though the scene has some, and its own traverse again').toBeGreaterThan(0)
+      expect(gl.renders.length, 'and nothing drawn by it').toBe(renders)
+      expect(target(), 'the target of the renderer put back').toBe('own')
+      const glow = gpu.composers[0]
+      const composed = glow.renders
+      vi.advanceTimersByTime(1_000)
+      h.frames.step()
+      expect([glow.renders, gl.renders.length], 'drawn straight to the canvas').toEqual([composed, renders + 1])
+      expect([r.perf().tier, r.motionState().bloom]).toEqual(['flat', false])
+      expect(landed).not.toHaveBeenCalled()
+
+      link(true)
+      vi.advanceTimersByTime(1_000)
+      expect([r.perf().tier, r.motionState().bloom]).toEqual(['high', true])
+      expect(landed).toHaveBeenCalledTimes(1)
+      const before = glow.renders
+      h.frames.step()
+      expect(glow.renders).toBe(before + 1)
+      expect(gpu.composers).toHaveLength(1)
+      r.dispose()
+    })
+  })
+
+  it('draws on with the glow until the programs of Flat are built; its frames meanwhile are not judged', () => {
+    compiles(({ asked, link }) => {
+      const windows = vi.fn()
+      const r = shown('high', { onFrameWindow: windows })
+      const glow = gpu.composers[0]
+      asked.length = 0
+      r.setTier('flat')
+      expect(asked.map((o) => o === sceneOf())).toEqual([true])
+      const composed = glow.renders
+      h.frames.run(400, 16)
+      expect(glow.renders).toBe(composed + 400)
+      expect(windows, 'the governor already counts on Flat').not.toHaveBeenCalled()
+      link(true)
+      vi.advanceTimersByTime(1_000)
+      expect(r.perf().tier).toBe('flat')
+      h.frames.run(400, 16)
+      expect(glow.renders).toBe(composed + 400)
+      expect(windows).toHaveBeenCalled()
+      r.dispose()
+    })
+  })
+
+  it('a world drawn again meanwhile has its own new programs waited for too', () => {
+    compiles(({ link, more }) => {
+      const r = shown('flat')
+      r.setTier('high')
+      link(true)
+      gpu.renderers[0].info.programs.forEach((p) => (p as unknown as Prog).isReady())
+      link(false)
+      more()
+      vi.advanceTimersByTime(1_000)
+      expect(r.perf().tier).toBe('flat')
+      link(true)
+      vi.advanceTimersByTime(1_000)
+      expect(r.perf().tier).toBe('high')
+      r.dispose()
+    })
+  })
+
+  it('changed back while it waits, it stays as it was; asked again, nothing more is compiled; closed, it never lands', () => {
+    compiles(({ asked, link }) => {
+      const landed = vi.fn()
+      const r = shown('flat', { onTierLanded: landed })
+      r.setTier('high')
+      asked.length = 0
+      r.setTier('high')
+      expect(asked).toEqual([])
+      r.setTier('flat')
+      link(true)
+      vi.advanceTimersByTime(1_000)
+      expect(r.perf().tier).toBe('flat')
+      link(false)
+      gpu.renderers[0].info.programs.length = 0
+      r.setTier('high')
+      r.dispose()
+      link(true)
+      vi.advanceTimersByTime(1_000)
+      expect(landed).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
+
+  it('changes at once with nothing drawn yet to keep, with the context lost, between two tiers with the glow, or when the compile throws', () => {
+    compiles(({ asked }) => {
+      const first = createThreeRenderer(h.host, { quality: 'high', reducedMotion: false })
+      first.setTier('flat')
+      expect(first.perf().tier).toBe('flat')
+      first.dispose()
+      const r = shown('high')
+      asked.length = 0
+      r.setTier('low')
+      expect(r.perf().tier).toBe('low')
+      gpu.contextLost = true
+      r.setTier('flat')
+      gpu.contextLost = false
+      expect(r.perf().tier).toBe('flat')
+      expect(asked).toEqual([])
+      ;(FakeWebGLRenderer.prototype as unknown as Record<string, unknown>).compile = () => { throw new Error('context lost') }
+      const composed = gpu.composers.at(-1)!.renders
+      r.setTier('high')
+      expect(r.perf().tier).toBe('high')
+      const before = gpu.composers.at(-1)!.renders
+      expect(before).toBeGreaterThanOrEqual(composed)
+      h.frames.step()
+      expect(gpu.composers.at(-1)!.renders, 'the renderer draws again').toBe(before + 1)
+      r.dispose()
+    })
+  })
+
+  it('a compile that starts to fail while it waits does not keep the change waiting', () => {
+    compiles(({ link }) => {
+      const r = shown('flat')
+      r.setTier('high')
+      ;(FakeWebGLRenderer.prototype as unknown as Record<string, unknown>).compile = () => { throw new Error('context lost') }
+      link(true)
+      vi.advanceTimersByTime(1_000)
+      expect(r.perf().tier).toBe('high')
+      expect(vi.getTimerCount()).toBe(0)
+      r.dispose()
+    })
+  })
+
+  it('Flat asked for while the city arrives ends the arrival at once', () => {
+    compiles(() => {
+      const r = shown('high', { arrival: true })
+      expect(r.drawnCounts().arrival).toBe('running')
+      r.setTier('flat')
+      expect(r.drawnCounts().arrival).toBe('done')
+      r.dispose()
+    })
+  })
+})
