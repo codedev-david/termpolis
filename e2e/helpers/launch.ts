@@ -109,6 +109,18 @@ export function e2eShimEnv(label = 'e2e'): {
 }
 
 /**
+ * On Windows, put the mock Claude into `dir` as npm installs the real one: a `claude.ps1`, which a hidden run through
+ * PowerShell takes (Termpolis refuses a .cmd there), and a `claude.cmd` naming the script node runs, which is how the
+ * describing pass finds it. Elsewhere e2e/test-shims/claude, which e2eShimEnv puts on PATH, is enough.
+ */
+export function installMockClaude(dir: string): void {
+  if (process.platform !== 'win32') return
+  fs.writeFileSync(path.join(dir, 'mock.cjs'), `require(${JSON.stringify(path.resolve('e2e', 'mocks', 'mock-claude.cjs'))})\n`)
+  fs.writeFileSync(path.join(dir, 'claude.ps1'), '& node "$PSScriptRoot\\mock.cjs" @args\nexit $LASTEXITCODE\n')
+  fs.writeFileSync(path.join(dir, 'claude.cmd'), '@node "%~dp0mock.cjs" %*\r\n@rem "%dp0%\\mock.cjs"\r\n')
+}
+
+/**
  * Clear any full-screen overlay a previous test left up.
  *
  * `test.describe.serial` specs share one window, so a modal that one test leaves open

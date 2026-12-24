@@ -35,7 +35,7 @@ import { execFileSync } from 'child_process'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
-import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
+import { quitApp, ensureE2eBuild, e2eShimEnv, installMockClaude } from './helpers/launch'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
 import { terminalIds, waitForAppMounted, waitForNewTerminal, waitForShellReady } from './helpers/worldWait'
 
@@ -117,23 +117,13 @@ test.beforeAll(async () => {
     path.join(userDataDir, 'session.json'),
     JSON.stringify({ terminals: [], workspaces: [], defaultShell: process.platform === 'win32' ? 'powershell' : 'bash', viewMode: 'tabs' }),
   )
-  // Labelling off: its hidden `claude -p` run is spawned without a shell (execFile), which cannot
-  // launch a Windows shim, so it would reach the machine's real agent. Without labelling the world
-  // has no claims, so no evidence and no chip: the chip is covered by the WorldAnswer unit tests.
+  // Labelling off: without it the world has no claims, so no evidence and no chip. The last tests turn it on.
   fs.writeFileSync(path.join(userDataDir, 'world-settings.json'), JSON.stringify({ worldLabelling: false }))
 
-  // Termpolis refuses a .cmd or .bat agent on Windows (a hidden run never passes a prompt through
-  // cmd.exe), so there the mock is a PowerShell script first on PATH: Get-Command takes it as an
-  // external script. Elsewhere e2e/test-shims/claude, which e2eShimEnv puts on PATH, is enough.
   shims = e2eShimEnv('world-ask')
   shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-world-ask-shim-'))
   pidDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-world-ask-pids-'))
-  if (process.platform === 'win32') {
-    const mock = path.resolve('e2e', 'mocks', 'mock-claude.cjs')
-    fs.writeFileSync(path.join(shimDir, 'claude.ps1'), `& node '${mock}' @args
-exit $LASTEXITCODE
-`)
-  }
+  installMockClaude(shimDir)
 
   await launchApp()
 })
@@ -524,11 +514,9 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
   })
 })
 
-// The [E1] chip needs a labelled world: labelling runs `claude -p` through execFile without a
-// shell, which launches the bash shim on Linux and macOS but not a Windows .cmd or .ps1 shim.
+// The [E1] chip needs a labelled world.
 test.describe.serial('Lumopolis Ask bar evidence chip (labelling on)', () => {
   test.setTimeout(150_000)
-  test.skip(process.platform === 'win32', 'the labelling run uses execFile without a shell, so .cmd/.ps1 shims cannot run')
 
   test.beforeAll(async () => {
     // Same app again on a fresh user-data folder state, with the default labelling (on).

@@ -2,8 +2,9 @@ import { describe, it, expect, vi } from 'vitest'
 
 // The background proc host is stubbed, so defaultExec can be checked without a process (the real spawn is covered by
 // mnemeDistillerReal.test.ts). Nothing else in this file reaches it.
-const PC = vi.hoisted(() => ({ exec: vi.fn() }))
+const PC = vi.hoisted(() => ({ exec: vi.fn(), start: vi.fn(async (name: string): Promise<{ bin: string; args: string[] } | null> => ({ bin: name, args: [] })) }))
 vi.mock('../../src/main/procClient', () => ({ execCaptureOffThread: PC.exec }))
+vi.mock('../../src/main/binPath', () => ({ programStart: PC.start }))
 
 import { makeHeadlessDistiller, defaultExec, type ExecFn } from '../../src/main/mnemeDistiller'
 
@@ -138,6 +139,21 @@ describe('mnemeDistiller — defaultExec asks the background proc host', () => {
   ])('a failure is %s', async (_what, outcome, expected) => {
     PC.exec.mockResolvedValueOnce(outcome)
     expect(await defaultExec('claude', [], { timeoutMs: 10 })).toEqual(expected)
+  })
+
+  it('starts what an npm install of the CLI runs, not its .cmd', async () => {
+    PC.start.mockResolvedValueOnce({ bin: 'C:\\nodejs\\node.exe', args: ['C:\\npm\\cli.js'] })
+    PC.exec.mockResolvedValueOnce({ stdout: 'a lesson', stderr: '' })
+    expect(await defaultExec('claude', ['-p'], { timeoutMs: 10 })).toEqual({ stdout: 'a lesson', code: 0 })
+    expect(PC.start).toHaveBeenLastCalledWith('claude', process.env, process.cwd())
+    expect(PC.exec.mock.calls.at(-1)!.slice(0, 2)).toEqual(['C:\\nodejs\\node.exe', ['C:\\npm\\cli.js', '-p']])
+  })
+
+  it('starts nothing when the CLI is not installed', async () => {
+    PC.exec.mockClear()
+    PC.start.mockResolvedValueOnce(null)
+    expect(await defaultExec('claude', ['-p'], { timeoutMs: 10 })).toEqual({ stdout: '', code: 1 })
+    expect(PC.exec).not.toHaveBeenCalled()
   })
 
   it('never rejects: a host that died is a failed run', async () => {

@@ -399,7 +399,7 @@ import { createWorldStore, worldFileName } from './world/worldStore'
 import { createWorldGatewayTransport } from './world/worldGatewayTransport'
 import { createWorldSettings, WORLD_SETTINGS_FILE } from './world/worldSettings'
 import { createWorldRuns } from './world/worldRuns'
-import { assertRunnableFile, commandOnPath, resolveGitBin } from './binPath'
+import { assertRunnableFile, commandOnPath, programStart, resolveGitBin } from './binPath'
 import { cheapModelFor, makeWorldLlm } from './world/label'
 import { createLabelContext, GIT_TIMEOUT_MS, memoryForLabels } from './world/labelContext'
 import { ensureRepoWatch, stopRepoWatch, stopRepoWatches, fsBackedWatchDeps } from './codeWatch'
@@ -3100,10 +3100,12 @@ const worldClaudeExec = (root: string, signal?: AbortSignal): ExecFn => async (c
   try {
     // READ_ONLY_RUN_ENV last: labelling is a Lumopolis run, and the memory hook stays quiet for it.
     const env = { ...process.env, PATH: getExtendedPath(), ...((await claudeLaunchEnv(root)) ?? {}), ...READ_ONLY_RUN_ENV }
+    // By its full path, never the bare name, which on Windows runs a claude.exe committed to the project.
+    const start = await programStart(cmd, env, root)
     // Consent again at the last moment: labelling may have been turned off, or the call cancelled (its world
     // removed, its compile ended), while the env was built.
-    if (worldSettings.get().worldLabelling === false || signal?.aborted) return { stdout: '', code: 1 }
-    const out = await execCaptureOffThread(cmd, args, { cwd: root, timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, env, tree: true, ...(opts.input !== undefined ? { input: opts.input } : {}) }, signal)
+    if (start === null || worldSettings.get().worldLabelling === false || signal?.aborted) return { stdout: '', code: 1 }
+    const out = await execCaptureOffThread(start.bin, [...start.args, ...args], { cwd: root, timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, env, tree: true, ...(opts.input !== undefined ? { input: opts.input } : {}) }, signal)
     if (signal?.aborted) return { stdout: '', code: 1 }
     const code = out.error ? (typeof out.error.code === 'number' ? out.error.code : 1) : 0
     return { stdout: String(out.stdout ?? ''), code }

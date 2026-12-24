@@ -345,6 +345,9 @@ vi.mock('../../src/main/world/label', async (importOriginal) => ({
   },
   cheapModelFor: world.cheapModelFor,
 }))
+// Where Claude is on this machine must not matter: the wiring is what is tested (tests/electron/binPath.test.ts has the search).
+const claudeStart = vi.hoisted(() => vi.fn(async (name: string): Promise<{ bin: string; args: string[] } | null> => ({ bin: name, args: [] })))
+vi.mock('../../src/main/binPath', async (original) => ({ ...(await original<typeof import('../../src/main/binPath')>()), programStart: claudeStart }))
 vi.mock('../../src/main/procClient', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/main/procClient')>()),
   execCaptureOffThread: (bin: string, args: string[], opts?: unknown) => world.execCapture(bin, args, opts),
@@ -4760,6 +4763,8 @@ describe('Lumopolis world wiring in index.ts', () => {
     expect(typeof opts.env.PATH).toBe('string')
     expect(opts.env.TERMPOLIS_WORLD_PROXY_PROBE).toBe('http://127.0.0.1:1')
     expect('input' in opts).toBe(false) // no stdin unless the caller sends some
+    // Found on the launch PATH, never in the project itself.
+    expect(claudeStart).toHaveBeenLastCalledWith('claude', opts.env, '/repos/x')
     // The labelling prompt rides on stdin, never in argv.
     await deps.claudeExec('claude', ['-p', '--model', 'haiku'], { timeoutMs: 5000, input: 'PROMPT BODY' })
     const [, args2, opts2] = world.execCapture.mock.calls[1]
@@ -4769,6 +4774,14 @@ describe('Lumopolis world wiring in index.ts', () => {
     expect(await deps.claudeExec('claude', [], { timeoutMs: 1 })).toEqual({ stdout: 'partial', code: 3 })
     world.execCapture.mockResolvedValueOnce({ stdout: undefined, stderr: '', error: { message: 'missing', code: 'ENOENT' } })
     expect(await deps.claudeExec('claude', [], { timeoutMs: 1 })).toEqual({ stdout: '', code: 1 })
+    // Installed with npm on Windows: what the .cmd runs is started. Not installed: nothing is.
+    claudeStart.mockResolvedValueOnce({ bin: 'node.exe', args: ['cli.js'] })
+    await deps.claudeExec('claude', ['-p'], { timeoutMs: 1 })
+    expect(world.execCapture.mock.calls.at(-1)!.slice(0, 2)).toEqual(['node.exe', ['cli.js', '-p']])
+    const started = world.execCapture.mock.calls.length
+    claudeStart.mockResolvedValueOnce(null)
+    expect(await deps.claudeExec('claude', ['-p'], { timeoutMs: 1 })).toEqual({ stdout: '', code: 1 })
+    expect(world.execCapture).toHaveBeenCalledTimes(started)
     world.execCapture.mockRejectedValueOnce(new Error('proc host down'))
     expect(await deps.claudeExec('claude', [], { timeoutMs: 1 })).toEqual({ stdout: '', code: 1 })
 

@@ -33,6 +33,16 @@ export async function commandOnPath(
   cwd?: string
 ): Promise<string | null> {
   const win = platform === 'win32'
+  for (const dir of fixedDirs(env, win, cwd)) {
+    const file = (win ? win32 : posix).join(dir, win ? name + '.exe' : name)
+    // Otherwise it is not in this folder, or not a program this process may run.
+    if (await runs(file, runnable)) return file
+  }
+  return null
+}
+
+/** The PATH folders fixed on disk, in order, without the current folder. */
+function fixedDirs(env: Readonly<Record<string, string | undefined>>, win: boolean, cwd?: string): string[] {
   const p = win ? win32 : posix
   const key = (dir: string): string => {
     const n = p.normalize(dir).replace(/[\\/]+$/, '')
@@ -40,15 +50,47 @@ export async function commandOnPath(
   }
   const here = cwd === undefined ? null : key(cwd)
   const dirs = (env.PATH ?? env.Path ?? '').replace(/"/g, '').split(win ? ';' : ':')
-  for (const dir of dirs) {
-    if (!(win ? FIXED_WIN_DIR.test(dir) : p.isAbsolute(dir)) || key(dir) === here) continue
-    const file = p.join(dir, win ? name + '.exe' : name)
-    try {
-      await runnable(file)
-      return file
-    } catch {
-      // not in this folder, or not a program this process may run
-    }
+  return dirs.filter((dir) => (win ? FIXED_WIN_DIR.test(dir) : p.isAbsolute(dir)) && key(dir) !== here)
+}
+
+const runs = (file: string, runnable: (file: string) => Promise<unknown>): Promise<boolean> => runnable(file).then(() => true, () => false)
+
+/** What an npm `.cmd` shim runs, relative to its folder: cmd-shim names it as `"%dp0%\\…"`, last on its line (a node
+ *  script after `"%dp0%\\node.exe"`, or the program itself). Null when it names none. */
+export function shimTarget(text: string): string | null {
+  return [...text.matchAll(/"%dp0%\\([^"%\r\n]+)"/gi)].at(-1)?.[1] ?? null
+}
+
+/** How to start a program without a shell: the file, and what goes before its own arguments. */
+export interface ProgramStart {
+  bin: string
+  args: string[]
+}
+
+/** How to start the CLI `name` with no shell. On Windows a CLI installed with npm is only a `.cmd` shim, which can't
+ *  be started without one, so the program the shim runs is started instead; and `name.exe` is started by its full
+ *  path, never the one in the folder it runs in (commandOnPath's rules). Null when the PATH has neither. Elsewhere the
+ *  system finds the name, and a path is started as it is. */
+export async function startOf(
+  name: string,
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform,
+  runnable: (file: string) => Promise<unknown>,
+  readText: (file: string) => Promise<string>,
+  cwd?: string
+): Promise<ProgramStart | null> {
+  if (platform !== 'win32' || /[\\/]/.test(name)) return { bin: name, args: [] }
+  for (const dir of fixedDirs(env, true, cwd)) {
+    const exe = win32.join(dir, name + '.exe')
+    if (await runs(exe, runnable)) return { bin: exe, args: [] }
+    const target = shimTarget(await readText(win32.join(dir, name + '.cmd')).catch(() => ''))
+    const file = target === null ? '' : win32.join(dir, target)
+    // A shim left behind when its program went (Claude Code's move to its native install) is passed over.
+    if (!/\.(?:exe|[cm]?js)$/i.test(file) || !(await runs(file, runnable))) continue
+    if (/\.exe$/i.test(file)) return { bin: file, args: [] }
+    const beside = win32.join(dir, 'node.exe')
+    const node = (await runs(beside, runnable)) ? beside : await commandOnPath('node', env, platform, runnable, cwd)
+    if (node !== null) return { bin: node, args: [file] }
   }
   return null
 }
@@ -155,3 +197,6 @@ export const forgetGitBin = (): void => gitResolver.forget()
 export const binInsideFolder = (file: string, root: string): Promise<boolean> => binInside(file, root, (p) => fsp.realpath(p))
 /** Whether `file` is a regular file this process may run (rejects otherwise). */
 export const assertRunnableFile = runnableFile
+/** How to start the CLI `name` with no shell, looked for on the real disk (startOf). */
+export const programStart = (name: string, env: Readonly<Record<string, string | undefined>>, cwd?: string): Promise<ProgramStart | null> =>
+  startOf(name, env, process.platform, runnableFile, (f) => fsp.readFile(f, 'utf8'), cwd)

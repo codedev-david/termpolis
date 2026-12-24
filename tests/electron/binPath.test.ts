@@ -14,7 +14,9 @@ import {
   forgetGitBin,
   gitInstallCandidates,
   insideFolder,
-  resolveGitBin
+  programStart,
+  resolveGitBin,
+  startOf
 } from '../../src/main/binPath'
 
 const found = (files: string[]) =>
@@ -45,6 +47,64 @@ describe('commandOnPath', () => {
     expect(access.mock.calls.map((c) => c[0])).toEqual(['/usr/bin/gh', '/usr/local/bin/gh'])
     expect(await commandOnPath('gh', { PATH: '/usr/bin' }, 'darwin', found([]))).toBeNull()
     expect(await commandOnPath('gh', {}, 'linux', found(['/gh']))).toBeNull()
+  })
+})
+
+describe('startOf', () => {
+  // npm's own shims: Claude Code today (a native claude.exe), and as it was (a script node runs).
+  const NATIVE = '@ECHO off\r\nCALL :find_dp0\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n'
+  const SCRIPT = 'IF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n)\r\nendLocal & "%_prog%"  "%dp0%\\node_modules\\cc\\cli.js" %*\r\n'
+  const EXE = 'C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe'
+  const CLI = 'C:\\npm\\node_modules\\cc\\cli.js'
+  const texts = (files: Record<string, string>) => async (f: string) => {
+    if (!(f in files)) throw new Error('ENOENT')
+    return files[f]
+  }
+  const none = texts({})
+
+  it('leaves the name to the system off Windows, and a full path alone everywhere', async () => {
+    const access = found([])
+    expect(await startOf('claude', { PATH: '/usr/bin' }, 'linux', access, none)).toEqual({ bin: 'claude', args: [] })
+    expect(await startOf('C:\\x\\node.exe', { PATH: 'C:\\npm' }, 'win32', access, none)).toEqual({ bin: 'C:\\x\\node.exe', args: [] })
+    expect(access).not.toHaveBeenCalled()
+  })
+
+  it('starts claude.exe by its full path, never the one in the folder it runs in', async () => {
+    const access = found(['C:\\Repo\\claude.exe', 'C:\\bin\\claude.exe'])
+    expect(await startOf('claude', { PATH: '.;C:\\Repo;C:\\bin' }, 'win32', access, none, 'c:\\repo\\')).toEqual({ bin: 'C:\\bin\\claude.exe', args: [] })
+  })
+
+  it('starts the program an npm shim names, for a CLI installed with npm', async () => {
+    const read = texts({ 'C:\\npm\\claude.cmd': NATIVE })
+    expect(await startOf('claude', { Path: 'C:\\npm' }, 'win32', found([EXE]), read)).toEqual({ bin: EXE, args: [] })
+  })
+
+  it('runs a shim\'s script with the node beside it, or the node on the PATH', async () => {
+    const read = texts({ 'C:\\npm\\claude.cmd': SCRIPT })
+    const env = { PATH: 'C:\\npm;C:\\nodejs' }
+    expect(await startOf('claude', env, 'win32', found([CLI, 'C:\\npm\\node.exe', 'C:\\nodejs\\node.exe']), read)).toEqual({ bin: 'C:\\npm\\node.exe', args: [CLI] })
+    expect(await startOf('claude', env, 'win32', found([CLI, 'C:\\nodejs\\node.exe']), read)).toEqual({ bin: 'C:\\nodejs\\node.exe', args: [CLI] })
+    expect(await startOf('claude', env, 'win32', found([CLI]), read)).toBeNull()
+  })
+
+  it('passes over a shim whose program is gone, or that names none, for the next folder', async () => {
+    const read = texts({ 'C:\\npm\\claude.cmd': NATIVE, 'C:\\odd\\claude.cmd': '@echo hello', 'C:\\bat\\claude.cmd': '"%dp0%\\run.bat" %*' })
+    const access = found(['C:\\bat\\run.bat', 'C:\\bin\\claude.exe'])
+    expect(await startOf('claude', { PATH: 'C:\\npm;C:\\odd;C:\\bat;C:\\bin' }, 'win32', access, read)).toEqual({ bin: 'C:\\bin\\claude.exe', args: [] })
+    expect(await startOf('claude', { PATH: 'C:\\npm;C:\\odd;C:\\bat' }, 'win32', access, read)).toBeNull()
+  })
+
+  it('programStart looks on the real disk', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tp-start-'))
+    try {
+      await writeFile(join(dir, 'tool.exe'), '', { mode: 0o755 })
+      const want = process.platform === 'win32' ? { bin: join(dir, 'tool.exe'), args: [] } : { bin: 'tool', args: [] }
+      expect(await programStart('tool', { PATH: dir })).toEqual(want)
+      await writeFile(join(dir, 'other.cmd'), '"%dp0%\\tool.exe" %*')
+      expect(await programStart('other', { PATH: dir })).toEqual(process.platform === 'win32' ? want : { bin: 'other', args: [] })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

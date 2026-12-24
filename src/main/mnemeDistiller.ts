@@ -24,6 +24,7 @@
 // proc host start the child: this runs by itself after a session ends, and a start made
 // from main blocks every terminal and the window until the system lets it go.
 
+import { programStart } from './binPath'
 import { execCaptureOffThread } from './procClient'
 import type { LlmDistiller } from './mnemeReflect'
 
@@ -66,7 +67,9 @@ export const NO_TOOLS: readonly string[] = ['--tools', '', '--strict-mcp-config'
  */
 export const defaultExec: ExecFn = async (cmd, args, opts) => {
   try {
-    const { stdout, error } = await execCaptureOffThread(cmd, args, {
+    const start = await programStart(cmd, process.env, process.cwd())
+    if (start === null) return { stdout: '', code: 1 }
+    const { stdout, error } = await execCaptureOffThread(start.bin, [...start.args, ...args], {
       timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, env: process.env, ...(opts.input !== undefined ? { input: opts.input } : {}),
     })
     return { stdout, code: !error ? 0 : typeof error.code === 'number' ? error.code : 1 }

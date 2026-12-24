@@ -26,6 +26,7 @@ import { dirname, extname, isAbsolute, join } from 'path'
 import { PROFILE_VARIABLE, isPlainEmail } from '../shared/agentAccounts'
 import type { AccountIdentity, ProfileAgent } from '../shared/agentAccounts'
 import { accountFs } from './accountFs'
+import { shimTarget } from './binPath'
 import type { AccountFs } from './accountFs'
 
 export const CHECK_TIMEOUT_MS = 15_000
@@ -83,9 +84,9 @@ export function isDeadShim(shim: string, fsx: AccountFs = accountFs): boolean {
     return false // EBUSY / EPERM while a scanner holds it: alive, as an unreadable shim is
   }
   if (!text) return false
-  const targets = [...text.matchAll(/"%dp0%\\([^"%\r\n]+)"/gi)].map((m) => m[1])
-  if (targets.length === 0) return false
-  const target = join(dirname(shim), ...targets[targets.length - 1].split(/[\\/]/))
+  const named = shimTarget(text)
+  if (named === null) return false
+  const target = join(dirname(shim), ...named.split(/[\\/]/))
   const s = fsx.stat(target)
   return !(s && s.isFile())
 }

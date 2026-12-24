@@ -27,7 +27,7 @@ import { spawn, type ChildProcess } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { dismissOverlays, e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/launch'
+import { dismissOverlays, e2eShimEnv, ensureE2eBuild, installMockClaude, quitApp } from './helpers/launch'
 import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar'
 import { seedMonthsOfHistory } from './helpers/monthsOfHistory'
@@ -613,13 +613,10 @@ test.beforeAll(async () => {
   writeHands(path.join(work, 'hands.mjpeg'))
   realModel = installModel()
   console.log(`[everything] seed ${SEED}, ${os.cpus().length} processors, answer model: ${realModel ? 'real' : 'placeholder'}`)
-  // As e2e/world-ask.spec.ts: Termpolis refuses a .cmd agent on Windows, so there the mock is a PowerShell script first on PATH.
   const shims = e2eShimEnv('world-everything')
   const shimDir = path.join(work, 'shim')
   fs.mkdirSync(shimDir)
-  if (process.platform === 'win32') {
-    fs.writeFileSync(path.join(shimDir, 'claude.ps1'), `& node '${path.resolve('e2e', 'mocks', 'mock-claude.cjs')}' @args\nexit $LASTEXITCODE\n`)
-  }
+  installMockClaude(shimDir)
   if (process.platform === 'darwin') process.env.TERMPOLIS_PERF_HW = '1'
   const home = path.join(work, 'home')
   const launched = await launchWorldApp({
