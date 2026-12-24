@@ -2164,8 +2164,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       return
     }
     opts.stageSlice?.(used)
-    if (s.at < s.steps.length) s.timer = setTimeout(() => slice(s), 0)
-    else compileStage(s)
+    // The compile in a task of its own too: with the last step (every line's ribbon) it was one stop of 4 s on a slow Mac.
+    s.timer = setTimeout(() => (s.at < s.steps.length ? slice(s) : compileStage(s)), 0)
   }
   /**
    * Compiles the built world's shaders before it is ready, lit and fogged as the scene it joins, with the shown world

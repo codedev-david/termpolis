@@ -17,15 +17,42 @@ describe('smart scores', () => {
     const out = await s.scores('k', ['a', 'b', 'zero'], 'q', 1000)
     expect(out).toEqual([1, 0, 0])
   })
-  it('embeds a world once per key, and again for a changed one', async () => {
-    const { fn, calls } = embedder()
-    const s = createSmartScorer(fn)
-    s.warm('k', ['a', 'b'])
-    await s.scores('k', ['a', 'b'], 'q1', 1000)
-    await s.scores('k', ['a', 'b'], 'q2', 1000)
-    expect(calls.filter((c) => !c.isQuery)).toHaveLength(1)
-    await s.scores('k2', ['a'], 'q', 1000)
-    expect(calls.filter((c) => !c.isQuery)).toHaveLength(2)
+  it('embeds a world once per key, and of a changed one only the parts whose text is new', async () => {
+    const parts: string[][] = []
+    const s = createSmartScorer(async (texts, opts) => {
+      if (!opts?.isQuery) parts.push([...texts])
+      return texts.map((t) => (t === 'b' ? [0, 1] : [1, 0]))
+    })
+    s.warm('k', ['a', 'b', 'a'])
+    expect(await s.scores('k', ['a', 'b', 'a'], 'q1', 1000)).toEqual([1, 0, 1])
+    await s.scores('k', ['a', 'b', 'a'], 'q2', 1000)
+    expect(parts, 'a text two parts share is embedded once').toEqual([['a', 'b']])
+    expect(await s.scores('k2', ['b', 'c'], 'q', 1000)).toEqual([0, 1])
+    expect(parts).toEqual([['a', 'b'], ['c']])
+    // The latest world's texts alone are kept.
+    await s.scores('k3', ['a'], 'q', 1000)
+    expect(parts).toEqual([['a', 'b'], ['c'], ['a']])
+  })
+  it('a world that changes while it is being embedded goes on from what is done, never both at once', async () => {
+    const waiting: Array<() => void> = []
+    const parts: string[][] = []
+    const s = createSmartScorer(async (texts, opts) => {
+      if (opts?.isQuery) return [[1, 0]]
+      parts.push([...texts])
+      await new Promise<void>((r) => waiting.push(r))
+      return texts.map(() => [1, 0])
+    })
+    const old = Array.from({ length: 40 }, (_, i) => `part ${i}`)
+    const next = [...old, 'new']
+    s.warm('k', old)
+    await vi.waitFor(() => expect(waiting).toHaveLength(1))
+    s.warm('k2', next)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(parts, 'the new one waits for the piece under way').toHaveLength(1)
+    const done = s.scores('k2', next, 'q', 5000)
+    while (parts.flat().length < next.length || waiting.length) { waiting.shift()?.(); await new Promise((r) => setTimeout(r, 0)) }
+    expect(await done).toHaveLength(41)
+    expect(parts.flat().sort(), 'each part once').toEqual([...next].sort())
   })
   it('tries a world again after its vectors failed', async () => {
     let up = false

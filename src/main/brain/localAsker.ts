@@ -39,10 +39,15 @@ export interface LocalAskerDeps {
   getTimeoutMs?: number
   /** How long a question waits for the by-meaning vectors of a world not embedded yet. */
   smartWaitMs?: number
+  /** How long after a map is opened its by-meaning vectors are started. */
+  warmDelayMs?: number
 }
 
 export const DEFAULT_LOCAL_GET_TIMEOUT_MS = 8_000
 export const DEFAULT_SMART_WAIT_MS = 2_500
+/** Embedding takes a whole processor, so it waits until the map it is for has been drawn: on a Mac with three, the two at once
+ *  stopped the window for seconds. A question asked sooner starts it at once. */
+export const DEFAULT_WARM_DELAY_MS = 30_000
 
 const keyOf = (doc: WorldDoc): string => `${doc.projectKey}|${doc.generatedAt}|${doc.sourceRevision.head}|${doc.buildings.length}|${doc.edges.length}`
 
@@ -132,9 +137,16 @@ export function createLocalAsker(deps: LocalAskerDeps): LocalAsker {
     deps.inner.cancel(askId)
   }
 
+  /** The root to ready once the wait is over; null when none is waiting. */
+  let toWarm: string | null = null
   const warm = (root: string): void => {
     if (!deps.enabled() || !deps.smart) return
-    const smart = deps.smart
+    if (toWarm === null) setTimeout(warmNow, deps.warmDelayMs ?? DEFAULT_WARM_DELAY_MS, deps.smart).unref?.()
+    toWarm = root
+  }
+  const warmNow = (smart: SmartScorer): void => {
+    const root = toWarm as string
+    toWarm = null
     void (async () => {
       if (!(await deps.brain.installed())) return
       const doc = await loadDoc(root, new AbortController().signal)

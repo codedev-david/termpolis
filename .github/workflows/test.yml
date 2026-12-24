@@ -942,6 +942,12 @@ jobs:
           exit 1
       - name: Build
         run: npm run build
+      # The module that asks Windows to keep the app in memory (src/main/keepInMemory.ts): without it the window
+      # stands still for up to 9 s while the memory fills.
+      - name: Build the launch splash module (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: native\launchsplash\build.cmd x64
       # As in e2e-smoke-macos: node-pty's prebuilt spawn-helper can land without +x.
       - name: Fix spawn-helper permissions (macOS)
         if: runner.os == 'macOS'

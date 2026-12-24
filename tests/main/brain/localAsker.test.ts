@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { createLocalAsker, type LocalAskerDeps } from '../../../src/main/brain/localAsker'
+import { createLocalAsker, DEFAULT_WARM_DELAY_MS, type LocalAskerDeps } from '../../../src/main/brain/localAsker'
 import { emptyCounters } from '../../../src/shared/brain/protocol'
 import type { AskRequest, AskResult } from '../../../src/shared/world/types'
 import { summarize } from '../../../src/main/world/askContext'
@@ -9,7 +9,7 @@ import { chainWorld } from '../../fixtures/brain/commandWorlds'
 const req = (question: string, askId = 'a1'): AskRequest => ({ askId, root: 'C:/repo', question, selection: [], cameraRegion: [], summary: '' })
 const agentAnswer = (askId: string): AskResult => ({ askId, ok: true, answer: { text: 'agent said', evidence: [], actions: [], dropped: 0 } as never, summary: 's', cited: {}, tokens: 120 })
 
-function setup(over: Partial<LocalAskerDeps> & { phrase?: (r: unknown) => Promise<string>; doc?: unknown } = {}) {
+function setupAsker(over: Partial<LocalAskerDeps> & { phrase?: (r: unknown) => Promise<string>; doc?: unknown } = {}) {
   const doc = over.doc === undefined ? chainWorld() : over.doc
   const inner = { ask: vi.fn(async (r: AskRequest) => agentAnswer(r.askId)), cancel: vi.fn() }
   const brain = {
@@ -19,10 +19,12 @@ function setup(over: Partial<LocalAskerDeps> & { phrase?: (r: unknown) => Promis
   }
   const counters = emptyCounters()
   const log = vi.fn()
-  const get = vi.fn(async () => doc as never)
+  const get = vi.fn(async (..._args: unknown[]) => doc as never)
   const asker = createLocalAsker({ inner, client: { get } as never, enabled: () => true, brain, counters, summarize, citedLabels, log, ...over })
   return { asker, inner, brain, counters, log, get }
 }
+
+const setup = setupAsker
 
 describe('local asker', () => {
   it('plays a command with no model and no agent', async () => {
@@ -165,6 +167,7 @@ describe('local asker', () => {
 
   it('warm starts the by-meaning vectors only when on, installed and the map loads', async () => {
     const smart = { warm: vi.fn(), scores: vi.fn() }
+    const setup = (over: Parameters<typeof setupAsker>[0] = {}) => setupAsker({ warmDelayMs: 0, ...over })
     const a = setup({ smart: smart as never })
     a.asker.warm('C:/repo')
     await vi.waitFor(() => expect(smart.warm).toHaveBeenCalledTimes(1))
@@ -179,5 +182,26 @@ describe('local asker', () => {
     noDoc.asker.warm('C:/repo')
     await new Promise((r) => setTimeout(r, 30))
     expect(smart.warm).toHaveBeenCalledTimes(1)
+  })
+
+  it('warm waits until the map has had time to open, once for however many opens, for the last one opened', async () => {
+    vi.useFakeTimers()
+    try {
+      const smart = { warm: vi.fn(), scores: vi.fn() }
+      const { asker, get } = setupAsker({ smart: smart as never })
+      asker.warm('C:/one')
+      await vi.advanceTimersByTimeAsync(DEFAULT_WARM_DELAY_MS - 1)
+      asker.warm('C:/two')
+      expect(get).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(get).toHaveBeenCalledTimes(1)
+      expect(get.mock.calls[0]).toEqual(['C:/two', expect.anything()])
+      expect(smart.warm).toHaveBeenCalledTimes(1)
+      asker.warm('C:/one')
+      await vi.advanceTimersByTimeAsync(DEFAULT_WARM_DELAY_MS)
+      expect(smart.warm).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

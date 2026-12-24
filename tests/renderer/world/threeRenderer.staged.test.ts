@@ -289,6 +289,24 @@ describe('a world built off the scene (prepare)', () => {
     }
   })
 
+  it('compiles the shaders in a task of its own, never in the one that ran the last step', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const did: string[] = []
+    const r = made({ stageSlice: () => did.push('slice') })
+    const c = pendingCompiles(() => did.push('compile'))
+    try {
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
+      const each: string[][] = []
+      for (let n = 0; n < 500 && c.asked() === 0; n++) { vi.advanceTimersToNextTimer(); each.push(did.splice(0)) }
+      expect(each.at(-1)).toEqual(['compile'])
+      expect(each.flat().filter((x) => x === 'slice').length).toBeGreaterThan(0)
+    } finally {
+      c.done()
+      vi.useRealTimers()
+      r.dispose()
+    }
+  })
+
   it('compiles the built world\'s shaders before it is ready, with the old world hidden, and reports the cost; shaders that never link are waited for 2 s', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const asked: Array<{ root: unknown; target: unknown; oldShown: boolean }> = []
