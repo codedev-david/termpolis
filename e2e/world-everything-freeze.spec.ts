@@ -773,7 +773,12 @@ test('Everything at once, and nothing freezes', async () => {
     const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
     console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ')}`), `[everything] ${win.draws} frames drawn`].join('\n'))
     console.log(mainLog().filter((l) => /cleaned up after/.test(l) || Number(/skipped \d+ ([\d.]+) MB/.exec(l)?.[1] ?? 0) > 20).map((l) => `[everything] ${l}`).join('\n') || '[everything] no large conversation was read')
-    if (process.platform === 'win32') expect(mainLog().join('\n'), 'Windows was asked to leave the app in memory').toMatch(/\[memory\] Windows keeps \d+ MB/)
+    if (process.platform === 'win32') {
+      const logs = fs.readdirSync(userDataDir).filter((f) => f.startsWith('app.log')).map((f) => fs.readFileSync(path.join(userDataDir, f), 'utf8'))
+      const kept = logs.join('\n').split('\n').filter((l) => l.includes('[memory] '))
+      console.log(kept.map((l) => `[everything] ${l}`).join('\n'))
+      expect(kept.join('\n'), 'Windows was asked to leave the app in memory').toMatch(/Windows keeps \d+ MB/)
+    }
     const pick = memory.filter((_, i) => i % Math.ceil(memory.length / 15) === 0 || i === memory.length - 1)
     console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
     await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
