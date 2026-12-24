@@ -17,9 +17,11 @@ const FAILED = "On-page AI couldn't start in this browser; answers come from sea
 const STOPPED = 'On-page AI is stopped; answers come from search.'
 const QUESTION = 'where do the terminal shells actually run'
 
+/** A slow Mac took over 5 s to start the fake runtime. How fast a page is ready is smart.page.ts's to judge. */
+const START_MS = 30_000
 const aiState = (page: Page): Promise<string> => page.evaluate(() => (window as unknown as { __worldExportAi: { state(): string } }).__worldExportAi.state())
 const release = async (page: Page): Promise<void> => {
-  await page.waitForFunction(() => typeof (window as unknown as { __openBrain?: unknown }).__openBrain === 'function', undefined, { timeout: 30_000 })
+  await page.waitForFunction(() => typeof (window as unknown as { __openBrain?: unknown }).__openBrain === 'function', undefined, { timeout: START_MS })
   await page.evaluate(() => (window as unknown as { __openBrain(): void }).__openBrain())
 }
 const quiet = async (o: Opened): Promise<void> => {
@@ -73,7 +75,7 @@ test('Stop frees the AI for good, and the search answers as before', async ({ op
 
 test('an answer that cites a part it was not given is refused: the search answer stands', async ({ open }) => {
   const o = await open(aiHtml('bad-cite'))
-  await expect(o.page.locator(STATE)).toHaveText(READY)
+  await expect(o.page.locator(STATE)).toHaveText(READY, { timeout: START_MS })
   expect(await ask(o.page, QUESTION)).toContain('b-pty')
   await expect.poll(() => o.page.evaluate(() => (window as unknown as { __worldExportAi: { stats(): { answers: Array<{ outcome: string }> } } }).__worldExportAi.stats().answers.map((a) => a.outcome))).toEqual(['bad-cite'])
   await expect(o.page.locator(ANSWER)).toBeHidden()
@@ -82,7 +84,7 @@ test('an answer that cites a part it was not given is refused: the search answer
 
 test('a runtime that fails while answering leaves the search answer', async ({ open }) => {
   const o = await open(aiHtml('complete-fails'))
-  await expect(o.page.locator(STATE)).toHaveText(READY)
+  await expect(o.page.locator(STATE)).toHaveText(READY, { timeout: START_MS })
   expect(await ask(o.page, QUESTION)).toContain('b-pty')
   await expect.poll(() => o.page.evaluate(() => (window as unknown as { __worldExportAi: { stats(): { answers: Array<{ outcome: string }> } } }).__worldExportAi.stats().answers.map((a) => a.outcome))).toEqual(['error'])
   await expect(o.page.locator(ANSWER)).toBeHidden()
