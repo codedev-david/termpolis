@@ -54,6 +54,12 @@ const MAX_SUDDEN_GAP_MS = 60_000
  * memory stays full: main once stood still 5.6 s in that time, over garbage it had left lying (src/main/heapTidy.ts).
  */
 const MAX_PAGED_GAP_MS = 10_000
+/**
+ * The same for the window, whose memory is many times main's. Traced on Windows: in 9.9 s it tidied its heap, drew one
+ * frame of the map and built a terminal, 0.13 s of processor time in all, and waited for its memory at every step. No one
+ * step is slow, so how long it takes is the disk's doing (10.9 s and 11.4 s have been seen too).
+ */
+const MAX_PAGED_WINDOW_GAP_MS = 20_000
 const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
 const PER_AREA = 14
 /** The most the map draws: src/main/world/group.ts folds the rest together. */
@@ -72,7 +78,7 @@ let buildingIds: string[] = []
 const crashes: string[] = []
 const busy: ChildProcess[] = []
 /** The moments part 6 used up the last memory, and the longest stop allowed in each. */
-const full: Array<{ from: number; to: number; most: number }> = []
+const full: Array<{ from: number; to: number; most: number; window?: number }> = []
 
 /** bigFiles, with every file also importing its namesake in each other folder: a line between nearly every two parts. */
 function denseFiles(): Record<string, string> {
@@ -749,7 +755,7 @@ test('Everything at once, and nothing freezes', async () => {
       const some: Done[] = []
       while (!filledAt && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
       expect(filledAt, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
-      full.push(everyMs ? { from: filledAt - 20_000, to: filledAt + 10_000, most: MAX_PAGED_GAP_MS } : { from, to: filledAt, most: MAX_SUDDEN_GAP_MS })
+      full.push(everyMs ? { from: filledAt - 20_000, to: filledAt + 10_000, most: MAX_PAGED_GAP_MS, window: MAX_PAGED_WINDOW_GAP_MS } : { from, to: filledAt, most: MAX_SUDDEN_GAP_MS })
       const atFull = free()
       const after = await atRandom(BUSY_MS)
       some.push(...after)
@@ -788,7 +794,10 @@ test('Everything at once, and nothing freezes', async () => {
     console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
     await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
     expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
-    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= (full.find((f) => g.at - g.ms < f.to && g.at > f.from)?.most ?? MAX_GAP_MS))
+    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => {
+      const f = full.find((f) => g.at - g.ms < f.to && g.at > f.from)
+      return g.ms >= ((g.who === 'main' ? f?.most : f?.window ?? f?.most) ?? MAX_GAP_MS)
+    })
     problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
   })
 
