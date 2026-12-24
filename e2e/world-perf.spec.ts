@@ -21,6 +21,8 @@
  *
  * Metrics only: no screenshot here is a golden image.
  */
+import { WINDOW_FRAMES, WINDOW_MS } from '../src/renderer/src/world/engine/qualityGovernor'
+import { frameStats } from '../src/renderer/src/world/engine/frameSampler'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import path from 'path'
 import fs from 'fs'
@@ -534,22 +536,27 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
       .poll(() => page.evaluate(() => !!(window as unknown as { __termpolis_world?: unknown }).__termpolis_world), { timeout: 240_000 })
       .toBe(true)
     await page.evaluate(() => {
-      type W = { __termpolis_world?: { drawn(): Drawn }; __tierLog?: { first: number | null; seen: Array<{ at: number; tier: string }> }; __tierPoll?: number }
+      type W = { __termpolis_world?: { drawn(): Drawn }; __worldPerf?: { begin(): void; end(): { frameParts: number[][] } }; __tierLog?: { first: number | null; seen: Array<{ at: number; tier: string }>; gaps: number[] | null }; __tierPoll?: number }
       const w = window as unknown as W
-      const log = { first: null as number | null, seen: [] as Array<{ at: number; tier: string }> }
+      const log = { first: null as number | null, seen: [] as Array<{ at: number; tier: string }>, gaps: null as number[] | null }
       w.__tierLog = log
       const read = (): void => {
         const p = w.__termpolis_world?.drawn().perf
         if (!p) return
         const at = performance.now()
-        if (log.first === null && p.firstFrameMs !== null) log.first = at
+        if (log.first === null && p.firstFrameMs !== null) {
+          log.first = at
+          w.__worldPerf?.begin()
+        }
+        // Every counted frame's time up to Flat: what the governor judged.
+        if (p.tier === 'flat' && log.gaps === null) log.gaps = (w.__worldPerf?.end().frameParts ?? []).map((f) => f[0])
         if (!log.seen.length || log.seen[log.seen.length - 1].tier !== p.tier) log.seen.push({ at, tier: p.tier })
       }
       read()
       w.__tierPoll = window.setInterval(read, 100)
     })
-    const tierLog = (): Promise<{ first: number | null; seen: Array<{ at: number; tier: string }> }> =>
-      page.evaluate(() => (window as unknown as { __tierLog: { first: number | null; seen: Array<{ at: number; tier: string }> } }).__tierLog)
+    type TierLog = { first: number | null; seen: Array<{ at: number; tier: string }>; gaps: number[] | null }
+    const tierLog = (): Promise<TierLog> => page.evaluate(() => (window as unknown as { __tierLog: TierLog }).__tierLog)
     await expect(canvas()).toBeVisible({ timeout: 240_000 })
     await expect(page.locator('[data-testid="world-canvas-host"]')).toHaveCSS('visibility', 'visible', { timeout: 240_000 })
     // Kept drawing (only frames drawn one after another are timed): orbits until Flat, then two more, 20 s past the
@@ -565,6 +572,14 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     const first = log.first as number
     const steps = log.seen.map((s) => `${s.tier} at ${first === null ? '?' : Math.round(s.at - first)} ms`)
     console.log(`world-perf governor: ${steps.join(', ')} (first frame ${log.first === null ? 'never' : 'seen'})`)
+    // The frames in the governor's windows (qualityGovernor's WINDOW_FRAMES, WINDOW_MS): each window's p95, frames and time.
+    const windows: number[][] = [[]]
+    for (const g of log.gaps ?? []) {
+      const win = windows[windows.length - 1]
+      win.push(g)
+      if (win.length >= WINDOW_FRAMES || win.reduce((a, b) => a + b, 0) >= WINDOW_MS) windows.push([])
+    }
+    console.log(`world-perf governor windows: ${windows.filter((w) => w.length).map((w) => `p95 ${frameStats(w).p95} (${w.length} in ${Math.round(w.reduce((a, b) => a + b, 0))} ms)`).join(', ')}`)
     expect(log.first, 'no frame was ever drawn at High').not.toBeNull()
     expect(log.seen.map((s) => s.tier), `the tiers seen: ${steps.join(', ')}`).toEqual(['high', 'low', 'flat'])
     const flatAt = log.seen[2].at - first
