@@ -587,33 +587,22 @@ async function atRandom(ms: number): Promise<Done[]> {
 const failed = (some: Done[]): string[] => some.filter((d) => d.error).map((d) => `${d.name}: ${d.error}`)
 
 /**
- * Waits for the whole map and writes a note on every part, as a person would; gives the parts' ids. Only what the map has
- * evidence for goes to the answer model, and made-up code comes with none: without the notes the model is never asked.
+ * Waits until the map is whole and the stand-in Claude has described every part ("Describe parts with AI"); gives the
+ * parts' ids. Only a description with evidence goes to the answer model: without them the model is never asked.
  */
 async function describedMap(): Promise<string[]> {
-  interface Doc { projectKey: string; buildings: Array<{ id: string; name: string }> }
-  let doc: Doc | undefined
+  let parts: Array<{ id: string; described: boolean }> = []
   await expect.poll(async () => {
-    doc = await page.evaluate(async (root) => {
+    parts = await page.evaluate(async (root) => {
+      interface Doc { buildings: Array<{ id: string; how: Array<{ evidence: unknown[] }> }> }
       const api = (window as unknown as { termpolis: { gitFindRoot(c: string): Promise<{ success: boolean; data?: string }>; worldGet(r: string): Promise<{ data?: Doc }> } }).termpolis
       const top = await api.gitFindRoot(root)
-      const d = (await api.worldGet(top.success && top.data ? top.data : root)).data
-      return d && { projectKey: d.projectKey, buildings: d.buildings.map((b) => ({ id: b.id, name: b.name })) }
+      const doc = (await api.worldGet(top.success && top.data ? top.data : root)).data
+      return (doc?.buildings ?? []).map((b) => ({ id: b.id, described: b.how.some((c) => c.evidence.length > 0) }))
     }, project)
-    return doc?.buildings.length ?? 0
-  }, { message: 'the whole map is compiled', timeout: 60_000, intervals: [1000] }).toBeGreaterThanOrEqual(BUILDINGS)
-  const { projectKey, buildings } = doc!
-  const wrong = await page.evaluate(async ({ key, parts }) => {
-    const api = (window as unknown as { termpolis: { worldAnnotate(k: string, id: string, text: string): Promise<{ success: boolean; error?: string }> } }).termpolis
-    const said: string[] = []
-    for (const b of parts) {
-      const r = await api.worldAnnotate(key, b.id, `The ${b.name} part adds up what each customer owes and passes the total on to the next part.`)
-      if (!r.success) said.push(`${b.id}: ${r.error}`)
-    }
-    return said
-  }, { key: projectKey, parts: buildings })
-  expect(wrong, 'a note on every part').toEqual([])
-  return buildings.map((b) => b.id)
+    return parts.filter((p) => p.described).length
+  }, { message: 'every part of the map is described', timeout: 240_000, intervals: [1000] }).toBeGreaterThanOrEqual(BUILDINGS)
+  return parts.map((p) => p.id)
 }
 
 test.beforeAll(async () => {
@@ -635,7 +624,7 @@ test.beforeAll(async () => {
   const home = path.join(work, 'home')
   const launched = await launchWorldApp({
     seed: (userData) => seedMonthsOfHistory({ home, project, userData }),
-    worldSettings: { worldAnswerLocal: true, worldWakeWord: true, worldSpeakAnswers: true, handControl: true, quality: 'auto' },
+    worldSettings: { worldLabelling: true, worldAnswerLocal: true, worldWakeWord: true, worldSpeakAnswers: true, handControl: true, quality: 'auto' },
     env: { ...shims, PATH: `${shimDir}${path.delimiter}${shims.PATH}`, PSExecutionPolicyPreference: 'Bypass', MOCK_CLAUDE_WORLD_ANSWER: '1', TERMPOLIS_TEST_PROJECT_CWD: project, TERMPOLIS_TEST_AGENT_HOME: home,
       // On macOS a changed HOME also moves the login keychain.
       ...(process.platform === 'darwin' ? {} : { HOME: home, USERPROFILE: home }) },
