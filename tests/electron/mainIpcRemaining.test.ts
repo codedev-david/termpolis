@@ -1921,8 +1921,8 @@ describe('shutdown', () => {
 // Second Opinion — an UNTRUSTED, terminal-scraped prompt is handed to another agent.
 // ===========================================================================
 class FakeChild extends EventEmitter {
-  stdout = new EventEmitter()
-  stderr = new EventEmitter()
+  stdout = Object.assign(new EventEmitter(), { setEncoding: () => undefined })
+  stderr = Object.assign(new EventEmitter(), { setEncoding: () => undefined })
 }
 
 describe('agent:second-opinion — the scraped prompt never reaches a shell', () => {

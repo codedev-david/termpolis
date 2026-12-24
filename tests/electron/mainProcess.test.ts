@@ -3417,8 +3417,8 @@ describe('agent:second-opinion handler', () => {
     const errBag: Record<string, Function> = {}
     const self: Record<string, Function> = {}
     const child = {
-      stdout: { on: (ev: string, cb: Function) => { out[ev] = cb } },
-      stderr: { on: (ev: string, cb: Function) => { errBag[ev] = cb } },
+      stdout: { setEncoding: () => undefined, on: (ev: string, cb: Function) => { out[ev] = cb } },
+      stderr: { setEncoding: () => undefined, on: (ev: string, cb: Function) => { errBag[ev] = cb } },
       on: (ev: string, cb: Function) => { self[ev] = cb },
     }
     queueMicrotask(() => {
