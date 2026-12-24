@@ -843,8 +843,9 @@ const WARM_ROUNDS = 2
 const ROUNDS = 6
 /** What is still held once everything done with is thrown away: MB in the window and in main, and the window's elements and listeners. */
 interface Held { window: number; main: number; nodes: number; listeners: number }
-/** The most each may grow in a round of every action: a leak grows by about the same in every round. */
-const MAX_A_ROUND: Held = { window: 2, main: 2, nodes: 300, listeners: 60 }
+/** The most each may grow in a round of every action: a leak grows by about the same in every round. Measured on all three
+ *  systems: 0.5 MB, 0.4 MB (code V8 compiles, level after a dozen rounds), and no more elements or listeners. */
+const MAX_A_ROUND: Held = { window: 1.5, main: 1, nodes: 150, listeners: 8 }
 const KINDS = Object.keys(MAX_A_ROUND) as Array<keyof Held>
 
 test('Everything at once, again and again, and nothing leaks', async () => {
