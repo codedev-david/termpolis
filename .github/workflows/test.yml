@@ -885,15 +885,17 @@ jobs:
           overwrite: true
 
   # Everything a person does, with Lumopolis, voice and hand control all on, in one run of the app, and nothing may
-  # stand still (e2e/world-everything-freeze.spec.ts). A job of its own: about 15 minutes, with the answer model loaded.
+  # stand still (e2e/world-everything-freeze.spec.ts); and the same actions again and again, and nothing may leak. Jobs of
+  # their own, with the answer model loaded.
   e2e-everything:
     needs: [static, model]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
+        test: [freezes, leaks]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -949,18 +951,18 @@ jobs:
         if: runner.os == 'macOS'
         run: sudo -n mdutil -a -i off || true
       - name: Everything at once
-        timeout-minutes: 40
+        timeout-minutes: 50
         shell: bash
         env:
           TERMPOLIS_E2E_PREBUILT: '1'
         run: |
-          run=(npx playwright test e2e/world-everything-freeze.spec.ts --reporter=list)
+          run=(npx playwright test e2e/world-everything-freeze.spec.ts -g "nothing ${{ matrix.test }}" --reporter=list)
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run --auto-servernum "${run[@]}"; else "${run[@]}"; fi
       - name: Upload what was measured
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: everything-${{ matrix.os }}
+          name: everything-${{ matrix.test }}-${{ matrix.os }}
           path: test-results/
           retention-days: 14
           overwrite: true
