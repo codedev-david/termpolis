@@ -1,4 +1,9 @@
+import * as os from 'os'
 import { defineConfig } from '@playwright/test'
+
+// GitHub's Windows runner runs below normal priority and a child inherits that, so the app would run lower than it does
+// for anyone who opens it. Every worker loads this file, so the app starts at normal.
+if (process.platform === 'win32') os.setPriority(os.constants.priority.PRIORITY_NORMAL)
 
 // The two Lumopolis specs that take most of a CI run (world-responsive about 13 minutes on Windows, world-visual
 // about 11). Playwright shards by test count, and these sort last, so both landed in shard 4, which then ran
