@@ -31,7 +31,7 @@ import { dismissOverlays, e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/
 import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar'
 import { seedMonthsOfHistory } from './helpers/monthsOfHistory'
-import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { attachRendererLogOnFailure, mainLog } from './helpers/rendererLog'
 import { MODEL } from '../src/shared/brain/config'
 
 attachRendererLogOnFailure()
@@ -144,9 +144,12 @@ function installModel(): boolean {
 interface Gap { at: number; ms: number }
 /** `frames`: the times nothing was drawn while the window was in view (a thread can be free and the window still stand still). */
 interface Sampler { last: number; ticks: number; gaps: Gap[]; states: string[]; drawn: number; draws: number; frames: Gap[]; slow: Slow[] }
-/** A frame of a second or more, and the scripts in it: `paused` is waiting for another process, `layout` is layout a script forced. */
+/**
+ * A frame of a second or more: the ms before it was drawn, in the app's drawing code, and in layout and paint; then the scripts
+ * in it (`paused` is waiting for another process, `layout` is layout a script forced).
+ */
 interface Slow extends Gap { scripts: string[] }
-interface FrameEntry extends PerformanceEntry { scripts: Array<{ invoker: string; sourceFunctionName: string; sourceURL: string; sourceCharPosition: number; duration: number; pauseDuration: number; forcedStyleAndLayoutDuration: number }> }
+interface FrameEntry extends PerformanceEntry { renderStart: number; styleAndLayoutStart: number; scripts: Array<{ invoker: string; sourceFunctionName: string; sourceURL: string; sourceCharPosition: number; duration: number; pauseDuration: number; forcedStyleAndLayoutDuration: number }> }
 interface Done { name: string; from: number; to: number; error?: string }
 interface Memory { at: number; total: number; processes: Record<string, number>; cpu: Record<string, number>; busy: number; free: number; view: string }
 const done: Done[] = []
@@ -170,7 +173,11 @@ const sample = (noted: number): void => {
         if (e.duration < 1_000) continue
         const scripts = [...e.scripts].sort((a, b) => b.duration - a.duration).slice(0, 3)
           .map((x) => `${x.invoker} ${x.sourceFunctionName} ${x.sourceURL.split('/').pop()}:${x.sourceCharPosition} ${Math.round(x.duration)} ms (paused ${Math.round(x.pauseDuration)}, layout ${Math.round(x.forcedStyleAndLayoutDuration)})`)
-        s.slow.push({ at: Math.round(performance.timeOrigin + e.startTime + e.duration), ms: Math.round(e.duration), scripts })
+        const end = e.startTime + e.duration
+        const layout = e.styleAndLayoutStart || end
+        const drawing = e.renderStart || layout
+        const parts = `before ${Math.round(drawing - e.startTime)}, drawing ${Math.round(layout - drawing)}, layout and paint ${Math.round(end - layout)}`
+        s.slow.push({ at: Math.round(performance.timeOrigin + end), ms: Math.round(e.duration), scripts: [parts, ...scripts] })
       }
     }).observe({ type: 'long-animation-frame' })
   }
@@ -772,7 +779,8 @@ test('Everything at once, and nothing freezes', async () => {
     }))
     const win = await page.evaluate(read)
     const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
-    console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ') || 'no script'}`), `[everything] ${win.draws} frames drawn`].join('\n'))
+    console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ')}`), `[everything] ${win.draws} frames drawn`].join('\n'))
+    console.log(mainLog().filter((l) => /cleaned up after/.test(l) || Number(/skipped \d+ ([\d.]+) MB/.exec(l)?.[1] ?? 0) > 20).map((l) => `[everything] ${l}`).join('\n') || '[everything] no large conversation was read')
     const pick = memory.filter((_, i) => i % Math.ceil(memory.length / 15) === 0 || i === memory.length - 1)
     console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
     await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })

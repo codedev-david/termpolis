@@ -63,6 +63,11 @@ export function recordMain(app: ElectronApplication): void {
   }
 }
 
+/** Main's lines since the calling spec file began (a copy). */
+export function mainLog(): string[] {
+  return mainLines.slice(mainFileStart)
+}
+
 /** Records every window of `app`, the ones open now and the ones it opens later, and main's own output. */
 export function recordRenderer(app: ElectronApplication): void {
   for (const page of app.windows()) recordPage(page)
