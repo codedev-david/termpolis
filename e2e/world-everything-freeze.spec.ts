@@ -48,6 +48,11 @@ const LEFT_FREE = 1_000_000_000
 const FILL_EVERY_MS = 500
 /** The longest while memory is filled as fast as it goes: seen once, 46 s on Windows, when the filling itself took 47 s and not 11. */
 const MAX_SUDDEN_GAP_MS = 60_000
+/**
+ * The longest as the last memory goes little by little: the system puts the app's own memory on the disk and it waits to
+ * have it back (seen once, 5.5 s on Windows: the app's share went from 1295 MB to 510, the processors 16% busy).
+ */
+const MAX_PAGED_GAP_MS = 10_000
 const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
 const PER_AREA = 14
 /** The most the map draws: src/main/world/group.ts folds the rest together. */
@@ -65,8 +70,8 @@ let madeDir: string | undefined
 let buildingIds: string[] = []
 const crashes: string[] = []
 const busy: ChildProcess[] = []
-/** When part 6 filled the memory as fast as it goes. */
-let sudden = { from: Infinity, to: 0 }
+/** The moments part 6 used up the last memory, and the longest stop allowed in each. */
+const full: Array<{ from: number; to: number; most: number }> = []
 
 /** bigFiles, with every file also importing its namesake in each other folder: a line between nearly every two parts. */
 function denseFiles(): Record<string, string> {
@@ -713,18 +718,18 @@ test('Everything at once, and nothing freezes', async () => {
       const name = everyMs ? 'memory filling slowly' : 'memory filled at once'
       const before = free()
       const from = Date.now()
-      let full = 0
+      let filledAt = 0
       const filler = spawn(process.execPath, ['-e', `(${fill.toString()})(${LEFT_FREE}, ${everyMs})`], { stdio: ['ignore', 'pipe', 'inherit'] })
       busy.push(filler)
-      filler.stdout.once('data', () => { full = Date.now() })
+      filler.stdout.once('data', () => { filledAt = Date.now() })
       const some: Done[] = []
-      while (!full && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
-      expect(full, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
-      if (!everyMs) sudden = { from, to: full }
+      while (!filledAt && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
+      expect(filledAt, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
+      full.push(everyMs ? { from: filledAt - 20_000, to: filledAt + 10_000, most: MAX_PAGED_GAP_MS } : { from, to: filledAt, most: MAX_SUDDEN_GAP_MS })
       const atFull = free()
       const after = await atRandom(BUSY_MS)
       some.push(...after)
-      console.log(`[everything] ${name}: ${before} MB free before, ${atFull} when full (after ${full - from} ms), ${free()} at the end; ${some.length} actions, ${failed(some).length} ran out of time`)
+      console.log(`[everything] ${name}: ${before} MB free before, ${atFull} when full (after ${filledAt - from} ms), ${free()} at the end; ${some.length} actions, ${failed(some).length} ran out of time`)
       for (const d of some) d.name = `${name}, ${d.name}`
       expect(after.some((d) => !d.error), `${name}: the app still does what it is asked`).toBe(true)
       filler.kill()
@@ -758,7 +763,7 @@ test('Everything at once, and nothing freezes', async () => {
     console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
     await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
     expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
-    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= (g.at - g.ms < sudden.to && g.at > sudden.from ? MAX_SUDDEN_GAP_MS : MAX_GAP_MS))
+    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= (full.find((f) => g.at - g.ms < f.to && g.at > f.from)?.most ?? MAX_GAP_MS))
     problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
   })
 
