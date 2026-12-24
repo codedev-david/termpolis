@@ -152,6 +152,8 @@ interface Slow extends Gap { scripts: string[] }
 interface FrameEntry extends PerformanceEntry { renderStart: number; styleAndLayoutStart: number; scripts: Array<{ invoker: string; sourceFunctionName: string; sourceURL: string; sourceCharPosition: number; duration: number; pauseDuration: number; forcedStyleAndLayoutDuration: number }> }
 interface Done { name: string; from: number; to: number; error?: string }
 interface Memory { at: number; total: number; processes: Record<string, number>; cpu: Record<string, number>; busy: number; free: number; view: string }
+/** When the samplers started. */
+let began = 0
 const done: Done[] = []
 const memory: Memory[] = []
 
@@ -198,7 +200,7 @@ const read = (): Sampler => {
   return { ...s, gaps: [...s.gaps, { at: now, ms: now - s.last }], frames: s.drawn > 0 ? [...s.frames, { at: now, ms: now - s.drawn }] : s.frames }
 }
 
-const during = (gap: Gap): string => done.filter((d) => d.from <= gap.at && d.to + 1_000 >= gap.at - gap.ms).map((d) => d.name).join(' + ') || '(between actions)'
+const during = (gap: Gap): string => done.filter((d) => d.from <= gap.at && d.to + 1_000 >= gap.at - gap.ms).map((d) => d.name).join(' + ') || `(between actions, ${Math.round((gap.at - gap.ms - began) / 1000)} s after the start)`
 
 /**
  * Playwright calls nearly any lost reply "context was destroyed", and a busy computer can lose two in a row. Asked again
@@ -627,6 +629,7 @@ test.beforeAll(async () => {
   }, { questions: QUESTIONS, folder: project })
   await app.evaluate((_e, { body, noted }) => { (new Function(`return (${body})`)() as (n: number) => void)(noted) }, { body: sample.toString(), noted: NOTED_MS })
   await page.evaluate(sample, NOTED_MS)
+  began = Date.now()
   await page.evaluate(() => (window as unknown as { termpolis: { groqSetApiKey(k: string): Promise<unknown> } }).termpolis.groqSetApiKey('gsk_e2e_dummy_not_used_for_network'))
 })
 
