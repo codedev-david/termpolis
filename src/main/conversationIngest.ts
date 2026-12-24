@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'path'
 import { performance } from 'perf_hooks'
 import { isDelegatedSession, openingSettled, ownDialogue } from '../shared/headlessPrompt'
 import type { FileStamp, IngestWatermark, MarkTier } from './ingestWatermark'
+import { tidyAfter } from './heapTidy'
 import { getIngestRuntime, type IngestRuntime } from './ingestRuntime'
 import { skipPassWhileUnavailable } from './memoryFallbackGuard'
 
@@ -1263,7 +1264,7 @@ export async function runConversationIngest(
       return Promise.resolve(st)
     }
   }
-  return ingestConversations({
+  const pass = (): Promise<IngestStats> => ingestConversations({
     sources: opts.sources,
     chunkOptions: opts.chunkOptions,
     maxChunks: opts.maxChunks,
@@ -1298,4 +1299,6 @@ export async function runConversationIngest(
     },
     ...extra,
   })
+  // Around the whole pass: only when it has returned are the turns it read garbage.
+  return rt && !rt.legacy ? tidyAfter(pass, { quiet: rt.quiet, stopped }) : pass()
 }

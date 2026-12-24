@@ -49,10 +49,9 @@ const FILL_EVERY_MS = 500
 /** The longest while memory is filled as fast as it goes: seen once, 46 s on Windows, when the filling itself took 47 s and not 11. */
 const MAX_SUDDEN_GAP_MS = 60_000
 /**
- * The longest as the last memory goes little by little, and for as long as it is all gone: the system puts the app's own memory
- * on the disk and it waits to have it back. Seen twice on Windows: 5.5 s as it went (the app's share fell from 1295 MB to 510,
- * the processors 16% busy), and 5.6 s in main about a minute later, with 3.8 s of that in one step of V8's garbage collection
- * that otherwise took 11 ms at most in that run.
+ * The longest as the last memory goes little by little: the system puts the app's own memory on the disk and it waits to
+ * have it back (5.5 s on Windows: the app's share went from 1295 MB to 510, the processors 16% busy). Not for as long as the
+ * memory stays full: main once stood still 5.6 s in that time, over garbage it had left lying (src/main/heapTidy.ts).
  */
 const MAX_PAGED_GAP_MS = 10_000
 const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
@@ -144,7 +143,10 @@ function installModel(): boolean {
 
 interface Gap { at: number; ms: number }
 /** `frames`: the times nothing was drawn while the window was in view (a thread can be free and the window still stand still). */
-interface Sampler { last: number; ticks: number; gaps: Gap[]; states: string[]; drawn: number; draws: number; frames: Gap[] }
+interface Sampler { last: number; ticks: number; gaps: Gap[]; states: string[]; drawn: number; draws: number; frames: Gap[]; slow: Slow[] }
+/** A frame of a second or more, and the scripts in it: `paused` is waiting for another process, `layout` is layout a script forced. */
+interface Slow extends Gap { scripts: string[] }
+interface FrameEntry extends PerformanceEntry { scripts: Array<{ invoker: string; sourceFunctionName: string; sourceURL: string; sourceCharPosition: number; duration: number; pauseDuration: number; forcedStyleAndLayoutDuration: number }> }
 interface Done { name: string; from: number; to: number; error?: string }
 interface Memory { at: number; total: number; processes: Record<string, number>; cpu: Record<string, number>; busy: number; free: number; view: string }
 const done: Done[] = []
@@ -153,7 +155,7 @@ const memory: Memory[] = []
 /** Runs in either process: notes every time the thread did nothing else for longer than `noted`. */
 const sample = (noted: number): void => {
   const g = globalThis as unknown as { __still: Sampler; document?: Document; requestAnimationFrame?(f: () => void): void }
-  const s: Sampler = (g.__still = { last: Date.now(), ticks: 0, gaps: [], states: [], drawn: 0, draws: 0, frames: [] })
+  const s: Sampler = (g.__still = { last: Date.now(), ticks: 0, gaps: [], states: [], drawn: 0, draws: 0, frames: [], slow: [] })
   const draw = () => {
     const now = Date.now()
     if (s.drawn > 0 && now - s.drawn > noted) s.frames.push({ at: now, ms: now - s.drawn })
@@ -162,6 +164,16 @@ const sample = (noted: number): void => {
     g.requestAnimationFrame?.(draw)
   }
   g.requestAnimationFrame?.(draw)
+  if (g.document) {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries() as FrameEntry[]) {
+        if (e.duration < 1_000) continue
+        const scripts = [...e.scripts].sort((a, b) => b.duration - a.duration).slice(0, 3)
+          .map((x) => `${x.invoker} ${x.sourceFunctionName} ${x.sourceURL.split('/').pop()}:${x.sourceCharPosition} ${Math.round(x.duration)} ms (paused ${Math.round(x.pauseDuration)}, layout ${Math.round(x.forcedStyleAndLayoutDuration)})`)
+        s.slow.push({ at: Math.round(performance.timeOrigin + e.startTime + e.duration), ms: Math.round(e.duration), scripts })
+      }
+    }).observe({ type: 'long-animation-frame' })
+  }
   // A window out of view draws nothing, and need not: counting starts again when it is back.
   g.document?.addEventListener('visibilitychange', () => { s.drawn = g.document?.visibilityState === 'visible' ? Date.now() : 0 })
   setInterval(() => {
@@ -727,14 +739,13 @@ test('Everything at once, and nothing freezes', async () => {
       const some: Done[] = []
       while (!filledAt && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
       expect(filledAt, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
-      if (!everyMs) full.push({ from, to: filledAt, most: MAX_SUDDEN_GAP_MS })
+      full.push(everyMs ? { from: filledAt - 20_000, to: filledAt + 10_000, most: MAX_PAGED_GAP_MS } : { from, to: filledAt, most: MAX_SUDDEN_GAP_MS })
       const atFull = free()
       const after = await atRandom(BUSY_MS)
       some.push(...after)
       console.log(`[everything] ${name}: ${before} MB free before, ${atFull} when full (after ${filledAt - from} ms), ${free()} at the end; ${some.length} actions, ${failed(some).length} ran out of time`)
       for (const d of some) d.name = `${name}, ${d.name}`
       expect(after.some((d) => !d.error), `${name}: the app still does what it is asked`).toBe(true)
-      full.push({ from: everyMs ? filledAt - 20_000 : filledAt, to: Date.now(), most: MAX_PAGED_GAP_MS })
       filler.kill()
       await expect.poll(() => filler.signalCode ?? filler.exitCode, { message: 'the memory is given back', timeout: 60_000 }).not.toBeNull()
     }
@@ -761,7 +772,7 @@ test('Everything at once, and nothing freezes', async () => {
     }))
     const win = await page.evaluate(read)
     const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
-    console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), `[everything] ${win.draws} frames drawn`].join('\n'))
+    console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ') || 'no script'}`), `[everything] ${win.draws} frames drawn`].join('\n'))
     const pick = memory.filter((_, i) => i % Math.ceil(memory.length / 15) === 0 || i === memory.length - 1)
     console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
     await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
