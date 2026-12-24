@@ -14,7 +14,10 @@ import { retrieve, type BrainIndex } from './retrieve'
 import { validateAnswer, type RejectReason } from './validate'
 
 /** Why a model phrasing was not used. 'unavailable' is no model at all (not a failure): the extractive answer is the answer. */
-export type FallbackReason = RejectReason | 'unavailable' | 'timeout' | 'error' | 'empty'
+export type FallbackReason = RejectReason | 'unavailable' | 'timeout' | 'stopped' | 'not-ready' | 'error' | 'empty'
+
+/** What a phraser's rejection means, by the error's name (src/main/brain/brainClient.ts); any other is a fault. */
+const REJECTED: Record<string, FallbackReason> = { BrainTimeout: 'timeout', BrainStopped: 'stopped', BrainUnavailable: 'not-ready' }
 
 /** Asks the model to phrase one answer; resolves with its raw JSON text, rejects on a timeout or a fault. Absent: no model. */
 export type Phraser = (req: PhraseRequest) => Promise<string>
@@ -51,7 +54,7 @@ async function phrase(input: LocalInput, g: Gathered, parts: Gathered['parts']):
   if (facts.length === 0) return { fallback: 'unavailable' }
   const req: PhraseRequest = { system: SYSTEM_PROMPT, user: userPrompt(input.question, facts), schema: answerSchema(facts.map((f) => f.label)), maxTokens: BRAIN_MAX_NEW_TOKENS }
   let out: string
-  try { out = await input.phraser(req) } catch (e) { return { fallback: e instanceof Error && e.name === 'BrainTimeout' ? 'timeout' : 'error' } }
+  try { out = await input.phraser(req) } catch (e) { return { fallback: (e instanceof Error && REJECTED[e.name]) || 'error' } }
   if (typeof out !== 'string' || out.trim() === '') return { fallback: 'empty' }
   const v = validateAnswer(out, { question: input.question, facts, doc: input.doc })
   if (!v.ok) return { fallback: v.reason }

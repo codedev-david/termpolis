@@ -77,7 +77,9 @@ describe('answerLocally', () => {
     ['empty output', async () => '   ', 'empty'],
     ['a non-text result', async () => 7 as unknown as string, 'empty'],
     ['a fault', async () => { throw new Error('boom') }, 'error'],
-    ['a timeout', async () => { const e = new Error('slow'); e.name = 'BrainTimeout'; throw e }, 'timeout']
+    ['a timeout', async () => { const e = new Error('slow'); e.name = 'BrainTimeout'; throw e }, 'timeout'],
+    ['a question put away', async () => { const e = new Error('Stopped.'); e.name = 'BrainStopped'; throw e }, 'stopped'],
+    ['a model still loading', async () => { const e = new Error('not ready'); e.name = 'BrainUnavailable'; throw e }, 'not-ready']
   ])('falls back to the extractive answer on %s', async (_n, phraser, reason) => {
     const { result, counts, doc } = await run(Q, phraser as Phraser)
     expect(result).toMatchObject({ route: 'local', via: 'extractive', fallback: reason })

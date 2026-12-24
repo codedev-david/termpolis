@@ -43,7 +43,7 @@ export interface BrainClient {
   installed(): Promise<boolean>
   /** Starts the host if it is not running; resolves when it is ready or has failed. */
   warm(): Promise<BrainStatus>
-  /** Phrases one answer; rejects (error named BrainTimeout, BrainUnavailable or BrainFault) when it cannot. */
+  /** Phrases one answer; rejects (error named BrainTimeout, BrainStopped, BrainUnavailable or BrainFault) when it cannot. */
   phrase(req: PhraseRequest): Promise<string>
   /** Gives up the phrasing in flight, if any. */
   cancel(): void
@@ -83,7 +83,7 @@ export function createBrainClient(deps: BrainClientDeps): BrainClient {
 
   const release = (): void => {
     clearIdle()
-    pending?.settle(named('BrainUnavailable', 'The on-device answerer was stopped.'))
+    pending?.settle(named('BrainStopped', 'The on-device answerer was stopped.'))
     const t = host
     host = null
     if (t) try { t.kill() } catch { /* already gone */ }
@@ -175,7 +175,7 @@ export function createBrainClient(deps: BrainClientDeps): BrainClient {
       const t = host
       if (!t) throw named('BrainUnavailable', 'The on-device answerer is not ready.')
       // One phrasing at a time: a second one replaces the first (the window only ever waits on the latest question).
-      pending?.settle(named('BrainUnavailable', 'Replaced by a newer question.'))
+      pending?.settle(named('BrainStopped', 'Replaced by a newer question.'))
       clearIdle()
       const id = ++nextId
       return new Promise<string>((resolve, reject) => {
@@ -204,7 +204,7 @@ export function createBrainClient(deps: BrainClientDeps): BrainClient {
       const p = pending
       if (!p) return
       try { host?.postMessage({ type: 'cancel', id: p.id }) } catch { /* host gone */ }
-      p.settle(named('BrainUnavailable', 'Stopped.'))
+      p.settle(named('BrainStopped', 'Stopped.'))
     },
     release,
   }
