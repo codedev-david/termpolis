@@ -49,8 +49,10 @@ const FILL_EVERY_MS = 500
 /** The longest while memory is filled as fast as it goes: seen once, 46 s on Windows, when the filling itself took 47 s and not 11. */
 const MAX_SUDDEN_GAP_MS = 60_000
 /**
- * The longest as the last memory goes little by little: the system puts the app's own memory on the disk and it waits to
- * have it back (seen once, 5.5 s on Windows: the app's share went from 1295 MB to 510, the processors 16% busy).
+ * The longest as the last memory goes little by little, and for as long as it is all gone: the system puts the app's own memory
+ * on the disk and it waits to have it back. Seen twice on Windows: 5.5 s as it went (the app's share fell from 1295 MB to 510,
+ * the processors 16% busy), and 5.6 s in main about a minute later, with 3.8 s of that in one step of V8's garbage collection
+ * that otherwise took 11 ms at most in that run.
  */
 const MAX_PAGED_GAP_MS = 10_000
 const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
@@ -725,13 +727,14 @@ test('Everything at once, and nothing freezes', async () => {
       const some: Done[] = []
       while (!filledAt && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
       expect(filledAt, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
-      full.push(everyMs ? { from: filledAt - 20_000, to: filledAt + 10_000, most: MAX_PAGED_GAP_MS } : { from, to: filledAt, most: MAX_SUDDEN_GAP_MS })
+      if (!everyMs) full.push({ from, to: filledAt, most: MAX_SUDDEN_GAP_MS })
       const atFull = free()
       const after = await atRandom(BUSY_MS)
       some.push(...after)
       console.log(`[everything] ${name}: ${before} MB free before, ${atFull} when full (after ${filledAt - from} ms), ${free()} at the end; ${some.length} actions, ${failed(some).length} ran out of time`)
       for (const d of some) d.name = `${name}, ${d.name}`
       expect(after.some((d) => !d.error), `${name}: the app still does what it is asked`).toBe(true)
+      full.push({ from: everyMs ? filledAt - 20_000 : filledAt, to: Date.now(), most: MAX_PAGED_GAP_MS })
       filler.kill()
       await expect.poll(() => filler.signalCode ?? filler.exitCode, { message: 'the memory is given back', timeout: 60_000 }).not.toBeNull()
     }
