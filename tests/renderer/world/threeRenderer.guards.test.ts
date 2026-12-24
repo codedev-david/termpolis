@@ -63,6 +63,8 @@ describe('the compile, where a composer draws the frame, at every draw', () => {
       r.draw(smallCity(), smallText(), false)
       expect(into, 'the frame\'s own target, then the screen').toEqual([read, null])
       expect(current, 'the renderer\'s own target put back').toBe(own)
+      expect(linked, 'the draw itself waits for no link').not.toHaveBeenCalled()
+      h.frames.step()
       expect(linked, 'each of the two primer parts (the veil\'s sprite, the box slab) linked once, for the one program it has').toHaveBeenCalledTimes(2)
       r.dispose()
     } finally {

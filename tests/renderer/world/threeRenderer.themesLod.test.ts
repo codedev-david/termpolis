@@ -578,13 +578,14 @@ describe('threeRenderer quality tiers (look spec §5)', () => {
   })
 })
 
-describe('a tier change that turns the glow on or off, on a renderer that can compile ahead', () => {
+describe('a renderer that can compile ahead: the first frame, a new world, and a tier change that turns the glow on or off', () => {
   interface Prog { type: string; name: string; cacheKey: string; isReady(): boolean }
+  /** Whether the programs asked about now are built (one found built stays so). */
+  let linked = false
   /** compile as three has it: a program for each scene at each target, listed at once and ready when `linked` says. */
   function compiles(run: (c: { asked: unknown[]; hidden(): number; target(): unknown; link(on: boolean): void; more(): void }) => void): void {
     const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
     let target: unknown = 'own'
-    let linked = false
     let extra = 0
     let hidden = 0
     const asked: unknown[] = []
@@ -614,9 +615,72 @@ describe('a tier change that turns the glow on or off, on a renderer that can co
     const r = createThreeRenderer(h.host, { quality, reducedMotion: false, ...over })
     boxCanvas(r.canvas, 800, 600)
     r.draw(smallCity(), smallText(), false)
-    h.frames.step()
+    linked = true
+    look()
+    linked = false
     return r
   }
+  /** The loop's next frame, the wait for programs it finds asked for, and the frame after it. */
+  const look = (ms = 50): void => {
+    h.frames.step()
+    vi.advanceTimersByTime(ms)
+    h.frames.advance(ms)
+    h.frames.step()
+  }
+
+  it('the first frame, and the first of a new world, come once their programs are built; the picture before stays meanwhile', () => {
+    compiles(({ link, more }) => {
+      link(false)
+      const r = createThreeRenderer(h.host, { quality: 'flat', reducedMotion: false })
+      boxCanvas(r.canvas, 800, 600)
+      for (let i = 0; i < 5; i++) look()
+      expect(r.drawnCounts().presented, 'nothing drawn that would wait for a program').toBe(0)
+      link(true)
+      look()
+      const empty = r.drawnCounts().presented
+      expect(empty).toBeGreaterThan(0)
+      link(false)
+      more()
+      r.draw(smallCity(), smallText(), false)
+      h.frames.step()
+      r.setHovered('b1')
+      for (let i = 0; i < 5; i++) look()
+      expect(r.drawnCounts().presented).toBe(empty)
+      link(true)
+      look()
+      expect(r.drawnCounts().presented).toBeGreaterThan(empty)
+      const then = r.drawnCounts().presented
+      r.draw(smallCity(), smallText(), false)
+      h.frames.step()
+      expect(r.drawnCounts().presented, 'a world with nothing new to build is drawn at once').toBe(then + 1)
+      r.dispose()
+    })
+  })
+
+  it('a frame whose programs are never built is drawn after 3 s, before the first-frame watchdog looks for a lesser tier', () => {
+    compiles(({ link }) => {
+      link(false)
+      const r = createThreeRenderer(h.host, { quality: 'high', reducedMotion: false })
+      boxCanvas(r.canvas, 800, 600)
+      for (let i = 0; i < 30; i++) look()
+      expect(r.drawnCounts().presented).toBe(0)
+      for (let i = 0; i < 10; i++) look()
+      expect(r.drawnCounts().presented).toBeGreaterThan(0)
+      r.dispose()
+    })
+  })
+
+  it('closed while its first frame waits, it leaves no timer', () => {
+    compiles(({ link }) => {
+      link(false)
+      const r = createThreeRenderer(h.host, { quality: 'flat', reducedMotion: false })
+      boxCanvas(r.canvas, 800, 600)
+      h.frames.step()
+      expect(vi.getTimerCount()).toBe(1)
+      r.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
 
   it('draws on without the glow until its programs are built, then with it, and tells the viewer', () => {
     compiles(({ asked, hidden, target, link }) => {

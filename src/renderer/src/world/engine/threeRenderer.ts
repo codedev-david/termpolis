@@ -752,8 +752,10 @@ export interface FirstUse { frame: number; renderMs: number; programs: string[];
  * against the frame drawn next, named as FirstUse names them: one drawn again later is built again, a first use again.
  */
 export interface ProgramRelease { frame: number; programs: string[] }
-/** How often a tier change looks whether its programs are built (setTier). */
+/** How often a tier change (setTier) or a frame (programsBuilt) looks whether its programs are built. */
 const TIER_POLL_MS = 50
+/** The longest a frame waits for its programs: the first must come before the viewer's FIRST_FRAME_MS_HW is up. */
+const PROGRAMS_WAIT_MS = 3000
 /** A shader program three holds (renderer.info.programs). */
 interface HeldProgram { type: string; name: string; cacheKey: string; isReady(): boolean }
 /** A held program's name in a perf window: its material's type, the head of three's key, a ShaderMaterial's look key, the material's name. */
@@ -1475,6 +1477,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The tier asked for while its programs are built (setTier), and the timer that looks whether they are. */
   let nextTier: TierName | null = null
   let nextTimer: ReturnType<typeof setTimeout> | undefined
+  /** The next frame may use programs not built yet: the first one, and the first of a world drawn (programsBuilt). */
+  let programsDue = true
+  let programsTimer: ReturnType<typeof setTimeout> | undefined
   /** Frees the composer, drawing or put by, its passes and their render targets (the view closing). */
   const freeComposer = (): void => {
     restComposer()
@@ -2869,6 +2874,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // set after it: a build that throws leaves the renderer's state, and the world shown, as they were.
     const built = takeStage(model, text, allEdgeLabels) ?? buildNow(model, text, allEdgeLabels)
     swapWorld(built.bank)
+    programsDue = true
     primeVariants() // the old world's materials (retired) still hold the programs: none built again unless the lights changed
     rehomePulse() // a pulse under way goes on in the new world's ribbon
     // The first world drawn arrives, unless motion is reduced or the tier is Flat (look spec §3.8); never a later one.
@@ -5506,7 +5512,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const gl = renderer as unknown as {
       compile?: (o: THREE.Object3D, c: THREE.Camera, t: THREE.Scene) => unknown
       initTexture?: (t: THREE.Texture) => void
-      properties?: { get(m: THREE.Material): { programs?: Map<string, { getUniforms(): unknown }> } }
     }
     if (typeof gl.compile !== 'function') return
     const g = primerOf()
@@ -5518,13 +5523,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         renderer.setRenderTarget(t)
         gl.compile(g, camera, scene)
       }
-      // Linked now: a context that links in the background (ANGLE) would otherwise finish on the first frame using them.
-      for (const o of g.children) for (const p of gl.properties?.get((o as THREE.Mesh).material as THREE.Material).programs?.values() ?? []) p.getUniforms()
     } catch {
       // A compile that fails (a lost context) only leaves the cost to their first use, as before.
     } finally {
       renderer.setRenderTarget(was)
     }
+  }
+  /** Finishes primeVariants' programs: one linked in the background (ANGLE) otherwise finishes in the frame first using it. */
+  function linkVariants(): void {
+    const props = (renderer as unknown as { properties?: { get(m: THREE.Material): { programs?: Map<string, { getUniforms(): unknown }> } } }).properties
+    try {
+      for (const o of primer?.children ?? []) for (const p of props?.get((o as THREE.Mesh).material as THREE.Material).programs?.values() ?? []) p.getUniforms()
+    } catch { /* a lost context leaves the cost to their first use */ }
   }
   /** Takes a batch out of the scene and frees its own geometry; its material is the caller's. */
   function dropBatch(im: THREE.InstancedMesh): THREE.Material {
@@ -5879,6 +5889,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         return
       }
     }
+    if (programsDue && !programsBuilt()) return
     const gap = now - lastFrameAt
     lastFrameAt = now
     const calls = callsMs
@@ -6384,7 +6395,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     try {
       if (TIER_LOOK[t].composer) {
-        buildComposer()
+        if (!composer) buildComposer()
         renderer.render = ask
         ;(composer as unknown as EffectComposer).render()
       } else {
@@ -6394,8 +6405,38 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     } finally {
       renderer.render = draw
       renderer.setRenderTarget(own)
-      if (TIER_LOOK[t].composer) restComposer() // until it lands
+      if (TIER_LOOK[t].composer && !TIER_LOOK[look].composer) restComposer() // until it lands
     }
+  }
+  /**
+   * Whether the programs of the frame about to be drawn are built. A frame using one that is not waits for it with the
+   * window held: 3.4 s for the empty map's first and 2.4 s for the project's (the freeze test, Mac). So they are asked
+   * for, the picture before stays, and the loop wakes once they are built, or after PROGRAMS_WAIT_MS. Drawn in software
+   * nothing is built in the background, and there is nothing to wait for.
+   */
+  function programsBuilt(): boolean {
+    if (programsTimer !== undefined) return false
+    const until = performance.now() + PROGRAMS_WAIT_MS
+    const ready = (): boolean => programsHeld().every((p) => p.isReady())
+    const ask = (): boolean => {
+      batchFrame() // the batches a frame draws are made as it is drawn
+      warm(look)
+      return ready()
+    }
+    const check = (first: boolean): boolean => {
+      programsTimer = undefined
+      try {
+        // Asked again once built: a world drawn or a tier changed meanwhile may need more.
+        if (!software && typeof (renderer as { compile?: unknown }).compile === 'function' && performance.now() < until && !((first || ready()) && ask())) {
+          programsTimer = setTimeout(() => { if (check(false)) wake() }, TIER_POLL_MS)
+          return false
+        }
+      } catch { /* a compile that fails leaves the cost to the frame, as before */ }
+      programsDue = false
+      linkVariants()
+      return true
+    }
+    return check(true)
   }
   /**
    * The glow turned on or off changes the program of nearly everything drawn (they write to another target), and a
@@ -6825,6 +6866,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       raf = 0
       dropProbe()
       clearTimeout(nextTimer)
+      clearTimeout(programsTimer)
       window.removeEventListener('keydown', onTyped, true)
       cancelAnimationFrame(startRaf) // not started yet: it never will be
       dropFence(true)
