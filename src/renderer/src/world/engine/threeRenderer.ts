@@ -254,7 +254,8 @@ export interface ThreeRenderer {
    * The world drawn now in a new look, restyled in place (LOOK-A2.1): when `model` differs from the one drawn only in
    * its buildings' looks between solid, amber and fog, their rings and their heat (restylable), those buildings and
    * the slabs over them are recoloured and nothing else is made, dropped or moved, so a rise, a pulse or a framing
-   * under way goes on. Returns false, having changed nothing, for any other difference: then draw it.
+   * under way goes on. So is every line's name shown or put away (`allEdgeLabels`). Returns false,
+   * having changed nothing, for any other difference: then draw it.
    */
   restyle(model: SceneModel, text: SceneText, allEdgeLabels: boolean): boolean
   /**
@@ -2961,7 +2962,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function restyle(model: SceneModel, text: SceneText, allEdgeLabels: boolean): boolean {
     lastRestyled = false
     const was = lastModel
-    if (!was || !lastText || allEdgeLabels !== allLabels || !restylable(was, model, lastText, text)) return false
+    if (!was || !lastText || !restylable(was, model, lastText, text)) return false
+    const renamed = allEdgeLabels !== allLabels
+    allLabels = allEdgeLabels
     lastModel = model
     lastText = text
     let restyled = false
@@ -2975,9 +2978,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (!deepEqual(slabSignals(slabLooks.map((sg) => sg.id), model.buildings, districtOf), slabLooks)) { rebuildSlabs(model); restyled = true }
     // The same looks again (a status-only world: the CI dot changed, nothing drawn did): nothing to regroup or draw,
     // so the loop asleep at rest stays asleep (A2.1, world-responsive :1147).
-    lastRestyled = restyled
-    if (!restyled) return true
-    applyFocus() // the new opacities, under the focus there is; regroups the batches, which read the new glow and seams
+    lastRestyled = restyled || renamed
+    if (!lastRestyled) return true
+    if (restyled) applyFocus() // the new opacities, under the focus there is; regroups the batches, which read the new glow and seams
+    if (renamed) placeLabelsNow() // as a draw does: the next frame may be a while
     wake()
     return true
   }

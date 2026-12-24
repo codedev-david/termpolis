@@ -41,8 +41,7 @@ function fixedOf(b: SceneBuilding): Record<string, unknown> {
 
 /**
  * Whether `next` differs from `prev` only in what a restyle redraws in place: a building's look between solid,
- * amber and fog, or into or out of the fog from any look, its ring and its heat. Its text and line-label switch must
- * be the same too.
+ * amber and fog, or into or out of the fog from any look, its ring and its heat. Its text must be the same too.
  */
 export function restylable(prev: SceneModel, next: SceneModel, prevText: SceneText, nextText: SceneText): boolean {
   if (!deepEqual(prevText, nextText)) return false

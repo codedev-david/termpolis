@@ -88,6 +88,7 @@ const panel = document.createElement('div')
 type Row = [string, (r: ThreeRenderer) => void, (r: ThreeRenderer) => void, (r: ThreeRenderer) => void]
 const ROWS: Row[] = [
   ['restyle', () => {}, (r) => { r.restyle(still(), smallText(), false) }, (r) => { r.restyle(still({ p: { heat: 0.6 } }), smallText(), false) }],
+  ['restyle', () => {}, (r) => { r.restyle(still(), smallText(), false) }, (r) => { r.restyle(still(), smallText(), true) }],
   ['setFocus', (r) => r.setFocus(focusOf(['p'])), (r) => r.setFocus(focusOf(['p'])), (r) => r.setFocus(focusOf(['q']))],
   ['setFocus', () => {}, (r) => r.setFocus(null), (r) => r.setFocus(focusOf(['q']))],
   ['setFocus', (r) => r.setFocus({ ...focusOf(['p']), hover: true, passive: new Set(['x']), held: false }), (r) => r.setFocus({ ...focusOf(['p']), hover: true, passive: new Set(['x']), held: false }), (r) => r.setFocus({ ...focusOf(['p']), hover: true, passive: new Set(), held: false })],

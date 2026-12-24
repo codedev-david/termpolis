@@ -11,7 +11,7 @@ import * as THREE from 'three'
 import { createThreeRenderer, SETTLE_FRAMES, type SceneText, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import {
-  batchLayerOf, bldg, boxCanvas, conduit, DEFAULT_OPTS, district, emptyText, floorsOf, gpu, makeHost, orb, withHarness, worldOf,
+  batchLayerOf, bldg, boxCanvas, conduit, DEFAULT_OPTS, district, emptyText, floorsOf, gpu, labelsOf, makeHost, orb, withHarness, worldOf,
 } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
@@ -98,6 +98,10 @@ function sceneDiff(sa: THREE.Object3D, sb: THREE.Object3D): string[] {
   const note = (path: string, what: string): void => { if (out.length < 30) out.push(`${path}: ${what}`) }
   const own = (o: Rec, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
 
+  /** An element's markup, its styles in one order: the order they were set in is history, and shows nothing. */
+  const markup = (e: Element): string =>
+    e.outerHTML.replace(/style="([^"]*)"/g, (_, css: string) => `style="${css.split(';').map((d) => d.trim()).filter(Boolean).sort().join('; ')}"`)
+
   function walk(path: string, x: unknown, y: unknown, inst: number | null): void {
     if (out.length >= 30 || x === y) return
     if (typeof x !== typeof y) return note(path, `${typeof x} vs ${typeof y}`)
@@ -131,8 +135,9 @@ function sceneDiff(sa: THREE.Object3D, sb: THREE.Object3D): string[] {
       return
     }
     if (a instanceof Element) {
-      const ob = b instanceof Element ? b.outerHTML : String(b)
-      if (a.outerHTML !== ob) note(path, `${a.outerHTML} vs ${ob}`)
+      const oa = markup(a)
+      const ob = b instanceof Element ? markup(b) : String(b)
+      if (oa !== ob) note(path, `${oa} vs ${ob}`)
       return
     }
     if (a.isTexture) {
@@ -513,16 +518,34 @@ describe('ThreeRenderer.restyle: the world drawn in its new looks', () => {
     p.done()
   })
 
-  it('refuses before any draw, and when the line labels shown change', () => {
+  it('refuses before any draw', () => {
     const fresh = createThreeRenderer(h.host, { ...DEFAULT_OPTS, reducedMotion: true })
     expect(fresh.restyle(after(), cityText(), false)).toBe(false)
     expect(fresh.drawnCounts().buildings).toBe(0)
     fresh.dispose()
+  })
+
+  // The switch used to draw the whole city again for the names alone: on a busy computer without a graphics card the
+  // picture stood still for 5.6 s (Tests on main, 2026-12-24).
+  it('names every line, and none again, in the world it stands in: no object is made or dropped, and the names are a draw\'s', () => {
     const p = pair(before(), before())
     p.at(0.5)
-    expect(p.a.restyle(after(), cityText(), true)).toBe(false)
+    p.settle()
+    const lines = (scene: THREE.Scene): string[] => labelsOf(scene, 'edge').filter((o) => o.element.style.display !== 'none' && o.visible).map((o) => `${o.element.textContent} ${o.element.style.transform}`)
+    const parts = (): THREE.Object3D[] => { const all: THREE.Object3D[] = []; worldOf(p.sceneA).traverse((o) => { all.push(o) }); return all }
+    const stood = parts()
+    const none = lines(p.sceneA)
+    expect(p.a.restyle(before(), cityText(), true)).toBe(true)
+    p.b.draw(before(), cityText(), true)
+    expect(lines(p.sceneA).length, 'named at once, before the next frame').toBeGreaterThan(none.length)
     p.settle()
     p.same()
+    expect(lines(p.sceneA)).toEqual(lines(p.sceneB))
+    const now = parts()
+    expect(now.length === stood.length && now.every((o, i) => o === stood[i]), 'the same objects').toBe(true)
+    expect(p.a.restyle(before(), cityText(), false)).toBe(true)
+    p.settle()
+    expect(lines(p.sceneA)).toEqual(none)
     p.done()
   })
 })

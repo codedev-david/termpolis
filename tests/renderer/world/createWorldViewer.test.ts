@@ -1483,6 +1483,15 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(r.draw.mock.calls[draws][2]).toBe(true)
   })
 
+  it('a switch the renderer can throw in the world it drew draws nothing anew', () => {
+    const { r, viewer } = setup3d()
+    r.draw.mockClear()
+    r.restyle.mockReturnValue(true)
+    viewer.setLayers({ allLineLabels: true })
+    expect(r.restyle.mock.calls.map((c) => (c as unknown[])[2])).toEqual([true])
+    expect(r.draw).not.toHaveBeenCalled()
+  })
+
   it('dispose frees the renderer and unhooks the canvas', () => {
     const { r, aim, at, viewer, sels } = setup3d()
     const canvas = r.canvas

@@ -810,8 +810,9 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let fading: string[] = []
   let hot: string[] = []
   /**
-   * Draws the world held now. `restyle` (a statusOnly load, LOOK-A2.1): the renderer recolours the world it drew in
-   * place when only the parts' looks changed (ThreeRenderer.restyle), so nothing under way stops; else it draws anew.
+   * Draws the world held now. `restyle` (a statusOnly load, LOOK-A2.1, or a layer switch): the renderer changes the world it drew
+   * in place when only the parts' looks or the lines named changed (ThreeRenderer.restyle), so nothing under way stops;
+   * else it draws anew.
    */
   function redraw(restyle = false): void {
     const d = doc
@@ -1526,7 +1527,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     setLayers(l) {
       if (disposed) return
       layers = { ...layers, ...l }
-      redraw()
+      redraw(true) // naming every line builds nothing; a switch that changes what stands there is drawn anew
       build() // the one being built takes the switch too
     },
     setRightReserve(px, from) {
