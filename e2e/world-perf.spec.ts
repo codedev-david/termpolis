@@ -104,6 +104,13 @@ const ORBIT_PER_GL: Record<string, Record<string, number>> = {
 const WARM_UP_FILES = 2
 const FIRST_FRAME_RATIO = 2.7
 /**
+ * On macOS a warm-up quicker than this counts as this long. It is one sample, and there it ran 0.95-4.6 s over 15
+ * launches while the big world's worst stayed 4.0-4.1 s, so a lucky warm-up alone took the ratio to 2.63 on code that
+ * passed (2a45ce55, soak 51488669285) and to 3.71 on the next (c1951df7, Tests 51481853363). Held to 2 s, the middle
+ * of the warm-ups before that change, the worst of both is 2.01.
+ */
+const WARM_UP_FLOOR_MS = process.platform === 'darwin' ? 2_000 : 0
+/**
  * Each world's first frame in software, in time (§6.2). The spec's target is 3 s in software, on real machines with the
  * GPU off (Task 20's software run); this is the CI guard, per system, the worst world's first frame seen on that
  * system's runner x 1.3, rounded up to 10 ms, and no more than the 3 s target where that is less:
@@ -401,9 +408,9 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
       await openOn(fx.label, fx.dir())
       const d = await drawn()
       const ms = d.perf.firstFrameMs
-      const ratio = ms !== null && coldFirstFrameMs ? ms / coldFirstFrameMs : null
+      const ratio = ms !== null && coldFirstFrameMs ? ms / Math.max(coldFirstFrameMs, WARM_UP_FLOOR_MS) : null
       console.log(
-        `world-perf first frame ${fx.label}: ${ms} ms, ${ratio?.toFixed(2)} x the warm-up's ${coldFirstFrameMs} ms ` +
+        `world-perf first frame ${fx.label}: ${ms} ms, ${ratio?.toFixed(2)} x the warm-up's ${coldFirstFrameMs} ms (at least ${WARM_UP_FLOOR_MS}) ` +
           `(${d.software ? `software, limits ${FIRST_FRAME_RATIO} x and ${FIRST_FRAME_WATCHDOG_MS} ms` : `hardware, limit ${FIRST_FRAME_HARDWARE_MS} ms`})`,
       )
       expect(ms, 'no frame was ever drawn').not.toBeNull()
