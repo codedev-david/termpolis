@@ -137,6 +137,8 @@ const WORLD_B = JSON.parse(fs.readFileSync(path.resolve('tests/shared/fixtures/w
 type Visual = { ringAngle: number; fogDrift: number; wirePulse: number; selectionRingAngle: number; discAngle: number; sweep: number; dustDrift: number }
 interface Harness {
   load(doc: unknown, opts?: { animateFrom?: unknown }): void
+  /** Resolves once the world last loaded is drawn: it is built off the screen, a slice at a time. */
+  loaded(): Promise<void>
   requestFrame(): void
   drawn(): { changing: number; visual: Visual; hot: string[]; tier: string; slabs: number; slabLooks: Array<{ id: string; heat: number; hot: boolean; outline: boolean; fading: boolean; fog: boolean }>; frames: number; presented: number; shaderErrors: number; perf: { tier: string } }
   setQuality(q: 'high' | 'low' | 'flat' | 'auto'): void
@@ -150,10 +152,12 @@ type HarnessWindow = { __worldTest: Harness }
 
 /** Loads A, then B growing from A; returns how many changes were animating right after. */
 async function growAtoB(): Promise<number> {
-  return page.evaluate(([a, b]) => {
+  return page.evaluate(async ([a, b]) => {
     const t = (window as unknown as HarnessWindow).__worldTest
     t.load(a)
+    await t.loaded()
     t.load(b, { animateFrom: a })
+    await t.loaded()
     return t.drawn().changing
   }, [WORLD_A, WORLD_B] as const)
 }
@@ -328,11 +332,12 @@ test('reduced motion freezes the ring, fog drift, wireframe pulse and selection 
 test('a building with live latency is drawn hot, and one without is not', async () => {
   await page.goto(page.url().split('?')[0])
   await page.waitForSelector('body[data-ready="1"]', { timeout: 30_000 })
-  const hot = await page.evaluate((a) => {
+  const hot = await page.evaluate(async (a) => {
     const t = (window as unknown as HarnessWindow).__worldTest
     const doc = JSON.parse(JSON.stringify(a)) as { layers: { live?: unknown } }
     doc.layers.live = { b2: { latencyMs: 600 } }
     t.load(doc)
+    await t.loaded()
     return t.drawn().hot
   }, WORLD_A)
   expect(hot).toEqual(['b2'])
@@ -350,10 +355,12 @@ test('from far away a hot building makes its district slab hot', async () => {
   // Cold first: no live data, no hot slab.
   await expect.poll(async () => (await looks()).tier, { timeout: 5000 }).toBe('districts')
   expect((await looks()).slabLooks).toEqual([{ id: 'd1', heat: 0, hot: false, outline: false, fading: false, fog: false }])
-  await page.evaluate((a) => {
+  await page.evaluate(async (a) => {
+    const t = (window as unknown as HarnessWindow).__worldTest
     const doc = JSON.parse(JSON.stringify(a)) as { layers: { live?: unknown } }
     doc.layers.live = { b2: { latencyMs: 600 } }
-    ;(window as unknown as HarnessWindow).__worldTest.load(doc)
+    t.load(doc)
+    await t.loaded()
   }, WORLD_A)
   await expect.poll(async () => (await looks()).tier, { timeout: 5000 }).toBe('districts')
   const far = await looks()

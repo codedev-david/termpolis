@@ -92,6 +92,8 @@
         if (!next.ok) throw new Error('world is invalid: ' + next.errors.join('; '))
         viewer.load(next.doc, opts)
       },
+      /** Resolves once the world last loaded is drawn: it is built off the screen, a slice at a time. */
+      async loaded() { while (viewer.loading()) await new Promise((done) => setTimeout(done, 0)) },
       drawn: () => viewer.drawn(),
       /** Asks for a frame (a view at rest draws none of its own: reduced motion moves nothing). */
       requestFrame: () => viewer.requestFrame(),
