@@ -14,7 +14,7 @@
  *   4. Actions at random (SEED) for RANDOM_MS.
  *   5. The same with every processor kept busy by something else, as during a build.
  *   6. The same while the computer's memory fills up little by little and stays nearly full; then freed, and filled as fast as it
- *      goes. That second time the whole computer may stop to make room, so the window has longer, and has to work again after.
+ *      goes. The limit is the same as ever: on Windows the app's memory is kept off the disk (src/main/keepInMemory.ts).
  *   7. Everything off: the camera, the microphone and the models' processes are let go.
  *   8. The verdict: how long the window, its drawing and the main process ever stood still, and during which action; no crash.
  *      Memory and how busy the computer was are printed.
@@ -46,20 +46,6 @@ const BUSY_MS = 60_000
 const LEFT_FREE = 1_000_000_000
 /** The little by little of part 6: 128 MB this often. */
 const FILL_EVERY_MS = 500
-/** The longest while memory is filled as fast as it goes: seen once, 46 s on Windows, when the filling itself took 47 s and not 11. */
-const MAX_SUDDEN_GAP_MS = 60_000
-/**
- * The longest as the last memory goes little by little: the system puts the app's own memory on the disk and it waits to
- * have it back (5.5 s on Windows: the app's share went from 1295 MB to 510, the processors 16% busy). Not for as long as the
- * memory stays full: main once stood still 5.6 s in that time, over garbage it had left lying (src/main/heapTidy.ts).
- */
-const MAX_PAGED_GAP_MS = 10_000
-/**
- * The same for the window, whose memory is many times main's. Traced on Windows: in 9.9 s it tidied its heap, drew one
- * frame of the map and built a terminal, 0.13 s of processor time in all, and waited for its memory at every step. No one
- * step is slow, so how long it takes is the disk's doing (10.9 s and 11.4 s have been seen too).
- */
-const MAX_PAGED_WINDOW_GAP_MS = 20_000
 const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
 const PER_AREA = 14
 /** The most the map draws: src/main/world/group.ts folds the rest together. */
@@ -77,8 +63,6 @@ let madeDir: string | undefined
 let buildingIds: string[] = []
 const crashes: string[] = []
 const busy: ChildProcess[] = []
-/** The moments part 6 used up the last memory, and the longest stop allowed in each. */
-const full: Array<{ from: number; to: number; most: number; window?: number }> = []
 
 /** bigFiles, with every file also importing its namesake in each other folder: a line between nearly every two parts. */
 function denseFiles(): Record<string, string> {
@@ -755,7 +739,6 @@ test('Everything at once, and nothing freezes', async () => {
       const some: Done[] = []
       while (!filledAt && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
       expect(filledAt, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
-      full.push(everyMs ? { from: filledAt - 20_000, to: filledAt + 10_000, most: MAX_PAGED_GAP_MS, window: MAX_PAGED_WINDOW_GAP_MS } : { from, to: filledAt, most: MAX_SUDDEN_GAP_MS })
       const atFull = free()
       const after = await atRandom(BUSY_MS)
       some.push(...after)
@@ -790,14 +773,12 @@ test('Everything at once, and nothing freezes', async () => {
     const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
     console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ')}`), `[everything] ${win.draws} frames drawn`].join('\n'))
     console.log(mainLog().filter((l) => /cleaned up after/.test(l) || Number(/skipped \d+ ([\d.]+) MB/.exec(l)?.[1] ?? 0) > 20).map((l) => `[everything] ${l}`).join('\n') || '[everything] no large conversation was read')
+    if (process.platform === 'win32') expect(mainLog().join('\n'), 'Windows was asked to leave the app in memory').toMatch(/\[memory\] Windows keeps \d+ MB/)
     const pick = memory.filter((_, i) => i % Math.ceil(memory.length / 15) === 0 || i === memory.length - 1)
     console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
     await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
     expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
-    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => {
-      const f = full.find((f) => g.at - g.ms < f.to && g.at > f.from)
-      return g.ms >= ((g.who === 'main' ? f?.most : f?.window ?? f?.most) ?? MAX_GAP_MS)
-    })
+    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= MAX_GAP_MS)
     problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
   })
 

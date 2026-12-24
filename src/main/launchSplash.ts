@@ -29,6 +29,8 @@ export interface SplashNative {
     spacingPx: number, colorA: number, colorB: number, pulseMs: number, wrap: number): boolean
   /** Takes it down; true if it was up. */
   close(): boolean
+  /** Not the splash's: src/main/keepInMemory.ts. Missing from a module built before it. */
+  keep?(pid: number, megabytes: number): boolean
 }
 
 export interface SplashWindow {

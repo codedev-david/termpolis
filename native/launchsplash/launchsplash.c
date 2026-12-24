@@ -275,6 +275,37 @@ static napi_value js_close(napi_env env, napi_callback_info info) {
   return ret_bool(env, was);
 }
 
+// keep(pid, megabytes): boolean - asks Windows to leave that much of this process, or of a child of it, in memory when
+// the computer runs out (src/main/keepInMemory.ts). A user may do this without being an administrator; the right to ask
+// for more than Windows gives by default is only switched off until it is used.
+static napi_value js_keep(napi_env env, napi_callback_info info) {
+  static int allowed = 0;
+  size_t argc = 2;
+  napi_value argv[2];
+  int32_t pid, mb;
+  if (p_get_cb_info(env, info, &argc, argv, NULL, NULL) != 0 || argc < 2) return ret_bool(env, 0);
+  if (!arg_int(env, argv[0], &pid) || !arg_int(env, argv[1], &mb) || pid <= 0 || mb <= 0) return ret_bool(env, 0);
+  if (!allowed) {
+    HANDLE token;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)) {
+      TOKEN_PRIVILEGES tp;
+      tp.PrivilegeCount = 1;
+      tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+      if (LookupPrivilegeValueW(NULL, SE_INC_WORKING_SET_NAME, &tp.Privileges[0].Luid) &&
+          AdjustTokenPrivileges(token, FALSE, &tp, 0, NULL, NULL))
+        allowed = 1;
+      CloseHandle(token);
+    }
+  }
+  HANDLE process = OpenProcess(PROCESS_SET_QUOTA, FALSE, (DWORD)pid);
+  if (!process) return ret_bool(env, 0);
+  SIZE_T least = (SIZE_T)mb * 1024 * 1024;
+  // The most is not a limit (MAX_DISABLE), but it has to be above the least.
+  BOOL ok = SetProcessWorkingSetSizeEx(process, least, least * 4, QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE);
+  CloseHandle(process);
+  return ret_bool(env, ok != 0);
+}
+
 // snapshot(): Buffer | undefined — what the splash shows right now (BGRA, top-down, its width x height), drawn the
 // way WM_PAINT draws it. For tests: the screen itself may not be readable (a locked session).
 static napi_value js_snapshot(napi_env env, napi_callback_info info) {
@@ -317,6 +348,7 @@ __declspec(dllexport) napi_value napi_register_module_v1(napi_env env, napi_valu
   if (p_create_function(env, "show", 4, js_show, NULL, &fn) == 0) p_set_named_property(env, exports, "show", fn);
   if (p_create_function(env, "text", 4, js_text, NULL, &fn) == 0) p_set_named_property(env, exports, "text", fn);
   if (p_create_function(env, "close", 5, js_close, NULL, &fn) == 0) p_set_named_property(env, exports, "close", fn);
+  if (p_create_function(env, "keep", 4, js_keep, NULL, &fn) == 0) p_set_named_property(env, exports, "keep", fn);
   if (p_create_function(env, "snapshot", 8, js_snapshot, NULL, &fn) == 0) p_set_named_property(env, exports, "snapshot", fn);
   return exports;
 }

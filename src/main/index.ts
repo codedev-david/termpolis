@@ -23,12 +23,13 @@ import { installForceShed } from './shedTestHook'
 // builtins further down: under Vitest's jsdom environment a builtin's names are bound where its
 // import is written, so from down there the block failed with "Cannot access 'homedir' before
 // initialization" and disconnected nothing (tests/electron/mainDisconnectAgentsExit.test.ts).
-import { availableParallelism, homedir, release } from 'os'
+import { availableParallelism, freemem, homedir, release, totalmem } from 'os'
 import { startShutdownTrace, describeInflight } from './shutdownTrace'
 import { installE2eLoadGate, loadWhenE2eReleased } from './e2eLoadGate'
 import { startLaunchNotice, HELD_FLAG_FILE, type LaunchNotice } from './launchNotice'
 import { showLaunchSplash, type LaunchSplash, type SplashNative } from './launchSplash'
 import type { Bitmap } from './launchSplashFrame'
+import { startKeepingInMemory } from './keepInMemory'
 import { createStartupTimer } from './startupTiming'
 import { createDeferredStart } from './deferredBoot'
 
@@ -5972,6 +5973,16 @@ async function semanticPoolOptions(
       // the crash-loop tell. One tiny JSON write a minute.
       setInterval(() => { try { crashHeartbeat() } catch { /* best effort */ } }, 60_000)
     } catch { /* crash detection unavailable — never block launch over it */ }
+    // Not during the launch: it loads a module.
+    setTimeout(() => startKeepingInMemory({
+      keep: () => loadLaunchSplashModule()?.keep,
+      metrics: () => app.getAppMetrics(),
+      windowPid: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getOSProcessId() : undefined),
+      totalMemory: totalmem,
+      freeMemory: freemem,
+      every: (fn, ms) => setInterval(fn, ms),
+      log: (line) => logToApp('info', 'main', [line]),
+    }), 10_000)
     initWorkspaceTrust()
 
     // Auto-feed the memory brain: ingest past AI conversations on a quiet timer
