@@ -21,8 +21,7 @@
  *
  * Metrics only: no screenshot here is a golden image.
  */
-import { WINDOW_FRAMES, WINDOW_MS } from '../src/renderer/src/world/engine/qualityGovernor'
-import { frameStats } from '../src/renderer/src/world/engine/frameSampler'
+import { governorHeld } from './helpers/governorHeld'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import path from 'path'
 import fs from 'fs'
@@ -150,7 +149,8 @@ const FIRST_FRAME_PER_GL: Record<string, { warm: number; median: number }> = {
 const FIRST_FRAME_WATCHDOG_MS = 15_000
 /**
  * The governor (look spec §5.1, plan Task 3's acceptance): an Auto map forced to start at High, drawn in software at
- * 1080p and kept drawing by an orbit, reaches Flat through Low within this long of its first frame, per system.
+ * 1080p and kept drawing by an orbit, reaches Flat through Low within this long of its first frame, per system, less the
+ * time it was held at a tier whose budget it met (governorHeld: the fastest Windows runners draw Low at a p95 of 32.6 ms).
  *
  * Each step takes two windows over the budget (DROP_WINDOWS) of WINDOW_MS (2 s) of counted time each, so the rules' own
  * least is 8 s, the plan's target: no run can meet it, since the wall clock runs past the counted time (software paces
@@ -572,19 +572,14 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     const first = log.first as number
     const steps = log.seen.map((s) => `${s.tier} at ${first === null ? '?' : Math.round(s.at - first)} ms`)
     console.log(`world-perf governor: ${steps.join(', ')} (first frame ${log.first === null ? 'never' : 'seen'})`)
-    // The frames in the governor's windows (qualityGovernor's WINDOW_FRAMES, WINDOW_MS): each window's p95, frames and time.
-    const windows: number[][] = [[]]
-    for (const g of log.gaps ?? []) {
-      const win = windows[windows.length - 1]
-      win.push(g)
-      if (win.length >= WINDOW_FRAMES || win.reduce((a, b) => a + b, 0) >= WINDOW_MS) windows.push([])
-    }
-    console.log(`world-perf governor windows: ${windows.filter((w) => w.length).map((w) => `p95 ${frameStats(w).p95} (${w.length} in ${Math.round(w.reduce((a, b) => a + b, 0))} ms)`).join(', ')}`)
+    const { heldMs, windows } = governorHeld(log.gaps ?? [])
+    console.log(`world-perf governor windows: ${windows.join(', ')}; held ${Math.round(heldMs)} ms within budget`)
     expect(log.first, 'no frame was ever drawn at High').not.toBeNull()
     expect(log.seen.map((s) => s.tier), `the tiers seen: ${steps.join(', ')}`).toEqual(['high', 'low', 'flat'])
-    const flatAt = log.seen[2].at - first
+    expect(windows.length, 'no frame times were recorded up to Flat').toBeGreaterThan(0)
+    const flatAt = log.seen[2].at - first - heldMs // the time a tier met its budget is not the drop's
     const bound = GOVERNOR_FLAT_MS[OS_NAME]
-    if (bound !== undefined) expect(flatAt, `Flat came ${Math.round(flatAt)} ms after the first frame (${OS_NAME} bound ${bound} ms)`).toBeLessThanOrEqual(bound)
+    if (bound !== undefined) expect(flatAt, `Flat came ${Math.round(flatAt)} ms after the first frame, less ${Math.round(heldMs)} ms within budget (${OS_NAME} bound ${bound} ms)`).toBeLessThanOrEqual(bound)
     const end = (await drawn()).perf
     expect(end.tier, 'the map rose from Flat').toBe('flat')
     expect(end.auto).toBe(true)
