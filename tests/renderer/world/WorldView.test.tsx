@@ -1334,6 +1334,11 @@ describe('WorldView', () => {
       expect(probe().position('b1')).toEqual(minimal().layout.positions.b1)
       expect(probe().position('zz')).toBeNull()
       expect(probe().generatedAt()).toBe(minimal().generatedAt)
+      // A world still being built is not on the screen yet.
+      viewer().loading = vi.fn(() => true)
+      expect(probe().generatedAt()).toBe(-1)
+      viewer().loading.mockReturnValue(false)
+      expect(probe().generatedAt()).toBe(minimal().generatedAt)
       await probe().apply({ type: 'focus', ids: ['a'] })
       expect(viewer().apply).toHaveBeenCalledWith({ type: 'focus', ids: ['a'] })
       viewer().cameraRegion.mockReturnValueOnce(['b1', 'e1'])
