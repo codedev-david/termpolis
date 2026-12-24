@@ -511,7 +511,15 @@ const ACTIONS: Record<string, () => Promise<void>> = {
       await page.waitForTimeout(700)
     }
   },
-  'app: save the workspace': async () => { await palette('Save Workspace') },
+  'app: save the workspace': async () => {
+    const saved = page.getByRole('button', { name: /^Delete Workspace \d+$/ })
+    const before = await saved.count()
+    await palette('Save Workspace')
+    await expect(saved).toHaveCount(before + 1)
+    // Away again: every one kept is a row more in the sidebar, which would look like a leak.
+    await saved.last().dispatchEvent('click')
+    await expect(saved).toHaveCount(before)
+  },
   'terminal: type': async () => { await inTerminal('echo the quick brown fox jumps over the lazy dog') },
   'terminal: a flood of output': async () => {
     await inTerminal(process.platform === 'win32' ? '1..20000 | % { "line $_ of a long build log" }' : 'seq 1 60000')
