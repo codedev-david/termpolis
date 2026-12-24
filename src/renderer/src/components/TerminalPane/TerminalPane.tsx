@@ -83,6 +83,7 @@ import { hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
 import { setRouteHome, pickRouteModel, modelName, PROXY_PICKABLE, type RouteModel } from '../../lib/messageRoute'
+import { disposeTerminal } from '../../lib/disposeTerminal'
 import { resyncViewportScroll } from './viewportResync'
 
 interface Props {
@@ -2256,15 +2257,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         if (liveTerminals.get(terminalId)?.term === term) liveTerminals.delete(terminalId)
         if (terminalOwners.get(term) !== mountToken) return
         terminalOwners.delete(term)
-        // xterm's WebGL addon can throw during teardown: when a terminal is created
-        // and disposed in quick succession its renderer is briefly undefined, so the
-        // addon's dispose() reads `_isDisposed` off it and throws. This happens
-        // deterministically under React StrictMode's dev double-mount, and
-        // intermittently in production on a close/context-loss race (Sentry issue #16:
-        // "Cannot read properties of undefined (reading '_isDisposed')"). The terminal
-        // is going away regardless, so contain the throw instead of letting it escape
-        // into a bare timer callback, where nothing above it can catch it at all.
-        try { term.dispose() } catch { /* addon teardown race — nothing to recover */ }
+        disposeTerminal(term)
       }, TERMINAL_DISPOSE_DELAY_MS)
     }
   }, [terminalId])
