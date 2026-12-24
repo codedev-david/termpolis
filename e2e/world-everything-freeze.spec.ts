@@ -33,6 +33,7 @@ import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar
 import { seedMonthsOfHistory } from './helpers/monthsOfHistory'
 import { attachRendererLogOnFailure, mainLog } from './helpers/rendererLog'
 import { MODEL } from '../src/shared/brain/config'
+import type { BrainStatus } from '../src/shared/brain/protocol'
 
 attachRendererLogOnFailure()
 
@@ -123,15 +124,27 @@ function writeHands(to: string): void {
   fs.writeFileSync(to, Buffer.concat(out))
 }
 
-/** As brainFiles.ts looks for it: in the checkout. A downloaded model is left alone and used. */
+/** Where brainFiles.ts looks for it in an app started from its main file: beside that file, not in the checkout. */
 function installModel(): boolean {
-  const dir = path.resolve('resources', 'models', 'brain', MODEL.dir)
-  const file = path.join(dir, MODEL.file)
-  if (fs.existsSync(file)) return true
-  madeDir = fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(file, 'not a model: e2e/world-everything-freeze.spec.ts')
+  const real = path.resolve('resources', 'models', 'brain', MODEL.dir, MODEL.file)
+  const file = path.resolve('out', 'main', 'resources', 'models', 'brain', MODEL.dir, MODEL.file)
+  madeDir = fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.rmSync(file, { force: true })
   madeModel = file
-  return false
+  if (fs.existsSync(real)) fs.linkSync(real, file)
+  else fs.writeFileSync(file, 'not a model: e2e/world-everything-freeze.spec.ts')
+  return fs.existsSync(real)
+}
+let realModel = false
+
+/** With the real model there, it ran and its words were used: else a run would say nothing about the app with the model loaded. */
+async function modelRan(): Promise<void> {
+  const { state, counters } = await page.evaluate(async () => (await (window as unknown as { termpolis: { brainStatus(): Promise<{ data: BrainStatus }> } }).termpolis.brainStatus()).data)
+  const most = Math.max(0, ...memory.map((m) => m.processes['termpolis-brain'] ?? 0))
+  console.log(`[everything] answers: the model is ${state}, took up to ${most} MB; ${JSON.stringify(counters)}`)
+  if (!realModel) return
+  expect(most, 'the answer model ran').toBeGreaterThan(0)
+  expect(counters.model, 'answers in the words of the model').toBeGreaterThan(0)
 }
 
 // ---- What is measured ----
@@ -440,7 +453,9 @@ const ACTIONS: Record<string, () => Promise<void>> = {
     await expect(box).toBeEnabled({ timeout: 60_000 })
     await box.fill('What does the billing part do?')
     await box.press('Enter')
-    await expect(byId('world-answer').or(byId('world-ask-thinking')).first()).toBeVisible({ timeout: 60_000 })
+    await expect(byId('world-ask-thinking').or(byId('world-ask-answerer')).first()).toBeVisible({ timeout: 60_000 })
+    // To the end: what comes next would put the question away before the model has said a word.
+    await expect(byId('world-ask-answerer')).toBeVisible({ timeout: 60_000 })
   },
   'voice: ask by microphone': async () => {
     await hush()
@@ -567,7 +582,8 @@ test.beforeAll(async () => {
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-everything-'))
   writeSpeech(path.join(work, 'speech.wav'))
   writeHands(path.join(work, 'hands.mjpeg'))
-  console.log(`[everything] seed ${SEED}, ${os.cpus().length} processors, answer model: ${installModel() ? 'real' : 'placeholder'}`)
+  realModel = installModel()
+  console.log(`[everything] seed ${SEED}, ${os.cpus().length} processors, answer model: ${realModel ? 'real' : 'placeholder'}`)
   // As e2e/world-ask.spec.ts: Termpolis refuses a .cmd agent on Windows, so there the mock is a PowerShell script first on PATH.
   const shims = e2eShimEnv('world-everything')
   const shimDir = path.join(work, 'shim')
@@ -757,6 +773,7 @@ test('Everything at once, and nothing freezes', async () => {
   for (const c of busy.splice(0)) c.kill()
 
   await part('7. everything off lets go of the camera and the models', async () => {
+    await modelRan()
     await home()
     await hush()
     if (await byId('world-hand').getAttribute('aria-checked') === 'true') await byId('world-hand').click()
@@ -853,6 +870,7 @@ test('Everything at once, again and again, and nothing leaks', async () => {
     const m = await measure()
     console.log(`[leak] after round ${round}: ${text(before)}; processes ${m.total} MB: ${JSON.stringify(m.processes)}`)
   }
+  await modelRan()
   const last = rounds.slice(WARM_ROUNDS - 1)
   for (const k of KINDS) {
     const most = Object.entries(by).sort((a, b) => b[1][k] - a[1][k]).slice(0, 5).map(([name, h]) => `${name} ${h[k].toFixed(1)}`)
