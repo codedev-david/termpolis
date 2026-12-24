@@ -819,6 +819,108 @@ describe('a renderer that can compile ahead: the first frame, a new world, and a
     })
   })
 
+  /** The map drawn, then a new world whose programs are not built: the picture before is on the canvas. */
+  const waiting = (c: { link(on: boolean): void; more(): void }, over: Partial<Parameters<typeof createThreeRenderer>[1]> = {}): ReturnType<typeof createThreeRenderer> => {
+    const r = shown('flat', over)
+    c.more()
+    r.draw(smallCity(), smallText(), false)
+    return r
+  }
+  const newRatio = (ratio: number): void => {
+    vi.stubGlobal('devicePixelRatio', ratio)
+    ratioChanged?.()
+  }
+  let ratioChanged: (() => void) | undefined
+  const hearRatio = (): void => {
+    vi.stubGlobal('matchMedia', () => ({ addEventListener: (_t: string, cb: () => void) => { ratioChanged = cb }, removeEventListener: () => {} }))
+  }
+
+  it('a new pixel ratio while a new world waits keeps the picture: the buffer is fitted as the next frame is drawn', () => {
+    hearRatio()
+    compiles((c) => {
+      const r = waiting(c)
+      const gl = gpu.renderers[0]
+      const [fits, before] = [gl.sizes.length, r.drawnCounts().presented]
+      newRatio(0.5)
+      for (let i = 0; i < 5; i++) look()
+      expect(gl.sizes.length, 'a fit clears the canvas').toBe(fits)
+      expect(r.drawnCounts().presented).toBe(before)
+      c.link(true)
+      look()
+      expect(gl.sizes.length).toBe(fits + 1)
+      expect(gl.getPixelRatio()).toBe(0.5)
+      expect(r.drawnCounts().presented).toBeGreaterThan(before)
+      r.dispose()
+    })
+  })
+
+  it('a viewer that gives the map up over the buffer fitted late has nothing more drawn', () => {
+    hearRatio()
+    compiles((c) => {
+      const box: { r?: ReturnType<typeof createThreeRenderer> } = {}
+      const r = waiting(c, { onBufferShrunk: () => { box.r?.dispose() } })
+      box.r = r
+      const drawn = gpu.renderers[0].renders.length
+      gpu.allocMax = 10
+      newRatio(0.5)
+      c.link(true)
+      look()
+      expect(gpu.renderers[0].renders.length).toBe(drawn)
+      expect(h.frames.pending()).toBe(0)
+    })
+  })
+
+  it('a context given back has no picture to keep: the lesser tier lands at once, also one that was waiting', () => {
+    compiles(() => {
+      for (const already of [false, true]) {
+        const r = shown('high')
+        if (already) {
+          r.setTier('flat')
+          expect(r.perf().tier).toBe('high')
+        }
+        r.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+        r.canvas.dispatchEvent(new Event('webglcontextrestored'))
+        r.setTier('flat')
+        expect(r.perf().tier).toBe('flat')
+        r.dispose()
+      }
+    })
+  })
+
+  it('an empty map given back its context waits for its programs too', () => {
+    compiles(({ link }) => {
+      link(true)
+      const r = createThreeRenderer(h.host, { quality: 'flat', reducedMotion: false })
+      boxCanvas(r.canvas, 800, 600)
+      look()
+      const before = r.drawnCounts().presented
+      expect(before).toBeGreaterThan(0)
+      link(false)
+      r.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+      gpu.renderers[0].info.programs.length = 0
+      r.canvas.dispatchEvent(new Event('webglcontextrestored'))
+      look()
+      expect(r.drawnCounts().presented).toBe(before)
+      link(true)
+      look()
+      expect(r.drawnCounts().presented).toBeGreaterThan(before)
+      r.dispose()
+    })
+  })
+
+  it('a tier whose programs are never built lands after 10 s all the same', () => {
+    compiles(({ more }) => {
+      const r = shown('high')
+      more()
+      r.setTier('flat')
+      for (let i = 0; i < 100; i++) look()
+      expect(r.perf().tier).toBe('high')
+      for (let i = 0; i < 30; i++) look()
+      expect(r.perf().tier).toBe('flat')
+      r.dispose()
+    })
+  })
+
   it('Flat asked for while the city arrives ends the arrival at once', () => {
     compiles(() => {
       const r = shown('high', { arrival: true })

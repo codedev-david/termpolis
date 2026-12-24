@@ -2785,6 +2785,14 @@ describe('the first-frame watchdog (look spec 5.3)', () => {
     viewer.dispose()
   })
 
+  it('a tier that lands late as the map is given up for the 2D one says nothing more', () => {
+    const { viewer, made, graphics } = unpresented()
+    for (let i = 0; i < 6; i++) made.onBufferShrunk()
+    expect(graphics).toEqual(['watchdog'])
+    expect(() => made.onTierLanded()).not.toThrow()
+    viewer.dispose()
+  })
+
   it('a buffer still shrunk at the tier stepped to counts as that tier\'s first failure, not a step on at once', () => {
     const { viewer, made, graphics, r } = unpresented()
     // setTier fits the buffer again, and a buffer still shrunk calls onBufferShrunk from inside it.

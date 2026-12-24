@@ -756,6 +756,8 @@ export interface ProgramRelease { frame: number; programs: string[] }
 const TIER_POLL_MS = 50
 /** The longest a frame waits for its programs: the first must come before the viewer's FIRST_FRAME_MS_HW is up. */
 const PROGRAMS_WAIT_MS = 3000
+/** The longest a tier change waits for its programs: the map draws on meanwhile, but a computer that needs a lesser tier gets it. */
+const TIER_WAIT_MS = 10_000
 /** A shader program three holds (renderer.info.programs). */
 interface HeldProgram { type: string; name: string; cacheKey: string; isReady(): boolean }
 /** A held program's name in a perf window: its material's type, the head of three's key, a ShaderMaterial's look key, the material's name. */
@@ -1101,6 +1103,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The context came back with nothing on it: the last world drawn is built again (as a theme change builds it). */
   const onContextRestored = (): void => {
     lost = false
+    pictured = false
+    programsDue = true
     bufferCap = readCap()
     software = readSoftware()
     if (ladder) {
@@ -1480,6 +1484,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The next frame may use programs not built yet: the first one, and the first of a world drawn (programsBuilt). */
   let programsDue = true
   let programsTimer: ReturnType<typeof setTimeout> | undefined
+  /** Whether the canvas holds a picture worth keeping while programs are built: none before the first, or in a context given back. */
+  let pictured = false
+  /** A buffer to be fitted as the next frame is drawn (fitBuffer). */
+  let fitOwed = false
   /** Frees the composer, drawing or put by, its passes and their render targets (the view closing). */
   const freeComposer = (): void => {
     restComposer()
@@ -4911,9 +4919,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * The drawing buffer takes the view's size at the pixel ratio for it (a bigger view may need a lower ratio to stay
    * inside the GPU's largest buffer, a smaller one allows the full one back). Each call resizes the buffer, and none
    * takes it past the cap even for a moment: a ratio that comes down does so before the size changes (as far as the
-   * old size needs, too), one that goes up does so after.
+   * old size needs, too), one that goes up does so after. A new size clears the canvas, so while the next frame waits
+   * for its programs (programsBuilt) the picture stays, stretched, and the buffer is fitted as that frame is drawn.
    */
   const fitBuffer = (): void => {
+    fitOwed = programsDue && pictured && waitsForPrograms()
+    if (fitOwed) return
     breakChain() // a new buffer: the next frames redraw at its size
     if (budgetPixels !== null) shrinkScale = Math.min(1, Math.sqrt(budgetPixels / Math.max(1, fullRatio() ** 2 * width * height)))
     const ratio = pixelRatio()
@@ -5890,6 +5901,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
     }
     if (programsDue && !programsBuilt()) return
+    if (fitOwed) {
+      fitBuffer()
+      if (disposed) return // a buffer that cannot be had may give the 3D map up (onBufferShrunk)
+    }
     const gap = now - lastFrameAt
     lastFrameAt = now
     const calls = callsMs
@@ -6194,6 +6209,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lastFreeMs = bench ? performance.now() - freeAt : 0
     if (heldProgs) heldProgs = programsHeld().slice()
     presented++
+    pictured = true
     drawnPos.copy(camera.position)
     drawnTarget.copy(controls.target)
     cameraDrawn = true
@@ -6408,6 +6424,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (TIER_LOOK[t].composer && !TIER_LOOK[look].composer) restComposer() // until it lands
     }
   }
+  /** Whether programs are built in the background here, so that a frame can wait for them (programsBuilt). */
+  function waitsForPrograms(): boolean {
+    return !software && typeof (renderer as { compile?: unknown }).compile === 'function'
+  }
   /**
    * Whether the programs of the frame about to be drawn are built. A frame using one that is not waits for it with the
    * window held: 3.4 s for the empty map's first and 2.4 s for the project's (the freeze test, Mac). So they are asked
@@ -6427,7 +6447,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       programsTimer = undefined
       try {
         // Asked again once built: a world drawn or a tier changed meanwhile may need more.
-        if (!software && typeof (renderer as { compile?: unknown }).compile === 'function' && performance.now() < until && !((first || ready()) && ask())) {
+        if (waitsForPrograms() && performance.now() < until && !((first || ready()) && ask())) {
           programsTimer = setTimeout(() => { if (check(false)) wake() }, TIER_POLL_MS)
           return false
         }
@@ -6442,10 +6462,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * The glow turned on or off changes the program of nearly everything drawn (they write to another target), and a
    * frame that uses a program not built yet waits for it: 23 at once held the window 6.6 s on a busy computer (the
    * everything-at-once freeze test, Linux). So the map draws on as it was while they are built, and changes when they
-   * all are. At once when there is no picture to keep, or nothing to wait for.
+   * all are, or after TIER_WAIT_MS. At once when there is no picture to keep, or nothing to wait for.
    */
   function setTier(t: TierName): boolean {
-    if (disposed || t === (nextTier ?? look)) return false
+    // Asked for already, unless it waits for a picture that is gone: then it lands now.
+    if (disposed || (t === (nextTier ?? look) && (pictured || nextTier === null))) return false
     clearTimeout(nextTimer)
     nextTier = null
     if (t === look) {
@@ -6453,14 +6474,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       return true
     }
     if (t === 'flat') endArrival() // Flat draws no arrival (look spec §3.8)
-    const ahead = typeof (renderer as { compile?: unknown }).compile === 'function' && presented > 0 && !renderer.getContext().isContextLost()
+    const ahead = typeof (renderer as { compile?: unknown }).compile === 'function' && pictured && !renderer.getContext().isContextLost()
     if (!ahead || TIER_LOOK[t].composer === TIER_LOOK[look].composer) return landTier(t)
     const built = (): boolean => programsHeld().every((p) => p.isReady())
+    const until = performance.now() + TIER_WAIT_MS
     const check = (): void => {
       try {
         // Asked again once built: a world drawn meanwhile may need more.
         if (built()) warm(t)
-        if (!built()) {
+        if (!built() && performance.now() < until) {
           nextTimer = setTimeout(check, TIER_POLL_MS)
           return
         }

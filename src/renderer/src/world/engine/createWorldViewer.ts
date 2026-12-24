@@ -602,7 +602,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   if (!r3 && losses > 0) graphics('flat')
   /** Tells the host the tier the 3D map draws at, when it is not the one it was told last. */
   function sayTier(): void {
-    const t = (r3 as ThreeRenderer).perf().tier
+    if (!r3) return // landing at the tier gave the 3D map up (onBufferShrunk)
+    const t = r3.perf().tier
     if (t === tierSaid) return
     tierSaid = t
     opts.onTier?.(t)
