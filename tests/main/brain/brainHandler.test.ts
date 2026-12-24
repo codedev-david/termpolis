@@ -1,5 +1,6 @@
+import { createRequire } from 'module'
 import { describe, expect, it, vi } from 'vitest'
-import { createBrainHandler, TEMPERATURE, type NodeLlamaLike, type SessionLike } from '../../../src/main/brain/brainHandler'
+import { createBrainHandler, prebuiltGpu, TEMPERATURE, type NodeLlamaLike, type SessionLike } from '../../../src/main/brain/brainHandler'
 import type { BrainHostOut } from '../../../src/shared/brain/protocol'
 
 interface Probe {
@@ -64,7 +65,7 @@ describe('brainHandler', () => {
     const h = make(p)
     await h.handle(INIT)
     expect(p.out).toEqual([{ type: 'ready' }])
-    expect(p.opts).toEqual([{ llama: { gpu: false } }, { model: { modelPath: 'm.gguf' } }, { context: { contextSize: 1024, threads: 4 } }])
+    expect(p.opts).toEqual([{ llama: { gpu: prebuiltGpu(process.platform, process.arch) } }, { model: { modelPath: 'm.gguf', gpuLayers: 0 } }, { context: { contextSize: 1024, threads: 4 } }])
   })
 
   it.each([
@@ -198,5 +199,18 @@ describe('brainFiles', () => {
     expect(await resolveBrainFiles({ cwd: 'C' }, async (f) => f === checkout)).toEqual({ modelPath: checkout })
     expect(await resolveBrainFiles({ cwd: 'C' }, async () => false)).toBeNull()
     expect([brainThreads(1), brainThreads(2), brainThreads(22), brainThreads(NaN), brainThreads(0)]).toEqual([1, 2, 4, 4, 1])
+  })
+})
+
+describe('the build of the runtime it asks for', () => {
+  // node-llama-cpp refuses a prebuild made for another gpu setting than the one asked for, and Apple silicon has only
+  // the Metal one: asking for `false` there meant the model never started on those Macs.
+  it('is the one each app ships', () => {
+    const { TARGETS } = createRequire(import.meta.url)('../../../scripts/nativePrebuilds.cjs') as { TARGETS: Record<string, { llama: string }> }
+    expect(Object.keys(TARGETS)).toContain('darwin/arm64')
+    for (const [target, { llama }] of Object.entries(TARGETS)) {
+      const [platform, arch] = target.split('/')
+      expect(prebuiltGpu(platform, arch), target).toBe(llama.endsWith('-metal') ? 'metal' : false)
+    }
   })
 })

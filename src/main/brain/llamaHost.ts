@@ -23,7 +23,11 @@ if (parentPort) {
   })
   const handler = createBrainHandler({
     loadLlama: async () => (await import(/* @vite-ignore */ LLAMA_MODULE)) as NodeLlamaLike,
-    post: (m) => parentPort.postMessage(m),
+    post: (m) => {
+      // The person reads only that it could not start; the reason goes to the log.
+      if (m.type === 'error') console.error('[brain host]', m.message)
+      parentPort.postMessage(m)
+    },
   })
   parentPort.on('message', (e) => { void handler.handle(e?.data) })
 }

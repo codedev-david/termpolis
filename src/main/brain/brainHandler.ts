@@ -15,11 +15,11 @@ export interface SessionLike {
   dispose?(): void
 }
 export interface LlamaLike {
-  loadModel(o: { modelPath: string }): Promise<ModelLike>
+  loadModel(o: { modelPath: string; gpuLayers: number }): Promise<ModelLike>
   createGrammarForJsonSchema(schema: unknown): Promise<unknown>
 }
 export interface NodeLlamaLike {
-  getLlama(o: { gpu: false }): Promise<LlamaLike>
+  getLlama(o: { gpu: 'metal' | false }): Promise<LlamaLike>
   LlamaChatSession: new (o: { contextSequence: SequenceLike; systemPrompt?: string }) => SessionLike
 }
 
@@ -30,6 +30,13 @@ export interface BrainHandlerDeps {
 
 /** Low, so the same facts give the same phrasing as nearly as the model allows. */
 export const TEMPERATURE = 0.2
+
+/**
+ * The gpu setting of the runtime build this app ships (scripts/nativePrebuilds.cjs). node-llama-cpp only takes a prebuild
+ * made for the setting asked for, and the one for Apple silicon is the Metal build; `gpuLayers: 0` keeps the model on
+ * the CPU there too.
+ */
+export const prebuiltGpu = (platform: string, arch: string): 'metal' | false => (platform === 'darwin' && arch === 'arm64' ? 'metal' : false)
 
 export interface BrainHandler { handle(msg: BrainHostIn | undefined): Promise<void> }
 
@@ -47,8 +54,8 @@ export function createBrainHandler(deps: BrainHandlerDeps): BrainHandler {
   const init = async (msg: Extract<BrainHostIn, { type: 'init' }>): Promise<void> => {
     try {
       lib = await deps.loadLlama()
-      llama = await lib.getLlama({ gpu: false })
-      model = await llama.loadModel({ modelPath: msg.modelPath })
+      llama = await lib.getLlama({ gpu: prebuiltGpu(process.platform, process.arch) })
+      model = await llama.loadModel({ modelPath: msg.modelPath, gpuLayers: 0 })
       context = await model.createContext({ contextSize: msg.contextSize, threads: msg.threads })
       deps.post({ type: 'ready' })
     } catch (e) {
