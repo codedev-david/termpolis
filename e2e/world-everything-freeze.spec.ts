@@ -586,6 +586,36 @@ async function atRandom(ms: number): Promise<Done[]> {
 
 const failed = (some: Done[]): string[] => some.filter((d) => d.error).map((d) => `${d.name}: ${d.error}`)
 
+/**
+ * Waits for the whole map and writes a note on every part, as a person would; gives the parts' ids. Only what the map has
+ * evidence for goes to the answer model, and made-up code comes with none: without the notes the model is never asked.
+ */
+async function describedMap(): Promise<string[]> {
+  interface Doc { projectKey: string; buildings: Array<{ id: string; name: string }> }
+  let doc: Doc | undefined
+  await expect.poll(async () => {
+    doc = await page.evaluate(async (root) => {
+      const api = (window as unknown as { termpolis: { gitFindRoot(c: string): Promise<{ success: boolean; data?: string }>; worldGet(r: string): Promise<{ data?: Doc }> } }).termpolis
+      const top = await api.gitFindRoot(root)
+      const d = (await api.worldGet(top.success && top.data ? top.data : root)).data
+      return d && { projectKey: d.projectKey, buildings: d.buildings.map((b) => ({ id: b.id, name: b.name })) }
+    }, project)
+    return doc?.buildings.length ?? 0
+  }, { message: 'the whole map is compiled', timeout: 60_000, intervals: [1000] }).toBeGreaterThanOrEqual(BUILDINGS)
+  const { projectKey, buildings } = doc!
+  const wrong = await page.evaluate(async ({ key, parts }) => {
+    const api = (window as unknown as { termpolis: { worldAnnotate(k: string, id: string, text: string): Promise<{ success: boolean; error?: string }> } }).termpolis
+    const said: string[] = []
+    for (const b of parts) {
+      const r = await api.worldAnnotate(key, b.id, `The ${b.name} part adds up what each customer owes and passes the total on to the next part.`)
+      if (!r.success) said.push(`${b.id}: ${r.error}`)
+    }
+    return said
+  }, { key: projectKey, parts: buildings })
+  expect(wrong, 'a note on every part').toEqual([])
+  return buildings.map((b) => b.id)
+}
+
 test.beforeAll(async () => {
   ensureE2eBuild()
   project = makeRepo('everything', denseFiles())
@@ -683,11 +713,7 @@ test('Everything at once, and nothing freezes', async () => {
     await palette('Open Lumopolis')
     await expectPaneOpens(page)
     await expect(canvas()).toBeVisible({ timeout: 120_000 })
-    await expect.poll(async () => (buildingIds = await page.evaluate(async (root) => {
-      const api = (window as unknown as { termpolis: { gitFindRoot(c: string): Promise<{ success: boolean; data?: string }>; worldGet(r: string): Promise<{ data?: { buildings: Array<{ id: string }> } }> } }).termpolis
-      const top = await api.gitFindRoot(root)
-      return (await api.worldGet(top.success && top.data ? top.data : root)).data?.buildings.map((b) => b.id) ?? []
-    }, project)).length, { message: 'the whole map is compiled', timeout: 60_000, intervals: [1000] }).toBeGreaterThanOrEqual(BUILDINGS)
+    buildingIds = await describedMap()
     await expect(byId('wake-light').or(byId('convo-state')).first()).toBeVisible({ timeout: 60_000 })
     await leftAlone('hands off')
     await handsOn()
@@ -839,6 +865,7 @@ test('Everything at once, again and again, and nothing leaks', async () => {
   await createTerminal(page, 'Again', project)
   await home()
   await expect(canvas()).toBeVisible({ timeout: 120_000 })
+  await describedMap()
   await handsOn()
 
   const cdp = await page.context().newCDPSession(page)
