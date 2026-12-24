@@ -78,16 +78,21 @@ function denseFiles(): Record<string, string> {
 
 /**
  * Runs in a node of its own: takes memory, with random bytes so it cannot be compressed away, until little is left. A Mac
- * always has little left, and moves memory to disk to make room, so there it takes as much as the computer has in all.
+ * keeps what it calls free near nothing, so there it is the share it could give out (what its own memory pressure goes by),
+ * and at most as much as the computer has in all: it also makes room by moving memory to disk.
  */
 const fill = (left: number, everyMs: number): void => {
   const held: Buffer[] = []
+  const all = require('os').totalmem()
+  const free = () => process.platform === 'darwin'
+    ? Number(require('child_process').execFileSync('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) / 100 * all
+    : require('os').freemem()
   const more = () => {
-    if (process.platform === 'darwin' ? held.length * 134_217_728 < require('os').totalmem() : require('os').freemem() > left) {
+    if (free() > left && held.length * 134_217_728 < all) {
       held.push(require('crypto').randomFillSync(Buffer.allocUnsafe(134_217_728)))
       setTimeout(more, everyMs)
     } else {
-      console.log('full')
+      console.log(`took ${held.length * 128} MB, ${Math.round(free() / 1_048_576)} left`)
       setInterval(() => held.length, 60_000)
     }
   }
@@ -735,7 +740,7 @@ test('Everything at once, and nothing freezes', async () => {
       let filledAt = 0
       const filler = spawn(process.execPath, ['-e', `(${fill.toString()})(${LEFT_FREE}, ${everyMs})`], { stdio: ['ignore', 'pipe', 'inherit'] })
       busy.push(filler)
-      filler.stdout.once('data', () => { filledAt = Date.now() })
+      filler.stdout.once('data', (said) => { filledAt = Date.now(); console.log(`[everything] ${name}: ${String(said).trim()}`) })
       const some: Done[] = []
       while (!filledAt && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
       expect(filledAt, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
