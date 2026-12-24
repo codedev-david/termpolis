@@ -91,15 +91,41 @@ export interface ProcOptions {
 
 export type ProcRequest = ProcExecMsg | ProcShellMsg
 
-/** Stop an exec request still in flight, by its id. A request already answered, a shell request, or one
- *  started without `tree` is left as it is. */
+/** Start a child and stream it (ProcChildMsg) instead of answering once: a one-shot agent run, whose caller keeps
+ *  its own deadline, what it printed so far, and its pid (secondOpinionDeliver.ts). Never answered by a ProcResult. */
+export interface ProcSpawnMsg {
+  kind: 'spawn'
+  id: number
+  bin: string
+  args: string[]
+  opts: ProcChildOptions
+}
+
+export interface ProcChildOptions {
+  cwd?: string
+  /** The child's whole environment. Without it the child inherits the runner's. */
+  env?: Record<string, string | undefined>
+}
+
+/** What a streamed child does, in order. 'close' and 'error' are the last word on it: one of them, once. */
+export type ProcChildEvent =
+  | { event: 'spawned'; pid: number }
+  | { event: 'stdout' | 'stderr'; data: string }
+  | { event: 'exit' }
+  | { event: 'close'; code: number | null }
+  | { event: 'error'; message: string }
+
+export type ProcChildMsg = ProcChildEvent & { kind: 'child'; id: number }
+
+/** Stop an exec or spawn request still in flight, by its id. A request already answered, a shell request, or an
+ *  exec started without `tree` is left as it is. */
 export interface ProcCancelMsg {
   kind: 'cancel'
   id: number
 }
 
 /** Everything main posts to the host. */
-export type ProcHostMessage = ProcRequest | ProcCancelMsg
+export type ProcHostMessage = ProcRequest | ProcSpawnMsg | ProcCancelMsg
 
 /** Which of the two hosts a process is (see the top of this file). */
 export type ProcHostRole = 'ask' | 'background'
@@ -115,7 +141,7 @@ export function procHostRoleFromArgv(argv: readonly string[]): ProcHostRole {
 /** The route table, the one place it is decided: the console-list helper's requests (ask, prime, once) go to the ask
  *  host, and every other request to the background host. Nothing else may go to the ask host
  *  (tests/electron/procHostSplit.test.ts pins it), since whatever runs there runs at normal priority, ahead of no one. */
-export function procRouteOf(req: { kind: ProcRequest['kind']; opts?: ProcOptions }): ProcHostRole {
+export function procRouteOf(req: { kind: (ProcRequest | ProcSpawnMsg)['kind']; opts?: ProcOptions }): ProcHostRole {
   if (req.kind !== 'exec') return 'background'
   const c = req.opts?.consoleList
   return c === 'ask' || c === 'prime' || c === 'once' ? 'ask' : 'background'
@@ -151,7 +177,8 @@ export function bootProcHostPriority(role: ProcHostRole, deps: ProcHostPriorityB
  *  for a group reported after the host's exit. While the host lives, the result (its word that the run is
  *  over) is when main forgets it. The host, told to go, does the same on its own way out: SIGTERM, and
  *  SIGKILL at its exit (installHostExitHandlers). Windows sends none: there the child is in the host's
- *  kill-on-close job, which ends it with the host however the host ends. */
+ *  kill-on-close job, which ends it with the host however the host ends. The child only: what it started is not in
+ *  that job (installHostExitHandlers), so a streamed child reports its pid too ('spawned'), for main's quit. */
 export interface ProcTreeMsg {
   kind: 'tree'
   id: number
@@ -454,6 +481,69 @@ export function runExec(bin: string, args: string[], opts: ProcOptions, signal?:
   })
 }
 
+export interface ChildRun {
+  /** Ends the child's whole tree, once. The run is over at its 'close', not here. */
+  stop(): void
+}
+
+/**
+ * Start a child and report what it does as it happens. Nothing here ends it but `stop`: the deadline, the wait for
+ * its pipes and what a stopped run answers are the caller's (secondOpinionDeliver.ts).
+ *
+ *  - stdin 'ignore': an agent that reads stdin (`codex exec`) gets EOF instead of blocking.
+ *  - `detached`, macOS and Linux only: the child leads its own process group, so a stop reaches everything it
+ *    started. On Windows it would give the child its own console instead.
+ *  - No spawn `timeout`: that ends only the direct child.
+ *  - The listeners go on before the pipes are touched: a start that runs out of file handles returns a child with
+ *    no pipes and reports the error on the next tick.
+ */
+export function runChild(bin: string, args: string[], opts: ProcChildOptions, emit: (e: ProcChildEvent) => void, deps: RunExecDeps = {}): ChildRun {
+  const platform = deps.platform ?? process.platform
+  const isWin = platform === 'win32'
+  let child: ChildProcess
+  try {
+    child = spawn(bin, args, { ...opts, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: !isWin })
+  } catch (e) {
+    emit({ event: 'error', message: (e as Error)?.message })
+    return { stop: () => undefined }
+  }
+  const pid = child.pid
+  let exited = false
+  let over = false
+  let stopping = false
+  const leader: LeaderKill = (sig) => !exited && child.kill(sig)
+  const end = (e: ProcChildEvent): void => {
+    if (over) return
+    over = true
+    if (pid !== undefined) groupsInFlight.delete(pid)
+    emit(e)
+  }
+  child.on('error', (e: Error) => end({ event: 'error', message: e.message }))
+  child.on('exit', () => { exited = true; emit({ event: 'exit' }) })
+  child.on('close', (code: number | null) => end({ event: 'close', code }))
+  child.stdout?.setEncoding('utf8')
+  child.stdout?.on('data', (data: string) => emit({ event: 'stdout', data }))
+  child.stderr?.setEncoding('utf8')
+  child.stderr?.on('data', (data: string) => emit({ event: 'stderr', data }))
+  if (pid !== undefined) {
+    if (!isWin) {
+      groupsInFlight.set(pid, leader)
+      deps.onGroup?.(pid)
+    }
+    emit({ event: 'spawned', pid })
+  }
+  return {
+    // On Windows only while the child lives, as in runExec: after its exit the pid may name a stranger, and
+    // `taskkill /T` can no longer find the tree under it. This process holds the child's handle until then, which
+    // keeps the pid from being reused. On macOS and Linux the group outlives its leader and is what is being ended.
+    stop: () => {
+      if (stopping || over || (isWin && exited)) return
+      stopping = true
+      void (deps.endTree ?? endProcessTree)(pid, { platform, canRetry: () => !exited, ...(isWin ? {} : { leader }) })
+    },
+  }
+}
+
 /** Shell form, for the callers that genuinely need one: `where`/`which` binary probes, the
  *  login-shell PATH dump, and Windows `.cmd` shims which CreateProcess cannot launch directly. */
 export function runShell(cmd: string, opts: ProcOptions): Promise<RunOutcome> {
@@ -464,7 +554,7 @@ export function runShell(cmd: string, opts: ProcOptions): Promise<RunOutcome> {
   })
 }
 
-/** The exec requests in flight, by id, so a cancel can reach the one it names. */
+/** The exec and spawn requests in flight, by id, so a cancel can reach the one it names. */
 const inFlight = new Map<number, AbortController>()
 
 /** The host's kept console-list helper, made on the first request for it (only ever in the proc host: main never calls
@@ -479,17 +569,29 @@ function consoleListServer(): ConsoleListServer {
  *  never serves a request from another process. */
 let hostRole: ProcHostRole | null = null
 
-/** `post` carries the host's other messages to main: the process group of a `tree` run, once spawned. */
-export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTreeMsg) => void): Promise<ProcResult | null> {
+/** `post` carries the host's other messages to main: the process group of a `tree` run or a streamed child, once
+ *  spawned, and everything a streamed child does. */
+export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTreeMsg | ProcChildMsg) => void): Promise<ProcResult | null> {
   if (msg?.kind === 'cancel') {
     inFlight.get(msg.id)?.abort()
     return null
   }
-  if (!msg || (msg.kind !== 'exec' && msg.kind !== 'shell')) return null
+  if (!msg || (msg.kind !== 'exec' && msg.kind !== 'shell' && msg.kind !== 'spawn')) return null
   // A request routed to the wrong host runs nothing there: background work must never run in the ask host, at normal
   // priority ahead of the asks, and an ask must never wait in the lowered host. procClient routes by procRouteOf too.
   if (hostRole !== null && procRouteOf(msg) !== hostRole) {
     return { kind: 'result', id: msg.id, ok: false, stdout: '', stderr: '', error: { message: `proc host: a request for the ${procRouteOf(msg)} host reached the ${hostRole} host` } }
+  }
+  if (msg.kind === 'spawn') {
+    const { id } = msg
+    const ctl = new AbortController()
+    inFlight.set(id, ctl)
+    const child = runChild(msg.bin, msg.args, msg.opts, (e) => {
+      if (e.event === 'close' || e.event === 'error') inFlight.delete(id)
+      post?.({ kind: 'child', id, ...e })
+    }, { onGroup: (pid) => post?.({ kind: 'tree', id, pid }) })
+    ctl.signal.addEventListener('abort', child.stop, { once: true })
+    return null
   }
   let run: Promise<RunOutcome>
   if (msg.kind === 'exec' && msg.opts?.consoleList === 'prime') {
@@ -555,9 +657,11 @@ export function hostGraceMs(env: NodeJS.ProcessEnv = process.env): number {
  * through is covered, here or in procClient.
  *
  * Windows has nothing to do here: a `tree` run's child is not detached there, so libuv puts it in this
- * host's kill-on-close job, and it ends with the host on any exit, a crash included. Its own ordinary
- * children are in its job in turn. Only a descendant that detaches itself is out of reach, the known
- * Job Object gap processTree.ts names.
+ * host's kill-on-close job, and it ends with the host on any exit, a crash included. What that child starts
+ * is NOT in the job (libuv sets JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK), so an agent under its PowerShell wrapper
+ * outlives this host. Main ends those trees itself, synchronously, before it kills the host at quit
+ * (secondOpinionDeliver's stopAll in before-quit). A host that crashes leaves such an agent running until it
+ * finishes on its own: the wrapper is gone, and with it the way down to the agent.
  */
 export function installHostExitHandlers(proc: HostProcessLike, deps: HostExitDeps = {}): void {
   // Read once, at startup.
@@ -599,7 +703,7 @@ export function __setProcHostRoleForTests(role: ProcHostRole | null): void {
 
 interface ParentPortLike {
   on(event: 'message', cb: (e: { data: ProcHostMessage }) => void): void
-  postMessage(msg: ProcResult | ProcTreeMsg): void
+  postMessage(msg: ProcResult | ProcTreeMsg | ProcChildMsg): void
 }
 
 // `process.parentPort` exists ONLY when this module runs as a forked utilityProcess, so importing
@@ -628,7 +732,7 @@ if (parentPort) {
     process.exit(1)
   })
   installHostExitHandlers(process)
-  const post = (m: ProcTreeMsg): void => parentPort.postMessage(m)
+  const post = (m: ProcTreeMsg | ProcChildMsg): void => parentPort.postMessage(m)
   parentPort.on('message', (e) => {
     const msg = e?.data
     const id = (msg as ProcRequest)?.id

@@ -5,7 +5,9 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { describe, it, expect, vi, afterEach, afterAll, beforeAll } from 'vitest'
 import { createSecondOpinionDeliver, type AgentChild, type SecondOpinionDeliver } from '../../src/main/secondOpinionDeliver'
-import { endProcessTree, killProcessTree, taskkillPath } from '../../src/main/processTree'
+import { endProcessTree, taskkillPath } from '../../src/main/processTree'
+import { OffThreadChild, spawnOffThread } from '../../src/main/procClient'
+import { runChild, type ProcChildOptions } from '../../src/main/procHost'
 import { PROMPT_TOKEN } from '../../src/main/secondOpinion'
 import { isAlive } from './_liveness'
 
@@ -74,7 +76,7 @@ async function readPids(file: string, run: Promise<unknown>): Promise<{ agent: n
   throw new Error(ended ? 'the run ended before the stand-in agent started' : 'the stand-in agent never started')
 }
 
-function setup(over: Partial<Pick<Parameters<typeof createSecondOpinionDeliver>[0], 'spawn' | 'settleMs' | 'killTree'>> = {}) {
+function setup(over: Partial<Pick<Parameters<typeof createSecondOpinionDeliver>[0], 'spawn' | 'settleMs'>> = {}) {
   const pidFile = join(dir, `pids-${++seq}.json`)
   live = createSecondOpinionDeliver({ tempDir: () => dir, env: () => ({ ...process.env, TP_PIDS: pidFile }), ...over })
   return { runs: live, pidFile }
@@ -119,8 +121,8 @@ describe('secondOpinionDeliver with real processes', () => {
 
   it('the deadline ends the whole tree, so the output pipes close and the partial output is kept', async () => {
     let closed = false
-    const recordingSpawn = (cmd: string, args: string[], opts: SpawnOptions): AgentChild => {
-      const child = spawn(cmd, args, opts)
+    const recordingSpawn = (cmd: string, args: string[], opts: ProcChildOptions): AgentChild => {
+      const child = spawnOffThread(cmd, args, opts)
       child.on('close', () => { closed = true })
       return child
     }
@@ -170,7 +172,16 @@ describe('ending a real tree, and a kill that fails', () => {
     // The real spawn, counted: without the retry there is one taskkill, not two.
     const tried: string[] = []
     const counted = (cmd: string, args: string[], opts: SpawnOptions) => { tried.push(cmd); return spawn(cmd, args, opts) }
-    const { runs, pidFile } = setup({ settleMs: 1_000, killTree: (pid, o) => killProcessTree(pid, o, { env: nowhere, log, spawn: counted }) })
+    // As spawnOffThread runs it with no host, but with that taskkill.
+    const failingStop = (cmd: string, args: string[], opts: ProcChildOptions): AgentChild => {
+      const child = new OffThreadChild()
+      child.stopTree = runChild(cmd, args, opts, (e) => {
+        if (e.event === 'stdout' || e.event === 'stderr') child[e.event].emit('data', e.data)
+        else if (e.event === 'close') child.emit('close', e.code)
+      }, { endTree: (pid, o) => endProcessTree(pid, o, { env: nowhere, log, spawn: counted }) }).stop
+      return child
+    }
+    const { runs, pidFile } = setup({ settleMs: 1_000, spawn: failingStop })
     const ac = new AbortController()
     const run = runs.deliver(process.execPath, [agentScript, PROMPT_TOKEN], 'review this', PROMPT_TOKEN, { timeoutMs: 0, signal: ac.signal })
     const pids = await readPids(pidFile, run)

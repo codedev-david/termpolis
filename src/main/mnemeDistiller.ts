@@ -20,12 +20,11 @@
 //
 // Testability: the subprocess call sits behind an INJECTABLE `exec` seam so the
 // distiller is fully unit-testable with a `vi.fn()` fake — no real process is
-// ever spawned in tests. The real wrapper (`defaultExec`) mirrors the lazy
-// `execFile` pattern in codeIngest.ts (referenced only when called, so tests that
-// mock child_process can still import this module) and is deliberately minimal;
-// exercising it requires a real subprocess, so it is integration-only.
+// ever spawned in tests. The real wrapper (`defaultExec`) has the background
+// proc host start the child: this runs by itself after a session ends, and a start made
+// from main blocks every terminal and the window until the system lets it go.
 
-import { execFile } from 'child_process'
+import { execCaptureOffThread } from './procClient'
 import type { LlmDistiller } from './mnemeReflect'
 
 /** Injectable subprocess seam. Resolves with the child's stdout and exit code; never rejects.
@@ -37,7 +36,7 @@ export type ExecFn = (
 ) => Promise<{ stdout: string; code: number }>
 
 export interface DistillerOptions {
-  /** Inject a fake in tests; defaults to the real `execFile` wrapper. */
+  /** Inject a fake in tests; defaults to the real wrapper (defaultExec). */
   exec?: ExecFn
   /** Model tier alias passed to `--model` (default: the cheap `haiku`). */
   model?: string
@@ -60,25 +59,19 @@ const DEFAULT_BIN = 'claude'
 export const NO_TOOLS: readonly string[] = ['--tools', '', '--strict-mcp-config']
 
 /**
- * Real subprocess wrapper over node's `execFile`. Promise-wrapped, killed after
- * `timeoutMs` (execFile's own `timeout` sends SIGTERM), and it always RESOLVES
- * with `{stdout, code}` rather than rejecting — a non-zero/killed child yields a
- * non-zero `code` which the distiller treats as "no lesson". Kept intentionally
- * minimal; this is the integration-only path (a real process, never hit by unit
- * tests, which inject a fake `exec`).
+ * The real wrapper. Killed after `timeoutMs`, and it always RESOLVES with
+ * `{stdout, code}` rather than rejecting: a non-zero or killed child, or a proc
+ * host that went away, is a non-zero `code`, which the distiller treats as "no
+ * lesson".
  */
-export const defaultExec: ExecFn = (cmd, args, opts) =>
-  new Promise((resolve) => {
-    const child = execFile(cmd, args, { timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
-      const errCode = (err as { code?: unknown } | null)?.code
-      const code = err ? (typeof errCode === 'number' ? errCode : 1) : 0
-      resolve({ stdout: String(stdout ?? ''), code })
+export const defaultExec: ExecFn = async (cmd, args, opts) => {
+  try {
+    const { stdout, error } = await execCaptureOffThread(cmd, args, {
+      timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, env: process.env, ...(opts.input !== undefined ? { input: opts.input } : {}),
     })
-    if (opts.input !== undefined && child.stdin) {
-      child.stdin.on('error', () => undefined) // EPIPE from a child that exited early: its exit code says so
-      child.stdin.end(opts.input)
-    }
-  })
+    return { stdout, code: !error ? 0 : typeof error.code === 'number' ? error.code : 1 }
+  } catch { return { stdout: '', code: 1 } }
+}
 
 /**
  * Build a headless `LlmDistiller` (the seam consumed by `distillEpisode`). The

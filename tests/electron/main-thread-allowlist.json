@@ -18,8 +18,7 @@
     "user-action": "runs because the user asked for it (a click, a save, a setting, a pick), never on a typing, watcher or timer path",
     "off-main": "runs in another process or thread (memory host, Headroom proxy, embed worker), not on the main thread",
     "fallback": "degraded path only: the proc host is down and the call runs in process rather than not at all",
-    "rare": "runs on a rare event (a crashed host), a few bytes, never steady-state",
-    "opt-in": "runs only behind an environment switch that is off by default, never on a default install"
+    "rare": "runs on a rare event (a crashed host), a few bytes, never steady-state"
   },
   "sites": [
     {"site":"src/main/accountFs.ts :: copyFile","calls":{"chmodSync":1,"copyFileSync":1,"lstatSync":1},"tag":"user-action","reason":"an account switch carries the conversation's transcript to the new profile (the user picked the account)"},
@@ -207,7 +206,6 @@
     {"site":"src/main/metricsLedger.ts :: initMetrics","calls":{"existsSync":1,"readFileSync":1},"tag":"user-action","reason":"runs when the user acts, through 'brain:import' (a click or a setting), never on a typing, watcher or timer path"},
     {"site":"src/main/mnemeCompetence.ts :: initCompetence","calls":{"existsSync":1,"readFileSync":1},"tag":"user-action","reason":"runs when the user acts, through 'brain:import' (a click or a setting), never on a typing, watcher or timer path"},
     {"site":"src/main/mnemeCompetence.ts :: rewriteRecords","calls":{"writeFileSync":1},"tag":"user-action","reason":"runs when the user acts, through 'brain:import' (a click or a setting), never on a typing, watcher or timer path"},
-    {"site":"src/main/mnemeDistiller.ts :: defaultExec > new Promise","calls":{"execFile":1},"tag":"opt-in","reason":"the headless distiller (claude -p) runs only with Settings > Memory Smarter lessons on (or TERMPOLIS_MNEME_DISTILLER=1), off by default, after a session ends"},
     {"site":"src/main/mnemeIdentity.ts :: initIdentity","calls":{"existsSync":1,"readFileSync":1},"tag":"user-action","reason":"runs when the user acts, through 'brain:import' (a click or a setting), never on a typing, watcher or timer path"},
     {"site":"src/main/noNewPrivs.ts :: hasNoNewPrivs > anonymous","calls":{"readFileSync":1},"tag":"startup","reason":"Linux-only: one read at start-up after an update, and the user dismissing the notice"},
     {"site":"src/main/noNewPrivs.ts :: noticeStore > dismiss","calls":{"writeFileSync":1},"tag":"startup","reason":"Linux-only: one read at start-up after an update, and the user dismissing the notice"},
@@ -215,6 +213,7 @@
     {"site":"src/main/noNewPrivs.ts :: readPackageType > anonymous","calls":{"readFileSync":1},"tag":"startup","reason":"Linux-only: one read at start-up after an update, and the user dismissing the notice"},
     {"site":"src/main/noNewPrivs.ts :: runSync","calls":{"spawnSync":1},"tag":"startup","reason":"Linux-only: one read at start-up after an update, and the user dismissing the notice"},
     {"site":"src/main/offMainFiles.ts :: OffMainFiles.flushSync","calls":{"appendFileSync":1,"mkdirSync":2,"writeFileSync":1},"tag":"shutdown","reason":"quit-time flush of the writes still waiting in the queue (one-shot, in the before-quit handler)"},
+    {"site":"src/main/procHost.ts :: runChild","calls":{"spawn":1},"tag":"fallback","reason":"a one-shot agent run, streamed: in the proc host, and in main only through the in-process fallback when the host is down (procClient.spawnOffThread)"},
     {"site":"src/main/procHost.ts :: runExec > new Promise","calls":{"execFile":1},"tag":"fallback","reason":"the proc host does the spawning; main reaches these only through the in-process fallback when the host is down (procClient.send)"},
     {"site":"src/main/procHost.ts :: runShell > new Promise","calls":{"exec":1},"tag":"fallback","reason":"the proc host does the spawning; main reaches these only through the in-process fallback when the host is down (procClient.send)"},
     {"site":"src/main/procHost.ts :: spawnTree","calls":{"spawn":1},"tag":"fallback","reason":"runExec's tree runs (agent labelling), spawned detached as execFile cannot be: in the proc host, and in main only through the in-process fallback when the host is down (procClient.send)"},
@@ -231,7 +230,7 @@
     {"site":"src/main/remoteSettings.ts :: loadRemoteSettings","calls":{"readFileSync":1},"tag":"startup","reason":"start-up (or the first call of a lazy init that start-up has already made), before any terminal exists"},
     {"site":"src/main/remoteSettings.ts :: saveRemoteSettings","calls":{"writeFileSync":1},"tag":"startup","reason":"start-up (or the first call of a lazy init that start-up has already made), before any terminal exists"},
     {"site":"src/main/rerankWorker.ts :: createRerankWorkerTransport","calls":{"new Worker":1},"tag":"off-main","reason":"memory host process, once per launch when search reranking is on; main spawns it only on the in-process fallback (the memory host is down)"},
-    {"site":"src/main/secondOpinionDeliver.ts :: createSecondOpinionDeliver > anonymous","calls":{"spawn":1,"unlinkSync":1,"writeFileSync":1},"tag":"user-action","reason":"Second Opinion: the user asked another agent for its view"},
+    {"site":"src/main/secondOpinionDeliver.ts :: createSecondOpinionDeliver > anonymous","calls":{"unlinkSync":1,"writeFileSync":1},"tag":"user-action","reason":"the prompt file of a one-shot agent run on Windows (Second Opinion, an ask, a linked job, a relay handoff): one small file, removed at the end; the agent itself is started by the proc host"},
     {"site":"src/main/secureFile.ts :: grantOnlyUser","calls":{"execFileSync":1},"tag":"user-action","reason":"the trusted-workspace list: read once on first use (a workflow run, the trust prompt) and written when the user trusts or revokes a folder"},
     {"site":"src/main/secureFile.ts :: lockedOut","calls":{"existsSync":1},"tag":"user-action","reason":"the trusted-workspace list: read once on first use (a workflow run, the trust prompt) and written when the user trusts or revokes a folder"},
     {"site":"src/main/secureFile.ts :: readSecureFile","calls":{"readFileSync":2},"tag":"user-action","reason":"the trusted-workspace list: read once on first use (a workflow run, the trust prompt) and written when the user trusts or revokes a folder"},

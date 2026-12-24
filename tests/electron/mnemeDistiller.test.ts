@@ -1,9 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
 
-// child_process is stubbed so defaultExec's stdin handling can be checked without a process (the real
-// spawn is covered by mnemeDistillerReal.test.ts). Nothing else in this file reaches execFile.
-const CP = vi.hoisted(() => ({ execFile: vi.fn() }))
-vi.mock('child_process', () => ({ default: { execFile: CP.execFile }, execFile: CP.execFile }))
+// The background proc host is stubbed, so defaultExec can be checked without a process (the real spawn is covered by
+// mnemeDistillerReal.test.ts). Nothing else in this file reaches it.
+const PC = vi.hoisted(() => ({ exec: vi.fn() }))
+vi.mock('../../src/main/procClient', () => ({ execCaptureOffThread: PC.exec }))
 
 import { makeHeadlessDistiller, defaultExec, type ExecFn } from '../../src/main/mnemeDistiller'
 
@@ -121,32 +121,27 @@ describe('mnemeDistiller — makeHeadlessDistiller', () => {
   })
 })
 
-describe('mnemeDistiller — defaultExec stdin (child_process stubbed)', () => {
-  type Cb = (err: unknown, stdout: unknown) => void
-  it('writes input to stdin, ends it, swallows a late EPIPE, and coerces a null stdout', async () => {
-    const stdin = { on: vi.fn(), end: vi.fn() }
-    CP.execFile.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: Cb) => {
-      queueMicrotask(() => cb(null, null))
-      return { stdin }
-    })
-    await expect(defaultExec('claude', ['-p'], { timeoutMs: 10, input: 'the prompt' })).resolves.toEqual({ stdout: '', code: 0 })
-    expect(stdin.end).toHaveBeenCalledWith('the prompt')
-    expect(stdin.on).toHaveBeenCalledWith('error', expect.any(Function))
-    expect((stdin.on.mock.calls[0][1] as () => unknown)()).toBeUndefined()
+// It runs by itself after a session ends, so main must not be the one to start it: a held start freezes the window.
+describe('mnemeDistiller — defaultExec asks the background proc host', () => {
+  it('sends the call with its deadline, main\'s environment and its input, and returns what was printed', async () => {
+    PC.exec.mockResolvedValueOnce({ stdout: 'a lesson', stderr: '' })
+    expect(await defaultExec('claude', ['-p'], { timeoutMs: 10, input: 'the prompt' })).toEqual({ stdout: 'a lesson', code: 0 })
+    expect(PC.exec).toHaveBeenCalledWith('claude', ['-p'], { timeout: 10, maxBuffer: 8 * 1024 * 1024, env: process.env, input: 'the prompt' })
+    PC.exec.mockResolvedValueOnce({ stdout: '', stderr: '' })
+    await defaultExec('claude', ['-p'], { timeoutMs: 10 })
+    expect(PC.exec.mock.calls.at(-1)![2]).not.toHaveProperty('input')
   })
 
-  it('leaves stdin alone without input, and tolerates a child with no stdin pipe', async () => {
-    const stdin = { on: vi.fn(), end: vi.fn() }
-    CP.execFile.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: Cb) => {
-      queueMicrotask(() => cb(Object.assign(new Error('x'), { code: 'ENOENT' }), 'o'))
-      return { stdin }
-    })
-    await expect(defaultExec('claude', ['-p', 'x'], { timeoutMs: 10 })).resolves.toEqual({ stdout: 'o', code: 1 })
-    expect(stdin.end).not.toHaveBeenCalled()
-    CP.execFile.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: Cb) => {
-      queueMicrotask(() => cb(null, 'ok'))
-      return { stdin: null }
-    })
-    await expect(defaultExec('claude', ['-p'], { timeoutMs: 10, input: 'p' })).resolves.toEqual({ stdout: 'ok', code: 0 })
+  it.each([
+    ['its exit code', { stdout: 'x', stderr: '', error: { message: 'exit', code: 3 } }, { stdout: 'x', code: 3 }],
+    ['1 for a start that failed', { stdout: '', stderr: '', error: { message: 'no such file', code: 'ENOENT' } }, { stdout: '', code: 1 }],
+  ])('a failure is %s', async (_what, outcome, expected) => {
+    PC.exec.mockResolvedValueOnce(outcome)
+    expect(await defaultExec('claude', [], { timeoutMs: 10 })).toEqual(expected)
+  })
+
+  it('never rejects: a host that died is a failed run', async () => {
+    PC.exec.mockRejectedValueOnce(new Error('proc host exited'))
+    expect(await defaultExec('claude', [], { timeoutMs: 10 })).toEqual({ stdout: '', code: 1 })
   })
 })

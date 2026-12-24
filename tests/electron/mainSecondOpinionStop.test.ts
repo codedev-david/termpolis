@@ -19,6 +19,9 @@
 //     Windows a synchronous `taskkill /T /F`, which must reach the PowerShell wrapper while it is
 //     still alive. Each caller is told "<agent> was stopped because Termpolis is quitting".
 //   * A stop that throws never keeps will-quit from arming its force-exit.
+//   * With the proc host up, as in the real app, before-quit ends each run's tree BEFORE it kills the
+//     host: the wrapper goes with the host, and only a live wrapper leads to the agent under it. The other
+//     tests here have no host, so their agents run through procClient's fallback.
 //
 // Why a harness of its own: the stop path runs the REAL secondOpinionDeliver and processTree.
 // The child_process mock must therefore carry spawnSync, because a factory mock without it
@@ -341,8 +344,8 @@ vi.mock('../../src/main/agentIntegrationManager', () => ({
 
 /** An agent that keeps running until the test says otherwise: it never exits or closes on its own. */
 class FakeAgent extends EventEmitter {
-  readonly stdout = new EventEmitter()
-  readonly stderr = new EventEmitter()
+  readonly stdout = Object.assign(new EventEmitter(), { setEncoding: () => undefined })
+  readonly stderr = Object.assign(new EventEmitter(), { setEncoding: () => undefined })
   readonly pid: number
   constructor(pid: number) {
     super()
@@ -391,6 +394,10 @@ function theAgentSpawn(): SpawnCall {
 
 /** process.kill calls aimed at this pid's process group, or at the pid alone, which would be wrong. */
 const groupKills = (pid: number): unknown[][] => killSpy.mock.calls.filter(([p]) => Math.abs(p) === pid)
+/** The quit's group kills of a run that went through procClient's fallback, as every run here but the last does: the
+ *  run's own stop, then the sweep of the groups this process started (endProcHostGroupsNow), in the same turn, while
+ *  the group's id cannot yet have been reused. */
+const killedAtQuit = (pid: number): unknown[][] => [[-pid, 'SIGKILL'], [-pid, 'SIGKILL']]
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -439,7 +446,7 @@ const willQuitHandlers = (): Function[] => {
 function quit(): void {
   const handlers = willQuitHandlers()
   vi.useFakeTimers()
-  try { for (const h of handlers) h() } finally { vi.useRealTimers() }
+  try { for (const h of handlers) h({ preventDefault: () => undefined }) } finally { vi.useRealTimers() }
 }
 
 const PENDING = Symbol('pending')
@@ -568,7 +575,7 @@ describe('will-quit stops every run before it returns', () => {
     quit()
 
     // Checked before anything is awaited: the app exits as soon as will-quit returns.
-    expect(groupKills(PID_A)).toEqual([[-PID_A, 'SIGKILL']])
+    expect(groupKills(PID_A)).toEqual(killedAtQuit(PID_A))
     expect(await settledNow(review.result)).toEqual({ success: false, error: QUITTING })
   })
 
@@ -597,19 +604,19 @@ describe('will-quit stops every run before it returns', () => {
 
     quit()
 
-    expect(groupKills(PID_A)).toEqual([[-PID_A, 'SIGKILL']])
+    expect(groupKills(PID_A)).toEqual(killedAtQuit(PID_A))
     expect(await settledNow(run.result)).toMatchObject({ ok: false, agent: 'claude', output: '', code: 1, error: QUITTING })
   })
 
-  it('stops a review and an exec run together, each exactly once', async () => {
+  it('stops a review and an exec run together', async () => {
     armAgents(new FakeAgent(PID_A), new FakeAgent(PID_B))
     const review = await startReview('linux')
     const run = await startExec(1)
 
     quit()
 
-    expect(groupKills(PID_A)).toEqual([[-PID_A, 'SIGKILL']])
-    expect(groupKills(PID_B)).toEqual([[-PID_B, 'SIGKILL']])
+    expect(groupKills(PID_A)).toEqual(killedAtQuit(PID_A))
+    expect(groupKills(PID_B)).toEqual(killedAtQuit(PID_B))
     expect(await settledNow(review.result)).toEqual({ success: false, error: QUITTING })
     expect(await settledNow(run.result)).toMatchObject({ ok: false, error: QUITTING })
   })
@@ -739,6 +746,41 @@ describe('the deadline stops the whole tree, not only the process Termpolis spaw
       expect(H.unlinkSync).toHaveBeenCalledWith(tmp)
     } finally {
       vi.useRealTimers()
+    }
+  })
+})
+
+// ===========================================================================
+// The proc host. Last in the file: before-quit leaves index.ts quitting.
+// ===========================================================================
+
+describe('before-quit, with the agent running in the proc host', () => {
+  it('ends the agent\'s tree, and only then the host', async () => {
+    const procClient = await import('../../src/main/procClient')
+    type Msg = Parameters<Parameters<import('../../src/main/procClient').ProcTransport['onMessage']>[0]>[0]
+    let deliver: (m: Msg) => void = () => undefined
+    const sent: Array<{ kind: string; id: number }> = []
+    const order: string[] = []
+    procClient._resetProcClientForTests()
+    procClient.setProcSpawner(() => ({
+      pid: 4242,
+      postMessage: (m) => { sent.push(m as { kind: string; id: number }) },
+      onMessage: (cb) => { deliver = cb },
+      onExit: () => undefined,
+      kill: () => { order.push('host') },
+    }))
+    H.spawnSync.mockImplementation((cmd, args) => { if (cmd === TASKKILL) order.push(`taskkill ${args[1]}`); return { status: 0 } })
+    try {
+      const review = await startReview('win32')
+      const start = sent.find((m) => m.kind === 'spawn')!
+      expect(agentSpawns()).toEqual([])
+      deliver({ kind: 'child', id: start.id, event: 'spawned', pid: PID_A })
+      vi.useFakeTimers()
+      try { for (const h of appOn.get('before-quit') ?? []) h({ preventDefault: () => undefined }) } finally { vi.useRealTimers() }
+      expect(order).toEqual([`taskkill ${PID_A}`, 'host'])
+      expect(await settledNow(review.result)).toEqual({ success: false, error: QUITTING })
+    } finally {
+      procClient._resetProcClientForTests()
     }
   })
 })

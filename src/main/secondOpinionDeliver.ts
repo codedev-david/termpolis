@@ -3,7 +3,9 @@
 // The process half of a one-shot agent run, shared by Second Opinion and `termpolis exec`.
 // It does four things:
 //   - writes the untrusted prompt out of band;
-//   - spawns the plan secondOpinionSpawnPlan resolved, in the run's folder and environment;
+//   - has the plan secondOpinionSpawnPlan resolved started, in the run's folder and environment, by the
+//     background proc host (procClient.spawnOffThread). Never from main: a start blocks the thread that asks for it,
+//     and one held by a security product froze every terminal and the window for over 10 s;
 //   - captures stdout and stderr;
 //   - STOPS the run when its time is up, its caller cancels it, or Termpolis quits.
 //
@@ -14,9 +16,10 @@
 // It lives outside index.ts so every path can be tested with an injected spawn and kill. index.ts
 // supplies only the temp dir and the environment.
 
-import { spawn, type SpawnOptions } from 'child_process'
 import { unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
+import { spawnOffThread } from './procClient'
+import type { ProcChildOptions } from './procHost'
 import { killProcessTree, type KillTreeOptions } from './processTree'
 // Import ONLY secondOpinionSpawnPlan (and types) from here. The index.ts test harness mocks
 // ./secondOpinion with just runSecondOpinion and secondOpinionSpawnPlan.
@@ -37,7 +40,7 @@ const CANCELLED = 'cancelled'
 
 type DataListener = (chunk: Buffer | string) => void
 
-/** The part of a ChildProcess used here. Listeners are added one call at a time, never chained. */
+/** The part of an OffThreadChild used here. Listeners are added one call at a time, never chained. */
 export interface AgentChild {
   pid?: number
   stdout?: { on(event: 'data', listener: DataListener): unknown } | null
@@ -45,6 +48,8 @@ export interface AgentChild {
   on(event: 'error', listener: (err: Error) => void): unknown
   on(event: 'exit', listener: () => void): unknown
   on(event: 'close', listener: (code: number | null) => void): unknown
+  /** Ends the whole tree without waiting for it, in the process that started it. */
+  stopTree(): void
 }
 
 export interface SecondOpinionDeliverDeps {
@@ -52,9 +57,10 @@ export interface SecondOpinionDeliverDeps {
   tempDir: () => string
   /** The agent's environment. It is read for each run and never mutated. */
   env: () => NodeJS.ProcessEnv
-  /** Test seams. Production uses the real platform, child_process, fs and killProcessTree. */
+  /** Test seams. Production uses the real platform, spawnOffThread, fs and killProcessTree. */
   platform?: NodeJS.Platform
-  spawn?: (cmd: string, args: string[], opts: SpawnOptions) => AgentChild
+  spawn?: (cmd: string, args: string[], opts: ProcChildOptions) => AgentChild
+  /** The quit's kill, the one stop main carries out itself. */
   killTree?: (pid: number | undefined, opts: KillTreeOptions) => unknown
   writeFile?: (file: string, data: string) => void
   unlink?: (file: string) => void
@@ -75,8 +81,8 @@ interface Run {
 
 export function createSecondOpinionDeliver(deps: SecondOpinionDeliverDeps): SecondOpinionDeliver {
   // Each default is a wrapper, so a module import is only touched when a run needs it. A test that
-  // mocks child_process or fs without these names still loads this file.
-  const spawnAgent = deps.spawn ?? ((cmd: string, args: string[], opts: SpawnOptions): AgentChild => spawn(cmd, args, opts))
+  // mocks fs without these names still loads this file.
+  const spawnAgent = deps.spawn ?? ((cmd: string, args: string[], opts: ProcChildOptions): AgentChild => spawnOffThread(cmd, args, opts))
   const killTree = deps.killTree ?? killProcessTree
   const writeFile = deps.writeFile ?? ((file: string, data: string): void => writeFileSync(file, data, 'utf8'))
   const unlink = deps.unlink ?? ((file: string): void => unlinkSync(file))
@@ -107,7 +113,6 @@ export function createSecondOpinionDeliver(deps: SecondOpinionDeliverDeps): Seco
     let exited = false
     let child: AgentChild | undefined
     let stopReason: string | null = null
-    let killedAtQuit = false
     let deadline: ReturnType<typeof setTimeout> | undefined
     let giveUp: ReturnType<typeof setTimeout> | undefined
     const finish = (r: { stdout: string; stderr?: string; code: number }): void => {
@@ -135,16 +140,16 @@ export function createSecondOpinionDeliver(deps: SecondOpinionDeliverDeps): Seco
         const note = (stopReason ??= reason)
         clearTimeout(deadline)
         clearTimeout(giveUp)
+        // A stop is the proc host's to carry out: it holds the child's handle, and taskkill is a
+        // process start like any other (procHost.runChild). Only the quit kills from here, since it
+        // must be done before the app exits.
         // Windows: after the wrapper exits its pid can be reused, and `taskkill /T` can no longer
-        // find the tree under it anyway, so nothing is left that is safe to kill. Until its 'exit'
-        // event, libuv still holds the wrapper's process handle, and an open handle keeps Windows
-        // from giving its pid to another process. So `exited` is also what a retry asks: a failed
-        // taskkill is tried once more only while the wrapper is still ours and alive, and not
-        // after the quit's own synchronous kill.
-        if (!(isWin && exited)) {
-          if (sync) killedAtQuit = true
-          try { killTree(child?.pid, { platform, sync, canRetry: () => !exited && !killedAtQuit }) } catch { /* the run still settles below */ }
-        }
+        // find the tree under it anyway, so nothing is left that is safe to kill. The host lets go of
+        // the pid at the exit it reports, so what is left is the moment that report takes to arrive.
+        try {
+          if (!sync) child?.stopTree()
+          else if (!(isWin && exited)) killTree(child?.pid, { platform, sync })
+        } catch { /* the run still settles below */ }
         // The run stays in `running`, so a quit still reaches its tree, until it is stopped for
         // sure: the wrapper exited and its pipes closed ('close' below), or the backstop fired.
         // A confirmed taskkill alone is not enough, since a process outside the tree can still
@@ -158,14 +163,9 @@ export function createSecondOpinionDeliver(deps: SecondOpinionDeliverDeps): Seco
     running.add(run)
     try {
       const { cmd, cmdArgs } = secondOpinionSpawnPlan(isWin, bin, args, promptToken, prompt)
-      // Spawn options:
-      //  - stdin 'ignore': an agent that reads stdin (`codex exec`) gets EOF instead of blocking.
-      //  - `detached`, POSIX only: the agent leads its own process group, so a stop reaches
-      //    everything it started. On Windows it would give the agent its own console instead.
-      //  - No spawn `timeout`: that ends only the direct child. The deadline below stops the tree.
-      //  - `cwd` only when the run has one. Windows searches it before PATH, which is why the
-      //    plan names PowerShell by absolute path.
-      child = spawnAgent(cmd, cmdArgs, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: !isWin, ...(cwd ? { cwd } : {}) })
+      // `cwd` only when the run has one. Windows searches it before PATH, which is why the plan
+      // names PowerShell by absolute path.
+      child = spawnAgent(cmd, cmdArgs, { env, ...(cwd ? { cwd } : {}) })
       child.stdout?.on('data', (d) => { stdout += d.toString() })
       child.stderr?.on('data', (d) => { stderr += d.toString() })
       child.on('error', (e) => finish({ stdout: '', stderr: e.message, code: 1 }))

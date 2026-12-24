@@ -211,7 +211,7 @@ describe('the route table: only the console-list helper goes to the ask host', (
     expect(src).toContain("consoleList?: 'ask' | 'prime' | 'once'\n")
     const fn = src.slice(src.indexOf('export function procRouteOf('), src.indexOf('\n}\n', src.indexOf('export function procRouteOf(')) + 3)
     expect(fn).toBe([
-      "export function procRouteOf(req: { kind: ProcRequest['kind']; opts?: ProcOptions }): ProcHostRole {",
+      "export function procRouteOf(req: { kind: (ProcRequest | ProcSpawnMsg)['kind']; opts?: ProcOptions }): ProcHostRole {",
       "  if (req.kind !== 'exec') return 'background'",
       '  const c = req.opts?.consoleList',
       "  return c === 'ask' || c === 'prime' || c === 'once' ? 'ask' : 'background'",

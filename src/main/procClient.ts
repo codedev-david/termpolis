@@ -13,13 +13,14 @@
 // and fallback, through the same code, so the ask host is restarted, shut down and fallen back from exactly as the
 // background host is.
 
-import type { ProcHostMessage, ProcHostRole, ProcOptions, ProcRequest, ProcResult, ProcTreeMsg, SerializedProcError } from './procHost'
-import { cancelledError, procRouteOf, runExec, runShell, serializeProcError, treeGroupsInFlight, TREE_STOP_MAX_MS } from './procHost'
+import { EventEmitter } from 'events'
+import type { ProcChildEvent, ProcChildMsg, ProcChildOptions, ProcHostMessage, ProcHostRole, ProcOptions, ProcRequest, ProcResult, ProcTreeMsg, SerializedProcError } from './procHost'
+import { cancelledError, procRouteOf, runChild, runExec, runShell, serializeProcError, treeGroupsInFlight, TREE_STOP_MAX_MS } from './procHost'
 import { signalProcessGroup, TREE_KILL_GRACE_MS } from './processTree'
 
 export interface ProcTransport {
   postMessage(msg: ProcHostMessage): void
-  onMessage(cb: (msg: ProcResult | ProcTreeMsg) => void): void
+  onMessage(cb: (msg: ProcResult | ProcTreeMsg | ProcChildMsg) => void): void
   onExit(cb: (code: number) => void): void
   kill(): void
   readonly pid?: number | undefined
@@ -110,6 +111,18 @@ const groups = new Map<number, TrackedGroup>()
  */
 const exitedHosts = new WeakSet<ProcTransport>()
 
+/** The streamed children in flight (spawnOffThread), by request id, with the host that runs each. */
+const children = new Map<number, { host: ProcTransport; apply: (e: ProcChildEvent) => void }>()
+
+/** Fails the streamed children of `host`, or every one: they went with it, or nobody will hear from them again. */
+function failChildren(why: string, host?: ProcTransport): void {
+  for (const [id, c] of [...children]) {
+    if (host !== undefined && c.host !== host) continue
+    children.delete(id)
+    c.apply({ event: 'error', message: why })
+  }
+}
+
 function forgetGroup(id: number): void {
   const g = groups.get(id)
   if (!g) return
@@ -174,6 +187,7 @@ export function _resetProcClientForTests(): void {
     ch.restartTimes.length = 0
   }
   for (const id of [...groups.keys()]) forgetGroup(id)
+  children.clear()
   spawner = null
   nextId = 1
 }
@@ -211,6 +225,8 @@ export function shutdownProcHost(): void {
     ch.disabled = true
     rejectAll(ch, 'proc host shut down')
   }
+  // Their trees are ended already: before-quit stops every agent run ahead of this.
+  failChildren('proc host shut down')
   // The host ends its groups on the SIGTERM below, unless it is wedged or dies first: main does too,
   // and endProcHostGroupsNow sends SIGKILL to whatever is left at will-quit.
   endGroupsOf()
@@ -233,7 +249,9 @@ function onHostExit(ch: Channel, host: ProcTransport, code: number): void {
   endGroupsOf(host)
   // Everything in flight died with it. Reject rather than hang: a git dot that reports nothing is
   // recoverable, a promise that never settles wedges whatever awaited it forever.
-  rejectAll(ch, `proc host exited (code ${code}) with the call in flight`)
+  const why = `proc host exited (code ${code}) with the call in flight`
+  rejectAll(ch, why)
+  failChildren(why, host)
   const now = Date.now()
   if (!withinRestartBudget(ch, now)) {
     ch.disabled = true
@@ -255,6 +273,16 @@ function ensureTransport(ch: Channel): ProcTransport | null {
           groups.set(msg.id, g)
           if (exitedHosts.has(t)) endGroup(msg.id, g)
         }
+        return
+      }
+      if (msg?.kind === 'child') {
+        const c = children.get(msg.id)
+        if (msg.event === 'close' || msg.event === 'error') {
+          children.delete(msg.id)
+          // As for a result, below.
+          if (groups.get(msg.id)?.host !== null) forgetGroup(msg.id)
+        }
+        c?.apply(msg)
         return
       }
       if (!msg || msg.kind !== 'result') return
@@ -322,6 +350,58 @@ async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'i
     }
     signal?.addEventListener('abort', onAbort, { once: true })
   }).finally(() => signal?.removeEventListener('abort', onAbort))
+}
+
+/** A child running in the background host, as its caller sees it: a ChildProcess's events, text output. */
+export class OffThreadChild extends EventEmitter {
+  /** Known once the host has started it. */
+  pid: number | undefined
+  readonly stdout = new EventEmitter()
+  readonly stderr = new EventEmitter()
+  /** Ends its whole tree, in the host. Safe at any time: before it has started, and after it is over. */
+  stopTree: () => void = () => undefined
+}
+
+/**
+ * Start a child in the background host and stream it, for a run whose caller needs its output as it comes, its pid
+ * and its own deadline: a one-shot agent run. Listen for 'error': a start that fails says so there. A request that
+ * cannot be sent throws. While the host is down the child runs from here instead, as every request does (see send).
+ */
+export function spawnOffThread(bin: string, args: string[], opts: ProcChildOptions): OffThreadChild {
+  const child = new OffThreadChild()
+  const apply = (e: ProcChildEvent): void => {
+    switch (e.event) {
+      case 'spawned': child.pid = e.pid; break
+      case 'stdout': case 'stderr': child[e.event].emit('data', e.data); break
+      case 'exit': child.emit('exit'); break
+      case 'close': child.emit('close', e.code); break
+      case 'error': child.emit('error', new Error(e.message)); break
+    }
+  }
+  const t = ensureTransport(channels[procRouteOf({ kind: 'spawn' })])
+  if (!t) {
+    // A start that throws answers during this call, before the caller could listen: that answer waits a turn.
+    let listening = false
+    child.stopTree = runChild(bin, args, opts, (e) => {
+      if (listening || e.event === 'spawned') apply(e)
+      else queueMicrotask(() => apply(e))
+    }).stop
+    listening = true
+    return child
+  }
+  const id = nextId++
+  children.set(id, { host: t, apply })
+  child.stopTree = () => {
+    if (!children.has(id)) return
+    try { t.postMessage({ kind: 'cancel', id }) } catch { /* the host is gone, and its exit fails the run */ }
+  }
+  try {
+    t.postMessage({ kind: 'spawn', id, bin, args, opts })
+  } catch (e) {
+    children.delete(id)
+    throw e
+  }
+  return child
 }
 
 type ProcExecRequest = Extract<ProcRequest, { kind: 'exec' }>

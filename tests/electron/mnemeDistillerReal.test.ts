@@ -3,8 +3,8 @@ import { makeHeadlessDistiller, defaultExec, type ExecFn } from '../../src/main/
 
 // Integration counterpart to mnemeDistiller.test.ts. Those tests drive the
 // distiller through a vi.fn() fake and never touch a process; this file proves
-// the OTHER half of the seam: the REAL exported `defaultExec` (the
-// child_process.execFile wrapper) actually spawns, captures stdout, maps exit
+// the OTHER half of the seam: the REAL exported `defaultExec` (through
+// procClient's in-process fallback: there is no proc host here) actually spawns, captures stdout, maps exit
 // codes, and survives a timeout kill - all WITHOUT invoking any real LLM.
 //
 // The subprocess is always a harmless, deterministic `node` one-liner. We use

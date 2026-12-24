@@ -4659,7 +4659,8 @@ registerLinkedIpc(ipcMain)
 // and the prompt is NEVER placed on a shell command line: on Windows PowerShell reads it from a
 // temp file into $p (a .cmd/.bat shim is refused), and elsewhere the binary is exec'd directly
 // with the token swapped for the prompt. secondOpinionDeliver.ts owns the process side,
-// including ending the agent's whole process tree at its deadline and at quit (will-quit).
+// including ending the agent's whole process tree at its deadline and at quit. The agent itself is started by the
+// background proc host: main must never wait for a process to start.
 const secondOpinionRuns = createSecondOpinionDeliver({
   tempDir: () => app.getPath('temp'),
   env: () => ({ ...process.env, PATH: getExtendedPath() }),
@@ -6663,6 +6664,9 @@ async function semanticPoolOptions(
     // exclusive -- the relay answers a second desktop socket for the same room
     // with 409 -- so a killed child leaves the next launch racing its timeout.
     try { stopRemoteBridgeHost() } catch {}
+    // The agent runs still going, before the host that started them goes: on Windows its going would end only each
+    // run's PowerShell wrapper, and leave no way to find the agent under it. will-quit says the rest.
+    try { secondOpinionRuns.stopAll() } catch { /* shutting down anyway */ }
     // Reap the spawn host and latch it off. The latch is the point: the git dot and the status bar
     // are still polling as the window goes, and without it the next poll forks a REPLACEMENT host
     // out of a process that is trying to exit.
@@ -6760,7 +6764,8 @@ async function semanticPoolOptions(
     shutdownStep('windows closed')
     // A Second Opinion or `termpolis exec` run still going would outlive the app and keep
     // spending tokens: on Windows the agent runs under a PowerShell wrapper, outside the job
-    // that takes our direct children down with us. End each run's whole tree now. stopAll is
+    // that takes the wrapper down with the proc host. before-quit stopped every run it found; this
+    // ends any started since, which run from main now that the host is gone. stopAll is
     // synchronous, because the app exits right after this handler returns. It is bounded per
     // run, not in total: each run's taskkill has its own timeout (SYNC_TASKKILL_TIMEOUT_MS), so
     // several runs still going can hold quit for that long each. It goes before the watchdog: a
