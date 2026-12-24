@@ -789,3 +789,76 @@ test('Everything at once, and nothing freezes', async () => {
 
   expect(problems).toEqual([])
 })
+
+// ---- Nothing is kept that is done with ----
+
+/** The rounds before this many have run fill caches, load what is loaded once, and are not judged. */
+const WARM_ROUNDS = 2
+const ROUNDS = 6
+/** What is still held once everything done with is thrown away: MB in the window and in main, and the window's elements and listeners. */
+interface Held { window: number; main: number; nodes: number; listeners: number }
+/** The most each may grow in a round of every action: a leak grows by about the same in every round. */
+const MAX_A_ROUND: Held = { window: 2, main: 2, nodes: 300, listeners: 60 }
+const KINDS = Object.keys(MAX_A_ROUND) as Array<keyof Held>
+
+test('Everything at once, again and again, and nothing leaks', async () => {
+  test.setTimeout(2_700_000)
+  await page.evaluate(() => (window as unknown as { termpolis: { worldSettingsSet(p: object): Promise<unknown> } }).termpolis.worldSettingsSet({ worldWakeWord: true, handControl: true }))
+  await createTerminal(page, 'Again', project)
+  await home()
+  await expect(canvas()).toBeVisible({ timeout: 120_000 })
+  await handsOn()
+
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Performance.enable')
+  const held = async (): Promise<Held> => {
+    // Twice: what a first collection lets go of by a finalizer goes in the second.
+    for (let i = 0; i < 2; i++) await cdp.send('HeapProfiler.collectGarbage')
+    const { metrics } = await cdp.send('Performance.getMetrics')
+    const of = (name: string) => metrics.find((m) => m.name === name)!.value
+    const main = await sure(() => app.evaluate(() => {
+      const load = (process as unknown as { getBuiltinModule(id: string): unknown }).getBuiltinModule
+      ;(load('node:v8') as typeof import('v8')).setFlagsFromString('--expose-gc')
+      const gc = (load('node:vm') as typeof import('vm')).runInNewContext('gc') as () => void
+      gc()
+      gc()
+      const m = process.memoryUsage()
+      return m.heapUsed + m.external
+    }))
+    return { window: of('JSHeapUsedSize') / 1_048_576, main: main / 1_048_576, nodes: of('Nodes'), listeners: of('JSEventListeners') }
+  }
+  const text = (h: Held): string => KINDS.map((k) => `${k} ${h[k].toFixed(k === 'nodes' || k === 'listeners' ? 0 : 1)}`).join(', ')
+
+  const rounds: Held[] = []
+  /** What each action added over the judged rounds. */
+  const by: Record<string, Held> = {}
+  let before = await held()
+  for (let round = 1; round <= ROUNDS; round++) {
+    for (const name of Object.keys(ACTIONS)) {
+      await act(name)
+      await hush()
+      const now = await held()
+      if (round > WARM_ROUNDS) {
+        by[name] ??= { window: 0, main: 0, nodes: 0, listeners: 0 }
+        for (const k of KINDS) by[name][k] += now[k] - before[k]
+      }
+      before = now
+    }
+    rounds.push(before)
+    const m = await measure()
+    console.log(`[leak] after round ${round}: ${text(before)}; processes ${m.total} MB: ${JSON.stringify(m.processes)}`)
+  }
+  const last = rounds.slice(WARM_ROUNDS - 1)
+  for (const k of KINDS) {
+    const most = Object.entries(by).sort((a, b) => b[1][k] - a[1][k]).slice(0, 5).map(([name, h]) => `${name} ${h[k].toFixed(1)}`)
+    console.log(`[leak] ${k} grew most in: ${most.join(', ')}`)
+  }
+  await test.info().attach('leak.json', { body: JSON.stringify({ rounds, by, memory }, null, 1), contentType: 'application/json' })
+  // The median step, so one round that caught something under way does not count.
+  const grew = KINDS.map((k) => {
+    const steps = last.slice(1).map((h, i) => h[k] - last[i][k]).sort((a, b) => a - b)
+    return { k, a: (steps[Math.floor((steps.length - 1) / 2)] + steps[Math.ceil((steps.length - 1) / 2)]) / 2 }
+  })
+  console.log(`[leak] a round adds: ${grew.map(({ k, a }) => `${k} ${a.toFixed(1)}`).join(', ')}`)
+  expect(grew.filter(({ k, a }) => a > MAX_A_ROUND[k]).map(({ k, a }) => `${k} grows by ${a.toFixed(1)} a round`)).toEqual([])
+})
