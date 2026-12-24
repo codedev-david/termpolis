@@ -647,7 +647,8 @@ test('Everything at once, and nothing freezes', async () => {
 
   await part('2. hands move the map and "Hey Lumo" starts a conversation, with nobody at the mouse', async () => {
     const camera = () => page.evaluate(() => JSON.stringify((window as unknown as { __termpolis_world?: { cameraState(): unknown } }).__termpolis_world?.cameraState()))
-    const before = await camera()
+    // Watched all along: the film also pulls both hands apart, which goes back to the whole map, so two moments can match.
+    const views = new Set([await camera()])
     const asked = () => sure(() => app.evaluate(() => (globalThis as unknown as { __asked: number }).__asked))
     const from = Date.now()
     try {
@@ -673,13 +674,16 @@ test('Everything at once, and nothing freezes', async () => {
       console.log(`[everything] nothing was heard; the microphone's loudest: ${loudest}; ${load(await measure())}`)
       throw e
     }
-    await page.waitForTimeout(Math.max(0, 50_000 - (Date.now() - from)))
+    do {
+      views.add(await camera())
+      await page.waitForTimeout(500)
+    } while (Date.now() - from < 50_000)
     done.push({ name: 'hands and voice alone', from, to: Date.now() })
     console.log(`[everything] hands and voice alone: ${load(await measure())}`)
     const states = (await page.evaluate(read)).states
     console.log(`[everything] hand states seen: ${states.join(' / ') || 'none'}; error: ${await byId('world-hand-error').allInnerTexts()}`)
     if (await byId('world-hand-error').count() === 0) {
-      expect(await camera(), 'a gesture moved the map').not.toBe(before)
+      expect(views.size, 'a gesture moved the map').toBeGreaterThan(1)
       expect(states.length, 'gestures were seen').toBeGreaterThan(1)
     }
   })
