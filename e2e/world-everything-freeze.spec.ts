@@ -79,8 +79,9 @@ function denseFiles(): Record<string, string> {
 
 /**
  * Runs in a node of its own: takes memory, with random bytes so it cannot be compressed away, until little is left. A Mac
- * keeps what it calls free near nothing, so there it is the share it could give out (what its own memory pressure goes by),
- * and at most as much as the computer has in all: it also makes room by moving memory to disk.
+ * keeps what it calls free near nothing, so there it is the share it could give out (what its own memory pressure goes by).
+ * That is read once: a Mac makes room by moving memory to disk, so asked again it always has more to give, until the filler
+ * holds as much as the whole computer has. Windows and Linux end up with the same: what was free, less `left`.
  */
 const fill = (left: number, everyMs: number): void => {
   const held: Buffer[] = []
@@ -88,8 +89,9 @@ const fill = (left: number, everyMs: number): void => {
   const free = () => process.platform === 'darwin'
     ? Number(require('child_process').execFileSync('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) / 100 * all
     : require('os').freemem()
+  const most = process.platform === 'darwin' ? free() - left : Infinity
   const more = () => {
-    if (free() > left && held.length * 134_217_728 < all) {
+    if (free() > left && held.length * 134_217_728 < most) {
       held.push(require('crypto').randomFillSync(Buffer.allocUnsafe(134_217_728)))
       setTimeout(more, everyMs)
     } else {
