@@ -2,6 +2,9 @@
 // it is (the doc, the selection, the card, the draw) until the renderer says the build is ready; then it is drawn in
 // place as before (ls11), the selection following the part that took most of its files. One that arrives during a
 // drag is built during it and drawn when the drag ends. A newer world drops the build under way.
+//
+// Every other world is built the same way (the last describe): a map opening, or an agent's edit landing in it, built its
+// whole city in one task, which held a busy Mac's window for 2 to 5 seconds.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RenderPick, ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
@@ -62,7 +65,8 @@ const regrouped = (from: WorldDoc): WorldDoc => {
   return d
 }
 
-function setup(doc: WorldDoc) {
+/** A viewer asked for `doc`, its first world: still being built (`open` says it is ready). */
+function opening(doc: WorldDoc) {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ getExtension: () => null } as never)
   let fake: ReturnType<typeof fakeRenderer> | null = null
   createThreeRenderer.mockImplementation((host: HTMLElement) => { fake = fakeRenderer(host); return fake.r as unknown as ThreeRenderer })
@@ -76,7 +80,15 @@ function setup(doc: WorldDoc) {
   const at = (type: string, init: MouseEventInit = {}): void => {
     f.r.canvas.dispatchEvent(new MouseEvent(type, { clientX: 10, clientY: 10, bubbles: true, ...init }))
   }
-  return { viewer, host, cards, at, ...f }
+  const open = (): void => { f.readies[f.readies.length - 1]() }
+  return { viewer, host, cards, at, open, ...f }
+}
+/** The same with `doc` drawn. */
+function setup(doc: WorldDoc) {
+  const o = opening(doc)
+  o.open()
+  o.r.prepare.mockClear()
+  return o
 }
 const ids = (m: SceneModel): string[] => m.buildings.map((b) => b.id)
 const moving = (r: ReturnType<typeof fakeRenderer>['r']) => [r.overview, r.frame, r.flyTo, r.stopFlight, r.stopPulses, r.stopChanges, r.animateChanges, r.keepGhosts]
@@ -180,9 +192,10 @@ describe('a regrouped world built off the scene (DRAG-RESID)', () => {
     const c = { ...regrouped(a), generatedAt: a.generatedAt + 5 }
     viewer.load(c, { animateFrom: a })
     expect(r.prepare, 'the kept build is freed').toHaveBeenCalledWith(null)
+    const asked = r.prepare.mock.calls.length
     r.draw.mockClear()
     at('pointerup')
-    expect(r.prepare, 'nothing waits for the end of the drag any more').toHaveBeenCalledTimes(1)
+    expect(r.prepare, 'nothing waits for the end of the drag any more').toHaveBeenCalledTimes(asked)
   })
 
   it('a status-only world of the same parts that comes while a done build waits is built in its place, as one that comes while it is built', () => {
@@ -215,5 +228,274 @@ describe('a regrouped world built off the scene (DRAG-RESID)', () => {
     expect(r.prepare).toHaveBeenCalledWith(null)
     const drawn = r.draw.mock.invocationCallOrder[r.draw.mock.invocationCallOrder.length - 1]
     expect(r.prepare.mock.invocationCallOrder[0], 'after the draw').toBeGreaterThan(drawn)
+  })
+})
+
+/** before() with one more part, as an agent's edit leaves it. */
+const grown = (from: WorldDoc, id = 'b9'): WorldDoc => {
+  const d = JSON.parse(JSON.stringify(from)) as WorldDoc
+  d.generatedAt += 1
+  d.buildings.push(building(id))
+  d.layout.positions[id] = [40, 0, 40]
+  return d
+}
+const elsewhere = (from: WorldDoc): WorldDoc => ({ ...(JSON.parse(JSON.stringify(from)) as WorldDoc), projectKey: 'another' })
+const drawnIds = (r: ReturnType<typeof fakeRenderer>['r'], n = 0): string[] => ids(r.draw.mock.calls[n][0] as SceneModel)
+const layersOf = (host: HTMLElement): string[] => Array.from(host.children).filter((c) => c.tagName === 'CANVAS').map((c) => (c as HTMLElement).style.visibility)
+
+describe('a map opening is built off the scene, so the window is never held for the whole city', () => {
+  it('is handed to prepare, and nothing is drawn, or counted as drawn, until it is ready; then it is drawn from the overview', () => {
+    const { viewer, r, open } = opening(before())
+    expect(r.prepare).toHaveBeenCalledTimes(1)
+    expect(r.draw).not.toHaveBeenCalled()
+    expect(r.overview).not.toHaveBeenCalled()
+    expect(r.setPaused, 'no frame of an empty map').toHaveBeenLastCalledWith(true)
+    expect(viewer.drawn().arrival, 'not there yet').toBe('running')
+    expect(viewer.loading?.()).toBe(true)
+    const asked = r.prepare.mock.calls[0][0] as NonNullable<Next>
+    open()
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(r.draw.mock.calls[0]).toEqual([asked.model, asked.text, asked.allEdgeLabels]) // what was built is what is drawn
+    expect(r.overview).toHaveBeenCalledWith(true)
+    expect(r.setPaused).toHaveBeenLastCalledWith(false)
+    expect(r.prepare, 'the renderer keeps no build it did not draw').toHaveBeenLastCalledWith(null)
+    expect(viewer.loading?.()).toBe(false)
+  })
+
+  it('stays paused once drawn when the host paused it meanwhile, and starts when the host lets it', () => {
+    const { viewer, r, open } = opening(before())
+    viewer.setPaused(true)
+    viewer.setPaused(false)
+    expect(r.setPaused, 'nothing to show yet').toHaveBeenLastCalledWith(true)
+    viewer.setPaused(true)
+    open()
+    expect(r.setPaused).toHaveBeenLastCalledWith(true)
+    viewer.setPaused(false)
+    expect(r.setPaused).toHaveBeenLastCalledWith(false)
+  })
+
+  it.each([
+    ['an action', (v: ReturnType<typeof createWorldViewer>) => { void v.apply({ type: 'openCard', id: 'b1' }) }],
+    ['a played action', (v: ReturnType<typeof createWorldViewer>) => { void v.play([{ type: 'openCard', id: 'b1' }]) }],
+    ['a saved view', (v: ReturnType<typeof createWorldViewer>) => { void v.setCamera({ pos: [1, 2, 3], target: [0, 0, 0] }, true) }],
+    ['the camera asked for', (v: ReturnType<typeof createWorldViewer>) => { v.cameraState() }],
+    ['the parts in view asked for', (v: ReturnType<typeof createWorldViewer>) => { v.cameraRegion() }],
+    ['a point asked for', (v: ReturnType<typeof createWorldViewer>) => { v.screenPoint('b1') }],
+    ['a line asked for', (v: ReturnType<typeof createWorldViewer>) => { v.linePoints('e1') }],
+    ['a pick', (v: ReturnType<typeof createWorldViewer>) => { v.pickAt(1, 1) }],
+  ])('%s needs the map: it is drawn at once, and its ready, when it comes, does nothing', (_what, need) => {
+    const { viewer, r, open } = opening(before())
+    need(viewer)
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(r.overview).toHaveBeenCalledTimes(1)
+    open()
+    expect(r.draw).toHaveBeenCalledTimes(1)
+  })
+
+  it('a card asked for while it opens is open once it is drawn', async () => {
+    const { viewer } = opening(before())
+    await viewer.apply({ type: 'openCard', id: 'b1' })
+    expect(viewer.getSelection()).toEqual(['b1'])
+  })
+
+  it('a switch thrown while it opens is in the world built', () => {
+    const { viewer, r, open } = opening(before())
+    viewer.setLayers({ allLineLabels: true })
+    expect(r.draw).not.toHaveBeenCalled()
+    expect(r.prepare).toHaveBeenCalledTimes(2)
+    expect((r.prepare.mock.calls[1][0] as NonNullable<Next>).allEdgeLabels).toBe(true)
+    open()
+    expect(r.draw.mock.calls[0][2]).toBe(true)
+  })
+
+  it('a newer world of the project that comes while it opens waits its turn, so worlds coming one after another never keep the map from opening', () => {
+    const a = before()
+    const { viewer, r, readies, open } = opening(a)
+    const b = grown(a)
+    viewer.load(b, { animateFrom: a })
+    expect(r.prepare).toHaveBeenCalledTimes(1)
+    open()
+    expect(drawnIds(r)).not.toContain('b9')
+    expect(readies).toHaveLength(2)
+    expect(viewer.loading?.()).toBe(true)
+    open()
+    expect(drawnIds(r, 1)).toContain('b9')
+    expect(r.animateChanges).toHaveBeenCalledTimes(1)
+    expect(viewer.loading?.()).toBe(false)
+  })
+
+  it('another project asked for while it opens takes its place: the first is never drawn', () => {
+    const a = before()
+    const { viewer, r, readies, open } = opening(a)
+    viewer.load(grown(a), { animateFrom: a })
+    viewer.load(elsewhere(grown(a, 'z1')))
+    readies[0]()
+    expect(r.draw).not.toHaveBeenCalled()
+    open()
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(drawnIds(r)).toContain('z1')
+    expect(viewer.loading?.()).toBe(false)
+  })
+
+  it('the first-frame watchdog does not count the time it is built in', () => {
+    vi.useFakeTimers()
+    try {
+      const { r, open } = opening(before())
+      vi.advanceTimersByTime(20_000)
+      expect(r.setTier, 'no tier given up for a map not drawn yet').not.toHaveBeenCalled()
+      open()
+      vi.advanceTimersByTime(5_000)
+      expect(r.setTier).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a map closed while it opens draws nothing', () => {
+    const { viewer, r, open } = opening(before())
+    viewer.dispose()
+    open()
+    expect(r.draw).not.toHaveBeenCalled()
+  })
+
+  it('a world the 3D map cannot draw when its turn comes is shown on the 2D map', () => {
+    const { host, r, open } = opening(before())
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+    r.draw.mockImplementation(() => { throw new Error('no') })
+    open()
+    expect(said).toHaveBeenCalled()
+    expect(r.dispose).toHaveBeenCalled()
+    expect(host.querySelector('section.world-fallback')).not.toBeNull()
+  })
+
+  it('graphics given up by the draw itself leave it on the 2D map', () => {
+    const { host, r, open } = opening(before())
+    const lost = (createThreeRenderer.mock.calls[0][1] as { onContextLost: () => void }).onContextLost
+    r.draw.mockImplementation(() => { lost(); lost() })
+    open()
+    expect(r.dispose).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('section.world-fallback [data-id="b1"]')).not.toBeNull()
+  })
+
+  it('graphics given up while it opens show it, and what waited behind it, on the 2D map', () => {
+    vi.useFakeTimers()
+    try {
+      const a = before()
+      const { viewer, host, r, open } = opening(a)
+      viewer.load(grown(a), { animateFrom: a })
+      const lost = (createThreeRenderer.mock.calls[0][1] as { onContextLost: () => void }).onContextLost
+      lost()
+      lost()
+      expect(r.dispose).toHaveBeenCalled()
+      expect(host.querySelector('section.world-fallback [data-id="b9"]')).not.toBeNull()
+      open()
+      expect(r.draw).not.toHaveBeenCalled()
+      expect(viewer.loading?.()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('a newer world is built off the scene too', () => {
+  it('an edit: the map stays as it is, in use, until it is ready; then its parts rise and pulse, the view and the card kept', () => {
+    const a = before()
+    const { viewer, host, r, open, aim, at } = setup(a)
+    aim({ kind: 'node', id: 'b1' })
+    at('click')
+    for (const f of [r.draw, r.setPaused, ...moving(r)]) f.mockClear()
+    viewer.load(grown(a), { animateFrom: a })
+    expect(r.prepare).toHaveBeenCalledTimes(1)
+    expect(r.draw).not.toHaveBeenCalled()
+    expect(r.keepGhosts).not.toHaveBeenCalled()
+    expect(r.setPaused, 'the map shown goes on').not.toHaveBeenCalled()
+    expect(layersOf(host)).toEqual([''])
+    viewer.cameraState()
+    viewer.screenPoint('b1')
+    expect(r.draw, 'read from the map shown').not.toHaveBeenCalled()
+    open()
+    expect(drawnIds(r)).toContain('b9')
+    expect(r.keepGhosts).toHaveBeenCalledTimes(1)
+    expect(r.animateChanges).toHaveBeenCalledTimes(1)
+    expect(r.overview).not.toHaveBeenCalled()
+    expect(viewer.getSelection()).toEqual(['b1'])
+  })
+
+  it.each([
+    ['two edits: the newest is drawn, changed since the world shown', {}, {}, true],
+    ['an edit and then a new test status: still an edit', {}, { statusOnly: true as const }, true],
+    ['two regroups: drawn in place', { regrouped: true as const }, { regrouped: true as const }, false],
+    ['a regroup and then a new test status: drawn in place', { regrouped: true as const }, { statusOnly: true as const }, false],
+  ])('that waited behind another is replaced by a newer one: %s', (_what, first, second, moves) => {
+    const a = before()
+    const { viewer, r, open } = setup(a)
+    const [b, c, d] = [grown(a), grown(a, 'c9'), grown(a, 'd9')]
+    viewer.load(b, { animateFrom: a })
+    viewer.load(c, { animateFrom: b, ...first })
+    viewer.load(d, { ...second })
+    open()
+    for (const f of [r.draw, r.animateChanges, r.keepGhosts]) f.mockClear()
+    open()
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(drawnIds(r)).toContain('d9')
+    expect(drawnIds(r)).not.toContain('c9')
+    expect(r.animateChanges).toHaveBeenCalledTimes(moves ? 1 : 0)
+  })
+
+  it('new test statuses that come one after another behind an edit are restyled in place, the newest only', () => {
+    const a = before()
+    const { viewer, r, open } = setup(a)
+    const b = grown(a)
+    viewer.load(b, { animateFrom: a })
+    viewer.load({ ...b, generatedAt: b.generatedAt + 1 }, { statusOnly: true })
+    viewer.load({ ...b, generatedAt: b.generatedAt + 2 }, { statusOnly: true })
+    open()
+    expect(r.restyle).toHaveBeenCalledTimes(1)
+    expect(viewer.loading?.()).toBe(false)
+  })
+
+  it('a card asked for in it is found: it is drawn at once', async () => {
+    const a = before()
+    const { viewer, r } = setup(a)
+    r.draw.mockClear()
+    viewer.load(grown(a), { animateFrom: a })
+    await viewer.apply({ type: 'openCard', id: 'b9' })
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(viewer.getSelection()).toEqual(['b9'])
+  })
+
+  it('a switch thrown meanwhile shows on the map there is, and in the one being built', () => {
+    const a = before()
+    const { viewer, r, open } = setup(a)
+    r.draw.mockClear()
+    viewer.load(grown(a), { animateFrom: a })
+    viewer.setLayers({ allLineLabels: true })
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(drawnIds(r)).not.toContain('b9')
+    expect((r.prepare.mock.calls[1][0] as NonNullable<Next>).allEdgeLabels).toBe(true)
+    open()
+    expect(drawnIds(r, 1)).toContain('b9')
+  })
+
+  it('another project: the old one\'s map is put away at once, its card closed, and the new one opens from the overview', () => {
+    const a = before()
+    const { viewer, host, r, open, cards, aim, at } = setup(a)
+    aim({ kind: 'node', id: 'b1' })
+    at('click')
+    const picks: unknown[] = []
+    viewer.on('select', (s) => picks.push(s))
+    r.draw.mockClear()
+    r.overview.mockClear()
+    viewer.load(elsewhere(a))
+    expect(layersOf(host)).toEqual(['hidden'])
+    expect(r.setPaused).toHaveBeenLastCalledWith(true)
+    expect(cards[cards.length - 1]).toBeNull()
+    expect(picks).toEqual([null])
+    expect(r.draw).not.toHaveBeenCalled()
+    open()
+    expect(layersOf(host)).toEqual([''])
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(r.overview).toHaveBeenCalledWith(true)
+    expect(r.setPaused).toHaveBeenLastCalledWith(false)
   })
 })

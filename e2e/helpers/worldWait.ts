@@ -55,7 +55,7 @@ export async function waitForPaint(page: Page, what = 'the page painted', timeou
   if (!painted) throw new Error(`${what}: the page painted no two frames in ${timeout} ms`)
 }
 
-interface RestSeen { at: number | null; held: string | null; frames: number; flight: boolean; hovered: string | null }
+interface RestSeen { at: number | null; held: string | null; frames: number; flight: boolean; hovered: string | null; building: boolean }
 
 /**
  * The framing at rest, as the renderer reads it (motionState): framedAt set AND restHeld null. framedAt is
@@ -63,6 +63,7 @@ interface RestSeen { at: number | null; held: string | null; frames: number; fli
  * quiet with nothing moving: glides, eases and names placing make a frame moving); restHeld null adds no arrival
  * running. `hoverGone`: the probe's hover is none too (the pointer left the map). The 2D map reports a rest at once
  * (framedAt 0, restHeld null).
+ * A world given to the viewer and still being built off the scene is not on the screen yet: no rest until it is.
  * No stale rest: every start of a flight, look, settle or change, and every drag (controls 'start'), wheel or key,
  * ends the rest in the act's own task (wake() sets restAt null; a flight's start makes rig.flying() true), pinned by
  * the renderer's unit tables (threeRenderer.r13 "the start sites, pinned", r15wake, createWorldViewer's wake rows).
@@ -79,10 +80,10 @@ export async function waitForRest(page: Page, opts: { hoverGone?: boolean; what?
       if (!p) return null
       const d = p.drawn()
       const v = d.visual
-      return { at: v ? v.framedAt : null, held: v ? v.restHeld : 'no visual state', frames: d.frames, flight: v?.flight?.active === true, hovered: p.hovered ? p.hovered() : null }
+      return { at: v ? v.framedAt : null, held: v ? v.restHeld : 'no visual state', frames: d.frames, flight: v?.flight?.active === true, hovered: p.hovered ? p.hovered() : null, building: p.generatedAt?.() === -1 }
     }),
-    (s) => s !== null && s.at !== null && s.held === null && (!opts.hoverGone || s.hovered === null),
-    (s) => (s ? `framedAt ${s.at}, held off by ${s.held ?? 'nothing'}, flight ${s.flight ? 'active' : 'none'}, frame ${s.frames}, hovered ${s.hovered ?? 'none'}` : 'no world probe (no world drawn)'),
+    (s) => s !== null && !s.building && s.at !== null && s.held === null && (!opts.hoverGone || s.hovered === null),
+    (s) => (s ? `${s.building ? 'a newer world still being built, ' : ''}framedAt ${s.at}, held off by ${s.held ?? 'nothing'}, flight ${s.flight ? 'active' : 'none'}, frame ${s.frames}, hovered ${s.hovered ?? 'none'}` : 'no world probe (no world drawn)'),
     opts.timeout,
   )
 }

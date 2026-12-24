@@ -28,6 +28,8 @@ vi.mock('../../../src/renderer/src/world/engine/threeRenderer', async (orig) => 
 })
 
 const h = withHarness()
+/** The world given to the viewer is drawn: it is built off the scene first, in tasks of its own. */
+const loaded = (viewer: { loading?(): boolean }): Promise<void> => vi.waitFor(() => { expect(viewer.loading?.()).toBe(false) })
 
 type Obj = THREE.Object3D & { isGroup?: boolean; isLineSegments?: boolean }
 const groupsOf = (scene: THREE.Object3D): THREE.Group[] => scene.children.filter((c) => (c as Obj).isGroup) as THREE.Group[]
@@ -73,7 +75,7 @@ function worlds(): { before: WorldDoc; after: WorldDoc; restatused: WorldDoc } {
 }
 
 describe('A2.1 M6: a statusOnly load restyles the scene in place, never rebuilding it', () => {
-  it('keeps every object of the world, the rise and the fading part under way, and draws the new status', () => {
+  it('keeps every object of the world, the rise and the fading part under way, and draws the new status', async () => {
     made.length = 0
     // WebGL is there (hasWebGL's probe); jsdom's 2D canvas is not, as the harness has it.
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((type: string) => (type === '2d' ? null : { getExtension: () => null })) as never)
@@ -81,12 +83,14 @@ describe('A2.1 M6: a statusOnly load restyles the scene in place, never rebuildi
     const viewer = createWorldViewer(h.host, { reducedMotion: false })
     boxCanvas(h.host.querySelector('canvas') as HTMLCanvasElement, 800, 600)
     viewer.load(before)
+    await loaded(viewer)
     h.frames.run(30)
     expect(made).toHaveLength(1)
     const r = made[0]
 
     // The full update: g1 kept fading, n1 rising, b2 pulsing.
     viewer.load(after, { animateFrom: before })
+    await loaded(viewer)
     h.frames.run(4)
     const n1 = groupOf(worldGroup(), 'n1')
     const risen = n1.scale.y
@@ -138,6 +142,7 @@ describe('OF-35: a fog step restyles the world in place, never drawing it again'
     const viewer = createWorldViewer(h.host, { reducedMotion: true })
     boxCanvas(h.host.querySelector('canvas') as HTMLCanvasElement, 800, 600)
     viewer.load(rich())
+    await loaded(viewer)
     h.frames.run(30)
     expect(made).toHaveLength(1)
     const r = made[0]

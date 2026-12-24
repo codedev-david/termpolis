@@ -2886,6 +2886,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // set after it: a build that throws leaves the renderer's state, and the world shown, as they were.
     const built = takeStage(model, text, allEdgeLabels) ?? buildNow(model, text, allEdgeLabels)
     swapWorld(built.bank)
+    dressTier() // the tier may have changed since the build began
     programsDue = true
     primeVariants() // the old world's materials (retired) still hold the programs: none built again unless the lights changed
     rehomePulse() // a pulse under way goes on in the new world's ribbon
@@ -6533,12 +6534,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     nextTimer = setTimeout(check, TIER_POLL_MS)
     return true
   }
+  /** The brightness the tier gives the shown world's plates and orbs. */
+  function dressTier(): void {
+    plates?.setTier(look)
+    for (const p of orbPools) p.u.uGain.value = orbGain(look)
+  }
   function landTier(t: TierName): boolean {
     look = t
     if (t === 'flat') endArrival() // Flat draws no arrival (look spec §3.8)
     hologram.setTier(t)
-    plates?.setTier(t)
-    for (const p of orbPools) p.u.uGain.value = orbGain(t)
+    dressTier()
     // A buffer waiting to be fitted is fitted here, once; a resize's settle still pending owes the look its check, so
     // it is put off again, never dropped (as onRatio), and fits nothing more unless the size changes before it.
     const owed = timers.settle !== null

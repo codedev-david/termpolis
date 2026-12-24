@@ -1355,3 +1355,38 @@ describe("a line's pick reach is on screen, never below LINE_PICK_MIN_PX in any 
     r.dispose()
   })
 })
+
+/** The gain of every plate, slab and orb disc under `root`: each tier has its own. */
+const gains = (root: THREE.Object3D): number[] => {
+  const out: number[] = []
+  root.traverse((o) => {
+    const u = ((o as THREE.Mesh).material as THREE.ShaderMaterial | undefined)?.uniforms?.uGain
+    if (u) out.push(u.value as number)
+  })
+  return out
+}
+
+describe('a tier changed while a world is built', () => {
+  it('is the built world\'s too, once it is drawn', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const drawnAt = (change: boolean): number[] => {
+        const r = made({ quality: change ? 'flat' : 'high' })
+        const ready = vi.fn()
+        r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+        tasks(() => ready.mock.calls.length > 0)
+        if (change) { r.setTier('high'); tasks(() => r.perf().tier === 'high') }
+        expect(r.perf().tier).toBe('high')
+        r.draw(rich(), smallText(), false)
+        const g = gains(worldOf(sceneOf()))
+        r.dispose()
+        return g
+      }
+      const always = drawnAt(false)
+      expect(always.length).toBeGreaterThan(1)
+      expect(drawnAt(true)).toEqual(always)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

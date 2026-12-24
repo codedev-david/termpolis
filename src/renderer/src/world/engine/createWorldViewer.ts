@@ -36,8 +36,14 @@ export interface WorldViewer {
   /**
    * Draws a world. With animateFrom (the previous world of the same project) the parts that changed
    * rise, pulse or fade (not with reduced motion) and a toast such as "+3 parts, 2 changed" shows.
+   * In 3D the world is built off the scene in slices first, so the window is never held for the whole city: a newer
+   * world of the project shows, all at once, when it is built; another project's, or the first, leaves the view empty
+   * until then. Whatever needs the new map before that (an action, and while the view is empty a camera or a pick) has
+   * it drawn at once.
    */
   load(doc: WorldDoc, opts?: WorldLoadOptions): void
+  /** Whether a world given to load() is still being built, or waits for one that is. */
+  loading?(): boolean
   setLayers(l: Partial<LayerState>): void
   /** A saved older name (`neon`) loads as its new one (Holotable); an unknown name is ignored. */
   setTheme(t: ThemeName | 'neon'): void
@@ -518,6 +524,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let gov: Governor | null = null
   /** The tier last told to the host (onTier). */
   let tierSaid: TierName | null = null
+  /** What the renderer put in the container (its canvas and labels): hidden while a map opens (load). */
+  let mapLayers: HTMLElement[] = []
   if (opts.webglAsked === true || hasWebGL()) {
     const before = new Set(Array.from(container.children))
     joinBudget()
@@ -584,6 +592,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         ...(arrives ? { arrival: true } : {}),
         ...(opts.arrivalHold !== undefined ? { arrivalHold: opts.arrivalHold } : {}),
       })
+      mapLayers = (Array.from(container.children) as HTMLElement[]).filter((el) => !before.has(el))
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })
       console.info(`[lumopolis] 3D renderer made in ${Math.round(performance.now() - made)} ms`)
@@ -842,6 +851,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let regroupWaiting: WorldDoc | null = null
   /** A regrouped world being built off the scene (loadRegrouped): drawn when the renderer says it is ready. */
   let staging: WorldDoc | null = null
+  /** Any other world being built off the scene (build), `opens` when the view is empty until it is drawn. */
+  let making: { d: WorldDoc; o: WorldLoadOptions; opens: boolean } | null = null
+  /** The newest world of the project that came while `making` was built: loaded once that one is drawn. */
+  let next: { d: WorldDoc; o: WorldLoadOptions } | null = null
   // Chromium reports a click's (and a double-click's) clientX/clientY as whole pixels, cut down,
   // while the pointer events around it carry the true fractional point. A click near a building's
   // edge was picked up to a pixel left of and above where the press landed and missed it (the e2e
@@ -1055,7 +1068,12 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     r3 = null
     try { gone.dispose() } catch { /* the lost context may refuse to be freed: it is off the page either way */ }
     leaveBudget()
-    redraw()
+    // A world still being built, or one waiting behind it, is what the 2D map shows.
+    const latest = next ?? making
+    making = null
+    next = null
+    if (latest) show(latest.d, latest.o)
+    else redraw()
     graphics(state)
   }
 
@@ -1103,7 +1121,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     if (d.contextLost && !lossPending) {
       if (++lostTicks >= 2 && !onTierRequest('down')) return
     } else lostTicks = 0
-    if (!paused && !lossPending && document.visibilityState !== 'hidden') watched += WATCH_TICK_MS
+    if (!paused && !making?.opens && !lossPending && document.visibilityState !== 'hidden') watched += WATCH_TICK_MS
     if (watched >= (d.software ? FIRST_FRAME_MS_SW : FIRST_FRAME_MS_HW) && !onTierRequest('down')) return
     watch = setTimeout(watchTick, WATCH_TICK_MS)
   }
@@ -1154,7 +1172,9 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   }
 
   async function exec(a: WorldAction, o: { reducedMotion: boolean }): Promise<void> {
-    if (!doc || disposed) return
+    if (disposed) return
+    if (a.type !== 'fog' || a.ids.length > 0) landNow() // lifting the fog needs no newer map: each starts without any
+    if (!doc) return
     const instant = o.reducedMotion
     switch (a.type) {
       case 'focus':
@@ -1346,84 +1366,157 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     }
   }
 
-  return {
-    load(d, loadOpts = {}) {
-      if (disposed) return
-      if (r3 && !watchArmed) { watchArmed = true; watch = setTimeout(watchTick, WATCH_TICK_MS) }
-      // Any newer world replaces a regrouped one still waiting for a drag to end, and one being built, or built and kept
-      // for the drag's end (the renderer holds its build): a newer regrouped world is built in its place, as is a
-      // status-only one of the same parts; any other frees it.
-      const building = staging ?? (typeof r3?.prepare === 'function' ? regroupWaiting : null)
-      regroupWaiting = null
-      staging = null
-      if (loadOpts.regrouped === true && doc !== null && doc.projectKey === d.projectKey && !relaidSince(doc, d)) {
-        // Built while the map is held, where the renderer builds off the scene; else it waits to be built.
-        if (r3 && held() && typeof r3.prepare !== 'function') regroupWaiting = d
-        else loadRegrouped(d)
-        return
-      }
-      if (building !== null) {
-        if (loadOpts.statusOnly === true && building.projectKey === d.projectKey && sameParts(building, d)) { loadRegrouped(d); return }
-        r3?.prepare?.(null)
-      }
-      if (loadOpts.statusOnly === true && doc !== null && sameParts(doc, d)) {
-        doc = d
-        // redraw() lights the selection again, or the tour's or an answer's highlight (baseFocus) while none is open.
-        redraw(true)
-        if (selection) renderCard(cardFor(selection))
-        return
-      }
-      // What plays stops (cancelActions, less the flight: whether it stops waits on the view kept, below).
-      const played = queue.busy()
-      queue.cancel()
-      endTour()
-      r3?.stopPulses()
-      r3?.stopChanges()
-      const diff = loadOpts.animateFrom ? diffWorlds(loadOpts.animateFrom, d) : null
-      const motion = r3 !== null && !reduced ? diff : null
-      // Removed parts leave the old scene before the redraw clears it, so they can fade out.
-      if (motion) r3?.keepGhosts(motion.removed)
-      // A newer world of the same project (a watched change, labels that arrived) keeps the view: the
-      // camera, the open building and the selection with its card, each while its part still exists.
-      // Another project starts afresh from the overview. A Re-layout moves the kept parts: the open
-      // building closes, and the camera flies to the kept selection at its new spot, or to the overview.
-      const same = doc !== null && doc.projectKey === d.projectKey
-      const relaid = same && relaidSince(doc as WorldDoc, d)
+  /** Has the renderer build `making` off the scene as the switches stand now; it is drawn when it is ready. */
+  function build(): void {
+    const m = making
+    if (!m) return
+    const { prepare } = r3 as Required<ThreeRenderer> // making is only ever set with a renderer that builds
+    // A load forgets the fog and the proposal revealed (show), so neither is in what is built.
+    prepare({ model: buildSceneModel(m.d, layers, {}), text: sceneText(m.d), allEdgeLabels: layers.allLineLabels }, () => {
+      if (making === m) land()
+    })
+  }
+  /** Draws the world being built, in the view it empties if it opens one, then loads the one that waited behind it. */
+  function land(): void {
+    const m = making as NonNullable<typeof making>
+    making = null
+    if (m.opens) {
+      for (const el of mapLayers) el.style.visibility = ''
+      r3?.setPaused(paused)
+    }
+    try {
+      show(m.d, m.o)
+      r3?.prepare?.(null) // a build the draw did not take is freed (no renderer: the draw gave the 3D map up)
+    } catch (e) {
+      // No caller to tell: the 2D map shows the world the 3D map could not draw.
+      console.error('[lumopolis] the 3D map could not draw this world', e)
+      dropToFlat()
+    }
+    const w = next
+    next = null
+    if (w) load(w.d, w.o)
+  }
+  /** The newest world given to load() is needed now: what is left of its build is done at once, and it is drawn. */
+  function landNow(): void {
+    while (making) land()
+  }
+  /** The same, only while the view is empty: a camera or a pick is read from the map shown, when there is one. */
+  function landOpening(): void {
+    if (making?.opens) land()
+  }
+  /** `d` in place of `w`, which waited and is never drawn: changed since what `w` changed from, and quiet if both are. */
+  function instead(w: { d: WorldDoc; o: WorldLoadOptions }, d: WorldDoc, o: WorldLoadOptions): { d: WorldDoc; o: WorldLoadOptions } {
+    const animateFrom = w.o.animateFrom ?? o.animateFrom
+    const quiet = [w.o, o].every((x) => x.regrouped === true || x.statusOnly === true)
+    const regrouped = w.o.regrouped === true || o.regrouped === true
+    return { d, o: { ...(animateFrom ? { animateFrom } : {}), ...(quiet ? (regrouped ? { regrouped: true as const } : { statusOnly: true as const }) : {}) } }
+  }
+
+  function load(d: WorldDoc, loadOpts: WorldLoadOptions = {}): void {
+    if (disposed) return
+    if (making) {
+      // Worlds that come one after another wait their turn, the newest only: each replacing the last, none would show.
+      if (making.d.projectKey === d.projectKey) { next = next ? instead(next, d, loadOpts) : { d, o: loadOpts }; return }
+      making = null
+      next = null
+    }
+    if (r3 && !watchArmed) { watchArmed = true; watch = setTimeout(watchTick, WATCH_TICK_MS) }
+    // Any newer world replaces a regrouped one still waiting for a drag to end, and one being built, or built and kept
+    // for the drag's end (the renderer holds its build): a newer regrouped world is built in its place, as is a
+    // status-only one of the same parts; any other frees it.
+    const building = staging ?? (typeof r3?.prepare === 'function' ? regroupWaiting : null)
+    regroupWaiting = null
+    staging = null
+    if (loadOpts.regrouped === true && doc !== null && doc.projectKey === d.projectKey && !relaidSince(doc, d)) {
+      // Built while the map is held, where the renderer builds off the scene; else it waits to be built.
+      if (r3 && held() && typeof r3.prepare !== 'function') regroupWaiting = d
+      else loadRegrouped(d)
+      return
+    }
+    if (building !== null) {
+      if (loadOpts.statusOnly === true && building.projectKey === d.projectKey && sameParts(building, d)) { loadRegrouped(d); return }
+      r3?.prepare?.(null)
+    }
+    if (loadOpts.statusOnly === true && doc !== null && sameParts(doc, d)) {
       doc = d
-      revealProposal = undefined
-      fogged.clear()
-      if (!same || relaid || (exploded !== null && !d.buildings.some((b) => b.id === exploded))) exploded = null
-      const kept = same && selection !== null && kindMatches(selection.id, selection.kind) ? selection : null
-      const dropped = selection !== null && kept === null
-      selection = kept
-      if (dropped) emitSelect()
-      // A flight to the kept selection flies on: the redraw asks its framing again in the newer world (draw, LR13-4), so
-      // the camera lands on it there; after a Re-layout the frame below re-aims it at the selection's new spot. Stopped
-      // here, before the redraw, it left the camera where the world arrived, part of the way (OF-27). A play's flight and
-      // one to a part gone stop; the overview below flies on from there when nothing is kept after a Re-layout or a switch.
-      if (played || kept === null) r3?.stopFlight()
-      // The open card is drawn again from the newer world, so labels that arrived show at once.
-      if (kept || dropped) renderCard(kept ? cardFor(kept) : null)
-      // redraw() lights the kept selection again.
-      if (!kept) baseFocus = null
-      redraw()
-      if (r3) {
-        if (!kept) r3.setSelected(null)
-        if (!same) void r3.overview(true)
-        else if (relaid) {
-          if (kept) {
-            const { focus, frameIds } = focusFor(kept)
-            void frameOn(r3, kept, focus.ids, frameIds, reduced)
-          } else void r3.overview(reduced)
-        }
-        if (motion) r3.animateChanges({ rise: riseIds(motion), pulse: motion.changed })
+      // redraw() lights the selection again, or the tour's or an answer's highlight (baseFocus) while none is open.
+      redraw(true)
+      if (selection) renderCard(cardFor(selection))
+      return
+    }
+    if (!r3 || typeof r3.prepare !== 'function') { show(d, loadOpts); return }
+    const opens = doc === null || doc.projectKey !== d.projectKey
+    if (opens) {
+      if (doc !== null) {
+        // Another project's map is put away now, with its card.
+        cancelActions()
+        deselect()
+        doc = null
       }
-      toast.show(diff ? diffSummary(diff) : '', THEMES[themeName])
-    },
+      for (const el of mapLayers) el.style.visibility = 'hidden'
+      r3.setPaused(true) // no frame of an empty map
+    }
+    making = { d, o: loadOpts, opens }
+    build()
+  }
+  /** Shows `d` in place of the world held (load): drawn from its build when there is one. */
+  function show(d: WorldDoc, loadOpts: WorldLoadOptions): void {
+    // What plays stops (cancelActions, less the flight: whether it stops waits on the view kept, below).
+    const played = queue.busy()
+    queue.cancel()
+    endTour()
+    r3?.stopPulses()
+    r3?.stopChanges()
+    const diff = loadOpts.animateFrom ? diffWorlds(loadOpts.animateFrom, d) : null
+    const motion = r3 !== null && !reduced ? diff : null
+    // Removed parts leave the old scene before the redraw clears it, so they can fade out.
+    if (motion) r3?.keepGhosts(motion.removed)
+    // A newer world of the same project (a watched change, labels that arrived) keeps the view: the
+    // camera, the open building and the selection with its card, each while its part still exists.
+    // Another project starts afresh from the overview. A Re-layout moves the kept parts: the open
+    // building closes, and the camera flies to the kept selection at its new spot, or to the overview.
+    const same = doc !== null && doc.projectKey === d.projectKey
+    const relaid = same && relaidSince(doc as WorldDoc, d)
+    doc = d
+    revealProposal = undefined
+    fogged.clear()
+    if (!same || relaid || (exploded !== null && !d.buildings.some((b) => b.id === exploded))) exploded = null
+    const kept = same && selection !== null && kindMatches(selection.id, selection.kind) ? selection : null
+    const dropped = selection !== null && kept === null
+    selection = kept
+    if (dropped) emitSelect()
+    // A flight to the kept selection flies on: the redraw asks its framing again in the newer world (draw, LR13-4), so
+    // the camera lands on it there; after a Re-layout the frame below re-aims it at the selection's new spot. Stopped
+    // here, before the redraw, it left the camera where the world arrived, part of the way (OF-27). A play's flight and
+    // one to a part gone stop; the overview below flies on from there when nothing is kept after a Re-layout or a switch.
+    if (played || kept === null) r3?.stopFlight()
+    // The open card is drawn again from the newer world, so labels that arrived show at once.
+    if (kept || dropped) renderCard(kept ? cardFor(kept) : null)
+    // redraw() lights the kept selection again.
+    if (!kept) baseFocus = null
+    redraw()
+    if (r3) {
+      if (!kept) r3.setSelected(null)
+      if (!same) void r3.overview(true)
+      else if (relaid) {
+        if (kept) {
+          const { focus, frameIds } = focusFor(kept)
+          void frameOn(r3, kept, focus.ids, frameIds, reduced)
+        } else void r3.overview(reduced)
+      }
+      if (motion) r3.animateChanges({ rise: riseIds(motion), pulse: motion.changed })
+    }
+    toast.show(diff ? diffSummary(diff) : '', THEMES[themeName])
+  }
+
+  return {
+    load,
+    loading: () => making !== null,
     setLayers(l) {
       if (disposed) return
       layers = { ...layers, ...l }
       redraw()
+      build() // the one being built takes the switch too
     },
     setRightReserve(px, from) {
       if (disposed) return
@@ -1458,21 +1551,21 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     },
     apply: (a) => exec(a, { reducedMotion: reduced }),
     // A newer batch of actions ends a tour still under way, as a newer tour does.
-    play: (actions) => { endTour(); return queue.play(actions) },
+    play: (actions) => { landNow(); endTour(); return queue.play(actions) },
     cancelActions,
     on,
     getSelection: () => (selection ? [selection.id] : []),
-    cameraRegion: () => (r3 ? r3.visibleIds() : allIds()),
-    screenPoint: (id) => (r3 ? r3.screenPoint(id) : null),
-    linePoints: (id) => (r3 ? r3.linePoints(id) : []),
-    pickAt: (x, y) => (r3 ? r3.pick(x, y) : null),
-    cameraState: () => (r3 ? r3.getCamera() : null),
+    cameraRegion: () => { landOpening(); return r3 ? r3.visibleIds() : allIds() },
+    screenPoint: (id) => { landOpening(); return r3 ? r3.screenPoint(id) : null },
+    linePoints: (id) => { landOpening(); return r3 ? r3.linePoints(id) : [] },
+    pickAt: (x, y) => { landOpening(); return r3 ? r3.pick(x, y) : null },
+    cameraState: () => { landOpening(); return r3 ? r3.getCamera() : null },
     gestureMove(d) {
       if (!disposed) r3?.gestureMove(d)
     },
-    setCamera: (s, instant) => (r3 && !disposed ? r3.flyTo(s, instant || reduced) : Promise.resolve()),
+    setCamera: (s, instant) => { landOpening(); return r3 && !disposed ? r3.flyTo(s, instant || reduced) : Promise.resolve() },
     wakeNotes: () => (r3 ? r3.wakeNotes() : []),
-    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], perf: noPerf(), shaderErrors: 0, shown: null, arrival: 'done' as const }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),
+    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], perf: noPerf(), shaderErrors: 0, shown: null, arrival: 'done' as const }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], ...(making?.opens ? { arrival: 'running' as const } : {}), visual: r3 ? r3.motionState() : noVisual() }),
     resetView() {
       cancelActions()
       deselect()
@@ -1486,7 +1579,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     setPaused(p) {
       if (disposed) return
       paused = p
-      r3?.setPaused(p)
+      r3?.setPaused(p || making?.opens === true)
     },
     requestFrame() {
       if (!disposed) r3?.requestFrame()
@@ -1524,6 +1617,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     dispose() {
       if (disposed) return
       disposed = true
+      making = null
+      next = null
       offLayoutDragEnd()
       clearTimeout(watch)
       clearTimeout(restoreWait)

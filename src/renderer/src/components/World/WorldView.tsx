@@ -157,7 +157,7 @@ export interface WorldProbe {
   cameraState(): CameraState | null
   /** Where the loaded world lays out building `id` (x, y, z), or null. */
   position(id: string): number[] | null
-  /** The generatedAt of the world the pane has loaded and drawn: the e2e's wait for a stored world (or a regrouped one) to be on the screen. */
+  /** The generatedAt of the world the pane has loaded and drawn (-1 while it is still being built): the e2e's wait for a stored world (or a regrouped one) to be on the screen. */
   generatedAt(): number
   /** Runs one world action (focus, tour step...) as the agent would. */
   apply(a: WorldAction): Promise<void>
@@ -1118,7 +1118,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const positions = doc.layout.positions
     const probe: WorldProbe = {
       screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), wakes: () => viewer.wakeNotes?.() ?? [],
-      cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, generatedAt: () => doc.generatedAt, apply: (a) => viewer.apply(a),
+      cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, generatedAt: () => (viewer.loading?.() ? -1 : doc.generatedAt), apply: (a) => viewer.apply(a),
       selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current, cameraRegion: () => viewer.cameraRegion(),
       holdLoops: (held) => viewer.holdLoops(held), loopState: () => viewer.loopState(), setBloom: (on) => viewer.setBloom(on), coverage: () => viewer.coverage(), lineReach: () => viewer.lineReach(),
       requestFrame: () => viewer.requestFrame(),
