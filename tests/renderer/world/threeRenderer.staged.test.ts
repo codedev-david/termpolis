@@ -421,6 +421,63 @@ describe('a world built off the scene (prepare)', () => {
   })
 })
 
+describe('a theme worn with the next world drawn (setTheme, later)', () => {
+  const ringOf = (g: THREE.Object3D): number =>
+    ((g.children.find((c) => (c as THREE.Mesh).userData.select === 'core') as THREE.Mesh).material as THREE.MeshBasicMaterial).color.getHex()
+  const core = (t: 'holotable' | 'blueprint'): number => new THREE.Color(selectColors(PALETTES[t]).core).getHex()
+
+  it('leaves the world shown whole in its own theme while the same world is built in the new one, in slices; the draw wears it', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const built: THREE.Group[] = []
+      const r = made({ stageUnits: 4, stageWorld: (g) => built.push(g) })
+      r.draw(rich(), smallText(), false)
+      const scene = sceneOf()
+      const shown = worldOf(scene)
+      const back = (scene.background as THREE.Color).getHex()
+      const host = r.canvas.parentElement as HTMLElement
+      const behind = host.style.getPropertyValue('--world-bg')
+      r.setTheme('blueprint', BLUEPRINT, true)
+      expect(worldOf(scene), 'nothing drawn').toBe(shown)
+      const ready = vi.fn()
+      r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+      vi.advanceTimersByTime(1)
+      expect(ready, 'in slices').not.toHaveBeenCalled()
+      expect(host.style.getPropertyValue('--world-bg')).toBe(behind)
+      tasks(() => ready.mock.calls.length > 0)
+      expect(worldOf(scene)).toBe(shown)
+      expect((scene.background as THREE.Color).getHex()).toBe(back)
+      expect(ringOf(built[0])).toBe(core('blueprint'))
+      r.draw(rich(), smallText(), false)
+      expect(built, 'one build').toHaveLength(1)
+      expect(worldOf(scene)).toBe(built[0])
+      expect(host.style.getPropertyValue('--world-bg')).not.toBe(behind)
+      expect((scene.background as THREE.Color).getHex()).not.toBe(back)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the shown theme asked for again before the draw takes it back; with no world drawn yet it is worn at once', () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, quality: 'flat', reducedMotion: true })
+    const host = r.canvas.parentElement as HTMLElement
+    r.setTheme('blueprint', BLUEPRINT, true)
+    const blue = host.style.getPropertyValue('--world-bg')
+    expect(blue, 'no world yet').toBe(PALETTES.blueprint.background)
+    r.draw(rich(), smallText(), false)
+    r.setTheme('holotable', BLUEPRINT, true)
+    r.setTheme('blueprint', BLUEPRINT, true)
+    r.draw(rich(), smallText(), false)
+    expect(host.style.getPropertyValue('--world-bg')).toBe(blue)
+    r.setTheme('holotable', BLUEPRINT, true)
+    r.setTheme('blueprint', BLUEPRINT)
+    r.draw(rich(), smallText(), false)
+    expect(host.style.getPropertyValue('--world-bg'), 'a theme set at once ends the wait').toBe(blue)
+    r.dispose()
+  })
+})
+
 // ---------------- the lead's review of e37e22dea (2026-12-09): what the swap must keep of the draw ----------------
 
 /** A wide city: three districts hundreds of units apart, so its overview is far back (a scale above 1, the stars and planes pushed out). */

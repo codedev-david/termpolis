@@ -812,19 +812,31 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   /**
    * Draws the world held now. `restyle` (a statusOnly load, LOOK-A2.1, or a layer switch): the renderer changes the world it drew
    * in place when only the parts' looks or the lines named changed (ThreeRenderer.restyle), so nothing under way stops;
-   * else it draws anew.
+   * else it is drawn anew once it is built off the scene (rebuild), where the renderer builds there: drawn here, every
+   * connection on the map was built in one task, 6.6 s of a held window on a Mac short of memory.
    */
   function redraw(restyle = false): void {
     const d = doc
     if (!d) return
-    if (!r3) { drawFallback(d); return }
+    if (!r3) { behind = false; drawFallback(d); return }
     const model = buildSceneModel(d, layers, { revealProposal, fogged })
+    const text = sceneText(d)
+    const inPlace = restyle && r3.restyle(model, text, layers.allLineLabels)
+    if (restyle && typeof r3.prepare === 'function') {
+      if (!inPlace) behind = true
+      if (behind || staging) rebuild()
+      if (!inPlace) return
+    }
     wireframes = model.buildings.filter((b) => b.look === 'wire').map((b) => b.id)
     outlined = model.buildings.filter((b) => b.outline).map((b) => b.id)
     fading = model.buildings.filter((b) => b.look === 'fading').map((b) => b.id)
     hot = model.buildings.filter((b) => b.heat > 0).map((b) => b.id)
-    const text = sceneText(d)
-    if (!restyle || !r3.restyle(model, text, layers.allLineLabels)) r3.draw(model, text, layers.allLineLabels)
+    if (!inPlace) {
+      r3.draw(model, text, layers.allLineLabels)
+      // The renderer keeps a build only to be drawn: this world's is done with. A regrouped one's is still wanted.
+      if (behind && !staging) r3.prepare?.(null)
+      behind = false
+    }
     r3.setExploded(exploded)
     if (selection && kindOf(selection.id)) {
       const { focus } = focusFor(selection)
@@ -852,6 +864,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let regroupWaiting: WorldDoc | null = null
   /** A regrouped world being built off the scene (loadRegrouped): drawn when the renderer says it is ready. */
   let staging: WorldDoc | null = null
+  /** The world shown does not show the switches or the theme there are yet: it is being built again with them (rebuild). */
+  let behind = false
   /** A world given to load(): `follow` when a regrouped one is in it, so the selection goes where its files went. */
   type Given = { d: WorldDoc; o: WorldLoadOptions; follow?: boolean }
   /** Any other world being built off the scene (build), `opens` when the view is empty until it is drawn. */
@@ -1382,6 +1396,24 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (making === m) land()
     })
   }
+  /** The switches or the theme changed: the newest world there is, shown or still being built, is built with them. */
+  function rebuild(): void {
+    if (making) { build(); return }
+    if (staging) { loadRegrouped(staging); return }
+    const { prepare } = r3 as Required<ThreeRenderer> // only asked for with a renderer that builds
+    prepare({ model: buildSceneModel(doc as WorldDoc, layers, { revealProposal, fogged }), text: sceneText(doc as WorldDoc), allEdgeLabels: layers.allLineLabels }, () => {
+      if (behind) drawOrFlat(redraw)
+    })
+  }
+  /** Draws a world whose build is ready. No caller to tell: the 2D map shows the world the 3D map could not draw. */
+  function drawOrFlat(draw: () => void): void {
+    try {
+      draw()
+    } catch (e) {
+      console.error('[lumopolis] the 3D map could not draw this world', e)
+      dropToFlat()
+    }
+  }
   /** Draws the world being built, in the view it empties if it opens one, then loads the one that waited behind it. */
   function land(): void {
     const m = making as NonNullable<typeof making>
@@ -1390,21 +1422,18 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       for (const el of mapLayers) el.style.visibility = ''
       r3?.setPaused(paused)
     }
-    try {
+    drawOrFlat(() => {
       show(m)
       r3?.prepare?.(null) // a build the draw did not take is freed (no renderer: the draw gave the 3D map up)
       const w = next
       next = null
       if (w) load(w.d, w.o, w.follow)
-    } catch (e) {
-      // No caller to tell: the 2D map shows the world the 3D map could not draw.
-      console.error('[lumopolis] the 3D map could not draw this world', e)
-      dropToFlat()
-    }
+    })
   }
-  /** The newest world given to load() is needed now: what is left of its build is done at once, and it is drawn. */
+  /** The newest world, as the switches and the theme stand, is needed now: what is left of its build is done at once, and it is drawn. */
   function landNow(): void {
     while (making) land()
+    if (behind) redraw()
   }
   /** The same, only while the view is empty: a camera or a pick is read from the map shown, when there is one. */
   function landOpening(): void {
@@ -1523,11 +1552,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
 
   return {
     load: (d, o) => load(d, o),
-    loading: () => making !== null,
+    loading: () => making !== null || behind,
     setLayers(l) {
       if (disposed) return
       layers = { ...layers, ...l }
-      redraw(true) // naming every line builds nothing; a switch that changes what stands there is drawn anew
+      redraw(true) // naming every line builds nothing; a switch that changes what stands there is built, then drawn
       build() // the one being built takes the switch too
     },
     setRightReserve(px, from) {
@@ -1556,10 +1585,16 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     },
     setTheme(t) {
       const known = normalizeTheme(t)
-      if (disposed || known === null) return
+      if (disposed || known === null || known === themeName) return
       themeName = known
-      if (r3) r3.setTheme(known, THEMES[known]) // redraws the current scene with the new palette
-      else if (doc) drawFallback(doc) // the 2D map takes the palette too
+      if (!r3) {
+        if (doc) drawFallback(doc) // the 2D map takes the palette too
+      } else if (typeof r3.prepare !== 'function') r3.setTheme(known, THEMES[known]) // redraws the current scene with the new palette
+      else {
+        // The world shown keeps its look until it is built in the new one: every theme was a whole city in one task.
+        r3.setTheme(known, THEMES[known], true)
+        if (doc) { behind = true; rebuild() } else build()
+      }
     },
     apply: (a) => exec(a, { reducedMotion: reduced }),
     // A newer batch of actions ends a tour still under way, as a newer tour does.

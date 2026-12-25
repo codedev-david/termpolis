@@ -279,9 +279,10 @@ export interface ThreeRenderer {
   setLabelScale(s: number): void
   /**
    * `name` may be a saved older name (`neon`); an unknown one is ignored. The colours drawn are always the named theme's
-   * (THEMES), so a name and a theme that disagree cannot mix two palettes.
+   * (THEMES), so a name and a theme that disagree cannot mix two palettes. `later`: the world drawn keeps its look, whole,
+   * until the next draw, which wears the new one; what prepare builds until then is built in it.
    */
-  setTheme(name: ThemeName | 'neon', theme: Theme): void
+  setTheme(name: ThemeName | 'neon', theme: Theme, later?: boolean): void
   setFocus(focus: RenderFocus | null): void
   /** The selected building or line (its card is open), or null. */
   setSelected(id: string | null): void
@@ -1600,6 +1601,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let themeName: ThemeName = DEFAULT_THEME
   let theme: Theme = { ...THEMES[DEFAULT_THEME] }
   let extras = EXTRAS[DEFAULT_THEME]
+  /** The theme the next draw puts on (setTheme's `later`), null when it is the one drawn. */
+  let nextTheme: ThemeName | null = null
+  /** The colours of `name` are the ones everything is made in from here on. */
+  function takeColours(name: ThemeName): void {
+    themeName = name
+    theme = { ...THEMES[name] }
+    palette = PALETTES[name]
+    extras = EXTRAS[name]
+  }
   // The starting theme's background sits behind the canvas from creation: setTheme handed this same theme is a no-op
   // and sets nothing (look spec §5.3).
   host.style.setProperty('--world-bg', theme.background)
@@ -1998,7 +2008,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   type Stage = {
     model: SceneModel; text: SceneText; all: boolean; ready?: () => void
     /** The theme and motion it is built in: a build of another is stale (fresh). */
-    theme: Theme; extras: typeof extras; reduced: boolean
+    themed: ThemeName; reduced: boolean
     bank: Bank; steps: Array<{ units: number; run: () => void }>; at: number
     /** The overview's distance at the first fit (the world's scale) and the points it fitted (overviewBase), for the draw. */
     dist1: number; base: typeof overviewBase
@@ -2008,7 +2018,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     done: boolean
   }
   let stage: Stage | null = null
-  const fresh = (s: Stage): boolean => s.theme === theme && s.extras === extras && s.reduced === reduced
+  const fresh = (s: Stage): boolean => s.themed === (nextTheme ?? themeName) && s.reduced === reduced
   /** Whether `s` builds this world (the same objects, or equal ones; the cheap test first). */
   const same = (s: Stage, model: SceneModel, text: SceneText): boolean =>
     (s.model === model || deepEqual(s.model, model)) && (s.text === text || deepEqual(s.text, text))
@@ -2121,7 +2131,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return steps
   }
   function newStage(model: SceneModel, text: SceneText, all: boolean, ready?: () => void): Stage {
-    const s: Stage = { model, text, all, ready, theme, extras, reduced, bank: emptyBank(), steps: [], at: 0, dist1: overviewDist, base: null, view: null, timer: undefined, done: false }
+    const s: Stage = { model, text, all, ready, themed: nextTheme ?? themeName, reduced, bank: emptyBank(), steps: [], at: 0, dist1: overviewDist, base: null, view: null, timer: undefined, done: false }
     s.steps = stepsOf(s)
     return s
   }
@@ -2149,14 +2159,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const most = opts.stageSliceMs ?? STAGE_SLICE_MS
     const t0 = performance.now()
     let used = 0
+    const worn = themeName
     try {
-      withBank(s.bank, () => {
-        do {
-          const step = s.steps[s.at++]
-          step.run()
-          used += step.units
-        } while (s.at < s.steps.length && used + s.steps[s.at].units <= cap && performance.now() - t0 < most)
-      })
+      takeColours(s.themed)
+      try {
+        withBank(s.bank, () => {
+          do {
+            const step = s.steps[s.at++]
+            step.run()
+            used += step.units
+          } while (s.at < s.steps.length && used + s.steps[s.at].units <= cap && performance.now() - t0 < most)
+        })
+      } finally {
+        takeColours(worn) // the world shown keeps its own
+      }
     } catch {
       // A build that fails is dropped and said ready: the draw that follows builds the world itself, and fails as it did.
       dropStage()
@@ -2856,6 +2872,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return rig.mode() === 'framing' && (looking !== null || rig.flying())
   }
   function drawWorld(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void {
+    if (nextTheme !== null) wear(nextTheme)
     if (drawAskedAt === null) drawAskedAt = performance.now()
     // A world drawn again may be the same one changed: its points are made again, by the build's first fit as well.
     overviewBase = null
@@ -6303,23 +6320,26 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     wake()
     return true
   }
-  function setTheme(name: ThemeName | 'neon'): boolean {
+  /** Puts the theme `name` on: its colours, the page behind the canvas, the labels and the fog. The next draw does the rest. */
+  function wear(name: ThemeName): void {
+    nextTheme = null
+    takeColours(name)
+    host.style.setProperty('--world-bg', theme.background) // behind the canvas, painted before any frame is
+    paintLabels(name)
+    fogTarget = fogFor()
+    fog.density = fogTarget
+  }
+  function setTheme(name: ThemeName | 'neon', later = false): boolean {
     const known = normalizeTheme(name) // a saved neon is Holotable now (D2)
     if (known === null) return false
     // The colours drawn are always the named theme's (THEMES), whatever theme object came with the name, so the name
     // it holds is the picture it holds: handed again, it changes nothing and asks for no frame (A2.1).
+    nextTheme = null
     if (known === themeName) return false
-    themeName = known
-    const th = THEMES[known]
-    theme = { ...th }
-    host.style.setProperty('--world-bg', th.background) // behind the canvas, painted before any frame is
-    palette = PALETTES[known]
-    paintLabels(known)
-    extras = EXTRAS[themeName]
-    fogTarget = fogFor()
-    fog.density = fogTarget
+    if (later && lastModel) { nextTheme = known; return false }
+    wear(known)
     if (lastModel && lastText) draw(lastModel, lastText, allLabels)
-    else { scene.background = new THREE.Color(th.background); fog.color.set(th.background); wake() }
+    else { scene.background = new THREE.Color(theme.background); fog.color.set(theme.background); wake() }
     return true
   }
   function setFocus(f: RenderFocus | null): boolean {
@@ -6631,7 +6651,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     },
     setPanels(els) { named('setPanels', () => setPanels(els)) },
     setLabelScale(v) { named('setLabelScale', () => setLabelScale(v)) },
-    setTheme(name) { named('setTheme', () => setTheme(name)) },
+    setTheme(name, _theme, later) { named('setTheme', () => setTheme(name, later)) },
     setFocus(f) { named('setFocus', () => setFocus(f)) },
     setSelected(id) {
       named('setSelected', () => {
