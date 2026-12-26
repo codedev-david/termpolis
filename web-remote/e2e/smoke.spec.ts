@@ -6,95 +6,25 @@
 // Run by CI after `npm run build:web-remote`:
 //   npx playwright test -c web-remote/playwright.config.ts
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
-import { createServer, type Server } from 'node:http'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { extname, join, normalize, resolve, sep } from 'node:path'
-import { createHash } from 'node:crypto'
-import type { AddressInfo } from 'node:net'
-import { openPairingHello, sealPairingAck, createPairingOffer } from '../../src/main/remoteBridge/pairing'
-import { generateIdentity } from '../../src/main/remoteBridge/sealedChannel'
-import { FRAME_SESSION, Handshake, deriveSessionRoomId, type SealedSession } from '../../src/main/remoteBridge/sessionCrypto'
+import type { Server } from 'node:http'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  ALL_ALLOWED,
+  DIST,
+  fakeDesktop,
+  fakeRelay,
+  isSessionRoom,
+  pairingRoom,
+  serveDist,
+  sessionRoom,
+  type FakeDesktop,
+} from './harness'
 
-// Paths are relative to the repository root, where CI and `npx playwright test` run.
-const DIST = resolve('web-remote/dist')
-const HEADERS_FILE = resolve('web-remote/public/_headers')
-const RELAY = 'wss://relay.termpolis.com'
 const DESKTOP_NAME = 'Smoke Desktop'
 const SECOND_NAME = 'Second Desktop'
 
-const TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json',
-  '.svg': 'image/svg+xml',
-}
-
-/** Read the same file Cloudflare reads: unindented lines are URL patterns, indented
- *  lines under them are headers. Only `/*` and `/assets/*` are used. */
-function parseHeaders(text: string): Array<{ pattern: string; headers: Array<[string, string]> }> {
-  const rules: Array<{ pattern: string; headers: Array<[string, string]> }> = []
-  for (const raw of text.split(/\r?\n/)) {
-    if (raw.trim() === '' || raw.trim().startsWith('#')) continue
-    if (!/^\s/.test(raw)) {
-      rules.push({ pattern: raw.trim(), headers: [] })
-      continue
-    }
-    const at = raw.indexOf(':')
-    const rule = rules[rules.length - 1]
-    if (at > 0 && rule !== undefined) rule.headers.push([raw.slice(0, at).trim(), raw.slice(at + 1).trim()])
-  }
-  return rules
-}
-
-function serveDist(): Promise<{ server: Server; origin: string }> {
-  const rules = parseHeaders(readFileSync(HEADERS_FILE, 'utf8'))
-  const matches = (pattern: string, path: string): boolean =>
-    pattern.endsWith('*') ? path.startsWith(pattern.slice(0, -1)) : path === pattern
-  const server = createServer((req, res) => {
-    const path = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/')
-    const file = normalize(join(DIST, path === '/' ? 'index.html' : path))
-    const inside = file === DIST || file.startsWith(DIST + sep)
-    // Cloudflare never serves the headers file or the assets ignore file.
-    const hidden = path === '/_headers' || path === '/.assetsignore'
-    if (!inside || hidden || !existsSync(file) || statSync(file).isDirectory()) {
-      res.writeHead(404, { 'content-type': 'text/plain' })
-      res.end('not found')
-      return
-    }
-    const headers: Record<string, string> = { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }
-    for (const rule of rules) {
-      if (matches(rule.pattern, path)) for (const [k, v] of rule.headers) headers[k.toLowerCase()] = v
-    }
-    res.writeHead(200, headers)
-    res.end(readFileSync(file))
-  })
-  return new Promise((done) => {
-    server.listen(0, '127.0.0.1', () => {
-      done({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` })
-    })
-  })
-}
-
 // -- the fake relay and the desktop behind it ------------------------------------
-
-/** One fake computer: its keys, the browser code it offers, the shell it lists, and
- *  the browser key it learns when that code is used. */
-interface FakeDesktop {
-  name: string
-  shell: string
-  keys: ReturnType<typeof generateIdentity>
-  offer: ReturnType<typeof createPairingOffer>
-  webCode: string
-  devicePublicKey: string
-}
-
-function fakeDesktop(name: string, shell: string): FakeDesktop {
-  const keys = generateIdentity()
-  const offer = createPairingOffer({ relayUrl: RELAY, desktopPublicKey: keys.publicKey, ttlMs: 10 * 60_000 })
-  const webCode = `termpolis-web:${Buffer.from(offer.qrPayload, 'utf8').toString('base64url')}`
-  return { name, shell, keys, offer, webCode, devicePublicKey: '' }
-}
 
 const first = fakeDesktop(DESKTOP_NAME, 'smoke shell')
 const second = fakeDesktop(SECOND_NAME, 'second shell')
@@ -106,77 +36,27 @@ const claimed: { label: string | null } = { label: null }
 let sessionAttaches = 0
 let generatedPassphrase = ''
 
-/** The desktop's handle for a device: eight bytes of SHA-256 over its public key in hex. */
-const deviceIdFor = (devicePublicKey: string): string =>
-  createHash('sha256').update(devicePublicKey, 'utf8').digest('hex').slice(0, 16)
-
-const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text)
-
-function sendBinary(ws: WebSocketRoute, bytes: Uint8Array): void {
-  ws.send(Buffer.from(bytes))
-}
-
-const ALL_ALLOWED = { read: true, createTerminal: true, writeToTerminal: true, closeTerminal: true }
-
-/** A desktop's half of a session room, for the browser that paired with it. */
-function sessionRoom(ws: WebSocketRoute, desktop: FakeDesktop): void {
+/** A computer with one terminal, which prints two lines when it is opened. */
+function serve(ws: WebSocketRoute, desktop: FakeDesktop): void {
   sessionAttaches += 1
-  const handshake = new Handshake({
-    ownSecretKey: desktop.keys.secretKey,
-    peerPublicKey: desktop.devicePublicKey,
-    role: 'desktop',
-  })
-  let session: SealedSession | null = null
-  const reply = (message: unknown): void => {
-    if (session === null) return
-    sendBinary(ws, session.seal(Uint8Array.from([FRAME_SESSION]), utf8(JSON.stringify(message))))
-  }
+  const room = sessionRoom(
+    ws,
+    desktop,
+    (request) => {
+      if (request.kind === 'getCapabilities') return ALL_ALLOWED
+      if (request.kind === 'listTerminals') return [{ id: 't1', name: desktop.shell, shellType: 'pwsh', cwd: 'C:\\' }]
+      if (request.kind === 'writeToTerminal' && typeof request.text === 'string') writes.push(request.text)
+      return null
+    },
+    {
+      answered: ({ kind, terminalId }) => {
+        if (kind !== 'subscribe') return
+        const chunk = 'plain smoke text\r\n\x1b[31mred smoke text\x1b[0m\r\n'
+        room.push({ kind: 'output', chunks: [{ terminalId, chunk, missed: 0, marker: null, replaceFrom: null }] })
+      },
+    },
+  )
   ws.send(JSON.stringify({ kind: 'hello', role: 'device', peer: true }))
-  ws.onMessage((message) => {
-    if (typeof message === 'string') return
-    const frame = new Uint8Array(message)
-    if (session === null) {
-      try {
-        session = handshake.accept(frame)
-      } catch {
-        return
-      }
-      sendBinary(ws, handshake.greeting)
-      return
-    }
-    if (frame[0] !== FRAME_SESSION) return
-    let plain: Uint8Array
-    try {
-      plain = session.open(frame, 1)
-    } catch {
-      return
-    }
-    const { id, request } = JSON.parse(new TextDecoder().decode(plain)) as {
-      id: number
-      request: { kind: string; terminalId?: string; text?: string }
-    }
-    let data: unknown = null
-    if (request.kind === 'getCapabilities') data = ALL_ALLOWED
-    if (request.kind === 'listTerminals') {
-      data = [{ id: 't1', name: desktop.shell, shellType: 'pwsh', cwd: 'C:\\' }]
-    }
-    if (request.kind === 'writeToTerminal' && typeof request.text === 'string') writes.push(request.text)
-    reply({ kind: 'ok', id, data })
-    if (request.kind === 'subscribe') {
-      reply({
-        kind: 'output',
-        chunks: [
-          {
-            terminalId: request.terminalId,
-            chunk: 'plain smoke text\r\n\x1b[31mred smoke text\x1b[0m\r\n',
-            missed: 0,
-            marker: null,
-            replaceFrom: null,
-          },
-        ],
-      })
-    }
-  })
 }
 
 // -- the test --------------------------------------------------------------------
@@ -210,7 +90,14 @@ test.describe('the built page, in a real browser, under its production headers',
     page.on('pageerror', (error) => {
       consoleErrors.push(`uncaught: ${error.message}`)
     })
-    await fakeRelay(page)
+    // Each fake computer answers its own pairing and session rooms. A room no computer owns is
+    // left unanswered, since only a bug in the page would dial it.
+    await fakeRelay(page, (ws, room) => {
+      for (const desktop of desktops) {
+        if (pairingRoom(ws, room, desktop, (label) => { claimed.label = label })) return
+        if (isSessionRoom(room, desktop)) return serve(ws, desktop)
+      }
+    })
   })
 
   test.afterAll(async () => {
@@ -394,47 +281,3 @@ test.describe('the built page, in a real browser, under its production headers',
     expect(sessionAttaches).toBeGreaterThan(0)
   })
 })
-
-/** Wires the fake relay: each fake computer answers its own pairing and session rooms. */
-async function fakeRelay(page: Page): Promise<void> {
-  await page.routeWebSocket(/^wss:\/\/relay\.termpolis\.com\//, (ws) => {
-    const room = new URL(ws.url()).pathname.split('/').pop() ?? ''
-    for (const desktop of desktops) {
-      if (answer(ws, room, desktop)) return
-    }
-  })
-}
-
-/** Answers `room` as `desktop` would: its pairing room, or its session room once a browser
- *  has paired. False when the room is not one of its own; a room no computer owns is left
- *  unanswered, since only a bug in the page would dial it. */
-function answer(ws: WebSocketRoute, room: string, desktop: FakeDesktop): boolean {
-  const { keys: desktopKeys, offer } = desktop
-  if (room === offer.pairingId) {
-    ws.send(JSON.stringify({ kind: 'hello', role: 'device', peer: true }))
-    ws.onMessage((message) => {
-      if (typeof message === 'string') return
-      const frame = new Uint8Array(message)
-      const hello = openPairingHello({ desktopSecretKey: desktopKeys.secretKey, pairingId: offer.pairingId, frame })
-      if (hello.oneTimeSecret !== offer.oneTimeSecret) return
-      claimed.label = hello.label
-      desktop.devicePublicKey = hello.devicePublicKey
-      sendBinary(
-        ws,
-        sealPairingAck({
-          desktopSecretKey: desktopKeys.secretKey,
-          devicePublicKey: hello.devicePublicKey,
-          pairingId: offer.pairingId,
-          deviceId: deviceIdFor(hello.devicePublicKey),
-          name: desktop.name,
-        }),
-      )
-    })
-    return true
-  }
-  if (desktop.devicePublicKey !== '' && room === deriveSessionRoomId(desktopKeys.secretKey, desktop.devicePublicKey)) {
-    sessionRoom(ws, desktop)
-    return true
-  }
-  return false
-}

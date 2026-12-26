@@ -13,6 +13,7 @@ import {
   type Capabilities,
   type DirectoryListing,
   type LaunchedAgent,
+  type RelayControlFrame,
   type RelayState,
   type RemoteAgent,
   type RemoteRequest,
@@ -36,6 +37,12 @@ export interface ClientDeps {
 
 export interface ClientState {
   link: RelayState
+  /** The relay has answered and the computer is not there. */
+  away: boolean
+  /** Which end has not answered, after several tries in a row. */
+  trouble: 'relay' | 'computer' | null
+  /** The computer has said what it allows and what is open since the page attached. */
+  loaded: boolean
   /** True whenever there is no live encrypted session to the desktop. */
   stale: boolean
   error: string | null
@@ -47,12 +54,27 @@ export interface ClientState {
 export const NOT_CONNECTED = 'Not connected to your desktop right now. It will reconnect on its own.'
 export const BLOCKED_MESSAGE =
   'The relay stopped this page because a message was too large. Reload the page to connect again.'
+export const REPLACED_MESSAGE =
+  'This page was opened in another tab or window, and that one is connected now. Reload this page to use it here instead.'
+/** How often an open connection is checked. A dead one can look open for many minutes. */
+export const CHECK_EVERY_MS = 30_000
+/** How long the computer has to answer a check. */
+export const CHECK_TIMEOUT_MS = 10_000
+/** How long to sit in a room without the computer before taking the seat again, in case it is
+ *  this end that the relay has lost. */
+export const AWAY_REDIAL_MS = 120_000
+/** Dials without an answer before the page says which end is not answering. */
+const TROUBLE_AFTER = 3
+const REQUEST_TIMEOUT_MS = 20_000
 /** How long forgetting a desktop waits for the desktop to acknowledge it. */
 export const GOODBYE_TIMEOUT_MS = 2000
 
 function initialState(): ClientState {
   return {
     link: 'offline',
+    away: false,
+    trouble: null,
+    loaded: false,
     stale: true,
     error: null,
     capabilities: NO_CAPABILITIES,
@@ -71,6 +93,14 @@ export class RemoteClient {
   private session: RemoteSession | null = null
   private socket: RelaySocket | null = null
   private watching: string | null = null
+  private checkTimer: unknown = null
+  private dialledAt = 0
+  /** Dials since the computer last answered. */
+  private dials = 0
+  /** The relay said hello on the current connection. */
+  private greeted = false
+  /** Frames heard from the computer. */
+  private heard = 0
   private readonly listeners = new Set<() => void>()
   private readonly outputListeners = new Set<(terminalId: string, op: OutputOp) => void>()
   private readonly buffers = new Map<string, OutputBuffer>()
@@ -131,16 +161,33 @@ export class RemoteClient {
     this.socket = new RelaySocket({
       url: desktop.relayUrl,
       roomId: desktop.sessionRoomId,
-      open: (url) => this.deps.open(url),
+      // A laptop that slept, or changed networks, must not wait for the relay to forget it.
+      takeSeat: true,
+      open: (url) => {
+        this.dialledAt = this.deps.now()
+        this.dials += 1
+        this.greeted = false
+        return this.deps.open(url)
+      },
       // A factory: every attachment needs its own ephemeral key.
       handshake: () => new Handshake('device', desktop.secretKey, desktop.desktopPublicKey),
-      onFrame: (plaintext) => live.handleFrame(plaintext),
-      onControl: () => undefined,
+      onFrame: (plaintext) => {
+        this.heard += 1
+        live.handleFrame(plaintext)
+      },
+      onControl: (frame) => this.onControl(frame),
       onState: (next) => {
         const attached = next === 'attached'
         if (!attached) live.reset('The connection to your desktop dropped.')
+        if (attached) this.dials = 0
         this.patch({
           link: next,
+          // Only a control frame on this connection can say so again.
+          ...(next === 'online' ? {} : { away: false }),
+          ...(attached ? { trouble: null } : { loaded: false }),
+          ...(next === 'offline' && this.dials >= TROUBLE_AFTER
+            ? { trouble: this.greeted ? ('computer' as const) : ('relay' as const) }
+            : {}),
           stale: !attached,
           error: next === 'blocked' ? BLOCKED_MESSAGE : attached ? null : this.state.error,
         })
@@ -152,10 +199,48 @@ export class RemoteClient {
       ...(this.deps.random === undefined ? {} : { random: this.deps.random }),
     })
     this.socket.connect()
+    this.scheduleCheck()
+  }
+
+  private onControl(frame: RelayControlFrame): void {
+    if (frame.kind === 'hello' || frame.kind === 'peer-joined' || frame.kind === 'peer-gone') {
+      const away = frame.kind === 'peer-gone' || (frame.kind === 'hello' && !frame.peer)
+      this.greeted = true
+      if (away) this.dials = 0
+      this.patch({ away, ...(away ? { trouble: null } : {}) })
+    } else if (frame.kind === 'replaced') {
+      this.patch({ error: REPLACED_MESSAGE })
+    }
+  }
+
+  private scheduleCheck(): void {
+    this.checkTimer = this.deps.setTimer(() => {
+      this.scheduleCheck()
+      if (this.state.link === 'attached') void this.check()
+      else if (this.state.away && this.deps.now() - this.dialledAt >= AWAY_REDIAL_MS) this.socket?.redial()
+    }, CHECK_EVERY_MS)
+  }
+
+  /** Something suggests the wait is over: the tab is looked at again, the network is back, or
+   *  the person asked. Checks an open connection and dials a missing one now. A dial that is
+   *  under way is left alone. */
+  resume(): void {
+    if (this.state.link === 'attached') void this.check()
+    else if (this.state.link === 'offline' || this.state.away) this.socket?.redial()
+  }
+
+  /** Asks the computer something small. No answer ends the connection (see `ask`), and an
+   *  answer brings the list up to date. */
+  private async check(): Promise<void> {
+    if (this.state.capabilities.read) return this.loadTerminals(CHECK_TIMEOUT_MS).catch(() => undefined)
+    await this.ask({ kind: 'getCapabilities' }, CHECK_TIMEOUT_MS).catch(() => undefined)
   }
 
   /** Closes the connection and forgets everything held about it. */
   disconnect(): void {
+    if (this.checkTimer !== null) this.deps.clearTimer(this.checkTimer)
+    this.checkTimer = null
+    this.dials = 0
     this.socket?.close()
     this.socket = null
     this.session?.reset('This page locked.')
@@ -182,14 +267,20 @@ export class RemoteClient {
       return
     }
     try {
-      const terminals = parseTerminalList(await this.ask({ kind: 'listTerminals' }))
-      const live = new Set(terminals.map((t) => t.id))
-      for (const id of [...this.buffers.keys()]) if (!live.has(id)) this.buffers.delete(id)
-      for (const id of [...this.accountTags.keys()]) if (!live.has(id)) this.accountTags.delete(id)
-      this.patch({ terminals })
+      await this.loadTerminals()
     } catch (error) {
-      this.patch({ error: messageOf(error) })
+      // A paused page has already said why, and that is the one thing worth reading.
+      if (this.state.link !== 'blocked') this.patch({ error: messageOf(error) })
     }
+  }
+
+  private async loadTerminals(timeoutMs?: number): Promise<void> {
+    const terminals = parseTerminalList(await this.ask({ kind: 'listTerminals' }, timeoutMs))
+    const live = new Set(terminals.map((t) => t.id))
+    for (const id of [...this.buffers.keys()]) if (!live.has(id)) this.buffers.delete(id)
+    for (const id of [...this.accountTags.keys()]) if (!live.has(id)) this.accountTags.delete(id)
+    const agentStatus = Object.fromEntries(Object.entries(this.state.agentStatus).filter(([id]) => live.has(id)))
+    this.patch({ terminals, agentStatus, error: null })
   }
 
   async createTerminal(name: string, cwd?: string): Promise<void> {
@@ -265,6 +356,7 @@ export class RemoteClient {
       // An older desktop that cannot say keeps the safe default: everything off.
     }
     await this.refreshTerminals()
+    if (!this.state.stale) this.patch({ loaded: true })
     // A reconnect starts a new session on the desktop, which has forgotten who
     // was watching what.
     if (this.watching !== null) {
@@ -274,9 +366,19 @@ export class RemoteClient {
 
   /** Sends a request, or refuses at once when there is no live session. Never
    *  queues: a keystroke that waits for a reconnect lands in the wrong place. */
-  private async ask<T>(request: RemoteRequest): Promise<T> {
+  private async ask<T>(request: RemoteRequest, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
     if (this.session === null || this.state.stale) throw new Error(NOT_CONNECTED)
-    return this.session.request<T>(request)
+    const heard = this.heard
+    const sentAt = this.deps.now()
+    try {
+      return await this.session.request<T>(request, timeoutMs)
+    } catch (error) {
+      // The whole time ran out and not one frame came: this connection is dead, though neither
+      // end has been told. Nothing else would end it.
+      const silent = heard === this.heard && this.deps.now() - sentAt >= timeoutMs
+      if (silent && !this.state.stale) this.socket?.redial()
+      throw error
+    }
   }
 
   private patch(change: Partial<ClientState>): void {

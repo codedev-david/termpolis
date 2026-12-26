@@ -4,9 +4,13 @@ import { utf8Decode, utf8Encode } from '../../mobile/src/wire/bytes'
 import { FRAME_SESSION, Handshake, type SealedSessionLike } from './sessionTypes'
 import type { StoredDesktop } from '../../web-remote/src/core/book'
 import {
+  AWAY_REDIAL_MS,
   BLOCKED_MESSAGE,
+  CHECK_EVERY_MS,
+  CHECK_TIMEOUT_MS,
   GOODBYE_TIMEOUT_MS,
   NOT_CONNECTED,
+  REPLACED_MESSAGE,
   RemoteClient,
   type ClientDeps,
 } from '../../web-remote/src/core/remoteClient'
@@ -584,5 +588,161 @@ describe('RemoteClient: choosing the account an AI terminal runs under', () => {
     expect(r.client.accountTagFor('t1')).toBe('Codex: codedev')
     r.client.disconnect()
     expect(r.client.accountTagFor('t1')).toBeNull()
+  })
+})
+
+describe('RemoteClient: a connection nobody said was dead', () => {
+  it('checks every so often, brings the list up to date and says nothing is wrong', async () => {
+    const r = await connected()
+    r.replies.handler = () => [{ id: 't9', name: 'nine' }]
+    r.clock.advance(CHECK_EVERY_MS)
+    await r.settle()
+    expect(r.client.state.terminals.map((t) => t.id)).toEqual(['t9'])
+    expect(r.client.state.error).toBeNull()
+    expect(r.sockets).toHaveLength(1)
+  })
+
+  it('dials again when a check hears nothing at all', async () => {
+    const r = await connected()
+    r.replies.handler = () => NOTHING
+    r.clock.advance(CHECK_EVERY_MS)
+    r.clock.advance(CHECK_TIMEOUT_MS)
+    await r.settle()
+    expect(r.sockets).toHaveLength(2)
+    expect(r.sockets[0]?.closed).toBe(true)
+    expect(r.client.state.link).toBe('connecting')
+    expect(r.client.state.error).toBeNull()
+  })
+
+  it('keeps a connection that is slow to answer but still talking', async () => {
+    const r = await connected()
+    r.replies.handler = () => NOTHING
+    r.client.resume()
+    r.push(outputMessage('t1', 'busy'))
+    r.clock.advance(CHECK_TIMEOUT_MS)
+    await r.settle()
+    expect(r.sockets).toHaveLength(1)
+    expect(r.client.state.link).toBe('attached')
+  })
+
+  it('checks with something it is allowed to ask when it may not read', async () => {
+    const r = await connected()
+    r.push({ kind: 'capabilities', capabilities: { ...ALL_ALLOWED, read: false } })
+    const before = r.requests.length
+    r.client.resume()
+    await r.settle()
+    expect(r.requests.slice(before)).toEqual([{ kind: 'getCapabilities' }])
+    r.replies.handler = () => NOTHING
+    r.client.resume()
+    r.clock.advance(CHECK_TIMEOUT_MS)
+    await r.settle()
+    expect(r.sockets).toHaveLength(2)
+  })
+
+  it('stops checking once disconnected', async () => {
+    const r = await connected()
+    r.client.disconnect()
+    const before = r.requests.length
+    r.clock.advance(CHECK_EVERY_MS * 10)
+    r.client.resume()
+    expect(r.requests).toHaveLength(before)
+    expect(r.sockets).toHaveLength(1)
+  })
+})
+
+describe('RemoteClient: saying what it waits for', () => {
+  const hello = (r: Rig, peer: boolean) =>
+    r.sockets[r.sockets.length - 1]?.control({ kind: 'hello', role: 'device', peer })
+
+  it('knows the computer is away, and takes its seat again after a while', () => {
+    const r = rig()
+    r.client.connect(DESKTOP)
+    hello(r, false)
+    expect(r.client.state.away).toBe(true)
+    for (let t = 0; t < AWAY_REDIAL_MS - CHECK_EVERY_MS; t += CHECK_EVERY_MS) r.clock.advance(CHECK_EVERY_MS)
+    expect(r.sockets).toHaveLength(1)
+    r.clock.advance(CHECK_EVERY_MS)
+    expect(r.sockets).toHaveLength(2)
+    expect(r.client.state.away).toBe(false)
+    hello(r, false)
+    r.sockets[1]?.control({ kind: 'peer-joined', role: 'desktop' })
+    expect(r.client.state.away).toBe(false)
+  })
+
+  it('knows the computer left, and dials on request instead of waiting', async () => {
+    const r = await connected()
+    r.sockets[0]?.control({ kind: 'peer-gone', role: 'desktop' })
+    expect(r.client.state).toMatchObject({ away: true, stale: true, loaded: false })
+    r.client.resume()
+    expect(r.sockets).toHaveLength(2)
+    // One dial at a time: this one has not been answered yet.
+    r.client.resume()
+    expect(r.sockets).toHaveLength(2)
+  })
+
+  it('names the relay after three dials it never answered, until the page attaches', async () => {
+    const r = rig()
+    r.client.connect(DESKTOP)
+    for (let i = 0; i < 3; i++) {
+      expect(r.client.state.trouble).toBeNull()
+      r.sockets[i]?.drop()
+      r.client.resume()
+    }
+    expect(r.client.state.trouble).toBe('relay')
+    r.attach()
+    await r.settle()
+    expect(r.client.state).toMatchObject({ trouble: null, loaded: true })
+  })
+
+  it('names the computer when the relay answers and it does not', () => {
+    const r = rig()
+    r.client.connect(DESKTOP)
+    for (let i = 0; i < 3; i++) {
+      hello(r, true)
+      r.sockets[i]?.drop()
+      r.client.resume()
+    }
+    expect(r.client.state.trouble).toBe('computer')
+    hello(r, false)
+    expect(r.client.state).toMatchObject({ trouble: null, away: true })
+  })
+
+  it('stops, with the reason, when the page is connected somewhere else', async () => {
+    const r = await connected()
+    r.sockets[0]?.control({ kind: 'replaced' })
+    r.sockets[0]?.drop()
+    await r.client.refreshTerminals()
+    r.client.resume()
+    r.clock.advance(AWAY_REDIAL_MS)
+    expect(r.client.state).toMatchObject({ link: 'blocked', error: REPLACED_MESSAGE })
+    expect(r.sockets).toHaveLength(1)
+  })
+
+  it('is not loaded when the connection goes before the computer has answered', async () => {
+    const r = rig()
+    r.replies.handler = () => NOTHING
+    r.client.connect(DESKTOP)
+    r.attach()
+    r.sockets[0]?.drop()
+    await r.settle()
+    expect(r.client.state).toMatchObject({ link: 'offline', loaded: false })
+  })
+
+  it('ignores a control frame that is not about who is here', async () => {
+    const r = await connected()
+    r.sockets[0]?.control({ kind: 'quota-exceeded', limit: 'rate' } as unknown as RelayControlFrame)
+    expect(r.client.state).toMatchObject({ link: 'attached', away: false, error: null })
+  })
+
+  it('forgets the status of a terminal that is gone, and an error once the list loads', async () => {
+    const r = await connected()
+    r.push({ kind: 'status', terminalId: 't1', status: 'working', summary: 'old' })
+    r.replies.handler = () => ({ error: 'Busy.' })
+    await r.client.refreshTerminals()
+    expect(r.client.state.error).toBe('Busy.')
+    expect(r.client.state.agentStatus.t1?.summary).toBe('old')
+    r.replies.handler = () => []
+    await r.client.refreshTerminals()
+    expect(r.client.state).toMatchObject({ error: null, agentStatus: {} })
   })
 })

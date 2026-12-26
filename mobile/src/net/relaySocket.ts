@@ -54,6 +54,10 @@ export interface RelaySocketDeps {
   /** The derived session room. Never announced, so a wrong one is a silent wait
    *  in an empty room rather than an error. */
   roomId: string
+  /** Take this device's seat back from an older connection of its own instead of
+   *  being refused while the relay still counts that one. The older one is told
+   *  `replaced`. An older relay ignores it. */
+  takeSeat?: boolean
   /** Injected so tests need no server, and so `new WebSocket` has one home. */
   open(url: string): SocketLike
   /** A FACTORY, not a handshake: every attachment needs its own ephemeral key.
@@ -95,6 +99,12 @@ export const KEEPALIVE_MS = 120_000
  *  which is over by the redial. */
 const FATAL_LIMITS: readonly QuotaLimit[] = ['frame-size']
 
+/** How long a dial, and then a greeting, may go unanswered before the connection is given up.
+ *
+ *  Nothing else ends one that hangs: a socket can stay half-open for minutes behind bad wifi, and
+ *  a desktop that has gone to sleep still holds its seat, so without this the wait is forever. */
+export const ANSWER_TIMEOUT_MS = 20_000
+
 /** Doubling backoff with a one-minute ceiling and jitter over the lower half.
  *
  *  The ceiling matters more than the curve: a phone left on a table against a
@@ -112,6 +122,7 @@ export class RelaySocket {
   private stopped = false
   private retryTimer: unknown = null
   private keepaliveTimer: unknown = null
+  private answerTimer: unknown = null
   /** Latched when the relay cuts us for something only this client can fix.
    *  Nothing here ever clears it: the connection comes back when the app does. */
   private blocked = false
@@ -136,8 +147,9 @@ export class RelaySocket {
 
   private dial(): void {
     this.setState('connecting')
-    const sock = this.deps.open(`${this.deps.url}/v1/pair/${this.deps.roomId}?role=device`)
+    const sock = this.deps.open(`${this.deps.url}/v1/pair/${this.deps.roomId}?role=device${this.deps.takeSeat === true ? '&take=1' : ''}`)
     this.socket = sock
+    this.awaitAnswer(sock)
     // Before any handler can fire. React Native defaults to 'blob', and send()
     // does not accept a Blob -- it coerces to a string, so the far end receives
     // the literal text "[object Blob]". Every byte of every sealed frame is
@@ -145,18 +157,13 @@ export class RelaySocket {
     // hardest possible version of this bug to see.
     sock.binaryType = 'arraybuffer'
 
-    sock.onopen = () => {
-      // Reaching an open socket is what proves the relay is up, which is what the
-      // backoff measures -- so the counter resets here rather than at `hello`.
-      // A 409 never opens, so a duplicate device keeps backing off.
-      //
-      // Deliberately does not greet, and deliberately not `online` either: a raw
-      // socket is not a seat, and a frame sent to a room with no partner in it is
-      // DROPPED rather than queued.
-      this.attempt = 0
-    }
-
+    // Nothing happens on open. It does not greet, and it is not `online`: a raw
+    // socket is not a seat, and a frame sent to a room with no partner in it is
+    // DROPPED rather than queued. Nor does it reset the backoff: a relay that
+    // accepts and hangs up would then be redialled every second for good.
     sock.onmessage = (event) => {
+      // A connection already given up can still deliver what was on its way.
+      if (this.socket !== sock) return
       const { data } = event
       // Text is the relay speaking for itself. Peers speak binary only and the
       // relay refuses to forward text, so nothing here came from the desktop.
@@ -186,21 +193,55 @@ export class RelaySocket {
     // `onclose` and `onerror` both land here, and React Native fires `error`
     // followed by `close`. Guarding on socket identity keeps that pair from
     // counting as two failures and doubling the backoff twice for one outage.
-    const down = (): void => {
-      if (this.socket !== sock) return
-      this.socket = null
-      this.stopKeepalive()
-      // The session dies with the socket, and this is the only place that kills
-      // it. Carrying one into the next connection routes the next peer's
-      // greeting down the frame path, where it cannot open -- leaving a socket
-      // that is connected, attached, and permanently mute.
-      this.pending = null
-      this.session = null
-      this.setState('offline')
-      this.retry()
-    }
+    const down = (): void => this.lost(sock)
     sock.onclose = down
     sock.onerror = down
+  }
+
+  private lost(sock: SocketLike): void {
+    if (this.socket !== sock) return
+    this.letGo()
+    this.setState('offline')
+    this.retry()
+  }
+
+  /** Forget the socket and everything that belonged to it.
+   *
+   *  The session dies with the socket. Carrying one into the next connection
+   *  routes the next peer's greeting down the frame path, where it cannot open --
+   *  leaving a socket that is connected, attached, and permanently mute. */
+  private letGo(): SocketLike | null {
+    const sock = this.socket
+    this.socket = null
+    this.stopKeepalive()
+    this.stopAnswerTimer()
+    this.pending = null
+    this.session = null
+    return sock
+  }
+
+  /** Give up on `sock` unless something stops the timer first. */
+  private awaitAnswer(sock: SocketLike): void {
+    this.stopAnswerTimer()
+    this.answerTimer = this.deps.setTimer(() => {
+      // Before the close, not on it: the close event of a dead connection can
+      // itself take a long time to come.
+      this.lost(sock)
+      sock.close()
+    }, ANSWER_TIMEOUT_MS)
+  }
+
+  private stopAnswerTimer(): void {
+    if (this.answerTimer !== null) this.deps.clearTimer(this.answerTimer)
+    this.answerTimer = null
+  }
+
+  /** Dial now: in place of the current connection, or of the rest of a wait. */
+  redial(): void {
+    if (this.stopped || this.blocked) return
+    this.stopRetryTimer()
+    this.letGo()?.close()
+    this.dial()
   }
 
   /** Act on a frame the relay authored.
@@ -220,10 +261,16 @@ export class RelaySocket {
       case 'hello':
         this.setState('online')
         this.startKeepalive(sock)
-        // Greet only into a room that has someone in it.
+        // Greet only into a room that has someone in it. In an empty one there is
+        // nothing to wait for but the desktop, however long it takes.
         if (frame.peer) this.greet(sock)
+        else this.settled()
         break
       case 'peer-joined':
+        // With a session in place this is a desktop that came back before the relay
+        // noticed it had gone. The old session's key is no use to it.
+        this.session = null
+        this.setState('online')
         this.greet(sock)
         break
       case 'peer-gone':
@@ -234,19 +281,32 @@ export class RelaySocket {
         // a different connection with a different ephemeral key.
         this.pending = null
         this.session = null
+        this.settled()
         this.setState('online')
         break
       case 'quota-exceeded':
-        if (FATAL_LIMITS.indexOf(frame.limit) !== -1) {
-          this.blocked = true
-          this.setState('blocked')
-        }
+        if (FATAL_LIMITS.indexOf(frame.limit) !== -1) this.block()
+        break
+      case 'replaced':
+        // Dialling again would take the seat back, and the two would take turns for good.
+        this.block()
         break
       default:
         // An unknown kind from a newer relay. Report it and carry on.
         break
     }
     this.deps.onControl(frame)
+  }
+
+  private block(): void {
+    this.blocked = true
+    this.setState('blocked')
+  }
+
+  /** The relay has answered, and so has the desktop if it is there. */
+  private settled(): void {
+    this.stopAnswerTimer()
+    this.attempt = 0
   }
 
   /** Mint an ephemeral key for this attachment and send the greeting it makes.
@@ -257,6 +317,7 @@ export class RelaySocket {
     this.pending = this.deps.handshake()
     sock.send(this.pending.greeting())
     this.lastSentAt = this.deps.now()
+    this.awaitAnswer(sock)
   }
 
   /** The desktop's first binary frame must be its greeting. Anything else is an
@@ -272,6 +333,7 @@ export class RelaySocket {
       return
     }
     this.session = session
+    this.settled()
     this.setState('attached')
   }
 
@@ -333,16 +395,15 @@ export class RelaySocket {
     this.retryTimer = this.deps.setTimer(() => this.dial(), delay)
   }
 
-  close(): void {
-    this.stopped = true
+  private stopRetryTimer(): void {
     if (this.retryTimer !== null) this.deps.clearTimer(this.retryTimer)
     this.retryTimer = null
-    this.stopKeepalive()
-    const sock = this.socket
-    this.socket = null
-    this.pending = null
-    this.session = null
-    sock?.close()
+  }
+
+  close(): void {
+    this.stopped = true
+    this.stopRetryTimer()
+    this.letGo()?.close()
     this.setState('offline')
   }
 

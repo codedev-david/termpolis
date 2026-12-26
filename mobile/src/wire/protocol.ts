@@ -283,6 +283,9 @@ export type RelayControlFrame =
   | { kind: 'hello'; role: string; peer: boolean }
   | { kind: 'peer-joined'; role: string }
   | { kind: 'peer-gone'; role: string }
+  /** A newer connection of this device's own has taken its seat. Only one that dialled with
+   *  `take=1` can, which today is the browser page. */
+  | { kind: 'replaced' }
   | { kind: 'quota-exceeded'; limit: QuotaLimit }
 
 function isObject(value: unknown): value is Record<string, unknown> {

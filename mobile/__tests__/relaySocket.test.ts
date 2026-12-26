@@ -7,6 +7,7 @@ import {
 } from '../src/wire/sessionCrypto'
 import type { RelayControlFrame } from '../src/wire/protocol'
 import {
+  ANSWER_TIMEOUT_MS,
   backoffDelay,
   KEEPALIVE_MS,
   RelaySocket,
@@ -162,6 +163,13 @@ describe('dialing', () => {
     const h = harness()
     h.socket.connect()
     expect(h.urls).toEqual([`wss://relay.test/v1/pair/${ROOM}?role=device`])
+  })
+
+  it('asks for its seat back only when told to', () => {
+    // The phone never asks, so it goes on being refused as it always was.
+    const h = harness({ takeSeat: true })
+    h.socket.connect()
+    expect(h.urls).toEqual([`wss://relay.test/v1/pair/${ROOM}?role=device&take=1`])
   })
 
   it('refuses a room id that is not 32 hex characters, before opening a socket', () => {
@@ -526,12 +534,28 @@ describe('backoff', () => {
     expect(h.sockets).toHaveLength(6)
   })
 
-  it('resets once a socket actually opens', () => {
+  it('keeps growing while a relay accepts and hangs up without a word', () => {
+    const h = harness()
+    h.socket.connect()
+    for (let i = 0; i < 4; i++) {
+      h.latest().open()
+      h.latest().drop()
+      h.advance(60_000)
+    }
+    h.latest().open()
+    h.latest().drop()
+    const before = h.sockets.length
+    h.advance(1_000)
+    expect(h.sockets).toHaveLength(before)
+  })
+
+  it('resets once the relay has answered', () => {
     const h = harness()
     h.socket.connect()
     h.latest().drop()
     h.advance(5_000)
     h.latest().open()
+    h.latest().control({ kind: 'hello', role: 'device', peer: false })
     h.latest().drop()
     // Back to the first rung: one second, jittered down to half of it.
     h.advance(1_000)
@@ -674,6 +698,16 @@ describe('timers that outlive what armed them', () => {
     expect(sock.sent).toHaveLength(before)
   })
 
+  it('sends no keepalive into a connection that is over', () => {
+    // A clock that cannot cancel: every timer ever armed still fires.
+    const h = harness({ clearTimer: () => undefined })
+    h.socket.connect()
+    h.latest().control({ kind: 'hello', role: 'device', peer: false })
+    h.socket.redial()
+    h.advance(KEEPALIVE_MS)
+    expect(h.sockets[0]?.sent).toHaveLength(0)
+  })
+
   it('cancels a pending reconnect on close', () => {
     // dial() has no stopped check of its own, so this cancellation is the only
     // thing standing between a sign-out and a socket reopening behind it.
@@ -693,9 +727,119 @@ describe('timers that outlive what armed them', () => {
     h.socket.connect()
     h.latest().drop()
     const retry = armed[armed.length - 1] as number
-    expect(armed).toHaveLength(1)
+    // The wait for the dial to be answered, then the retry.
+    expect(armed).toHaveLength(2)
 
     h.socket.close()
     expect(cleared).toContain(retry)
+  })
+})
+
+describe('a connection that goes nowhere', () => {
+  it.each([
+    ['never opens', () => undefined],
+    ['opens and says nothing', (s: FakeSocket) => s.open()],
+    ['greets a desktop that never answers', (s: FakeSocket) => s.control({ kind: 'hello', role: 'device', peer: true })],
+  ])('is given up and dialled again when it %s', (_name, act) => {
+    const h = harness()
+    h.socket.connect()
+    act(h.latest())
+    h.advance(ANSWER_TIMEOUT_MS - 1)
+    expect(h.latest().closed).toBe(false)
+    h.advance(1)
+    expect(h.sockets[0]?.closed).toBe(true)
+    expect(h.socket.state).toBe('offline')
+    h.advance(1_000)
+    expect(h.sockets).toHaveLength(2)
+  })
+
+  it('waits for a desktop that is not there for as long as it takes', () => {
+    const h = harness()
+    h.socket.connect()
+    h.latest().control({ kind: 'hello', role: 'device', peer: false })
+    h.advance(60 * 60 * 1000)
+    expect(h.sockets).toHaveLength(1)
+    expect(h.socket.state).toBe('online')
+  })
+
+  it('leaves an attached connection alone', () => {
+    const h = attached()
+    h.advance(ANSWER_TIMEOUT_MS * 2)
+    expect(h.sockets).toHaveLength(1)
+    expect(h.socket.state).toBe('attached')
+  })
+
+  it('ignores what arrives late on a connection it gave up', () => {
+    const h = harness()
+    h.socket.connect()
+    h.advance(ANSWER_TIMEOUT_MS)
+    h.advance(1_000)
+    h.sockets[0]?.control({ kind: 'hello', role: 'device', peer: true })
+    expect(h.sockets[0]?.sent).toHaveLength(0)
+    expect(h.socket.state).toBe('connecting')
+  })
+})
+
+describe('redial', () => {
+  it('replaces the current connection at once, and its session with it', () => {
+    const h = attached()
+    const stale = h.desktop.seal('from before')
+    h.socket.redial()
+    expect(h.sockets).toHaveLength(2)
+    expect(h.sockets[0]?.closed).toBe(true)
+    expect(h.socket.state).toBe('connecting')
+    // The old socket's own close is not a second outage.
+    h.sockets[0]?.drop()
+    h.latest().binary(stale)
+    expect(h.sockets).toHaveLength(2)
+    expect(h.frames).toHaveLength(0)
+  })
+
+  it('cuts a wait short, and dials once', () => {
+    const h = harness()
+    h.socket.connect()
+    h.latest().drop()
+    h.socket.redial()
+    expect(h.sockets).toHaveLength(2)
+    h.latest().control({ kind: 'hello', role: 'device', peer: false })
+    h.advance(60_000)
+    expect(h.sockets).toHaveLength(2)
+  })
+
+  it('does nothing after a close, or once the relay has stopped it', () => {
+    const closed = harness()
+    closed.socket.connect()
+    closed.socket.close()
+    closed.socket.redial()
+    expect(closed.sockets).toHaveLength(1)
+
+    const cut = attached()
+    cut.latest().control({ kind: 'quota-exceeded', limit: 'frame-size' })
+    cut.socket.redial()
+    expect(cut.sockets).toHaveLength(1)
+  })
+})
+
+describe('a seat that moves', () => {
+  it('stops for good when a newer connection of its own takes the seat', () => {
+    const h = attached()
+    h.latest().control({ kind: 'replaced' })
+    h.latest().drop()
+    h.advance(60 * 60 * 1000)
+    expect(h.socket.state).toBe('blocked')
+    expect(h.sockets).toHaveLength(1)
+  })
+
+  it('starts a new session with a desktop that comes back before it was missed', () => {
+    const h = attached()
+    const greetings = h.latest().sent.length
+    h.latest().control({ kind: 'peer-joined', role: 'desktop' })
+    expect(h.socket.state).toBe('online')
+    expect(h.latest().sent).toHaveLength(greetings + 1)
+    const again = desktopReply(h.latest().sent[greetings] as Uint8Array)
+    h.latest().binary(again.greeting)
+    expect(h.socket.state).toBe('attached')
+    h.latest().binary(again.seal('hello again'))
+    expect(h.frames.map((f) => utf8Decode(f))).toEqual(['hello again'])
   })
 })

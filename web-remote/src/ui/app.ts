@@ -26,7 +26,7 @@ import { AUTO_LOCK_CHOICES, IdleLock } from '../core/idleLock'
 import type { KeyValueStore } from '../core/kv'
 import { checkNewPassphrase, generatePassphrase, passphraseStrength } from '../core/passphrase'
 import { UnlockGuard } from '../core/rateLimiter'
-import { RemoteClient } from '../core/remoteClient'
+import { NOT_CONNECTED, RemoteClient, type ClientState } from '../core/remoteClient'
 import { needsAttention, statusLabel } from '../core/status'
 import {
   createVault,
@@ -82,6 +82,59 @@ const CAPABILITY_LABELS: Array<[keyof Capabilities, string]> = [
   ['closeTerminal', 'Close terminals'],
 ]
 
+/** The badge in the bar: how the connection is doing. */
+function showLink(pill: HTMLElement, s: ClientState, live: boolean, waiting: string): void {
+  const [text, tone] =
+    s.link === 'blocked'
+      ? ['Paused', 'bad']
+      : live
+        ? ['Connected', 'ok']
+        : [s.away ? 'Computer away' : waiting, 'warn']
+  pill.textContent = text ?? ''
+  pill.className = `pill ${tone}`
+}
+
+/** What the page is waiting for, and what the person can do about it. */
+function waitingFor(s: ClientState): string {
+  if (s.away) {
+    return 'Your computer is not connected right now. Check that it is awake and online, and that Termpolis is open with Remote turned on. This page connects by itself when it is back.'
+  }
+  if (s.trouble === 'relay') {
+    return "Still trying to reach the relay. Check this device's internet connection. A VPN, a firewall or a company network can also block it."
+  }
+  if (s.trouble === 'computer') {
+    return 'The relay answers, but your computer does not. Check that it is awake. If it is, quit Termpolis there and open it again.'
+  }
+  return 'Reaching your computer through the relay. This can take a few seconds.'
+}
+
+interface TerminalRow {
+  element: HTMLElement
+  update(name: string, cwd: string, status: ClientState['agentStatus'][string] | undefined): void
+}
+
+/** One terminal in the list. */
+function terminalRow(onOpen: () => void): TerminalRow {
+  const name = h('span', { class: 'name' })
+  const sub = h('span', { class: 'sub' })
+  const badge = h('span')
+  const button = h('button', { type: 'button', class: 'item', onclick: onOpen }, h('span', { class: 'grow' }, name, sub))
+  return {
+    element: h('li', {}, button),
+    update: (title, cwd, status) => {
+      name.textContent = title
+      sub.textContent = status === undefined || status.summary === '' ? cwd : status.summary
+      if (status === undefined) {
+        badge.remove()
+        return
+      }
+      badge.className = needsAttention(status.status) ? 'pill warn' : 'pill'
+      badge.textContent = statusLabel(status.status)
+      if (badge.parentNode === null) button.appendChild(badge)
+    },
+  }
+}
+
 function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message !== '' ? error.message : fallback
 }
@@ -122,8 +175,11 @@ export class App {
       window.addEventListener(name, () => this.idle.touch(), { passive: true, capture: true })
     }
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) this.idle.check()
+      if (document.hidden) return
+      this.idle.check()
+      this.client.resume()
     })
+    window.addEventListener('online', () => this.client.resume())
     if (await vaultExists(this.store)) await this.showUnlock()
     else this.showPair()
   }
@@ -496,57 +552,61 @@ export class App {
     }
     const client = this.client
     const pill = h('span', { class: 'pill' })
-    const body = h('div')
+    const notes = h('div', { role: 'status' })
+    const list = h('ul', { class: 'list' })
+    // Rows are kept and updated, never rebuilt: a status can arrive at any moment, and a new
+    // button under the pointer or the keyboard loses the press or the focus.
+    const rows = new Map<string, TerminalRow>()
+    let noted = ''
     const refresh = (): void => {
-      client.refreshTerminals().catch(() => undefined)
+      if (client.state.stale) client.resume()
+      else void client.refreshTerminals()
     }
 
     const render = (): void => {
       const s = client.state
       const live = client.connected && !s.stale
-      pill.textContent = s.link === 'blocked' ? 'Paused' : live ? 'Connected' : 'Connecting'
-      pill.className = `pill ${s.link === 'blocked' ? 'bad' : live ? 'ok' : 'warn'}`
-      const rows: Child[] = []
-      if (s.error !== null) rows.push(h('p', { class: 'error' }, s.error))
-      if (live && !s.capabilities.read) {
-        rows.push(
-          h(
-            'p',
-            { class: 'notice' },
-            'Your computer has not let browsers see its terminals yet. You can allow it in Termpolis, Settings, Remote.',
-          ),
-        )
-      }
-      if (live && s.capabilities.read && s.terminals.length === 0) {
-        rows.push(h('p', { class: 'muted' }, 'No terminals are open on your computer.'))
-      }
+      showLink(pill, s, live, 'Connecting')
+      const lines: Array<[string, string]> = []
+      if (s.error !== null) lines.push(['error', s.error])
       if (!live) {
-        rows.push(h('p', { class: 'muted' }, 'Reaching your computer through the relay. This can take a few seconds.'))
+        if (s.link !== 'blocked') lines.push(['muted', waitingFor(s)])
+      } else if (!s.loaded) {
+        if (s.terminals.length === 0) lines.push(['muted', 'Asking your computer what is open.'])
+      } else if (!s.capabilities.read) {
+        lines.push([
+          'notice',
+          'Your computer has not let browsers see its terminals yet. You can allow it in Termpolis, Settings, Remote.',
+        ])
+      } else if (s.terminals.length === 0) {
+        lines.push(['muted', 'No terminals are open on your computer.'])
       }
-      const items = s.terminals.map((t) => {
-        const st = s.agentStatus[t.id]
-        return h(
-          'li',
-          {},
-          h(
-            'button',
-            { type: 'button', class: 'item', onclick: () => this.showTerminal(t.id) },
-            h(
-              'span',
-              { class: 'grow' },
-              h('span', { class: 'name' }, nameWithAccount(t.name, client.accountTagFor(t.id))),
-              h('span', { class: 'sub' }, st === undefined || st.summary === '' ? t.cwd : st.summary),
-            ),
-            st !== undefined && h('span', { class: needsAttention(st.status) ? 'pill warn' : 'pill' }, statusLabel(st.status)),
-          ),
-        )
+      const key = JSON.stringify(lines)
+      if (key !== noted) {
+        noted = key
+        replaceChildren(notes, ...lines.map(([kind, text]) => h('p', { class: kind }, text)))
+      }
+
+      const open = new Set(s.terminals.map((t) => t.id))
+      for (const [id, row] of rows) {
+        if (open.has(id)) continue
+        row.element.remove()
+        rows.delete(id)
+      }
+      s.terminals.forEach((t, i) => {
+        let row = rows.get(t.id)
+        if (row === undefined) {
+          row = terminalRow(() => this.showTerminal(t.id))
+          rows.set(t.id, row)
+        }
+        row.update(nameWithAccount(t.name, client.accountTagFor(t.id)), t.cwd, s.agentStatus[t.id])
+        if (list.children[i] !== row.element) list.insertBefore(row.element, list.children[i] ?? null)
       })
-      replaceChildren(body, ...rows, h('ul', { class: 'list' }, ...items))
     }
 
     const unsubscribe = client.subscribe(render)
     render()
-    refresh()
+    if (!client.state.stale) refresh()
 
     const actions = [
       pill,
@@ -566,7 +626,7 @@ export class App {
       tabs === null
         ? this.bar(desktop.label, ...actions)
         : h('div', { class: 'bar' }, h('h1', { class: 'visually-hidden' }, desktop.label), tabs, ...actions),
-      h('div', { class: 'page' }, switchError, body),
+      h('div', { class: 'page' }, switchError, notes, list),
     )
   }
 
@@ -576,29 +636,55 @@ export class App {
     const client = this.client
     const title = h('h1', {})
     const pill = h('span', { class: 'pill' })
-    const hint = h('div', { class: 'hint' })
+    const hint = h('div', { class: 'hint', role: 'status' })
     const closeSlot = h('span')
+    let usual = ''
+    let mayClose = false
+    let listed = false
 
     const update = (): void => {
       const s = client.state
       const tag = client.accountTagFor(terminalId)
-      const base = s.terminals.find((t) => t.id === terminalId)?.name ?? 'Terminal'
-      title.textContent = nameWithAccount(base, tag)
+      const known = s.terminals.find((t) => t.id === terminalId)
+      // Its name outlives it: the last output is still on screen.
+      if (known !== undefined || !listed) title.textContent = nameWithAccount(known?.name ?? 'Terminal', tag)
+      listed ||= known !== undefined
       const live = client.connected && !s.stale
-      pill.textContent = live ? 'Connected' : 'Reconnecting'
-      pill.className = `pill ${live ? 'ok' : 'warn'}`
-      hint.textContent = s.capabilities.writeToTerminal
-        ? 'Typing here goes to your computer and shows up when it answers. Paste with Ctrl+V.'
-        : 'Your computer lets this browser watch only. Turn on typing in Termpolis, Settings, Remote.'
-      replaceChildren(
-        closeSlot,
-        s.capabilities.closeTerminal &&
-          this.confirmButton('Close terminal', 'Really close it?', async () => {
-            await client.closeTerminal(terminalId)
-            await client.refreshTerminals().catch(() => undefined)
-            this.showHome()
-          }),
-      )
+      const closed = live && s.loaded && s.capabilities.read && listed && known === undefined
+      showLink(pill, s, live, 'Reconnecting')
+      const next = !live
+        ? s.link === 'blocked' && s.error !== null
+          ? s.error
+          : NOT_CONNECTED
+        : closed
+          ? 'This terminal was closed on your computer. What it last showed stays here until you go back.'
+          : s.capabilities.writeToTerminal
+            ? 'Typing here goes to your computer and shows up when it answers. Paste with Ctrl+V.'
+            : 'Your computer lets this browser watch only. Turn on typing in Termpolis, Settings, Remote.'
+      // An error put here stays until the situation changes, not until any terminal says anything.
+      if (next !== usual) {
+        usual = next
+        hint.textContent = next
+      }
+      const canClose = s.capabilities.closeTerminal && !closed
+      if (canClose !== mayClose) {
+        mayClose = canClose
+        replaceChildren(
+          closeSlot,
+          canClose &&
+            this.confirmButton(
+              'Close terminal',
+              'Really close it?',
+              async () => {
+                await client.closeTerminal(terminalId)
+                if (this.view === view) this.showHome()
+              },
+              (e) => {
+                hint.textContent = messageOf(e, 'Could not close that terminal.')
+              },
+            ),
+        )
+      }
     }
 
     const mounted = mountTerminal({
@@ -607,21 +693,25 @@ export class App {
       onError: (message) => {
         hint.textContent = message
       },
+      onSent: () => {
+        if (hint.textContent !== usual) hint.textContent = usual
+      },
     })
     const unsubscribe = client.subscribe(update)
+    const view: View = {
+      dispose: () => {
+        unsubscribe()
+        mounted.dispose()
+        client.unwatch().catch(() => undefined)
+      },
+    }
     update()
     client.watch(terminalId).catch((e: unknown) => {
       hint.textContent = messageOf(e, 'Could not open that terminal.')
     })
 
     this.show(
-      {
-        dispose: () => {
-          unsubscribe()
-          mounted.dispose()
-          client.unwatch().catch(() => undefined)
-        },
-      },
+      view,
       h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => this.showHome() }, 'Back'), title, pill, closeSlot),
       mounted.element,
       hint,
@@ -629,15 +719,28 @@ export class App {
   }
 
   /** A button that asks once more before doing something it cannot undo. */
-  private confirmButton(label: string, sure: string, action: () => Promise<void>): HTMLElement {
+  private confirmButton(
+    label: string,
+    sure: string,
+    action: () => Promise<void>,
+    onError: (error: unknown) => void,
+  ): HTMLElement {
     const slot = h('span')
     const ask = (): void => {
       replaceChildren(slot, h('button', { type: 'button', class: 'danger', onclick: arm }, label))
     }
     const arm = (): void => {
+      const go = (): void => {
+        yes.disabled = true
+        action().catch((e: unknown) => {
+          ask()
+          onError(e)
+        })
+      }
+      const yes = h('button', { type: 'button', class: 'danger', onclick: go }, sure)
       replaceChildren(
         slot,
-        h('button', { type: 'button', class: 'danger', onclick: () => void action().catch(() => undefined) }, sure),
+        yes,
         h('button', { type: 'button', onclick: ask }, 'Cancel'),
       )
     }
@@ -972,6 +1075,8 @@ export class App {
                   this.client.connect(nextDesktop)
                   this.showHome()
                 }
+              }, (e) => {
+                message.textContent = messageOf(e, 'That did not work.')
               }),
             ),
             h('p', { class: 'muted small' }, 'Forgetting tells your computer to remove this browser, and deletes its keys from here.'),

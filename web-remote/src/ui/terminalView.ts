@@ -17,6 +17,8 @@ export interface TerminalViewDeps {
   client: RemoteClient
   terminalId: string
   onError(message: string): void
+  /** Something typed reached the computer. */
+  onSent(): void
 }
 
 export interface MountedTerminal {
@@ -46,7 +48,7 @@ export function mountTerminal(deps: TerminalViewDeps): MountedTerminal {
 
   const batcher = new KeyBatcher({
     send: (text) => {
-      client.write(terminalId, text).catch((e: unknown) => {
+      client.write(terminalId, text).then(deps.onSent, (e: unknown) => {
         deps.onError(e instanceof Error ? e.message : 'Could not send that to the terminal.')
       })
     },

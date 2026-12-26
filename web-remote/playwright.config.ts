@@ -10,7 +10,8 @@ export default defineConfig({
   testDir: './e2e',
   timeout: 120_000,
   retries: 0,
-  workers: 1,
+  // One per spec file; each has its own server.
+  workers: 2,
   reporter: [['list']],
   use: { browserName: 'chromium', trace: 'retain-on-failure' },
 })
