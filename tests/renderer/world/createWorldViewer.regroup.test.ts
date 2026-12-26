@@ -36,6 +36,9 @@ function fakeRenderer(host: HTMLElement) {
   return { r, aim: (h: RenderPick | null): void => { hit = h } }
 }
 
+/** Every viewer setup made: one left running keeps a timer that fires after the file is over. */
+const running: { dispose(): void }[] = []
+
 /** rich() with files: b1 holds a, b, c; b2 holds d, e, g; b3 holds f. */
 const before = (): WorldDoc => {
   const d = rich()
@@ -69,6 +72,7 @@ function setup(doc: WorldDoc) {
   const cards: (string | null)[] = []
   const sels: (WorldSelection | null)[] = []
   const viewer = createWorldViewer(host, { reducedMotion: false, renderCard: (html) => { cards.push(html) } })
+  running.push(viewer)
   viewer.on('select', (s) => { sels.push(s) })
   viewer.load(doc)
   if (!fake) throw new Error('renderer not created')
@@ -88,6 +92,7 @@ const moving = (r: ReturnType<typeof fakeRenderer>['r']) => [r.overview, r.frame
 
 beforeEach(() => { createThreeRenderer.mockReset() })
 afterEach(() => {
+  for (const v of running.splice(0)) v.dispose()
   forgetWebGL()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()

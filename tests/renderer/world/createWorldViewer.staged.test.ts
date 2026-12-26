@@ -65,6 +65,9 @@ const regrouped = (from: WorldDoc): WorldDoc => {
   return d
 }
 
+/** Every viewer a test made: one left running keeps a timer that fires after the file is over. */
+const made: { dispose(): void }[] = []
+
 /** A viewer asked for `doc`, its first world: still being built (`open` says it is ready). */
 function opening(doc: WorldDoc) {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ getExtension: () => null } as never)
@@ -74,6 +77,7 @@ function opening(doc: WorldDoc) {
   document.body.appendChild(host)
   const cards: (string | null)[] = []
   const viewer = createWorldViewer(host, { reducedMotion: false, renderCard: (html) => { cards.push(html) } })
+  made.push(viewer)
   viewer.load(doc)
   if (!fake) throw new Error('renderer not created')
   const f = fake as ReturnType<typeof fakeRenderer>
@@ -95,6 +99,7 @@ const moving = (r: ReturnType<typeof fakeRenderer>['r']) => [r.overview, r.frame
 
 beforeEach(() => { createThreeRenderer.mockReset() })
 afterEach(() => {
+  for (const v of made.splice(0)) v.dispose()
   forgetWebGL()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()

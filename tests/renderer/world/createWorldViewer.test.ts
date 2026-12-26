@@ -19,6 +19,9 @@ import { PALETTES, THEMES } from '../../../src/renderer/src/world/engine/themes'
 const { createThreeRenderer } = vi.hoisted(() => ({ createThreeRenderer: vi.fn() }))
 vi.mock('../../../src/renderer/src/world/engine/threeRenderer', () => ({ createThreeRenderer }))
 
+/** Every viewer setup made: one left running keeps a timer that fires after the file is over. */
+const running: { dispose(): void }[] = []
+
 type Card = string | null
 
 function setup(opts: { reducedMotion?: boolean; doc?: WorldDoc; quality?: WorldQuality } = {}) {
@@ -34,6 +37,7 @@ function setup(opts: { reducedMotion?: boolean; doc?: WorldDoc; quality?: WorldQ
     renderCard: (html, fromClick) => { cards.push(html); fromClicks.push(fromClick === true) },
     onTourStop: (s) => { stops.push(s) },
   })
+  running.push(viewer)
   viewer.on('select', (s) => { sels.push(s) })
   viewer.load(opts.doc ?? rich())
   const item = (kind: string, id: string): HTMLElement => {
@@ -52,6 +56,7 @@ beforeEach(() => {
   createThreeRenderer.mockReset()
 })
 afterEach(() => {
+  for (const v of running.splice(0)) v.dispose()
   forgetWebGL() // a context found by one test is not trusted by the next
   forgetHardwareWebgl()
   resetWebglBudget()

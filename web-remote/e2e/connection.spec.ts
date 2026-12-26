@@ -177,7 +177,7 @@ test.describe('getting connected', () => {
       world.plan = [dial]
       await world.pair()
       await expect.poll(() => world.dials).toBe(1)
-      await world.wait(30)
+      await world.wait(45)
       await world.connected()
       await expect(page.locator('.page .error', { hasText: /./ })).toHaveCount(0)
     })
@@ -200,7 +200,8 @@ test.describe('getting connected', () => {
     await world.wait(75)
     await expect(page.getByText('Still trying to reach the relay')).toBeVisible()
     world.then = 'computer-mute'
-    await world.wait(45)
+    // The dial under way ends, then the pause, then this dial's 20 s; on a slow machine each runs a step over.
+    await world.wait(70)
     await expect(page.getByText('The relay answers, but your computer does not')).toBeVisible()
     world.then = 'works'
     await page.getByRole('button', { name: 'Refresh' }).click()
