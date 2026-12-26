@@ -17,8 +17,9 @@ import { encryptKeyFiles, retireRemoteKeyFiles, unencryptedKeyFiles } from './re
 import { keyStorageBackend, keyStorageMode } from './secureKeyStore'
 import { DEFAULT_REMOTE_SETTINGS, loadRemoteSettings, saveRemoteSettings } from './remoteSettings'
 import { createOutputPump, type OutputPump } from './remoteOutputPump'
-import { createStatusPump, type StatusPump, type TerminalSnapshot } from './remoteStatusPump'
+import { createStatusPump, type StatusPump } from './remoteStatusPump'
 import { detectAgentStatus } from '../shared/agentStatusDetector'
+import { viewOfReplay, type ReplayRead } from '../shared/terminalScreen'
 // The renderer's own type, as linkedHost.ts reads it: both panes show these facts.
 import type { KeyStorageView } from '../renderer/src/types'
 
@@ -43,6 +44,9 @@ export interface LinkedInit {
  *  The supervisor functions arrive as deps rather than as imports so this module
  *  is unit-testable with no Electron and no forked child: `index.ts` binds them
  *  to the real supervisor once, at wiring time. */
+/** What main holds for one terminal, with its name: what the status under it on a phone is read from. */
+export type RecentOutput = ReplayRead & { name: string }
+
 export interface RemoteHostDeps {
   userDataDir: string
   mcpPort: number
@@ -62,10 +66,10 @@ export interface RemoteHostDeps {
    *  start watching a terminal that was sized long ago, and a resize message it
    *  was not running to hear would leave it emulating the wrong grid forever. */
   terminalSize(terminalId: string): TerminalSize | null
-  /** The whole rolling window plus the terminal's name, for status detection.
+  /** The whole rolling window, or the screen main keeps, plus the terminal's name, for status detection.
    *  Separate from `readOutput` because that one is an incremental read that
    *  advances an offset, and the detector needs the window every time. */
-  readRecent(terminalId: string): TerminalSnapshot | null
+  readRecent(terminalId: string): RecentOutput | null
   /** `init` is a FACTORY, and the supervisor asks it again on every crash
    *  respawn. Params captured at launch would bring a bridge back an hour later
    *  with the devices, links and switches of an hour ago. */
@@ -516,8 +520,15 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
 
   function newStatusPump(): StatusPump {
     return createStatusPump({
-      read: (terminalId) => deps.readRecent(terminalId),
-      detect: detectAgentStatus,
+      // The rows as they look on the screen. A full-screen agent places its rows with cursor moves, so
+      // its raw output is one endless line that starts with whatever is at the top: the person's last prompt.
+      read: (terminalId) => {
+        const recent = deps.readRecent(terminalId)
+        if (recent === null) return null
+        const { lines, title } = viewOfReplay({ ...deps.terminalSize(terminalId), ...recent })
+        return { output: lines.join('\n'), name: recent.name, title }
+      },
+      detect: (output, name, previous, title) => detectAgentStatus(output, name, previous, { screen: true, title }),
       send: (terminalId, result) =>
         deps.sendToBridge({
           kind: 'terminalStatus',

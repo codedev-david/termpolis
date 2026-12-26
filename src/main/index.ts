@@ -6549,10 +6549,16 @@ async function semanticPoolOptions(
           sendEvent: (event) => { try { mainWindow?.webContents.send('remote:event', event) } catch { /* window gone */ } },
           readOutput: (terminalId, fromOffset) => readOutputFrom(terminalOutputBuffers, terminalId, fromOffset),
           terminalSize: (terminalId) => getTerminalSize(terminalId),
-          readRecent: (terminalId) =>
-            terminalOutputBuffers.has(terminalId)
-              ? { output: readOutput(terminalOutputBuffers, terminalId), name: terminalDisplayName(terminalId) }
-              : null,
+          readRecent: (terminalId) => {
+            if (!terminalOutputBuffers.has(terminalId)) return null
+            const screen = liveScreen(terminalOutputBuffers, terminalId)
+            return {
+              output: readOutput(terminalOutputBuffers, terminalId),
+              name: terminalDisplayName(terminalId),
+              ...replayContext(terminalId, 0),
+              ...(screen ? { screen } : {}),
+            }
+          },
           createTransport: realBridgeTransport,
           // Asked at every bridge start and crash respawn: answered from memory, synchronously.
           linkedInit: () => linkedInitForRemote(),

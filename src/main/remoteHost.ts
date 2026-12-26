@@ -3,6 +3,7 @@ import {
   createRemoteHost,
   type LinkedBridgePort,
   type LinkedInit,
+  type RecentOutput,
   type RemoteEvent,
   type RemoteHost,
   type RemoteStatusView,
@@ -30,7 +31,6 @@ import {
 } from './remoteBridge/protocol'
 import { sanitizeDeviceLabel } from './remoteBridge/deviceLabel'
 import { isSecureRelayUrl } from './remoteBridge/relayUrl'
-import type { TerminalSnapshot } from './remoteStatusPump'
 import { keyStorageMode } from './secureKeyStore'
 import { ok, err } from './ipcResult'
 import { onBeforeResize } from './ptyResizeFlush'
@@ -52,7 +52,7 @@ export interface RemoteHostBinding {
   sendStatus(status: RemoteStatusView): void
   sendEvent(event: RemoteEvent): void
   readOutput(terminalId: string, fromOffset: number): OutputSlice
-  readRecent(terminalId: string): TerminalSnapshot | null
+  readRecent(terminalId: string): RecentOutput | null
   /** The geometry the terminal is actually running at, or null once it has
    *  closed. It rides along with every slice because the bridge emulates those
    *  bytes, and a redraw meant for one grid replayed into another lands on the

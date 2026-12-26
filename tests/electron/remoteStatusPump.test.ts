@@ -335,7 +335,7 @@ describe('remote status pump', () => {
     const sent: { terminalId: string; status: AgentStatus; summary: string }[] = []
     const pump = createStatusPump({
       read: () => ({ output: 'Do you want to proceed?\n1. Yes\n2. No', name: 'claude' }),
-      detect: detectAgentStatus,
+      detect: (output, name, previous) => detectAgentStatus(output, name, previous),
       send: (terminalId, result) =>
         sent.push({ terminalId, status: result.status, summary: result.summary }),
       setTimer: timers.setTimer,

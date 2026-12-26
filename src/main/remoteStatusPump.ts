@@ -34,6 +34,8 @@ const DEFAULT_INTERVAL_MS = 1000
 export interface TerminalSnapshot {
   output: string
   name: string
+  /** The window title, when `output` is a rendered screen. */
+  title?: string
 }
 
 export interface StatusPumpDeps {
@@ -41,7 +43,7 @@ export interface StatusPumpDeps {
   read(terminalId: string): TerminalSnapshot | null
   /** Injected so a test can drive the pump without the real rule set, and so the
    *  detector stays a pure function this file does not own. */
-  detect(output: string, name: string, previous: AgentStatus): AgentStatusResult
+  detect(output: string, name: string, previous: AgentStatus, title?: string): AgentStatusResult
   send(terminalId: string, result: AgentStatusResult): void
   setTimer(fn: () => void, ms: number): unknown
   clearTimer(handle: unknown): void
@@ -98,7 +100,7 @@ export function createStatusPump(deps: StatusPumpDeps): StatusPump {
     if (!snapshot) return
 
     const previous = last.get(terminalId)
-    const result = deps.detect(snapshot.output, snapshot.name, previous?.status ?? 'starting')
+    const result = deps.detect(snapshot.output, snapshot.name, previous?.status ?? 'starting', snapshot.title)
     if (!force && previous && previous.status === result.status && previous.summary === result.summary) {
       return
     }

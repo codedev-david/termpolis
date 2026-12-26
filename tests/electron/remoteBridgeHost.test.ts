@@ -664,6 +664,25 @@ describe('remote bridge host', () => {
     expect(harness.started).toHaveLength(1)
   })
 
+  it('reads what an agent is doing off its screen, never off the prompt a full-screen one pins to the top', () => {
+    // A full-screen Claude Code places its rows with cursor moves, so its raw output is one endless "line" that
+    // starts with the person's last prompt: that prompt was the label over the terminals in the browser's list.
+    saveRemoteSettings(dir, { enabled: true })
+    harness.setSize({ cols: 100, rows: 30 })
+    harness.host.start()
+    const row = (n: number, text: string): string => `\x1b[${n};1H${text}\x1b[K`
+    const rule = '─'.repeat(100)
+    harness.write(
+      't1',
+      '\x1b[?1049h\x1b[2J' + row(1, '❯ If you create an ADO ticket with the a…') + row(3, '● I will allow it to run, then log in to check it.')
+        + row(24, rule) + row(25, '❯ ') + row(26, rule) + row(27, '  ⏵⏵ bypass permissions on') + '\x1b]0;✳ ADO ticket\x07',
+    )
+    harness.fromBridge({ kind: 'subscriptionsChanged', terminalIds: ['t1'] })
+    expect(harness.posted.filter((m) => m.kind === 'terminalStatus')).toEqual([
+      { kind: 'terminalStatus', terminalId: 't1', status: 'idle', summary: 'Waiting at prompt' },
+    ])
+  })
+
   it('sends pairing, capability and relay changes down to the bridge', () => {
     saveRemoteSettings(dir, { enabled: true })
     harness.host.start()
