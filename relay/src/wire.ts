@@ -30,6 +30,8 @@ export type ControlFrame =
   | { kind: 'hello'; role: Role; peer: boolean }
   | { kind: 'peer-joined'; role: Role }
   | { kind: 'peer-gone'; role: Role }
+  /** To a device whose seat a newer connection of its own has just taken. */
+  | { kind: 'replaced' }
   | { kind: 'quota-exceeded'; limit: QuotaLimit }
 
 export function encode(frame: ControlFrame): string {

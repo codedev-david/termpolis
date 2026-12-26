@@ -60,9 +60,23 @@ export class PairingRoom {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const role = new URL(request.url).searchParams.get('role')
+    const asked = new URL(request.url).searchParams
+    const role = asked.get('role')
     if (!isRole(role)) return new Response('bad role', { status: 400 })
-    if (this.socketFor(role)) return new Response('role already connected', { status: 409 })
+    const seated = this.socketFor(role)
+    if (seated) {
+      // First come, first served, except for a device that asks for its own seat back (`take=1`,
+      // the browser page). A laptop that slept, or changed networks, leaves a socket that looks
+      // open here until the idle alarm finds it, and a 409 kept that laptop out for as long. The
+      // room's name is a secret of the pair, and one who knows it could already sit down first.
+      // The desktop's seat is never given away, and a client that does not ask is still refused.
+      if (role !== 'device' || asked.get('take') !== '1') {
+        return new Response('role already connected', { status: 409 })
+      }
+      seated.send(encode({ kind: 'replaced' }))
+      seated.close(1000, 'replaced')
+      this.drop(seated)
+    }
 
     const pair = new WebSocketPair()
     const client = pair[0]

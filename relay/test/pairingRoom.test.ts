@@ -70,6 +70,36 @@ describe('pairing room', () => {
     expect((await upgrade(id, 'desktop')).status).toBe(409)
   })
 
+  it('gives the device seat to a newer connection that asks for it, and tells both ends', async () => {
+    const id = room('f')
+    const desktop = await connect(id, 'desktop')
+    const heard: string[] = []
+    desktop.addEventListener('message', (e) => {
+      heard.push(typeof e.data === 'string' ? JSON.parse(e.data).kind : 'frame')
+    })
+    const old = await connect(id, 'device')
+    const oldHeard: string[] = []
+    old.addEventListener('message', (e) => oldHeard.push(JSON.parse(e.data as string).kind))
+    const closed = new Promise((resolve) => old.addEventListener('close', resolve))
+
+    const newer = await connect(id, 'device&take=1')
+    expect(JSON.parse(await nextText(newer))).toEqual({ kind: 'hello', role: 'device', peer: true })
+    await closed
+    expect(oldHeard).toEqual(['hello', 'replaced'])
+
+    // Frames flow from the newer one, and the old one's teardown takes nothing with it.
+    newer.send(new Uint8Array([1, 2, 3]))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(heard).toEqual(['hello', 'peer-joined', 'peer-gone', 'peer-joined', 'frame'])
+    expect((await upgrade(id, 'device')).status).toBe(409)
+  })
+
+  it('never gives away the desktop seat', async () => {
+    const id = room('9')
+    await connect(id, 'desktop')
+    expect((await upgrade(id, 'desktop&take=1')).status).toBe(409)
+  })
+
   it('refuses an unknown role', async () => {
     for (const role of ['admin', '', 'DESKTOP', 'desktop2']) {
       expect((await upgrade(room('e'), role)).status, role).toBe(400)
