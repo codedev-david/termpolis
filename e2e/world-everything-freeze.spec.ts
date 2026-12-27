@@ -439,6 +439,9 @@ const ACTIONS: Record<string, () => Promise<void>> = {
     await byId('world-bookmark-go').first().click()
     if (!(await byId('world-bookmark-remove').first().isVisible())) await byId('world-bookmarks').click()
     await byId('world-bookmark-remove').first().click()
+    // Shut as a person would: in a narrow pane the list covers Export, which the next action may want.
+    await page.keyboard.press('Escape')
+    await expect(byId('world-bookmarks-menu')).toHaveCount(0)
   },
   'map: reset the view': async () => { await (await toolbarControl(page, 'world-reset')).click() },
   'map: lay it out again': async () => {
@@ -569,7 +572,7 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   },
 }
 
-const short = (e: unknown): string => String((e as Error).message ?? e).replace(/\u001b\[[0-9;]*m/g, '').split('\n').filter((l) => l.trim()).slice(0, 6).join(' | ').slice(0, 500)
+const short = (e: unknown): string => String((e as Error).message ?? e).replace(/\u001b\[[0-9;]*m/g, '').split('\n').filter((l) => l.trim()).slice(0, 14).join(' | ').slice(0, 1_200)
 
 async function picture(of: string): Promise<void> {
   const body = await page.screenshot({ timeout: 15_000 }).catch(() => undefined)
