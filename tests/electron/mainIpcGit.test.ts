@@ -1251,9 +1251,9 @@ describe('Commit Shield hooks — foreign hooks', () => {
 
     expect(r.success).toBe(true)
     expect(r.data.written).toEqual(['pre-push']) // pre-commit skipped, not clobbered
-    const written = H.fs.writeFileSync.mock.calls.map((c) => H.norm(c[0]))
-    expect(written).not.toContain(H.norm(PRE_COMMIT))
-    expect(written).toContain(H.norm(PRE_PUSH))
+    // What stands there after it: the write itself goes to a file beside it first.
+    expect(H.files.get(H.norm(PRE_COMMIT))).toBe(HUSKY_HOOK)
+    expect(H.files.get(H.norm(PRE_PUSH))).toBeTruthy()
   })
 
   it('surfaces a hook-write failure as an error envelope instead of throwing at the IPC layer', async () => {
