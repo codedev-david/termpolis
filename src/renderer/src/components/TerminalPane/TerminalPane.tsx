@@ -222,6 +222,7 @@ interface ReplayReply {
   skip?: number
   cols?: number
   rows?: number
+  sizes?: Array<{ end: number; cols: number; rows: number }>
 }
 
 /** A geometry xterm can actually be resized to: whole, positive cell counts. */
@@ -2161,6 +2162,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     //  2. The pty's size. The bytes were drawn for it; parsed at any other width they wrap
     //     differently, and below ConPTY build 21376 (Windows 10) xterm never reflows them back,
     //     so every replayed line wider than xterm's default 80 columns stayed broken in two.
+    //     A terminal that was resized drew them at several sizes, and each part is parsed at its own:
+    //     a shell draws its prompt again after a resize by going up the rows it had, and at the wrong
+    //     width that is a row too many, each time, wiping what was said above it.
     //  3. Output that raced the reply. A chunk main sent before serving the request is in the
     //     reply AND arrives live — first, ahead of the older replay. Main tags every chunk with
     //     where it ends in the stream: what the reply covers is dropped, and the replay is laid
@@ -2179,8 +2183,10 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       const early = earlyLive.splice(0)
       if (disposed || !reply) { releaseSizeHold(); return }
       const skip = typeof reply.skip === 'number' && reply.skip > 0 ? reply.skip : 0
-      let replay = (reply.preamble ?? '') + (reply.output ?? '').slice(skip)
-      if (!replay) { releaseSizeHold(); return } // nothing to replay: whatever arrived early already stands, in order
+      const output = reply.output ?? ''
+      let before = reply.preamble ?? ''
+      let after = ''
+      if (!before && !output.slice(skip)) { releaseSizeHold(); return } // nothing to replay: whatever arrived early already stands, in order
       if (early.length > 0) {
         const covered = reply.nextOffset
         const uncovered = early.filter((c) => c.end === undefined || covered === undefined || c.end > covered)
@@ -2195,24 +2201,38 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           const start = c.end - c.data.length
           return start < covered ? c.data.slice(covered - start) : c.data
         }
-        replay = '\x1bc' + replay + uncovered.map(tail).join('')
+        before = '\x1bc' + before
+        after = uncovered.map(tail).join('')
       }
+      const parts: Array<{ cols?: number; rows?: number; data: string }> = []
+      let from = skip
+      for (const { end, cols, rows } of reply.sizes ?? []) {
+        if (!isCellCount(cols) || !isCellCount(rows) || !(end > from && end <= output.length)) continue
+        parts.push({ cols, rows, data: output.slice(from, end) })
+        from = end
+      }
+      parts.push({ cols: reply.cols, rows: reply.rows, data: output.slice(from) + after })
+      parts[0].data = before + parts[0].data
       // A resize that throws must not cost the replay: drawn at the wrong width beats a blank
       // pane, so carry on at the current size, without a hold.
-      const atPtySize = isCellCount(reply.cols) && isCellCount(reply.rows)
-        && (reply.cols !== term.cols || reply.rows !== term.rows)
-        && tryResize(term, reply.cols, reply.rows)
-      if (atPtySize) {
+      const toSizeOf = ({ cols, rows }: { cols?: number; rows?: number }): boolean =>
+        isCellCount(cols) && isCellCount(rows) && (cols !== term.cols || rows !== term.rows) && tryResize(term, cols, rows)
+      if (toSizeOf(parts[0]) || parts.length > 1) {
         // Hold every fit until xterm has parsed the replay at that size, then fit to the pane
         // (which tells the pty, if the pane is a different size). The timer only bounds a parse
         // that never reports back.
         sizeHold.active = true
         clearTimeout(sizeHoldTimer) // the mount's own bound must not cut this parse short
         sizeHoldTimer = setTimeout(releaseSizeHold, REPLAY_PARSE_GRACE_MS)
-        writeHistory(term, historyParses, replay, releaseSizeHold)
+        // All queued now, so live output stays behind them; xterm runs each callback before it goes on to the next part.
+        // Once the hold is over (the timer), the pane has its own size and keeps it.
+        parts.forEach((part, i) => {
+          const next = parts[i + 1]
+          writeHistory(term, historyParses, part.data, next ? () => { if (sizeHold.active) toSizeOf(next) } : releaseSizeHold)
+        })
         return
       }
-      writeHistory(term, historyParses, replay)
+      writeHistory(term, historyParses, parts[0].data)
       releaseSizeHold() // the fit waits for the replay's parse (resizeInStreamOrder), so it runs in stream order
     }
     // The mount's hold is bounded too, in case the reply never comes.

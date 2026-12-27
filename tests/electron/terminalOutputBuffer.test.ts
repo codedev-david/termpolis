@@ -7,6 +7,8 @@ import {
   readOutputTail,
   clearOutput,
   replayPreamble,
+  noteResize,
+  drawnSizes,
   MAX_TERMINAL_BUFFER_CHARS,
   REPLAY_SKIP_LIMIT,
   type OutputBuffers,
@@ -488,6 +490,58 @@ const buffered = (stream: string, cap: number, chunk = stream.length): OutputBuf
   for (let i = 0; i < stream.length; i += chunk) appendOutput(buffers, 't', stream.slice(i, i + chunk), cap)
   return buffers
 }
+
+describe('drawnSizes — the sizes the kept output was drawn at', () => {
+  const A = { cols: 80, rows: 24 }
+  const B = { cols: 100, rows: 30 }
+  const C = { cols: 60, rows: 20 }
+
+  it('is empty while the terminal has had one size, or has no window', () => {
+    const buffers = buffered('abc', 10)
+    noteResize(buffers, 't', A, A)
+    noteResize(buffers, 't', null, A)
+    noteResize(buffers, 't', A, null)
+    noteResize(buffers, 'nope', A, B)
+    expect(drawnSizes(buffers, 't')).toEqual([])
+    expect(drawnSizes(buffers, 'nope')).toEqual([])
+  })
+
+  it('says how far into the window each earlier size reaches', () => {
+    const buffers = buffered('abc', 100)
+    noteResize(buffers, 't', A, B)
+    appendOutput(buffers, 't', 'defg', 100)
+    noteResize(buffers, 't', B, C)
+    appendOutput(buffers, 't', 'h', 100)
+    expect(drawnSizes(buffers, 't')).toEqual([{ end: 3, ...A }, { end: 7, ...B }])
+  })
+
+  it('leaves out a size nothing was drawn at', () => {
+    const buffers = buffered('abc', 100)
+    noteResize(buffers, 't', A, B)
+    noteResize(buffers, 't', B, C)
+    expect(drawnSizes(buffers, 't')).toEqual([{ end: 3, ...A }])
+  })
+
+  it('counts from the window as it slides, and forgets a size whose output has left it', () => {
+    const buffers = buffered('abcdef', 10)
+    noteResize(buffers, 't', A, B)
+    appendOutput(buffers, 't', 'ghijkl', 10)
+    noteResize(buffers, 't', B, C)
+    expect(drawnSizes(buffers, 't')).toEqual([{ end: 4, ...A }, { end: 10, ...B }])
+    appendOutput(buffers, 't', 'mnop', 10)
+    expect(drawnSizes(buffers, 't')).toEqual([{ end: 6, ...B }])
+    expect(buffers.get('t')!.sizes).toHaveLength(1)
+  })
+
+  it('forgets them all with a clear', () => {
+    const buffers = buffered('abc', 10)
+    noteResize(buffers, 't', A, B)
+    clearOutput(buffers, 't')
+    expect(drawnSizes(buffers, 't')).toEqual([])
+    appendOutput(buffers, 't', 'x', 10)
+    expect(drawnSizes(buffers, 't')).toEqual([])
+  })
+})
 
 describe('replayPreamble — modes the evicted output left set', () => {
   it('is null for a terminal with no window', () => {

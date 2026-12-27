@@ -662,6 +662,21 @@ describe('terminal output buffering (terminal:create onData -> terminal:read-buf
     expect(mockGetTerminalSize).toHaveBeenCalledWith(id)
   })
 
+  it('tells the replay which part of the window was drawn at an earlier size, and a poller nothing of it', async () => {
+    const id = 'buf-sizes'
+    let size = { cols: 120, rows: 30 }
+    mockGetTerminalSize.mockImplementation(() => size)
+    const onData = await spawnWithPump(id)
+    onData('abc')
+    // The terminal lets go of what it still held, drawn at the old size, inside the resize.
+    mockResizeTerminal.mockImplementationOnce((_id: string, cols: number, rows: number) => { onData('de'); size = { cols, rows } })
+    fire('terminal:resize', { id, cols: 90, rows: 20 })
+    onData('fgh')
+    const { data } = await invoke('terminal:read-buffer', { terminalId: id })
+    expect(data).toMatchObject({ output: 'abcdefgh', cols: 90, rows: 20, sizes: [{ end: 5, cols: 120, rows: 30 }] })
+    expect((await invoke('terminal:read-buffer', { terminalId: id, fromOffset: 6 })).data.sizes).toBeUndefined()
+  })
+
   it('tells the replay how much of the window finishes a sequence the eviction cut in half', async () => {
     const id = 'buf-skip'
     const onData = await spawnWithPump(id)

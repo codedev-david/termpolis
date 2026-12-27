@@ -5059,6 +5059,66 @@ describe('TerminalPane', () => {
       expect(rows(screen)[0]).toBe(line)
     })
 
+    /** bash's prompt, drawn on two rows, and what it sends to draw it again after each change of width. */
+    const PROMPT = 'runner:termpolis-world-everything-folder runner$ '
+    const drawn = (cols: number): string => `${PROMPT.slice(0, cols)}${PROMPT[cols]}\r${PROMPT.slice(cols)}`
+    const redrawn = (cols: number): string => `\r${E}[K${E}[A${drawn(cols)}`
+
+    it('parses each part of the replay at the size it was drawn for, so a prompt drawn again after each resize wipes nothing above it', async () => {
+      const screen = realScreen()
+      const said = 'one\r\ntwo\r\nthree\r\nfour\r\n'
+      const parts: Array<[number, string]> = [[44, said + drawn(44)], [40, redrawn(40)], [44, redrawn(44)], [40, redrawn(40)], [44, redrawn(44)]]
+      let output = ''
+      const sizes: Array<{ end: number; cols: number; rows: number }> = []
+      for (const [cols, data] of parts) { output += data; sizes.push({ end: output.length, cols, rows: 24 }) }
+      sizes.pop() // the last part's size is the terminal's own
+      mockReadTerminalBuffer.mockResolvedValueOnce({
+        success: true,
+        data: { output, sizes, cols: 44, rows: 24, nextOffset: output.length, missed: 0, length: output.length },
+      } as never)
+      render(<TerminalPane {...defaultProps} />)
+      await act(async () => {})
+      await settle(screen)
+      expect(rows(screen)).toEqual(['one', 'two', 'three', 'four', PROMPT.slice(0, 44), PROMPT.slice(44)])
+      expect(screen.cols).toBe(44)
+    })
+
+    it('keeps output that arrives during such a replay behind all of it, and leaves out sizes it cannot use', async () => {
+      const screen = realScreen()
+      const release = deferredReplay()
+      render(<TerminalPane {...defaultProps} />)
+      await release({
+        output: '49hAAABBBCCC',
+        skip: 3,
+        sizes: [{ end: 2, cols: 50, rows: 10 }, { end: 6, cols: 60, rows: 10 }, { end: 9, cols: 0, rows: 10 }, { end: 99, cols: 70, rows: 10 }],
+        cols: 90, rows: 24, nextOffset: 12, missed: 0, length: 12,
+      })
+      mocks.mockTerminal.write('DDD')
+      await settle(screen)
+      expect(rows(screen)).toEqual(['AAABBBCCCDDD'])
+      expect(mocks.mockTerminal.resize.mock.calls).toEqual([[60, 10], [90, 24]])
+    })
+
+    it('leaves the pane at its own size when the hold ran out before such a replay was parsed', async () => {
+      vi.useFakeTimers()
+      try {
+        const parsed: Array<() => void> = []
+        mocks.mockTerminal.write.mockImplementation((_data: string, cb?: () => void) => { if (cb) parsed.push(cb) })
+        mockReadTerminalBuffer.mockResolvedValueOnce({
+          success: true,
+          data: { output: 'AAABBB', sizes: [{ end: 3, cols: 60, rows: 10 }], cols: 90, rows: 24, nextOffset: 6, missed: 0, length: 6 },
+        } as never)
+        render(<TerminalPane {...defaultProps} />)
+        await act(async () => {})
+        act(() => { vi.advanceTimersByTime(10_000) })
+        mocks.mockTerminal.resize.mockClear()
+        act(() => { for (const cb of parsed) cb() })
+        expect(mocks.mockTerminal.resize).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('holds every fit while the replay parses at the pty size, then fits to the pane once it has', async () => {
       let parsed: (() => void) | undefined
       mocks.mockTerminal.write.mockImplementation((_data: string, cb?: () => void) => { if (cb) parsed = cb })

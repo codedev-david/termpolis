@@ -153,7 +153,7 @@ import {
   readOutputFrom,
   readOutputTail,
   clearOutput,
-  replayPreamble,
+  replayPreamble, noteResize, drawnSizes,
   liveScreen,
   lumopolisReady,
   reportedFamilies,
@@ -161,7 +161,7 @@ import {
   takeRestarted,
   unwatchScreen,
   watchScreen,
-  type OutputBuffers,
+  type OutputBuffers, type DrawnSize,
 } from './terminalOutputBuffer'
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
 import { proofView } from './agentProof'
@@ -1762,7 +1762,9 @@ ipcMain.on(TERMINAL_ANSWERS_IPC.appMouse, (_e, allow: unknown) => {
 })
 
 ipcMain.on('terminal:resize', timedIpc('terminal:resize', (_, { id, cols, rows }) => {
-  resizeTerminal(id, cols, rows)
+  const before = getTerminalSize(id)
+  resizeTerminal(id, cols, rows) // what it still held, drawn at the old size, joins the window in here
+  noteResize(terminalOutputBuffers, id, before, getTerminalSize(id))
   // A screen kept for an agent's terminal is drawn again at the new size; the CLI's repaint fills it in.
   resizeScreen(terminalOutputBuffers, id, getTerminalSize(id))
 }))
@@ -4594,15 +4596,18 @@ ipcMain.handle('terminal:read-buffer', async (_, { terminalId, fromOffset }) => 
 // bracketed paste an agent turns on once at startup — how much of the window finishes a
 // sequence the eviction cut in half, and the geometry the bytes were drawn for (parsed at any
 // other width they wrap differently, and on Windows 10 xterm never reflows them back). Only a
-// read from the window's start is a replay; empty parts are left out. The geometry comes with a
+// read from the window's start is a replay; empty parts are left out. Output drawn before a resize
+// says so too (`sizes`): the pane parses each part at the size it was drawn for. The geometry comes with a
 // poller's read too: the swarm bridge reads on from its own offset, and on Linux and macOS
 // nothing in the output says a worker's terminal was made smaller (only ConPTY reports a resize).
-function replayContext(terminalId: string, fromOffset: number): { preamble?: string; skip?: number; cols?: number; rows?: number } {
+function replayContext(terminalId: string, fromOffset: number): { preamble?: string; skip?: number; cols?: number; rows?: number; sizes?: DrawnSize[] } {
   const size = getTerminalSize(terminalId)
   const geometry = size ? { cols: size.cols, rows: size.rows } : {}
   const replay = replayPreamble(terminalOutputBuffers, terminalId, fromOffset)
   if (!replay) return geometry
+  const sizes = drawnSizes(terminalOutputBuffers, terminalId)
   return {
+    ...(sizes.length > 0 ? { sizes } : {}),
     ...(replay.preamble ? { preamble: replay.preamble } : {}),
     ...(replay.skip > 0 ? { skip: replay.skip } : {}),
     ...geometry,

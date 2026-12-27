@@ -71,6 +71,14 @@ export interface OutputWindow {
    *  the mark left the window, as `reported` is, until BARE_REPORTS prompt reports in a row come with no mark (noteReady).
    *  Absent until it is seen. */
   lumopolisReady?: true
+  /** The sizes the terminal had before the one it has now, oldest first: each drew the output up to stream position `end`.
+   *  Only those that drew something still in the window (noteResize, drawnSizes). Absent until a resize. */
+  sizes?: DrawnSize[]
+}
+
+/** A size some of the output was drawn at, and where that output ends. */
+export interface DrawnSize extends ScreenSize {
+  end: number
 }
 
 export type OutputBuffers = Map<string, OutputWindow>
@@ -118,6 +126,7 @@ export function appendOutput(
     win.chunks[0] = win.chunks[0].slice(overshoot)
     win.bytes -= overshoot
   }
+  while (win.sizes?.length && win.sizes[0].end <= win.total - win.bytes) win.sizes.shift()
   return win.total
 }
 
@@ -311,6 +320,27 @@ export function clearOutput(buffers: OutputBuffers, id: string): void {
   for (const chunk of win.chunks) noteEvicted(win, chunk, chunk.length)
   win.chunks = []
   win.bytes = 0
+  win.sizes = undefined
+}
+
+/** The terminal went from one size to another: what it has printed so far was drawn at the first. A shell draws its
+ *  prompt again after every resize by going up the rows it had; replayed at one size only, each of those goes up a row
+ *  too many and wipes what stood above the prompt. */
+export function noteResize(buffers: OutputBuffers, id: string, from: ScreenSize | null, to: ScreenSize | null): void {
+  const win = buffers.get(id)
+  if (!win || !from || !to || (from.cols === to.cols && from.rows === to.rows)) return
+  const sizes = (win.sizes ??= [])
+  // Nothing printed since the last resize (or since a clear): nothing was drawn at `from`.
+  if (win.total <= (sizes[sizes.length - 1]?.end ?? win.total - win.bytes)) return
+  sizes.push({ end: win.total, cols: from.cols, rows: from.rows })
+}
+
+/** The sizes the window's output was drawn at before the terminal's present one, each with where it ends IN THE WINDOW. */
+export function drawnSizes(buffers: OutputBuffers, id: string): DrawnSize[] {
+  const win = buffers.get(id)
+  if (!win?.sizes) return []
+  const dropped = win.total - win.bytes
+  return win.sizes.map((s) => ({ ...s, end: s.end - dropped }))
 }
 
 // ---------------------------------------------------------------------------
