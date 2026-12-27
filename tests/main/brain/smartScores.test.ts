@@ -69,6 +69,19 @@ describe('smart scores', () => {
     expect(await p).toBeUndefined()
     vi.useRealTimers()
   })
+  it('gives nothing when the question itself is not embedded in time: one limit for the parts and the question together', async () => {
+    vi.useFakeTimers()
+    try {
+      // The parts are ready; the question waits on a worker kept busy.
+      const s = createSmartScorer((t, o) => (o?.isQuery ? new Promise(() => undefined) : Promise.resolve(t.map(() => [1, 0]))))
+      let out: number[] | undefined | 'waiting' = 'waiting'
+      void s.scores('k', ['a'], 'q', 50).then((r) => { out = r })
+      await vi.advanceTimersByTimeAsync(60)
+      expect(out).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('gives nothing when the embedder fails, misses a row, or fails on the question', async () => {
     expect(await createSmartScorer(async () => { throw new Error('x') }).scores('k', ['a'], 'q', 100)).toBeUndefined()
     expect(await createSmartScorer(async (t) => t.map(() => null)).scores('k', ['a'], 'q', 100)).toBeUndefined()

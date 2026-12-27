@@ -7,7 +7,7 @@ export type EmbedFn = (texts: string[], opts?: { isQuery?: boolean }) => Promise
 export interface SmartScorer {
   /** Starts embedding the parts of this world in the background, unless it already has (or is). */
   warm(key: string, texts: string[]): void
-  /** Cosine scores of every part against the question, or undefined when the vectors are not ready within `waitMs` or any failed. */
+  /** Cosine scores of every part against the question, or undefined when they are not there within `waitMs` or any failed. */
   scores(key: string, texts: string[], question: string, waitMs: number): Promise<number[] | undefined>
 }
 
@@ -67,7 +67,9 @@ export function createSmartScorer(embed: EmbedFn): SmartScorer {
       try {
         const rows = await Promise.race([vectorsOf(key, texts), late])
         if (!rows) return undefined
-        const [q] = await embed([question], { isQuery: true }).catch(() => [null])
+        // Under the same limit: on a busy computer the question can wait a minute for its turn on the embedder.
+        const asked = await Promise.race([embed([question], { isQuery: true }).catch(() => [null]), late])
+        const q = asked?.[0]
         return q ? rows.map((r) => cosine(q, r)) : undefined
       } catch {
         return undefined

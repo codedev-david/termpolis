@@ -92,6 +92,7 @@ describe('local asker', () => {
     const p = slow.asker.ask(req('how does it work'))
     await vi.advanceTimersByTimeAsync(30)
     expect(await p).toMatchObject({ ok: true, tokens: 120 })
+    expect(slow.log).toHaveBeenCalledWith('[brain] the map did not load in 20 ms')
     vi.useRealTimers()
   })
 

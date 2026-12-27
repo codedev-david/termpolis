@@ -71,7 +71,8 @@ export function createLocalAsker(deps: LocalAskerDeps): LocalAsker {
   const loadDoc = async (root: string, signal: AbortSignal): Promise<WorldDoc | null> => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const ran = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), deps.getTimeoutMs ?? DEFAULT_LOCAL_GET_TIMEOUT_MS)
+      const ms = deps.getTimeoutMs ?? DEFAULT_LOCAL_GET_TIMEOUT_MS
+      timer = setTimeout(() => { log(`[brain] the map did not load in ${ms} ms`); resolve(null) }, ms)
       signal.addEventListener('abort', () => resolve(null), { once: true })
     })
     try {
