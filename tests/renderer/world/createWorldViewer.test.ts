@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RenderPick, ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { WorldDoc } from '../../../src/shared/world/types'
-import { CANVAS_DESCRIPTION, createWorldViewer, FIRST_FRAME_MS_HW, FIRST_FRAME_MS_SW, forgetWebGL, hasWebGL, RESTORE_WAIT_MS, WORLD_MAP_WEBGL_ID, type WorldGraphics, type WorldQuality, type WorldSelection } from '../../../src/renderer/src/world/engine/createWorldViewer'
+import { CANVAS_DESCRIPTION, createWorldViewer, FIRST_FRAME_MS_HW, FIRST_FRAME_MS_SW, forgetWebGL, hasWebGL, RESTORE_WAIT_MS, LOSS_FORGET_MS, WORLD_MAP_WEBGL_ID, type WorldGraphics, type WorldQuality, type WorldSelection } from '../../../src/renderer/src/world/engine/createWorldViewer'
 import { resetWebglBudget, webglHeld } from '../../../src/renderer/src/lib/webglBudget'
 import { forgetHardwareWebgl, hasHardwareWebgl } from '../../../src/renderer/src/lib/webglSupport'
 import type { FrameStats } from '../../../src/renderer/src/world/engine/frameSampler'
@@ -2364,6 +2364,22 @@ describe('WP2: a lost WebGL context (R03, R04)', () => {
     r.setTier.mockImplementation(() => { made.onBufferShrunk(); made.onBufferShrunk() })
     expect(() => made.onContextRestored()).not.toThrow()
     expect(graphics).toEqual(['lost', 'watchdog'])
+  })
+
+  it('losses long apart, as when a laptop wakes, are each waited out: only one soon after another shows the 2D map', () => {
+    let now = performance.now()
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const graphics: WorldGraphics[] = []
+    const { made } = mount3d({ reducedMotion: true, priorLosses: 1, onGraphics: (g) => { graphics.push(g) } })
+    for (let wake = 0; wake < 3; wake++) {
+      now += LOSS_FORGET_MS + 1
+      made.onContextLost()
+      made.onContextRestored()
+    }
+    expect(graphics).toEqual(['lost', 'restored', 'lost', 'restored', 'lost', 'restored'])
+    now += LOSS_FORGET_MS
+    made.onContextLost()
+    expect(graphics.at(-1)).toBe('flat')
   })
 
   it('the first loss is waited out and the restore reported; the second drops to the 2D map with the selection kept', () => {

@@ -169,6 +169,8 @@ export type WorldGraphics = 'lost' | 'restored' | 'flat' | 'watchdog' | 'stale'
  * second context drawing nothing), and the host's new viewer asks for a fresh one.
  */
 export const RESTORE_WAIT_MS = 2500
+/** A context lost this long after the last one is a first loss again: a laptop's driver may drop it at each wake. */
+export const LOSS_FORGET_MS = 10 * 60_000
 
 /** The map's name in the WebGL context budget (lib/webglBudget.ts), where it holds before every terminal. */
 export const WORLD_MAP_WEBGL_ID = 'world-map'
@@ -491,6 +493,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let r3: ThreeRenderer | null = null
   /** WebGL contexts lost so far: the first is waited out, the second drops to the 2D map. */
   let losses = opts.priorLosses ?? 0
+  let lastLoss = performance.now()
   /** The wait for a lost context to come back (RESTORE_WAIT_MS). */
   let restoreWait: ReturnType<typeof setTimeout> | undefined
   /** The wait ran out ('stale'): a restore after it is not this viewer's to use (loseOnRestore loses it again). */
@@ -556,6 +559,9 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
           lossPending = true
           forgetWebGL()
           leaveBudget()
+          const now = performance.now()
+          if (now - lastLoss > LOSS_FORGET_MS) losses = 0
+          lastLoss = now
           if (++losses !== 1) { dropToFlat(); return }
           graphics('lost')
           // A restore, the 2D map and dispose each clear the wait; a loss reported after dispose finds no renderer.
