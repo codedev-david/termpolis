@@ -15,6 +15,15 @@ export const HOLD_CAP_CHARS = 4 * 65_536
 export const HOLD_CAP_LEGACY_CHARS = 1_000_000
 
 /**
+ * The longest output waits behind a selection the user has stopped changing. The end of a selection is not
+ * always told: a word picked by a double-click, a search hit, a select-all or a Mac's right-click stays
+ * selected in xterm however far its text has scrolled away, and a drag whose text scrolled off is dropped
+ * with no event. Without a limit the last of the output waited for a click or a key, and the terminal stood
+ * still mid-line. Long enough to select, read and copy.
+ */
+export const HOLD_MAX_MS = 15_000
+
+/**
  * Hold `data` behind a selection, or tell the caller what to write instead.
  *
  * Returns the text to write NOW, in order, or '' when everything was held. The hold never keeps more than

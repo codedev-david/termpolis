@@ -4553,6 +4553,73 @@ describe('TerminalPane', () => {
       }
     })
 
+    // xterm never ends some selections by itself: a double-click, a search hit, a select-all or a Mac's right-click
+    // stays "selected" however far its text has scrolled away, and a drag whose text scrolled off ends with no
+    // event. Output held behind one waited for a click or a key: the terminal stopped mid-line and looked frozen.
+    it('lets held output go by itself after 15 s, when nothing says the selection ended', async () => {
+      vi.useFakeTimers()
+      try {
+        render(<TerminalPane {...defaultProps} />)
+        await act(async () => {}) // the mount's replay reply lands
+        act(() => { vi.advanceTimersByTime(1_000) }) // and its first fit is done
+        mocks.mockTerminal.hasSelection.mockReturnValue(true)
+        mocks.mockTerminal.write.mockClear()
+        act(() => { mockOnTerminalDataCb?.('term-1', 'the last ') })
+        act(() => { vi.advanceTimersByTime(10_000) })
+        act(() => { mockOnTerminalDataCb?.('term-1', 'of the output') }) // later output does not put it off
+        act(() => { vi.advanceTimersByTime(4_900) })
+        expect(mocks.mockTerminal.write).not.toHaveBeenCalled()
+        act(() => { vi.advanceTimersByTime(200) })
+        expect(mocks.mockTerminal.write.mock.calls.map((c) => c[0]).join('')).toBe('the last of the output')
+        // The selection still stands, so what comes next is held again, and goes the same way.
+        mocks.mockTerminal.write.mockClear()
+        act(() => { mockOnTerminalDataCb?.('term-1', 'more') })
+        expect(mocks.mockTerminal.write).not.toHaveBeenCalled()
+        act(() => { vi.advanceTimersByTime(15_100) })
+        expect(mocks.mockTerminal.write.mock.calls.map((c) => c[0]).join('')).toBe('more')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('counts the 15 s from the last change of the selection, so a long drag keeps its text still', async () => {
+      vi.useFakeTimers()
+      try {
+        render(<TerminalPane {...defaultProps} />)
+        await act(async () => {}) // the mount's replay reply lands
+        act(() => { vi.advanceTimersByTime(1_000) }) // and its first fit is done
+        mocks.mockTerminal.hasSelection.mockReturnValue(true)
+        mocks.mockTerminal.write.mockClear()
+        act(() => { mockOnTerminalDataCb?.('term-1', 'during a long drag') })
+        for (let i = 0; i < 4; i++) {
+          act(() => { vi.advanceTimersByTime(10_000) })
+          act(() => { mockSelectionChangeCb?.() })
+        }
+        expect(mocks.mockTerminal.write).not.toHaveBeenCalled()
+        act(() => { vi.advanceTimersByTime(15_100) })
+        expect(mocks.mockTerminal.write).toHaveBeenCalledWith('during a long drag')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('a closed pane writes nothing it still held', async () => {
+      vi.useFakeTimers()
+      try {
+        const { unmount } = render(<TerminalPane {...defaultProps} />)
+        await act(async () => {}) // the mount's replay reply lands
+        act(() => { vi.advanceTimersByTime(1_000) }) // and its first fit is done
+        mocks.mockTerminal.hasSelection.mockReturnValue(true)
+        act(() => { mockOnTerminalDataCb?.('term-1', 'held') })
+        unmount()
+        mocks.mockTerminal.write.mockClear()
+        act(() => { vi.advanceTimersByTime(20_000) })
+        expect(mocks.mockTerminal.write).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('stays paused on mouseup / selection-change while a selection still exists', () => {
       mocks.mockTerminal.hasSelection.mockReturnValue(true)
       render(<TerminalPane {...defaultProps} />)

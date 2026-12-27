@@ -8,7 +8,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import { getTheme } from '../../themes/terminalThemes'
 import { createPaneOutput, type PaneOutput } from '../../lib/paneOutput'
 import { createChunkQueue } from '../../lib/chunkQueue'
-import { holdOutput, holdOutputLegacy, HOLD_CAP_CHARS, HOLD_CAP_LEGACY_CHARS } from '../../lib/selectionHold'
+import { holdOutput, holdOutputLegacy, HOLD_CAP_CHARS, HOLD_CAP_LEGACY_CHARS, HOLD_MAX_MS } from '../../lib/selectionHold'
 import { switchEnabled, SWITCH_OUTPUT_CHUNKS, SWITCH_RESIZE_ORDER, SWITCH_FIT_FLOOR, SWITCH_RESIZE_TELL_FIRST, SWITCH_HIDDEN_PANES, SWITCH_PANE_EFFECTS } from '../../lib/paneSwitches'
 import { paneRootStyle } from '../../lib/paneHiding'
 import { holdHiddenSelectionRepaints, type HiddenSelectionHold } from '../../lib/hiddenSelectionHold'
@@ -1891,7 +1891,11 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     const USER_SCROLL_WINDOW_MS = 250
     const isSelectionActive = (): boolean => selectingRef.current || term.hasSelection()
     const isUserScroll = (): boolean => Date.now() - lastUserScrollRef.current < USER_SCROLL_WINDOW_MS
+    // And it ends by itself (HOLD_MAX_MS): xterm keeps some selections for good and drops others without an event.
+    let holdTimer: ReturnType<typeof setTimeout> | undefined
     const flushPendingWrite = (): void => {
+      clearTimeout(holdTimer)
+      holdTimer = undefined
       const buffered = pendingWriteRef.current.takeAll()
       if (buffered) toXterm(buffered)
     }
@@ -1902,6 +1906,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         // (holdOutput lets go of what it holds, in order, once it would pass the cap).
         const through = (chunkedOutput ? holdOutput : holdOutputLegacy)(pendingWriteRef.current, data, PENDING_WRITE_CAP)
         if (through) toXterm(through)
+        holdTimer ??= setTimeout(flushPendingWrite, HOLD_MAX_MS)
         return
       }
       flushPendingWrite()
@@ -1920,6 +1925,10 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     let lastSelSnapAt = 0
     const selectionChangeDisposable = term.onSelectionChange(() => {
       if (term.hasSelection()) {
+        if (holdTimer !== undefined) {
+          clearTimeout(holdTimer)
+          holdTimer = setTimeout(flushPendingWrite, HOLD_MAX_MS)
+        }
         const now = Date.now()
         if (now - lastSelSnapAt >= SELECTION_SNAP_THROTTLE_MS) {
           lastSelSnapAt = now
@@ -2252,6 +2261,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       if (paneOutputRef.current === throttledWrite) paneOutputRef.current = null
       promptParse.cancel()
       selectionChangeDisposable.dispose()
+      clearTimeout(holdTimer)
       document.removeEventListener('mouseup', handleDocumentMouseUp)
       if (resizeTimer) clearTimeout(resizeTimer)
       fitter?.cancel() // a resize waiting for output, or a retry behind a selection, must not reach a pty that is going away

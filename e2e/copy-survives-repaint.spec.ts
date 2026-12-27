@@ -211,4 +211,32 @@ test.describe.serial('reserved Copy hotkey keeps working in a repainting mouse-t
 
     await page.keyboard.press('Control+C').catch(() => {})
   })
+
+  // A word picked by a double-click stays selected in xterm until a click or a key, and the pane holds output behind a
+  // selection. With no limit on that, the terminal stood still for as long as nobody touched it.
+  test('output held behind a double-clicked word arrives with nobody touching the terminal', async () => {
+    await page.locator('button:has-text("+ Add Terminal")').first().click()
+    await page.waitForTimeout(500)
+    await page.locator('h2:has-text("New Terminal")').locator('..').locator('input').first().fill('HeldOutput')
+    await page.getByRole('button', { name: 'Create', exact: true }).click()
+    await page.waitForTimeout(2500)
+
+    const term = page.locator('.xterm:visible').first()
+    await term.click()
+    const text = (): Promise<string> => page.evaluate(() =>
+      (window as unknown as { __termpolis_terminal_text?: () => string }).__termpolis_terminal_text?.() ?? '')
+    // The clear puts the word on the top row. The end marker is typed in two halves, so only its output matches.
+    await page.keyboard.type(process.platform === 'win32'
+      ? 'Clear-Host; Write-Host PICKTHISQQ; Start-Sleep 8; Write-Host ("ARRIVED" + "QQ")'
+      : 'clear; echo PICKTHISQQ; sleep 8; echo "ARRIVED""QQ"')
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => /^PICKTHISQQ\s*$/m.test(await text()), { timeout: 20_000, intervals: [100] }).toBe(true)
+    const box = (await term.boundingBox())!
+    await page.mouse.dblclick(box.x + 30, box.y + 12)
+
+    // Premise: the word really is selected, so the output that came meanwhile is being held.
+    await page.waitForTimeout(11_000)
+    expect(await text(), 'the double-click held nothing back, so this proves nothing').not.toContain('ARRIVEDQQ')
+    await expect.poll(text, { timeout: 25_000, message: 'the held output never arrived' }).toContain('ARRIVEDQQ')
+  })
 })
