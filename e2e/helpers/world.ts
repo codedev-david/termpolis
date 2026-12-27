@@ -150,6 +150,8 @@ export interface WorldAppOptions {
   appPath?: string
   /** Added to the launch's arguments, e.g. the OF-3 capture's net-log (worldProbe.ts). */
   extraArgs?: string[]
+  /** A script run in main before the app's own, after Playwright's. */
+  preload?: string
   /** Scripts run in the page before its own, from its first byte (e.g. world-gpu-stuck.spec.ts's stuck GPU). */
   init?: string[]
   /** false: return without waiting for the page's WebGL answer (waitWebglAnswer), for a spec that holds the probe
@@ -205,6 +207,7 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
 
   const app = await electron.launch({
     args: [
+      ...(opts.preload ? ['-r', opts.preload] : []), // Electron reads it only before the app's path
       opts.appPath ?? path.resolve('out/main/index.js'),
       `--user-data-dir=${userDataDir}`,
       // Software GL (SwiftShader), so a runner with no GPU still gets a WebGL context; or, for noWebGL, no GPU

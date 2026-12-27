@@ -20,7 +20,7 @@ attachRendererLogOnFailure()
 const MAX_GAP_MS = 4_000
 const DISK_MB = 500
 
-let app: ElectronApplication
+let app: ElectronApplication | null = null
 let page: Page
 let project = ''
 let work = ''
@@ -39,11 +39,15 @@ async function start(tempToo: boolean): Promise<void> {
   execFileSync('mkfs.ext4', ['-q', '-m', '0', path.join(work, 'disk.img')])
   execFileSync('sudo', ['mount', '-o', 'loop', path.join(work, 'disk.img'), disk])
   execFileSync('sudo', ['chown', String(process.getuid?.()), disk])
+  // Playwright has Chromium keep its shared memory in the temp folder; the app we ship keeps it in /dev/shm.
+  const preload = path.join(work, 'shm.cjs')
+  fs.writeFileSync(preload, "require('electron').app.commandLine.removeSwitch('disable-dev-shm-usage')\n")
   const tmp = process.env.TMPDIR
   const temp = os.tmpdir()
   process.env.TMPDIR = disk // where launchWorldApp makes the profile
   try {
     const launched = await launchWorldApp({
+      preload,
       ...(tempToo ? {} : { env: { TMPDIR: temp } }),
       seed: (dir) => {
         const file = path.join(dir, 'session.json')
@@ -62,6 +66,7 @@ async function start(tempToo: boolean): Promise<void> {
 
 test.afterEach(async () => {
   await quitApp(app)
+  app = null
   try { if (disk) execFileSync('sudo', ['umount', '-l', disk]) } catch { /* the runner is thrown away */ }
   removeDirs([project, work])
 })
@@ -132,7 +137,9 @@ for (const tempToo of [false, true]) test(`the disk ${tempToo ? 'and the temp fo
   await layOutAgain()
   await terminalAnswers(1)
   await expect.poll(workspaces, { timeout: 20_000 }).toEqual(['Kept'])
-  await app.evaluate(watch)
+  const main = app as ElectronApplication
+  expect(await main.evaluate(({ app: a }) => a.commandLine.hasSwitch('disable-dev-shm-usage'))).toBe(false)
+  await main.evaluate(watch)
   await page.evaluate(watch)
   const before = files()
   console.log(`[full disk] ${before.size} files, ${Math.round(free() / 1e6)} MB free before`)
@@ -153,7 +160,7 @@ for (const tempToo of [false, true]) test(`the disk ${tempToo ? 'and the temp fo
   const lost = [...before].filter(([f, read]) => read && after.get(f) !== true).map(([f]) => f)
   const broken = [...after].filter(([f, read]) => !read && !before.has(f)).map(([f]) => f)
   console.log(`[full disk] lost: ${lost.join(', ') || 'none'}; new and unreadable: ${broken.join(', ') || 'none'}`)
-  const still = { window: await page.evaluate(worst), main: await app.evaluate(worst) }
+  const still = { window: await page.evaluate(worst), main: await main.evaluate(worst) }
   console.log(`[full disk] stood still at most: window ${still.window} ms, main ${still.main} ms`)
   expect.soft(lost, 'files that read before the disk filled up').toEqual([])
   expect.soft(workspaces()).toEqual(['Kept'])
@@ -165,6 +172,7 @@ for (const tempToo of [false, true]) test(`the disk ${tempToo ? 'and the temp fo
   await layOutAgain()
 
   fill()
-  await quitApp(app)
+  app = null
+  await quitApp(main)
   expect(workspaces(), 'after quitting on a full disk').toEqual(['Kept'])
 })
