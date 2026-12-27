@@ -761,7 +761,7 @@ export interface ProgramRelease { frame: number; programs: string[] }
 const TIER_POLL_MS = 50
 /** The longest a frame waits for its programs: the first must come before the viewer's FIRST_FRAME_MS_HW is up. */
 const PROGRAMS_WAIT_MS = 3000
-/** The longest a tier change waits for its programs: the map draws on meanwhile, but a computer that needs a lesser tier gets it. */
+/** The longest a tier change waits with none of its programs built or used: the map draws on meanwhile, but a computer that needs a lesser tier gets it. */
 const TIER_WAIT_MS = 10_000
 /** A shader program three holds (renderer.info.programs). */
 interface HeldProgram { type: string; name: string; cacheKey: string; isReady(): boolean; getUniforms(): unknown }
@@ -6537,6 +6537,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
           programsTimer = setTimeout(() => { if (check(false)) wake() }, TIER_POLL_MS)
           return false
         }
+        const left = waitsForPrograms() && performance.now() >= until ? programsHeld().filter((p) => !p.isReady()).length : 0
+        if (left) console.info(`[lumopolis] a frame drawn with ${left} programs not built in ${PROGRAMS_WAIT_MS} ms`)
       } catch { /* a compile that fails leaves the cost to the frame, as before */ }
       programsDue = false
       linkVariants()
@@ -6548,7 +6550,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * The glow turned on or off changes the program of nearly everything drawn (they write to another target), and a
    * frame that uses a program not built yet waits for it: 23 at once held the window 6.6 s on a busy computer (the
    * everything-at-once freeze test, Linux). So the map draws on as it was while they are built, and changes when they
-   * all are, or after TIER_WAIT_MS. At once when there is no picture to keep, or nothing to wait for.
+   * all are, or after TIER_WAIT_MS with none more. At once when there is no picture to keep, or nothing to wait for.
    *
    * Built is not all: three asks the GPU process about each program as it is first used, and waits for the answers.
    * Those of 21 programs in the one frame that landed held the window 5.1 s there. So each is used here first, with
@@ -6568,7 +6570,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (t === 'flat') endArrival() // Flat draws no arrival (look spec §3.8)
     const ahead = typeof (renderer as { compile?: unknown }).compile === 'function' && pictured && !renderer.getContext().isContextLost()
     if (!ahead || TIER_LOOK[t].composer === TIER_LOOK[look].composer) return landTier(t)
-    const built = (): boolean => programsHeld().every((p) => p.isReady())
+    const asked = performance.now()
+    let until = asked + TIER_WAIT_MS
+    const met = { built: new Set<HeldProgram>(), used: new Set<HeldProgram>() }
+    /** One more built or used starts the wait again: 20 first uses of 0.9 s each left 8 for the one frame that landed. */
+    const more = (how: Set<HeldProgram>, p: HeldProgram): void => {
+      if (how.has(p)) return
+      how.add(p)
+      until = performance.now() + TIER_WAIT_MS
+    }
+    const built = (): boolean => programsHeld().filter((p) => {
+      if (!p.isReady()) return true
+      more(met.built, p)
+      return false
+    }).length === 0
     /** Uses programs the first time (one used before costs nothing) for a slice, once the last frame is off the GPU: true when none is left. */
     const used = (): boolean => {
       usingFirst = true
@@ -6577,11 +6592,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const from = performance.now()
       return programsHeld().every((p) => {
         p.getUniforms()
+        more(met.used, p)
         return performance.now() - from < FIRST_USE_SLICE_MS
       })
     }
     const ready = (): boolean => built() && used()
-    const until = performance.now() + TIER_WAIT_MS
     const check = (): void => {
       try {
         // Asked again once ready: a world drawn meanwhile may need more.
@@ -6601,7 +6616,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       } catch { /* a compile that fails leaves the cost to the first frame, as before */ }
       usingFirst = false
       nextTier = null
+      const now = performance.now()
+      const left = now < until ? 0 : programsHeld().filter((p) => !met.used.has(p)).length
       named('setTier', () => landTier(t))
+      console.info(`[lumopolis] drawn at ${t} after ${Math.round(now - asked)} ms, ${left} programs not used before`)
       opts.onTierLanded?.()
     }
     try {

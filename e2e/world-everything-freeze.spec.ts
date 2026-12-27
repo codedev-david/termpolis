@@ -695,6 +695,7 @@ test.beforeAll(async () => {
   }, { questions: QUESTIONS, folder: project })
   await app.evaluate((_e, { body, noted }) => { (new Function(`return (${body})`)() as (n: number) => void)(noted) }, { body: sample.toString(), noted: NOTED_MS })
   await page.evaluate(sample, NOTED_MS)
+  await page.evaluate(() => console.info('[lumopolis] "the start" of the times below'))
   began = Date.now()
   await page.evaluate(() => (window as unknown as { termpolis: { groqSetApiKey(k: string): Promise<unknown> } }).termpolis.groqSetApiKey('gsk_e2e_dummy_not_used_for_network'))
 })
@@ -734,6 +735,8 @@ async function verdict(): Promise<void> {
   win.frames = win.frames.map((g) => ({ ...g, ms: Math.max(0, Math.min(g.ms, ...away.filter((w) => w.from < g.at && w.to > g.at - g.ms).map((w) => g.at - w.to))) }))
   const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}${computerDuring(g)}`)
   console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ')}`), `[everything] ${win.draws} frames drawn`].join('\n'))
+  // What the map did, on the log's own clock.
+  console.log(rendererLog().filter((l) => l.includes('[lumopolis]')).slice(0, 60).map((l) => `[everything] ${l}`).join('\n'))
   console.log(mainLog().filter((l) => /cleaned up after/.test(l) || Number(/skipped \d+ ([\d.]+) MB/.exec(l)?.[1] ?? 0) > 20).map((l) => `[everything] ${l}`).join('\n') || '[everything] no large conversation was read')
   if (process.platform === 'win32') {
     const logs = fs.readdirSync(userDataDir).filter((f) => f.startsWith('app.log')).map((f) => fs.readFileSync(path.join(userDataDir, f), 'utf8'))

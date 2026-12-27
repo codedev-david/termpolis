@@ -951,6 +951,19 @@ describe('a renderer that can compile ahead: the first frame, a new world, and a
     })
   })
 
+  it('a graphics card so slow that the first uses take over 10 s: the change still waits for each of them', () => {
+    compiles(({ link }) => {
+      const r = shown('flat')
+      r.setTier('high')
+      const used = unused(20, 900)
+      link(true)
+      for (let i = 0; i < 200 && r.perf().tier === 'flat'; i++) vi.advanceTimersToNextTimer()
+      expect(r.perf().tier).toBe('high')
+      expect(used(), 'none left for the frame that lands').toBe(20)
+      r.dispose()
+    })
+  })
+
   it('no frame is drawn while the programs are used the first time: each would wait for it; the map draws on once it lands', () => {
     compiles(({ link }) => {
       const r = shown('flat')
