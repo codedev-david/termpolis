@@ -13,8 +13,7 @@ import { LOOK_CODE } from '../../../src/renderer/src/world/engine/themes'
 import type { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import {
   atRatio, bldg, boxBatches, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, gpu, installFrames, labelsOf, makeHost, orb, measureHook, resizeHost, sceneOf, searchesBegun, smallCity, smallText,
-  withHarness, withData, worldOf,
-} from './threeHarness'
+  withHarness, withData, worldOf, newPose } from './threeHarness'
 
 /** Sphere.setFromPoints itself, before any spy (searches() may spy on it more than once in a test). */
 const SPHERE_FROM_POINTS = THREE.Sphere.prototype.setFromPoints
@@ -1996,10 +1995,10 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     let t = h.frames.now
     const now = vi.spyOn(performance, 'now').mockImplementation(() => t)
     // What ran in the panel's task, in order: the world measured where it stands (the check's first step: a pose change
-    // with nothing moved, stopChanges, has it measured again), here taking the slice's whole time; and each ball round a
+    // with nothing moved, newPose, has it measured again), here taking the slice's whole time; and each ball round a
     // line (the measure's last part).
     const ran: string[] = []
-    r.stopChanges()
+    newPose(r)
     measureHook.run = () => {
       ran.push('world')
       t += LOOK_SLICE_MS
@@ -2232,7 +2231,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     const r = await longLine(extra, undefined, opts)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      r.stopChanges() // a pose change with nothing moved: the check measures the world again (Round 13, LR13-2)
+      newPose(r) // a pose change with nothing moved: the check measures the world again (Round 13, LR13-2)
       searchesBegun()
       const steps = stepsByTask(() => r.setCardReserve(380, 420))
       return [...steps, `searches ${searchesBegun()}`]
@@ -2494,7 +2493,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   it("review pose rise start: an edit rise begun between a search's frame and its slice starts it over, so it lands on the look the search in one go finds with the part flat", async () => {
     const want = await framedOnce((o) => o.animateChanges({ rise: ['p'], pulse: [] }))
     const r = await longLine([TOWER()], undefined, POSED)
-    r.stopChanges() // a new pose with nothing moved: the framing measures the world in its own task (Round 13, LR13-1)
+    newPose(r) // a new pose with nothing moved: the framing measures the world in its own task (Round 13, LR13-1)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       expect(posedRun(r, () => {}, () => r.animateChanges({ rise: ['p'], pulse: [] }))).toEqual({ slices: 1, searches: 2 })
@@ -2517,7 +2516,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     })
     const r = await longLine([TOWER()], undefined, POSED)
     far(r)
-    r.stopChanges() // a new pose with nothing moved: the framing measures the world in its own task (Round 13, LR13-1)
+    newPose(r) // a new pose with nothing moved: the framing measures the world in its own task (Round 13, LR13-1)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       expect(posedRun(r, () => r.setSelected(null), () => {})).toEqual({ slices: 1, searches: 2 })
@@ -2531,7 +2530,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
 
   it("review recheck: a panel's change while a framing's search is under way checks with nothing kept, and keeps the camera where it is headed until that search ends, not at the best look its own task found so far", async () => {
     const r = await longLine([TOWER()], undefined, { ...DEFAULT_OPTS, lookShotMs: 0.5, lookSliceMs: 1.5 })
-    r.stopChanges() // a new pose with nothing moved: the framing measures the world again (Round 13, LR13-1)
+    newPose(r) // a new pose with nothing moved: the framing measures the world again (Round 13, LR13-1)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const restore = costs(1, 1)
     try {
@@ -2539,7 +2538,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       void r.frame(['e'], false) // its own task measures the world's matrices (1 ms): no look yet, the flight goes nowhere
       // A new pose again, so the check measures the world afresh as the framing did (the measure is the pose's, LR13-1: on
       // the framing's own, the check's task would have time left to ray both ends and land).
-      r.stopChanges()
+      newPose(r)
       r.setCardReserve(380, 420) // the check's own task (1.5 ms): the world measured, the first open look found and rayed
       for (let i = 0; i < 5; i++) h.frames.step() // frames only: no slice runs (the timers not advanced)
       expect(r.getCamera()).toEqual(before)

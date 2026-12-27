@@ -154,8 +154,6 @@ describe('threeRenderer frames on demand', () => {
       ['setHovered', () => r.setHovered('b')],
       ['keepGhosts', () => r.keepGhosts(['c'])],
       ['animateChanges', () => r.animateChanges({ rise: ['a'], pulse: ['b'] })],
-      ['stopChanges', () => r.stopChanges()],
-      ['stopPulses', () => r.stopPulses()],
       ['requestFrame', () => r.requestFrame()],
       // TEST ONLY switches (the painted check's): each change is drawn, once.
       ['holdLoops on', () => r.holdLoops(true)],

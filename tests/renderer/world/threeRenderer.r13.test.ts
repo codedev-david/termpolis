@@ -12,8 +12,7 @@ import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/s
 import { BUFFER_SETTLE_MS, LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import {
-  bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, measureHook, resizeHost, sceneOf, searchesBegun, smallText, withData, withHarness, worldOf,
-} from './threeHarness'
+  bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, measureHook, resizeHost, sceneOf, searchesBegun, smallText, withData, withHarness, worldOf, newPose } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -161,7 +160,7 @@ describe('Round 13, LR13-1: a search step does a bounded number of work units', 
       fakeTimers()
       try {
         r.setCardReserve(380, 100)
-        r.stopChanges() // a new pose: the world measured again
+        newPose(r) // a new pose: the world measured again
         void r.frame(['e'], false)
         settleAll()
         h.frames.run(400) // the glide to the look it landed on, to its end
@@ -672,7 +671,7 @@ describe('Round 13, LR13-5: a resize never starts a search', () => {
         expect(searchesBegun()).toBe(0)
         expect(measured).toBe(0)
         if (how === 'back') resize(800) // the size it began at, before the settle
-        if (how === 'moved') r.stopChanges() // a new pose (nothing moved: the version counts it all the same)
+        if (how === 'moved') newPose(r) // a new pose (nothing moved: the version counts it all the same)
         vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
         vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
         settleAll()
@@ -943,7 +942,7 @@ describe('Round 13: every piece of a search, a step of its own, lands where the 
       const undo = rays === 'real' ? (): void => {} : fakeHits(g, ringAt(g, 12), rays === 'only a far line hit')
       try {
         r.setCardReserve(380, 100)
-        r.stopChanges() // a new pose: the world measured again
+        newPose(r) // a new pose: the world measured again
         void r.frame(['e'], false)
         settleAll()
         h.frames.run(400)
@@ -999,7 +998,7 @@ describe('Round 13: every piece of a search, a step of its own, lands where the 
     ]
     try {
       r.setCardReserve(380, 100)
-      r.stopChanges() // a new pose: the world measured again
+      newPose(r) // a new pose: the world measured again
       did = []
       on = true
       void r.frame(['e'], false)

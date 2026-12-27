@@ -163,6 +163,59 @@ describe('A2.1: from a rest with the loop asleep, a setter handed the value it h
     }
   })
 
+  // What the viewer calls before it shows a newer world (its show) and when it cancels what plays: a newer world landing on
+  // a map at rest was put down to the first of these, which had nothing to stop (CI-1 52099326879, world-responsive).
+  const IDLE: Array<[string, (r: ThreeRenderer) => void]> = [
+    ['stopPulses', (r) => r.stopPulses()],
+    ['stopChanges', (r) => r.stopChanges()],
+    ['stopFlight', (r) => r.stopFlight()],
+    ['keepGhosts', (r) => r.keepGhosts([])],
+  ]
+  it.each(IDLE)('%s with nothing playing and nothing to keep: no frame asked, the rest kept, no regroup; noted unchanged', (name, call) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const r = made()
+    try {
+      void r.overview(true)
+      toRest(r)
+      const rest = r.motionState().restAt
+      const g = grouped.n
+      const kept = notes(r).length
+      call(r)
+      expect(h.frames.pending() + vi.getTimerCount(), 'no frame and no task asked').toBe(0)
+      expect(r.motionState().restAt, 'the rest kept').toBe(rest)
+      expect(notes(r).slice(kept)).toEqual([{ what: name, frame: expect.any(Number), changed: false, ended: false }])
+      r.requestFrame()
+      settleAll()
+      expect(grouped.n - g, 'no regroup').toBe(0)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('the same calls with something playing stop it, drawn, and are noted as a change', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const r = made()
+    const stops: Array<[string, () => void, () => void]> = [
+      ['stopChanges', () => r.animateChanges({ rise: ['p'], pulse: ['q'] }), () => r.stopChanges()],
+      ['stopFlight', () => { r.setReducedMotion(false); void r.frame(['q'], false) }, () => r.stopFlight()],
+    ]
+    try {
+      for (const [name, play, stop] of stops) {
+        settleAll()
+        play()
+        h.frames.step()
+        const kept = notes(r).length
+        stop()
+        expect(notes(r).slice(kept).map((n) => `${n.what} ${n.changed}`), name).toEqual([`${name} true`])
+        expect(h.frames.pending(), `${name}: drawn`).toBeGreaterThan(0)
+      }
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it("a status-only redraw with nothing changed (createWorldViewer's redraw(true)): restyle, opened, selection, hover, focus handed over again wake nothing", () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const r = made()

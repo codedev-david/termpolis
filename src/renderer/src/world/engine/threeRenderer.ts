@@ -4500,8 +4500,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     pulseToken++
     const p = pulseAnim
     pulseAnim = null
+    if (!p) return // no pulse on the map: nothing to draw without
     headAt(null)
-    p?.done()
+    p.done()
     wake()
   }
   async function pulse(edgeIds: string[], instant: boolean): Promise<void> {
@@ -6830,7 +6831,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         rig.stop()
         // What it ended held the rest off: a frame drawn after it finds the rest (motionState's framedAt). The loop may be
         // asleep under a search (nothing looping, reduced motion), and nothing else would ask for that frame.
-        wake()
+        if (had) wake()
         return had
       })
     },
@@ -6913,6 +6914,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     },
     keepGhosts(ids) {
       named('keepGhosts', () => {
+        if (ids.length === 0) return false
         const groups: THREE.Object3D[] = []
         for (const id of ids) {
           const n = nodes.get(id)
@@ -6947,12 +6949,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     },
     stopChanges: () => {
       named('stopChanges', () => {
-        const had = changes.active() > 0
+        if (changes.active() === 0) return false
         movePose(() => changes.stop())
         syncOrbs()
         refill = true
         wake()
-        return had
+        return true
       })
     },
     setReducedMotion(r) { named('setReducedMotion', () => setReducedMotion(r)) },

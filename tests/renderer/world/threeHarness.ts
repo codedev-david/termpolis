@@ -442,6 +442,12 @@ export function smallCity(): SceneModel {
   }
 }
 
+/** A new pose with nothing moved: a pulse on building `p` begun and stopped at once, so the world is measured again. */
+export function newPose(r: ThreeRenderer): void {
+  r.animateChanges({ rise: [], pulse: ['p'] })
+  r.stopChanges()
+}
+
 export function smallText(over: Partial<SceneText> = {}): SceneText {
   return emptyText({
     labels: { a: 'Alpha', b: 'Beta', c: 'Gamma', x: 'External' },
