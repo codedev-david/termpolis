@@ -505,7 +505,7 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   'panel: context': panel('ControlOrMeta+Shift+E', () => page.getByTitle('Close panel (Ctrl+Shift+E)')),
   'panel: activity': panel('ControlOrMeta+Shift+A', button('Close activity feed')),
   'panel: pins': panel('ControlOrMeta+Shift+B', () => byId('context-pins-panel')),
-  'panel: changes': panel('ControlOrMeta+Shift+J', () => page.getByText(/^Changes( \(\d+\))?$/)),
+  'panel: changes': panel('ControlOrMeta+Shift+J', () => page.getByText(/^Changes( \(\d+\))?$/).first()),
   'panel: redundancy': panel('ControlOrMeta+Shift+D', button('Close redundancy panel')),
   'panel: efficiency': panel('ControlOrMeta+Shift+Y', button('Close efficiency panel')),
   'panel: memory': panel('ControlOrMeta+Shift+M', button('Close memory panel')),
@@ -729,7 +729,11 @@ async function verdict(): Promise<void> {
   expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
   const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= MAX_GAP_MS)
   problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
-  // Its code there, the map must show, however busy the page is (lazyPanel): it stayed on "Opening Lumopolis…" for as long as terminals were at work.
+  mapOpened()
+}
+
+/** Its code there, the map must show, however busy the page is (lazyPanel): it stayed on "Opening Lumopolis…" for as long as terminals were at work. */
+function mapOpened(): void {
   problems.push(...rendererLog().filter((l) => /still opening after .* loaded in/.test(l)).map((l) => `the map did not open: ${l}`))
 }
 
@@ -1238,5 +1242,6 @@ more()\n`)
   })
   removeDirs([second])
 
+  mapOpened()
   expect(problems).toEqual([])
 })

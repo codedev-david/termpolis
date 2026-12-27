@@ -66,7 +66,8 @@ export function makeRepo(label: string, files: Record<string, string>): string {
     fs.writeFileSync(path.join(dir, rel), text)
   }
   execFileSync('git', ['init', '-q'], { cwd: dir })
-  execFileSync('git', ['add', '-A'], { cwd: dir })
+  // safecrlf off: on Windows git warns of line endings once a file, and 20,000 of them overflowed the output kept here.
+  execFileSync('git', ['-c', 'core.safecrlf=false', 'add', '-A'], { cwd: dir })
   return dir
 }
 
