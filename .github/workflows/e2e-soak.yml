@@ -39,6 +39,10 @@ on:
         default: e2e
         type: choice
         options: [e2e, export-page]
+      files:
+        description: How many files more the everything tests' project has (e2e/world-everything-freeze.spec.ts), e.g. 20000 for one the size of a company's
+        required: false
+        default: ''
       skip_heavy:
         description: Leave out the heavy Lumopolis specs (HEAVY_SPECS in playwright.config.ts), as Tests' e2e-windows shards 1-4 do, so that with no specs, shard N here runs exactly the tests of Tests' e2e-windows N
         required: false
@@ -259,7 +263,10 @@ jobs:
           TERMPOLIS_E2E_SKIP_HEAVY: ${{ inputs.skip_heavy && '1' || '' }}
           # The json reporter's file, for the "Soak ran tests" job below (it counts what each shard ran).
           PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/soak-report.json
+          TERMPOLIS_E2E_FILES: ${{ inputs.files }}
         run: |
+          # Copy 1 does the everything tests' random actions in the order Tests does, each other copy in one of its own.
+          export TERMPOLIS_E2E_SEED=$((20261222 + ${{ matrix.copy }}))
           # --retries=0: a soak counts every failure. playwright.config.ts retries once, which let a break pass as
           # success on its retry (A2.1 r3, copy (1,3)). It and --reporter go BEFORE the specs: a specs input that ends
           # in "--" (to drop the --shard below) makes Playwright read everything after it as file filters.

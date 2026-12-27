@@ -49,6 +49,8 @@ const LEFT_FREE = 1_000_000_000
 const FILL_EVERY_MS = 500
 const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
 const PER_AREA = 14
+/** More files, for a project the size of a company's (the soak's `files`). */
+const MORE_FILES = Number(process.env.TERMPOLIS_E2E_FILES || 0)
 /** The most the map draws: src/main/world/group.ts folds the rest together. */
 const BUILDINGS = 60
 const QUESTIONS = ['How does it fit together?', 'What does billing do?', 'Show me the search district.', 'What depends on core?']
@@ -73,6 +75,13 @@ function denseFiles(): Record<string, string> {
       const cross = BIG_AREAS.filter((o) => o !== area).map((o) => `import { f${i} as ${o}${i} } from '../${o}/m${i}'\n`).join('')
       files[`src/${area}/m${i}.ts`] = cross + files[`src/${area}/m${i}.ts`]
     }
+  }
+  for (let i = 0; i < MORE_FILES; i++) {
+    // Forty folders of ten each; a file uses one before it in its folder and one of another folder.
+    const near = i >= 400 ? `import { a as near } from './m${i - 400}'\n` : ''
+    const far = i >= 400 ? `import { a as far } from '../../g${(i * 7) % 40}/s${Math.floor(((i * 7) % 400) / 40)}/m${(i * 7) % 400}'\n` : ''
+    const body = Array.from({ length: 8 }, (_, k) => `export function ${'abcdefgh'[k]}(x: number): number {\n  const y = x * ${k + 1} + ${i}\n  return y > 10 ? y - ${k} : y\n}\n`).join('')
+    files[`packages/g${i % 40}/s${Math.floor((i % 400) / 40)}/m${i}.ts`] = `${near}${far}${body}export const all = [${near ? 'near, far, ' : ''}a, b]\n`
   }
   return files
 }
@@ -614,7 +623,7 @@ test.beforeAll(async () => {
   writeSpeech(path.join(work, 'speech.wav'))
   writeHands(path.join(work, 'hands.mjpeg'))
   realModel = installModel()
-  console.log(`[everything] seed ${SEED}, ${os.cpus().length} processors, answer model: ${realModel ? 'real' : 'placeholder'}`)
+  console.log(`[everything] seed ${SEED}, ${MORE_FILES} more files, ${os.cpus().length} processors, answer model: ${realModel ? 'real' : 'placeholder'}`)
   const shims = e2eShimEnv('world-everything')
   const shimDir = path.join(work, 'shim')
   fs.mkdirSync(shimDir)
