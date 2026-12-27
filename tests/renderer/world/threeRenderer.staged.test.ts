@@ -61,9 +61,10 @@ function made(over: StageOpts = {}): ThreeRenderer {
  * linked once the test says so of all asked for so far (link), and is gone once the material is freed: as three.js, get answers {} for it then.
  * Asked for after made(), whose draw compiles too.
  */
-function pendingCompiles(during: (root: THREE.Object3D, target: THREE.Scene) => void = () => {}): { link: () => void; asked: () => number; reads: () => number; done: () => void } {
+function pendingCompiles(during: (root: THREE.Object3D, target: THREE.Scene) => void = () => {}): { link: () => void; asked: () => number; reads: () => number; used: () => number; done: () => void } {
   const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
-  const programs = new Map<THREE.Material, { isReady: () => boolean }>()
+  const programs = new Map<THREE.Material, { isReady: () => boolean; getUniforms: () => void }>()
+  const used = new Set<THREE.Material>()
   let linked = 0
   let asked = 0
   let reads = 0
@@ -73,7 +74,7 @@ function pendingCompiles(during: (root: THREE.Object3D, target: THREE.Scene) => 
     const all = new Set<THREE.Material>()
     root.traverse((o) => { const m = (o as THREE.Mesh).material; if (m) for (const x of ([] as THREE.Material[]).concat(m)) all.add(x) })
     for (const m of all) {
-      programs.set(m, { isReady: () => n < linked })
+      programs.set(m, { isReady: () => n < linked, getUniforms: () => { used.add(m) } })
       m.addEventListener('dispose', () => programs.delete(m))
     }
     return all
@@ -81,7 +82,7 @@ function pendingCompiles(during: (root: THREE.Object3D, target: THREE.Scene) => 
   proto.getRenderTarget = () => null
   proto.setRenderTarget = () => {}
   proto.properties = { get: (m: THREE.Material) => { reads++; return programs.has(m) ? { currentProgram: programs.get(m) } : {} } }
-  return { link: () => { linked = asked }, asked: () => asked, reads: () => reads, done: () => { for (const k of ['compile', 'properties', 'getRenderTarget', 'setRenderTarget']) delete proto[k] } }
+  return { link: () => { linked = asked }, asked: () => asked, reads: () => reads, used: () => used.size, done: () => { for (const k of ['compile', 'properties', 'getRenderTarget', 'setRenderTarget']) delete proto[k] } }
 }
 /** Timer tasks (faked) one at a time until `done`, or `most` of them. */
 function tasks(done: () => boolean, most = 500): number {
@@ -307,8 +308,110 @@ describe('a world built off the scene (prepare)', () => {
     }
   })
 
+  describe('on a graphics card kept busy by the rest of the page', () => {
+    // On a slow Mac its process took 1.3 s for the page's own pixels, and every call of the map's that waits for an answer stood behind it.
+    const card = (signalAfter: number | null): void => {
+      gpu.gpuName = 'ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)'
+      gpu.fences.on = true
+      gpu.fences.signalAfter = signalAfter
+    }
+    const pass = (ms: number): void => { for (let i = 0; i < ms; i++) { h.frames.advance(1); vi.advanceTimersByTime(1) } }
+
+    it('builds and compiles nothing until it has answered', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      card(600)
+      const slices: number[] = []
+      const r = made({ stageSlice: (n) => slices.push(n) })
+      try {
+        r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
+        pass(500)
+        expect(slices).toEqual([])
+        pass(200)
+        expect(slices).toHaveLength(1)
+      } finally {
+        r.dispose()
+      }
+    })
+
+    it('uses each program the first time in a task of its own, before the world is ready, not all of them in its first frame', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      card(5)
+      const r = made({})
+      const c = pendingCompiles()
+      try {
+        const ready = vi.fn()
+        r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+        for (let i = 0; i < 2_000 && c.asked() === 0; i++) pass(1)
+        c.link()
+        let most = 0
+        for (let i = 0; i < 4_000 && ready.mock.calls.length === 0; i++) {
+          const before = c.used()
+          pass(1)
+          most = Math.max(most, c.used() - before)
+        }
+        expect(ready).toHaveBeenCalledTimes(1)
+        expect(c.used()).toBeGreaterThan(1)
+        expect(most).toBe(1)
+      } finally {
+        c.done()
+        r.dispose()
+      }
+    })
+
+    it('leaves no fence behind when the build is dropped', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      card(null)
+      const r = made({})
+      try {
+        const before = gpu.fences.live.size
+        r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
+        pass(50)
+        expect(gpu.fences.live.size).toBe(before + 1)
+        r.prepare(null)
+        expect(gpu.fences.live.size).toBe(before)
+      } finally {
+        r.dispose()
+      }
+    })
+
+    it('leaves no fence behind when the world is drawn before it is ready', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      card(null)
+      const r = made({})
+      try {
+        const before = new Set(gpu.fences.live)
+        r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
+        pass(50)
+        const its = [...gpu.fences.live].filter((f) => !before.has(f))
+        expect(its).toHaveLength(1)
+        r.draw(rich(), smallText(), false)
+        expect(gpu.fences.live.has(its[0])).toBe(false)
+      } finally {
+        r.dispose()
+      }
+    })
+
+    it('waits on no fence of a context that was lost', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      card(null)
+      const slices: number[] = []
+      const r = made({ stageSlice: (n) => slices.push(n) })
+      try {
+        r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
+        pass(50)
+        expect(slices).toEqual([])
+        gpu.contextLost = true // it gives no fences either
+        rendererOf().domElement.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+        pass(50)
+        expect(slices.length).toBeGreaterThan(0)
+      } finally {
+        r.dispose()
+      }
+    })
+  })
+
   describe('drawn in software, while the GPU still draws the last frame', () => {
-    // A call to the GPU then waits for that frame: the window stood still for up to 2.6 s on a slow Mac, using 0.1 s of processor.
+    // A call to the GPU that asks for an answer then waits for that frame.
     const software = (signalAfter: number | null): void => {
       gpu.gpuName = 'Google SwiftShader'
       gpu.fences.on = true
@@ -335,6 +438,7 @@ describe('a world built off the scene (prepare)', () => {
         expect(slices).toEqual([])
         pass(400)
         expect(slices.length).toBeGreaterThan(0)
+        software(0) // and nothing is drawn after it
         tasks(() => c.asked() > 0)
         c.link()
         tasks(() => ready.mock.calls.length > 0)
@@ -389,7 +493,7 @@ describe('a world built off the scene (prepare)', () => {
       vi.advanceTimersByTime(500)
       expect(ready, 'not ready until the shaders are').not.toHaveBeenCalled()
       c.link()
-      vi.advanceTimersByTime(10)
+      tasks(() => ready.mock.calls.length > 0)
       expect(ready).toHaveBeenCalledTimes(1)
 
       // Shaders that never link (a lost context): ready all the same, after the wait.
@@ -824,7 +928,7 @@ describe('a build dropped while its shaders compile', () => {
       expect(built[0].children, 'the old one freed').toHaveLength(0)
       tasks(() => roots.includes(built[1])) // the change of theme compiles things of its own too
       c.link()
-      vi.advanceTimersByTime(10)
+      tasks(() => ready.mock.calls.length > 0)
       expect(ready).toHaveBeenCalledTimes(1)
       r.draw(rich(), smallText(), false)
       expect(worldOf(sceneOf()), 'the new build is the one drawn, not one made at the draw').toBe(built[1])

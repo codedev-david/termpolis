@@ -565,7 +565,9 @@ describe('threeRenderer Holotable stage', () => {
 
   it('counts the shader programs that fail to link, in test mode only', () => {
     const plain = createThreeRenderer(host, DEFAULT_OPTS)
-    expect(rendererOf().debug.onShaderError).toBeNull() // three's own report (console.error), untouched
+    expect(rendererOf().debug.onShaderError).toBeNull()
+    // three asks for its error logs unless told not to, and the window stands still for each one.
+    expect(rendererOf().debug.checkShaderErrors).toBe(false)
     expect(plain.drawnCounts().shaderErrors).toBe(0)
     plain.dispose()
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})

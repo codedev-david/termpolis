@@ -99,7 +99,8 @@ const SYNC_GPU_COMMANDS_COMPLETE = 0x9117
 /** The fence calls of a context with fences (gpu.fences.on). */
 const fenceCalls = (): Record<string, unknown> => ({
   SYNC_STATUS, SIGNALED, UNSIGNALED, SYNC_GPU_COMMANDS_COMPLETE,
-  fenceSync: (condition: number, flags: number): FakeSync => {
+  fenceSync: (condition: number, flags: number): FakeSync | null => {
+    if (gpu.contextLost) return null
     const f = { at: performance.now(), condition, flags }
     gpu.fences.made.push(f)
     gpu.fences.live.add(f)
@@ -111,6 +112,7 @@ const fenceCalls = (): Record<string, unknown> => ({
     return after !== null && performance.now() - f.at >= after ? SIGNALED : UNSIGNALED
   },
   deleteSync: (f: FakeSync): void => { gpu.fences.live.delete(f) },
+  flush: (): void => {},
 })
 
 export class FakeWebGLRenderer {

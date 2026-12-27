@@ -857,7 +857,7 @@ const STAGE_CONDUIT_UNITS = 4
 /** How long a built world waits for its shaders before it is ready all the same (a lost context never links them), and how often it looks. */
 const STAGE_COMPILE_WAIT_MS = 2000
 const STAGE_COMPILE_LOOK_MS = 10
-/** How long, in all, a world's build in software gives way to the frames the GPU is still drawing (stageHeld). */
+/** How long, in all, a world's build gives way to what the GPU's process is still doing (stageHeld). */
 const STAGE_GPU_WAIT_MS = 5000
 
 function trackBase<M extends THREE.Material>(m: M): M {
@@ -964,8 +964,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const renderer = new THREE.WebGLRenderer({ antialias: false })
   /** The shader programs that failed to link (counted in test mode only: countShaderErrors). */
   let shaderErrors = 0
+  // three asks for three error logs a program unless told not to, and the window stands still until the GPU's process
+  // has answered each: only where they are counted.
+  renderer.debug.checkShaderErrors = opts.countShaderErrors === true
   if (opts.countShaderErrors) {
-    renderer.debug.checkShaderErrors = true
     renderer.debug.onShaderError = (gl, program) => {
       shaderErrors++
       console.error('[world] a shader program did not link:', gl.getProgramInfoLog(program))
@@ -1101,6 +1103,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     e.preventDefault()
     lost = true
     dropFence(false) // its context is gone, and the fence with it
+    if (stage) stage.fence = null
     cancelAnimationFrame(raf)
     raf = 0
     dropProbe()
@@ -2013,8 +2016,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     model: SceneModel; text: SceneText; all: boolean; ready?: () => void
     /** The theme and motion it is built in: a build of another is stale (fresh). */
     themed: ThemeName; reduced: boolean
-    /** How long (ms) it has given way to frames still being drawn (stageHeld). */
-    held: number
+    /** How long (ms) it has given way to the GPU's process, and the fence it waits on (stageHeld). */
+    held: number; fence: WebGLSync | null
     bank: Bank; steps: Array<{ units: number; run: () => void }>; at: number
     /** The overview's distance at the first fit (the world's scale) and the points it fitted (overviewBase), for the draw. */
     dist1: number; base: typeof overviewBase
@@ -2137,7 +2140,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return steps
   }
   function newStage(model: SceneModel, text: SceneText, all: boolean, ready?: () => void): Stage {
-    const s: Stage = { model, text, all, ready, themed: nextTheme ?? themeName, reduced, bank: emptyBank(), steps: [], at: 0, held: 0, dist1: overviewDist, base: null, view: null, timer: undefined, done: false }
+    const s: Stage = { model, text, all, ready, themed: nextTheme ?? themeName, reduced, bank: emptyBank(), steps: [], at: 0, held: 0, fence: null, dist1: overviewDist, base: null, view: null, timer: undefined, done: false }
     s.steps = stepsOf(s)
     return s
   }
@@ -2149,17 +2152,32 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     s.timer = setTimeout(() => slice(s), 0)
   }
   /**
-   * Drawn in software, while the GPU still draws the last frame (its fence): `next` is run later, and true is said. A
-   * call to the GPU waits for all it was given before, so a slice or a compile then held the window until that frame was
-   * done: up to 2.6 s on a slow Mac, for 0.1 s of its own work. STAGE_GPU_WAIT_MS bounds it, however busy the GPU stays.
+   * Whether the GPU's process is still at what it was given before: `next` is then run later. Asked with a fence, which
+   * never waits: a slice, a compile or a program's first use waits for its answer, and that comes after all else the
+   * process has to do, the page's own pixels too. The window stood still 4 s so at the start on a slow Mac, for 0.1 s
+   * of work. STAGE_GPU_WAIT_MS bounds it, however busy the process stays.
    */
   function stageHeld(s: Stage, next: () => void): boolean {
-    if (!software || !fence || s.held >= STAGE_GPU_WAIT_MS) return false
     const gl = fences()
-    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED) return false
+    if (typeof gl.fenceSync !== 'function' || s.held >= STAGE_GPU_WAIT_MS) return false
+    if (s.fence === null) {
+      s.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      if (s.fence === null) return false // the context is lost
+      gl.flush()
+      s.timer = setTimeout(next, 0) // a GPU with nothing to do has answered by then
+      return true
+    }
+    if (gl.getSyncParameter(s.fence, gl.SYNC_STATUS) === gl.SIGNALED) {
+      dropStageFence(s)
+      return false
+    }
     s.held += STAGE_COMPILE_LOOK_MS
     s.timer = setTimeout(next, STAGE_COMPILE_LOOK_MS)
     return true
+  }
+  function dropStageFence(s: Stage): void {
+    if (s.fence) fences().deleteSync(s.fence)
+    s.fence = null
   }
   /**
    * A slice of the build: steps while they fit in its units and its ms (one at least), then the next slice, or the compile.
@@ -2206,8 +2224,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * Compiles the built world's shaders before it is ready, lit and fogged as the scene it joins, with the shown world
    * hidden (its lamps are not the new one's) and into the target the frame draws the scene to, then looks until they are
-   * linked, for at most STAGE_COMPILE_WAIT_MS. Not three's compileAsync: it goes on looking at the materials of a build
-   * dropped meanwhile (the map closed), and throws from its timer. This look stops with the build's timer.
+   * linked, for at most STAGE_COMPILE_WAIT_MS, and uses each the first time in a task of its own: what it reads of a
+   * program then waits for the GPU's process, and in the world's first frame those waits came one after another. Not
+   * three's compileAsync: it goes on looking at the materials of a build dropped meanwhile (the map closed), and throws
+   * from its timer. This look stops with the build's timer.
    */
   function compileStage(s: Stage): void {
     if (stageHeld(s, () => compileStage(s))) return
@@ -2248,11 +2268,28 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     const waiting = left ?? new Set<THREE.Material>()
     let looks = STAGE_COMPILE_WAIT_MS / STAGE_COMPILE_LOOK_MS
+    const unused = new Set<{ getUniforms: () => unknown }>()
+    const use = (): void => {
+      if (stageHeld(s, use)) return
+      for (const p of unused) {
+        unused.delete(p)
+        p.getUniforms()
+        break
+      }
+      if (unused.size === 0) finish()
+      else s.timer = setTimeout(use, 0)
+    }
     const look = (): void => {
       // No program: the context was lost and given back meanwhile, and the draw compiles it.
-      for (const m of waiting) if (renderer.properties.get(m).currentProgram?.isReady() !== false) waiting.delete(m)
-      if (waiting.size === 0 || looks-- === 0) finish()
-      else s.timer = setTimeout(look, STAGE_COMPILE_LOOK_MS)
+      for (const m of waiting) {
+        const p = renderer.properties.get(m).currentProgram
+        if (p?.isReady() === false) continue
+        waiting.delete(m)
+        if (p) unused.add(p)
+      }
+      if (waiting.size > 0 && looks-- > 0) s.timer = setTimeout(look, STAGE_COMPILE_LOOK_MS)
+      else if (unused.size > 0 && fresh(s)) use()
+      else finish()
     }
     look()
   }
@@ -2262,6 +2299,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     stage = null
     clearTimeout(s.timer)
     s.timer = undefined
+    dropStageFence(s)
     freeBank(s.bank)
   }
   function prepare(next: { model: SceneModel; text: SceneText; allEdgeLabels: boolean } | null, ready?: () => void): void {
@@ -2287,6 +2325,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     stage = null
     clearTimeout(s.timer)
     s.timer = undefined
+    dropStageFence(s)
     if (!fresh(s)) { freeBank(s.bank); return null }
     try {
       if (s.at < s.steps.length) withBank(s.bank, () => { while (s.at < s.steps.length) s.steps[s.at++].run() })
