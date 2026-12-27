@@ -37,6 +37,9 @@ const { initAiSecurity, setEgressGuard, setCommitShield } = await import('../../
 const { initMcpGateway, addGatewayServer } = await import('../../src/main/mcpGatewayRuntime')
 const swarmMemory = await import('../../src/main/swarmMemory')
 const { offMainFiles } = await import('../../src/main/offMainFiles')
+const { appendCommand, flushHistorySync, resetHistoryCache } = await import('../../src/main/historyStore')
+const { writeSecret, readSecret } = await import('../../src/main/secureKeyStore')
+const { TriggerSupervisor } = await import('../../src/main/workflow/triggers')
 
 const session = (name: string) => ({ ...loadSession(), workspaces: [{ id: 'w', name, terminals: [] }] }) as unknown as Parameters<typeof saveSession>[0]
 /** What the next launch reads. */
@@ -116,6 +119,49 @@ describe('a save on a full disk leaves what was saved before', () => {
     }
   })
 
+  it('the command history, when the app quits', () => {
+    appendCommand('npm test', 't1', 'shell')
+    flushHistorySync()
+    const before = fs.readFileSync(path.join(disk.dir, 'history.json'), 'utf8')
+    expect(before).toContain('npm test')
+    disk.full = true
+    appendCommand('git push', 't1', 'shell')
+    flushHistorySync()
+    resetHistoryCache()
+    expect(fs.readFileSync(path.join(disk.dir, 'history.json'), 'utf8')).toBe(before)
+  })
+
+  it('the saved voice key', () => {
+    const file = path.join(disk.dir, 'voice.key')
+    writeSecret(file, 'first')
+    disk.full = true
+    expect(() => writeSecret(file, 'second')).toThrow(/ENOSPC/)
+    expect(readSecret(file)).toBe('first')
+  })
+
+  it('what each workflow trigger has seen', async () => {
+    const cwd = path.join(disk.dir, 'project')
+    const t = new TriggerSupervisor({ fs, fsAsync: fs.promises, log: () => undefined } as unknown as ConstructorParameters<typeof TriggerSupervisor>[0])
+    const save = (state: object): Promise<void> => {
+      ;(t as unknown as { flushState(p: object): void }).flushState({ cwd, stateDirty: true, state })
+      return offMainFiles.idle()
+    }
+    await save({ a: { lastSha: 'one' } })
+    const files = (): string[] => fs.readdirSync(cwd, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.json')).map((f) => fs.readFileSync(path.join(cwd, f), 'utf8'))
+    const before = files()
+    expect(before.join()).toContain('one')
+    disk.full = true
+    await save({ a: { lastSha: 'two' } })
+    expect(files()).toEqual(before)
+  })
+
+  // Both are handed their file calls by index.ts, which no test here can load: what it hands them is read instead.
+  it('a workflow, and a git hook the user already had', () => {
+    const index = fs.readFileSync(path.join(__dirname, '../../src/main/index.ts'), 'utf8')
+    expect(index).toMatch(/const wfFs = \{[^}]*writeFileSync: atomicWriteText[^}]*\}/)
+    expect(index.slice(index.indexOf('const realHookDeps')).slice(0, 400)).toMatch(/writeFile: .*atomicWriteText\(p, d\)/)
+  })
+
   it('the saved workspaces, while the app runs and when it quits; and no half-made copy stays behind', async () => {
     saveSession(session('mine'))
     await offMainFiles.idle()
@@ -150,6 +196,21 @@ describe('the session at quit', () => {
     await running()
     saveSession(session('newest'))
     offMainFiles.flushSync()
+    release()
+    await offMainFiles.idle()
+    expect(nextLaunch()).toEqual(['newest'])
+  })
+
+  it('quitting flushes more than once: an older save still on its way is not written over the newest', async () => {
+    let release = (): void => undefined
+    disk.held = new Promise((r) => { release = r })
+    saveSession(session('older'))
+    void offMainFiles.idle()
+    await vi.waitFor(() => expect(offMainFiles.stats().inFlight).toBe(1))
+    saveSession(session('newest'))
+    offMainFiles.flushSync()
+    offMainFiles.flushSync()
+    expect(nextLaunch()).toEqual(['newest'])
     release()
     await offMainFiles.idle()
     expect(nextLaunch()).toEqual(['newest'])

@@ -16,7 +16,7 @@ export function lazyPanel<T extends ComponentType<any>>(load: () => Promise<{ de
     const [, setLoaded] = useState(false)
     const [failed, setFailed] = useState<{ error: unknown } | null>(null)
     useEffect(() => {
-      if (Loaded) return
+      if (Loaded) { setLoaded(true); return } // it may have come since this was drawn
       let live = true
       asked ??= load().then((m) => { Loaded = m.default })
       asked.then(() => { if (live) setLoaded(true) }, (error: unknown) => { if (live) setFailed({ error }) })

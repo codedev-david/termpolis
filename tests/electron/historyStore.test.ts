@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { readFileSync, writeFileSync, existsSync } from 'fs'
+import { readFileSync, existsSync } from 'fs'
 import { writeFile, rename } from 'fs/promises'
 import { join } from 'path'
+import { atomicWriteText } from '../../src/main/agentConfigIO'
 
 vi.mock('fs')
+vi.mock('../../src/main/agentConfigIO', () => ({ atomicWriteText: vi.fn() }))
 // Something in the main-process import chain pulls in fs/promises as a default import, so
 // the mock has to satisfy both shapes or the module graph fails to load.
 vi.mock('fs/promises', () => {
@@ -76,7 +78,7 @@ describe('appendCommand', () => {
   it('NEVER writes synchronously on append — no blocking write on the PTY thread', () => {
     vi.mocked(existsSync).mockReturnValue(false)
     appendCommand('t1', 'T1', 'ls')
-    expect(writeFileSync).not.toHaveBeenCalled()
+    expect(atomicWriteText).not.toHaveBeenCalled()
     expect(writeFile).not.toHaveBeenCalled()
   })
 
@@ -160,17 +162,17 @@ describe('flushHistoryNow', () => {
 })
 
 describe('flushHistorySync', () => {
-  it('writes straight to the real path on shutdown', () => {
+  it('writes on shutdown, before it returns', () => {
     vi.mocked(existsSync).mockReturnValue(false)
     appendCommand('t1', 'T1', 'ls')
     flushHistorySync()
-    expect(writeFileSync).toHaveBeenCalledWith(HISTORY_PATH, expect.any(String), 'utf-8')
-    expect(JSON.parse(vi.mocked(writeFileSync).mock.calls[0][1] as string).t1[0].command).toBe('ls')
+    expect(atomicWriteText).toHaveBeenCalledWith(HISTORY_PATH, expect.any(String))
+    expect(JSON.parse(vi.mocked(atomicWriteText).mock.calls[0][1]).t1[0].command).toBe('ls')
   })
 
   it('does nothing when there is nothing pending', () => {
     flushHistorySync()
-    expect(writeFileSync).not.toHaveBeenCalled()
+    expect(atomicWriteText).not.toHaveBeenCalled()
   })
 
   it('does not write twice when the async flush already ran', async () => {
@@ -178,12 +180,12 @@ describe('flushHistorySync', () => {
     appendCommand('t1', 'T1', 'ls')
     await flushHistoryNow()
     flushHistorySync()
-    expect(writeFileSync).not.toHaveBeenCalled()
+    expect(atomicWriteText).not.toHaveBeenCalled()
   })
 
   it('survives a failing write without throwing', () => {
     vi.mocked(existsSync).mockReturnValue(false)
-    vi.mocked(writeFileSync).mockImplementationOnce(() => { throw new Error('EACCES') })
+    vi.mocked(atomicWriteText).mockImplementationOnce(() => { throw new Error('EACCES') })
     appendCommand('t1', 'T1', 'ls')
     expect(() => flushHistorySync()).not.toThrow()
   })

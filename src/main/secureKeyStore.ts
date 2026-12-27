@@ -16,7 +16,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
-import { renameWithRetry } from './agentConfigIO'
+import { atomicWriteText, renameWithRetry } from './agentConfigIO'
 
 export interface SafeStorageLike {
   isEncryptionAvailable(): boolean
@@ -54,12 +54,7 @@ export function isOsEncryptionAvailable(): boolean {
 
 /** Write a secret, OS-encrypted when available, else plaintext (fallback). */
 export function writeSecret(filePath: string, secret: string): void {
-  if (impl) {
-    const enc = impl.encryptString(secret)
-    fs.writeFileSync(filePath, OSK_PREFIX + enc.toString('base64'))
-  } else {
-    fs.writeFileSync(filePath, secret)
-  }
+  atomicWriteText(filePath, impl ? OSK_PREFIX + impl.encryptString(secret).toString('base64') : secret)
 }
 
 /**

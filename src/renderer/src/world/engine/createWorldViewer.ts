@@ -575,6 +575,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
           if (!r3) return
           joinBudget()
           setTier((gov as Governor).onContextRestored())
+          if (!r3) return // the graphics that came back cannot hold even this tier: the 2D map took over
           if (typeof r3.prepare !== 'function' || (doc === null && making === null)) { graphics('restored'); return }
           restoring = true
           r3.setPaused(true)
@@ -889,6 +890,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let waits: { left: number; tell(shown: boolean): void }[] = []
   /** The newest play asked for: one still waiting for the map when a newer comes is never played. */
   let plays = 0
+  /** Clicks on the map so far: what was asked for before one, and still waits, does not take its place (apply). */
+  let clicks = 0
   // Chromium reports a click's (and a double-click's) clientX/clientY as whole pixels, cut down,
   // while the pointer events around it carry the true fractional point. A click near a building's
   // edge was picked up to a pixel left of and above where the press landed and missed it (the e2e
@@ -963,6 +966,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     const hit = r3.pick(at.x, at.y)
     lastClick = { ...at, hit }
     // A district's slab (the districts tier) focuses the district, as choosing it in the tree does.
+    clicks++
     if (hit) void select(hit.id, reduced, hit.kind === 'district' ? 'district' : undefined, true)
     else deselect()
   }
@@ -1443,7 +1447,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       const w = next
       next = null
       if (w) load(w.d, w.o, w.follow)
-      if (!making && !behind && !staging) while (waits.length > 0) arrived() // that one changed the map in place: nothing more is drawn
+      if (!coming()) arrived() // that one changed the map in place: nothing more is drawn
     })
   }
   /**
@@ -1454,11 +1458,16 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   function drawn(worlds = 1): Promise<boolean> {
     return new Promise((tell) => { waits.push({ left: worlds, tell }) })
   }
-  /** A world is drawn: those who waited for it go on, in the order they asked. */
+  /** Whether a world is still to be drawn. */
+  function coming(): boolean {
+    return making !== null || next !== null || behind || staging !== null
+  }
+  /** A world is drawn: those who waited for it go on, in the order they asked, and all of them once no other comes. */
   function arrived(): void {
     const all = waits
-    waits = all.filter((w) => --w.left > 0)
-    for (const w of all) if (w.left <= 0) w.tell(true)
+    const last = !coming()
+    waits = all.filter((w) => --w.left > 0 && !last)
+    for (const w of all) if (w.left <= 0 || last) w.tell(true)
   }
   /** Those who wait are told that what they wait for will not come. */
   function giveUp(): void {
@@ -1510,6 +1519,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       // redraw() lights the selection again, or the tour's or an answer's highlight (baseFocus) while none is open.
       redraw(true)
       if (selection) renderCard(cardFor(selection))
+      if (!coming()) arrived() // the one waited for was dropped for this
       return
     }
     if (!r3 || typeof r3.prepare !== 'function') { show({ d, o: loadOpts }); return }
@@ -1630,7 +1640,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     apply: (a) => {
       const run = (): Promise<void> => exec(a, { reducedMotion: reduced })
       if ((!making && !behind) || (a.type === 'fog' && a.ids.length === 0)) return run()
-      return drawn(next ? 2 : 1).then((shown) => (shown ? run() : undefined))
+      const before = clicks
+      return drawn(next ? 2 : 1).then((shown) => (shown && (a.type === 'fog' || before === clicks) ? run() : undefined))
     },
     // A newer batch of actions ends a tour still under way, as a newer tour does.
     play: (actions) => {

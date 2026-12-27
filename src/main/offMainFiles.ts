@@ -288,6 +288,7 @@ export class OffMainFiles {
   flushSync(): void {
     this.releaseSoon()
     for (const [path, w] of this.placing) {
+      if (w.flushed) continue // quitting flushes more than once: what the first put there, or a newer one, stays
       w.flushed = true
       if (!this.pendingWrites.has(path)) this.pendingWrites.set(path, w)
     }

@@ -1,7 +1,8 @@
 import { app } from 'electron'
-import { readFileSync, writeFileSync, existsSync } from 'fs'
+import { readFileSync, existsSync } from 'fs'
 import { writeFile, rename, readFile } from 'fs/promises'
 import { join } from 'path'
+import { atomicWriteText } from './agentConfigIO'
 import type { HistoryEntry } from './types'
 
 const MAX_PER_TERMINAL = 1000
@@ -149,7 +150,7 @@ export function flushHistorySync(): void {
   if (!dirty || !cache) return
   dirty = false
   try {
-    writeFileSync(getHistoryPath(), serialize(cache), 'utf-8')
+    atomicWriteText(getHistoryPath(), serialize(cache))
   } catch { /* best effort */ }
 }
 

@@ -731,7 +731,7 @@ export class TriggerSupervisor {
       const text = JSON.stringify(p.state, null, 2)
       // The app writes it on the thread pool (offMainFiles makes the folder too); a fake fs, as before.
       if (this.d.fsAsync) {
-        void offMainFiles.write(file, text).catch((e) => { this.log(`could not persist trigger state for ${p.cwd}: ${(e as Error)?.message}`) })
+        void offMainFiles.write(file, text, { whole: true }).catch((e) => { this.log(`could not persist trigger state for ${p.cwd}: ${(e as Error)?.message}`) })
       } else {
         const dir = workflowsDir(p.cwd)
         if (!this.d.fs.existsSync(dir)) this.d.fs.mkdirSync(dir, { recursive: true })

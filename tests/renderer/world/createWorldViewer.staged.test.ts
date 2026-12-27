@@ -867,3 +867,34 @@ describe('a switch or a theme that needs the map drawn anew is built off the sce
     expect(b.viewer.loading?.()).toBe(false)
   })
 })
+
+describe('what waits for a world being built', () => {
+  it('a part clicked on the map meanwhile stays open: the older choice does not take its place', async () => {
+    const { viewer, aim, at, open } = setup(before())
+    viewer.setLayers({ processes: true })
+    const older = viewer.apply({ type: 'openCard', id: 'b1' })
+    aim({ kind: 'node', id: 'b3' })
+    for (const type of ['pointerdown', 'pointerup', 'click']) at(type)
+    expect(viewer.getSelection()).toEqual(['b3'])
+    open()
+    await older
+    expect(viewer.getSelection()).toEqual(['b3'])
+  })
+
+  it('goes on when the world behind that one is dropped for one shown in place: none is left to wait for', async () => {
+    const a = before()
+    const { viewer, r, open } = setup(a)
+    const b = { ...grown(a), generatedAt: a.generatedAt + 1 }
+    viewer.load(b, { animateFrom: a })
+    viewer.load(regrouped(b), { animateFrom: b, regrouped: true })
+    let shown = false
+    void viewer.apply({ type: 'openCard', id: 'b1' }).then(() => { shown = true })
+    open()
+    await quiet()
+    expect(shown).toBe(false)
+    r.restyle.mockReturnValue(true)
+    viewer.load({ ...b, generatedAt: b.generatedAt + 1 }, { statusOnly: true })
+    await quiet()
+    expect(shown).toBe(true)
+  })
+})

@@ -2398,7 +2398,7 @@ function writeShieldRepos(list: string[]): void {
 const hookNodeRuns = (p: string): boolean => { try { ghAccess(p, ghConstants.X_OK); return true } catch { return false } }
 const realHookDeps: HookDeps = {
   readFile: (p) => { try { return ipRead(p, 'utf8') } catch { return null } },
-  writeFile: (p, d) => { mkdirSync(ghDirname(p), { recursive: true }); writeFileSync(p, d, 'utf8') },
+  writeFile: (p, d) => { mkdirSync(ghDirname(p), { recursive: true }); atomicWriteText(p, d) },
   exists: (p) => ghExists(p),
   canRun: hookNodeRuns,
   chmod: (p, m) => { try { ghChmod(p, m) } catch { /* windows has no exec bit */ } },
@@ -6302,7 +6302,7 @@ async function semanticPoolOptions(
     // MCP handlers. Wrapped in try/catch per the app-boot rule so a wiring
     // fault can never fatal `whenReady`.
     try {
-      const wfFs = { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync, rmSync } as unknown as WorkflowFsLike
+      const wfFs = { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync: atomicWriteText, appendFileSync, rmSync } as unknown as WorkflowFsLike
       // v1.54.5: the sidebar lists the workflows of the ACTIVE terminal's project, and arms its triggers, on every `cd`
       // and tab switch; both read on the thread pool. TERMPOLIS_SYNC_WORKFLOW_LIST=1 brings back the 1.54.4 synchronous
       // reads (the kill switch).

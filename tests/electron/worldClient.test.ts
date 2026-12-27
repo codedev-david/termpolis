@@ -354,6 +354,19 @@ describe('createWorldClient', () => {
     }
   })
 
+  it('time the computer slept does not count: a map being made when it wakes is finished, not stopped', async () => {
+    let t!: FakeTransport
+    const { client, spawned } = setup({ callTimeoutMs: 200 }, (x) => { t = x; x.reply = null })
+    const p = client.get(ROOT).catch((e: Error) => e.message)
+    await new Promise((r) => setTimeout(r, 5))
+    // Nothing of this program runs, and its clock goes on (Windows): every timer is due at once on waking.
+    for (const until = performance.now() + 300; performance.now() < until;);
+    await new Promise((r) => setTimeout(r, 5))
+    expect(spawned[0].killed).toBe(0)
+    t.emit({ kind: 'result', id: t.calls()[0].id, ok: true, result: null })
+    expect(await p).toBeNull()
+  })
+
   it('a helper that said anything during a call that ran out of time is working, and is kept', async () => {
     let t!: FakeTransport
     const { client, spawned } = setup({ callTimeoutMs: 60 }, (x) => { t = x; x.reply = null })

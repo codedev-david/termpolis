@@ -109,6 +109,7 @@ export interface WorldGetOptions {
 }
 
 export const DEFAULT_CALL_TIMEOUT_MS = 600_000
+const TIMEOUT_STEPS = 10
 export const DEFAULT_INIT_TIMEOUT_MS = 30_000
 /** After a background refresh fails, the same commit is not tried again for this long. */
 export const REFRESH_BACKOFF_MS = 5 * 60_000
@@ -483,9 +484,11 @@ export function createWorldClient(
       }
       const resolve = (v: T): void => { signal?.removeEventListener('abort', onAbort); settle(v) }
       const reject = (e: Error): void => { signal?.removeEventListener('abort', onAbort); fail(e) }
-      const expire = (): ReturnType<typeof setTimeout> => {
-        const from = performance.now()
-        return setTimeout(() => {
+      // Counted in steps, so that time the computer slept is one step at most: on Windows the clock goes on meanwhile,
+      // and a map being made was ended as the computer woke, before its helper could say a word.
+      const expire = (from = performance.now(), steps = TIMEOUT_STEPS): ReturnType<typeof setTimeout> =>
+        setTimeout(() => {
+          if (steps > 1) { waiter.timer = expire(from, steps - 1); return }
           pending.delete(id)
           const why = hostStopped(`Lumopolis host call "${fn}" timed out`)
           reject(why)
@@ -494,8 +497,7 @@ export function createWorldClient(
           if (heardAt >= from) return
           reset(tr, why)
           try { tr.kill() } catch { /* already gone */ }
-        }, callTimeoutMs)
-      }
+        }, callTimeoutMs / TIMEOUT_STEPS)
       const waiter: Waiter = { resolve: resolve as (v: unknown) => void, reject, timer: expire() }
       if (key !== undefined) {
         waiter.key = key

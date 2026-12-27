@@ -2356,6 +2356,16 @@ function liveMotion(initial: boolean) {
 }
 
 describe('WP2: a lost WebGL context (R03, R04)', () => {
+  it('graphics that come back too weak for even the lowest tier leave the 2D map, with nothing thrown', () => {
+    const graphics: WorldGraphics[] = []
+    const { viewer, r, made } = mount3d({ quality: 'low' })
+    viewer.on('graphics', (g) => { graphics.push(g) })
+    made.onContextLost()
+    r.setTier.mockImplementation(() => { made.onBufferShrunk(); made.onBufferShrunk() })
+    expect(() => made.onContextRestored()).not.toThrow()
+    expect(graphics).toEqual(['lost', 'watchdog'])
+  })
+
   it('the first loss is waited out and the restore reported; the second drops to the 2D map with the selection kept', () => {
     const graphics: WorldGraphics[] = []
     const { host, viewer, r, made, cards } = mount3d({ reducedMotion: true, onGraphics: (g) => { graphics.push(g) } })

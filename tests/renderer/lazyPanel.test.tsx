@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Component, useEffect, useState, type ComponentProps, type ReactNode } from 'react'
+import { Component, useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { lazyPanel } from '../../src/renderer/src/lib/lazyPanel'
 import { WorldPaneBoundary } from '../../src/renderer/src/components/World/WorldPaneBoundary'
@@ -100,6 +100,18 @@ describe('lazyPanel', () => {
     await new Promise((r) => setTimeout(r, 30))
     expect(shown('there')).toBeNull()
     expect(shown('closed')).not.toBeNull()
+  })
+
+  it('one whose code comes just as it is drawn again shows, and does not stay on what stands in for it', async () => {
+    let come!: (m: { default: () => JSX.Element }) => void
+    const Panel = lazyPanel(() => new Promise<{ default: () => JSX.Element }>((r) => { come = r }), <p data-testid="wait" />)
+    root.render(<Panel />)
+    await vi.waitFor(() => expect(come).toBeTypeOf('function'))
+    root.render(null)
+    await vi.waitFor(() => expect(box.innerHTML).toBe(''))
+    const Now = (): null => { useLayoutEffect(() => { busy(20); come({ default: () => <i data-testid="in" /> }) }, []); return null }
+    root.render(<><Panel /><Now /></>)
+    await vi.waitFor(() => expect(box.querySelector('[data-testid="in"]')).not.toBeNull())
   })
 
   it('one that cannot be loaded goes to the error boundary around it', async () => {
