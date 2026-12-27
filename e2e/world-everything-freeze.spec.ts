@@ -1001,7 +1001,10 @@ test('Everything at once, again and again, and nothing leaks', async () => {
 // ---- Taken away and given back ----
 
 interface Media { streams: MediaStream[]; unplugged: boolean }
-/** Runs in the page: keeps hold of every camera and microphone it opens, and can have them unplugged. */
+/**
+ * Runs in the page: keeps hold of every camera and microphone that is open, and can have them unplugged. Not of a stopped
+ * one: its 'ended' handler holds the closed map that opened it, which the leak test then counts, one a round.
+ */
 const watchMedia = (): void => {
   const md = navigator.mediaDevices
   const real = md.getUserMedia.bind(md)
@@ -1010,7 +1013,7 @@ const watchMedia = (): void => {
   Object.defineProperty(md, 'getUserMedia', { configurable: true, value: async (c?: MediaStreamConstraints) => {
     if (m.unplugged) throw new DOMException('Requested device not found', 'NotFoundError')
     const s = await real(c)
-    m.streams.push(s)
+    m.streams = [...m.streams.filter((x) => x.getTracks().some((t) => t.readyState === 'live')), s]
     return s
   } })
 }
