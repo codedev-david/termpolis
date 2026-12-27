@@ -8,6 +8,7 @@
 // one Remote is set to (remoteSettings.ts).
 import * as fs from 'fs'
 import * as path from 'path'
+import { atomicWriteText } from './agentConfigIO'
 
 export interface LinkedSettings {
   enabled: boolean
@@ -44,7 +45,7 @@ export function loadLinkedSettings(userDataDir: string): LinkedSettings {
  *  change for this run and a setting that forgets on restart. */
 export function saveLinkedSettings(userDataDir: string, s: LinkedSettings): void {
   try {
-    fs.writeFileSync(path.join(userDataDir, LINKED_SETTINGS_FILE), JSON.stringify(clean({ ...s }), null, 2), 'utf8')
+    atomicWriteText(path.join(userDataDir, LINKED_SETTINGS_FILE), JSON.stringify(clean({ ...s }), null, 2))
   } catch {
     /* see above */
   }

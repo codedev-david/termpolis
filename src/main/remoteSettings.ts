@@ -9,6 +9,7 @@
 // the network in the clear.
 import * as fs from 'fs'
 import * as path from 'path'
+import { atomicWriteText } from './agentConfigIO'
 import { DEFAULT_RELAY_URL } from './remoteBridge/protocol'
 import { isSecureRelayUrl } from './remoteBridge/relayUrl'
 
@@ -132,7 +133,7 @@ export function saveRemoteSettings(
     allowBrowser: next.allowBrowser,
   }
   try {
-    fs.writeFileSync(remoteSettingsPath(userDataDir), JSON.stringify(onDisk, null, 2), 'utf8')
+    atomicWriteText(remoteSettingsPath(userDataDir), JSON.stringify(onDisk, null, 2))
   } catch {
     /* An unwritable settings file must not abort the toggle it describes: the
        user gets remote for this run and a switch that forgets on restart. */

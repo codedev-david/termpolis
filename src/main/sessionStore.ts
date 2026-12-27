@@ -143,5 +143,6 @@ export function saveSession(data: SessionData): void {
   cached = parseSession(json)
   // The renderer saves after every change to its state (debounced to a moment): the write goes to the thread pool,
   // coalesced, at most one per half second, and the quit handler flushes what is still waiting.
-  offMainFiles.writeSoon(getSessionPath(), json, { delayMs: 500 })
+  // `whole`: it holds the saved workspaces, and a full disk must not empty it.
+  offMainFiles.writeSoon(getSessionPath(), json, { delayMs: 500, whole: true })
 }

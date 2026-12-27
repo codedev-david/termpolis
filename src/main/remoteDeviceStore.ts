@@ -10,6 +10,7 @@
 // identity secret lives in remoteIdentityStore, behind safeStorage.
 import * as fs from 'fs'
 import * as path from 'path'
+import { atomicWriteText } from './agentConfigIO'
 import { NO_CAPABILITIES, type Capabilities, type PairedDevice } from './remoteBridge/protocol'
 
 const DEVICES_FILE = 'remote-devices.json'
@@ -85,10 +86,10 @@ export function loadRemoteDevices(userDataDir: string): PairedDevice[] {
 /** Best-effort persist. The caller has already paired (or revoked) the device in
  *  memory by the time this runs, so throwing here would abort a handler halfway
  *  through and leave the two out of step -- worse than a registry that is stale
- *  until the next successful write. */
+ *  until the next successful write. A write that fails (a full disk) leaves the old list. */
 export function saveRemoteDevices(userDataDir: string, devices: PairedDevice[]): void {
   try {
-    fs.writeFileSync(remoteDevicesPath(userDataDir), JSON.stringify(devices, null, 2), 'utf8')
+    atomicWriteText(remoteDevicesPath(userDataDir), JSON.stringify(devices, null, 2))
   } catch {
     /* see above */
   }

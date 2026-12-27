@@ -21,12 +21,16 @@
 
 import { promises as fsp, mkdirSync, writeFileSync, appendFileSync } from 'fs'
 import { dirname, isAbsolute, relative } from 'path'
+import { atomicWriteText } from './agentConfigIO'
+import { retryLocked } from './world/storeFiles'
 
 export interface FsPromisesLike {
   mkdir(path: string, opts: { recursive: true }): Promise<unknown>
   writeFile(path: string, data: string | Uint8Array, opts?: { mode?: number }): Promise<void>
   appendFile(path: string, data: string): Promise<void>
   readFile(path: string, enc: BufferEncoding): Promise<string | Buffer>
+  rename(from: string, to: string): Promise<void>
+  rm(path: string, opts: { force: true }): Promise<void>
 }
 
 export interface OffMainFilesOptions {
@@ -54,9 +58,11 @@ export const DEFAULT_MAX_APPEND_CHARS = 8 * 1024 * 1024
 /** writeSoon: the least time between two writes of one path. */
 export const DEFAULT_SOON_MS = 500
 
-interface PendingWrite { data: string | Uint8Array; mode?: number; promise: Promise<void>; flushed?: boolean }
+/** `whole`: written beside the file and renamed over it, so a write that fails (a full disk) leaves the old content. */
+export interface WriteOptions { mode?: number; whole?: boolean }
+interface PendingWrite extends WriteOptions { data: string | Uint8Array; promise: Promise<void>; flushed?: boolean }
 interface PendingAppend { chunks: string[]; chars: number; promise: Promise<void>; flushed?: boolean }
-interface Soon { data: string | Uint8Array; mode?: number; timer: ReturnType<typeof setTimeout> }
+interface Soon extends WriteOptions { data: string | Uint8Array; timer: ReturnType<typeof setTimeout> }
 
 export interface OffMainFilesStats {
   /** Operations that ran, by kind. */
@@ -76,6 +82,8 @@ export interface OffMainFilesStats {
   inFlight: number
 }
 
+const modeOf = (w: WriteOptions): { mode: number } | undefined => (w.mode !== undefined ? { mode: w.mode } : undefined)
+
 export class OffMainFiles {
   private readonly concurrency: number
   private readonly maxQueuedOps: number
@@ -85,6 +93,8 @@ export class OffMainFiles {
   private readonly chains = new Map<string, Promise<void>>()
   private readonly pendingWrites = new Map<string, PendingWrite>()
   private readonly pendingAppends = new Map<string, PendingAppend>()
+  /** The `whole` writes whose new copy is not in place yet. */
+  private readonly placing = new Map<string, PendingWrite>()
   private readonly soon = new Map<string, Soon>()
   private readonly gate: Array<() => void> = []
   private readonly st: OffMainFilesStats = {
@@ -144,27 +154,42 @@ export class OffMainFiles {
    * started, this one takes its place (the last content wins). The promise settles when the content
    * that reached the disk was written.
    */
-  write(path: string, data: string | Uint8Array, opts: { mode?: number } = {}): Promise<void> {
+  write(path: string, data: string | Uint8Array, opts: WriteOptions = {}): Promise<void> {
     this.cancelSoon(path)
     const waiting = this.pendingWrites.get(path)
     if (waiting) {
       waiting.data = data
       if (opts.mode !== undefined) waiting.mode = opts.mode
+      if (opts.whole) waiting.whole = true
       this.st.coalesced++
       return waiting.promise
     }
     // An append asked for after this write must run after it, so it cannot join an append in front.
     this.pendingAppends.delete(path)
-    const entry = { data, mode: opts.mode, promise: undefined as unknown as Promise<void> } as PendingWrite
+    const entry = { data, mode: opts.mode, whole: opts.whole, promise: undefined as unknown as Promise<void> } as PendingWrite
     this.pendingWrites.set(path, entry)
     entry.promise = this.enqueue(path, async () => {
       if (this.pendingWrites.get(path) === entry) this.pendingWrites.delete(path)
       if (entry.flushed) return
-      await this.withDir(path, () => this.api().writeFile(path, entry.data, entry.mode !== undefined ? { mode: entry.mode } : undefined))
+      if (entry.whole) await this.writeWhole(path, entry)
+      else await this.withDir(path, () => this.api().writeFile(path, entry.data, modeOf(entry)))
       this.st.writes++
     })
     entry.promise.catch(() => { if (this.pendingWrites.get(path) === entry) this.pendingWrites.delete(path) })
     return entry.promise
+  }
+
+  private async writeWhole(path: string, entry: PendingWrite): Promise<void> {
+    const tmp = `${path}.tmp`
+    this.placing.set(path, entry)
+    try {
+      await this.withDir(path, () => this.api().writeFile(tmp, entry.data, modeOf(entry)))
+      await retryLocked(async () => { if (!entry.flushed) await this.api().rename(tmp, path) }, (ms) => new Promise((r) => { setTimeout(r, ms) }))
+    } finally {
+      this.placing.delete(path)
+      // Nothing is there once it is renamed.
+      await this.api().rm(tmp, { force: true }).catch(() => { /* a stray copy is harmless */ })
+    }
   }
 
   /**
@@ -172,20 +197,22 @@ export class OffMainFiles {
    * file that changes in bursts (a session, a ledger): the rate of asking never sets the rate of writing.
    * Fire and forget: a failure is dropped (the next ask writes again).
    */
-  writeSoon(path: string, data: string | Uint8Array, opts: { delayMs?: number; mode?: number } = {}): void {
+  writeSoon(path: string, data: string | Uint8Array, opts: WriteOptions & { delayMs?: number } = {}): void {
     const armed = this.soon.get(path)
     if (armed) {
       armed.data = data
       if (opts.mode !== undefined) armed.mode = opts.mode
+      if (opts.whole) armed.whole = true
       this.st.coalesced++
       return
     }
     const entry: Soon = {
       data,
       mode: opts.mode,
+      whole: opts.whole,
       timer: setTimeout(() => {
         this.soon.delete(path)
-        this.write(path, entry.data, entry.mode !== undefined ? { mode: entry.mode } : {}).catch(() => { /* the next ask writes again */ })
+        this.write(path, entry.data, entry).catch(() => { /* the next ask writes again */ })
       }, opts.delayMs ?? DEFAULT_SOON_MS),
     }
     entry.timer.unref?.()
@@ -255,16 +282,22 @@ export class OffMainFiles {
 
   /**
    * Quit time only: put what is still waiting on the disk NOW, synchronously, and forget it. One
-   * operation already running cannot be waited for from here; the rest cannot be lost.
+   * operation already running cannot be waited for from here; the rest cannot be lost. A `whole` write already
+   * running is made again here, unless a newer one waits: the app may be gone before its copy is in place.
    */
   flushSync(): void {
     this.releaseSoon()
+    for (const [path, w] of this.placing) {
+      w.flushed = true
+      if (!this.pendingWrites.has(path)) this.pendingWrites.set(path, w)
+    }
     for (const [path, w] of [...this.pendingWrites]) {
       this.pendingWrites.delete(path)
       w.flushed = true
       try {
         mkdirSync(dirname(path), { recursive: true })
-        writeFileSync(path, w.data, w.mode !== undefined ? { mode: w.mode } : undefined)
+        if (w.whole) atomicWriteText(path, String(w.data))
+        else writeFileSync(path, w.data, modeOf(w))
       } catch { /* quitting: nothing left to tell */ }
     }
     for (const [path, a] of [...this.pendingAppends]) {
@@ -283,7 +316,7 @@ export class OffMainFiles {
       if (only && !only(path)) continue
       clearTimeout(s.timer)
       this.soon.delete(path)
-      this.write(path, s.data, s.mode !== undefined ? { mode: s.mode } : {}).catch(() => { /* dropped */ })
+      this.write(path, s.data, s).catch(() => { /* dropped */ })
     }
   }
 
