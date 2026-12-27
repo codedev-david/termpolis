@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GraphSnapshot } from '../../src/main/codeGraph'
 import { __setHostPriorityDepsForTests } from '../../src/main/hostPriority'
+import { LANE_LINGER_MS } from '../../src/main/hostLane'
 import { compileWorld, type CompileDeps, type CompileInput } from '../../src/main/world/compile'
 import {
   DEFAULT_READ_LIMIT,
@@ -40,6 +41,7 @@ import {
   type ReadHandle,
   serializeError,
   outwardError,
+  CALL_SLOW_MS,
   startWorldHost,
   WATCH_RECOMPILE_MS,
   type GlobFn,
@@ -2325,6 +2327,59 @@ describe('startWorldHost (the child bootstrap)', () => {
     vi.spyOn(process, 'on').mockImplementation((() => process) as typeof process.on)
     const { port } = fakePort(false)
     expect(startWorldHost(port).handle).toBeTypeOf('function')
+  })
+
+  it('is back at normal priority while a call main made is unanswered, and below normal again after it', async () => {
+    const levels: number[] = []
+    const setPriority = (_pid: number, level: number): void => { levels.push(level) }
+    __setHostPriorityDepsForTests({ os: { setPriority, constants: { priority: { PRIORITY_BELOW_NORMAL: 10, PRIORITY_NORMAL: 0 } } }, env: {} })
+    vi.spyOn(process, 'on').mockImplementation((() => process) as typeof process.on)
+    vi.useFakeTimers()
+    try {
+      const { port, posted, deliver, close } = fakePort()
+      startWorldHost(port, { createStore: () => memStore({ k1: doc() }) })
+      deliver({ data: { kind: 'init', userDataPath: '/ud' } as WorldHostRequest })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(levels).toEqual([10])
+      // The write waits for main's answer, so the call stays unanswered.
+      deliver({ data: { kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', { text: 'x', state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }] } as WorldHostRequest })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(levels).toEqual([10, 0])
+      close()
+      await vi.advanceTimersByTimeAsync(LANE_LINGER_MS + 1)
+      expect(posted.some((m) => m.kind === 'result' && m.id === 1)).toBe(true)
+      expect(levels).toEqual([10, 0, 10])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says once, in the log, that a call is still unanswered after 20 s, with the last stage and its processor time', async () => {
+    __setHostPriorityDepsForTests({ env: { TERMPOLIS_NO_HOST_PRIORITY: '1' } })
+    vi.spyOn(process, 'on').mockImplementation((() => process) as typeof process.on)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers()
+    try {
+      const { port, deliver, close } = fakePort()
+      startWorldHost(port, { createStore: () => memStore({ k1: doc() }) })
+      deliver({ data: { kind: 'init', userDataPath: '/ud' } as WorldHostRequest })
+      await vi.advanceTimersByTimeAsync(1)
+      deliver({ data: { kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', { text: 'x', state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }] } as WorldHostRequest })
+      const said = (): string[] => warn.mock.calls.map(([m]) => String(m)).filter((m) => m.includes('still unanswered'))
+      await vi.advanceTimersByTimeAsync(CALL_SLOW_MS - 10)
+      expect(said()).toEqual([])
+      await vi.advanceTimersByTimeAsync(CALL_SLOW_MS * 3)
+      expect(said()).toHaveLength(1)
+      expect(said()[0]).toMatch(/^\[world host\] annotate still unanswered after \d+ ms \(last stage: none, processor time \d+ ms, \d+ ms late to say so\)$/)
+      close()
+      // One answered in time says nothing.
+      await vi.advanceTimersByTimeAsync(1)
+      deliver({ data: { kind: 'call', id: 2, fn: 'get', args: ['k1'] } as WorldHostRequest })
+      await vi.advanceTimersByTimeAsync(CALL_SLOW_MS * 2)
+      expect(said()).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('importing the module inside a utilityProcess (parentPort set) starts the host', async () => {

@@ -1220,8 +1220,16 @@ more()\n`)
       await expect.poll(() => inPage<string[]>('(() => { const s = window.__termpolis_test_state?.(); return s?.sessionRestored ? s.terminals.map((t) => t.id) : undefined })()'),
         { message: `${how}: the terminals are back`, timeout: 60_000 }).toEqual(before)
       step('the terminals are back')
-      await expect.poll(() => inPage<string>(`(window.__termpolis_terminal_lines?.(${JSON.stringify(before[0])}) ?? []).join('\\n')`),
-        { message: `${how}: with what they said`, timeout: 60_000 }).toContain('said-before-the-reload')
+      const shown = (): Promise<string | undefined> => inPage<string>(`(window.__termpolis_terminal_lines?.(${JSON.stringify(before[0])}) ?? []).join('\\n')`)
+      try {
+        await expect.poll(shown, { timeout: 60_000 }).toContain('said-before-the-reload')
+      } catch {
+        // The error's own text starts with the oldest line kept: what matters is the end of it, and of what main kept.
+        const kept = await inPage<string>(`window.termpolis.readTerminalBuffer(${JSON.stringify(before[0])}, 0).then((r) => r.data.output)`)
+        const end = (text: string | undefined): string => JSON.stringify((text ?? 'no answer').trimEnd().slice(-700))
+        console.log(`[breaks] ${how}: main kept ${kept?.length} characters, said in them: ${kept?.includes('said-before-the-reload')}; they end ${end(kept)}`)
+        throw new Error(`${how}: with what they said: the terminal ends ${end(await shown())}`)
+      }
       step('with what they said')
       const proof = path.join(work, `${how.replace(/\W/g, '-')}.txt`)
       await inPage(`window.termpolis.writeToTerminal(${JSON.stringify(before[0])}, ${JSON.stringify(`node -e "require('fs').writeFileSync('${proof.replace(/\\/g, '/')}', 'x')"\r`)})`)

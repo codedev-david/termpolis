@@ -17,7 +17,8 @@
 import * as fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import type { GraphSnapshot } from '../codeGraph'
-import { lowerHostPriority } from '../hostPriority'
+import { createHostLane, LANE_LINGER_MS, type HostLane } from '../hostLane'
+import { lowerHostPriority, setLanePriority } from '../hostPriority'
 import { cardText } from './cardText'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type Proposal, type WorldDoc, type WorldQuery, type WorldReadResult } from '../../shared/world/types'
 import { addClaim, annotationClient, cleanClaim, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationAnswer, type AnnotationIntent, type AnnotationList, type AnnotationStore } from './annotations'
@@ -526,6 +527,8 @@ export interface WorldHostDeps {
   provisionalMinFiles?: number
   /** How long a compile waits for its first map still being drawn (default FIRST_MAP_WAIT_MS). */
   firstMapWaitMs?: number
+  /** Holds the process at normal priority while a call from main is unanswered (startWorldHost). */
+  lane?: HostLane
   /** The staged compile (default compileWorldStaged); tests hand one that returns a chosen stage cache. Unused with `compile`. */
   compileStaged?: typeof compileWorldStaged
   /** The building-cap post-pass solver (default refine.ts refineSteps). */
@@ -591,6 +594,10 @@ export const stoppable = (d: CompileDeps, stop: Stop): CompileDeps => {
 const MAX_PRESCANS = 4
 /** How long a compile waits for its first map still being drawn before it starts without it (M4). */
 export const FIRST_MAP_WAIT_MS = 10_000
+
+/** A call unanswered this long is said once in the log, with what it was last seen doing: a slow one is only told apart from a
+ *  hung one while it goes on, and a stage's own line (compile.ts, logSlow) comes only when the compile ends. */
+export const CALL_SLOW_MS = 20_000
 /**
  * The building-cap post-pass's whole step budget for one world (ls11 design section 3): the same residual as 1M or 2M on
  * the measured draws at half the time of 1M. A pass restarted from a new map starts a fresh budget.
@@ -821,7 +828,10 @@ export function createWorldHost(send: (msg: WorldHostResponse) => void, deps: Wo
    * pane's percentage only ever rises while that run goes on.
    */
   const runPct = new Map<string, number>()
+  /** The stage last posted, whichever project's: for the line a slow call logs. */
+  let lastStage: CompileStage | 'none' = 'none'
   const postProgress = (projectKey: string, stage: CompileStage, pct: number): void => {
+    lastStage = stage
     const top = runPct.get(projectKey)
     const shown = top === undefined ? pct : Math.max(top, pct)
     if (top !== undefined) runPct.set(projectKey, shown)
@@ -1940,12 +1950,25 @@ export function createWorldHost(send: (msg: WorldHostResponse) => void, deps: Wo
       const table = handlers(state)
       const handler = Object.hasOwn(table, msg.fn) ? table[msg.fn] : undefined
       if (!handler) return fail(msg.id, `worldHost: unknown fn "${String(msg.fn)}"`)
+      const began = Date.now()
+      const cpu = process.cpuUsage()
+      const slow = setTimeout(() => {
+        const used = process.cpuUsage(cpu)
+        const waited = Date.now() - began
+        console.warn(`[world host] ${msg.fn} still unanswered after ${waited} ms (last stage: ${lastStage}, processor time ${Math.round((used.user + used.system) / 1000)} ms, ${Math.max(0, waited - CALL_SLOW_MS)} ms late to say so)`)
+      }, CALL_SLOW_MS)
+      slow.unref?.()
+      // Not awaited: the calls keep the order they came in.
+      const held = deps.lane?.enter('interactive')
       try {
         const args = Array.isArray(msg.args) ? msg.args : []
         const result = await (handler as (...a: unknown[]) => Promise<unknown>)(...args)
         post({ kind: 'result', id: msg.id, ok: true, result })
       } catch (err) {
         post({ kind: 'result', id: msg.id, ok: false, error: outwardError(err) })
+      } finally {
+        clearTimeout(slow)
+        void held?.then((release) => release())
       }
     }
   }
@@ -1965,14 +1988,17 @@ export interface ParentPortLike {
 /** What the forked child does first: lower its own priority, exit on a stray rejection, serve the port. */
 export function startWorldHost(port: ParentPortLike, deps?: WorldHostDeps): WorldHost {
   // Its OWN priority only (never another process's). Kill switch TERMPOLIS_NO_HOST_PRIORITY=1 or a list naming `world`.
-  lowerHostPriority({ host: 'world' })
+  // While main waits for an answer it is back at normal: below normal, a PC whose processor is full (the voice and hand
+  // models, a build) hardly runs it, and a re-layout someone asked for held its button for over a minute.
+  const lowered = lowerHostPriority({ host: 'world' }) === 'lowered'
+  const lane = createHostLane((on) => { if (lowered) setLanePriority(on, { host: 'world' }) }, { lingerMs: LANE_LINGER_MS })
   // Electron 37+ only warns on an unhandled rejection in a utility process; a child in an unknown
   // state should go away, and the client starts a fresh one on the next call.
   process.on('unhandledRejection', (reason) => {
     console.error('[world host] unhandled rejection:', reason)
     process.exit(1)
   })
-  const host = createWorldHost((m) => port.postMessage(m), deps)
+  const host = createWorldHost((m) => port.postMessage(m), { lane, ...deps })
   port.on('message', (e) => void host.handle(e?.data))
   port.on('close', () => host.close())
   port.start?.()
