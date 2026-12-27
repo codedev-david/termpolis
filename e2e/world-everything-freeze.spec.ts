@@ -617,6 +617,8 @@ async function describedMap(): Promise<string[]> {
 }
 
 test.beforeAll(async () => {
+  // Windows writes and commits a project of 20,000 files in more than the usual two minutes.
+  if (MORE_FILES > 0) test.setTimeout(900_000)
   ensureE2eBuild()
   project = makeRepo('everything', denseFiles())
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-everything-'))
