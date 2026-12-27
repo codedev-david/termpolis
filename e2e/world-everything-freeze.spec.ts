@@ -239,6 +239,25 @@ async function sure<T>(ask: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Every processor's time so far: idle, and in all. */
+function clocks(): { idle: number; all: number } {
+  const now = { idle: 0, all: 0 }
+  for (const { times } of os.cpus()) {
+    now.idle += times.idle
+    now.all += Object.values(times).reduce((a, b) => a + b, 0)
+  }
+  return now
+}
+/** The same four times a second, to tell an app that held its window from a rented computer that stood still itself. */
+const ticked: Array<{ at: number; idle: number; all: number }> = []
+/** During a gap: how much of its time the computer was given (a virtual one can be paused), and how much of that it was busy. */
+function computerDuring(g: Gap): string {
+  const a = ticked.filter((t) => t.at <= g.at - g.ms).at(-1)
+  const b = ticked.find((t) => t.at >= g.at) ?? ticked.at(-1)
+  if (!a || !b || b.at <= a.at) return ''
+  const all = b.all - a.all
+  return `; computer ran ${Math.round(100 * all / ((b.at - a.at) * os.cpus().length))}% of the time, ${Math.round(100 * (1 - (b.idle - a.idle) / Math.max(1, all)))}% busy`
+}
 let clock = { idle: 0, all: 0 }
 /** Memory (MB) and processor use (% of one processor, since the last time) of each process, and how busy the computer was (%). */
 async function measure(): Promise<Memory> {
@@ -254,11 +273,7 @@ async function measure(): Promise<Memory> {
     return { processes, cpu, view: [w.isVisible() ? '' : 'not shown', w.isMinimized() ? 'minimized' : '', w.isFocused() ? '' : 'no focus'].filter(Boolean).join(', ') }
   })
   const { processes, cpu, view } = await sure(ask)
-  const now = { idle: 0, all: 0 }
-  for (const { times } of os.cpus()) {
-    now.idle += times.idle
-    now.all += Object.values(times).reduce((a, b) => a + b, 0)
-  }
+  const now = clocks()
   const busyShare = Math.round(100 * (1 - (now.idle - clock.idle) / Math.max(1, now.all - clock.all)))
   clock = now
   const m = { at: Date.now(), total: Object.values(processes).reduce((a, b) => a + b, 0), processes, cpu, busy: busyShare, free: Math.round(os.freemem() / 1_048_576), view }
@@ -620,6 +635,7 @@ test.beforeAll(async () => {
   // Windows writes and commits a project of 20,000 files in more than the usual two minutes.
   if (MORE_FILES > 0) test.setTimeout(900_000)
   ensureE2eBuild()
+  setInterval(() => ticked.push({ at: Date.now(), ...clocks() }), 250).unref()
   project = makeRepo('everything', denseFiles())
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-everything-'))
   writeSpeech(path.join(work, 'speech.wav'))
@@ -716,7 +732,7 @@ async function verdict(): Promise<void> {
   const win = await page.evaluate(read)
   // Out of view nothing is drawn, and need not be: such a gap counts from when the window was back.
   win.frames = win.frames.map((g) => ({ ...g, ms: Math.max(0, Math.min(g.ms, ...away.filter((w) => w.from < g.at && w.to > g.at - g.ms).map((w) => g.at - w.to))) }))
-  const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
+  const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}${computerDuring(g)}`)
   console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ')}`), `[everything] ${win.draws} frames drawn`].join('\n'))
   console.log(mainLog().filter((l) => /cleaned up after/.test(l) || Number(/skipped \d+ ([\d.]+) MB/.exec(l)?.[1] ?? 0) > 20).map((l) => `[everything] ${l}`).join('\n') || '[everything] no large conversation was read')
   if (process.platform === 'win32') {
@@ -730,7 +746,7 @@ async function verdict(): Promise<void> {
   await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
   expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
   const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= MAX_GAP_MS)
-  problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
+  problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}${computerDuring(g)}`))
   mapOpened()
 }
 
