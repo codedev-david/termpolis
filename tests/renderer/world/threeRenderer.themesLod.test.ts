@@ -983,6 +983,24 @@ describe('a renderer that can compile ahead: the first frame, a new world, and a
     })
   })
 
+  it('a frame that takes over a second to draw is logged, with what of it was the rendering', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    const slow = (): string[] => info.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('to draw at'))
+    const r = createThreeRenderer(h.host, { quality: 'flat', reducedMotion: false })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    h.frames.run(5)
+    expect(r.drawnCounts().presented).toBeGreaterThan(0)
+    expect(slow()).toEqual([])
+    gpu.onRender = () => { gpu.onRender = null; h.frames.advance(1_200) }
+    r.setTheme('glass', THEMES.glass)
+    h.frames.run(5)
+    expect(slow()).toHaveLength(1)
+    expect(slow()[0]).toMatch(/a frame took 1200 ms to draw at flat, 1200 of it rendering, \d+ programs/)
+    info.mockRestore()
+    r.dispose()
+  })
+
   it('a world drawn while the first frame uses its programs has its own waited for', () => {
     compiles(({ link, more }) => {
       link(true)

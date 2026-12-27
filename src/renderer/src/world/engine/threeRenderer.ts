@@ -6034,7 +6034,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       loopOnly = motion === 'looping'
       if (settleLeft > 0) settleLeft--
       drawnAt = performance.now()
-      if (drawnAt - frameAt > SLOW_FRAME_MS) console.info(`[lumopolis] a frame took ${Math.round(drawnAt - frameAt)} ms to draw at ${look}, ${programsHeld()?.length ?? 0} programs`)
+      if (drawnAt - frameAt > SLOW_FRAME_MS) console.info(`[lumopolis] a frame took ${Math.round(drawnAt - frameAt)} ms to draw at ${look}, ${Math.round(lastRenderMs)} of it rendering, ${programsHeld()?.length ?? 0} programs`)
       if (software) putFence()
       idleLeft = motion !== 'still' ? SETTLE_FRAMES : idleLeft - 1
       // A probe's frame is followed by the one that reads its fence.
@@ -6286,7 +6286,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const renderAt = performance.now()
     if (composer) composer.render()
     else renderer.render(scene, camera)
-    lastRenderMs = bench ? performance.now() - renderAt : 0
+    lastRenderMs = performance.now() - renderAt
     if (bench && (progs.length > hadProgs || renderer.info.memory.textures > hadTex)) {
       firstUses.push({ frame: frameNo, renderMs: performance.now() - renderAt, programs: progs.slice(hadProgs).map(programName), textures: renderer.info.memory.textures - hadTex })
     }
