@@ -216,8 +216,9 @@ async function stageAtHighWorking(): Promise<void> {
 /** Waits until the map draws at `tier` (the old look is drawn on until the new one's programs are built) and has drawn a frame of it. */
 async function drawnAt(tier: string): Promise<void> {
   await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().perf.tier), { timeout: 30_000 }).toBe(tier)
-  const before = await page.evaluate(() => {
+  const before = await page.evaluate(async () => {
     const t = (window as unknown as HarnessWindow).__worldTest
+    await t.loaded()
     t.requestFrame()
     return t.drawn().frames
   })
@@ -501,6 +502,7 @@ type Cam = { pos: [number, number, number]; target: [number, number, number] }
 type Shown = Cam & { presented: number; since: number; view: number[]; projection: number[] }
 interface FlatHarness {
   load(doc: unknown): void
+  loaded(): Promise<void>
   setQuality(q: 'flat'): void
   setLayers(l: { proposal: string | null }): void
   requestFrame(): void
@@ -566,6 +568,7 @@ async function flatShot(file: string, doc: unknown, proposal: string | null, cam
     t.setQuality('flat')
     t.load(d)
     t.setLayers({ proposal: p })
+    await t.loaded()
     if (c) await t.setCamera(c)
   }, [doc, proposal, cam] as const)
   await expect.poll(() => page.evaluate(() => {
@@ -975,7 +978,8 @@ test.describe('the arrival', () => {
       const w = window as unknown as ArrivalWindow & { __arrivalReads?: ArrivalRead[] }
       const t = w.__worldTest
       let from: number | null = null
-      let ran = false
+      // The page is ready once the world is drawn, and on a slow computer the arrival may be over before the first read here.
+      let ran = (w.__arrivalReads ?? []).some((r) => r.presented > 1 && r.arrival === 'running')
       const giveUp = performance.now() + 30_000
       const read = (): void => {
         const at = performance.now()

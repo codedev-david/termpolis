@@ -107,6 +107,7 @@
       cameraState: () => viewer.cameraState(),
       setCamera: (s) => viewer.setCamera(s, true),
     }
+    await window.__worldTest.loaded() // ready: its first world is drawn, not only asked for
     document.body.dataset.ready = '1'
   </script>
 </body>
