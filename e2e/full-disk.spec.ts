@@ -91,14 +91,15 @@ const watch = (): void => {
 }
 const worst = (): number => (globalThis as unknown as { __still: { worst: number } }).__still.worst
 
-const buffer = () => page.evaluate(() => {
-  const w = window as unknown as { __termpolis_test_state(): { terminals: Array<{ id: string }> }; termpolis: { readTerminalBuffer(id: string): Promise<unknown> } }
-  return w.termpolis.readTerminalBuffer(w.__termpolis_test_state().terminals[0].id).then((r) => JSON.stringify(r))
-})
+const newest = () => page.evaluate(() => (window as unknown as { __termpolis_test_state(): { terminals: Array<{ id: string }> } }).__termpolis_test_state().terminals.at(-1)?.id ?? '')
+const buffer = (id: string) => page.evaluate((t) =>
+  (window as unknown as { termpolis: { readTerminalBuffer(id: string): Promise<unknown> } }).termpolis.readTerminalBuffer(t).then((r) => JSON.stringify(r)), id)
+/** The newest terminal is the one on screen. */
 async function terminalAnswers(n: number): Promise<void> {
-  await page.locator('.xterm-helper-textarea').first().focus()
+  const id = await newest()
+  await page.locator(`[data-terminal-id="${id}"] .xterm-helper-textarea`).focus()
   await page.keyboard.type(`echo answer-$((${n} * 1000 + 7))\n`)
-  await expect.poll(buffer, { message: `the terminal answers (${n})`, timeout: 30_000 }).toContain(`answer-${n * 1000 + 7}`)
+  await expect.poll(() => buffer(id), { message: `the terminal answers (${n})`, timeout: 30_000 }).toContain(`answer-${n * 1000 + 7}`)
 }
 async function layOutAgain(): Promise<void> {
   await (await toolbarControl(page, 'world-relayout')).click()
