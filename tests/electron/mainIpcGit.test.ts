@@ -63,7 +63,12 @@ const H = vi.hoisted(() => {
     mkdirSync: vi.fn(),
     chmodSync: vi.fn(),
     unlinkSync: vi.fn((p: unknown) => { files.delete(norm(p)) }),
-    renameSync: vi.fn(),
+    renameSync: vi.fn((from: unknown, to: unknown) => {
+      const d = files.get(norm(from))
+      if (d === undefined) return
+      files.delete(norm(from))
+      files.set(norm(to), d)
+    }),
     rmSync: vi.fn(),
     openSync: vi.fn(() => 3),
     closeSync: vi.fn(),
@@ -880,7 +885,6 @@ describe('Commit Shield hooks — repo resolution', () => {
       // I1: the hook names the scanner's copy in userData, which outlives an AppImage mount or a snap revision; the copy
       // holds every file the scanner loads, renamed into place.
       for (const f of SHIELD_SCANNER_FILES) seed(pJoin('/opt/Termpolis/resources/mcp-adapter', f), `shipped ${f}`)
-      H.fs.renameSync.mockImplementation((a: unknown, b: unknown) => { H.files.set(H.norm(b), H.files.get(H.norm(a))!); H.files.delete(H.norm(a)) })
       const r = await invoke('gitHooks:install', { cwd: REPO })
 
       expect(r.success).toBe(true)
@@ -901,7 +905,6 @@ describe('Commit Shield hooks — repo resolution', () => {
     } finally {
       app.isPackaged = prevPacked
       proc.resourcesPath = prevRes
-      H.fs.renameSync.mockImplementation(() => {})
     }
   })
 
