@@ -307,6 +307,62 @@ describe('a world built off the scene (prepare)', () => {
     }
   })
 
+  describe('drawn in software, while the GPU still draws the last frame', () => {
+    // A call to the GPU then waits for that frame: the window stood still for up to 2.6 s on a slow Mac, using 0.1 s of processor.
+    const software = (signalAfter: number | null): void => {
+      gpu.gpuName = 'Google SwiftShader'
+      gpu.fences.on = true
+      gpu.fences.signalAfter = signalAfter
+    }
+    /** A frame just drawn, its fence not signalled. */
+    const drawing = (r: ThreeRenderer): void => {
+      for (let i = 0; i < 50 && gpu.fences.live.size === 0; i++) { r.setHovered(i % 2 ? 'a' : null); h.frames.step() }
+      expect(gpu.fences.live.size).toBe(1)
+    }
+    const pass = (ms: number): void => { for (let i = 0; i < ms; i++) { h.frames.advance(1); vi.advanceTimersByTime(1) } }
+
+    it('builds no slice and compiles nothing until that frame is drawn', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      software(600)
+      const slices: number[] = []
+      const r = made({ stageSlice: (n) => slices.push(n) })
+      const c = pendingCompiles()
+      try {
+        const ready = vi.fn()
+        drawing(r)
+        r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+        pass(400)
+        expect(slices).toEqual([])
+        pass(400)
+        expect(slices.length).toBeGreaterThan(0)
+        tasks(() => c.asked() > 0)
+        c.link()
+        tasks(() => ready.mock.calls.length > 0)
+        expect(ready).toHaveBeenCalledTimes(1)
+      } finally {
+        c.done()
+        r.dispose()
+      }
+    })
+
+    it('goes on all the same when that frame never ends', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      software(null)
+      const slices: number[] = []
+      const r = made({ stageSlice: (n) => slices.push(n) })
+      try {
+        drawing(r)
+        r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
+        pass(4_000)
+        expect(slices).toEqual([])
+        pass(1_500)
+        expect(slices.length).toBeGreaterThan(0)
+      } finally {
+        r.dispose()
+      }
+    })
+  })
+
   it('compiles the built world\'s shaders before it is ready, with the old world hidden, and reports the cost; shaders that never link are waited for 2 s', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const asked: Array<{ root: unknown; target: unknown; oldShown: boolean }> = []

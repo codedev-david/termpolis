@@ -857,6 +857,8 @@ const STAGE_CONDUIT_UNITS = 4
 /** How long a built world waits for its shaders before it is ready all the same (a lost context never links them), and how often it looks. */
 const STAGE_COMPILE_WAIT_MS = 2000
 const STAGE_COMPILE_LOOK_MS = 10
+/** How long, in all, a world's build in software gives way to the frames the GPU is still drawing (stageHeld). */
+const STAGE_GPU_WAIT_MS = 5000
 
 function trackBase<M extends THREE.Material>(m: M): M {
   m.userData.base = m.opacity
@@ -2011,6 +2013,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     model: SceneModel; text: SceneText; all: boolean; ready?: () => void
     /** The theme and motion it is built in: a build of another is stale (fresh). */
     themed: ThemeName; reduced: boolean
+    /** How long (ms) it has given way to frames still being drawn (stageHeld). */
+    held: number
     bank: Bank; steps: Array<{ units: number; run: () => void }>; at: number
     /** The overview's distance at the first fit (the world's scale) and the points it fitted (overviewBase), for the draw. */
     dist1: number; base: typeof overviewBase
@@ -2133,7 +2137,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return steps
   }
   function newStage(model: SceneModel, text: SceneText, all: boolean, ready?: () => void): Stage {
-    const s: Stage = { model, text, all, ready, themed: nextTheme ?? themeName, reduced, bank: emptyBank(), steps: [], at: 0, dist1: overviewDist, base: null, view: null, timer: undefined, done: false }
+    const s: Stage = { model, text, all, ready, themed: nextTheme ?? themeName, reduced, bank: emptyBank(), steps: [], at: 0, held: 0, dist1: overviewDist, base: null, view: null, timer: undefined, done: false }
     s.steps = stepsOf(s)
     return s
   }
@@ -2145,11 +2149,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     s.timer = setTimeout(() => slice(s), 0)
   }
   /**
+   * Drawn in software, while the GPU still draws the last frame (its fence): `next` is run later, and true is said. A
+   * call to the GPU waits for all it was given before, so a slice or a compile then held the window until that frame was
+   * done: up to 2.6 s on a slow Mac, for 0.1 s of its own work. STAGE_GPU_WAIT_MS bounds it, however busy the GPU stays.
+   */
+  function stageHeld(s: Stage, next: () => void): boolean {
+    if (!software || !fence || s.held >= STAGE_GPU_WAIT_MS) return false
+    const gl = fences()
+    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED) return false
+    s.held += STAGE_COMPILE_LOOK_MS
+    s.timer = setTimeout(next, STAGE_COMPILE_LOOK_MS)
+    return true
+  }
+  /**
    * A slice of the build: steps while they fit in its units and its ms (one at least), then the next slice, or the compile.
    * Only the current stage's timer runs it: every path that moves `stage` off a build clears that build's timer first.
    */
   function slice(s: Stage): void {
     s.timer = undefined
+    if (stageHeld(s, () => slice(s))) return
     if (!fresh(s)) {
       // The theme changed under it: started over in the new one.
       stage = null
@@ -2192,6 +2210,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * dropped meanwhile (the map closed), and throws from its timer. This look stops with the build's timer.
    */
   function compileStage(s: Stage): void {
+    if (stageHeld(s, () => compileStage(s))) return
     const finish = (): void => {
       s.timer = undefined
       if (!fresh(s)) {
