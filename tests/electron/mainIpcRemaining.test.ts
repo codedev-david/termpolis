@@ -445,6 +445,8 @@ const AWS_KEY = 'AKIA' + 'A'.repeat(16)
 
 let exitSpy: ReturnType<typeof vi.spyOn>
 
+/** The app loaded below warms the embedder 2.5 s on, by a real timer: settled once that has fired. */
+let firstLoadWarmed: Promise<void>
 beforeAll(async () => {
   // index.ts force-exits 500ms after the last window closes. That call is under test below, so it
   // must be a no-op for the whole file — a real process.exit would take the vitest worker with it.
@@ -452,6 +454,7 @@ beforeAll(async () => {
   vi.resetModules()
   await import('../../src/main/index')
   await new Promise((resolve) => setTimeout(resolve, 50))
+  firstLoadWarmed = new Promise((resolve) => setTimeout(resolve, 2_500))
 })
 
 afterAll(() => { exitSpy.mockRestore() })
@@ -2077,6 +2080,7 @@ describe('startup keeps slow work OFF the launch path', () => {
     // This IS the typing-lag fix: loading the embedding model on the startup path pins the main
     // thread that also pumps PTY echo, so the first keystrokes after launch stutter. Warm-up must
     // be scheduled, not awaited.
+    await firstLoadWarmed // or its timer fires while the app loads again below
     vi.useFakeTimers()
     try {
       M.warmProbeEmbeddings.mockClear()
