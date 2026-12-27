@@ -29,6 +29,7 @@ import { HnswIndex, type SerializedHnsw } from './hnswIndex'
 import { inspectSecret, createSecretExclusive, retireSecretFile, listRetiredSecrets, keyStorageMode } from './secureKeyStore'
 import { projectKeyOf, projectKeyAliases, liveProjectKeyAliases, hasShortPart, expandShortPath } from './projectKey'
 import { abortError } from './hostLane'
+import { atomicWriteText } from './agentConfigIO'
 import { offMainFiles } from './offMainFiles'
 import type { CodeRef } from './codeGraph'
 import type { WeaveEntry, WeaveNeighbour } from './mnemeWeave'
@@ -376,7 +377,7 @@ function loadDeletesFloor(): { clearEpoch: number; tombstones: string[]; tombsto
 function persistDeletesFloor(): void {
   const f = deletesFile()
   if (!f) return
-  try { fs.writeFileSync(f, JSON.stringify({ clearEpoch, tombstones: [...tombstones], tombstonedHashes: [...tombstonedHashes] })) } catch { /* best effort */ }
+  try { atomicWriteText(f, JSON.stringify({ clearEpoch, tombstones: [...tombstones], tombstonedHashes: [...tombstonedHashes] })) } catch { /* best effort */ }
 }
 
 // F35: a coarse per-machine fingerprint. deviceId names this device's shard, and the

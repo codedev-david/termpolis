@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
+import { readFileSync, existsSync, mkdirSync } from 'fs'
 
 vi.mock('fs')
+vi.mock('../../src/main/agentConfigIO', () => ({ atomicWriteText: vi.fn() }))
 
+const { atomicWriteText } = await import('../../src/main/agentConfigIO')
 const { readConfigFile, writeConfigFile } = await import('../../src/main/configFileManager')
 
 describe('readConfigFile', () => {
@@ -24,7 +26,7 @@ describe('writeConfigFile', () => {
   it('writes content to path', () => {
     vi.mocked(existsSync).mockReturnValue(true)
     writeConfigFile('/home/user/.bashrc', 'export EDITOR=vim')
-    expect(writeFileSync).toHaveBeenCalledWith('/home/user/.bashrc', 'export EDITOR=vim', 'utf-8')
+    expect(atomicWriteText).toHaveBeenCalledWith('/home/user/.bashrc', 'export EDITOR=vim')
   })
 
   it('creates parent directories if missing', () => {

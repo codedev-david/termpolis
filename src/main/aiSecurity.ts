@@ -27,6 +27,7 @@
 import * as electron from 'electron'
 import { promises as fs, existsSync, mkdirSync } from 'fs'
 import { join } from 'path'
+import { atomicWriteText } from './agentConfigIO'
 import { offMainFiles } from './offMainFiles'
 import { detectorStart, headless, keySpans, type KeySpan } from './keyMaterial'
 import { RULES, forEachMatch, requiredLiteral, scanText, type RedactionRule, type ScanResult } from './secretScan'
@@ -133,7 +134,7 @@ export function initAiSecurity(): void {
 }
 
 function persist(): void {
-  try { require('fs').writeFileSync(settingsPath(), JSON.stringify(settings, null, 2)) } catch {}
+  try { atomicWriteText(settingsPath(), JSON.stringify(settings, null, 2)) } catch {}
 }
 
 export function getSettings(): AiSecuritySettings {

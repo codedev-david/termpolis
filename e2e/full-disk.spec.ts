@@ -29,8 +29,7 @@ let profile = ''
 
 test.skip(process.platform !== 'linux' || !process.env.CI, 'mounts a disk')
 
-test.beforeAll(async () => {
-  test.setTimeout(240_000)
+async function start(tempToo: boolean): Promise<void> {
   ensureE2eBuild()
   project = makeRepo('full-disk', PROJECT_FILES)
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-full-disk-'))
@@ -41,9 +40,11 @@ test.beforeAll(async () => {
   execFileSync('sudo', ['mount', '-o', 'loop', path.join(work, 'disk.img'), disk])
   execFileSync('sudo', ['chown', String(process.getuid?.()), disk])
   const tmp = process.env.TMPDIR
+  const temp = os.tmpdir()
   process.env.TMPDIR = disk // where launchWorldApp makes the profile
   try {
     const launched = await launchWorldApp({
+      ...(tempToo ? {} : { env: { TMPDIR: temp } }),
       seed: (dir) => {
         const file = path.join(dir, 'session.json')
         const session = JSON.parse(fs.readFileSync(file, 'utf8')) as object
@@ -57,9 +58,9 @@ test.beforeAll(async () => {
     if (tmp === undefined) delete process.env.TMPDIR
     else process.env.TMPDIR = tmp
   }
-})
+}
 
-test.afterAll(async () => {
+test.afterEach(async () => {
   await quitApp(app)
   try { if (disk) execFileSync('sudo', ['umount', '-l', disk]) } catch { /* the runner is thrown away */ }
   removeDirs([project, work])
@@ -87,6 +88,11 @@ const workspaces = (): string[] => (JSON.parse(fs.readFileSync(path.join(profile
 /** Runs in either process: the longest its thread stood still. */
 const watch = (): void => {
   const s = ((globalThis as unknown as { __still: { last: number; worst: number } }).__still = { last: Date.now(), worst: 0 })
+  // The window's frames too: its thread can go on while nothing is drawn.
+  const g = globalThis as unknown as { __frames: number; requestAnimationFrame?(f: () => void): void }
+  g.__frames = 0
+  const frame = (): void => { g.__frames++; g.requestAnimationFrame?.(frame) }
+  g.requestAnimationFrame?.(frame)
   setInterval(() => { const now = Date.now(); s.worst = Math.max(s.worst, now - s.last - 20); s.last = now }, 20)
 }
 const worst = (): number => (globalThis as unknown as { __still: { worst: number } }).__still.worst
@@ -108,8 +114,16 @@ async function layOutAgain(): Promise<void> {
   await page.keyboard.press('Escape')
 }
 
-test('the disk fills up: nothing freezes and nothing saved is lost', async () => {
-  test.setTimeout(600_000)
+/** Frames drawn in 4 s. None is a window that shows nothing new, whatever its thread does. */
+const frames = () => page.evaluate(() => new Promise<number>((done) => {
+  const g = globalThis as unknown as { __frames: number }
+  const from = g.__frames
+  setTimeout(() => done(g.__frames - from), 4_000)
+}))
+
+for (const tempToo of [false, true]) test(`the disk ${tempToo ? 'and the temp folder on it fill' : 'fills'} up: nothing freezes and nothing saved is lost`, async () => {
+  test.setTimeout(900_000)
+  await start(tempToo)
   await createTerminal(page, 'First', project)
   await paletteType(page, 'Open Lumopolis')
   await page.keyboard.press('Enter')
@@ -127,10 +141,12 @@ test('the disk fills up: nothing freezes and nothing saved is lost', async () =>
     fill()
     expect(free(), 'the disk is full').toBeLessThan(64 * 1024)
     await terminalAnswers(round)
+    const drawn = await frames()
+    console.log(`[full disk] round ${round}: ${drawn} frames in 4 s`)
+    expect(drawn, 'the window goes on drawing').toBeGreaterThan(0)
     // A terminal more or less is a session to save.
     if (round < 5) await createTerminal(page, `Terminal ${round}`, project)
     await layOutAgain()
-    await page.waitForTimeout(3_000)
     console.log(`[full disk] round ${round}: the map's pane says ${JSON.stringify((await page.getByTestId('world-view').innerText()).replace(/\s+/g, ' ').slice(0, 300))}`)
   }
   const after = files()

@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
+import { readFileSync, existsSync, mkdirSync } from 'fs'
 import { dirname } from 'path'
+import { atomicWriteText } from './agentConfigIO'
 
 export function readConfigFile(filePath: string): string {
   if (!existsSync(filePath)) return ''
@@ -9,5 +10,5 @@ export function readConfigFile(filePath: string): string {
 export function writeConfigFile(filePath: string, content: string): void {
   const dir = dirname(filePath)
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-  writeFileSync(filePath, content, 'utf-8')
+  atomicWriteText(filePath, content) // the user's own shell config: a full disk must not leave it empty
 }

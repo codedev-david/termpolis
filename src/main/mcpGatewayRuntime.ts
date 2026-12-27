@@ -8,7 +8,8 @@
 // therefore the part that cannot be. Keeping the boundary sharp is what lets the
 // interesting logic — decide/scan/redact/audit — be tested without a filesystem.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync } from 'fs'
+import { atomicWriteText } from './agentConfigIO'
 import { offMainFiles } from './offMainFiles'
 import { join } from 'path'
 import { createGateway, defaultPolicy, type GatewayPolicy, type Transport } from './mcpGateway'
@@ -70,7 +71,7 @@ export function initMcpGateway(userDataPath: string): void {
 function persist(): void {
   if (!dir) return
   try {
-    writeFileSync(configPath(), JSON.stringify(config, null, 2), 'utf8')
+    atomicWriteText(configPath(), JSON.stringify(config, null, 2))
   } catch {
     /* best effort */
   }

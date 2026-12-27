@@ -269,7 +269,7 @@ import { summarizeUnifiedSavings } from './headroom/unifiedReceipt'
 import { summarizeElisionHealth } from './headroom/elisionHealth'
 import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setProxySpawner, createProxyTransport, pickFreePort, setProxyMode, setProxyThinkingCap, setProxyDecay, setProxyEnabled, isProxyEnabled, isProxyStarted, isProxyHealthy, userRoutingVar, getProxyMode, setAgentEnvReader, setProxyFirstSight, getProxyFirstSight, setProxyRoute, setProxyAgentRoute, setProxyPick, onProxyAgentTask, onProxyCodexTurn, setProxyCodexRoute, forgetProxyCodexTerminal, codexProxyBaseUrl, whenProxyAnswered, abandonProxyStart } from './headroomProxy/proxySupervisor'
 import { codexHomeRoutes } from './codexLaunch'
-import { readJsonObject } from './agentConfigIO'
+import { atomicWriteText, readJsonObject } from './agentConfigIO'
 import { claudeLaunchEnv as buildClaudeLaunchEnv, withAutoSubagent, withRouteHeader } from './headroom/shapingEnv'
 import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, pickModel, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode, routeLogLine } from './messageRouter'
 import { isSeedLabel } from '../shared/routerSeeds'
@@ -2387,7 +2387,7 @@ function writeShieldRepos(list: string[]): void {
   try {
     const seen = new Set<string>()
     const uniq = list.filter((r) => { const k = shieldKey(r); if (seen.has(k)) return false; seen.add(k); return true })
-    writeFileSync(shieldReposPath(), JSON.stringify(uniq, null, 2))
+    atomicWriteText(shieldReposPath(), JSON.stringify(uniq, null, 2))
   } catch { /* best effort */ }
 }
 

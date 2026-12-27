@@ -32,6 +32,10 @@ const { loadRemoteDevices, saveRemoteDevices } = await import('../../src/main/re
 const { loadRemoteSettings, saveRemoteSettings } = await import('../../src/main/remoteSettings')
 const { loadLinkedSettings, saveLinkedSettings } = await import('../../src/main/linkedSettings')
 const { loadSession, saveSession, _resetSessionCacheForTests } = await import('../../src/main/sessionStore')
+const { writeConfigFile } = await import('../../src/main/configFileManager')
+const { initAiSecurity, setEgressGuard, setCommitShield } = await import('../../src/main/aiSecurity')
+const { initMcpGateway, addGatewayServer } = await import('../../src/main/mcpGatewayRuntime')
+const swarmMemory = await import('../../src/main/swarmMemory')
 const { offMainFiles } = await import('../../src/main/offMainFiles')
 
 const session = (name: string) => ({ ...loadSession(), workspaces: [{ id: 'w', name, terminals: [] }] }) as unknown as Parameters<typeof saveSession>[0]
@@ -69,6 +73,47 @@ describe('a save on a full disk leaves what was saved before', () => {
     saveLinkedSettings(disk.dir, { enabled: false })
     expect(loadRemoteSettings(disk.dir).enabled).toBe(true)
     expect(loadLinkedSettings(disk.dir).enabled).toBe(true)
+  })
+
+  it('the shell config being edited in Settings, and says the save failed', () => {
+    const rc = path.join(disk.dir, '.bashrc')
+    writeConfigFile(rc, 'alias mine=1')
+    disk.full = true
+    expect(() => writeConfigFile(rc, 'alias mine=2')).toThrow(/ENOSPC/)
+    expect(fs.readFileSync(rc, 'utf8')).toBe('alias mine=1')
+  })
+
+  it('the security choices', () => {
+    initAiSecurity()
+    setEgressGuard(false)
+    disk.full = true
+    setCommitShield(false)
+    expect(JSON.parse(fs.readFileSync(path.join(disk.dir, 'ai-security-settings.json'), 'utf8'))).toMatchObject({ egressGuard: false, commitShield: true })
+  })
+
+  it('the MCP gateway servers', () => {
+    initMcpGateway(disk.dir)
+    const saved = (): string[] => fs.readdirSync(disk.dir, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('gateway.json')).map((f) => fs.readFileSync(path.join(disk.dir, f), 'utf8'))
+    addGatewayServer({ name: 'first', command: 'node', args: [] } as unknown as Parameters<typeof addGatewayServer>[0])
+    const before = saved()
+    expect(before.join()).toContain('first')
+    disk.full = true
+    addGatewayServer({ name: 'second', command: 'node', args: [] } as unknown as Parameters<typeof addGatewayServer>[0])
+    expect(saved()).toEqual(before)
+  })
+
+  it('which memories were deleted', async () => {
+    swarmMemory.initSwarmMemory(disk.dir)
+    try {
+      const [a, b] = [await swarmMemory.memoryWrite({ content: 'one thing to forget' } as never), await swarmMemory.memoryWrite({ content: 'and quite another' } as never)]
+      swarmMemory.memoryDelete(a.id)
+      disk.full = true
+      swarmMemory.memoryDelete(b.id)
+      expect(JSON.parse(fs.readFileSync(path.join(disk.dir, 'memory-deletes.json'), 'utf8')).tombstones).toEqual([a.id])
+    } finally {
+      disk.full = false
+      await swarmMemory._resetForTests()
+    }
   })
 
   it('the saved workspaces, while the app runs and when it quits; and no half-made copy stays behind', async () => {
