@@ -65,6 +65,8 @@ export interface HostPty {
   resize(cols: number, rows: number): void
   /** consolePids: what runs on the shell's console, to end with it (Windows); without, the shell alone. */
   kill(consolePids?: number[] | null): void
+  /** Reads it a little later (floodHold.ts). */
+  hold(): void
   /** Marks a HostPty apart from node-pty's own. */
   readonly hosted: true
 }
@@ -112,6 +114,11 @@ class HostPtyImpl implements HostPty {
 
   kill(consolePids?: number[] | null): void {
     if (!this.exited) this.send({ kind: 'kill', key: this.key, consolePids: consolePids ?? null })
+  }
+
+  /** Its pane is far behind: the host reads it a little later (floodHold.ts). */
+  hold(): void {
+    if (!this.exited) this.send({ kind: 'hold', key: this.key })
   }
 
   /** Until when a write typed straight to the host must go through main instead (a relaunch's hold); 0 lifts it. */

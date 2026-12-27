@@ -10,7 +10,7 @@ import type { RenderPick, ThreeRenderer } from '../../../src/renderer/src/world/
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import type { SceneText } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { WorldDoc } from '../../../src/shared/world/types'
-import { createWorldViewer, forgetWebGL, type WorldGraphics } from '../../../src/renderer/src/world/engine/createWorldViewer'
+import { createWorldViewer, forgetWebGL, type WorldGraphics, type WorldViewer } from '../../../src/renderer/src/world/engine/createWorldViewer'
 import { building, rich } from './helpers'
 
 const { createThreeRenderer } = vi.hoisted(() => ({ createThreeRenderer: vi.fn() }))
@@ -94,6 +94,8 @@ function setup(doc: WorldDoc) {
   o.r.prepare.mockClear()
   return o
 }
+/** Whatever could go on without the build has gone on. */
+const quiet = (): Promise<void> => new Promise((done) => { setTimeout(done, 0) })
 const ids = (m: SceneModel): string[] => m.buildings.map((b) => b.id)
 const moving = (r: ReturnType<typeof fakeRenderer>['r']) => [r.overview, r.frame, r.flyTo, r.stopFlight, r.stopPulses, r.stopChanges, r.animateChanges, r.keepGhosts]
 
@@ -280,11 +282,7 @@ describe('a map opening is built off the scene, so the window is never held for 
   })
 
   it.each([
-    ['an action', (v: ReturnType<typeof createWorldViewer>) => { void v.apply({ type: 'openCard', id: 'b1' }) }],
-    ['a played action', (v: ReturnType<typeof createWorldViewer>) => { void v.play([{ type: 'openCard', id: 'b1' }]) }],
-    ['a saved view', (v: ReturnType<typeof createWorldViewer>) => { void v.setCamera({ pos: [1, 2, 3], target: [0, 0, 0] }, true) }],
     ['the camera asked for', (v: ReturnType<typeof createWorldViewer>) => { v.cameraState() }],
-    ['the parts in view asked for', (v: ReturnType<typeof createWorldViewer>) => { v.cameraRegion() }],
     ['a point asked for', (v: ReturnType<typeof createWorldViewer>) => { v.screenPoint('b1') }],
     ['a line asked for', (v: ReturnType<typeof createWorldViewer>) => { v.linePoints('e1') }],
     ['a pick', (v: ReturnType<typeof createWorldViewer>) => { v.pickAt(1, 1) }],
@@ -297,10 +295,108 @@ describe('a map opening is built off the scene, so the window is never held for 
     expect(r.draw).toHaveBeenCalledTimes(1)
   })
 
-  it('a card asked for while it opens is open once it is drawn', async () => {
-    const { viewer } = opening(before())
-    await viewer.apply({ type: 'openCard', id: 'b1' })
+  // Drawn at once for an answer, the rest of the build and its compile were one stop, 4 s on a slow Mac.
+  it.each([
+    ['an action', (v: WorldViewer) => v.apply({ type: 'openCard', id: 'b1' }), (v: WorldViewer) => v.getSelection()[0] === 'b1'],
+    ['a played action', (v: WorldViewer) => v.play([{ type: 'openCard', id: 'b1' }]), (v: WorldViewer) => v.getSelection()[0] === 'b1'],
+    ['a saved view', (v: WorldViewer) => v.setCamera({ pos: [9, 2, 3], target: [0, 0, 0] }, true),
+      (_v: WorldViewer, r: ReturnType<typeof fakeRenderer>['r']) => r.flyTo.mock.calls.length === 1],
+  ])('%s asked for while it opens waits for it, never forcing the rest of the build, and is done once it is drawn', async (_what, ask, done) => {
+    const { viewer, r, open } = opening(before())
+    const asked = ask(viewer)
+    await quiet()
+    expect(r.draw).not.toHaveBeenCalled()
+    expect(done(viewer, r)).toBe(false)
+    open()
+    await asked
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(done(viewer, r)).toBe(true)
+  })
+
+  it('a question asked while it opens is told of every part in it, as the overview it opens to shows, and forces nothing', () => {
+    const { viewer, r, open } = opening(before())
+    expect(viewer.cameraRegion()).toEqual(expect.arrayContaining(['b1', 'b2', 'e1']))
+    expect(r.draw).not.toHaveBeenCalled()
+    open()
+    expect(viewer.cameraRegion()).toEqual(r.visibleIds())
+  })
+
+  it('actions asked for while it opens are done in the order asked', async () => {
+    const { viewer, open } = opening(before())
+    const all = [viewer.apply({ type: 'openCard', id: 'b1' }), viewer.apply({ type: 'openCard', id: 'b2' })]
+    open()
+    await Promise.all(all)
+    expect(viewer.getSelection()).toEqual(['b2'])
+  })
+
+  it('of two plays asked for while it opens, only the newer is played', async () => {
+    const { viewer, r, open } = opening(before())
+    const all = [viewer.play([{ type: 'focus', ids: ['b1'] }]), viewer.play([{ type: 'focus', ids: ['b2'] }])]
+    open()
+    await Promise.all(all)
+    expect(r.frame.mock.calls.map((c) => (c as unknown[])[0])).toEqual([['b2']])
+  })
+
+  it.each([
+    ['cancelled', (v: WorldViewer) => { v.cancelActions() }],
+    ['the view taken down', (v: WorldViewer) => { v.dispose() }],
+    ['another project opened', (v: WorldViewer) => { v.load(elsewhere(before())) }],
+  ])('%s while they wait: every one settles at once and none is done, then or later', async (_what, stop) => {
+    const { viewer, r, open } = opening(before())
+    const all = [
+      viewer.apply({ type: 'openCard', id: 'b1' }), viewer.play([{ type: 'focus', ids: ['b1'] }]),
+      viewer.setCamera({ pos: [9, 2, 3], target: [0, 0, 0] }, true),
+    ]
+    stop(viewer)
+    await Promise.all(all)
+    open()
+    await quiet()
+    expect(viewer.getSelection()).toEqual([])
+    expect(r.frame).not.toHaveBeenCalled()
+    expect(r.flyTo).not.toHaveBeenCalled()
+  })
+
+  it('an action that waits for a second world is done though that one only restyles the first in place', async () => {
+    const a = before()
+    const { viewer, r, open } = opening(a)
+    viewer.load({ ...a, generatedAt: a.generatedAt + 1 }, { statusOnly: true })
+    const asked = viewer.apply({ type: 'openCard', id: 'b1' })
+    r.restyle.mockReturnValue(true)
+    open()
+    await quiet()
     expect(viewer.getSelection()).toEqual(['b1'])
+    await asked
+    expect(r.draw).toHaveBeenCalledTimes(1)
+  })
+
+  it('a play asked for while a second world waits is played once that one is there, not on the first', async () => {
+    const a = before()
+    const { viewer, r, open } = opening(a)
+    viewer.load(grown(a), { animateFrom: a })
+    const asked = viewer.play([{ type: 'openCard', id: 'b9' }])
+    open()
+    await quiet()
+    expect(viewer.getSelection(), 'the first world has no such part').toEqual([])
+    open()
+    await asked
+    expect(viewer.getSelection()).toEqual(['b9'])
+    expect(r.draw).toHaveBeenCalledTimes(2)
+  })
+
+  it('an action waits for the newest world there was when it was asked for, and not for those that come after', async () => {
+    const a = before()
+    const { viewer, open } = opening(a)
+    const b = grown(a)
+    viewer.load(b, { animateFrom: a })
+    const asked = viewer.apply({ type: 'openCard', id: 'b9' })
+    open()
+    await quiet()
+    expect(viewer.getSelection(), 'the first world has no such part').toEqual([])
+    viewer.load(grown(b, 'b10'), { animateFrom: b })
+    open()
+    await asked
+    expect(viewer.getSelection()).toEqual(['b9'])
+    expect(viewer.loading?.(), 'the last one is still being built').toBe(true)
   })
 
   it('a switch thrown while it opens is in the world built', () => {
@@ -502,12 +598,16 @@ describe('a newer world is built off the scene too', () => {
     expect(viewer.loading?.()).toBe(false)
   })
 
-  it('a card asked for in it is found: it is drawn at once', async () => {
+  it('a card asked for in it is found, once it is drawn', async () => {
     const a = before()
-    const { viewer, r } = setup(a)
+    const { viewer, r, open } = setup(a)
     r.draw.mockClear()
     viewer.load(grown(a), { animateFrom: a })
-    await viewer.apply({ type: 'openCard', id: 'b9' })
+    const asked = viewer.apply({ type: 'openCard', id: 'b9' })
+    await quiet()
+    expect(r.draw).not.toHaveBeenCalled()
+    open()
+    await asked
     expect(r.draw).toHaveBeenCalledTimes(1)
     expect(viewer.getSelection()).toEqual(['b9'])
   })
@@ -661,12 +761,14 @@ describe('a switch or a theme that needs the map drawn anew is built off the sce
     expect(r.prepare, 'the theme there is already').not.toHaveBeenCalled()
   })
 
-  it('fog that is restyled in place while a theme is built is in the world built', async () => {
+  it('fog lifted in place while a theme is built is lifted in the world built', async () => {
     const { viewer, r, open } = setup(before())
     r.draw.mockClear()
     viewer.setTheme('blueprint')
     r.restyle.mockReturnValue(true)
-    await viewer.apply({ type: 'fog', ids: ['b1'] })
+    const asked1 = viewer.apply({ type: 'fog', ids: ['b1'] })
+    open()
+    await asked1
     r.draw.mockClear()
     viewer.setTheme('holotable')
     r.restyle.mockClear()
@@ -677,11 +779,15 @@ describe('a switch or a theme that needs the map drawn anew is built off the sce
     expect(r.draw.mock.calls[0][0]).toEqual(asked(r).model)
   })
 
-  it('a card or a highlight asked for meanwhile finds the new map: what is left of the build is done at once', async () => {
-    const { viewer, r } = setup(before())
+  it('a card or a highlight asked for meanwhile waits for the new map, and finds it', async () => {
+    const { viewer, r, open } = setup(before())
     r.draw.mockClear()
     viewer.setLayers({ processes: true })
-    await viewer.apply({ type: 'focus', ids: ['b1'] })
+    const asked = viewer.apply({ type: 'focus', ids: ['b1'] })
+    await quiet()
+    expect(r.draw).not.toHaveBeenCalled()
+    open()
+    await asked
     expect(r.draw).toHaveBeenCalledTimes(1)
     expect(r.draw.mock.invocationCallOrder[0]).toBeLessThan(r.frame.mock.invocationCallOrder.at(-1) as number)
     expect(viewer.loading?.()).toBe(false)
@@ -700,18 +806,21 @@ describe('a switch or a theme that needs the map drawn anew is built off the sce
     expect(drawnIds(r)).toContain('b5')
   })
 
-  it('a highlight asked for while both wait draws the switch and leaves the regrouped world its build', async () => {
+  it('a highlight asked for while both wait is lit once the regrouped world, with the switch, is drawn', async () => {
     const a = before()
     const { viewer, r, open } = setup(a)
     viewer.load(regrouped(a), { regrouped: true })
     viewer.setLayers({ processes: true })
     r.draw.mockClear()
     r.prepare.mockClear()
-    await viewer.apply({ type: 'highlight', ids: ['b1'] })
-    expect(r.draw).toHaveBeenCalledTimes(1)
+    const asked = viewer.apply({ type: 'highlight', ids: ['b1'] })
+    await quiet()
+    expect(r.draw).not.toHaveBeenCalled()
     expect(r.prepare).not.toHaveBeenCalled()
     open()
-    expect(drawnIds(r, 1)).toContain('b5')
+    await asked
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(drawnIds(r)).toContain('b5')
   })
 
   it('a theme chosen while a newer world is built over the one shown: the newer one is built in it, and drawn once', () => {

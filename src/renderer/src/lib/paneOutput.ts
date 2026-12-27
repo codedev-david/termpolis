@@ -27,6 +27,8 @@ export interface PaneOutputOptions {
   isActive: () => boolean
   /** The output-chunks switch of this mount: chunk lists and retries (true) or the 1.54.4 string buffer (false). */
   chunked: boolean
+  /** Told when this pane is far behind its output, and when it has caught up (never without the scheduler). */
+  onBehind?: (behind: boolean) => void
   /** Tests: a scheduler of their own. Default: the renderer's. */
   scheduler?: WriteScheduler
 }
@@ -78,6 +80,7 @@ export function createPaneOutput(o: PaneOutputOptions): PaneOutput {
       o.term.write(data, ack)
     },
     classify: () => classifyPane(o.isVisible(), o.isActive()),
+    onBehind: o.onBehind,
   })
   exposeCounters(scheduler)
   return Object.assign(writer, { scheduled: true })

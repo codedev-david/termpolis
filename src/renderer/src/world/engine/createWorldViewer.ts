@@ -38,8 +38,8 @@ export interface WorldViewer {
    * rise, pulse or fade (not with reduced motion) and a toast such as "+3 parts, 2 changed" shows.
    * In 3D the world is built off the scene in slices first, so the window is never held for the whole city: a newer
    * world of the project shows, all at once, when it is built; another project's, or the first, leaves the view empty
-   * until then. Whatever needs the new map before that (an action, and while the view is empty a camera or a pick) has
-   * it drawn at once.
+   * until then. An action asked for before that waits for it, as a camera to go to does while the view is empty; a
+   * point, a pick or the camera read from an empty view has it drawn at once.
    */
   load(doc: WorldDoc, opts?: WorldLoadOptions): void
   /** Whether a world given to load() is still being built, or waits for one that is. */
@@ -825,7 +825,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   function redraw(restyle = false): void {
     const d = doc
     if (!d) return
-    if (!r3) { behind = false; drawFallback(d); return }
+    if (!r3) { behind = false; drawFallback(d); arrived(); return }
     const model = buildSceneModel(d, layers, { revealProposal, fogged })
     const text = sceneText(d)
     const inPlace = restyle && r3.restyle(model, text, layers.allLineLabels)
@@ -843,6 +843,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       // The renderer keeps a build only to be drawn: this world's is done with. A regrouped one's is still wanted.
       if (behind && !staging) r3.prepare?.(null)
       behind = false
+      arrived()
       if (restoring) {
         restoring = false
         r3.setPaused(paused)
@@ -884,6 +885,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let making: (Given & { opens: boolean }) | null = null
   /** The newest world of the project that came while `making` was built: loaded once that one is drawn. */
   let next: Given | null = null
+  /** Those who wait for a world being built (drawn): `left` worlds more. */
+  let waits: { left: number; tell(shown: boolean): void }[] = []
+  /** The newest play asked for: one still waiting for the map when a newer comes is never played. */
+  let plays = 0
   // Chromium reports a click's (and a double-click's) clientX/clientY as whole pixels, cut down,
   // while the pointer events around it carry the true fractional point. A click near a building's
   // edge was picked up to a pixel left of and above where the press landed and missed it (the e2e
@@ -1201,9 +1206,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   }
 
   async function exec(a: WorldAction, o: { reducedMotion: boolean }): Promise<void> {
-    if (disposed) return
-    if (a.type !== 'fog' || a.ids.length > 0) landNow() // lifting the fog needs no newer map: each starts without any
-    if (!doc) return
+    if (disposed || !doc) return
     const instant = o.reducedMotion
     switch (a.type) {
       case 'focus':
@@ -1314,14 +1317,14 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
    * way, which stops where it is (its promise settles).
    */
   function cancelActions(): void {
+    giveUp()
     queue.cancel()
     endTour()
     r3?.stopPulses()
     r3?.stopFlight()
   }
 
-  function allIds(): string[] {
-    const d = doc
+  function allIds(d: WorldDoc | null): string[] {
     if (!d) return []
     return [...d.buildings.map((b) => b.id), ...d.externals.map((x) => x.id), ...d.edges.map((e) => e.id)]
   }
@@ -1440,14 +1443,28 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       const w = next
       next = null
       if (w) load(w.d, w.o, w.follow)
+      if (!making && !behind && !staging) while (waits.length > 0) arrived() // that one changed the map in place: nothing more is drawn
     })
   }
-  /** The newest world, as the switches and the theme stand, is needed now: what is left of its build is done at once, and it is drawn. */
-  function landNow(): void {
-    while (making) land()
-    if (behind) redraw()
+  /**
+   * Waits for the world being built, and `worlds` 2 for one waiting behind it too: true once it is drawn, false when
+   * what waits is cancelled or its project left. Never forced: what is left of a build and its compile, done at once,
+   * was one stop of 4 s on a slow Mac.
+   */
+  function drawn(worlds = 1): Promise<boolean> {
+    return new Promise((tell) => { waits.push({ left: worlds, tell }) })
   }
-  /** The same, only while the view is empty: a camera or a pick is read from the map shown, when there is one. */
+  /** A world is drawn: those who waited for it go on, in the order they asked. */
+  function arrived(): void {
+    const all = waits
+    waits = all.filter((w) => --w.left > 0)
+    for (const w of all) if (w.left <= 0) w.tell(true)
+  }
+  /** Those who wait are told that what they wait for will not come. */
+  function giveUp(): void {
+    for (const w of waits.splice(0)) w.tell(false)
+  }
+  /** The view is empty and must be read now: what is left of the build is done at once, and it is drawn. */
   function landOpening(): void {
     if (making?.opens) land()
   }
@@ -1469,6 +1486,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (making.d.projectKey === d.projectKey) { next = next ? instead(next, d, loadOpts) : { d, o: loadOpts }; return }
       making = null
       next = null
+      giveUp()
     }
     if (r3 && !watchArmed) { watchArmed = true; watch = setTimeout(watchTick, WATCH_TICK_MS) }
     // Any newer world replaces a regrouped one still waiting for a drag to end, and one being built, or built and kept
@@ -1608,13 +1626,25 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         if (doc) { behind = true; rebuild() } else build()
       }
     },
-    apply: (a) => exec(a, { reducedMotion: reduced }),
+    // Lifting the fog needs no newer map: each starts without any.
+    apply: (a) => {
+      const run = (): Promise<void> => exec(a, { reducedMotion: reduced })
+      if ((!making && !behind) || (a.type === 'fog' && a.ids.length === 0)) return run()
+      return drawn(next ? 2 : 1).then((shown) => (shown ? run() : undefined))
+    },
     // A newer batch of actions ends a tour still under way, as a newer tour does.
-    play: (actions) => { landNow(); endTour(); return queue.play(actions) },
+    play: (actions) => {
+      const mine = ++plays
+      endTour()
+      if (!making && !behind) return queue.play(actions)
+      queue.cancel()
+      return drawn(next ? 2 : 1).then((shown) => (shown && mine === plays ? queue.play(actions) : undefined))
+    },
     cancelActions,
     on,
     getSelection: () => (selection ? [selection.id] : []),
-    cameraRegion: () => { landOpening(); return r3 ? r3.visibleIds() : allIds() },
+    // A map still opening opens on its overview, which shows every part.
+    cameraRegion: () => (making?.opens ? allIds(making.d) : r3 ? r3.visibleIds() : allIds(doc)),
     screenPoint: (id) => { landOpening(); return r3 ? r3.screenPoint(id) : null },
     linePoints: (id) => { landOpening(); return r3 ? r3.linePoints(id) : [] },
     pickAt: (x, y) => { landOpening(); return r3 ? r3.pick(x, y) : null },
@@ -1622,7 +1652,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     gestureMove(d) {
       if (!disposed) r3?.gestureMove(d)
     },
-    setCamera: (s, instant) => { landOpening(); return r3 && !disposed ? r3.flyTo(s, instant || reduced) : Promise.resolve() },
+    async setCamera(s, instant) {
+      if (making?.opens && !(await drawn())) return
+      if (r3 && !disposed) await r3.flyTo(s, instant || reduced)
+    },
     wakeNotes: () => (r3 ? r3.wakeNotes() : []),
     drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, drawnCamera: null, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], perf: noPerf(), shaderErrors: 0, shown: null, arrival: 'done' as const }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], ...(making?.opens ? { arrival: 'running' as const } : {}), visual: r3 ? r3.motionState() : noVisual() }),
     resetView() {

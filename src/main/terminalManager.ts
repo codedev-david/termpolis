@@ -31,7 +31,9 @@ import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
 import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, ownConsoleProcesses, type InputHolder } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostPending, ptyHostReady, setHostPtyPalette, setPtyHostAppMouse, spawnInPtyHost, whenPtyHostReady, type HostPty } from './ptyHostClient'
-import { openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
+import { JOURNAL_MAX_CHARS, openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
+import { holdBriefly } from './floodHold'
+import { terminalDataRouting } from './terminalDataRouting'
 import type { AnswerPalette } from '../shared/terminalQueries'
 import type { DirectSpawn } from './ptyHost'
 import { terminalTreeKiller, withoutEnded, type TerminalTreeKiller } from './terminalTreeKill'
@@ -492,6 +494,10 @@ async function spawnWhenHostReady(
   return started
 }
 
+/** Output a terminal's model may be behind by before the terminal is read a little later (floodHold.ts): half of what its
+ *  journal holds, so a flood does not overflow it either. */
+const ANSWERS_BEHIND_MAX = JOURNAL_MAX_CHARS / 2
+
 /** The terminal's pty in this process (node-pty). Throws "Failed to open terminal" when the spawn does. */
 function spawnLocal(
   id: string,
@@ -528,6 +534,7 @@ function spawnLocal(
   proc.onData((chunk) => {
     answers.feed(chunk)
     coalescer.push(marks.push(chunk))
+    if (answers.behind() > ANSWERS_BEHIND_MAX || terminalDataRouting.behind(id)) holdBriefly(proc)
   })
   const pid = proc.pid
   const shell: RunningShell = { pid }
@@ -574,7 +581,10 @@ function spawnHosted(
   const palette = palettes.get(id)
   const proc = spawnInPtyHost(executable, args, opts, { ...(spec ? { direct: spec } : {}), ...(palette ? { answers: { palette } } : {}) })
   const coalescer = createOutputCoalescer(onData)
-  proc.onData((chunk) => coalescer.push(marks.push(chunk)))
+  proc.onData((chunk) => {
+    coalescer.push(marks.push(chunk))
+    if (terminalDataRouting.behind(id)) proc.hold()
+  })
   // Counted from now, not from the pid: a quit while the host is still starting the shell waits for it too.
   const shell: RunningShell = { pid: 0 }
   running.add(shell)

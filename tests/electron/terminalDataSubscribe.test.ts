@@ -324,12 +324,12 @@ describe('terminal:data routing: fails open', () => {
 })
 
 describe('registerTerminalDataRouting: the two IPC channels', () => {
-  it('registers terminal:subscribe and terminal:unsubscribe, and tells the router who sent them', () => {
+  it('registers terminal:subscribe, terminal:unsubscribe and terminal:behind, and tells the router who sent them', () => {
     const handlers = new Map<string, (e: unknown, msg: unknown) => void>()
     const ipc = { on: vi.fn((channel: string, h: (e: unknown, msg: unknown) => void) => { handlers.set(channel, h) }) }
     const routing = createTerminalDataRouting()
     registerTerminalDataRouting(ipc, routing)
-    expect([...handlers.keys()].sort()).toEqual(['terminal:subscribe', 'terminal:unsubscribe'])
+    expect([...handlers.keys()].sort()).toEqual(['terminal:behind', 'terminal:subscribe', 'terminal:unsubscribe'])
     const win = fakeWindow(9)
     handlers.get('terminal:subscribe')!({ sender: { id: 9 } }, { id: 'a', epoch: 1 })
     handlers.get('terminal:subscribe')!({ sender: { id: 9 } }, { id: 'b', epoch: 1 })
@@ -359,7 +359,7 @@ describe('registerTerminalDataRouting: the two IPC channels', () => {
     const mod = await import('../../src/main/terminalDataRouting')
     const handlers = new Map<string, (e: unknown, msg: unknown) => void>()
     mod.registerTerminalDataRouting({ on: (c, h) => { handlers.set(c, h as (e: unknown, msg: unknown) => void) } })
-    expect(handlers.size).toBe(2)
+    expect(handlers.size).toBe(3)
     mod.terminalDataRouting.reset()
     const win = fakeWindow(5)
     handlers.get('terminal:subscribe')!({ sender: { id: 5 } }, { id: 'only', epoch: 1 })
@@ -445,5 +445,61 @@ describe('terminal:data routing: what the typing trace carries', () => {
     routing.note(1, { id: 'pane', epoch: 1 }, true)
     routing.send(fakeWindow(), 'other', 'x')
     expect(traced()).toMatchObject({ sent: 1, skipped: 0, armed: 0 })
+  })
+})
+
+describe('a terminal whose pane is behind (terminal:behind)', () => {
+  const on = (id: unknown, behind: unknown) => ({ id, behind })
+
+  it('is behind until its pane says it has caught up', () => {
+    const r = createTerminalDataRouting()
+    r.note(1, { id: 'a', epoch: 1 }, true)
+    expect(r.behind('a')).toBe(false)
+    r.noteBehind(on('a', true))
+    expect(r.behind('a')).toBe(true)
+    expect(r.behind('b')).toBe(false)
+    r.noteBehind(on('a', false))
+    expect(r.behind('a')).toBe(false)
+  })
+
+  it('is not behind once its pane has gone, been made again, or its page was replaced: nobody is left to say it caught up', () => {
+    const r = createTerminalDataRouting()
+    const cases: Array<() => void> = [
+      () => r.note(1, { id: 'a', epoch: 1 }, false),
+      () => r.note(1, { id: 'a', epoch: 1 }, true),
+      () => r.note(1, { id: 'other', epoch: 2 }, true), // a new page, whose panes do not include it
+      () => r.reset(),
+    ]
+    for (const over of cases) {
+      r.note(1, { id: 'a', epoch: 1 }, true)
+      r.noteBehind(on('a', true))
+      expect(r.behind('a')).toBe(true)
+      over()
+      expect(r.behind('a')).toBe(false)
+    }
+  })
+
+  it('a pane going clears it with the routing off too', () => {
+    const r = createTerminalDataRouting({ enabled: false })
+    r.noteBehind(on('a', true))
+    r.note(1, { id: 'a', epoch: 1 }, false)
+    expect(r.behind('a')).toBe(false)
+  })
+
+  it('ignores what it cannot understand, and never keeps more than MAX_LISTENED_IDS', () => {
+    const r = createTerminalDataRouting()
+    for (const bad of [null, 'a', {}, on(5, true), on('', true), on('x'.repeat(600), true), on('a', 'yes')]) r.noteBehind(bad)
+    expect(r.behind('a')).toBe(false)
+    for (let i = 0; i <= MAX_LISTENED_IDS; i++) r.noteBehind(on(`t${i}`, true))
+    expect(r.behind(`t${MAX_LISTENED_IDS - 1}`)).toBe(true)
+    expect(r.behind(`t${MAX_LISTENED_IDS}`)).toBe(false)
+  })
+
+  it('is heard on its own channel', () => {
+    const r = createTerminalDataRouting()
+    const heard = new Map<string, (e: undefined, msg: unknown) => void>()
+    registerTerminalDataRouting({ on: (c, l) => heard.set(c, l as (e: undefined, msg: unknown) => void) }, r)
+    heard.get('terminal:behind')!(undefined, on('a', true))
+    expect(r.behind('a')).toBe(true)
   })
 })

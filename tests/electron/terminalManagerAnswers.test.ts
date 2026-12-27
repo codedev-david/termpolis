@@ -351,3 +351,38 @@ describe('the answer host dies and its respawn throws: the pty is still answered
     expect(writes(p)).toEqual([`${E}[?1;2c`])
   })
 })
+
+describe('a terminal in main that floods', () => {
+  const pausable = (p: MockPty) => Object.assign(p, { pause: vi.fn(), resume: vi.fn() })
+
+  it('is read a little later while its model is far behind, and at full speed again once the model has caught up', async () => {
+    const p = pausable(await open('flood1'))
+    await settled()
+    const piece = 'x'.repeat(64 * 1024)
+    // All in one turn: the model has had no turn to read any of it.
+    for (let i = 0; i < 8; i++) p.feed(piece)
+    expect(p.pause).not.toHaveBeenCalled() // 512 K behind: allowed
+    p.feed(piece)
+    expect(p.pause).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(p.resume).toHaveBeenCalledTimes(1)) // by itself
+    await vi.waitFor(async () => {
+      await settled()
+      const before = p.pause.mock.calls.length
+      p.feed('y')
+      expect(p.pause.mock.calls.length).toBe(before)
+    })
+  })
+
+  it('is read a little later while its pane is behind', async () => {
+    const { terminalDataRouting } = await import('../../src/main/terminalDataRouting')
+    const p = pausable(await open('flood2'))
+    p.feed('a')
+    expect(p.pause).not.toHaveBeenCalled()
+    terminalDataRouting.noteBehind({ id: 'flood2', behind: true })
+    p.feed('b')
+    expect(p.pause).toHaveBeenCalledTimes(1)
+    terminalDataRouting.noteBehind({ id: 'flood2', behind: false })
+    p.feed('c')
+    expect(p.pause).toHaveBeenCalledTimes(1)
+  })
+})

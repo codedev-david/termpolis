@@ -327,6 +327,14 @@ describe('preload routing: through the real preload (electron mocked)', () => {
     expect(typeof subscribes[0][1].epoch).toBe('number')
   })
 
+  it('setTerminalBehind tells main which terminal\'s pane is behind', async () => {
+    await import('../../src/preload/index')
+    exposed.termpolis.setTerminalBehind('t1', true)
+    exposed.termpolis.setTerminalBehind('t1', false)
+    expect(ipcRenderer.send.mock.calls.filter((c: unknown[]) => c[0] === 'terminal:behind').map((c: unknown[]) => c[1]))
+      .toEqual([{ id: 't1', behind: true }, { id: 't1', behind: false }])
+  })
+
   it('NEGATIVE CONTROL: ten onTerminalData calls (what 10 panes did on the base) make TEN ipcRenderer.on registrations', async () => {
     await import('../../src/preload/index')
     for (let i = 0; i < 10; i++) exposed.termpolis.onTerminalData(vi.fn())

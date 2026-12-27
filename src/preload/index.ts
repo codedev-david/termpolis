@@ -70,6 +70,7 @@ const api: TermpolisAPI = {
   onTerminalData: terminalData.onAll,
   onTerminalDataFor: terminalData.onFor,
   terminalDataStats: terminalData.stats,
+  setTerminalBehind: (id, behind) => ipcRenderer.send('terminal:behind', { id, behind }),
   /** v1.55.0: a Claude session's first prompt, for the pane it runs in (early re-route). */
   onAgentFirstPrompt: (cb: (p: { terminalId: string; prompt: string; afterCompact?: boolean }) => void) => {
     const handler = (_e: unknown, p: { terminalId: string; prompt: string }) => cb(p)

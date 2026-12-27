@@ -31,7 +31,7 @@ import { dismissOverlays, e2eShimEnv, ensureE2eBuild, installMockClaude, quitApp
 import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar'
 import { seedMonthsOfHistory } from './helpers/monthsOfHistory'
-import { attachRendererLogOnFailure, mainLog } from './helpers/rendererLog'
+import { attachRendererLogOnFailure, mainLog, rendererLog } from './helpers/rendererLog'
 import { MODEL } from '../src/shared/brain/config'
 import type { BrainStatus } from '../src/shared/brain/protocol'
 
@@ -720,6 +720,8 @@ async function verdict(): Promise<void> {
   expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
   const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= MAX_GAP_MS)
   problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
+  // Its code there, the map must show, however busy the page is (lazyPanel): it stayed on "Opening Lumopolis…" for as long as terminals were at work.
+  problems.push(...rendererLog().filter((l) => /still opening after .* loaded in/.test(l)).map((l) => `the map did not open: ${l}`))
 }
 
 const freeMB = (): number => Math.round(os.freemem() / 1_048_576)
@@ -938,12 +940,13 @@ const watchMedia = (): void => {
   const md = navigator.mediaDevices
   const real = md.getUserMedia.bind(md)
   const m: Media = ((globalThis as unknown as { __media: Media }).__media = { streams: [], unplugged: false })
-  md.getUserMedia = async (c) => {
+  // Defined on the object itself: mediaGuard's own, on the prototype, is read-only, so an assignment does nothing.
+  Object.defineProperty(md, 'getUserMedia', { configurable: true, value: async (c?: MediaStreamConstraints) => {
     if (m.unplugged) throw new DOMException('Requested device not found', 'NotFoundError')
     const s = await real(c)
     m.streams.push(s)
     return s
-  }
+  } })
 }
 /** The cameras ("video") and microphones ("audio") that are open. */
 const open = (): Promise<string[]> => page.evaluate(() => (globalThis as unknown as { __media: Media }).__media.streams
@@ -978,6 +981,7 @@ const typeInto = (id: string, line: string): Promise<void> => page.evaluate(([i,
 const AWAY_ROUNDS = 4
 const SWITCH_ROUNDS = 5
 const FLOOD_MS = 45_000
+const FLOOD_MB = 800
 
 /**
  * What a day does to the app that no action does: the window out of view, the screen locked, the computer asleep; the camera
@@ -996,6 +1000,8 @@ test('Everything taken away and given back, and nothing breaks', async () => {
   await expect(listens()).toBeVisible({ timeout: 60_000 })
   await handsOn()
   console.log(`[breaks] hand control: ${await byId('world-hand-state').or(byId('world-hand-error')).first().innerText()}; open: ${await open()}`)
+  // Or "closed" and "open again" below would say nothing.
+  expect(new Set(await open()), 'the test sees the camera and the microphone').toEqual(new Set(['audio', 'video']))
 
   await part('A. out of view and back: the camera and microphone close, and all of it comes back', async () => {
     const levels: Held[] = []
@@ -1061,10 +1067,17 @@ test('Everything taken away and given back, and nothing breaks', async () => {
       problems.push(...failed(done.slice(first)).map((f) => `after ${name} was killed, ${f}`))
       for (const d of done.slice(first)) d.name = `${name} killed, ${d.name}`
     }
-    await expect.poll(async () => {
+    let missing: string[] = []
+    for (const end = Date.now() + 90_000; ;) {
       const there = new Set((await processes()).map((p) => p.name))
-      return victims.map((v) => v.name).filter((n) => !there.has(n))
-    }, { message: 'killed, and never back', timeout: 90_000, intervals: [3_000] }).toEqual([])
+      missing = victims.map((v) => v.name).filter((n) => !there.has(n))
+      if (missing.length === 0 || Date.now() > end) break
+      console.log(`[breaks] not back yet: ${missing.join(', ')}`)
+      // What answers a question starts when one is asked, not by itself.
+      if (missing.includes('termpolis-brain')) await act('voice: ask in writing')
+      else await page.waitForTimeout(3_000)
+    }
+    expect(missing.join(', '), 'killed, and never back').toBe('')
     await handsOn()
   })
 
@@ -1073,15 +1086,20 @@ test('Everything taken away and given back, and nothing breaks', async () => {
     fs.writeFileSync(flood, `const end = Date.now() + ${FLOOD_MS}; let n = 0
 const more = () => { while (Date.now() < end) { if (!process.stdout.write(('line ' + n++ + ' of a long build log ').repeat(3) + '\\n')) return process.stdout.once('drain', more) } console.log('flood over') }
 more()\n`)
+    const before = (await measure()).total
+    const from = Date.now()
     for (const name of ['Flood 2', 'Flood 3']) await createTerminal(page, name, project)
     const ids = await terminalIds()
     for (const id of ids) await typeInto(id, `node "${flood}"`)
+    const asked = Date.now()
+    await mapAnswers()
+    console.log(`[breaks] flooded: the map was there after ${Date.now() - asked} ms`)
     const names = Object.keys(ACTIONS).filter((n) => n.startsWith('map: ') || n.startsWith('voice: '))
     const some: Done[] = []
     for (const end = Date.now() + FLOOD_MS; Date.now() < end;) {
-      const before = done.length
+      const first = done.length
       await act(names[Math.floor(random() * names.length)])
-      some.push(...done.slice(before))
+      some.push(...done.slice(first))
     }
     for (const d of some) d.name = `flooded, ${d.name}`
     console.log(`[breaks] flooded: ${some.length} actions, ${failed(some).length} ran out of time`)
@@ -1091,17 +1109,25 @@ more()\n`)
       await expect.poll(() => page.evaluate((i) => (window as unknown as { __termpolis_terminal_lines(id: string): string[] }).__termpolis_terminal_lines(i).slice(-40).join('\n'), id),
         { message: 'every terminal shows the end of its flood', timeout: 60_000 }).toContain('flood over')
     }
-    for (let i = 0; i < 2; i++) {
+    const most = memory.filter((m) => m.at >= from).reduce((a, b) => (b.total > a.total ? b : a))
+    console.log(`[breaks] flooded: ${before} MB before, at most ${most.total} MB: ${JSON.stringify(most.processes)}`)
+    // Output nobody had got to yet was once kept without end: 1,900 MB on Linux.
+    expect(most.total - before, 'MB the flood took').toBeLessThan(FLOOD_MB)
+  })
+  // Not in the part: what comes next needs one terminal, however the flood went.
+  await part('F. two of the flooded terminals closed', async () => {
+    for (let n = await terminals(); n > 1; n--) {
       await palette('Close Terminal')
-      await expect.poll(terminals, { timeout: 20_000 }).toBe(2 - i)
+      await expect.poll(terminals, { timeout: 20_000 }).toBe(n - 1)
     }
   })
 
   await part('G. two projects by turns', async () => {
     await home()
-    const [first] = await terminalIds()
+    const old = await terminalIds()
+    const [first] = old
     await createTerminal(page, 'Second', second)
-    const other = (await terminalIds()).find((i) => i !== first)!
+    const other = (await terminalIds()).find((i) => !old.includes(i))!
     const levels: Held[] = []
     for (let round = 1; round <= SWITCH_ROUNDS; round++) {
       const from = Date.now()
@@ -1159,21 +1185,28 @@ more()\n`)
     await typeInto(before[0], 'echo said-before-the-reload')
     await page.waitForTimeout(3_000)
     // Asked through main: Playwright lets go of a page whose process died, though the app loads it again.
+    // What is asked of a page that goes away meanwhile is never answered: 5 s, and it is asked again.
     const inPage = <T>(js: string): Promise<T | undefined> => app.evaluate(({ BrowserWindow }, code) => {
       const w = BrowserWindow.getAllWindows()[0].webContents
-      return w.isCrashed() ? undefined : w.executeJavaScript(code).catch(() => undefined)
+      if (w.isCrashed()) return undefined
+      return Promise.race([w.executeJavaScript(code).catch(() => undefined), new Promise((r) => setTimeout(r, 5_000))])
     }, js).catch(() => undefined) as Promise<T | undefined>
     const cameBack = async (how: string): Promise<void> => {
+      const step = (what: string): void => console.log(`[breaks] ${how}: ${what}`)
       await expect.poll(() => inPage<string[]>('(() => { const s = window.__termpolis_test_state?.(); return s?.sessionRestored ? s.terminals.map((t) => t.id) : undefined })()'),
         { message: `${how}: the terminals are back`, timeout: 60_000 }).toEqual(before)
+      step('the terminals are back')
       await expect.poll(() => inPage<string>(`(window.__termpolis_terminal_lines?.(${JSON.stringify(before[0])}) ?? []).join('\\n')`),
         { message: `${how}: with what they said`, timeout: 60_000 }).toContain('said-before-the-reload')
+      step('with what they said')
       const proof = path.join(work, `${how.replace(/\W/g, '-')}.txt`)
       await inPage(`window.termpolis.writeToTerminal(${JSON.stringify(before[0])}, ${JSON.stringify(`node -e "require('fs').writeFileSync('${proof.replace(/\\/g, '/')}', 'x')"\r`)})`)
       await expect.poll(() => fs.existsSync(proof), { message: `${how}: and they still run what is typed`, timeout: 60_000 }).toBe(true)
+      step('they run what is typed')
       await inPage(`document.querySelector('[data-testid="world-view"]') || window.dispatchEvent(new KeyboardEvent('keydown', { key: 'R', code: 'KeyR', ctrlKey: ${process.platform !== 'darwin'}, metaKey: ${process.platform === 'darwin'}, shiftKey: true, bubbles: true }))`)
       await expect.poll(() => inPage<boolean>(`!!document.querySelector('[data-testid="world-canvas-host"] canvas, [data-testid="world-fallback"]')`),
         { message: `${how}: the map opens`, timeout: 120_000 }).toBe(true)
+      step('the map opens')
     }
     await page.reload()
     await cameBack('loaded again')

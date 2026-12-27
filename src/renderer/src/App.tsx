@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazyPanel } from './lib/lazyPanel'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { TabView } from './components/TabView/TabView'
 import { SplitView } from './components/SplitView/SplitView'
@@ -8,26 +9,27 @@ import { TerminalHosts } from './components/TerminalHosts/TerminalHosts'
 // only renders when Settings is open, so monaco no longer blocks first paint — it loads on demand,
 // and the bootstrap still runs BEFORE the SettingsPane module (and its Editor) evaluates, preserving
 // the "configure before any <Editor> renders" ordering the CSP fix (v1.11.26) needs.
-const SettingsPane = lazy(() =>
+const SettingsPane = lazyPanel(() =>
   import('./lib/monaco-bootstrap')
     .then(() => import('./components/SettingsPane/SettingsPane'))
-    .then(m => ({ default: m.SettingsPane })))
-const HistorySearchModal = lazy(() => import('./components/HistorySearch/HistorySearchModal').then(m => ({ default: m.HistorySearchModal })))
-const PromptTemplates = lazy(() => import('./components/PromptTemplates/PromptTemplates').then(m => ({ default: m.PromptTemplates })))
-const ContextPanel = lazy(() => import('./components/ContextPanel/ContextPanel').then(m => ({ default: m.ContextPanel })))
-const Memory = lazy(() => import('./components/Memory/Memory').then(m => ({ default: m.Memory })))
+    .then(m => ({ default: m.SettingsPane })),
+  <div className="flex items-center justify-center h-full text-[#6b7280]">Loading settings...</div>)
+const HistorySearchModal = lazyPanel(() => import('./components/HistorySearch/HistorySearchModal').then(m => ({ default: m.HistorySearchModal })))
+const PromptTemplates = lazyPanel(() => import('./components/PromptTemplates/PromptTemplates').then(m => ({ default: m.PromptTemplates })))
+const ContextPanel = lazyPanel(() => import('./components/ContextPanel/ContextPanel').then(m => ({ default: m.ContextPanel })))
+const Memory = lazyPanel(() => import('./components/Memory/Memory').then(m => ({ default: m.Memory })))
 // Lumopolis (world view): its own chunk, so the engine and Three.js load only when it opens.
-const ActivityFeed = lazy(() => import('./components/ActivityFeed/ActivityFeed').then(m => ({ default: m.ActivityFeed })))
-const ContextPinsPanel = lazy(() => import('./components/ContextPins/ContextPinsPanel').then(m => ({ default: m.ContextPinsPanel })))
-const RedundancyPanel = lazy(() => import('./components/RedundancyPanel/RedundancyPanel').then(m => ({ default: m.RedundancyPanel })))
-const EfficiencyPanel = lazy(() => import('./components/EfficiencyPanel/EfficiencyPanel').then(m => ({ default: m.EfficiencyPanel })))
-const CommandPalette = lazy(() => import('./components/CommandPalette/CommandPalette').then(m => ({ default: m.CommandPalette })))
-const ConversationSearch = lazy(() => import('./components/ConversationSearch/ConversationSearch').then(m => ({ default: m.ConversationSearch })))
-const ChangesPanel = lazy(() => import('./components/ChangesPanel/ChangesPanel').then(m => ({ default: m.ChangesPanel })))
-const SwarmDashboard = lazy(() => import('./components/SwarmDashboard/SwarmDashboard').then(m => ({ default: m.SwarmDashboard })))
-const SwarmCompleteDialog = lazy(() => import('./components/SwarmDashboard/SwarmCompleteDialog').then(m => ({ default: m.SwarmCompleteDialog })))
-const AddTerminalModal = lazy(() => import('./components/Sidebar/AddTerminalModal').then(m => ({ default: m.AddTerminalModal })))
-const AppLogModal = lazy(() => import('./components/AppLogModal/AppLogModal').then(m => ({ default: m.AppLogModal })))
+const ActivityFeed = lazyPanel(() => import('./components/ActivityFeed/ActivityFeed').then(m => ({ default: m.ActivityFeed })))
+const ContextPinsPanel = lazyPanel(() => import('./components/ContextPins/ContextPinsPanel').then(m => ({ default: m.ContextPinsPanel })))
+const RedundancyPanel = lazyPanel(() => import('./components/RedundancyPanel/RedundancyPanel').then(m => ({ default: m.RedundancyPanel })))
+const EfficiencyPanel = lazyPanel(() => import('./components/EfficiencyPanel/EfficiencyPanel').then(m => ({ default: m.EfficiencyPanel })))
+const CommandPalette = lazyPanel(() => import('./components/CommandPalette/CommandPalette').then(m => ({ default: m.CommandPalette })))
+const ConversationSearch = lazyPanel(() => import('./components/ConversationSearch/ConversationSearch').then(m => ({ default: m.ConversationSearch })))
+const ChangesPanel = lazyPanel(() => import('./components/ChangesPanel/ChangesPanel').then(m => ({ default: m.ChangesPanel })))
+const SwarmDashboard = lazyPanel(() => import('./components/SwarmDashboard/SwarmDashboard').then(m => ({ default: m.SwarmDashboard })))
+const SwarmCompleteDialog = lazyPanel(() => import('./components/SwarmDashboard/SwarmCompleteDialog').then(m => ({ default: m.SwarmCompleteDialog })))
+const AddTerminalModal = lazyPanel(() => import('./components/Sidebar/AddTerminalModal').then(m => ({ default: m.AddTerminalModal })))
+const AppLogModal = lazyPanel(() => import('./components/AppLogModal/AppLogModal').then(m => ({ default: m.AppLogModal })))
 import { TitleBar } from './components/TitleBar/TitleBar'
 import { useWorldPaneWidth, worldPaneOverlays } from './components/World/worldPane'
 import { WorldPaneBoundary } from './components/World/WorldPaneBoundary'
@@ -1174,7 +1176,7 @@ export default function App() {
   }
 
   const renderMain = () => {
-    if (showSettings) return <Suspense fallback={<div className="flex items-center justify-center h-full text-[#6b7280]">Loading settings...</div>}><SettingsPane /></Suspense>
+    if (showSettings) return <SettingsPane />
     if (terminals.length === 0 || restoring) {
       return (
         <Welcome
@@ -1257,68 +1259,66 @@ export default function App() {
           )}
           </div>
         </main>
-        <Suspense fallback={null}>
-          {showContextPanel && (
-            <ContextPanel
-              cwd={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
-              onClose={() => setShowContextPanel(false)}
+        {showContextPanel && (
+          <ContextPanel
+            cwd={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
+            onClose={() => setShowContextPanel(false)}
+          />
+        )}
+        {showChangesPanel && (
+          <ChangesPanel
+            cwd={terminals.find(t => t.id === (changesTerminalId ?? activeTerminalId))?.cwd ?? ''}
+            terminalId={changesTerminalId ?? activeTerminalId}
+            onClose={() => setShowChangesPanel(false)}
+          />
+        )}
+        {showActivityFeed && (
+          <ActivityFeed
+            terminalId={activeTerminalId ?? undefined}
+            onClose={() => setShowActivityFeed(false)}
+          />
+        )}
+        {showContextPins && (
+          <ContextPinsPanel
+            cwd={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
+            onClose={() => setShowContextPins(false)}
+          />
+        )}
+        {showRedundancyPanel && (
+          <RedundancyPanel onClose={() => setShowRedundancyPanel(false)} />
+        )}
+        {showEfficiencyPanel && (
+          <EfficiencyPanel onClose={() => setShowEfficiencyPanel(false)} />
+        )}
+        {showMemory && (
+          <Memory
+            activeTerminalId={activeTerminalId}
+            activeCwd={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
+            // A request to open on This week is used once: the next opening starts on Overview.
+            onClose={() => { setShowMemory(false); setMemoryWeekRequest(0) }}
+            weekRequest={memoryWeekRequest}
+          />
+        )}
+        {showWorld && (
+          // A pane beside the terminals, like the Changes panel, with a divider to resize it; in a row too
+          // narrow for both, over the terminals' column (which stays mounted underneath), with no divider.
+          // Its own boundary: the opaque pane frame fills its column at once while the Lumopolis chunk (the
+          // engine and Three.js) loads.
+          <>
+            {!worldOverlay && <WorldPaneDivider onDrag={onWorldDrag} width={worldWidth} min={worldMin} max={worldMax} />}
+            <WorldPaneBoundary
+              load={loadWorldView}
+              root={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
+              request={worldPane.request}
+              width={worldWidth}
+              overlay={worldOverlay}
+              onClose={worldPane.close}
+              askSlot={(v, d, r, link, proposal) => <WorldAsk viewer={v} doc={d} root={r ?? ''} link={link} proposal={proposal} hidden={worldHidden} />}
+              buildIt={worldBuildIt}
+              exportRequest={worldExportRequest}
             />
-          )}
-          {showChangesPanel && (
-            <ChangesPanel
-              cwd={terminals.find(t => t.id === (changesTerminalId ?? activeTerminalId))?.cwd ?? ''}
-              terminalId={changesTerminalId ?? activeTerminalId}
-              onClose={() => setShowChangesPanel(false)}
-            />
-          )}
-          {showActivityFeed && (
-            <ActivityFeed
-              terminalId={activeTerminalId ?? undefined}
-              onClose={() => setShowActivityFeed(false)}
-            />
-          )}
-          {showContextPins && (
-            <ContextPinsPanel
-              cwd={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
-              onClose={() => setShowContextPins(false)}
-            />
-          )}
-          {showRedundancyPanel && (
-            <RedundancyPanel onClose={() => setShowRedundancyPanel(false)} />
-          )}
-          {showEfficiencyPanel && (
-            <EfficiencyPanel onClose={() => setShowEfficiencyPanel(false)} />
-          )}
-          {showMemory && (
-            <Memory
-              activeTerminalId={activeTerminalId}
-              activeCwd={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
-              // A request to open on This week is used once: the next opening starts on Overview.
-              onClose={() => { setShowMemory(false); setMemoryWeekRequest(0) }}
-              weekRequest={memoryWeekRequest}
-            />
-          )}
-          {showWorld && (
-            // A pane beside the terminals, like the Changes panel, with a divider to resize it; in a row too
-            // narrow for both, over the terminals' column (which stays mounted underneath), with no divider.
-            // Its own boundary: the opaque pane frame fills its column at once while the Lumopolis chunk (the
-            // engine and Three.js) loads.
-            <>
-              {!worldOverlay && <WorldPaneDivider onDrag={onWorldDrag} width={worldWidth} min={worldMin} max={worldMax} />}
-              <WorldPaneBoundary
-                load={loadWorldView}
-                root={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
-                request={worldPane.request}
-                width={worldWidth}
-                overlay={worldOverlay}
-                onClose={worldPane.close}
-                askSlot={(v, d, r, link, proposal) => <WorldAsk viewer={v} doc={d} root={r ?? ''} link={link} proposal={proposal} hidden={worldHidden} />}
-                buildIt={worldBuildIt}
-                exportRequest={worldExportRequest}
-              />
-            </>
-          )}
-        </Suspense>
+          </>
+        )}
       </div>
       <UpdateBanner />
       <SecretSentBanner />
@@ -1326,56 +1326,54 @@ export default function App() {
       <SensitiveFileReadBanner />
       <ShieldScanFailedBanner />
       <StatusBar onSwarmClick={() => setShowSwarmDashboard(true)} />
-      <Suspense fallback={null}>
-        {historyOpen && <HistorySearchModal onClose={() => setHistoryOpen(false)} />}
-        {showAppLog && <AppLogModal onClose={() => setShowAppLog(false)} />}
-        <SignInSheet />
-        <AddAccountSheet />
-        <AccountMenu />
-        <AgySwitchSheet />
-        <LaunchAskSheet />
-        <SwarmRestartOffers dashboardOpen={showSwarmDashboard} />
-        {showPrompts && <PromptTemplates onClose={() => setShowPrompts(false)} />}
-        {showAddModal && (
-          <AddTerminalModal
-            shells={availableShells}
-            nextIndex={terminals.length + 1}
-            defaultShell={defaultShell}
-            defaultCwd={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
-            onCreate={handleCreateTerminal}
-            onCancel={() => setShowAddModal(false)}
-          />
-        )}
-        {showCommandPalette && (
-          <CommandPalette
-            onAction={handleCommandPaletteAction}
-            onClose={() => setShowCommandPalette(false)}
-          />
-        )}
-        {showConversationSearch && (
-          <ConversationSearch
-            onClose={() => setShowConversationSearch(false)}
-          />
-        )}
-        {showSwarmDashboard && (
-          <SwarmDashboard
-            onClose={() => { setShowSwarmDashboard(false); setSwarmStartCwd(null); setSwarmReviewRequest(0) }}
-            initialCwd={swarmStartCwd}
-            reviewRequest={swarmReviewRequest}
-          />
-        )}
-        {swarmCompletionSummary && swarmCompleteDialog.open && (
-          <SwarmCompleteDialog
-            message={swarmCompletionSummary.message}
-            tasks={swarmCompletionSummary.tasks}
-            projectCwd={swarmCompletionSummary.projectCwd ?? swarmStartCwd}
-            preSwarmSha={swarmCompletionSummary.preSwarmSha}
-            onViewDashboard={() => { swarmCompleteDialog.hide(); setShowSwarmDashboard(true) }}
-            onReviewChanges={() => { swarmCompleteDialog.hide(); setSwarmReviewRequest(n => n + 1); setShowSwarmDashboard(true) }}
-            onDismiss={swarmCompleteDialog.hide}
-          />
-        )}
-      </Suspense>
+      {historyOpen && <HistorySearchModal onClose={() => setHistoryOpen(false)} />}
+      {showAppLog && <AppLogModal onClose={() => setShowAppLog(false)} />}
+      <SignInSheet />
+      <AddAccountSheet />
+      <AccountMenu />
+      <AgySwitchSheet />
+      <LaunchAskSheet />
+      <SwarmRestartOffers dashboardOpen={showSwarmDashboard} />
+      {showPrompts && <PromptTemplates onClose={() => setShowPrompts(false)} />}
+      {showAddModal && (
+        <AddTerminalModal
+          shells={availableShells}
+          nextIndex={terminals.length + 1}
+          defaultShell={defaultShell}
+          defaultCwd={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
+          onCreate={handleCreateTerminal}
+          onCancel={() => setShowAddModal(false)}
+        />
+      )}
+      {showCommandPalette && (
+        <CommandPalette
+          onAction={handleCommandPaletteAction}
+          onClose={() => setShowCommandPalette(false)}
+        />
+      )}
+      {showConversationSearch && (
+        <ConversationSearch
+          onClose={() => setShowConversationSearch(false)}
+        />
+      )}
+      {showSwarmDashboard && (
+        <SwarmDashboard
+          onClose={() => { setShowSwarmDashboard(false); setSwarmStartCwd(null); setSwarmReviewRequest(0) }}
+          initialCwd={swarmStartCwd}
+          reviewRequest={swarmReviewRequest}
+        />
+      )}
+      {swarmCompletionSummary && swarmCompleteDialog.open && (
+        <SwarmCompleteDialog
+          message={swarmCompletionSummary.message}
+          tasks={swarmCompletionSummary.tasks}
+          projectCwd={swarmCompletionSummary.projectCwd ?? swarmStartCwd}
+          preSwarmSha={swarmCompletionSummary.preSwarmSha}
+          onViewDashboard={() => { swarmCompleteDialog.hide(); setShowSwarmDashboard(true) }}
+          onReviewChanges={() => { swarmCompleteDialog.hide(); setSwarmReviewRequest(n => n + 1); setShowSwarmDashboard(true) }}
+          onDismiss={swarmCompleteDialog.hide}
+        />
+      )}
       {showOnboarding && (
         <OnboardingModal
           onDone={({ completed }) => {

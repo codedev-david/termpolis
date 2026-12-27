@@ -52,6 +52,8 @@ export interface AnswerSink {
   resize(cols: number, rows: number): void
   setPalette(palette: AnswerPalette): void
   close(): void
+  /** Output (UTF-16 units) given that the model has not said it read: 0 while nothing reads, or what does has hung. */
+  behind(): number
 }
 
 export interface AnswerSinkOptions {
@@ -74,6 +76,8 @@ export type AnswerFallback = (post: (reply: AnswerHostReply) => void) => AnswerF
 export const SNAPSHOT_EVERY_CHARS = 64 * 1024
 /** Output a terminal's journal holds at most; past it the oldest is dropped (see the top of this file). */
 export const JOURNAL_MAX_CHARS = 1024 * 1024
+/** A snapshot asked for this long ago is not waited for any more by behind(): a hung host must not slow a terminal. */
+export const BEHIND_STALE_MS = 10_000
 /** The longest output waits on main before it goes to the host, and the most held before it goes at once. */
 export const FLUSH_MS = 4
 export const FLUSH_CHARS = 64 * 1024
@@ -138,6 +142,9 @@ interface Sink {
   /** Output given when the last snapshot request went, and whether its reply is still to come. */
   lastMark: number
   asking: boolean
+  /** When that request went, and the output given when the last one replied to went: the model has read that far. */
+  askedAt: number
+  readTo: number
   /** The journal lost its oldest output: a rebuild can only seed (see the top of this file). */
   degraded: boolean
   /** The last QUERY_SPAN of output fed, for a query cut across two chunks. */
@@ -326,6 +333,7 @@ function deliver(m: { key: number; data: unknown }): void {
 function onSnapshotReply(m: Extract<AnswerHostReply, { kind: 'snapshot' }>): void {
   const s = sinks.get(m.key)
   if (!s) return
+  if (s.asking) s.readTo = s.lastMark
   s.asking = false
   if (m.snap && typeof m.snap === 'object' && Number.isInteger(m.snap.offset) && Number.isInteger(m.snap.ops)) {
     onSnapshot(s, m.snap)
@@ -363,6 +371,7 @@ function flush(): void {
     const s = sinks.get(key)!
     if (s.asking || s.fed - s.lastMark < SNAPSHOT_EVERY_CHARS) continue
     s.asking = true
+    s.askedAt = now()
     s.lastMark = s.fed
     send({ kind: 'snapshot', key, mark: s.fed })
   }
@@ -501,7 +510,10 @@ function openMsg(s: Sink, rebuild: boolean): AnswerHostRequest {
 /** The new side's models: the app-mouse setting first (each open names its model's own, so it counts as no model's op),
  *  then every live terminal's, rebuilt up to its X, before anything newer. */
 function rebuildAll(): void {
-  for (const s of sinks.values()) s.asking = false
+  for (const s of sinks.values()) {
+    s.asking = false
+    s.readTo = s.sent
+  }
   if (appMouse) send({ kind: 'app-mouse', allow: true })
   for (const s of sinks.values()) send(openMsg(s, true))
 }
@@ -593,7 +605,7 @@ function onHostExit(t: AnswerHostTransport, code: number): void {
   failed(`exited (code ${code}; ${crashes} since start, ${sinks.size} terminal${sinks.size === 1 ? '' : 's'} in main)`)
 }
 
-const NO_SINK: AnswerSink = { feed() {}, resize() {}, setPalette() {}, close() {} }
+const NO_SINK: AnswerSink = { feed() {}, resize() {}, setPalette() {}, close() {}, behind: () => 0 }
 
 /** Whether nothing answers terminals in main and nothing ever will: shut down, or given up on with no fallback. */
 const silent = (): boolean => dead || (gaveUp && !local)
@@ -618,6 +630,8 @@ export function openAnswers(opts: AnswerSinkOptions): AnswerSink {
     sent: 0,
     lastMark: 0,
     asking: false,
+    askedAt: 0,
+    readTo: 0,
     degraded: false,
     carry: '',
   }
@@ -660,6 +674,11 @@ export function openAnswers(opts: AnswerSinkOptions): AnswerSink {
       flush()
       sinks.delete(s.key)
       send({ kind: 'close', key: s.key })
+    },
+    behind() {
+      const reading = local ? !local.broken : transport !== null && ready
+      if (closed || !reading || (s.asking && now() - s.askedAt >= BEHIND_STALE_MS)) return 0
+      return s.fed - s.readTo
     },
   }
 }

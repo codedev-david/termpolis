@@ -43,6 +43,24 @@ function setup() {
 }
 
 describe('ptyHost handler', () => {
+  it('hold: that terminal is read a little later, and goes on by itself; an unknown one is ignored', () => {
+    vi.useFakeTimers()
+    try {
+      const { host, made } = setup()
+      host.handle({ kind: 'spawn', key: 1, file: 'x', args: [], opts: OPTS })
+      host.handle({ kind: 'spawn', key: 2, file: 'x', args: [], opts: OPTS })
+      const [a, b] = made.map((p) => Object.assign(p, { pause: vi.fn(), resume: vi.fn() }))
+      host.handle({ kind: 'hold', key: 1 })
+      host.handle({ kind: 'hold', key: 9 })
+      expect(a.pause).toHaveBeenCalledTimes(1)
+      expect(b.pause).not.toHaveBeenCalled()
+      vi.runAllTimers()
+      expect(a.resume).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('spawns, says spawned with the pid, then forwards data and exit by key', () => {
     const { spawn, posts, host, made } = setup()
     host.handle({ kind: 'spawn', key: 7, file: 'cmd.exe', args: ['/k'], opts: OPTS })

@@ -7,7 +7,7 @@ import type { AnswerHostReply, AnswerHostRequest } from '../../src/main/answerHo
 import { createAnswerHostHandler } from '../../src/main/answerHost'
 import { type AnswererSnapshot, createTerminalAnswerer } from '../../src/main/terminalAnswerer'
 import {
-  JOURNAL_MAX_CHARS, MAX_FAILURES, UP_RESET_MS, SNAPSHOT_EVERY_CHARS, backoffMs, _resetAnswerHostClientForTests,
+  BEHIND_STALE_MS, JOURNAL_MAX_CHARS, MAX_FAILURES, UP_RESET_MS, SNAPSHOT_EVERY_CHARS, backoffMs, _resetAnswerHostClientForTests,
   answerJournalOverflows, answerSinkCount, openAnswers, setAnswerHostSpawner, setAnswersAppMouse, shutdownAnswerHost,
   bootAnswerHost, startAnswerHost, type AnswerHostTransport, FLUSH_MS, QUERY_SPAN, asksSomething,
 } from '../../src/main/answerHostClient'
@@ -990,5 +990,86 @@ describe('answer host client: what a host or a schedule may do that the app neve
     expect(t.posts.filter((p) => p.kind === 'data')).toEqual([])
     runTurn()
     expect(t.posts.filter((p) => p.kind === 'data')).toEqual([{ kind: 'data', items: [[expect.any(Number), 'ab']] }])
+  })
+})
+
+describe('answer host client: how far behind a terminal\'s model is', () => {
+  /** `chars` of output given and sent, in pieces, so that snapshots are asked for on the way. */
+  const give = (s: ReturnType<typeof sink>['s'], chars: number): void => {
+    for (let n = 0; n < chars; n += 32 * 1024) { s.feed('x'.repeat(Math.min(32 * 1024, chars - n))); runTurn() }
+  }
+  const lastAsk = (t: Fake) => t.posts.filter((p) => p.kind === 'snapshot').at(-1) as Extract<AnswerHostRequest, { kind: 'snapshot' }>
+
+  it('is the output given since the last snapshot it replied to', () => {
+    const { s } = sink()
+    const t = made[0]
+    t.reply({ kind: 'ready' })
+    expect(s.behind()).toBe(0)
+    give(s, 300 * 1024)
+    expect(s.behind()).toBe(300 * 1024)
+    const ask = lastAsk(t)
+    t.reply({ kind: 'snapshot', key: ask.key, mark: ask.mark, snap: null }) // no snapshot to give, but it read that far
+    expect(s.behind()).toBe(300 * 1024 - ask.mark)
+  })
+
+  it('is nothing while nothing answers: no host wired, one still starting, one that died, the app closing', () => {
+    const { s } = sink()
+    give(s, 300 * 1024)
+    expect(s.behind()).toBe(0) // still starting: a terminal is not held for it
+    made[0].reply({ kind: 'ready' })
+    expect(s.behind()).toBe(300 * 1024)
+    made[0].exit(9)
+    expect(s.behind()).toBe(0)
+    made[1].reply({ kind: 'ready' })
+    expect(s.behind()).toBe(0) // the new host starts from what it was given: its count starts over
+    give(s, 100 * 1024)
+    expect(s.behind()).toBe(100 * 1024)
+    shutdownAnswerHost()
+    expect(s.behind()).toBe(0)
+    _resetAnswerHostClientForTests()
+    expect(openAnswers({ cols: 80, rows: 24, write: vi.fn() }).behind()).toBe(0)
+  })
+
+  it('a host that has said nothing for BEHIND_STALE_MS is not waited for: a hung one must not slow a terminal for good', () => {
+    const { s } = sink()
+    made[0].reply({ kind: 'ready' })
+    give(s, 300 * 1024)
+    clock += BEHIND_STALE_MS - 1
+    expect(s.behind()).toBe(300 * 1024)
+    clock += 1
+    expect(s.behind()).toBe(0)
+    const ask = lastAsk(made[0])
+    made[0].reply({ kind: 'snapshot', key: ask.key, mark: ask.mark, snap: null }) // it answers after all
+    give(s, 200 * 1024)
+    expect(s.behind()).toBe(500 * 1024 - ask.mark)
+  })
+
+  it('counts main\'s fallback as the reader while it answers, and not once it is broken', async () => {
+    _resetAnswerHostClientForTests()
+    made = []
+    let asked: AnswerHostRequest[] = []
+    let reply: (m: AnswerHostReply) => void = () => {}
+    setAnswerHostSpawner(() => { const t = fakeTransport(); made.push(t); return t }, {
+      schedule: later, now: () => clock, retry: retryNow,
+      fallback: (post) => { reply = post; return { handle: (m) => { asked.push(m) }, flushed: async () => {} } },
+    })
+    const { s } = sink()
+    give(s, 200 * 1024)
+    await vi.waitFor(() => expect(asked.some((m) => m.kind === 'snapshot')).toBe(true))
+    expect(s.behind()).toBe(200 * 1024)
+    const ask = asked.find((m) => m.kind === 'snapshot') as Extract<AnswerHostRequest, { kind: 'snapshot' }>
+    reply({ kind: 'snapshot', key: ask.key, mark: ask.mark, snap: null })
+    expect(s.behind()).toBe(200 * 1024 - ask.mark)
+    asked = []
+
+    _resetAnswerHostClientForTests()
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    setAnswerHostSpawner(() => fakeTransport(), {
+      schedule: later, now: () => clock, retry: retryNow, fallback: () => { throw new Error('no fallback') },
+    })
+    const b = sink().s
+    give(b, 200 * 1024)
+    await vi.waitFor(() => expect(b.behind()).toBe(0))
+    quiet.mockRestore()
   })
 })

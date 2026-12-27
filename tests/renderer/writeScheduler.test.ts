@@ -1969,3 +1969,63 @@ describe('the model of the lag: chars ahead of a typed echo, at 0.5x, 2x and 4x 
     expect(s.background).toBeLessThan(shipped.background)
   })
 })
+
+// =============================================================================================================
+// A pane far behind says so, so that main reads its terminal a little later (floodHold.ts)
+// =============================================================================================================
+describe('a pane that falls behind says so once, and says when it has caught up', () => {
+  function rig(queue?: ChunkQueue) {
+    const r = makeRig({ holdCapChars: 100_000 })
+    const said: boolean[] = []
+    const w = r.sch.attach('p', { write: (_d, ack) => ack(), classify: () => 'visible', onBehind: (b) => said.push(b), queue })
+    return { r, w, said }
+  }
+
+  it('past holdCapChars, then again at half of it', () => {
+    const { r, w, said } = rig()
+    w(text(90_000))
+    expect(said).toEqual([])
+    w(text(20_000))
+    w(text(20_000))
+    expect(said).toEqual([true]) // once, not at every chunk
+    let left = w.pending()
+    while (w.pending() > 50_000) {
+      expect(said).toEqual([true])
+      r.clock.frame()
+      expect(w.pending()).toBeLessThan(left)
+      left = w.pending()
+    }
+    expect(said).toEqual([true, false])
+    r.clock.frame()
+    expect(said).toEqual([true, false])
+  })
+
+  it('caught up when its output is thrown away: a Clear, the pane going, the scheduler giving up', () => {
+    for (const over of ['discard', 'detach', 'bypass'] as const) {
+      const q = createChunkQueue()
+      let broken = false
+      const queue: ChunkQueue = {
+        get length() { return q.length }, get chunks() { return q.chunks }, get reads() { return q.reads }, get work() { return q.work },
+        push: (d) => q.push(d), restore: (x) => q.restore(x), takeAll: () => q.takeAll(), clear: () => q.clear(),
+        take: (n) => { if (broken) { broken = false; throw new Error('bug') } return q.take(n) },
+      }
+      const { r, w, said } = rig(queue)
+      w(text(120_000))
+      expect(said).toEqual([true])
+      if (over === 'bypass') { broken = true; r.clock.frame() } else w[over]()
+      expect(said).toEqual([true, false])
+    }
+  })
+
+  it('a listener that throws costs nothing', () => {
+    const r = makeRig({ holdCapChars: 1_000 })
+    const got: string[] = []
+    const w = r.sch.attach('p', {
+      write: (d, ack) => { got.push(d); ack() }, classify: () => 'visible', onBehind: () => { throw new Error('no') },
+    })
+    const all = text(5_000)
+    w(all)
+    for (let i = 0; i < 20; i++) r.clock.frame()
+    expect(got.join('')).toBe(all)
+  })
+})

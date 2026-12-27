@@ -1862,6 +1862,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       chunked: chunkedOutput,
       isVisible: () => isVisibleRef.current,
       isActive: () => useTerminalStore.getState().activeTerminalId === terminalId,
+      onBehind: (behind) => window.termpolis.setTerminalBehind?.(terminalId, behind),
     })
     paneOutputRef.current = throttledWrite
     // Until this mount's replay lands, live output goes straight into xterm's own (ordered)

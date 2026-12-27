@@ -54,6 +54,10 @@ export interface TerminalDataRouting {
   note: (sender: number | undefined, msg: unknown, on: boolean) => void
   /** Hand a chunk to the window, if anything there listens for it. Returns whether it was sent. */
   send: (target: TerminalDataTarget | null | undefined, id: string, data: string, end?: number) => boolean
+  /** A pane saying its output is far behind (`behind: true`), or that it has caught up. */
+  noteBehind: (msg: unknown) => void
+  /** Whether this terminal's pane is far behind: main then reads it a little later (floodHold.ts). */
+  behind: (id: string) => boolean
   stats: () => RoutingStats
   /** Forget every announcement (and any malformed one): back to sending everything. */
   reset: () => void
@@ -106,6 +110,8 @@ export function createTerminalDataRouting(opts: { enabled?: boolean } = {}): Ter
   let skipped = 0
   /** Grace chunks used per terminal; GRACE_CHUNKS means used up (an announced id is marked so). Insertion order = recency of update. */
   const graced = new Map<string, number>()
+  /** Terminals whose pane said it is behind. Only a pane that is there can say it caught up, so its going clears it. */
+  const late = new Set<string>()
 
   const wants = (sender: number | undefined, id: string): boolean => {
     if (!enabled || poisoned || listening === null) return true
@@ -130,8 +136,9 @@ export function createTerminalDataRouting(opts: { enabled?: boolean } = {}): Ter
 
   return {
     note(sender, msg, on) {
-      if (!enabled || poisoned) return
       const a = parse(msg)
+      if (a?.id) late.delete(a.id)
+      if (!enabled || poisoned) return
       if (a === null) {
         poisoned = true
         listening = null
@@ -142,6 +149,7 @@ export function createTerminalDataRouting(opts: { enabled?: boolean } = {}): Ter
         // new page announced and was then forgotten) must not arm a router with nothing in it.
         if (!on) return
         listening = { epoch: a.epoch, sender, ids: new Set(), all: false }
+        late.clear()
       } else if (a.epoch < listening.epoch) {
         return // the page that was replaced
       }
@@ -170,6 +178,13 @@ export function createTerminalDataRouting(opts: { enabled?: boolean } = {}): Ter
       sent++
       return true
     },
+    noteBehind(msg) {
+      const { id, behind } = (msg ?? {}) as { id?: unknown; behind?: unknown }
+      if (typeof id !== 'string' || id.length === 0 || id.length > MAX_ID_LENGTH) return
+      if (behind === false) late.delete(id)
+      else if (behind === true && late.size < MAX_LISTENED_IDS) late.add(id)
+    },
+    behind: (id) => late.has(id),
     stats: () => ({
       sent,
       skipped,
@@ -182,6 +197,7 @@ export function createTerminalDataRouting(opts: { enabled?: boolean } = {}): Ter
       listening = null
       poisoned = false
       graced.clear()
+      late.clear()
     },
   }
 }
@@ -209,6 +225,7 @@ export function registerTerminalDataRouting(
 ): void {
   ipc.on('terminal:subscribe', (e, msg) => routing.note(e?.sender?.id, msg, true))
   ipc.on('terminal:unsubscribe', (e, msg) => routing.note(e?.sender?.id, msg, false))
+  ipc.on('terminal:behind', (_e, msg) => routing.noteBehind(msg))
   // The typing trace (and the diagnostics that carry it) shows what routing did, in numbers only: how many chunks were pushed to
   // the renderer and how many were not, since start; whether it is filtering (armed) and how many terminals a pane listens to.
   registerTypingTraceSource('terminalData', () => {

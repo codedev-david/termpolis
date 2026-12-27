@@ -30,7 +30,7 @@
 // `{ cacheFailures: true }`: outside a repository the answer is always a failure, and without the opt-in
 // each ask would spawn git again.
 
-import { safeGitAsync, type GitOptions } from './gitCommand'
+import { repoTopLevel, safeGitAsync, type GitOptions } from './gitCommand'
 
 /** Long enough to collapse the burst of panels that all wake on the same tick, short enough that
  *  nothing anyone can perceive rides on it. */
@@ -89,6 +89,21 @@ export function cachedGit(
     if (!cacheFailures && entries.get(key)?.value === value) entries.delete(key)
   })
   return value
+}
+
+/**
+ * The repository `cwd` is in, as git writes it (forward slashes on Windows); null outside one. It does not change while
+ * the app is open, so it is kept a minute. When git gives no answer in time (its error has no `code`), the folder is
+ * looked for on disk: on a busy computer "no answer" must not read as "not a repository".
+ */
+export async function gitRoot(cwd: string, keep: { cacheFailures?: boolean } = {}): Promise<string | null> {
+  try {
+    return (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000, keep)).trim() || null
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code != null) return null
+    const found = await repoTopLevel(cwd)
+    return found !== null && process.platform === 'win32' ? found.replace(/\\/g, '/') : found
+  }
 }
 
 /**

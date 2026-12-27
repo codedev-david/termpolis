@@ -248,3 +248,18 @@ describe('the kill switches give every pane its own output throttle again', () =
     expect(make('q').out.scheduled).toBe(true)
   })
 })
+
+describe('a pane far behind', () => {
+  it('tells the pane\'s onBehind, through the scheduler', () => {
+    const said: boolean[] = []
+    const clock = makeManualClock()
+    const out = createPaneOutput({
+      id: 'b', term: fakeTerm(), chunked: true, isVisible: () => true, isActive: () => false,
+      scheduler: createWriteScheduler({ clock, limits: { holdCapChars: 1_000 } }), onBehind: (b) => said.push(b),
+    })
+    out('x'.repeat(D.smallWrite + 5_000))
+    expect(said).toEqual([true])
+    out.detach()
+    expect(said).toEqual([true, false])
+  })
+})

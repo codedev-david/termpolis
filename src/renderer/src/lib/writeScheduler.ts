@@ -33,9 +33,9 @@ import { switchEnabled, SWITCH_RESIZE_TELL_FIRST } from './paneSwitches'
  *   5. Order: inside one terminal bytes are never reordered, split, merged out of order or lost; a chunk xterm
  *      refuses is kept and offered again (the same policy as the output throttle, writeRetry.ts).
  *
- * WHAT IT DOES NOT DO. It cannot slow a producer: output keeps arriving from main whether anyone reads it
- * (that is credit flow control, a separate package). While a terminal is rationed its backlog grows in
- * strings here, so a terminal whose backlog passes `holdCapChars` is no longer rationed. It cannot preempt a
+ * WHAT IT DOES NOT DO. It does not slow a producer itself. While a terminal is rationed its backlog grows in
+ * strings here, so a terminal whose backlog passes `holdCapChars` is no longer rationed, and its pane says so
+ * (`onBehind`): main then reads the terminal a little later, until the backlog is half that. It cannot preempt a
  * slice xterm is already parsing, and a keystroke's journey through main is outside it.
  *
  * KEPT FROM THE THROTTLE. The user-input fast path: a small write that finds nothing queued goes to xterm at
@@ -154,6 +154,8 @@ export interface PaneDeps {
   classify: () => PaneClass
   /** Told about a refused chunk: the FIRST refusal of an episode, and the drop. Default: reportError, else the console. */
   onError?: (error: unknown, info: ThrottleErrorInfo) => void
+  /** Told `true` when the backlog here passes holdCapChars, and `false` once it is down to half of that, or gone. */
+  onBehind?: (behind: boolean) => void
   /** The queue the pane's backlog lives in (default: a chunk list). */
   queue?: ChunkQueue
 }
@@ -267,6 +269,8 @@ interface PaneState {
   /** Chars handed to xterm and not yet acked. */
   inflight: number
   peak: number
+  /** What onBehind was last told. */
+  behind: boolean
   /** Bumped when in-flight credit is given up on or the pane detaches: acks of the old epoch are stale. */
   epoch: number
   /** When in-flight last went up from nothing, or an ack last came. */
@@ -350,6 +354,18 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
     // The terminal a key is going into is the focused one, whatever the store has caught up with. Never a hidden
     // one: nobody types into a pane that is not on screen, so a hidden pane is not promoted, whatever its xterm sends.
     return typing && typedId === p.id && c !== 'hidden' ? 'focused' : c
+  }
+
+  /** Tells the pane when its backlog passes holdCapChars, and when it is down again; called wherever the backlog changes. */
+  function tellBehind(p: PaneState): void {
+    const behind = p.queue.length > (p.behind ? limits.holdCapChars / 2 : limits.holdCapChars)
+    if (behind === p.behind) return
+    p.behind = behind
+    try {
+      p.deps.onBehind?.(behind)
+    } catch {
+      // whoever listens failed: the output goes on as it is
+    }
   }
 
   // ---- the clocks -------------------------------------------------------------------------------------------
@@ -558,6 +574,7 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
     } finally {
       p.serving = false
     }
+    tellBehind(p)
     return total
   }
 
@@ -645,6 +662,7 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
     p.waitingSince = 0
     p.inflight = 0
     p.handed = Math.max(p.handed, p.pushed - p.queue.length)
+    tellBehind(p)
     for (const w of p.waiters.slice()) runWaiter(p, w)
   }
 
@@ -703,6 +721,7 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
       p.queue.push(data)
       accounted = true
       if (wasEmpty) p.waitingSince = now
+      tellBehind(p)
       // A key is going into this terminal: its output does not wait for the frame.
       if (typing && cls === 'focused') servePane(p, cls, typing, Number.POSITIVE_INFINITY)
       if (p.queue.length > 0) ensureTick()
@@ -718,6 +737,7 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
     p.epoch++
     p.inflight = 0
     p.queue.clear()
+    tellBehind(p)
     for (const w of p.waiters) clock.clearTimer(w.timer)
     p.waiters.length = 0
     panes.delete(p.id) // a pane is replaced by detaching it first (attach), so the entry is this pane's
@@ -730,6 +750,7 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
     const n = p.queue.length
     if (n === 0) return 0
     p.queue.clear()
+    tellBehind(p)
     p.handed += n // gone, and a resize waiting on it must not wait for it
     p.failures = 0
     p.retryAt = 0
@@ -754,7 +775,7 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
     const old = panes.get(id)
     if (old) detachPane(old) // a pane that remounts under the same id takes over from the one it replaces
     const p: PaneState = {
-      id, seq: seq++, deps, queue: deps.queue ?? createChunkQueue(), detached: false, serving: false,
+      id, seq: seq++, deps, queue: deps.queue ?? createChunkQueue(), detached: false, serving: false, behind: false,
       pushed: 0, handed: 0, inflight: 0, peak: 0, epoch: 0, progressAt: 0, waitingSince: 0, servedAt: 0,
       failures: 0, retryAt: 0, waiters: [],
     }

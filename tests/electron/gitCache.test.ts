@@ -12,14 +12,16 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-const H = vi.hoisted(() => ({ safeGitAsync: vi.fn() }))
+const H = vi.hoisted(() => ({ safeGitAsync: vi.fn(), repoTopLevel: vi.fn() }))
 
 vi.mock('../../src/main/gitCommand', () => ({
   safeGitAsync: H.safeGitAsync,
+  repoTopLevel: H.repoTopLevel,
 }))
 
 import {
   cachedGit,
+  gitRoot,
   invalidateGitCache,
   GIT_CACHE_TTL_MS,
   _setGitCacheClock,
@@ -31,6 +33,7 @@ const at = (t: number): void => { now = t }
 
 beforeEach(() => {
   H.safeGitAsync.mockReset().mockResolvedValue('')
+  H.repoTopLevel.mockReset()
   invalidateGitCache()
   now = 1_000_000
   _setGitCacheClock(() => now)
@@ -236,6 +239,33 @@ describe('invalidation', () => {
     await seed('C:\\Users\\D\\Repo')
     invalidateGitCache('c:\\users\\d\\repo')
     expect(_gitCacheSizeForTests()).toBe(0)
+  })
+})
+
+describe('gitRoot', () => {
+  it("is git's own answer", async () => {
+    H.safeGitAsync.mockResolvedValueOnce('/repo\n')
+    expect(await gitRoot('/repo/src')).toBe('/repo')
+    expect(H.repoTopLevel).not.toHaveBeenCalled()
+  })
+
+  // On a computer at its limit git took longer than its 3 s, and Lumopolis opened the terminal's sub-folder as a world of its own.
+  it('is found on disk when git gave no answer in time, written as git writes it', async () => {
+    H.safeGitAsync.mockRejectedValueOnce(Object.assign(new Error('timed out after 3000ms'), { killed: true }))
+    H.repoTopLevel.mockResolvedValueOnce('C:\\work\\repo')
+    expect(await gitRoot('C:\\work\\repo\\src')).toBe(process.platform === 'win32' ? 'C:/work/repo' : 'C:\\work\\repo')
+  })
+
+  it('is null when git gave no answer and there is no repository on disk', async () => {
+    H.safeGitAsync.mockRejectedValueOnce(new Error('proc host call timed out after 3000ms'))
+    H.repoTopLevel.mockResolvedValueOnce(null)
+    expect(await gitRoot('/plain')).toBeNull()
+  })
+
+  it.each([128, 'ENOENT'])('is null when git refused or is not there (%s): the disk is not asked', async (code) => {
+    H.safeGitAsync.mockRejectedValueOnce(Object.assign(new Error('fatal: not a git repository'), { code }))
+    expect(await gitRoot('/plain')).toBeNull()
+    expect(H.repoTopLevel).not.toHaveBeenCalled()
   })
 })
 

@@ -412,6 +412,15 @@ describe('ptyHostClient: the direct typing line (1.61.0)', () => {
     expect(connectRendererPort(port)).toBe(false)
   })
 
+  it('hold: asked of the host for that terminal, until it exits', () => {
+    const t = readyHost()
+    const p = spawnInPtyHost('pwsh', [], OPTS)
+    p.hold()
+    t.reply({ kind: 'exit', key: 1, code: 0 })
+    p.hold()
+    expect(t.sent.filter((m) => m.kind === 'hold')).toEqual([{ kind: 'hold', key: 1 }])
+  })
+
   it('gateHostPty: a hold reaches a host pty until it exits; a pty in main is left alone', () => {
     const t = readyHost()
     const p = spawnInPtyHost('pwsh', [], OPTS)

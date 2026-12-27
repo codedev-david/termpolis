@@ -796,7 +796,7 @@ import { createProcHostTransport } from './procHostTransport'
 import { setPtyHostSpawner, startPtyHost, shutdownPtyHost, connectRendererPort, onPtyHostReady, onPtyHostDown, onPtyHostInput, ptyHostRouted, ptyHostSync } from './ptyHostClient'
 import { installDirectTyping } from './directTyping'
 import { createPtyHostTransport } from './ptyHostTransport'
-import { cachedGit, invalidateGitCache } from './gitCache'
+import { cachedGit, gitRoot, invalidateGitCache } from './gitCache'
 import { createCwdWatchTable } from './gitWatcher'
 import { createWatchClient } from './watchClient'
 import { createWatchHostTransport } from './watchHostTransport'
@@ -2570,12 +2570,7 @@ ipcMain.handle('git:file-diff', async (_, { cwd, file }: { cwd: string; file: st
 })
 
 ipcMain.handle('git:find-root', async (_, { cwd }: { cwd: string }) => {
-  try {
-    // A directory's repo root does not change while the app is open, so this one is cached for a
-    // minute rather than for the default window.
-    const root = (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000)).trim()
-    return ok(root)
-  } catch { return ok(null) }
+  try { return ok(await gitRoot(cwd)) } catch { return ok(null) }
 })
 
 // ── Watch the repo, instead of asking it every three seconds ─────────────────────────────────────
@@ -3470,12 +3465,9 @@ registerLumopolisIpc(ipcMain, {
  *  (WorldView.tsx, through git:find-root), so an agent and the pane name the same world. */
 const worldRootFor = async (cwd?: string): Promise<string | null> => {
   if (typeof cwd !== 'string' || cwd.trim() === '') return null
-  try {
-    // A failure is kept too: outside a repository every primer and every world_read would spawn git again.
-    const top = (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000, { cacheFailures: true })).trim()
-    if (top) return top
-  } catch { /* not a repository: the folder is the project */ }
-  return cwd
+  // A failure is kept too: outside a repository every primer and every world_read would spawn git again.
+  // Not a repository: the folder is the project.
+  return (await gitRoot(cwd, { cacheFailures: true }).catch(() => null)) ?? cwd
 }
 /** The memory primer's "this project has a Lumopolis map" check: a file-existence probe, never a
  *  world load and never the world process. */

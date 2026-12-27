@@ -585,6 +585,8 @@ export interface TermpolisAPI {
   /** One terminal's output only, as `onTerminalData` (the callback keeps its three arguments). Every pane shares ONE
    *  listener, and main sends terminal:data for an id only while something listens for it (see terminalDataRouting.ts). */
   onTerminalDataFor: (id: string, cb: (id: string, data: string, end?: number) => void) => () => void
+  /** This terminal's pane is far behind its output, or has caught up: main reads the terminal a little later meanwhile. */
+  setTerminalBehind: (id: string, behind: boolean) => void
   /** A Claude session's first prompt, or (afterCompact) its last prompt right after a compaction. */
   onAgentFirstPrompt?: (cb: (p: { terminalId: string; prompt: string; afterCompact?: boolean }) => void) => () => void
   /** v1.59.0: the terminal's conversation is deep enough that a fresh session costs savingPct less per turn. */

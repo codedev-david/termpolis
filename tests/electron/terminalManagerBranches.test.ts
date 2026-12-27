@@ -53,7 +53,8 @@ const h = vi.hoisted(() => {
 vi.mock('node-pty', () => ({ spawn: h.spawn }))
 vi.mock('electron', () => ({ app: h.app }))
 vi.mock('fs', () => ({ existsSync: h.existsSync, default: { existsSync: h.existsSync } }))
-vi.mock('os', () => ({ homedir: h.homedir, default: { homedir: h.homedir } }))
+// freemem: typingTrace reads it, which terminalManager reaches through terminalDataRouting.
+vi.mock('os', () => ({ homedir: h.homedir, freemem: () => 0, default: { homedir: h.homedir, freemem: () => 0 } }))
 // `execFile` is mocked for procHost's argv runner, which terminalManager now reaches through
 // procClient. Nothing here uses the argv form, but leaving it off the factory would make any
 // accidental use throw "No execFile export is defined" instead of failing on an assertion.

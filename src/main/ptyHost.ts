@@ -37,6 +37,7 @@
 // the queries the program asks (the cursor, DA, a mode, a colour) straight to the pty, whether or not a pane shows the
 // terminal; the pane answers nothing. Loaded after node-pty (constraint 1): output that comes before it waits for it.
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
+import { holdBriefly } from './floodHold'
 import { raiseHostPriority } from './hostPriority'
 import { directWriteNeedsMain, type DirectFromHost, type DirectToHost } from '../shared/ptyDirect'
 import type { AnswerPalette } from '../shared/terminalQueries'
@@ -54,6 +55,8 @@ export type PtyHostRequest =
   | { kind: 'kill'; key: number; consolePids?: number[] | null }
   /** Until when (ms since the epoch) a write typed straight in goes through main: a relaunch holds the terminal. 0 lifts it. */
   | { kind: 'gate'; key: number; until: number }
+  /** The terminal's pane is far behind: read it a little later (floodHold.ts). It goes on by itself. */
+  | { kind: 'hold'; key: number }
   /** Main finished a write this host handed it (`via-main` with this key): the next one may go. */
   | { kind: 'routed'; key: number }
   /** Main has written every write the renderer sent it for `id` up to the renderer's mark `n`. */
@@ -105,6 +108,8 @@ export interface HostedPty {
   write(data: string): void
   resize(cols: number, rows: number): void
   kill(signal?: string): void
+  pause?(): void
+  resume?(): void
 }
 
 export type PtySpawn = (file: string, args: string[] | string, opts: PtyHostSpawnOptions) => HostedPty
@@ -379,6 +384,11 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
           d.gateUntil = msg.until
           drain(d)
         }
+        return
+      }
+      case 'hold': {
+        const p = ptys.get(msg.key)
+        if (p) holdBriefly(p)
         return
       }
       case 'routed': {

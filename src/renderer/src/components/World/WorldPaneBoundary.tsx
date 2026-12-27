@@ -1,4 +1,4 @@
-import { Component, createRef, lazy, Suspense, type ComponentProps, type LazyExoticComponent } from 'react'
+import { Component, createRef, type ComponentProps } from 'react'
 import type { WorldView } from './WorldView'
 import {
   WORLD_OPENING_BACKGROUND, WorldPaneOpening, worldPaneStyle, type WorldPaneOverlay,
@@ -19,7 +19,8 @@ interface State {
   slow: boolean
   /** The slow heading takes the focus: the focus was in the opening, or nowhere. Otherwise the status says it. */
   slowFocus: boolean
-  View: LazyExoticComponent<typeof WorldView>
+  /** The world's pane, once a load arrives. Not a lazy() in a <Suspense>: that one never shows on a page that keeps updating (lazyPanel). */
+  View: typeof WorldView | null
   /** The focus was in the failure when the pane started over: the opening's Close takes it, so it is not lost. */
   refocus: boolean
 }
@@ -28,12 +29,12 @@ const SLOW_HEADING = 'Lumopolis is taking longer than usual to open'
 const SLOW_LINE = 'It may be stuck. Try again starts it over. Your terminals keep working.'
 
 export class WorldPaneBoundary extends Component<Props, State> {
-  /** Settles with the first load to open, from any attempt: every attempt opens that one (OF-3). */
-  private open!: (loaded: Loaded) => void
-  private opened = new Promise<Loaded>((resolve) => { this.open = resolve })
+  /** The first load to arrive, from any attempt: every attempt opens that one (OF-3). */
+  private loaded: typeof WorldView | null = null
+  private attempts = 0
   private wait: ReturnType<typeof setTimeout> | undefined
   private panel = createRef<HTMLDivElement>()
-  state: State = { failed: false, slow: false, slowFocus: false, View: this.attempt(), refocus: false }
+  state: State = { failed: false, slow: false, slowFocus: false, View: null, refocus: false }
 
   // React logs the caught error to console.error when it commits this fallback.
   static getDerivedStateFromError(): Pick<State, 'failed'> {
@@ -42,6 +43,7 @@ export class WorldPaneBoundary extends Component<Props, State> {
 
   componentDidMount(): void {
     this.startWait()
+    this.attempt()
   }
 
   componentDidUpdate(prev: Props): void {
@@ -56,20 +58,22 @@ export class WorldPaneBoundary extends Component<Props, State> {
     this.stopWait()
   }
 
-  /**
-   * A fresh lazy component for each attempt (React caches a rejection on one). It opens with the first load
-   * of any attempt to arrive, and fails only when its own load does.
-   */
-  private attempt(): LazyExoticComponent<typeof WorldView> {
-    return lazy(() => new Promise<Loaded>((resolve, reject) => {
-      void this.opened.then(resolve)
-      this.props.load().then(this.won, reject)
-    }))
+  /** The pane opens with the first load of any attempt to arrive, and fails only when the latest attempt's own load does. */
+  private attempt(): void {
+    const n = ++this.attempts
+    this.props.load().then(this.won, (error: unknown) => {
+      if (n !== this.attempts || this.loaded) return
+      console.error('[lumopolis] could not be loaded:', error)
+      this.setState({ failed: true })
+    })
   }
 
   private won = (loaded: Loaded): void => {
+    this.loaded ??= loaded.default
+    // A pane that shows it could not open stays so until Try again.
+    if (this.state.failed) return
     this.stopWait()
-    this.open(loaded)
+    this.setState({ View: this.loaded })
   }
 
   private startWait(): void {
@@ -92,8 +96,10 @@ export class WorldPaneBoundary extends Component<Props, State> {
 
   private retry = (): void => {
     const refocus = this.panel.current?.contains(document.activeElement) === true
+    this.setState({ failed: false, slow: false, View: this.loaded, refocus })
+    if (this.loaded) return
     this.startWait()
-    this.setState({ failed: false, slow: false, View: this.attempt(), refocus })
+    this.attempt()
   }
 
   private focusHeading = (heading: HTMLHeadingElement | null): void => {
@@ -154,10 +160,6 @@ export class WorldPaneBoundary extends Component<Props, State> {
         {panel}
       </>
     )
-    return (
-      <Suspense fallback={fallback}>
-        <View {...viewProps} />
-      </Suspense>
-    )
+    return View ? <View {...viewProps} /> : fallback
   }
 }

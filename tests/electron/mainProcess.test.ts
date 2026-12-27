@@ -1754,7 +1754,7 @@ describe('git:find-root', () => {
   })
 
   it('returns null when not inside a git repo', async () => {
-    mockExecSync.mockImplementation(() => { throw new Error('not a git repo') })
+    mockExecSync.mockImplementation(() => { throw Object.assign(new Error('fatal: not a git repository'), { code: 128 }) })
 
     const result = await invokeHandler('git:find-root', { cwd: '/tmp' })
     expect(result.success).toBe(true)

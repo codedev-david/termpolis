@@ -476,3 +476,25 @@ describe('terminalManager: a terminal asked for while the pty host is starting w
     }
   })
 })
+
+describe('terminalManager: a terminal in the host whose pane is behind', () => {
+  it('is held at each chunk while its pane is behind, and not before or after', async () => {
+    const { terminalDataRouting } = await import('../../src/main/terminalDataRouting')
+    const host = hostUp()
+    const seen: string[] = []
+    void tm.spawnTerminal('flood', 'cmd.exe', 'C:/', (d) => { seen.push(d) }, undefined, undefined, undefined, PREP)
+    const key = (host.sent.find((m) => m.kind === 'spawn') as { key: number }).key
+    host.reply({ kind: 'spawned', key, pid: 77 })
+    const holds = (): number => host.sent.filter((m) => m.kind === 'hold').length
+    host.reply({ kind: 'data', key, data: 'one' })
+    expect(holds()).toBe(0)
+    terminalDataRouting.noteBehind({ id: 'flood', behind: true })
+    host.reply({ kind: 'data', key, data: 'two' })
+    host.reply({ kind: 'data', key, data: 'three' })
+    expect(host.sent.filter((m) => m.kind === 'hold')).toEqual([{ kind: 'hold', key }, { kind: 'hold', key }])
+    terminalDataRouting.noteBehind({ id: 'flood', behind: false })
+    host.reply({ kind: 'data', key, data: 'four' })
+    expect(holds()).toBe(2)
+    await vi.waitFor(() => expect(seen.join('')).toBe('onetwothreefour')) // nothing lost
+  })
+})
