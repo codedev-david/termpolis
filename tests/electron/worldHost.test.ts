@@ -2723,6 +2723,70 @@ const until = async (ok: () => boolean): Promise<void> => {
   for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5))
 }
 
+describe('a Re-layout moves the buildings and reads no label again', () => {
+  // On a busy computer the reads alone (every excerpt and cache entry of every batch, for words already on the map) took it 102 s.
+  const FILES = ['src/billing/pay.ts', 'src/admin/users.ts', 'src/files/disk.ts']
+  const SNAP: GraphSnapshot = { root: '/repo', files: FILES, symbols: [], callEdges: [], fileImports: {} }
+  const claim = (text: string): WorldDoc['buildings'][number]['how'][number] => ({ text, state: 'inferred', evidence: [] })
+  const stored = async (describe: (id: string, i: number) => boolean) => {
+    const texts = new Map(FILES.map((f) => [`/repo/${f}`, `export const a = '${f}'\n`]))
+    const store = stagedStore()
+    const get = vi.spyOn(store.labelCache, 'get')
+    const h = harness({ readFile: async (f: string) => texts.get(f) ?? null, listFiles: async () => FILES, contextTimeoutMs: 5, llmTimeoutMs: 5, llmQueueTimeoutMs: 5 }, store)
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', SNAP, HEAD] })
+    const first = store.docs.get('k1') as WorldDoc
+    expect(first.buildings.length).toBeGreaterThan(1)
+    const at = Object.fromEntries(Object.keys(first.layout.positions).map((id) => [id, [999, 0, 999] as [number, number, number]]))
+    const doc = {
+      ...first,
+      buildings: first.buildings.map((b, i) => (describe(b.id, i) ? { ...b, name: `Named ${i}`, how: [claim(`does ${i}`)] } : b)),
+      layout: { ...first.layout, positions: at }
+    }
+    store.docs.set('k1', doc)
+    await h.send({ kind: 'settings', labelling: true })
+    get.mockClear()
+    const relayout = async (): Promise<WorldDoc> => {
+      await h.send({ kind: 'call', id: 2, fn: 'compile', args: ['k1', SNAP, HEAD, { relayout: true }] })
+      const r = h.last() as { ok: boolean; result: WorldDoc }
+      expect(r.ok).toBe(true)
+      return r.result
+    }
+    return { h, texts, doc, get, relayout }
+  }
+  const asked = (h: ReturnType<typeof harness>): string[] => h.out.filter((m) => m.kind === 'llm').map((m) => (m as { prompt: string }).prompt)
+
+  it('every part already described: fresh positions, the words kept, the label cache never opened and no model asked', async () => {
+    const w = await stored(() => true)
+    const r = await w.relayout()
+    expect(Object.values(r.layout.positions).some((p) => p[0] === 999)).toBe(false)
+    expect(r.buildings.map((b) => [b.id, b.name, b.how])).toEqual(w.doc.buildings.map((b) => [b.id, b.name, b.how]))
+    await new Promise((d) => setTimeout(d, 30))
+    expect(w.get).not.toHaveBeenCalled()
+    expect(asked(w.h)).toEqual([])
+  })
+
+  it('a file edited since the map was made: its building alone is labelled again', async () => {
+    const w = await stored(() => true)
+    w.texts.set('/repo/src/billing/pay.ts', 'export const changed = 2\n')
+    const r = await w.relayout()
+    const own = w.doc.buildings.find((b) => b.members.includes('src/billing/pay.ts')) as WorldDoc['buildings'][number]
+    const rest = w.doc.buildings.filter((b) => b.id !== own.id)
+    expect(r.buildings.filter((b) => b.id !== own.id).map((b) => b.name)).toEqual(rest.map((b) => b.name))
+    expect(w.get).toHaveBeenCalled()
+    await vi.waitFor(() => expect(asked(w.h).length).toBeGreaterThan(0))
+  })
+
+  it('a part still not described: the map comes back first, then the model is asked about it', async () => {
+    const w = await stored((_id, i) => i > 0)
+    const post = vi.fn()
+    w.get.mockImplementation(async () => (post(w.h.last()?.kind === 'result' && (w.h.last() as { id: number }).id), null))
+    await w.relayout()
+    await vi.waitFor(() => expect(asked(w.h).length).toBeGreaterThan(0))
+    expect(post.mock.calls.every(([id]) => id === 2)).toBe(true)
+  })
+})
+
 describe('fileSnapshot', () => {
   it('snapshotFromFiles in the host returns files and imports for a fixture folder', async () => {
     const repo = join(dir, 'fixture')

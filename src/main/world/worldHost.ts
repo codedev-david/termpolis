@@ -1559,7 +1559,11 @@ export function createWorldHost(send: (msg: WorldHostResponse) => void, deps: Wo
           const cache = await stagesOf(st, key)
           await refuseClonedAlias(st, snap.root)
           st.checked.delete(key)
-          const input = { snap, projectKey: key, head, previous, ...stagedArg(cache), ...plan, ...(drawn ? { layoutFrom: drawn } : {}) }
+          // A Re-layout moves the buildings; their words stay. Every file is still read and checked, but only the parts of
+          // one whose text changed are labelled again: the reads for all of them held a Re-layout 102 s on a busy PC.
+          const keepLabels = labelled && opts?.relayout === true && stored !== null && cache !== null
+          const scope = keepLabels ? { changed: [], ...stagedArg(cache, [...snap.files]) } : stagedArg(cache)
+          const input = { snap, projectKey: key, head, previous, ...scope, ...plan, ...(drawn ? { layoutFrom: drawn } : {}) }
           const out = await compile(input, stoppable(withPrescan(depsFor(st, key, snap, head, labelled ? cacheOnly : null), scans), stop))
           // Stopped while it ran: what it built from the reads it got is never saved.
           if (stop.stopped()) throw stoppedError()
@@ -1570,7 +1574,9 @@ export function createWorldHost(send: (msg: WorldHostResponse) => void, deps: Wo
           provisional.delete(key)
           // Every file was read and checked, and the stages saved: watcher runs may trust them now.
           st.checked.add(key)
-          if (missed) labelLater(st, key, out.doc, { snap, head, ...plan }, out.cache)
+          // The words it kept: a part still with none is asked about afterwards, as any compile does.
+          const bare = (x: { how: unknown[]; why: unknown[] }): boolean => x.how.length === 0 && x.why.length === 0
+          if (missed || (keepLabels && (out.doc.buildings.some(bare) || out.doc.edges.some(bare)))) labelLater(st, key, out.doc, { snap, head, ...plan }, out.cache)
           return out.doc
         } catch (e) {
           // A stopped run says it stopped, whatever its cut reads made of it.
