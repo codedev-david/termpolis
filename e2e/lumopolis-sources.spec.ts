@@ -429,8 +429,9 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     await page.getByRole('combobox', { name: 'Worlds' }).selectOption({ label: DESCRIPTION })
     await expect(projectName()).toHaveText(DESCRIPTION, { timeout: 30_000 })
     // Shop holds the three first parts and Payments (taken away in the plan, still a building of the design).
-    await expect.poll(wireframes, { timeout: 30_000 }).toEqual(expect.arrayContaining(['catalog', 'orders', 'storefront']))
-    const before = await wireframes()
+    // All four: the folder's map stays up until this one is built, and it draws the other three as wireframes too.
+    const before = ['catalog', 'orders', 'payments', 'storefront']
+    await expect.poll(wireframes, { timeout: 30_000 }).toEqual(before)
     const box = page.getByPlaceholder('Change the design…')
     const question = page.getByRole('alertdialog', { name: "Remove Shop and its 4 buildings? This can't be undone." })
     const answer = page.locator('[data-testid="world-answer"]')
