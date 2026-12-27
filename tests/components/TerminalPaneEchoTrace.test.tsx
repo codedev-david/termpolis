@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => {
     getSelection: vi.fn(() => ''),
     hasSelection: vi.fn(() => false),
     onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
+    onResize: vi.fn(() => ({ dispose: vi.fn() })),
     clearSelection: vi.fn(),
     selectAll: vi.fn(),
     select: vi.fn(),

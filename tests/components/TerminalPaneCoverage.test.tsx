@@ -43,6 +43,7 @@ const H = vi.hoisted(() => {
     getSelection: vi.fn(() => '' as any),
     hasSelection: vi.fn(() => false),
     onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
+    onResize: vi.fn(() => ({ dispose: vi.fn() })),
     clearSelection: vi.fn(),
     selectAll: vi.fn(),
     select: vi.fn(),

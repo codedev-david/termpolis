@@ -4,6 +4,7 @@ import { KeyBatcher, pasteData } from '../core/keys'
 import type { RemoteClient } from '../core/remoteClient'
 import { tailEditWrite, type OutputOp } from '../core/termBuffer'
 import { h } from './dom'
+import { dropFalseSelections } from '../../../src/shared/falseSelection'
 
 /** One terminal on screen.
  *
@@ -45,6 +46,7 @@ export function mountTerminal(deps: TerminalViewDeps): MountedTerminal {
   const fit = new FitAddon()
   term.loadAddon(fit)
   term.open(host)
+  dropFalseSelections(term)
 
   const batcher = new KeyBatcher({
     send: (text) => {

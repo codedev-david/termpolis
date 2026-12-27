@@ -9,6 +9,7 @@ import { getTheme } from '../../themes/terminalThemes'
 import { createPaneOutput, type PaneOutput } from '../../lib/paneOutput'
 import { createChunkQueue } from '../../lib/chunkQueue'
 import { holdOutput, holdOutputLegacy, HOLD_CAP_CHARS, HOLD_CAP_LEGACY_CHARS, HOLD_MAX_MS } from '../../lib/selectionHold'
+import { dropFalseSelections } from '../../../../shared/falseSelection'
 import { switchEnabled, SWITCH_OUTPUT_CHUNKS, SWITCH_RESIZE_ORDER, SWITCH_FIT_FLOOR, SWITCH_RESIZE_TELL_FIRST, SWITCH_HIDDEN_PANES, SWITCH_PANE_EFFECTS } from '../../lib/paneSwitches'
 import { paneRootStyle } from '../../lib/paneHiding'
 import { holdHiddenSelectionRepaints, type HiddenSelectionHold } from '../../lib/hiddenSelectionHold'
@@ -1923,6 +1924,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // And flush the moment the selection is gone (a plain click clears it, or the user copies then
     // clicks away) — hasSelection() going false is the signal.
     let lastSelSnapAt = 0
+    const falseSelections = dropFalseSelections(term)
     const selectionChangeDisposable = term.onSelectionChange(() => {
       if (term.hasSelection()) {
         if (holdTimer !== undefined) {
@@ -2261,6 +2263,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       if (paneOutputRef.current === throttledWrite) paneOutputRef.current = null
       promptParse.cancel()
       selectionChangeDisposable.dispose()
+      falseSelections.dispose()
       clearTimeout(holdTimer)
       document.removeEventListener('mouseup', handleDocumentMouseUp)
       if (resizeTimer) clearTimeout(resizeTimer)
