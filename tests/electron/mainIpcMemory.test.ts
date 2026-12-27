@@ -1596,7 +1596,7 @@ describe('memory:build-primer', () => {
     expect(gitMock.safeGitAsync).toHaveBeenLastCalledWith(['rev-parse', '--show-toplevel'], expect.objectContaining({ cwd: '/repos/lumo-a/src' }))
     expect(world.client.hasWorld).toHaveBeenLastCalledWith('/repos/lumo-a')
     // Outside one the folder itself is the project: git failing, or answering nothing.
-    gitMock.safeGitAsync.mockRejectedValueOnce(new Error('not a git repository'))
+    gitMock.safeGitAsync.mockRejectedValueOnce(Object.assign(new Error('not a git repository'), { code: 128 }))
     world.client.hasWorld.mockResolvedValueOnce(false)
     expect(await probe('/scratch/lumo-b')).toBe(false)
     expect(world.client.hasWorld).toHaveBeenLastCalledWith('/scratch/lumo-b')
