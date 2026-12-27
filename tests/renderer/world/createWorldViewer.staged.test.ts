@@ -897,4 +897,22 @@ describe('what waits for a world being built', () => {
     await quiet()
     expect(shown).toBe(true)
   })
+  it('waits on for a status-only world the renderer cannot restyle in place: it is drawn once it is built', async () => {
+    const a = before()
+    const { viewer, r, open } = setup(a)
+    const b = { ...grown(a), generatedAt: a.generatedAt + 1 }
+    viewer.load(b, { animateFrom: a })
+    viewer.load(regrouped(b), { animateFrom: b, regrouped: true })
+    let shown = false
+    void viewer.apply({ type: 'openCard', id: 'b1' }).then(() => { shown = true })
+    open()
+    await quiet()
+    r.restyle.mockReturnValue(false)
+    viewer.load({ ...b, generatedAt: b.generatedAt + 1 }, { statusOnly: true })
+    await quiet()
+    expect(shown, 'the world it waits for is still being built').toBe(false)
+    open()
+    await quiet()
+    expect(shown).toBe(true)
+  })
 })

@@ -951,34 +951,54 @@ describe('a renderer that can compile ahead: the first frame, a new world, and a
     })
   })
 
+  /** Runs the loop and its timers until a frame is drawn: the longest the window was held. */
+  const heldUntilDrawn = (r: ReturnType<typeof createThreeRenderer>): number => {
+    const drawn = r.drawnCounts().presented
+    let longest = 0
+    for (let i = 0; i < 200 && r.drawnCounts().presented === drawn; i++) {
+      const from = performance.now()
+      if (vi.getTimerCount() > 0) vi.advanceTimersToNextTimer()
+      else h.frames.step()
+      longest = Math.max(longest, performance.now() - from)
+    }
+    expect(r.drawnCounts().presented).toBeGreaterThan(drawn)
+    return longest
+  }
+
   it('the first frame, and the first of a new world, use their programs a few at a time too, never all of them in one go', () => {
     compiles(({ link, more }) => {
       link(true)
       const r = createThreeRenderer(h.host, { quality: 'flat', reducedMotion: false })
       boxCanvas(r.canvas, 800, 600)
-      /** Runs the loop and its timers until a frame is drawn: the longest the window was held. */
-      const heldUntilDrawn = (): number => {
-        const drawn = r.drawnCounts().presented
-        let longest = 0
-        for (let i = 0; i < 200 && r.drawnCounts().presented === drawn; i++) {
-          const from = performance.now()
-          if (vi.getTimerCount() > 0) vi.advanceTimersToNextTimer()
-          else h.frames.step()
-          longest = Math.max(longest, performance.now() - from)
-        }
-        expect(r.drawnCounts().presented).toBeGreaterThan(drawn)
-        return longest
-      }
       const first = unused(40, 100) // over the 3 s a frame waits for programs to be built
       h.frames.step()
       expect(r.drawnCounts().readying, 'the viewer hears that it is under way').toBe(true)
-      expect(heldUntilDrawn(), 'the window held by one at a time').toBeLessThan(200)
+      expect(heldUntilDrawn(r), 'the window held by one at a time').toBeLessThan(200)
       expect([first(), r.drawnCounts().readying]).toEqual([40, undefined])
       more()
       const next = unused(20, 100)
       r.draw(smallCity(), smallText(), false)
-      expect(heldUntilDrawn()).toBeLessThan(200)
+      expect(heldUntilDrawn(r)).toBeLessThan(200)
       expect(next()).toBe(20)
+      r.dispose()
+    })
+  })
+
+  it('programs a world drawn meanwhile needs are used a few at a time as well, before the frame', () => {
+    compiles(({ link }) => {
+      link(true)
+      const r = createThreeRenderer(h.host, { quality: 'flat', reducedMotion: false })
+      boxCanvas(r.canvas, 800, 600)
+      const first = unused(3, 100)
+      const proto = FakeWebGLRenderer.prototype as unknown as { compile(...a: unknown[]): void }
+      const compile = proto.compile
+      let later: (() => number) | null = null
+      proto.compile = function (...a) {
+        compile.apply(this, a)
+        if (first() === 3) later ??= unused(3, 100)
+      }
+      expect(heldUntilDrawn(r)).toBeLessThan(200)
+      expect(later!()).toBe(3)
       r.dispose()
     })
   })
