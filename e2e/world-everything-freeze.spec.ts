@@ -924,6 +924,26 @@ const middleStep = (levels: number[]): number => {
   const steps = levels.slice(1).map((n, i) => n - levels[i]).sort((a, b) => a - b)
   return (steps[Math.floor((steps.length - 1) / 2)] + steps[Math.ceil((steps.length - 1) / 2)]) / 2
 }
+const SETTLE_MS = 60_000
+/**
+ * What is held once the map has caught up with the files. While a new map is built beside the one shown, both are held,
+ * and a look at that moment counts two. So one far above the last look is looked at again, for SETTLE_MS at most: what
+ * leaks does not come back down by itself, however long it is given, and fails as before.
+ */
+async function settled(last?: Held): Promise<Held> {
+  const from = Date.now()
+  let now = await held()
+  const first = now
+  while (last && KINDS.some((k) => now[k] - last[k] > MAX_A_ROUND[k]) && Date.now() - from < SETTLE_MS) {
+    await page.waitForTimeout(2_000)
+    now = await held()
+  }
+  if (now !== first) {
+    const onPage = await page.evaluate(() => ({ all: document.getElementsByTagName('*').length, lines: document.getElementsByClassName('lw-edge').length }))
+    console.log(`[leak] looked again for ${Date.now() - from} ms: ${text(first)}; then ${text(now)}; on the page ${onPage.all} elements, ${onPage.lines} of them line names`)
+  }
+  return now
+}
 const perRound = (levels: Held[]): Held => Object.fromEntries(KINDS.map((k) => [k, middleStep(levels.map((h) => h[k]))])) as unknown as Held
 const tooMuch = (levels: Held[]): string[] => {
   const adds = perRound(levels)
@@ -1067,7 +1087,7 @@ test('Everything taken away and given back, and nothing breaks', async () => {
         done.push({ name: `${how} and back`, from, to: Date.now() })
       }
       await hush()
-      levels.push(await held())
+      levels.push(await settled(levels[levels.length - 1]))
       console.log(`[breaks] after ${round} times away in every way: ${text(levels[levels.length - 1])}`)
     }
     expect(tooMuch(levels), 'going away and coming back').toEqual([])
@@ -1179,7 +1199,7 @@ more()\n`)
         await mapAnswers()
       }
       await hush()
-      levels.push(await held())
+      levels.push(await settled(levels[levels.length - 1]))
       done.push({ name: 'two projects by turns', from, to: Date.now() })
       console.log(`[breaks] after ${round} times both projects: ${text(levels[levels.length - 1])}`)
     }
