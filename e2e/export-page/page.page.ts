@@ -163,11 +163,15 @@ test('the city paints, and no card shows at start', async ({ open }, info) => {
     await expect(o.page.locator('.wx-map2d')).toBeVisible()
     info.annotations.push({ type: 'no-webgl', description: `${info.project.name} has no WebGL here: the 2D map showed` })
   } else {
-    await settle(o.page)
-    const lit = paint(await o.page.screenshot({ clip: await cityClip(o.page) }))
-    info.annotations.push({ type: 'city', description: `lit ${(lit.lit * 100).toFixed(1)}%, ${lit.colours} colours` })
-    expect(lit.lit, 'share of the city view that is not background').toBeGreaterThan(0.02)
-    expect(lit.colours).toBeGreaterThan(20)
+    // Until it paints, not a fixed pause: its programs are used a few at a time before its first frame, so that the
+    // page answers meanwhile, and Firefox on a CI Mac was still at it 1.6 s after the page was ready (52088705749).
+    const clip = await cityClip(o.page)
+    let lit = { lit: 0, colours: 0 }
+    await expect.poll(async () => (lit = paint(await o.page.screenshot({ clip }))).lit, { message: 'share of the city view that is not background', timeout: 10_000, intervals: [100] }).toBeGreaterThan(0.02)
+    const took = Math.round(await o.page.evaluate(() => performance.now()))
+    info.annotations.push({ type: 'city', description: `lit ${(lit.lit * 100).toFixed(1)}%, ${lit.colours} colours, ${took} ms after the page was opened` })
+    console.log(`[city] ${info.project.name}: painted ${took} ms after the page was opened`)
+    await expect.poll(async () => paint(await o.page.screenshot({ clip })).colours, { timeout: 10_000 }).toBeGreaterThan(20)
   }
   await noRequestsNoErrors(o)
 })
