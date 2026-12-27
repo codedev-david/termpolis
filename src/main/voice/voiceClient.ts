@@ -5,7 +5,7 @@
 //
 // The way a host is started is passed in (`spawn`), so this runs under test with a stand-in. No electron import.
 
-import type { VoiceEvent, VoiceHostIn, VoiceHostOut, VoiceName, VoiceState, VoiceStatus } from '../../shared/voice/protocol'
+import { IDLE, type VoiceEvent, type VoiceHostIn, type VoiceHostOut, type VoiceName, type VoiceState, type VoiceStatus } from '../../shared/voice/protocol'
 import type { VoiceFiles } from './voiceFiles'
 
 export interface VoiceTransport {
@@ -23,12 +23,15 @@ export interface VoiceClientDeps {
   threads(): number
   /** How long a start may take before the voice is given up on (the endpoint's hold plus the model's load). */
   startTimeoutMs: number
+  /** How long a voice nobody uses keeps its process (about 600 MB). The window starts it again when a question is asked. */
+  idleMs: number
 }
 
 export const NOT_INSTALLED = 'The natural voice is not part of this install.'
 export const START_FAILED = 'The natural voice could not start.'
 /** A host that dies this many times in a row is not started again until the app restarts. */
 export const MAX_FAILURES = 3
+export const VOICE_IDLE_MS = 600_000
 
 export interface VoiceClient {
   status(): VoiceStatus
@@ -57,6 +60,22 @@ export function createVoiceClient(deps: VoiceClientDeps): VoiceClient {
     state = next
     reason = why
     deps.emit({ type: 'state', state, ...(why ? { reason: why } : {}) })
+  }
+
+  let idle: ReturnType<typeof setTimeout> | null = null
+  const clearIdle = (): void => { if (idle) { clearTimeout(idle); idle = null } }
+  /** Starts the idle time (again), unless something is being read out: its end does. */
+  const armIdle = (): void => {
+    clearIdle()
+    if (active || state !== 'ready') return
+    idle = setTimeout(() => {
+      const t = host
+      host = null
+      set('off', IDLE)
+      try { t?.kill() } catch { /* already gone */ }
+    }, deps.idleMs)
+    // An idle timer must never keep the app open.
+    ;(idle as { unref?: () => void }).unref?.()
   }
 
   const drop = (t: VoiceTransport): void => {
@@ -89,6 +108,7 @@ export function createVoiceClient(deps: VoiceClientDeps): VoiceClient {
         if (host) drop(host)
       } else if (next === 'ready') failures = 0
       set(next, why)
+      armIdle()
       resolve(status())
     }
     void deps.files().then((files) => {
@@ -106,14 +126,15 @@ export function createVoiceClient(deps: VoiceClientDeps): VoiceClient {
         } else if (m.type === 'audio') {
           if (m.id === active) deps.emit({ type: 'audio', id: m.id, seq: m.seq, pcm: m.pcm, sampleRate: m.sampleRate })
         } else if (m.type === 'done') {
-          if (m.id === active) { active = 0; deps.emit({ type: 'done', id: m.id }) }
+          if (m.id === active) { active = 0; armIdle(); deps.emit({ type: 'done', id: m.id }) }
         } else if (m.type === 'error' && m.id !== undefined) {
-          if (m.id === active) { active = 0; deps.emit({ type: 'error', id: m.id, message: m.message }) }
+          if (m.id === active) { active = 0; armIdle(); deps.emit({ type: 'error', id: m.id, message: m.message }) }
         }
       })
       t.onExit(() => {
         if (host !== t) return
         host = null
+        clearIdle()
         const wasActive = active
         active = 0
         if (wasActive) deps.emit({ type: 'error', id: wasActive, message: 'The voice stopped.' })
@@ -128,6 +149,7 @@ export function createVoiceClient(deps: VoiceClientDeps): VoiceClient {
     status,
     warm(): Promise<VoiceStatus> {
       if (starting) return starting
+      armIdle()
       // Missing files do not come back by asking again; a start that failed or timed out is tried again, a few times.
       if (state === 'ready' || (state === 'unavailable' && (reason === NOT_INSTALLED || failures >= MAX_FAILURES))) return Promise.resolve(status())
       set('starting')
@@ -137,16 +159,19 @@ export function createVoiceClient(deps: VoiceClientDeps): VoiceClient {
     speak(id: number, text: string, voice: VoiceName): boolean {
       if (state !== 'ready' || !host) return false
       active = id
+      clearIdle()
       host.postMessage({ type: 'speak', id, text, voice })
       return true
     },
     stop(id?: number): void {
       if (id !== undefined && id !== active) return
       active = 0
+      armIdle()
       if (host && state === 'ready') host.postMessage({ type: 'stop', ...(id !== undefined ? { id } : {}) })
     },
     release(): void {
       active = 0
+      clearIdle()
       const t = host
       host = null
       if (t) try { t.kill() } catch { /* already gone */ }

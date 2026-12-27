@@ -39,7 +39,7 @@ const {
   mockOpenExternal, mockOpenPath,
   mockCreateFromBuffer,
   mockSpawnTerminal, mockKillTerminal, mockWriteToTerminal, mockResizeTerminal,
-  mockGetTerminalCwd, mockGetTerminalPid, mockComputeWindowsPty, mockGetTerminalSize, mockTerminalShellAlone,
+  mockGetTerminalCwd, mockGetTerminalPid, mockHasTerminal, mockComputeWindowsPty, mockGetTerminalSize, mockTerminalShellAlone,
   mockTerminalBaselineReady,
   mockDetectAvailableShells,
   mockLoadSession, mockLoadRestoreSession, mockSaveSession,
@@ -71,6 +71,7 @@ const {
   mockResizeTerminal: vi.fn(),
   mockGetTerminalCwd: vi.fn(() => ''),
   mockGetTerminalPid: vi.fn(() => 0),
+  mockHasTerminal: vi.fn((_id: string) => false),
   mockComputeWindowsPty: vi.fn(() => ({ backend: 'conpty', buildNumber: 22631 })),
   // The geometry the pty is drawing for, which terminal:read-buffer hands a replaying pane.
   // Default: no pty known, so the reply carries no size.
@@ -104,6 +105,7 @@ const wcOnceHandlers = new Map<string, Function>()
 const mockWebContents = {
   send: vi.fn(),
   executeJavaScript: vi.fn(),
+  isCrashed: vi.fn(() => false),
   setWindowOpenHandler: vi.fn(),
   on: vi.fn((ev: string, h: Function) => { wcOnHandlers.set(ev, h) }),
   once: vi.fn((ev: string, h: Function) => { wcOnceHandlers.set(ev, h) }),
@@ -120,7 +122,7 @@ const winOnHandlers = new Map<string, Function[]>()
 const mockMainWindow = {
   minimize: vi.fn(), maximize: vi.fn(), unmaximize: vi.fn(),
   isMaximized: vi.fn(() => false), isMinimized: vi.fn(() => false),
-  restore: vi.fn(), focus: vi.fn(), close: vi.fn(),
+  restore: vi.fn(), focus: vi.fn(), close: vi.fn(), isDestroyed: vi.fn(() => false),
   on: vi.fn((ev: string, h: Function) => {
     const list = winOnHandlers.get(ev) ?? []
     list.push(h)
@@ -195,6 +197,7 @@ vi.mock('../../src/main/terminalManager', () => ({
   getTerminalCwd: mockGetTerminalCwd,
   getTerminalCwdAsync: mockGetTerminalCwdAsync,
   getTerminalPid: mockGetTerminalPid,
+  hasTerminal: mockHasTerminal,
   getTerminalSize: mockGetTerminalSize,
   terminalShellAlone: mockTerminalShellAlone,
   terminalBaselineReady: mockTerminalBaselineReady,
@@ -1395,6 +1398,14 @@ describe('session IPC', () => {
     expect(mockLoadSession).not.toHaveBeenCalled()
   })
 
+  it('session:load asks which terminals are still running, so a page loaded again gets them back', async () => {
+    mockLoadRestoreSession.mockReturnValue({ terminals: [], viewMode: 'tabs' } as any)
+    await invoke('session:load')
+    const running = mockLoadRestoreSession.mock.calls.at(-1)![0] as (id: string) => boolean
+    mockHasTerminal.mockImplementation((id: string) => id === 'open')
+    expect([running('open'), running('ended')]).toEqual([true, false])
+  })
+
   it('session:load reports a corrupt store rather than crashing the window', async () => {
     mockLoadRestoreSession.mockImplementationOnce(() => { throw new Error('Unexpected token in JSON') })
     expect(await invoke('session:load')).toEqual({ success: false, error: 'Unexpected token in JSON' })
@@ -1939,6 +1950,52 @@ describe('createWindow — renderer source + chrome', () => {
   })
 })
 
+describe('createWindow — the page\'s own process dies (out of memory, say)', () => {
+  const loads = (): number => mockMainWindow.loadFile.mock.calls.length
+  const die = (reason = 'oom'): void => { wcOnHandlers.get('render-process-gone')!({}, { reason, exitCode: 1 }) }
+
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('loads the page again: nothing else would, and the window would stay blank with the terminals running on unseen', () => {
+    recreateWindow()
+    const before = loads()
+    die()
+    expect(loads()).toBe(before)                  // not from inside the event, which Electron does not survive
+    vi.advanceTimersByTime(1)
+    expect(loads()).toBe(before + 1)
+  })
+
+  it('gives a page that keeps dying longer between tries, and never gives up on it', () => {
+    recreateWindow()
+    const before = loads()
+    for (let i = 0; i < 3; i++) { die(); vi.advanceTimersByTime(1) }
+    expect(loads()).toBe(before + 3)
+    die()
+    vi.advanceTimersByTime(9_000)
+    expect(loads()).toBe(before + 3)
+    vi.advanceTimersByTime(1_000)
+    expect(loads()).toBe(before + 4)
+    vi.advanceTimersByTime(60_000)                // a quiet minute, and the next one is loaded at once again
+    die()
+    vi.advanceTimersByTime(1)
+    expect(loads()).toBe(before + 5)
+  })
+
+  it('leaves a page that ended on purpose, and a window that is gone, alone', () => {
+    recreateWindow()
+    const before = loads()
+    die('clean-exit')
+    vi.advanceTimersByTime(20_000)
+    expect(loads()).toBe(before)
+    die()
+    mockMainWindow.isDestroyed.mockReturnValue(true)
+    vi.advanceTimersByTime(20_000)
+    mockMainWindow.isDestroyed.mockReturnValue(false)
+    expect(loads()).toBe(before)
+  })
+})
+
 describe('createWindow — the agents-running close guard', () => {
   const savedNodeEnv = process.env.NODE_ENV
 
@@ -1988,6 +2045,15 @@ describe('createWindow — the agents-running close guard', () => {
     close(e)
 
     await vi.waitFor(() => { expect(mockMainWindow.close).toHaveBeenCalled() })
+  })
+
+  it('closes at once when the page\'s process is dead: a question to it is never answered', () => {
+    delete process.env.NODE_ENV
+    const { close, e } = freshCloseListener()
+    mockWebContents.isCrashed.mockReturnValueOnce(true)
+    close(e)
+    expect(e.preventDefault).not.toHaveBeenCalled()
+    expect(mockWebContents.executeJavaScript).not.toHaveBeenCalled()
   })
 
   it('app:force-close lets the user\'s "quit anyway" through the guard', async () => {

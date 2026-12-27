@@ -338,6 +338,37 @@ describe('createWorldClient', () => {
     }
   })
 
+  it('a helper silent for the whole of a call\'s time is ended, and the next call starts another', async () => {
+    let answer = false
+    const { client, spawned } = setup({ callTimeoutMs: 20 }, (t) => { if (!answer) t.reply = null })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const both = await Promise.all([client.get(ROOT), client.get(ROOT)].map((p) => p.catch((e: Error) => e.message)))
+      expect(both).toEqual([HOST_STOPPED_MESSAGE, HOST_STOPPED_MESSAGE])
+      expect(spawned[0].killed).toBe(1)
+      answer = true
+      expect(await client.get(ROOT)).toBeNull()
+      expect(spawned).toHaveLength(2)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('a helper that said anything during a call that ran out of time is working, and is kept', async () => {
+    let t!: FakeTransport
+    const { client, spawned } = setup({ callTimeoutMs: 60 }, (x) => { t = x; x.reply = null })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const p = client.get(ROOT).catch((e: Error) => e.message)
+      await new Promise((r) => setTimeout(r, 20))
+      t.emit({ kind: 'progress', projectKey: 'other', stage: 'layout', pct: 50 })
+      expect(await p).toBe(HOST_STOPPED_MESSAGE)
+      expect(spawned[0].killed).toBe(0)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it('a post that throws rejects that call', async () => {
     const { client, spawned } = setup({}, (t) => {
       t.throwOnPost = true

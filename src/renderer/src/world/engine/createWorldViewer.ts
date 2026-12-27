@@ -513,6 +513,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   }
   /** A lost context's event came and its restore has not: the watchdog waits it out. */
   let lossPending = false
+  /** The context came back and the world is still being built on it: no frame is drawn, and the host not told, till it is. */
+  let restoring = false
   /** Fits that left the drawing buffer shrunk after all its steps (onBufferShrunk). */
   let shrinkFails = 0
   /** The Quality menu's choice (setQuality). */
@@ -573,7 +575,12 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
           if (!r3) return
           joinBudget()
           setTier((gov as Governor).onContextRestored())
-          graphics('restored')
+          if (typeof r3.prepare !== 'function' || (doc === null && making === null)) { graphics('restored'); return }
+          restoring = true
+          r3.setPaused(true)
+          if (doc) behind = true
+          rebuild()
+          return true
         },
         // Twice the GPU could not hold even the smallest buffer: one tier down (onTierRequest).
         onBufferShrunk: () => { if (++shrinkFails >= 2) onTierRequest('down') },
@@ -836,6 +843,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       // The renderer keeps a build only to be drawn: this world's is done with. A regrouped one's is still wanted.
       if (behind && !staging) r3.prepare?.(null)
       behind = false
+      if (restoring) {
+        restoring = false
+        r3.setPaused(paused)
+        graphics('restored')
+      }
     }
     r3.setExploded(exploded)
     if (selection && kindOf(selection.id)) {
@@ -1138,7 +1150,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     if (d.contextLost && !lossPending) {
       if (++lostTicks >= 2 && !onTierRequest('down')) return
     } else lostTicks = 0
-    if (!paused && !making?.opens && !lossPending && document.visibilityState !== 'hidden') watched += WATCH_TICK_MS
+    if (!paused && !making?.opens && !restoring && !lossPending && document.visibilityState !== 'hidden') watched += WATCH_TICK_MS
     if (watched >= (d.software ? FIRST_FRAME_MS_SW : FIRST_FRAME_MS_HW) && !onTierRequest('down')) return
     watch = setTimeout(watchTick, WATCH_TICK_MS)
   }
@@ -1626,7 +1638,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     setPaused(p) {
       if (disposed) return
       paused = p
-      r3?.setPaused(p || making?.opens === true)
+      r3?.setPaused(p || restoring || making?.opens === true)
     },
     requestFrame() {
       if (!disposed) r3?.requestFrame()

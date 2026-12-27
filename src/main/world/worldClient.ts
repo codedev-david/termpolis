@@ -363,8 +363,11 @@ export function createWorldClient(
     }
   }
 
+  /** When the host last said anything. */
+  let heardAt = 0
   const onMessage = (tr: WorldHostTransport, m: WorldHostResponse): void => {
     if (current !== tr || !m || typeof m !== 'object') return
+    heardAt = performance.now()
     switch (m.kind) {
       case 'ready':
         initWaiter?.resolve()
@@ -480,11 +483,19 @@ export function createWorldClient(
       }
       const resolve = (v: T): void => { signal?.removeEventListener('abort', onAbort); settle(v) }
       const reject = (e: Error): void => { signal?.removeEventListener('abort', onAbort); fail(e) }
-      const expire = (): ReturnType<typeof setTimeout> =>
-        setTimeout(() => {
+      const expire = (): ReturnType<typeof setTimeout> => {
+        const from = performance.now()
+        return setTimeout(() => {
           pending.delete(id)
-          reject(hostStopped(`Lumopolis host call "${fn}" timed out`))
+          const why = hostStopped(`Lumopolis host call "${fn}" timed out`)
+          reject(why)
+          // Not a word to anyone in all that time: it hangs, holding a processor and its memory, and every later call
+          // would wait as long. The next call starts another. One that answered something else is only slow.
+          if (heardAt >= from) return
+          reset(tr, why)
+          try { tr.kill() } catch { /* already gone */ }
         }, callTimeoutMs)
+      }
       const waiter: Waiter = { resolve: resolve as (v: unknown) => void, reject, timer: expire() }
       if (key !== undefined) {
         waiter.key = key

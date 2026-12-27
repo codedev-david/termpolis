@@ -206,6 +206,7 @@ describe('a save that waits through a reload of the graphs', () => {
     const { release, writes } = holdFirstWrite()
     const one = reindexFile(FILE, src(1), key)
     const two = reindexFile(FILE, src(2), key)
+    await vi.waitFor(() => { expect(writes()).toBe(1) }) // the first is writing, the second waits for it
     fs.rmSync(target)
     initCodeGraph(dir) // the reload finds no graph of this project
     release()

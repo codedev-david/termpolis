@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { executeTool, type McpToolHandlers } from '../../src/main/mcpServer'
-import { indexFileContent, rebuildEdges, codeExplore, codeImpact, _resetCodeGraphForTests } from '../../src/main/codeGraph'
+import { indexFileContent, codeExplore, codeImpact, _resetCodeGraphForTests } from '../../src/main/codeGraph'
 
 afterEach(() => _resetCodeGraphForTests())
 
@@ -33,7 +33,6 @@ describe('code graph — the wired handler path over a real index', () => {
   const src = 'export function alpha() {\n  return beta()\n}\nexport function beta() { return 1 }\nexport function gamma() { return alpha() }'
   it('code_explore returns source + callees; code_impact returns the blast radius', async () => {
     indexFileContent('a.ts', src)
-    rebuildEdges()
     const res = await codeExplore('alpha', () => src) // the exact call index.ts codeExplore handler makes
     expect(res?.symbol.name).toBe('alpha')
     expect(res?.source).toContain('return beta()')

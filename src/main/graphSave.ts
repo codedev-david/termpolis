@@ -19,9 +19,12 @@ import * as path from 'path'
 
 export type SaveOutcome = { ok: true } | { ok: false; code: string }
 
+/** Makes the text of a graph, or null when there is none to save any more. */
+type GraphText = () => string | null | Promise<string | null>
+
 /** The save under way for a file, and the one save waiting behind it (every caller since it started). */
 interface Queue {
-  waiting: { text: () => string | null; done: Array<(outcome: SaveOutcome) => void> } | null
+  waiting: { text: GraphText; done: Array<(outcome: SaveOutcome) => void> } | null
 }
 const queues = new Map<string, Queue>()
 let seq = 0
@@ -37,7 +40,7 @@ const RENAME_RETRY_CODES: ReadonlySet<string> = new Set(['EPERM', 'EBUSY', 'EACC
  * comes, so a save that waited writes the graph as it is then; null then means there is no graph to save any more (a
  * reload dropped it), and nothing is written. Never rejects.
  */
-export function saveGraphFile(target: string, text: () => string | null): Promise<SaveOutcome> {
+export function saveGraphFile(target: string, text: GraphText): Promise<SaveOutcome> {
   return new Promise<SaveOutcome>((resolve) => {
     const queue = queues.get(target)
     if (queue !== undefined) {
@@ -55,7 +58,7 @@ export function saveGraphFile(target: string, text: () => string | null): Promis
   })
 }
 
-async function run(target: string, queue: Queue, text: () => string | null, done: Array<(outcome: SaveOutcome) => void>): Promise<void> {
+async function run(target: string, queue: Queue, text: GraphText, done: Array<(outcome: SaveOutcome) => void>): Promise<void> {
   for (;;) {
     const outcome = await writeOnce(target, text)
     for (const d of done) d(outcome)
@@ -70,11 +73,11 @@ async function run(target: string, queue: Queue, text: () => string | null, done
   }
 }
 
-async function writeOnce(target: string, text: () => string | null): Promise<SaveOutcome> {
+async function writeOnce(target: string, text: GraphText): Promise<SaveOutcome> {
   const tmp = `${target}.${process.pid}.${++seq}.tmp` // its own name: never another save's
   let step = 'write'
   try {
-    const body = text() // in the try: a graph too big to stringify (RangeError) is a failed save, never a hung one
+    const body = await text() // in the try: a graph too big to stringify (RangeError) is a failed save, never a hung one
     if (body === null) return { ok: true } // no graph to save any more: nothing to write, nothing failed
     await fs.promises.writeFile(tmp, body)
     step = 'rename'

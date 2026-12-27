@@ -258,6 +258,7 @@ const ipcHandlers = new Map<string, Function>()
 const webContentsOnce = new Map<string, Array<() => void>>()
 const mockWebContents = {
   send: vi.fn(), executeJavaScript: vi.fn(), session: undefined,
+  on: vi.fn(),
   // 1.65.0: the helper processes start on the window's first signal. The page is "up" at once here.
   once: vi.fn((ev: string, cb: () => void) => {
     webContentsOnce.set(ev, [...(webContentsOnce.get(ev) ?? []), cb])
@@ -333,6 +334,16 @@ vi.mock('electron', () => ({
 // Service modules
 // ---------------------------------------------------------------------------
 vi.mock('../../src/main/sentry', () => ({ initMainSentry: vi.fn() }))
+/** How often each big helper was let go of. */
+const LET_GO = vi.hoisted(() => ({ voice: vi.fn(), brain: vi.fn() }))
+vi.mock('../../src/main/voice/voiceClient', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/voice/voiceClient')>()
+  return { ...real, createVoiceClient: (d: Parameters<typeof real.createVoiceClient>[0]) => ({ ...real.createVoiceClient(d), release: LET_GO.voice }) }
+})
+vi.mock('../../src/main/brain/brainClient', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/brain/brainClient')>()
+  return { ...real, createBrainClient: (d: Parameters<typeof real.createBrainClient>[0]) => ({ ...real.createBrainClient(d), release: LET_GO.brain }) }
+})
 vi.mock('../../src/main/ptyHostClient', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/main/ptyHostClient')>()
   return {
@@ -2895,6 +2906,24 @@ describe('closing the last window, then quitting', () => {
     await settle()
     expect(app.quit).toHaveBeenCalledTimes(1)
   })
+
+  it('the quit waits for the code graph edits not saved yet, once', async () => {
+    const { app } = (await import('electron')) as any
+    const cg = await import('../../src/main/codeGraph')
+    let saved = (): void => undefined
+    const flush = vi.spyOn(cg, 'flushCodeGraphSaves').mockReturnValue(new Promise<void>((resolve) => { saved = resolve }))
+    app.quit.mockClear()
+    const willQuit = app.on.mock.calls.find((c: unknown[]) => c[0] === 'will-quit')
+    const event = { preventDefault: vi.fn() }
+    await withPlatform('win32', () => willQuit[1](event))
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(app.quit).not.toHaveBeenCalled()
+    saved()
+    await vi.waitFor(() => { expect(app.quit).toHaveBeenCalledTimes(1) })
+    expect(flush).toHaveBeenCalledTimes(1)
+    flush.mockRestore()
+  })
 })
 
 describe('window first: the helper processes start after the window (1.65.0)', () => {
@@ -2907,6 +2936,19 @@ describe('window first: the helper processes start after the window (1.65.0)', (
     const loadOrder = [...mockMainWindow.loadURL.mock.invocationCallOrder, ...mockMainWindow.loadFile.mock.invocationCallOrder]
     expect(loadOrder.length).toBeGreaterThan(0)
     expect(firstDomReady).toBeLessThan(Math.min(...loadOrder))
+  })
+
+  it('the voice and the on-device answerer, some 1 GB together, end with the page that used them: closed, or crashed', () => {
+    const listener = (event: string): (() => void) => mockMainWindow.on.mock.calls.filter((c: unknown[]) => c[0] === event).at(-1)?.[1] as () => void
+    const crashed = mockWebContents.on.mock.calls.filter((c: unknown[]) => c[0] === 'render-process-gone').map((c: unknown[]) => c[1] as () => void)
+    LET_GO.voice.mockClear(); LET_GO.brain.mockClear()
+    for (const cb of crashed) cb()
+    expect(LET_GO.voice).toHaveBeenCalled()
+    expect(LET_GO.brain).toHaveBeenCalled()
+    LET_GO.voice.mockClear(); LET_GO.brain.mockClear()
+    listener('closed')()
+    expect(LET_GO.voice).toHaveBeenCalledTimes(1)
+    expect(LET_GO.brain).toHaveBeenCalledTimes(1)
   })
 
   it('announces the memory host before it is made, so an early call waits instead of failing', () => {

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
-import { createWakeWord, frameOf, WAKE_BACKLOG_FRAMES, type WakeWorkerHandle, type WakeWorkerMessage, type WakeState } from '../../src/main/wakeManager'
+import { createWakeWord, frameOf, WAKE_BACKLOG_FRAMES, WAKE_MAX_FAILURES, WAKE_RETRY_MS, WAKE_STEADY_MS, type WakeWorkerHandle, type WakeWorkerMessage, type WakeState } from '../../src/main/wakeManager'
 
 function handle() {
   let msg: (m: WakeWorkerMessage) => void = () => undefined
@@ -12,12 +12,12 @@ function handle() {
 const frame = (): Int16Array => new Int16Array(1280)
 
 function rig(on = true) {
-  const state = { on }
+  const state = { on, now: 0 }
   const hs: ReturnType<typeof handle>[] = []
   const states: WakeState[] = []
   const spawn = vi.fn(() => { const x = handle(); hs.push(x); return x.h })
   const onDetected = vi.fn()
-  const w = createWakeWord({ enabled: () => state.on, spawn, onDetected, onState: (s) => states.push(s) })
+  const w = createWakeWord({ enabled: () => state.on, spawn, onDetected, onState: (s) => states.push(s), now: () => state.now })
   return { w, state, hs, states, spawn, onDetected }
 }
 
@@ -78,24 +78,58 @@ describe('the wake gate', () => {
     expect(r.w.feed(new Int16Array(7))).toBe(false)
     expect(r.spawn).not.toHaveBeenCalled()
   })
-  it('a worker that cannot start, or says it failed, makes it unavailable and stays quiet', () => {
+  it('a worker that cannot start, says it failed or goes away is started again after a wait, and works again', () => {
     const r = rig()
     r.spawn.mockReturnValueOnce(null)
     expect(r.w.feed(frame())).toBe(false)
-    expect(r.w.state()).toBe('unavailable')
+    expect(r.w.state()).toBe('starting')
+    r.state.now += WAKE_RETRY_MS - 1
     expect(r.w.feed(frame())).toBe(false)
     expect(r.spawn).toHaveBeenCalledTimes(1)
-    const q = rig()
-    q.w.feed(frame()); q.hs[0].say({ type: 'failed' })
-    expect(q.w.state()).toBe('unavailable')
-    expect(q.hs[0].h.terminate).toHaveBeenCalled()
-    q.w.stop()
-    expect(q.w.state()).toBe('unavailable')
+    r.state.now += 1
+    expect(r.w.feed(frame())).toBe(true)
+    r.hs[0].say({ type: 'failed' })
+    expect(r.hs[0].h.terminate).toHaveBeenCalled()
+    expect(r.w.feed(frame())).toBe(false)
+    r.state.now += WAKE_RETRY_MS
+    expect(r.w.feed(frame())).toBe(true)
+    r.hs[1].say({ type: 'ready' })
+    expect(r.w.state()).toBe('listening')
+    expect(r.states).toEqual(['starting', 'listening'])
   })
-  it('a worker that goes away is unavailable; the old worker\'s words after a stop are ignored', () => {
+  it('one that keeps failing is unavailable and stays quiet', () => {
+    const r = rig()
+    for (let i = 0; i < WAKE_MAX_FAILURES; i++) {
+      expect(r.w.state()).not.toBe('unavailable')
+      r.w.feed(frame())
+      r.hs[i].say({ type: 'ready' })
+      r.hs[i].die()
+      r.state.now += WAKE_RETRY_MS
+    }
+    expect(r.w.state()).toBe('unavailable')
+    expect(r.w.feed(frame())).toBe(false)
+    expect(r.spawn).toHaveBeenCalledTimes(WAKE_MAX_FAILURES)
+    r.w.stop()
+    expect(r.w.state()).toBe('unavailable')
+  })
+  it('one that ran well for a while starts the count again', () => {
+    const r = rig()
+    for (let i = 0; i < WAKE_MAX_FAILURES * 3; i++) {
+      r.w.feed(frame())
+      r.state.now += WAKE_STEADY_MS
+      r.hs[i].die()
+      r.state.now += WAKE_RETRY_MS
+    }
+    expect(r.w.state()).toBe('starting')
+  })
+  it('the setting turned off during the wait is off, not starting', () => {
     const r = rig()
     r.w.feed(frame()); r.hs[0].die()
-    expect(r.w.state()).toBe('unavailable')
+    r.state.on = false
+    r.w.feed(frame())
+    expect(r.w.state()).toBe('off')
+  })
+  it('the old worker\'s words after a stop are ignored', () => {
     const q = rig()
     q.w.feed(frame()); q.w.stop()
     q.hs[0].say({ type: 'ready' }); q.hs[0].die()

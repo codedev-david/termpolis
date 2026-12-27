@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 
-const cap = vi.hoisted(() => ({ opens: 0, closes: 0, ok: true, send: null as null | ((f: Int16Array) => void) }))
+const cap = vi.hoisted(() => ({ opens: 0, closes: 0, ok: true, send: null as null | ((f: Int16Array) => void), lost: null as null | (() => void) }))
 vi.mock('../../../src/renderer/src/lib/convo/wakeCapture', () => ({
-  createWakeCapture: (d: { send: (f: Int16Array) => void }) => {
+  createWakeCapture: (d: { send: (f: Int16Array) => void; onLost: () => void }) => {
     cap.send = d.send
+    cap.lost = d.onLost
     return {
       open: () => { cap.opens++; return Promise.resolve(cap.ok) },
       close: () => { cap.closes++ },
@@ -134,6 +135,37 @@ describe('useWakeWord', () => {
     unmount()
     expect(cap.closes).toBe(2)
     expect(wakeStop).toHaveBeenCalled()
+  })
+  it('a microphone that is unplugged turns the light off, and it listens again on what is there next', async () => {
+    vi.useFakeTimers()
+    const devices = new EventTarget()
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices })
+    try {
+      const { result, unmount } = renderHook(() => useWakeWord({ allowed: true, convoIdle: true, onWake: vi.fn() }))
+      await settle()
+      expect(result.current.listening).toBe(true)
+      cap.ok = false
+      act(() => cap.lost?.())
+      expect(result.current.listening).toBe(false)
+      // Another microphone may be there already: one more try, not a loop.
+      act(() => { vi.advanceTimersByTime(60_000) })
+      await settle()
+      expect(cap.opens).toBe(2)
+      expect(result.current.listening).toBe(false)
+      cap.ok = true
+      act(() => { devices.dispatchEvent(new Event('devicechange')) })
+      await settle()
+      expect(cap.opens).toBe(3)
+      expect(result.current.listening).toBe(true)
+      act(() => cap.lost?.())
+      unmount()
+      devices.dispatchEvent(new Event('devicechange'))
+      vi.advanceTimersByTime(60_000)
+      expect(cap.opens).toBe(3)
+    } finally {
+      vi.useRealTimers()
+      delete (navigator as unknown as { mediaDevices?: unknown }).mediaDevices
+    }
   })
   it('with two maps open, only one holds the microphone', async () => {
     const a = renderHook(() => useWakeWord({ allowed: true, convoIdle: true, onWake: vi.fn() }))

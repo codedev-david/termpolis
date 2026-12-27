@@ -2,7 +2,7 @@
 // gapless line (each piece is scheduled to start the moment the last one ends), and stops at once when told to.
 //
 // This is the surface other features use to talk out loud:
-//   isNaturalVoiceReady()       true when the voice has loaded and can speak now
+//   isNaturalVoiceReady()       true when the voice has loaded and can speak now, or was put away unused and will be back
 //   prepare()                   starts the voice ahead of the first answer (a few seconds); resolves true when ready
 //   speak(text, { voice, onEnd })  Promise<boolean>: true once the first words are playing; false when the natural voice
 //                               cannot (not installed, not ready, broke, too slow) so the caller reads with the system
@@ -16,7 +16,7 @@
 //
 // `createNaturalVoice` takes its window API and audio context as arguments so it runs under test with fakes.
 
-import type { VoiceEvent, VoiceState } from '../../../../shared/voice/protocol'
+import { IDLE, type VoiceEvent, type VoiceState } from '../../../../shared/voice/protocol'
 
 export interface NaturalVoiceApi {
   voiceStatus(): Promise<{ success: boolean; data?: { state: VoiceState } }>
@@ -76,6 +76,8 @@ export function createNaturalVoice(deps: NaturalVoiceDeps): NaturalVoice {
   const timeoutMs = deps.firstAudioTimeoutMs ?? FIRST_AUDIO_TIMEOUT_MS
 
   let state: VoiceState = 'off'
+  /** Main put the voice away because nobody used it: it can still be had, so `speak` starts it again and waits. */
+  let resting = false
   /** Whether this window asked the voice to start (so release has something to end). */
   let warmed = false
   let nextId = 0
@@ -155,7 +157,12 @@ export function createNaturalVoice(deps: NaturalVoiceDeps): NaturalVoice {
   }
 
   const onEvent = (e: VoiceEvent): void => {
-    if (e.type === 'state') { state = e.state; return }
+    if (e.type === 'state') {
+      state = e.state
+      if (state === 'off') resting = e.reason === IDLE
+      else if (state !== 'starting') resting = false
+      return
+    }
     if (e.id !== current) return
     if (e.type === 'audio') play(e)
     else if (e.type === 'done') { doneSeen = true; finishIfDrained() }
@@ -194,6 +201,9 @@ export function createNaturalVoice(deps: NaturalVoiceDeps): NaturalVoice {
     } catch {
       state = 'unavailable'
     }
+    resting = false
+    // Released while it started: main has ended it, whatever its answer says.
+    if (!warmed) state = 'off'
     return state === 'ready'
   }
 
@@ -201,9 +211,17 @@ export function createNaturalVoice(deps: NaturalVoiceDeps): NaturalVoice {
     stop()
     const api = deps.api()
     const ctx = deps.context()
-    if (!api || !ctx || state !== 'ready' || !listen()) return false
+    if (!api || !ctx || !(state === 'ready' || resting) || !listen()) return false
     const id = ++nextId
     current = id
+    if (state !== 'ready') {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs) })
+      const back = await Promise.race([prepare(), late])
+      clearTimeout(timer)
+      if (current !== id) return false
+      if (!back) { current = 0; return false }
+    }
     onEnd = options?.onEnd
     setSpeaking(true)
     const first = new Promise<boolean>((resolve) => {
@@ -238,7 +256,7 @@ export function createNaturalVoice(deps: NaturalVoiceDeps): NaturalVoice {
   }
 
   return {
-    isNaturalVoiceReady: () => state === 'ready',
+    isNaturalVoiceReady: () => state === 'ready' || resting,
     prepare,
     speak,
     stop,
@@ -250,6 +268,7 @@ export function createNaturalVoice(deps: NaturalVoiceDeps): NaturalVoice {
     release() {
       stop()
       state = 'off'
+      resting = false
       if (warmed) {
         warmed = false
         void Promise.resolve(deps.api()?.voiceRelease()).catch(() => {})

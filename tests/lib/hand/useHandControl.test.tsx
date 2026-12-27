@@ -154,6 +154,25 @@ describe('useHandControl', () => {
     expect(c.stop).toHaveBeenCalled()
   })
 
+  it('stops the camera when the window is minimised, hidden or locked, which the page itself never hears of', () => {
+    let shown: ((v: boolean) => void) | null = null
+    const w = window as unknown as { windowControls?: unknown }
+    w.windowControls = { onShown: (cb: (v: boolean) => void) => { shown = cb; return () => { shown = null } } }
+    try {
+      const { unmount } = render(<Probe setting viewer={viewer} />)
+      const c = last()
+      c.stop.mockClear()
+      act(() => shown?.(true))
+      expect(c.stop).not.toHaveBeenCalled()
+      act(() => shown?.(false))
+      expect(c.stop).toHaveBeenCalledTimes(1)
+      act(() => shown?.(true))
+      expect(c.start).not.toHaveBeenCalled() // the camera comes back only when the person turns it on
+      unmount()
+      expect(shown).toBeNull()
+    } finally { delete w.windowControls }
+  })
+
   it('gives the controller the current map and the map host', () => {
     render(<Probe setting viewer={viewer} />)
     expect(last().viewer()).toBe(viewer)

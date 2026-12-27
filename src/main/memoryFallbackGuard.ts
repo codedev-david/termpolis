@@ -24,9 +24,9 @@ const MB = 1024 * 1024
 // ── The limit and its kill switch ────────────────────────────────────────────────────────────────
 
 /** Above this many bytes of store on disk, a memory host that cannot serve is never replaced by
- *  loading the store in the main process. 256 MB is about 2.3 s of synchronous main-thread work at
- *  the measured 9 ms per MB, before the index rebuild on top. */
-export const DEFAULT_INPROC_MAX_BYTES = 256 * MB
+ *  loading the store in the main process. 32 MB is about 0.3 s of synchronous main-thread work at
+ *  the measured 9 ms per MB, and about a second more when the index is rebuilt. (It was 256 MB: a freeze of seconds.) */
+export const DEFAULT_INPROC_MAX_BYTES = 32 * MB
 
 /** Kill switch. "0", "off", "false" or "no" (any case) brings back the old behaviour exactly: any
  *  failure of the host loads the store on the main thread, however big it is. */

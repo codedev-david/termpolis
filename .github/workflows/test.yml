@@ -885,7 +885,8 @@ jobs:
           overwrite: true
 
   # Everything a person does, with Lumopolis, voice and hand control all on, in one run of the app, and nothing may
-  # stand still (e2e/world-everything-freeze.spec.ts); and the same actions again and again, and nothing may leak. Jobs of
+  # stand still (e2e/world-everything-freeze.spec.ts); the same actions again and again, and nothing may leak; and everything
+  # taken away and given back (the window, the camera, the app's processes, the memory), and nothing may break. Jobs of
   # their own, with the answer model loaded.
   e2e-everything:
     needs: [static, model]
@@ -895,7 +896,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
-        test: [freezes, leaks]
+        test: [freezes, leaks, breaks]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6

@@ -49,7 +49,10 @@ export function useHandControl(args: { setting: boolean; viewer: MapViewer | nul
     const hidden = (): void => { if (document.visibilityState === 'hidden') controller.stop() }
     document.addEventListener('visibilitychange', hidden)
     window.addEventListener('pagehide', away)
+    // Minimised, hidden, locked or asleep: main says so. The page is never throttled, so it stays "visible" through all of them.
+    const offShown = window.windowControls?.onShown?.((shown) => { if (!shown) away() })
     return () => {
+      offShown?.()
       document.removeEventListener('visibilitychange', hidden)
       window.removeEventListener('pagehide', away)
       controller.stop()

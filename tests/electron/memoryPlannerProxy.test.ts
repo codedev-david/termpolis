@@ -130,7 +130,7 @@ vi.mock('../../src/main/codeWatch', () => ({ ensureRepoWatch: vi.fn(), stopRepoW
 vi.mock('../../src/main/codeGraph', () => ({
   initCodeGraph: vi.fn(), loadCodeGraphInBackground: vi.fn(async () => {}), buildCodeGraph: vi.fn(async () => ({})), reindexWatchedChange: vi.fn(),
   codeExplore: vi.fn(() => []), exploreOrWaiting: vi.fn(async () => null), codeCallers: vi.fn(() => []), codeCallees: vi.fn(() => []),
-  codeImpact: vi.fn(() => []), codeSymbols: vi.fn(() => []), codeGraphStats: vi.fn(() => ({})),
+  codeImpact: vi.fn(() => []), codeSymbols: vi.fn(() => []), codeGraphStats: vi.fn(() => ({})), allCodeGraphStats: vi.fn(async () => ({})), flushCodeGraphSaves: vi.fn(() => null),
   graphKeyForRoot: vi.fn((r: string) => `key:${r}`), resolveCodeRefs: mockResolveCodeRefs,
   resolveToken: vi.fn(() => ({ symbols: [], files: [] })), ALL_REPOS: Symbol('ALL_REPOS'),
   graphLoaded: vi.fn(async () => true), openedInPane: vi.fn(async () => {}), GRAPH_LOAD_WAIT_MS: 3000,

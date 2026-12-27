@@ -44,9 +44,9 @@ afterEach(() => {
 })
 
 describe('resolveInprocGuard — the limit and its kill switch', () => {
-  it('defaults to ON at 256 MB', () => {
-    expect(DEFAULT_INPROC_MAX_BYTES).toBe(256 * MB)
-    expect(resolveInprocGuard({})).toEqual({ enabled: true, maxBytes: 256 * MB })
+  it('defaults to ON at 32 MB (about 0.3 s on the main thread)', () => {
+    expect(DEFAULT_INPROC_MAX_BYTES).toBe(32 * MB)
+    expect(resolveInprocGuard({})).toEqual({ enabled: true, maxBytes: 32 * MB })
   })
 
   it.each(['0', 'off', 'OFF', 'Off', 'false', 'FALSE', 'no', 'No', '  off  ', ' 0 '])('%j switches the guard off', (v) => {

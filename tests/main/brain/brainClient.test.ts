@@ -269,6 +269,16 @@ describe('brainClient', () => {
     expect(s.client.status().state).toBe('off')
   })
 
+  it('ends a host that got ready and was never asked anything', async () => {
+    const s = setup()
+    const h = await ready(s)
+    vi.advanceTimersByTime(4000)
+    expect(h.killed).toBe(false)
+    vi.advanceTimersByTime(1500)
+    expect(h.killed).toBe(true)
+    expect(s.client.status().state).toBe('off')
+  })
+
   it('an idle timer that fires during a question leaves the host alone', async () => {
     const s = setup()
     const h = await ready(s)

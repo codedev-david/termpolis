@@ -170,7 +170,7 @@ import { isAnswerPalette, TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries
 import { bootAnswerHost, shutdownAnswerHost } from './answerHostClient'
 import { inProcessAnswers } from './answerFallback'
 import { createAnswerHostTransport } from './answerHostTransport'
-import { createVoiceClient } from './voice/voiceClient'
+import { createVoiceClient, VOICE_IDLE_MS } from './voice/voiceClient'
 import { createVoiceTransport } from './voice/voiceTransport'
 import { resolveVoiceFiles, voiceThreads } from './voice/voiceFiles'
 import { registerVoiceIpc } from './voice/ipc'
@@ -372,7 +372,7 @@ import { noteTyping, whenTypingQuiet } from './typingQuiet'
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, loadCodeGraphInBackground, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
+import { initCodeGraph, loadCodeGraphInBackground, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, allCodeGraphStats, flushCodeGraphSaves, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
 import { shownError } from './world/windowError'
@@ -1146,13 +1146,14 @@ function createWindow() {
   deferredStart.arm()
   // At once, except in an e2e launch that holds the page until its init scripts are in (e2eLoadGate.ts).
   const win = mainWindow
-  loadWhenE2eReleased(win, () => {
+  const loadPage = (): void => {
     if (process.env['ELECTRON_RENDERER_URL']) {
       win.loadURL(process.env['ELECTRON_RENDERER_URL'])
     } else {
       win.loadFile(rendererIndexFile())
     }
-  })
+  }
+  loadWhenE2eReleased(win, loadPage)
 
   // Confirm close when AI agents are running. Skipped in test mode, and skipped
   // when the user already chose Restart for an update — the agents-running
@@ -1160,6 +1161,8 @@ function createWindow() {
   let forceClose = false
   mainWindow.on('close', (e) => {
     if (forceClose || quittingForUpdate || appQuitting || process.env.NODE_ENV === 'test') return
+    // A page whose process is dead never answers, and the window could not be closed.
+    if (mainWindow?.webContents.isCrashed?.()) return
     // Ask renderer if agents are running, show in-app dialog if so
     const hasAgents = mainWindow?.webContents.executeJavaScript(
       `(() => { try { return window.__termpolis_has_agents?.() ?? false } catch { return false } })()`
@@ -1190,7 +1193,21 @@ function createWindow() {
   // Without it the marker stays uncleared and the next launch reports a phantom crash (#20).
   if (onSessionEnd) mainWindow.on('session-end', onSessionEnd)
 
-  mainWindow.on('closed', () => { mainWindow = null; launchNotice?.closed() })
+  // The page that used them is gone (closed on a Mac, where the app runs on, or crashed): their 1 GB goes too. A new page
+  // starts them again.
+  const letGo = (): void => { voiceClient.release(); brainClient.release() }
+  // Its process died (out of memory, say): the page is loaded again, or the window would stay blank for good with its
+  // terminals running on unseen (session:load gives them back). One that keeps dying is given 10 s between tries.
+  let deaths: number[] = []
+  mainWindow.webContents?.on?.('render-process-gone', (_event, details) => {
+    letGo()
+    if (details?.reason === 'clean-exit') return
+    console.error(`[window] its process ended (${details?.reason}); loading the page again`)
+    const now = Date.now()
+    deaths = [...deaths.filter((t) => now - t < 60_000), now]
+    setTimeout(() => { if (!appQuitting && !win.isDestroyed?.()) loadPage() }, deaths.length > 3 ? 10_000 : 0)
+  })
+  mainWindow.on('closed', () => { mainWindow = null; launchNotice?.closed(); letGo() })
   // Whether anyone can see the window: backgroundThrottling is off (above), so the page's own visibility never
   // changes when the window is minimised or hidden. Lumopolis stops drawing frames while it cannot be seen.
   const sendShown = sendWindowShown
@@ -1788,10 +1805,10 @@ ipcMain.handle('fs:mcp-config-path', () =>
 
 // The one caller that must NOT see the stored terminals: this is the boot restore,
 // and every launch starts with a clean terminal list (workspaces own "which
-// terminals are open"). Everything else in main still reads loadSession() so it can
+// terminals are open"); a page loaded again gets those still running. Everything else in main still reads loadSession() so it can
 // see what the session actually holds.
 ipcMain.handle('session:load', async () => {
-  try { return ok(loadRestoreSession()) }
+  try { return ok(loadRestoreSession((id) => hasTerminal(id))) }
   catch (e: any) { return err(e.message) }
 })
 
@@ -2953,7 +2970,7 @@ ipcMain.handle('memory:metrics', async () => {
       // The STRUCTURAL code graph is a SEPARATE store from the semantic memory graph:
       // indexing a repo mints code symbols + caller->callee edges that never land in `graph`.
       // Surfacing it here is what makes "index a repo -> see connections" actually true.
-      codeGraph: codeGraphStats(ALL_REPOS),
+      codeGraph: await allCodeGraphStats(),
       competence,
       recentActivity,
     })
@@ -3314,6 +3331,7 @@ const voiceClient = createVoiceClient({
   emit: (e) => { mainWindow?.webContents.send('voice:event', e) },
   threads: () => voiceThreads(availableParallelism()),
   startTimeoutMs: 120_000,
+  idleMs: VOICE_IDLE_MS,
 })
 registerVoiceIpc(ipcMain, voiceClient)
 // The on-device answerer (package BRAIN): a utilityProcess running a small language model that phrases answers the map
@@ -3644,6 +3662,7 @@ ipcMain.handle('brain:import', async () => {
     if (result.canceled || !result.filePaths?.[0]) return ok({ canceled: true })
     const buf = readFileSync(result.filePaths[0])
     const ud = app.getPath('userData')
+    await flushCodeGraphSaves() // the reload below reads the graphs from disk
     const res = await mergeBrainArchive(ud, buf, realBrainFs())
     if (!res.ok) return err(res.error || 'Import failed')
     dropAskPrimers()
@@ -6754,6 +6773,13 @@ async function semanticPoolOptions(
       linkedHostWaited = true
       shutdownStep('linked job history')
       waits.push(linkedHostGoing)
+    }
+    // Edits the watcher took in within the last minute (CODE_SAVE_MS), bounded with the rest by QUIT_HELD_BOUND_MS.
+    // Null the second time round: the watchers stopped in before-quit, so no new edit waits.
+    const graphSaves = flushCodeGraphSaves()
+    if (graphSaves) {
+      shutdownStep('code graph saves')
+      waits.push(graphSaves)
     }
     if (waits.length > 0) {
       event.preventDefault()

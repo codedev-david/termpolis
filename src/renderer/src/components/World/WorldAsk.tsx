@@ -189,8 +189,7 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   useEffect(() => {
     if (convo.phase === 'thinking' && (mic.status === 'idle' || mic.status === 'error')) convo.heard(null, mic.status === 'error')
   }, [convo.phase, mic.status]) // eslint-disable-line react-hooks/exhaustive-deps
-  // Hidden, minimised or locked, or another project: the conversation ends and its microphone closes.
-  useEffect(() => window.windowControls?.onShown?.((shown) => { if (!shown) convoRef.current?.stop() }), [])
+  // Another project: the conversation ends and its microphone closes.
   useEffect(() => () => convoRef.current?.stop(), [root])
 
   useEffect(() => {
@@ -224,10 +223,14 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
   // A different project, or the app hidden (minimised, another window on top), stops the speech at once. The
   // hush moves the reading on before the engine is told, so an end the cancel fires cannot start the next piece (T7).
   useEffect(() => () => hushRef.current(), [root])
+  // Main says when the window is minimised, hidden, locked or asleep: the page is never throttled, so it stays "visible".
+  const awayRef = useRef(false)
   useEffect(() => {
-    const away = (): void => { if (document.visibilityState === 'hidden') { hushRef.current(); convoRef.current?.stop() } }
+    const leave = (): void => { hushRef.current(); convoRef.current?.stop(); dropMicRef.current() }
+    const away = (): void => { if (document.visibilityState === 'hidden') leave() }
     document.addEventListener('visibilitychange', away)
-    return () => document.removeEventListener('visibilitychange', away)
+    const offShown = window.windowControls?.onShown?.((shown) => { awayRef.current = !shown; if (!shown) leave() })
+    return () => { document.removeEventListener('visibilitychange', away); offShown?.() }
   }, [])
   useEffect(() => { if (hidden) { hushRef.current(); convoRef.current?.stop(); dropMicRef.current() } }, [hidden])
   const hiddenRef = useRef(hidden)
@@ -239,7 +242,7 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
     if (convoRef.current !== null && convoRef.current.now() !== 'idle') return
     // An answer that lands while the app is hidden is shown, never read: hidden stops speech, so it starts none either,
     // and coming back does not read it late (T7).
-    if (document.visibilityState === 'hidden' || hiddenRef.current) return
+    if (document.visibilityState === 'hidden' || awayRef.current || hiddenRef.current) return
     const synth = window.speechSynthesis
     const nv = naturalVoice()
     // The natural voice (on this computer, bundled) reads when it is ready; the system voice reads when it is not, and
@@ -317,7 +320,10 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
     hush()
     dropMic()
     // The selection already goes to the agent with a typed question (useWorldAsk), so "What is this?" needs nothing more here.
-    if (ask(q)) setText('')
+    if (!ask(q)) return
+    setText('')
+    // Put away while nobody used it: it starts again while the answer is made.
+    if (speak) void naturalVoice().prepare()
   }
 
   // What a screen reader hears: each sentence once, as it is revealed, without markers or markdown (U10).

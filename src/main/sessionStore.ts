@@ -127,9 +127,13 @@ function parseSession(raw: string): SessionData {
  * terminals for a project is a workspace's job, and a workspace is restored
  * explicitly by the user — never silently at boot. So every launch starts with an
  * empty terminal list while settings and saved workspaces survive intact.
+ *
+ * `stillRunning`: a page loaded again in the same run (its process died, or "Reload app") gets back the terminals this
+ * app still runs, which nothing else would show again. At launch there are none.
  */
-export function loadRestoreSession(): SessionData {
-  return { ...loadSession(), terminals: [] }
+export function loadRestoreSession(stillRunning: (id: string) => boolean = () => false): SessionData {
+  const session = loadSession()
+  return { ...session, terminals: session.terminals.filter((t) => stillRunning(t.id)) }
 }
 
 export function saveSession(data: SessionData): void {

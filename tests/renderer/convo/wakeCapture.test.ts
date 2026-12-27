@@ -82,6 +82,22 @@ describe('wake capture', () => {
     expect(t.c.node.onaudioprocess).toBeNull()
     t.cap.close()
   })
+  it('a microphone that goes away (unplugged) is let go and told of, once; closing it ourselves is not that', async () => {
+    const lost = vi.fn()
+    const track = { stop: vi.fn(), onended: null as (() => void) | null }
+    const c = fakeContext(16000)
+    const cap = createWakeCapture({ getUserMedia: () => Promise.resolve({ getTracks: () => [track] } as unknown as MediaStream), createContext: () => c.ctx, send: vi.fn(), onLost: lost })
+    await cap.open()
+    track.onended?.()
+    expect(cap.isOpen()).toBe(false)
+    expect(c.closed()).toBe(true)
+    expect(lost).toHaveBeenCalledTimes(1)
+    await cap.open()
+    const ended = track.onended
+    cap.close()
+    ended?.()
+    expect(lost).toHaveBeenCalledTimes(1)
+  })
   it('a refused mic is false and nothing is open', async () => {
     const t = setup(() => Promise.reject(new Error('NotAllowedError')))
     expect(await t.cap.open()).toBe(false)
@@ -102,6 +118,13 @@ describe('wake capture', () => {
     const t = setup(undefined, () => { throw new Error('no audio') })
     expect(await t.cap.open()).toBe(false)
     expect(t.s.stopped()).toBe(2)
+  })
+  it('an audio context that breaks while it is set up is closed too', async () => {
+    const close = vi.fn(() => Promise.reject(new Error('x')))
+    const t = setup(undefined, () => ({ close, createMediaStreamSource: () => { throw new Error('no audio') } }) as unknown as AudioContext)
+    expect(await t.cap.open()).toBe(false)
+    expect(t.s.stopped()).toBe(2)
+    expect(close).toHaveBeenCalledTimes(1)
   })
   it('close() survives a node that is already disconnected', async () => {
     const t = setup()

@@ -116,6 +116,8 @@ export function createBrainClient(deps: BrainClientDeps): BrainClient {
         if (host) drop(host)
       } else if (next === 'ready') failures = 0
       set(next, why)
+      // From here, not only from an answer: a host nobody asks anything would keep its 400 MB until the app quits.
+      if (next === 'ready') armIdle()
       resolve(status())
     }
     void deps.files().then((files) => {

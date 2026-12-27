@@ -9,7 +9,7 @@ import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_PROBE_MS, SOFTWA
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import { THEMES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { bldg, boxCanvas, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, makeHost, orb, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
+import { bldg, boxCanvas, DEFAULT_OPTS, district, FakeWebGLRenderer, gpu, makeHost, orb, rendererOf, resizeHost, resources, sceneOf, smallCity, smallText, withHarness, worldOf, type Frames } from './threeHarness'
 import { LADDER_LOCKOUT_DROPS, LADDER_SPAN_MS, LADDER_UP_HOLD_MS, RUNG_FLOOR_PIXELS, SOFTWARE_START_RUNG } from '../../../src/renderer/src/world/engine/qualityGovernor'
 import * as THREE from 'three'
 import { PLATE_FOCUS } from '../../../src/renderer/src/world/engine/themes'
@@ -336,6 +336,47 @@ describe('threeRenderer frames on demand', () => {
     expect(() => h.frames.step()).toThrow('gpu hiccup')
     expect(h.frames.pending()).toBe(1)
     settle(h.frames)
+    r.dispose()
+  })
+
+  // The window minimised, the PC locked or the 2D map on: files go on being saved, and each new world replaced one whose
+  // materials waited for a frame that never came. Hours of it held every one of them.
+  it.each([
+    ['paused', (r: ThreeRenderer) => r.setPaused(true), (r: ThreeRenderer) => r.setPaused(false)],
+    ['with its context lost', (r: ThreeRenderer) => r.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true })), (r: ThreeRenderer) => r.canvas.dispatchEvent(new Event('webglcontextrestored'))],
+  ])('%s, the worlds it replaces unseen are freed as they go; the first frame back frees the rest', (_, stop, go) => {
+    const r = idle()
+    const live = new Set<THREE.Material>()
+    const watched = new Set<THREE.Material>()
+    const watch = (): void => {
+      for (const m of resources(sceneOf()).mats) {
+        if (watched.has(m)) continue
+        watched.add(m)
+        live.add(m)
+        m.addEventListener('dispose', () => live.delete(m))
+      }
+    }
+    watch()
+    const shown = live.size
+    stop(r)
+    const held: number[] = []
+    for (let i = 0; i < 12; i++) {
+      const city = smallCity()
+      if (i % 2) city.buildings[0] = { ...city.buildings[0], heat: 0.9, ring: !city.buildings[0].ring }
+      if (i % 4 === 0) city.buildings[1] = { ...city.buildings[1], look: 'fog' }
+      if (i % 3 === 0) r.restyle(city, smallText(), false)
+      else r.draw(city, smallText(), false)
+      watch()
+      held.push(live.size)
+    }
+    expect(Math.max(...held.slice(6))).toBeLessThanOrEqual(Math.max(...held.slice(0, 6)))
+    expect(Math.max(...held)).toBeLessThan(shown * 2.5)
+    go(r)
+    settle(h.frames)
+    watch()
+    const now = resources(sceneOf()).mats
+    expect([...now].filter((m) => !live.has(m))).toEqual([]) // nothing shown was freed
+    expect(live.size - now.size).toBeLessThan(shown / 2) // only the kept programs' materials (keepers)
     r.dispose()
   })
 
@@ -1400,6 +1441,23 @@ describe('threeRenderer lost WebGL context', () => {
     expect(r.drawnCounts().conduits).toBe(2)
     h.frames.step()
     expect(frames(r)).toBe(n + 1)
+    r.dispose()
+  })
+
+  it('a restore whose world the host draws itself builds none in that task', () => {
+    let drawsIt: boolean | void = true
+    const r = createThreeRenderer(h.host, { ...REDUCED, onContextRestored: () => drawsIt })
+    r.draw(smallCity(), smallText(), false)
+    settle(h.frames)
+    const world = (): unknown => resources(worldOf(sceneOf())).mats.values().next().value
+    const was = world()
+    lose(r.canvas)
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'))
+    expect(world()).toBe(was)
+    drawsIt = undefined
+    lose(r.canvas)
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'))
+    expect(world()).not.toBe(was)
     r.dispose()
   })
 

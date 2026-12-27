@@ -9,6 +9,8 @@ export interface WakeCaptureDeps {
   getUserMedia?: (c: MediaStreamConstraints) => Promise<MediaStream>
   createContext?: (sampleRate: number) => AudioContext
   send: (frame: Int16Array) => void
+  /** The microphone went away by itself (unplugged, taken by the system): it is closed, and nothing is heard any more. */
+  onLost?: () => void
 }
 
 export interface WakeCapture {
@@ -75,8 +77,9 @@ export function createWakeCapture(d: WakeCaptureDeps): WakeCapture {
         return false
       }
       if (gen !== mine) { stream.getTracks().forEach((t) => t.stop()); return false }
+      let ctx: AudioContext | undefined
       try {
-        const ctx = makeCtx(16000)
+        ctx = makeCtx(16000)
         const src = ctx.createMediaStreamSource(stream)
         const node = ctx.createScriptProcessor(2048, 1, 1)
         const cut = createFrameCutter(ctx.sampleRate, d.send)
@@ -90,9 +93,11 @@ export function createWakeCapture(d: WakeCaptureDeps): WakeCapture {
         // A script processor only runs when it is connected on; its own output is as good as silence, so nothing is heard.
         node.connect(ctx.destination)
         live = { stream, ctx, node }
+        stream.getTracks().forEach((t) => { t.onended = () => { if (gen === mine) { close(); d.onLost?.() } } })
         return true
       } catch {
         stream.getTracks().forEach((t) => t.stop())
+        void ctx?.close().catch(() => undefined)
         return false
       }
     },

@@ -274,6 +274,8 @@ const cg = vi.hoisted(() => ({
   codeImpact: vi.fn(() => [{ name: 'a' }, { name: 'b' }]),
   codeSymbols: vi.fn(() => [{ name: 'sym' }]),
   codeGraphStats: vi.fn(() => ({ symbols: 3, edges: 1 })),
+  allCodeGraphStats: vi.fn(async () => ({ symbols: 9, edges: 4 })),
+  flushCodeGraphSaves: vi.fn((): Promise<unknown> | null => null),
   graphKeyForRoot: vi.fn((r: string) => `key:${r}`),
   graphSnapshot: vi.fn((_key: string, _root: string) => ({ files: ['a.ts'] as string[], symbols: [], edges: [] }) as any),
   graphSweeping: vi.fn((_key: string) => false),
@@ -980,8 +982,7 @@ describe('memory:metrics', () => {
 
   it('surfaces the STRUCTURAL code graph across all repos — a separate store from the memory graph', async () => {
     const r = await invoke('memory:metrics')
-    expect(cg.codeGraphStats).toHaveBeenCalledWith('__ALL_REPOS__')
-    expect(r.data.codeGraph).toEqual({ symbols: 3, edges: 1 })
+    expect(r.data.codeGraph).toEqual({ symbols: 9, edges: 4 }) // allCodeGraphStats: every repo, a graph per event-loop turn
     expect(r.data.store).toEqual({ total: 7, byType: {} })
     expect(r.data.ledger).toEqual({ recalls: 1, embedUp: true }) // embedUp is the LIVE embedder probe, added by the handler
     expect(r.data.recentActivity).toEqual([{ day: '2026-07-12', count: 3 }])
@@ -1509,6 +1510,21 @@ describe('brain:import', () => {
     cg.buildCodeGraph.mockClear()
     await rebuild('/imported/proj')
     expect(cg.buildCodeGraph).toHaveBeenCalledWith(expect.objectContaining({ root: '/imported/proj' }), 'key:/imported/proj')
+  })
+
+  it('saves the edits still waiting to be saved before the import reads the graphs again', async () => {
+    mneme.mergeBrainArchive.mockClear()
+    cg.initCodeGraph.mockClear()
+    let saved = (): void => undefined
+    cg.flushCodeGraphSaves.mockReturnValueOnce(new Promise<void>((resolve) => { saved = resolve }))
+    mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/in/brain.zip'] })
+    fsMock.readFileSync.mockReturnValueOnce(Buffer.from('ZIPDATA') as any)
+    const done = invoke('brain:import')
+    await vi.waitFor(() => { expect(cg.flushCodeGraphSaves).toHaveBeenCalled() })
+    expect(mneme.mergeBrainArchive).not.toHaveBeenCalled()
+    saved()
+    expect((await done).success).toBe(true)
+    expect(cg.initCodeGraph).toHaveBeenCalled()
   })
 
   it('reads nothing when the user cancels', async () => {

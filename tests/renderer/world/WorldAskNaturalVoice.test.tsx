@@ -78,6 +78,17 @@ afterEach(() => {
 })
 
 describe('WorldAsk with the natural voice', () => {
+  it('a question asked gets the natural voice going again, unless answers are not read aloud', async () => {
+    const view = await open()
+    const before = nv.prepare.mock.calls.length
+    await ask(view, 'Where is memory?')
+    expect(nv.prepare).toHaveBeenCalledTimes(before + 1)
+    cleanup()
+    settingsGet.mockResolvedValue({ success: true, data: { worldLabelling: true, worldSpeakAnswers: false } })
+    nv.prepare.mockClear()
+    await ask(await open(), 'Where is memory?')
+    expect(nv.prepare).not.toHaveBeenCalled()
+  })
   it('starts the natural voice when "Speak answers" is on, and not when it is off', async () => {
     await open()
     expect(nv.prepare).toHaveBeenCalledTimes(1)

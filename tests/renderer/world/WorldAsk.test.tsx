@@ -1323,6 +1323,37 @@ describe('WorldAsk: speech stops with a different project and when the app is hi
     expect(lastBusy(l.link)).toBe(false)
   })
 
+  it('minimised, hidden or locked stops the speech and the microphone, and an answer that lands then is not read', async () => {
+    const told = new Set<(v: boolean) => void>()
+    const shown = (v: boolean): void => told.forEach((cb) => cb(v))
+    const w = window as unknown as { windowControls?: unknown }
+    w.windowControls = { onShown: (cb: (v: boolean) => void) => { told.add(cb); return () => told.delete(cb) } }
+    try {
+      vm.cancel = vi.fn()
+      const { l } = await speaking()
+      act(() => shown(true))
+      expect(speech.cancel).not.toHaveBeenCalled()
+      let land!: () => void
+      ask.mockImplementation((req: AskRequest) => new Promise((r) => { land = () => r(okRes(req.askId, long, { cited: {} })) }))
+      act(() => shown(false))
+      expect(speech.cancel).toHaveBeenCalled()
+      expect(vm.cancel).toHaveBeenCalled()
+      expect(lastBusy(l.link)).toBe(false)
+      const read = speech.speak.mock.calls.length
+      act(() => shown(true))
+      fireEvent.change(input(), { target: { value: 'q2' } })
+      fireEvent.keyDown(input(), { key: 'Enter' })
+      await settle()
+      act(() => shown(false))
+      await act(async () => { land() })
+      await settle()
+      expect(speech.speak).toHaveBeenCalledTimes(read)
+      act(() => shown(true))
+      await settle()
+      expect(speech.speak).toHaveBeenCalledTimes(read)
+    } finally { delete w.windowControls }
+  })
+
   it('once unmounted, the app going hidden reaches nothing', async () => {
     const { view } = await speaking()
     view.unmount()

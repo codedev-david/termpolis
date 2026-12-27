@@ -107,8 +107,11 @@ export interface RendererOptions {
   bottomReserve?: number
   /** The WebGL context was lost (a GPU reset, a driver restart): nothing is drawn until it comes back. */
   onContextLost?: () => void
-  /** The lost context came back: the last world drawn has been built again on it. */
-  onContextRestored?: () => void
+  /**
+   * The lost context came back, with nothing on it. True: the host draws the world again itself, and pauses the map till
+   * it does (built in slices: a whole city in this one task held the window for seconds). Else it is built again here.
+   */
+  onContextRestored?: () => boolean | void
   /**
    * The browser still gave a smaller drawing buffer than asked for after the pixel ratio stepped down four times (look
    * spec §5.3): the GPU cannot hold even the smallest one, and frames draw only part of the view, or nothing.
@@ -1105,7 +1108,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     endArrival() // and the world stands arrived: the restore draws it whole
     opts.onContextLost?.()
   }
-  /** The context came back with nothing on it: the last world drawn is built again (as a theme change builds it). */
+  /** The context came back with nothing on it: the last world drawn is built again, by the host or here. */
   const onContextRestored = (): void => {
     lost = false
     pictured = false
@@ -1120,9 +1123,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     shrinkScale = 1
     budgetPixels = null
     fitBuffer()
-    if (lastModel && lastText) draw(lastModel, lastText, allLabels)
+    if (opts.onContextRestored?.() !== true && lastModel && lastText) draw(lastModel, lastText, allLabels)
     wake()
-    opts.onContextRestored?.()
   }
   renderer.domElement.addEventListener('webglcontextlost', onContextLost)
   renderer.domElement.addEventListener('webglcontextrestored', onContextRestored)
@@ -2939,6 +2941,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // The new labels placed and shown now: clearWorld took the last draw's out of the page, and the next frame may be
     // a while (a software frame held for the GPU); a redraw never leaves the view without its names.
     placeLabelsNow()
+    trimRetired()
     wake()
   }
 
@@ -2972,6 +2975,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (!lastRestyled) return true
     if (restyled) applyFocus() // the new opacities, under the focus there is; regroups the batches, which read the new glow and seams
     if (renamed) placeLabelsNow() // as a draw does: the next frame may be a while
+    trimRetired()
     wake()
     return true
   }
@@ -5502,6 +5506,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const retiredMats: THREE.Material[] = []
   function freeRetired(): void {
     for (const m of retiredMats.splice(0)) m.dispose()
+  }
+  /**
+   * While nothing is drawn (paused, or the context lost) no frame comes to free what is let go, and the files saved
+   * meanwhile each replace the world: one material of each program is kept for the frame that will come, the rest freed
+   * now. Hours behind a minimised window otherwise held the materials of every world replaced.
+   */
+  function trimRetired(): void {
+    if (!paused && !lost) return
+    const kept = new Map<string, THREE.Material>()
+    for (const m of retiredMats.splice(0)) {
+      const { vertexShader = '', fragmentShader = '' } = m as THREE.ShaderMaterial // a stage part's own shaders are its program
+      const k = [programOf(m), (m as THREE.MeshBasicMaterial).map ? 'map' : '', vertexShader, fragmentShader].join('|')
+      if (!kept.has(k)) kept.set(k, m)
+      else if (kept.get(k) !== m) m.dispose()
+    }
+    retiredMats.push(...kept.values())
   }
   /**
    * The programs a drawn world can switch to with no new build, never drawn by its first frames: a fog veil's sprite

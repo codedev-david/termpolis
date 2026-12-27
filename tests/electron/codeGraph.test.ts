@@ -6,7 +6,6 @@ import {
   initCodeGraph,
   indexFileContent,
   reindexFile,
-  rebuildEdges,
   buildCodeGraph,
   persistCodeGraph,
   codeSymbols,
@@ -44,7 +43,6 @@ describe('codeGraph store', () => {
   it('indexes symbols and resolves cross-file caller/callee edges', () => {
     indexFileContent(A, aSrc)
     indexFileContent(B, bSrc)
-    rebuildEdges()
     const stats = codeGraphStats()
     expect(stats.files).toBe(2)
     expect(stats.symbols).toBe(3) // alpha, gamma, beta
@@ -57,7 +55,6 @@ describe('codeGraph store', () => {
   it('computes transitive blast radius (impact)', () => {
     indexFileContent(A, aSrc)
     indexFileContent(B, bSrc)
-    rebuildEdges()
     // changing beta impacts alpha (direct) and gamma (via alpha)
     const impacted = codeImpact('beta').map((s) => s.name).sort()
     expect(impacted).toEqual(['alpha', 'gamma'])
@@ -66,7 +63,6 @@ describe('codeGraph store', () => {
   it('prefers a same-file target when a name is ambiguous', () => {
     indexFileContent('x.ts', 'function foo() { return bar() }\nfunction bar() { return 1 }')
     indexFileContent('y.ts', 'function bar() { return 2 }')
-    rebuildEdges()
     const callees = codeCallees('foo')
     expect(callees).toHaveLength(1)
     expect(callees[0].file).toBe('x.ts') // same-file bar, not y.ts's
@@ -75,7 +71,6 @@ describe('codeGraph store', () => {
   it('codeExplore returns source (injected reader) + callers + callees', async () => {
     indexFileContent(A, aSrc)
     indexFileContent(B, bSrc)
-    rebuildEdges()
     const res = (await codeExplore('alpha', (f) => (f === A ? aSrc : bSrc)))!
     expect(res.symbol.name).toBe('alpha')
     expect(res.source).toContain('return beta()')
@@ -85,7 +80,6 @@ describe('codeGraph store', () => {
 
   it('codeExplore falls back to substring match and returns null when nothing matches', async () => {
     indexFileContent(A, aSrc)
-    rebuildEdges()
     expect((await codeExplore('alph', () => aSrc))?.symbol.name).toBe('alpha') // substring
     expect(await codeExplore('nonexistent', () => aSrc)).toBeNull()
     expect(await codeExplore('   ', () => aSrc)).toBeNull()
@@ -94,7 +88,6 @@ describe('codeGraph store', () => {
   it('codeSymbols searches by name substring', () => {
     indexFileContent(A, aSrc)
     indexFileContent(B, bSrc)
-    rebuildEdges()
     expect(codeSymbols('a').map((s) => s.name).sort()).toEqual(['alpha', 'beta', 'gamma'])
     expect(codeSymbols('gam').map((s) => s.name)).toEqual(['gamma'])
     expect(codeSymbols().length).toBe(3) // no query → all
@@ -102,7 +95,6 @@ describe('codeGraph store', () => {
 
   it('re-indexing a changed file prunes its old symbols', async () => {
     indexFileContent(A, aSrc)
-    rebuildEdges()
     expect(codeSymbols('gamma')).toHaveLength(1)
     await reindexFile(A, 'export function alpha() { return 0 }') // gamma removed
     expect(codeSymbols('gamma')).toHaveLength(0)
@@ -131,7 +123,6 @@ describe('codeGraph store', () => {
 
   it('does NOT create call edges to interfaces/types (name-resolution noise fix)', () => {
     indexFileContent('a.ts', 'export interface Foo { x: number }\nexport function bar() { return 1 }\nexport function caller() { bar(); Foo() }')
-    rebuildEdges()
     const callees = codeCallees('caller').map((s) => s.name)
     expect(callees).toContain('bar') // real function call → edge
     expect(callees).not.toContain('Foo') // interface referenced like a call → filtered out
@@ -139,7 +130,6 @@ describe('codeGraph store', () => {
 
   it('handles unknown-name queries and edge limits gracefully', async () => {
     indexFileContent(A, aSrc)
-    rebuildEdges()
     expect(codeCallers('doesNotExist')).toEqual([])
     expect(codeCallees('doesNotExist')).toEqual([])
     expect(codeImpact('doesNotExist')).toEqual([])
@@ -148,7 +138,6 @@ describe('codeGraph store', () => {
 
   it('codeExplore without an injected reader reads from disk (empty source when the file is gone)', async () => {
     indexFileContent('/nowhere/gone.ts', 'export function ghost() { return 1 }')
-    rebuildEdges()
     const res = await codeExplore('ghost') // no reader: the file's project is not known (and it is gone) → caught
     expect(res?.symbol.name).toBe('ghost')
     expect(res?.source).toBe('') // source unavailable, structure still returned
@@ -225,7 +214,6 @@ describe('reindexPaths (incremental file-watch fast path)', () => {
   it('re-indexes only the changed file and rebuilds cross-file edges (others untouched)', async () => {
     indexFileContent(A, aSrc) // alpha, gamma
     indexFileContent(B, bSrc) // beta
-    rebuildEdges()
     expect(codeCallees('alpha').map((s) => s.name)).toContain('beta')
 
     // B changes on disk: beta now calls a new helper. A is NOT in the change set.
@@ -242,7 +230,6 @@ describe('reindexPaths (incremental file-watch fast path)', () => {
   it("drops a deleted file's symbols and edges (readFile throws)", async () => {
     indexFileContent(A, aSrc)
     indexFileContent(B, bSrc)
-    rebuildEdges()
     expect(codeCallers('beta').map((s) => s.name)).toContain('alpha')
 
     const n = await reindexPaths([B], async () => { throw new Error('ENOENT') }) // B deleted
@@ -255,7 +242,6 @@ describe('reindexPaths (incremental file-watch fast path)', () => {
 
   it('prunes but does not index a non-indexable path in the change set', async () => {
     indexFileContent(A, aSrc)
-    rebuildEdges()
     const n = await reindexPaths(['/repo/.env'], async () => 'SECRET=aaaaaaaaaaaaaaaa')
     expect(n).toBe(0) // .env is on the secret denylist → skipped before it's read
     expect(codeSymbols('alpha')).toHaveLength(1) // unrelated symbols intact

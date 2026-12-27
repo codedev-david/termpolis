@@ -22,7 +22,7 @@
  * Nothing leaves the machine: transcription is answered here, the agent is e2e/mocks/mock-claude.cjs, and system dialogs are answered.
  * With the answer model downloaded (scripts/download-brain-model.sh) answers come from it; else a placeholder stands in for the file.
  */
-import { test, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
+import { test, expect, type CDPSession, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { spawn, type ChildProcess } from 'child_process'
 import fs from 'fs'
 import os from 'os'
@@ -691,6 +691,59 @@ const part = (name: string, run: () => Promise<void>): Promise<void> => test.ste
   }
 })
 
+/** When the window was out of view on purpose. */
+const away: Array<{ from: number; to: number }> = []
+
+/** How long the window, its drawing and main ever stood still, and during what; and that nothing crashed. */
+async function verdict(): Promise<void> {
+  crashes.push(...await sure(() => app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone)))
+  problems.push(...crashes)
+  const main = await sure(() => app.evaluate(() => {
+    const s = (globalThis as unknown as { __still: Sampler }).__still
+    return { ...s, gaps: [...s.gaps, { at: Date.now(), ms: Date.now() - s.last }] }
+  }))
+  const win = await page.evaluate(read)
+  // Out of view nothing is drawn, and need not be: such a gap counts from when the window was back.
+  win.frames = win.frames.map((g) => ({ ...g, ms: Math.max(0, Math.min(g.ms, ...away.filter((w) => w.from < g.at && w.to > g.at - g.ms).map((w) => g.at - w.to))) }))
+  const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
+  console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ')}`), `[everything] ${win.draws} frames drawn`].join('\n'))
+  console.log(mainLog().filter((l) => /cleaned up after/.test(l) || Number(/skipped \d+ ([\d.]+) MB/.exec(l)?.[1] ?? 0) > 20).map((l) => `[everything] ${l}`).join('\n') || '[everything] no large conversation was read')
+  if (process.platform === 'win32') {
+    const logs = fs.readdirSync(userDataDir).filter((f) => f.startsWith('app.log')).map((f) => fs.readFileSync(path.join(userDataDir, f), 'utf8'))
+    const kept = logs.join('\n').split('\n').filter((l) => l.includes('[memory] '))
+    console.log(kept.map((l) => `[everything] ${l}`).join('\n'))
+    expect(kept.join('\n'), 'Windows was asked to leave the app in memory').toMatch(/Windows keeps \d+ MB/)
+  }
+  const pick = memory.filter((_, i) => i % Math.ceil(memory.length / 15) === 0 || i === memory.length - 1)
+  console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
+  await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
+  expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
+  const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= MAX_GAP_MS)
+  problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
+}
+
+const freeMB = (): number => Math.round(os.freemem() / 1_048_576)
+/** Random actions while the computer's memory fills up, and for BUSY_MS once it is full; then it is given back. */
+async function withMemoryFull(name: string, everyMs: number): Promise<void> {
+  const before = freeMB()
+  const from = Date.now()
+  let filledAt = 0
+  const filler = spawn(process.execPath, ['-e', `(${fill.toString()})(${LEFT_FREE}, ${everyMs})`], { stdio: ['ignore', 'pipe', 'inherit'] })
+  busy.push(filler)
+  filler.stdout.once('data', (said) => { filledAt = Date.now(); console.log(`[everything] ${name}: ${String(said).trim()}`) })
+  const some: Done[] = []
+  while (!filledAt && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
+  expect(filledAt, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
+  const atFull = freeMB()
+  const after = await atRandom(BUSY_MS)
+  some.push(...after)
+  console.log(`[everything] ${name}: ${before} MB free before, ${atFull} when full (after ${filledAt - from} ms), ${freeMB()} at the end; ${some.length} actions, ${failed(some).length} ran out of time`)
+  for (const d of some) d.name = `${name}, ${d.name}`
+  expect(after.some((d) => !d.error), `${name}: the app still does what it is asked`).toBe(true)
+  filler.kill()
+  await expect.poll(() => filler.signalCode ?? filler.exitCode, { message: 'the memory is given back', timeout: 60_000 }).not.toBeNull()
+}
+
 // One test on purpose: after a failed test Playwright starts the app again, and the verdict must be about the app all of this was done in.
 test.describe.configure({ retries: 0 })
 test('Everything at once, and nothing freezes', async () => {
@@ -772,27 +825,7 @@ test('Everything at once, and nothing freezes', async () => {
   })
 
   await part('6. actions at random while the memory fills up, little by little and then at once', async () => {
-    const free = () => Math.round(os.freemem() / 1_048_576)
-    for (const everyMs of [FILL_EVERY_MS, 0]) {
-      const name = everyMs ? 'memory filling slowly' : 'memory filled at once'
-      const before = free()
-      const from = Date.now()
-      let filledAt = 0
-      const filler = spawn(process.execPath, ['-e', `(${fill.toString()})(${LEFT_FREE}, ${everyMs})`], { stdio: ['ignore', 'pipe', 'inherit'] })
-      busy.push(filler)
-      filler.stdout.once('data', (said) => { filledAt = Date.now(); console.log(`[everything] ${name}: ${String(said).trim()}`) })
-      const some: Done[] = []
-      while (!filledAt && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
-      expect(filledAt, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
-      const atFull = free()
-      const after = await atRandom(BUSY_MS)
-      some.push(...after)
-      console.log(`[everything] ${name}: ${before} MB free before, ${atFull} when full (after ${filledAt - from} ms), ${free()} at the end; ${some.length} actions, ${failed(some).length} ran out of time`)
-      for (const d of some) d.name = `${name}, ${d.name}`
-      expect(after.some((d) => !d.error), `${name}: the app still does what it is asked`).toBe(true)
-      filler.kill()
-      await expect.poll(() => filler.signalCode ?? filler.exitCode, { message: 'the memory is given back', timeout: 60_000 }).not.toBeNull()
-    }
+    for (const everyMs of [FILL_EVERY_MS, 0]) await withMemoryFull(everyMs ? 'memory filling slowly' : 'memory filled at once', everyMs)
   })
   for (const c of busy.splice(0)) c.kill()
 
@@ -808,30 +841,7 @@ test('Everything at once, and nothing freezes', async () => {
     await expect.poll(() => page.workers().map((w) => w.url()).filter((u) => /hand|tracker/i.test(u)), { timeout: 20_000 }).toEqual([])
   })
 
-  await part('8. nothing froze or crashed', async () => {
-    crashes.push(...await sure(() => app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone)))
-    problems.push(...crashes)
-    const main = await sure(() => app.evaluate(() => {
-      const s = (globalThis as unknown as { __still: Sampler }).__still
-      return { ...s, gaps: [...s.gaps, { at: Date.now(), ms: Date.now() - s.last }] }
-    }))
-    const win = await page.evaluate(read)
-    const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}`)
-    console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ')}`), `[everything] ${win.draws} frames drawn`].join('\n'))
-    console.log(mainLog().filter((l) => /cleaned up after/.test(l) || Number(/skipped \d+ ([\d.]+) MB/.exec(l)?.[1] ?? 0) > 20).map((l) => `[everything] ${l}`).join('\n') || '[everything] no large conversation was read')
-    if (process.platform === 'win32') {
-      const logs = fs.readdirSync(userDataDir).filter((f) => f.startsWith('app.log')).map((f) => fs.readFileSync(path.join(userDataDir, f), 'utf8'))
-      const kept = logs.join('\n').split('\n').filter((l) => l.includes('[memory] '))
-      console.log(kept.map((l) => `[everything] ${l}`).join('\n'))
-      expect(kept.join('\n'), 'Windows was asked to leave the app in memory').toMatch(/Windows keeps \d+ MB/)
-    }
-    const pick = memory.filter((_, i) => i % Math.ceil(memory.length / 15) === 0 || i === memory.length - 1)
-    console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
-    await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
-    expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
-    const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= MAX_GAP_MS)
-    problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}`))
-  })
+  await part('8. nothing froze or crashed', verdict)
 
   expect(problems).toEqual([])
 })
@@ -848,6 +858,39 @@ interface Held { window: number; main: number; nodes: number; listeners: number 
 const MAX_A_ROUND: Held = { window: 1.5, main: 1, nodes: 150, listeners: 8 }
 const KINDS = Object.keys(MAX_A_ROUND) as Array<keyof Held>
 
+let cdp: CDPSession | undefined
+async function held(): Promise<Held> {
+  if (!cdp) {
+    cdp = await page.context().newCDPSession(page)
+    await cdp.send('Performance.enable')
+  }
+  // Twice: what a first collection lets go of by a finalizer goes in the second.
+  for (let i = 0; i < 2; i++) await cdp.send('HeapProfiler.collectGarbage')
+  const { metrics } = await cdp.send('Performance.getMetrics')
+  const of = (name: string) => metrics.find((m) => m.name === name)!.value
+  const main = await sure(() => app.evaluate(() => {
+    const load = (process as unknown as { getBuiltinModule(id: string): unknown }).getBuiltinModule
+    ;(load('node:v8') as typeof import('v8')).setFlagsFromString('--expose-gc')
+    const gc = (load('node:vm') as typeof import('vm')).runInNewContext('gc') as () => void
+    gc()
+    gc()
+    const m = process.memoryUsage()
+    return m.heapUsed + m.external
+  }))
+  return { window: of('JSHeapUsedSize') / 1_048_576, main: main / 1_048_576, nodes: of('Nodes'), listeners: of('JSEventListeners') }
+}
+const text = (h: Held): string => KINDS.map((k) => `${k} ${h[k].toFixed(k === 'nodes' || k === 'listeners' ? 0 : 1)}`).join(', ')
+
+/** What a round adds to each kind: the median step, so one round that caught something under way does not count. */
+const perRound = (levels: Held[]): Held => Object.fromEntries(KINDS.map((k) => {
+  const steps = levels.slice(1).map((h, i) => h[k] - levels[i][k]).sort((a, b) => a - b)
+  return [k, (steps[Math.floor((steps.length - 1) / 2)] + steps[Math.ceil((steps.length - 1) / 2)]) / 2]
+})) as unknown as Held
+const tooMuch = (levels: Held[]): string[] => {
+  const adds = perRound(levels)
+  return KINDS.filter((k) => adds[k] > MAX_A_ROUND[k]).map((k) => `${k} grows by ${adds[k].toFixed(1)} a round`)
+}
+
 test('Everything at once, again and again, and nothing leaks', async () => {
   test.setTimeout(2_700_000)
   await page.evaluate(() => (window as unknown as { termpolis: { worldSettingsSet(p: object): Promise<unknown> } }).termpolis.worldSettingsSet({ worldWakeWord: true, handControl: true }))
@@ -856,26 +899,6 @@ test('Everything at once, again and again, and nothing leaks', async () => {
   await expect(canvas()).toBeVisible({ timeout: 120_000 })
   await describedMap()
   await handsOn()
-
-  const cdp = await page.context().newCDPSession(page)
-  await cdp.send('Performance.enable')
-  const held = async (): Promise<Held> => {
-    // Twice: what a first collection lets go of by a finalizer goes in the second.
-    for (let i = 0; i < 2; i++) await cdp.send('HeapProfiler.collectGarbage')
-    const { metrics } = await cdp.send('Performance.getMetrics')
-    const of = (name: string) => metrics.find((m) => m.name === name)!.value
-    const main = await sure(() => app.evaluate(() => {
-      const load = (process as unknown as { getBuiltinModule(id: string): unknown }).getBuiltinModule
-      ;(load('node:v8') as typeof import('v8')).setFlagsFromString('--expose-gc')
-      const gc = (load('node:vm') as typeof import('vm')).runInNewContext('gc') as () => void
-      gc()
-      gc()
-      const m = process.memoryUsage()
-      return m.heapUsed + m.external
-    }))
-    return { window: of('JSHeapUsedSize') / 1_048_576, main: main / 1_048_576, nodes: of('Nodes'), listeners: of('JSEventListeners') }
-  }
-  const text = (h: Held): string => KINDS.map((k) => `${k} ${h[k].toFixed(k === 'nodes' || k === 'listeners' ? 0 : 1)}`).join(', ')
 
   const rounds: Held[] = []
   /** What each action added over the judged rounds. */
@@ -903,11 +926,264 @@ test('Everything at once, again and again, and nothing leaks', async () => {
     console.log(`[leak] ${k} grew most in: ${most.join(', ')}`)
   }
   await test.info().attach('leak.json', { body: JSON.stringify({ rounds, by, memory }, null, 1), contentType: 'application/json' })
-  // The median step, so one round that caught something under way does not count.
-  const grew = KINDS.map((k) => {
-    const steps = last.slice(1).map((h, i) => h[k] - last[i][k]).sort((a, b) => a - b)
-    return { k, a: (steps[Math.floor((steps.length - 1) / 2)] + steps[Math.ceil((steps.length - 1) / 2)]) / 2 }
+  console.log(`[leak] a round adds: ${text(perRound(last))}`)
+  expect(tooMuch(last)).toEqual([])
+})
+
+// ---- Taken away and given back ----
+
+interface Media { streams: MediaStream[]; unplugged: boolean }
+/** Runs in the page: keeps hold of every camera and microphone it opens, and can have them unplugged. */
+const watchMedia = (): void => {
+  const md = navigator.mediaDevices
+  const real = md.getUserMedia.bind(md)
+  const m: Media = ((globalThis as unknown as { __media: Media }).__media = { streams: [], unplugged: false })
+  md.getUserMedia = async (c) => {
+    if (m.unplugged) throw new DOMException('Requested device not found', 'NotFoundError')
+    const s = await real(c)
+    m.streams.push(s)
+    return s
+  }
+}
+/** The cameras ("video") and microphones ("audio") that are open. */
+const open = (): Promise<string[]> => page.evaluate(() => (globalThis as unknown as { __media: Media }).__media.streams
+  .flatMap((s) => s.getTracks()).filter((t) => t.readyState === 'live').map((t) => t.kind))
+const listens = () => byId('wake-light').or(byId('convo-state')).first()
+
+/** Each way out of view and back; the window's own, and what the system says when the screen locks or the computer sleeps. */
+const AWAY = ['minimised', 'hidden', 'locked', 'asleep'] as const
+const goAway = (how: (typeof AWAY)[number], back: boolean): Promise<boolean> => sure(() => app.evaluate(({ BrowserWindow, powerMonitor }, x) => {
+  const w = BrowserWindow.getAllWindows()[0]
+  if (x.how === 'minimised') { if (x.back) w.restore(); else w.minimize() }
+  if (x.how === 'hidden') { if (x.back) w.show(); else w.hide() }
+  if (x.how === 'locked') powerMonitor.emit(x.back ? 'unlock-screen' : 'lock-screen')
+  if (x.how === 'asleep') powerMonitor.emit(x.back ? 'resume' : 'suspend')
+  return new Promise<boolean>((r) => setTimeout(() => r(x.how === 'minimised' ? w.isMinimized() : true), 1_500))
+}, { how, back }))
+
+/** The map is there and draws: turned with the mouse, new frames of it come. In 2D, that it is there. */
+async function mapAnswers(): Promise<void> {
+  const map = canvas().or(byId('world-fallback')).first()
+  await expect(map).toBeVisible({ timeout: 90_000 })
+  if (await byId('world-fallback').count() > 0) return
+  const frames = () => page.evaluate(() => (window as unknown as { __termpolis_world?: { drawn(): { frames: number } } }).__termpolis_world?.drawn().frames ?? 0)
+  const before = await frames()
+  await expect.poll(async () => { await ACTIONS['map: turn it with the mouse'](); return frames() }, { message: 'the map draws', timeout: 60_000 }).not.toBe(before)
+}
+
+const processes = (): Promise<Array<{ pid: number; name: string }>> => sure(() => app.evaluate(({ app: a }) => a.getAppMetrics().map((m) => ({ pid: m.pid, name: m.name ?? m.serviceName ?? m.type }))))
+const terminalIds = (): Promise<string[]> => page.evaluate(() => ((window as unknown as { __termpolis_test_state(): { terminals: Array<{ id: string }> } }).__termpolis_test_state().terminals).map((t) => t.id))
+const typeInto = (id: string, line: string): Promise<void> => page.evaluate(([i, l]) => (window as unknown as { termpolis: { writeToTerminal(id: string, data: string): void } }).termpolis.writeToTerminal(i, `${l}\r`), [id, line])
+
+const AWAY_ROUNDS = 4
+const SWITCH_ROUNDS = 5
+const FLOOD_MS = 45_000
+
+/**
+ * What a day does to the app that no action does: the window out of view, the screen locked, the computer asleep; the camera
+ * and the microphone unplugged; each of the app's own processes killed, the graphics' too, and at last the window's; three
+ * terminals flooded at once; two projects by turns; the memory full, and what comes after. Hands and voice stay on.
+ */
+test('Everything taken away and given back, and nothing breaks', async () => {
+  test.setTimeout(2_700_000)
+  const second = makeRepo('second', bigFiles(4))
+  await page.evaluate(watchMedia)
+  await page.evaluate(() => (window as unknown as { termpolis: { worldSettingsSet(p: object): Promise<unknown> } }).termpolis.worldSettingsSet({ worldWakeWord: true, handControl: true }))
+  await createTerminal(page, 'First', project)
+  await home()
+  await expect(canvas()).toBeVisible({ timeout: 120_000 })
+  buildingIds = await describedMap()
+  await expect(listens()).toBeVisible({ timeout: 60_000 })
+  await handsOn()
+  console.log(`[breaks] hand control: ${await byId('world-hand-state').or(byId('world-hand-error')).first().innerText()}; open: ${await open()}`)
+
+  await part('A. out of view and back: the camera and microphone close, and all of it comes back', async () => {
+    const levels: Held[] = []
+    for (let round = 1; round <= AWAY_ROUNDS; round++) {
+      for (const how of AWAY) {
+        const from = Date.now()
+        if (!(await goAway(how, false))) { console.log(`[breaks] the window cannot be ${how} here`); await goAway(how, true); continue }
+        await expect.poll(open, { message: `${how}: the camera and the microphone are closed`, timeout: 10_000 }).toEqual([])
+        // Agents go on working meanwhile.
+        for (let i = 0; i < 10; i++) {
+          fs.appendFileSync(path.join(project, 'src', 'billing', `m${i}.ts`), `export const at${from}n${i} = ${i}\n`)
+          await page.waitForTimeout(500)
+        }
+        expect(await open(), `${how}: they stay closed`).toEqual([])
+        await goAway(how, true)
+        away.push({ from, to: Date.now() })
+        await expect(byId('world-hand'), `${how}: hand control is off, not on without a camera`).toHaveAttribute('aria-checked', 'false')
+        await expect(listens(), `${how}: "Hey Lumo" listens again`).toBeVisible({ timeout: 30_000 })
+        await handsOn()
+        await mapAnswers()
+        done.push({ name: `${how} and back`, from, to: Date.now() })
+      }
+      await hush()
+      levels.push(await held())
+      console.log(`[breaks] after ${round} times away in every way: ${text(levels[levels.length - 1])}`)
+    }
+    expect(tooMuch(levels), 'going away and coming back').toEqual([])
   })
-  console.log(`[leak] a round adds: ${grew.map(({ k, a }) => `${k} ${a.toFixed(1)}`).join(', ')}`)
-  expect(grew.filter(({ k, a }) => a > MAX_A_ROUND[k]).map(({ k, a }) => `${k} grows by ${a.toFixed(1)} a round`)).toEqual([])
+
+  await part('D. the camera and the microphone unplugged, and plugged in again', async () => {
+    const from = Date.now()
+    await handsOn()
+    await page.evaluate(() => {
+      const m = (globalThis as unknown as { __media: Media }).__media
+      m.unplugged = true
+      for (const t of m.streams.flatMap((s) => s.getTracks())) if (t.readyState === 'live') { t.stop(); t.dispatchEvent(new Event('ended')) }
+    })
+    await expect(byId('world-hand-error'), 'hand control says so').toBeVisible({ timeout: 60_000 })
+    await mapAnswers()
+    await page.evaluate(() => {
+      (globalThis as unknown as { __media: Media }).__media.unplugged = false
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'))
+    })
+    await expect.poll(open, { message: 'the microphone is open again', timeout: 30_000 }).toContain('audio')
+    await expect(listens()).toBeVisible({ timeout: 30_000 })
+    await byId('world-hand').click()
+    await expect(byId('world-hand-state')).toBeVisible({ timeout: 140_000 })
+    done.push({ name: 'unplugged and back', from, to: Date.now() })
+  })
+
+  await part('C. each of the app\'s own processes killed: the app goes on, and they come back', async () => {
+    await act('voice: ask in writing')
+    // A terminal's shell ends with its process, and a scan's process ends by itself.
+    const victims = (await processes()).filter((p) => p.name.startsWith('termpolis-') && !/-proc|-pty|-remote/.test(p.name))
+    console.log(`[breaks] to be killed: ${victims.map((p) => p.name).join(', ')}`)
+    expect(victims.length).toBeGreaterThan(2)
+    for (const { name } of victims) {
+      const now = (await processes()).find((p) => p.name === name)
+      if (!now) { console.log(`[breaks] ${name} was already gone`); continue }
+      process.kill(now.pid)
+      const first = done.length
+      for (const what of ['map: choose buildings', 'voice: ask in writing', 'map: lay it out again', 'panel: memory']) await act(what)
+      problems.push(...failed(done.slice(first)).map((f) => `after ${name} was killed, ${f}`))
+      for (const d of done.slice(first)) d.name = `${name} killed, ${d.name}`
+    }
+    await expect.poll(async () => {
+      const there = new Set((await processes()).map((p) => p.name))
+      return victims.map((v) => v.name).filter((n) => !there.has(n))
+    }, { message: 'killed, and never back', timeout: 90_000, intervals: [3_000] }).toEqual([])
+    await handsOn()
+  })
+
+  await part('F. three terminals flooded at once while the map is used', async () => {
+    const flood = path.join(work, 'flood.js')
+    fs.writeFileSync(flood, `const end = Date.now() + ${FLOOD_MS}; let n = 0
+const more = () => { while (Date.now() < end) { if (!process.stdout.write(('line ' + n++ + ' of a long build log ').repeat(3) + '\\n')) return process.stdout.once('drain', more) } console.log('flood over') }
+more()\n`)
+    for (const name of ['Flood 2', 'Flood 3']) await createTerminal(page, name, project)
+    const ids = await terminalIds()
+    for (const id of ids) await typeInto(id, `node "${flood}"`)
+    const names = Object.keys(ACTIONS).filter((n) => n.startsWith('map: ') || n.startsWith('voice: '))
+    const some: Done[] = []
+    for (const end = Date.now() + FLOOD_MS; Date.now() < end;) {
+      const before = done.length
+      await act(names[Math.floor(random() * names.length)])
+      some.push(...done.slice(before))
+    }
+    for (const d of some) d.name = `flooded, ${d.name}`
+    console.log(`[breaks] flooded: ${some.length} actions, ${failed(some).length} ran out of time`)
+    expect(some.some((d) => !d.error), 'the app still does what it is asked').toBe(true)
+    // A shell that never ran it would make this part say nothing.
+    for (const id of ids) {
+      await expect.poll(() => page.evaluate((i) => (window as unknown as { __termpolis_terminal_lines(id: string): string[] }).__termpolis_terminal_lines(i).slice(-40).join('\n'), id),
+        { message: 'every terminal shows the end of its flood', timeout: 60_000 }).toContain('flood over')
+    }
+    for (let i = 0; i < 2; i++) {
+      await palette('Close Terminal')
+      await expect.poll(terminals, { timeout: 20_000 }).toBe(2 - i)
+    }
+  })
+
+  await part('G. two projects by turns', async () => {
+    await home()
+    const [first] = await terminalIds()
+    await createTerminal(page, 'Second', second)
+    const other = (await terminalIds()).find((i) => i !== first)!
+    const levels: Held[] = []
+    for (let round = 1; round <= SWITCH_ROUNDS; round++) {
+      const from = Date.now()
+      for (const [id, root] of [[first, project], [other, second]]) {
+        await page.evaluate((i) => (window as unknown as { __setActiveTerminal(id: string): void }).__setActiveTerminal(i), id)
+        await expect(byId('world-project')).toHaveText(path.basename(root), { timeout: 60_000 })
+        await mapAnswers()
+      }
+      await hush()
+      levels.push(await held())
+      done.push({ name: 'two projects by turns', from, to: Date.now() })
+      console.log(`[breaks] after ${round} times both projects: ${text(levels[levels.length - 1])}`)
+    }
+    // The first round loads what is loaded once.
+    expect(tooMuch(levels.slice(1)), 'switching between two projects').toEqual([])
+    await palette('Close Terminal')
+    await expect.poll(terminals, { timeout: 20_000 }).toBe(1)
+    await expect(byId('world-project')).toHaveText(path.basename(project), { timeout: 60_000 })
+  })
+
+  await part('E. the memory filled at once and freed, and what comes after', async () => {
+    await home()
+    await handsOn()
+    await withMemoryFull('memory filled at once', 0)
+    await handsOn()
+    const after = await atRandom(75_000)
+    for (const d of after) d.name = `memory just freed, ${d.name}`
+    problems.push(...failed(after))
+  })
+  for (const c of busy.splice(0)) c.kill()
+
+  // Last but the window itself: after a second time the map may stay 2D.
+  await part('B. the graphics process killed, twice', async () => {
+    for (const time of ['once', 'twice']) {
+      const from = Date.now()
+      await home()
+      const gpu = (await processes()).find((p) => p.name === 'GPU')
+      expect(gpu, 'there is a graphics process').toBeTruthy()
+      process.kill(gpu!.pid)
+      await page.waitForTimeout(6_000)
+      await mapAnswers()
+      await act('voice: ask in writing')
+      await act('terminal: type')
+      problems.push(...failed(done.slice(-2)).map((f) => `graphics killed ${time}, ${f}`))
+      console.log(`[breaks] graphics killed ${time}: the map is ${await byId('world-fallback').count() > 0 ? '2D' : '3D'}`)
+      done.push({ name: `graphics killed ${time}`, from, to: Date.now() })
+    }
+  })
+
+  await part('nothing froze or crashed', verdict)
+
+  await part('H. the page loaded again, and then its process dead: the terminals are still there, and the map opens', async () => {
+    const before = await terminalIds()
+    expect(before.length).toBeGreaterThan(0)
+    await typeInto(before[0], 'echo said-before-the-reload')
+    await page.waitForTimeout(3_000)
+    // Asked through main: Playwright lets go of a page whose process died, though the app loads it again.
+    const inPage = <T>(js: string): Promise<T | undefined> => app.evaluate(({ BrowserWindow }, code) => {
+      const w = BrowserWindow.getAllWindows()[0].webContents
+      return w.isCrashed() ? undefined : w.executeJavaScript(code).catch(() => undefined)
+    }, js).catch(() => undefined) as Promise<T | undefined>
+    const cameBack = async (how: string): Promise<void> => {
+      await expect.poll(() => inPage<string[]>('(() => { const s = window.__termpolis_test_state?.(); return s?.sessionRestored ? s.terminals.map((t) => t.id) : undefined })()'),
+        { message: `${how}: the terminals are back`, timeout: 60_000 }).toEqual(before)
+      await expect.poll(() => inPage<string>(`(window.__termpolis_terminal_lines?.(${JSON.stringify(before[0])}) ?? []).join('\\n')`),
+        { message: `${how}: with what they said`, timeout: 60_000 }).toContain('said-before-the-reload')
+      const proof = path.join(work, `${how.replace(/\W/g, '-')}.txt`)
+      await inPage(`window.termpolis.writeToTerminal(${JSON.stringify(before[0])}, ${JSON.stringify(`node -e "require('fs').writeFileSync('${proof.replace(/\\/g, '/')}', 'x')"\r`)})`)
+      await expect.poll(() => fs.existsSync(proof), { message: `${how}: and they still run what is typed`, timeout: 60_000 }).toBe(true)
+      await inPage(`document.querySelector('[data-testid="world-view"]') || window.dispatchEvent(new KeyboardEvent('keydown', { key: 'R', code: 'KeyR', ctrlKey: ${process.platform !== 'darwin'}, metaKey: ${process.platform === 'darwin'}, shiftKey: true, bubbles: true }))`)
+      await expect.poll(() => inPage<boolean>(`!!document.querySelector('[data-testid="world-canvas-host"] canvas, [data-testid="world-fallback"]')`),
+        { message: `${how}: the map opens`, timeout: 120_000 }).toBe(true)
+    }
+    await page.reload()
+    await cameBack('loaded again')
+    // The page first: once it is dead there is no Playwright page to take a picture of.
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer() })
+    await cameBack('its process dead')
+    const shot = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toPNG().toString('base64')).catch(() => '')
+    if (shot) await test.info().attach('after its process died.png', { body: Buffer.from(shot, 'base64'), contentType: 'image/png' })
+  })
+  removeDirs([second])
+
+  expect(problems).toEqual([])
 })

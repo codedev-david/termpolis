@@ -10,7 +10,7 @@ import type { RenderPick, ThreeRenderer } from '../../../src/renderer/src/world/
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import type { SceneText } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { WorldDoc } from '../../../src/shared/world/types'
-import { createWorldViewer, forgetWebGL } from '../../../src/renderer/src/world/engine/createWorldViewer'
+import { createWorldViewer, forgetWebGL, type WorldGraphics } from '../../../src/renderer/src/world/engine/createWorldViewer'
 import { building, rich } from './helpers'
 
 const { createThreeRenderer } = vi.hoisted(() => ({ createThreeRenderer: vi.fn() }))
@@ -552,6 +552,70 @@ describe('a newer world is built off the scene too', () => {
 
 // Seen on a Mac with its memory full (2026-12-24): a click on "Labels" built every connection on the map in one task and
 // held the window for 6.6 seconds.
+describe('a map whose graphics come back after a loss is built off the scene too', () => {
+  type Gl = { onContextLost: () => void; onContextRestored: () => boolean | void }
+  const gl = (): Gl => createThreeRenderer.mock.calls[0][1] as Gl
+  const lossOf = (viewer: ReturnType<typeof createWorldViewer>): WorldGraphics[] => {
+    const seen: WorldGraphics[] = []
+    viewer.on('graphics', (g) => { seen.push(g) })
+    gl().onContextLost()
+    return seen
+  }
+
+  it('it stays put away, no frame drawn, until the build is ready; then it is drawn once and said back', () => {
+    const { viewer, r, open } = setup(before())
+    const seen = lossOf(viewer)
+    r.draw.mockClear()
+    r.setPaused.mockClear()
+    expect(gl().onContextRestored(), 'the renderer is told the world is drawn for it').toBe(true)
+    expect(r.draw).not.toHaveBeenCalled()
+    expect(r.prepare).toHaveBeenCalledTimes(1)
+    expect(r.setPaused).toHaveBeenLastCalledWith(true)
+    expect(seen).toEqual(['lost'])
+    expect(viewer.loading?.()).toBe(true)
+    open()
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(r.setPaused).toHaveBeenLastCalledWith(false)
+    expect(seen).toEqual(['lost', 'restored'])
+  })
+
+  it('a host that pauses and starts it meanwhile starts no frame before the world is there; paused, it stays so', () => {
+    const { viewer, r, open } = setup(before())
+    lossOf(viewer)
+    gl().onContextRestored()
+    viewer.setPaused(true)
+    viewer.setPaused(false)
+    expect(r.setPaused).toHaveBeenLastCalledWith(true)
+    viewer.setPaused(true)
+    open()
+    expect(r.setPaused).toHaveBeenLastCalledWith(true)
+  })
+
+  it('with another project opening, that one is built on the new context and drawn', () => {
+    const { viewer, r, open } = setup(before())
+    const other = { ...before(), projectKey: 'other' }
+    viewer.load(other)
+    const seen = lossOf(viewer)
+    r.draw.mockClear()
+    expect(gl().onContextRestored()).toBe(true)
+    open()
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    expect(seen).toEqual(['lost', 'restored'])
+    expect(viewer.loading?.()).toBe(false)
+  })
+
+  it('one the 3D map cannot draw is shown on the 2D map', () => {
+    const { host, viewer, r, open } = setup(before())
+    const seen = lossOf(viewer)
+    gl().onContextRestored()
+    r.draw.mockImplementation(() => { throw new Error('gone again') })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    open()
+    expect(seen).toEqual(['lost', 'flat'])
+    expect(host.querySelector('section.world-fallback')).not.toBeNull()
+  })
+})
+
 describe('a switch or a theme that needs the map drawn anew is built off the scene too', () => {
   const asked = (r: ReturnType<typeof fakeRenderer>['r'], i = -1) => (r.prepare.mock.calls.filter((c) => c[0] !== null).at(i) as [NonNullable<Next>])[0]
 

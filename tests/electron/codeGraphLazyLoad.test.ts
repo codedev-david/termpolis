@@ -58,10 +58,12 @@ afterEach(() => {
 })
 
 describe('code graph load after the first paint', () => {
-  it('initCodeGraph only lists the persisted graphs; the first use reads them all before answering', async () => {
+  it('initCodeGraph only lists the persisted graphs; the first use of a project reads that one alone before answering', async () => {
     initCodeGraph(dir, LAUNCH)
     expect(codeGraphFilesPending()).toBe(2)
     codeGraphStats(a.key)
+    expect(codeGraphFilesPending()).toBe(1) // the other is left for the background load: reading all of them is one long block
+    await loadCodeGraphInBackground()
     expect(codeGraphFilesPending()).toBe(0)
     await codeGraphReady()
     expect(codeGraphStats(a.key).symbols).toBe(2)
@@ -93,6 +95,41 @@ describe('code graph load after the first paint', () => {
     expect(codeGraphFilesPending()).toBe(0)
     await codeGraphReady()
     expect(codeGraphStats(ALL_REPOS)).toEqual({ files: 2, symbols: 4, edges: 2 })
+  })
+
+  /** `a`'s saved graph with 12,000 more symbols: taking in a big graph's records took half a second in one go. */
+  function manySymbols(): void {
+    const file = path.join(dir, `code-graph-${a.key}.json`)
+    const graph = JSON.parse(fs.readFileSync(file, 'utf8')) as { symbols: Array<{ id: string; name: string; startLine: number }> }
+    const [first] = graph.symbols
+    for (let i = 10; i < 12_010; i++) graph.symbols.push({ ...first, id: `${a.file}#n${i}@${i}`, name: `n${i}`, startLine: i, endLine: i } as typeof first)
+    fs.writeFileSync(file, JSON.stringify(graph))
+  }
+
+  it('the background load takes in a big graph a slice at a time, the event loop running between them', async () => {
+    manySymbols()
+    fs.rmSync(path.join(dir, `code-graph-${b.key}.json`))
+    initCodeGraph(dir, LAUNCH)
+    let turns = 0
+    const count = (): void => { if (codeGraphFilesPending() === 1) { turns++; setImmediate(count) } }
+    setImmediate(count)
+    await loadCodeGraphInBackground()
+    expect(turns).toBeGreaterThan(4)
+    await codeGraphReady()
+    expect(codeGraphStats(a.key).symbols).toBe(12_002)
+  })
+
+  it('a use of a graph half taken in reads it whole, and it is not doubled', async () => {
+    manySymbols()
+    initCodeGraph(dir, LAUNCH)
+    const loading = loadCodeGraphInBackground()
+    for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve))
+    codeGraphStats(ALL_REPOS)
+    expect(codeGraphFilesPending()).toBe(0)
+    await loading
+    await codeGraphReady()
+    expect(codeGraphStats(ALL_REPOS).symbols).toBe(12_004)
+    expect(codeSymbols('n500', 10_000, a.key).filter((s) => s.name === 'n500')).toHaveLength(1)
   })
 
   it('a build while the background load runs keeps the new graph and loads nothing twice', async () => {

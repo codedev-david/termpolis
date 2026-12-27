@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createVoiceClient, MAX_FAILURES, NOT_INSTALLED, START_FAILED, type VoiceTransport } from '../../src/main/voice/voiceClient'
-import type { VoiceEvent, VoiceHostIn, VoiceHostOut } from '../../src/shared/voice/protocol'
+import { IDLE, type VoiceEvent, type VoiceHostIn, type VoiceHostOut } from '../../src/shared/voice/protocol'
 
 class Fake implements VoiceTransport {
   sent: VoiceHostIn[] = []
@@ -25,6 +25,7 @@ function setup(over: { files?: () => Promise<typeof FILES | null>; spawn?: () =>
     emit: (e) => events.push(e),
     threads: () => 6,
     startTimeoutMs: 1000,
+    idleMs: 5000,
   })
   return { client, hosts, events }
 }
@@ -195,6 +196,55 @@ describe('voice client', () => {
     answer(FILES)
     await tick()
     expect(s.hosts).toHaveLength(0)
+  })
+  it('ends a host nobody has used for the idle time, says so, and a warm brings it back', async () => {
+    const s = setup()
+    const h = await ready(s)
+    vi.advanceTimersByTime(4999)
+    expect(h.killed).toBe(0)
+    vi.advanceTimersByTime(1)
+    expect(h.killed).toBe(1)
+    expect(s.events.at(-1)).toEqual({ type: 'state', state: 'off', reason: IDLE })
+    await ready(s)
+    expect(s.hosts).toHaveLength(2)
+    expect(s.client.status()).toEqual({ state: 'ready' })
+  })
+  it('a warm, an answer read out and a stop each start the idle time again; it never runs out while speaking', async () => {
+    const s = setup()
+    const h = await ready(s)
+    vi.advanceTimersByTime(4000)
+    await s.client.warm()
+    vi.advanceTimersByTime(4000)
+    s.client.speak(1, 'Hello', 'male')
+    vi.advanceTimersByTime(20_000)
+    await s.client.warm()
+    vi.advanceTimersByTime(20_000)
+    expect(h.killed).toBe(0)
+    h.msg!({ type: 'done', id: 1 })
+    vi.advanceTimersByTime(4999)
+    s.client.speak(2, 'Hello', 'male')
+    vi.advanceTimersByTime(20_000)
+    h.msg!({ type: 'error', id: 2, message: 'x' })
+    vi.advanceTimersByTime(4999)
+    s.client.speak(3, 'Hello', 'male')
+    s.client.stop(3)
+    vi.advanceTimersByTime(4999)
+    expect(h.killed).toBe(0)
+    vi.advanceTimersByTime(1)
+    expect(h.killed).toBe(1)
+  })
+  it('a release, or a host that died, leaves no idle time running for the next host', async () => {
+    const s = setup()
+    await ready(s)
+    vi.advanceTimersByTime(4000)
+    s.client.release()
+    await ready(s)
+    vi.advanceTimersByTime(4000)
+    expect(s.hosts[1].killed).toBe(0)
+    s.hosts[1].exit!(1)
+    await ready(s)
+    vi.advanceTimersByTime(4000)
+    expect(s.hosts[2].killed).toBe(0)
   })
   it('release when nothing runs does nothing', () => {
     const s = setup()

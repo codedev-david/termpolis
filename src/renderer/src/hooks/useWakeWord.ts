@@ -18,6 +18,9 @@ export interface WakeWordOptions {
 /** The pane that holds the microphone: with two maps open, one listens, so two streams never mix their frames. */
 let holder: object | null = null
 
+/** How long after a microphone is lost it is asked for once more (ms): the system needs a moment to settle on another. */
+const RETRY_MS = 1_000
+
 export function useWakeWord({ allowed, convoIdle, onWake }: WakeWordOptions): { listening: boolean } {
   const [setting, setSetting] = useState(false)
   const [shown, setShown] = useState(true)
@@ -27,6 +30,7 @@ export function useWakeWord({ allowed, convoIdle, onWake }: WakeWordOptions): { 
   wakeRef.current = onWake
   const capture = useRef<WakeCapture | null>(null)
   const token = useRef<object>({})
+  const lostRef = useRef<() => void>(() => undefined)
 
   // The setting: read once, then followed live from Settings.
   useEffect(() => {
@@ -53,12 +57,19 @@ export function useWakeWord({ allowed, convoIdle, onWake }: WakeWordOptions): { 
     if (holder !== null && holder !== me) return
     holder = me
     let live = true
-    if (capture.current === null) capture.current = createWakeCapture({ send: (f) => window.termpolis.wakeFrame?.(f) })
+    if (capture.current === null) capture.current = createWakeCapture({ send: (f) => window.termpolis.wakeFrame?.(f), onLost: () => lostRef.current() })
     const cap = capture.current
-    void cap.open().then((ok) => { if (live) setListening(ok) })
+    const open = (): void => { void cap.open().then((ok) => { if (live) setListening(ok || cap.isOpen()) }) }
+    // Unplugged: one more try, for a microphone that is there already; after that, when the computer's devices change.
+    let again: ReturnType<typeof setTimeout> | undefined
+    lostRef.current = () => { setListening(false); clearTimeout(again); again = setTimeout(open, RETRY_MS) }
+    navigator.mediaDevices?.addEventListener?.('devicechange', open)
+    open()
     const unsub = window.termpolis.onWakeDetected?.(() => { if (live) wakeRef.current() })
     return () => {
       live = false
+      clearTimeout(again)
+      navigator.mediaDevices?.removeEventListener?.('devicechange', open)
       unsub?.()
       cap.close()
       window.termpolis.wakeStop?.()

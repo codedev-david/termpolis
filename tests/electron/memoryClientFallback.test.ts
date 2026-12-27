@@ -57,7 +57,7 @@ import { memoryUnavailableInfo, RETRY_CAP_MS } from '../../src/main/memoryFallba
 import { _resetForTests, _setEmbeddingsAvailable } from '../../src/main/swarmMemory'
 
 const MB = 1024 * 1024
-const LIMIT = 256 * MB // the shipped default
+const LIMIT = 32 * MB // the shipped default
 const UNAVAILABLE = /^Memory is unavailable \(/
 
 const fakeSafe: SafeStorageLike = {
@@ -449,7 +449,7 @@ describe('unavailable — the client retries in the background on a capped expon
     setMemoryHostSpawner(s.spawner)
     await startMemoryHost({ userDataPath: tmp })
 
-    expect(memoryUnavailableInfo()).toMatchObject({ attempt: 1, retrying: false, retryInMs: 10_000, storeMB: 400, limitMB: 256 })
+    expect(memoryUnavailableInfo()).toMatchObject({ attempt: 1, retrying: false, retryInMs: 10_000, storeMB: 400, limitMB: 32 })
     expect(String(memoryUnavailableInfo().reason)).toContain('exited during startup')
 
     await vi.advanceTimersByTimeAsync(4_000)

@@ -39,8 +39,9 @@ export function createLevelMonitor(deps: LevelMonitorDeps = {}): LevelMonitor {
       void gum({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } }).then(
         (stream) => {
           if (gen !== mine) { stream.getTracks().forEach((t) => t.stop()); return }
+          let ctx: AudioContext | undefined
           try {
-            const ctx = makeCtx()
+            ctx = makeCtx()
             const analyser = ctx.createAnalyser()
             analyser.fftSize = 1024
             ctx.createMediaStreamSource(stream).connect(analyser)
@@ -54,6 +55,7 @@ export function createLevelMonitor(deps: LevelMonitorDeps = {}): LevelMonitor {
             open = { stream, ctx, timer }
           } catch {
             stream.getTracks().forEach((t) => t.stop())
+            void ctx?.close().catch(() => undefined)
             onError('analyser')
           }
         },

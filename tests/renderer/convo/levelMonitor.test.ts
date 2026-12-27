@@ -81,6 +81,15 @@ describe('levelMonitor', () => {
     expect(s.stopped()).toBe(2)
     expect(onError).toHaveBeenCalledWith('analyser')
   })
+  it('an audio context that breaks while it is set up is closed too', async () => {
+    const s = fakeStream()
+    const close = vi.fn(() => Promise.reject(new Error('x')))
+    const m = createLevelMonitor({ getUserMedia: () => Promise.resolve(s.stream), createContext: () => ({ close, createAnalyser: () => { throw new Error('no audio') } }) as unknown as AudioContext })
+    m.start(() => undefined, vi.fn())
+    await settle()
+    expect(s.stopped()).toBe(2)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
   it('uses the real timers and AudioContext by default', async () => {
     vi.useFakeTimers()
     try {

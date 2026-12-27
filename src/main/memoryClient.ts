@@ -12,7 +12,7 @@
 // v1.54.5 — "degrades to the in-process module" has a limit. Loading the store on the main thread is
 // synchronous (4.3 s on a 475 MB store, up to 18.8 s with the index rebuild), on the thread that
 // paints the window and echoes every keystroke, and a CPU-starved machine makes a slow or failed host
-// start an ordinary event. So above a size limit (memoryFallbackGuard: 256 MB, tunable, with a kill
+// start an ordinary event. So above a size limit (memoryFallbackGuard: 32 MB, tunable, with a kill
 // switch) the client stays OFF the main thread: mode 'unavailable', every call refused with an honest
 // error, and the host retried in the background on a capped exponential backoff. Below the limit
 // nothing changes.

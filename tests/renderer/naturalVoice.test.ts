@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createNaturalVoice, naturalVoice, FIRST_AUDIO_TIMEOUT_MS, type AudioContextLike, type NaturalVoiceApi } from '../../src/renderer/src/lib/voice/naturalVoice'
-import type { VoiceEvent, VoiceState } from '../../src/shared/voice/protocol'
+import { IDLE, type VoiceEvent, type VoiceState } from '../../src/shared/voice/protocol'
 
 class FakeSource {
   buffer: unknown = null
@@ -80,6 +80,47 @@ describe('natural voice', () => {
     await r.voice.prepare()
     r.emit({ type: 'state', state: 'off' })
     expect(r.voice.isNaturalVoiceReady()).toBe(false)
+  })
+  it('a voice put away because nobody used it still counts as ready: speak starts it again and waits', async () => {
+    const r = rig()
+    await r.voice.prepare()
+    r.emit({ type: 'state', state: 'off', reason: IDLE })
+    expect(r.voice.isNaturalVoiceReady()).toBe(true)
+    r.emit({ type: 'state', state: 'starting' })
+    expect(r.voice.isNaturalVoiceReady()).toBe(true)
+    const p = r.voice.speak('Hello')
+    await flush()
+    expect(r.api.voiceWarm).toHaveBeenCalledTimes(2)
+    const id = (r.api.voiceSpeak as ReturnType<typeof vi.fn>).mock.calls[0][0] as number
+    r.emit(r.audio(id))
+    expect(await p).toBe(true)
+  })
+  it('one that does not come back in time, or at all, leaves the answer to the system voice', async () => {
+    const r = rig({ timeout: 500 })
+    await r.voice.prepare()
+    r.emit({ type: 'state', state: 'off', reason: IDLE })
+    ;(r.api.voiceWarm as ReturnType<typeof vi.fn>).mockReturnValueOnce(new Promise(() => undefined))
+    const p = r.voice.speak('Hello')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(await p).toBe(false)
+    ;(r.api.voiceWarm as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ success: true, data: { state: 'unavailable' } })
+    expect(await r.voice.speak('Hello')).toBe(false)
+    expect(r.voice.isNaturalVoiceReady()).toBe(false)
+    expect(r.api.voiceSpeak).not.toHaveBeenCalled()
+  })
+  it('a stop, or a release, while it starts again says nothing', async () => {
+    const r = rig()
+    await r.voice.prepare()
+    r.emit({ type: 'state', state: 'off', reason: IDLE })
+    const p = r.voice.speak('Hello')
+    r.voice.stop()
+    expect(await p).toBe(false)
+    r.emit({ type: 'state', state: 'off', reason: IDLE })
+    const q = r.voice.speak('Hello')
+    r.voice.release()
+    expect(await q).toBe(false)
+    expect(r.voice.isNaturalVoiceReady()).toBe(false)
+    expect(r.api.voiceSpeak).not.toHaveBeenCalled()
   })
   it('speak is false when the voice is not ready, there is no audio, or there is no API', async () => {
     const a = rig()

@@ -99,7 +99,8 @@ interface GraphState {
   idsByName: Map<string, string[]>
   idsByBasename: Map<string, string[]> // basename(file) -> symbol ids in that file (C2 bridge)
   fileImports: Map<string, string[]>
-  callEdges: CodeGraphEdge[]
+  /** Who calls whom, or null since a symbol came or went: built when something asks (edgesIn), never by an edit. */
+  callEdges: CodeGraphEdge[] | null
   /** normFileKey(file) -> the file key in idsByFile: an O(1) lookup for paths spelled another way. */
   fileKeys: Map<string, string>
   /** Loaded from a graph saved in another format (CODE_GRAPH_VERSION): kept for the code tools until a full build
@@ -113,7 +114,7 @@ function newState(): GraphState {
     idsByName: new Map(),
     idsByBasename: new Map(),
     fileImports: new Map(),
-    callEdges: [],
+    callEdges: null,
     fileKeys: new Map(),
     stale: false,
   }
@@ -173,8 +174,8 @@ let pendingFiles: Array<{ key: string; file: string }> = []
 /** Every use of the graph goes through here first (each export that reads or changes it): whatever initCodeGraph listed
  *  and the background load has not read yet is read now, so no query, build, claim or save sees a half-loaded graph, and
  *  a build never has an old file loaded over the graph it just made. */
-function finishLoad(): void {
-  while (pendingFiles.length) loadGraphFile(pendingFiles.shift()!)
+function finishLoad(key: string = activeKey): void {
+  for (const p of pendingFiles) if (key === ALL_REPOS || p.key === key) loadGraphFile(p)
 }
 
 /** The repo key for a root path (stable, full-path derived). Empty string = the default graph. */
@@ -225,6 +226,7 @@ function removeFrom(map: Map<string, string[]>, key: string, id: string): void {
 }
 
 function addSymbolRec(st: GraphState, s: SymbolRec): void {
+  st.callEdges = null
   st.symbolsById.set(s.id, s)
   pushInto(st.idsByFile, s.file, s.id)
   st.fileKeys.set(normFileKey(s.file), s.file)
@@ -235,6 +237,7 @@ function addSymbolRec(st: GraphState, s: SymbolRec): void {
 function removeFile(st: GraphState, file: string): void {
   const ids = st.idsByFile.get(file)
   if (ids) {
+    st.callEdges = null
     for (const id of ids) {
       const s = st.symbolsById.get(id)
       st.symbolsById.delete(id)
@@ -278,7 +281,7 @@ function savedImport(v: unknown): v is [string, string[]] {
 /** A saved graph's records, or null when it holds one a build never writes (WP6 R3-1, W4-4): a list that is not a
  *  list, a record of the wrong shape, a symbol id seen before, or a second import entry for one file (W5). Such a graph was not written by this code, so none of
  *  it is trusted: no record is picked out of it. */
-function savedRecords(data: { symbols?: unknown; imports?: unknown }): { symbols: SymbolRec[]; imports: Array<[string, string[]]> } | null {
+function* savedRecords(data: { symbols?: unknown; imports?: unknown }): Generator<void, { symbols: SymbolRec[]; imports: Array<[string, string[]]> } | null> {
   // Without the imports check the outcome is the same, but only by accident: no JSON value but an array has a callable
   // .every, so the call throws into initCodeGraph's catch, which, like this refusal, logs nothing and builds nothing.
   if (!Array.isArray(data.symbols) || !Array.isArray(data.imports)) return null
@@ -286,6 +289,7 @@ function savedRecords(data: { symbols?: unknown; imports?: unknown }): { symbols
   for (const s of data.symbols) {
     if (!savedSymbol(s) || ids.has(s.id)) return null
     ids.add(s.id)
+    if (ids.size % LOAD_SLICE === 0) yield
   }
   const files = new Set<string>()
   for (const i of data.imports) {
@@ -323,6 +327,7 @@ export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Pro
   unplaced.clear()
   installedSeq.clear() // R-5's order holds within one load: a build asked for before a reload installs after it, as before
   ++loadGen
+  dropWaitingSaves()
   pendingFiles = []
   activeKey = ''
   let names: string[] = []
@@ -336,12 +341,21 @@ export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Pro
     const m = GRAPH_FILE_RE.exec(name)
     if (m) pendingFiles.push({ key: m[1] ?? '', file: path.join(d, name) })
   }
-  if (!opts.defer) finishLoad()
+  if (!opts.defer) finishLoad(ALL_REPOS)
 }
 
 /** Read one saved graph listed by initCodeGraph (as its load decides, above); a corrupt, missing or oversized file, or
  *  one no build wrote, is skipped. Only ever for the latest load: a later initCodeGraph drops what is still listed. */
-function loadGraphFile({ key, file }: { key: string; file: string }): void {
+function loadGraphFile(saved: { key: string; file: string }): void {
+  const steps = loadSteps(saved)
+  while (!steps.next().done) { /* all of it now */ }
+}
+/** The records of a saved graph taken in between two stops of loadSteps: 70,000 took half a second in one go. */
+const LOAD_SLICE = 2000
+/** loadGraphFile's work, stopping now and then for a caller that gives the event loop a turn there. Nothing of the graph
+ *  is seen before the last step, which registers it and takes it off the list. */
+function* loadSteps(saved: { key: string; file: string }): Generator<void, void> {
+  const { key, file } = saved
   try {
     // A code-graph JSON past the V8 string limit would fatal the process on read (uncatchably —
     // this try/catch could NOT save it); skip it as if corrupt, and a later re-index rebuilds it.
@@ -350,10 +364,14 @@ function loadGraphFile({ key, file }: { key: string; file: string }): void {
     if (typeof data !== 'object' || data === null) return // not a graph at all: skipped as corrupt
     const legacy = data.version === undefined
     if (!legacy && data.version !== CODE_GRAPH_VERSION) return // another format: nothing is built from it
-    const recs = savedRecords(data)
+    yield
+    const recs = yield* savedRecords(data)
     if (recs === null) return // it holds a record no build writes: nothing is built from it (W4-4)
     const st = newState()
-    for (const s of recs.symbols) addSymbolRec(st, s)
+    for (const s of recs.symbols) {
+      addSymbolRec(st, s)
+      if (st.symbolsById.size % LOAD_SLICE === 0) yield
+    }
     for (const [f, imps] of recs.imports) st.fileImports.set(f, imps)
     // This format's graph names the folder it was built from, when that is a folder of this project: its paths are
     // confined to that folder, which then bounds Explore's reads (W4-3). Without one, as a legacy graph is.
@@ -364,19 +382,23 @@ function loadGraphFile({ key, file }: { key: string; file: string }): void {
     confineSaved(key, st, loadGen, root)
   } catch {
     /* skip a corrupt graph file */
+  } finally {
+    pendingFiles = pendingFiles.filter((p) => p !== saved)
   }
 }
 
-/** Read the graphs initCodeGraph listed, one file per event-loop turn, so the main thread (which pumps every terminal) is
- *  given back between files. Called once the window has painted; returns at once, before reading anything. A reload
+/** Read the graphs initCodeGraph listed, a file at a time and each in slices, so the main thread (which pumps every terminal) is
+ *  given back between them. Called once the window has painted; returns at once, before reading anything. A reload
  *  (initCodeGraph) stops it, and any use of the graph meanwhile reads the rest itself (finishLoad). */
 export async function loadCodeGraphInBackground(): Promise<void> {
   const gen = loadGen
   while (pendingFiles.length) {
-    await yieldToEventLoop()
-    if (gen !== loadGen) return
-    const next = pendingFiles.shift()
-    if (next) loadGraphFile(next)
+    const next = pendingFiles[0]
+    const steps = loadSteps(next)
+    do {
+      await yieldToEventLoop()
+      if (gen !== loadGen) return
+    } while (pendingFiles.includes(next) && !steps.next().done) // a use of the graph meanwhile read it whole
   }
 }
 
@@ -422,7 +444,6 @@ function confineSaved(key: string, st: GraphState, gen: number, savedRoot?: stri
       return top !== null && real !== null && insideReal(top, real) ? at : null // gone, or out of its folder: dropped
     })
     files.forEach((file, i) => { if (kept[i] === null) removeFile(st, file) })
-    edgesOf(st)
     const current = (): boolean => gen === loadGen && asides.get(key) === epoch && !graphs.has(key)
     const empty = st.symbolsById.size === 0 && st.fileImports.size === 0
     if (!current()) return
@@ -621,7 +642,7 @@ async function deviceOf(root: string, key: string): Promise<string | undefined> 
  * and builds are refused from then on (claimRoot).
  */
 export async function openedInPane(root: string, ms: number = GRAPH_LOAD_WAIT_MS): Promise<void> {
-  finishLoad()
+  finishLoad(graphKeyForRoot(root))
   const key = graphKeyForRoot(root)
   if (key === '') return
   const cur = roots.get(key)
@@ -641,7 +662,7 @@ export async function openedInPane(root: string, ms: number = GRAPH_LOAD_WAIT_MS
  * realpath on a hung mount): a reader then goes on as for a stale graph (graphStale stays true until it is done).
  */
 export function graphLoaded(projectKey: string, ms: number): Promise<boolean> {
-  finishLoad()
+  finishLoad(projectKey)
   const job = loading.get(projectKey)
   return job === undefined ? Promise.resolve(true) : within(job.then(() => true), ms, false)
 }
@@ -680,7 +701,7 @@ export interface ExploreWaiting {
 
 /** Why `projectKey` has no graph to answer from, or null when it has one or nothing is pending for it. */
 export function graphWaiting(projectKey: string = activeKey): ExploreWaiting['waiting'] | null {
-  finishLoad()
+  finishLoad(projectKey)
   if (graphs.has(projectKey)) return null
   if (loading.has(projectKey) || rebuilding.has(projectKey) || sweeping.has(projectKey)) return 'indexing'
   return unplaced.has(projectKey) ? 'not-indexed' : null
@@ -697,7 +718,7 @@ export async function exploreOrWaiting(query: string): Promise<ExploreResult | E
 /** Resolves once every saved graph being confined at load (confineSaved) is done. A test seam: production waits per
  *  project, bounded (graphLoaded). */
 export function codeGraphReady(): Promise<void> {
-  finishLoad()
+  finishLoad(ALL_REPOS)
   return Promise.all([...loading.values(), tempSweep]).then(() => undefined)
 }
 
@@ -723,13 +744,10 @@ const NON_CALLABLE: ReadonlySet<string> = new Set(['interface', 'type', 'variabl
  *
  *  MEASURED on the real 42 MB graph, old vs new: 1,951 ms -> 176 ms (11.1x), 634,881 edges both
  *  ways, IDENTICAL AS A LIST — same edges, same order. Order matters: the graph is persisted. */
-export function rebuildEdges(projectKey?: string): void {
-  finishLoad()
-  const st = graphs.get(projectKey ?? activeKey)
-  if (st) edgesOf(st)
-}
-function edgesOf(st: GraphState): void {
-  st.callEdges = []
+function edgesIn(st: GraphState): CodeGraphEdge[] {
+  if (st.callEdges !== null) return st.callEdges
+  sweepCounters.edgeBuilds++
+  const edges: CodeGraphEdge[] = (st.callEdges = [])
   const sameFile: string[] = []   // scratch, reused across every (symbol, ref) pair
   const other: string[] = []
   for (const s of st.symbolsById.values()) {
@@ -748,9 +766,10 @@ function edgesOf(st: GraphState): void {
         else other.push(id)
       }
       // Same-file definitions win outright; only when there are none do cross-file ones count.
-      for (const t of (sameFile.length ? sameFile : other)) st.callEdges.push({ from: s.id, to: t })
+      for (const t of (sameFile.length ? sameFile : other)) edges.push({ from: s.id, to: t })
     }
   }
+  return edges
 }
 
 /** Store a FileExtract's symbols + imports. Per-symbol refs come from the AST extractor
@@ -767,21 +786,20 @@ function indexExtract(st: GraphState, ex: FileExtract, content: string): number 
 }
 
 /** Index (or re-index) one file's content via the heuristic extractor, pruning its prior symbols.
- *  Synchronous — used by the incremental single-file path and tests. Does NOT rebuild edges. */
+ *  Synchronous — used by the incremental single-file path and tests. */
 export function indexFileContent(file: string, content: string, projectKey?: string): number {
-  finishLoad()
+  finishLoad(projectKey)
   const st = stateFor(projectKey)
   removeFile(st, file)
   const ex = extractFile(file, content)
   return ex ? indexExtract(st, ex, content) : 0
 }
 
-/** Incremental single-file re-index: index + rebuild edges + persist (one repo). */
+/** Incremental single-file re-index: index + persist (one repo). */
 export async function reindexFile(file: string, content: string, projectKey?: string): Promise<number> {
-  finishLoad()
+  finishLoad(projectKey)
   const key = projectKey ?? activeKey
   const n = indexFileContent(file, content, key)
-  rebuildEdges(key)
   await persistCodeGraph(key)
   return n
 }
@@ -812,9 +830,10 @@ export function maxGraphFileChars(env: NodeJS.ProcessEnv = process.env): number 
   return kb === 0 ? Infinity : kb * 1024
 }
 
-/** What the full sweeps did since start-up: files parsed, files left out for size, governor asks. */
-export interface CodeGraphSweepCounters { parsed: number; skippedLarge: number; pauses: number }
-const sweepCounters: CodeGraphSweepCounters = { parsed: 0, skippedLarge: 0, pauses: 0 }
+/** What the full sweeps did since start-up: files parsed, files left out for size, governor asks, and
+ *  how many times a graph's call edges were built (edgesIn). */
+export interface CodeGraphSweepCounters { parsed: number; skippedLarge: number; pauses: number; edgeBuilds: number }
+const sweepCounters: CodeGraphSweepCounters = { parsed: 0, skippedLarge: 0, pauses: 0, edgeBuilds: 0 }
 
 export function codeGraphSweepCounters(): CodeGraphSweepCounters {
   return { ...sweepCounters }
@@ -882,7 +901,7 @@ const YIELD_EVERY = 16
  *  pauses as every sweep does (WP6 W4-5: sweepPause, the governor then typing quiet). A background build (W7-1): a
  *  watched folder's re-sweep (a checkout of thousands of files, a clone into it) never moves the user's searches to it. */
 export async function reindexRepoGraph(root: string): Promise<CodeGraphStats> {
-  finishLoad()
+  finishLoad(graphKeyForRoot(root))
   return buildCodeGraph(
     { listFiles: () => discoverRepoFiles(root), readFile: readProjectCode(root), pause: () => sweepPause(), root, background: true },
     graphKeyForRoot(root),
@@ -897,7 +916,7 @@ export async function reindexRepoGraph(root: string): Promise<CodeGraphStats> {
  *  (symbols, or only imports) is preserved — a transient git-off-PATH / non-git cwd can no longer erase a good index,
  *  and trying again costs the listing alone. */
 export async function buildCodeGraph(deps: CodeGraphDeps, projectKey = ''): Promise<CodeGraphStats> {
-  finishLoad()
+  finishLoad(projectKey)
   // Name the work, so a stall during a repo sweep is reported as `code-graph:sweep` rather than as an
   // anonymous `sync-work` the user has to guess at. (Guessing is precisely what this cost us.)
   sweeping.set(projectKey, (sweeping.get(projectKey) ?? 0) + 1)
@@ -925,7 +944,7 @@ export function graphSweeping(projectKey: string): boolean {
  * build it again. A project with no graph saved is not stale (it has no graph to take).
  */
 export function graphStale(projectKey: string): boolean {
-  finishLoad()
+  finishLoad(projectKey)
   return loading.has(projectKey) || graphs.get(projectKey)?.stale === true
 }
 
@@ -1013,7 +1032,6 @@ async function fillAndSwap(deps: CodeGraphDeps, projectKey: string, next: GraphS
   if ((installedSeq.get(projectKey) ?? 0) > seq) return statsOf(readState(projectKey))
   installedSeq.set(projectKey, seq)
   graphs.set(projectKey, next) // next.stale is false: every file listed was read again, so the graph is this format's
-  edgesOf(next)
   const saved = await persistCodeGraph(projectKey)
   return saved.ok ? statsOf(next) : { ...statsOf(next), saveError: saved.code }
 }
@@ -1090,8 +1108,10 @@ export async function reindexPaths(
   readFile: (file: string) => Promise<string>,
   projectKey?: string,
 ): Promise<number> {
-  finishLoad()
-  return (await reindexPathsImpl(files, readFile, projectKey)).n
+  const key = projectKey ?? activeKey
+  const { n } = await reindexPathsImpl(files, readFile, key)
+  await persistCodeGraph(key)
+  return n
 }
 
 /** reindexPaths, and whether an edit reached no graph (`missed`, W7-2): none was there when it applied, though the
@@ -1159,8 +1179,6 @@ async function reindexPathsImpl(
       }
     }
   }
-  rebuildEdges(key)
-  await persistCodeGraph(key)
   return { n, missed }
 }
 
@@ -1173,7 +1191,7 @@ export async function reindexWatchedChange(
   files: string[],
   readFile: (file: string) => Promise<string>,
 ): Promise<void> {
-  finishLoad()
+  finishLoad(graphKeyForRoot(root))
   const key = graphKeyForRoot(root)
   try {
     // The watched folder is the project's if it claimed the root first or is the one the pane opened (W4-3, W5-3); a
@@ -1188,6 +1206,7 @@ export async function reindexWatchedChange(
       // So does an edit that reached no graph (W7-2): read while a build was filling, it applied after that build ended
       // with nothing installed, too late for the build to replay it (W6-3). It is never left for the next edit.
       full = (await reindexPathsImpl(abs, readFile, key, () => sweepPause())).missed
+      saveSoon(key)
     }
     if (full) await reindexRepoGraph(root)
   } catch {
@@ -1205,14 +1224,16 @@ export async function reindexWatchedChange(
  * and the graph rebuilds from source on the next full index.
  */
 export async function persistCodeGraph(projectKey?: string): Promise<SaveOutcome> {
-  finishLoad()
+  finishLoad(projectKey)
   const key = projectKey ?? activeKey
+  clearTimeout(waitingSaves.get(key))
+  waitingSaves.delete(key)
   const root = roots.get(key)
   // The device of its folder (W7-4), looked up before the save waits its turn: the text is made synchronously then.
   if (root !== undefined) await deviceOf(root, key)
   const d = dir // read after the lookup: no folder to save to (none loaded yet, or a reset meanwhile) saves nothing
   if (!d) return { ok: true }
-  return saveGraphFile(path.join(d, graphFileFor(key)), () => {
+  return saveGraphFile(path.join(d, graphFileFor(key)), async () => {
     const st = graphs.get(key)
     if (st === undefined) return null // no graph: nothing to save (an edit never makes one, W5-1; a reload dropped it)
     // A stale graph is saved without the version, so an edit's re-index never makes an old graph pass for current.
@@ -1224,22 +1245,57 @@ export async function persistCodeGraph(projectKey?: string): Promise<SaveOutcome
       ...(st.stale ? {} : { version: CODE_GRAPH_VERSION }),
       ...(r === undefined ? {} : { root: r }),
       ...(dev === undefined ? {} : { dev }),
-      symbols: [...st.symbolsById.values()],
-      imports: [...st.fileImports.entries()],
     }
-    return JSON.stringify(data)
+    // Both lists are taken now, so the text is one whole graph however long it takes; records are replaced, never changed.
+    const symbols = [...st.symbolsById.values()]
+    const imports = [...st.fileImports.entries()]
+    const head = JSON.stringify(data).slice(0, -1)
+    const lists = `"symbols":${await listText(symbols)},"imports":${await listText(imports)}}`
+    if (graphs.get(key) !== st) return null // replaced or dropped meanwhile: what replaced it saves itself
+    return head === '{' ? head + lists : `${head},${lists}`
   })
+}
+
+/** `list` as JSON, made TEXT_SLICE records at a time: a 46 MB graph in one go held the main thread for 170 ms. */
+async function listText(list: readonly unknown[]): Promise<string> {
+  const parts: string[] = []
+  for (let i = 0; i < list.length; i += TEXT_SLICE) {
+    if (i > 0) await yieldToEventLoop()
+    parts.push(JSON.stringify(list.slice(i, i + TEXT_SLICE)).slice(1, -1))
+  }
+  return `[${parts.join(',')}]`
+}
+const TEXT_SLICE = 1000
+
+/** How long watched edits wait to be saved together, from the first of them. An agent saves files all day, and each save
+ *  of a graph writes all of it. A crash meanwhile leaves the saved graph a minute old, as edits made with the app closed do. */
+export const CODE_SAVE_MS = 60_000
+const waitingSaves = new Map<string, ReturnType<typeof setTimeout>>()
+
+function saveSoon(key: string): void {
+  if (waitingSaves.has(key)) return
+  waitingSaves.set(key, setTimeout(() => void persistCodeGraph(key), CODE_SAVE_MS))
+}
+function dropWaitingSaves(): void {
+  for (const timer of waitingSaves.values()) clearTimeout(timer)
+  waitingSaves.clear()
+}
+
+/** Saves every graph whose edits are waiting (the app is quitting, or its graphs are about to be read again), or null when
+ *  none is. */
+export function flushCodeGraphSaves(): Promise<unknown> | null {
+  return waitingSaves.size === 0 ? null : Promise.all([...waitingSaves.keys()].map((key) => persistCodeGraph(key)))
 }
 
 // ---- Queries ---------------------------------------------------------------
 
 function statsOf(st: GraphState): CodeGraphStats {
-  return { files: st.idsByFile.size, symbols: st.symbolsById.size, edges: st.callEdges.length }
+  return { files: st.idsByFile.size, symbols: st.symbolsById.size, edges: edgesIn(st).length }
 }
 
 /** Symbols whose name contains `query` (case-insensitive); all symbols if no query. */
 export function codeSymbols(query?: string, limit = 50, projectKey?: string): SymbolHit[] {
-  finishLoad()
+  finishLoad(projectKey)
   const q = (query ?? '').toLowerCase()
   const out: SymbolHit[] = []
   for (const st of readStates(projectKey)) {
@@ -1253,13 +1309,13 @@ export function codeSymbols(query?: string, limit = 50, projectKey?: string): Sy
 function callersIn(st: GraphState, name: string): SymbolHit[] {
   const targetIds = new Set(st.idsByName.get(name) ?? [])
   if (targetIds.size === 0) return []
-  const callerIds = new Set(st.callEdges.filter((e) => targetIds.has(e.to)).map((e) => e.from))
+  const callerIds = new Set(edgesIn(st).filter((e) => targetIds.has(e.to)).map((e) => e.from))
   return [...callerIds].map((id) => st.symbolsById.get(id)).filter((s): s is SymbolRec => !!s).map(toHit)
 }
 function calleesIn(st: GraphState, name: string): SymbolHit[] {
   const srcIds = new Set(st.idsByName.get(name) ?? [])
   if (srcIds.size === 0) return []
-  const calleeIds = new Set(st.callEdges.filter((e) => srcIds.has(e.from)).map((e) => e.to))
+  const calleeIds = new Set(edgesIn(st).filter((e) => srcIds.has(e.from)).map((e) => e.to))
   return [...calleeIds].map((id) => st.symbolsById.get(id)).filter((s): s is SymbolRec => !!s).map(toHit)
 }
 function impactIn(st: GraphState, name: string, maxDepth: number): SymbolHit[] {
@@ -1270,7 +1326,7 @@ function impactIn(st: GraphState, name: string, maxDepth: number): SymbolHit[] {
   let frontier = new Set<string>(startIds)
   for (let d = 0; d < maxDepth && frontier.size > 0; d++) {
     const next = new Set<string>()
-    for (const e of st.callEdges) {
+    for (const e of edgesIn(st)) {
       if (frontier.has(e.to) && !visited.has(e.from)) {
         visited.add(e.from)
         next.add(e.from)
@@ -1285,7 +1341,7 @@ function impactIn(st: GraphState, name: string, maxDepth: number): SymbolHit[] {
 /** The symbols one indexed file defines (the v1.55.0 outline hint), looked up in every repo's graph by
  *  path, ignoring case and slash direction. Empty when no graph holds the file. */
 export function fileSymbols(file: string): SymbolHit[] {
-  finishLoad()
+  finishLoad(ALL_REPOS)
   const want = normFileKey(file)
   for (const st of graphs.values()) {
     const key = st.idsByFile.has(file) ? file : st.fileKeys.get(want)
@@ -1297,17 +1353,17 @@ export function fileSymbols(file: string): SymbolHit[] {
 
 /** Symbols that call any symbol named `name`. */
 export function codeCallers(name: string, projectKey?: string): SymbolHit[] {
-  finishLoad()
+  finishLoad(projectKey)
   return readStates(projectKey).flatMap((st) => callersIn(st, name))
 }
 /** Symbols called by any symbol named `name`. */
 export function codeCallees(name: string, projectKey?: string): SymbolHit[] {
-  finishLoad()
+  finishLoad(projectKey)
   return readStates(projectKey).flatMap((st) => calleesIn(st, name))
 }
 /** Blast radius: transitive callers of `name` — what could break if you change it. */
 export function codeImpact(name: string, maxDepth = 6, projectKey?: string): SymbolHit[] {
-  finishLoad()
+  finishLoad(projectKey)
   return readStates(projectKey).flatMap((st) => impactIn(st, name, maxDepth))
 }
 
@@ -1317,7 +1373,7 @@ export async function codeExplore(
   readSource?: (file: string) => string | Promise<string>,
   projectKey?: string
 ): Promise<ExploreResult | null> {
-  finishLoad()
+  finishLoad(projectKey)
   if (!query || !query.trim()) return null
   // A saved graph being confined is waited for (bounded): its symbols are not read before then (W5-2).
   if (projectKey !== ALL_REPOS) await graphLoaded(projectKey ?? activeKey, GRAPH_LOAD_WAIT_MS)
@@ -1362,7 +1418,7 @@ function projectSource(root: string | undefined): (file: string) => Promise<stri
 /** Resolve a token (a bare filename or a symbol name) to code locations — the join the
  *  memory<->code bridge (C2) uses. Filenames match by basename; symbol names by exact name. */
 export function resolveToken(token: string, projectKey?: string): ResolvedCode {
-  finishLoad()
+  finishLoad(projectKey)
   const t = (token ?? '').trim()
   const symbols: SymbolHit[] = []
   const files = new Set<string>()
@@ -1389,7 +1445,7 @@ export function resolveToken(token: string, projectKey?: string): ResolvedCode {
  *  CodeRefs — the anchors C2 stamps on a memory so it knows where it lives. Deduped; a token that
  *  resolves to nothing contributes nothing (an error code like ENOENT simply has no code anchor). */
 export function resolveCodeRefs(names: string[], projectKey?: string): CodeRef[] {
-  finishLoad()
+  finishLoad(projectKey)
   const refs: CodeRef[] = []
   const seen = new Set<string>()
   const key = projectKey === ALL_REPOS ? undefined : (projectKey ?? activeKey)
@@ -1407,14 +1463,28 @@ export function resolveCodeRefs(names: string[], projectKey?: string): CodeRef[]
   return refs
 }
 
+/** codeGraphStats(ALL_REPOS) for the dashboard: the event loop runs between graphs, whose edges may all need building. */
+export async function allCodeGraphStats(): Promise<CodeGraphStats> {
+  await loadCodeGraphInBackground()
+  const all: CodeGraphStats = { files: 0, symbols: 0, edges: 0 }
+  for (const st of [...graphs.values()]) {
+    await yieldToEventLoop()
+    const one = statsOf(st)
+    all.files += one.files
+    all.symbols += one.symbols
+    all.edges += one.edges
+  }
+  return all
+}
+
 export function codeGraphStats(projectKey?: string): CodeGraphStats {
-  finishLoad()
+  finishLoad(projectKey)
   if (projectKey === ALL_REPOS) {
     let files = 0, symbols = 0, edges = 0
     for (const st of graphs.values()) {
       files += st.idsByFile.size
       symbols += st.symbolsById.size
-      edges += st.callEdges.length
+      edges += edgesIn(st).length
     }
     return { files, symbols, edges }
   }
@@ -1513,7 +1583,7 @@ export function graphSnapshot(projectKey: string, root?: string, opts: GraphSnap
     symbols.push(h)
   }
   const callEdges: CodeGraphEdge[] = []
-  for (const e of st.callEdges) {
+  for (const e of edgesIn(st)) {
     const from = idMap.get(e.from)
     const to = idMap.get(e.to)
     if (from !== undefined && to !== undefined) callEdges.push({ from, to })
@@ -1538,7 +1608,7 @@ function activate(key: string): void {
  * if its claim passes and nothing of the user's (a build, or another such folder) came after this call (W6-1).
  */
 export function activateAfter(root: string): () => Promise<void> {
-  finishLoad()
+  finishLoad(graphKeyForRoot(root))
   const mine = ++userSeq
   return async () => {
     const key = graphKeyForRoot(root)
@@ -1573,10 +1643,11 @@ export function _resetCodeGraphForTests(): void {
   loading.clear()
   roots.clear()
   devs.clear()
+  dropWaitingSaves()
   pendingFiles = []
   loadGen++
   activeKey = ''
   installedSeq.clear()
   readLimitMs = READ_LIMIT_MS
-  sweepCounters.parsed = sweepCounters.skippedLarge = sweepCounters.pauses = 0
+  sweepCounters.parsed = sweepCounters.skippedLarge = sweepCounters.pauses = sweepCounters.edgeBuilds = 0
 }

@@ -9,6 +9,8 @@ export const MAX_SPEAK_CHARS = 6000
 
 /** Where the voice is: `off` not started, `starting` loading (a few seconds), `ready`, `unavailable` (files or engine missing, or it broke). */
 export type VoiceState = 'off' | 'starting' | 'ready' | 'unavailable'
+/** The reason that goes with 'off' when the voice was put away because nobody used it: asking for it brings it back. */
+export const IDLE = 'idle'
 
 export interface VoiceInit {
   type: 'init'

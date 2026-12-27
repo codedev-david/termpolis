@@ -256,11 +256,10 @@ export default function App() {
           agentRatingOverrides: aro ?? {},
           paneTree: resolvedVm === 'split' ? buildPaneTree(saved.filter(t => !t.hidden).map(t => t.id)) : null,
         })
-        // Loose terminals are never restored at launch: `session:load` answers with
-        // loadRestoreSession(), whose terminal list is always empty, because saving a
-        // group of terminals is a WORKSPACE's job now. So there is nothing to spawn
-        // and no agent to re-launch here — activating a workspace is what brings
-        // terminals and their agents back (see WorkspaceList).
+        // Loose terminals are never restored at launch, because saving a group of
+        // terminals is a WORKSPACE's job now (see WorkspaceList). `session:load` lists only
+        // those still running, when it is the page that was loaded again, so there is
+        // nothing to spawn and no agent to re-launch here.
         setRestoring(false)
       } else {
         setRestoring(false)

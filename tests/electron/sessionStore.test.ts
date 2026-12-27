@@ -184,6 +184,14 @@ describe('loadRestoreSession', () => {
     expect(loadSession().terminals).toHaveLength(1)
   })
 
+  it('gives a page loaded again in the same run the terminals that are still running, and only those', () => {
+    // Its process died, or "Reload app": the shells and agents run on in the app, and nothing else would show them again.
+    vi.mocked(existsSync).mockReturnValue(true)
+    const terminal = (id: string): object => ({ id, name: id, color: '#fff', shellType: 'zsh', cwd: '/home' })
+    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ ...defaultSession, appVersion: '1.0.0', terminals: [terminal('running'), terminal('ended')] }) as any)
+    expect(loadRestoreSession((id) => id === 'running').terminals.map((t) => t.id)).toEqual(['running'])
+  })
+
   it('keeps settings and workspace terminals — only the loose list is emptied', () => {
     vi.mocked(existsSync).mockReturnValue(true)
     const stored = {
