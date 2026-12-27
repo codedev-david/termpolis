@@ -1,0 +1,153 @@
+/**
+ * The disk fills up while Lumopolis and a terminal are in use. The app goes on answering, and nothing it had saved is lost: every
+ * file of its own that read before still reads, and the saved workspaces are still there. With room again, it saves again.
+ *
+ * A small disk of its own holds the profile, so it takes a computer whose disks the test may mount: Linux in CI.
+ */
+import { execFileSync } from 'child_process'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
+import { ensureE2eBuild, quitApp } from './helpers/launch'
+import { createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, PROJECT_FILES, removeDirs } from './helpers/world'
+import { toolbarControl } from './helpers/worldToolbar'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
+
+/** As world-everything-freeze.spec.ts: Windows writes "Not Responding" on a window after 5 s. */
+const MAX_GAP_MS = 4_000
+const DISK_MB = 500
+
+let app: ElectronApplication
+let page: Page
+let project = ''
+let work = ''
+let disk = ''
+let profile = ''
+
+test.skip(process.platform !== 'linux' || !process.env.CI, 'mounts a disk')
+
+test.beforeAll(async () => {
+  test.setTimeout(240_000)
+  ensureE2eBuild()
+  project = makeRepo('full-disk', PROJECT_FILES)
+  work = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-full-disk-'))
+  disk = path.join(work, 'disk')
+  fs.mkdirSync(disk)
+  execFileSync('truncate', ['-s', `${DISK_MB}M`, path.join(work, 'disk.img')])
+  execFileSync('mkfs.ext4', ['-q', '-m', '0', path.join(work, 'disk.img')])
+  execFileSync('sudo', ['mount', '-o', 'loop', path.join(work, 'disk.img'), disk])
+  execFileSync('sudo', ['chown', String(process.getuid?.()), disk])
+  const tmp = process.env.TMPDIR
+  process.env.TMPDIR = disk // where launchWorldApp makes the profile
+  try {
+    const launched = await launchWorldApp({
+      seed: (dir) => {
+        const file = path.join(dir, 'session.json')
+        const session = JSON.parse(fs.readFileSync(file, 'utf8')) as object
+        fs.writeFileSync(file, JSON.stringify({ ...session, workspaces: [{ id: 'w1', name: 'Kept', terminals: [] }] }))
+      },
+    })
+    app = launched.app
+    page = launched.page
+    profile = launched.userDataDir
+  } finally {
+    if (tmp === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = tmp
+  }
+})
+
+test.afterAll(async () => {
+  await quitApp(app)
+  try { if (disk) execFileSync('sudo', ['umount', '-l', disk]) } catch { /* the runner is thrown away */ }
+  removeDirs([project, work])
+})
+
+const free = (): number => { const s = fs.statfsSync(disk); return s.bavail * s.bsize }
+const filler = () => path.join(disk, 'filler')
+/** Every byte taken, and taken again when the app lets some go. */
+const fill = (): void => {
+  const fd = fs.openSync(filler(), 'a')
+  try {
+    for (const size of [1 << 20, 4096]) {
+      try { for (;;) fs.writeSync(fd, Buffer.alloc(size)) } catch { /* no room for one more of this size */ }
+    }
+  } finally { fs.closeSync(fd) }
+}
+
+/** The app's own files (Chromium's have no .json name), and whether each reads. */
+const files = (): Map<string, boolean> => new Map(
+  fs.readdirSync(profile, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.json')).map((f) => {
+    try { JSON.parse(fs.readFileSync(path.join(profile, f), 'utf8')); return [f, true] } catch { return [f, false] }
+  }))
+const workspaces = (): string[] => (JSON.parse(fs.readFileSync(path.join(profile, 'session.json'), 'utf8')) as { workspaces: Array<{ name: string }> }).workspaces.map((w) => w.name)
+
+/** Runs in either process: the longest its thread stood still. */
+const watch = (): void => {
+  const s = ((globalThis as unknown as { __still: { last: number; worst: number } }).__still = { last: Date.now(), worst: 0 })
+  setInterval(() => { const now = Date.now(); s.worst = Math.max(s.worst, now - s.last - 20); s.last = now }, 20)
+}
+const worst = (): number => (globalThis as unknown as { __still: { worst: number } }).__still.worst
+
+const buffer = () => page.evaluate(() => {
+  const w = window as unknown as { __termpolis_test_state(): { terminals: Array<{ id: string }> }; termpolis: { readTerminalBuffer(id: string): Promise<unknown> } }
+  return w.termpolis.readTerminalBuffer(w.__termpolis_test_state().terminals[0].id).then((r) => JSON.stringify(r))
+})
+async function terminalAnswers(n: number): Promise<void> {
+  await page.locator('.xterm-helper-textarea').first().focus()
+  await page.keyboard.type(`echo answer-$((${n} * 1000 + 7))\n`)
+  await expect.poll(buffer, { message: `the terminal answers (${n})`, timeout: 30_000 }).toContain(`answer-${n * 1000 + 7}`)
+}
+async function layOutAgain(): Promise<void> {
+  await (await toolbarControl(page, 'world-relayout')).click()
+  await page.getByTestId('world-relayout-go').click()
+  await expect(await toolbarControl(page, 'world-relayout'), 'the map is laid out').toBeEnabled({ timeout: 60_000 })
+  await page.keyboard.press('Escape')
+}
+
+test('the disk fills up: nothing freezes and nothing saved is lost', async () => {
+  test.setTimeout(600_000)
+  await createTerminal(page, 'First', project)
+  await paletteType(page, 'Open Lumopolis')
+  await page.keyboard.press('Enter')
+  await expectPaneOpens(page)
+  await expect(page.locator('[data-testid="world-canvas-host"] canvas')).toBeVisible({ timeout: 120_000 })
+  await layOutAgain()
+  await terminalAnswers(1)
+  await expect.poll(workspaces, { timeout: 20_000 }).toEqual(['Kept'])
+  await app.evaluate(watch)
+  await page.evaluate(watch)
+  const before = files()
+  console.log(`[full disk] ${before.size} files, ${Math.round(free() / 1e6)} MB free before`)
+
+  for (let round = 2; round <= 7; round++) {
+    fill()
+    expect(free(), 'the disk is full').toBeLessThan(64 * 1024)
+    await terminalAnswers(round)
+    // A terminal more or less is a session to save.
+    if (round < 5) await createTerminal(page, `Terminal ${round}`, project)
+    await layOutAgain()
+    await page.waitForTimeout(3_000)
+    console.log(`[full disk] round ${round}: the map's pane says ${JSON.stringify((await page.getByTestId('world-view').innerText()).replace(/\s+/g, ' ').slice(0, 300))}`)
+  }
+  const after = files()
+  const lost = [...before].filter(([f, read]) => read && after.get(f) !== true).map(([f]) => f)
+  const broken = [...after].filter(([f, read]) => !read && !before.has(f)).map(([f]) => f)
+  console.log(`[full disk] lost: ${lost.join(', ') || 'none'}; new and unreadable: ${broken.join(', ') || 'none'}`)
+  const still = { window: await page.evaluate(worst), main: await app.evaluate(worst) }
+  console.log(`[full disk] stood still at most: window ${still.window} ms, main ${still.main} ms`)
+  expect.soft(lost, 'files that read before the disk filled up').toEqual([])
+  expect.soft(workspaces()).toEqual(['Kept'])
+  expect.soft(Math.max(still.window, still.main), 'the longest either stood still').toBeLessThan(MAX_GAP_MS)
+
+  fs.rmSync(filler())
+  await createTerminal(page, 'With room again', project)
+  await expect.poll(() => fs.readFileSync(path.join(profile, 'session.json'), 'utf8'), { message: 'it saves again', timeout: 20_000 }).toContain('With room again')
+  await layOutAgain()
+
+  fill()
+  await quitApp(app)
+  expect(workspaces(), 'after quitting on a full disk').toEqual(['Kept'])
+})
