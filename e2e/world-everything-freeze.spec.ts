@@ -867,6 +867,11 @@ interface Held { window: number; main: number; nodes: number; listeners: number 
 /** The most each may grow in a round of every action: a leak grows by about the same in every round. Measured on all three
  *  systems: 0.5 MB, 0.4 MB (code V8 compiles, level after a dozen rounds), and no more elements or listeners. */
 const MAX_A_ROUND: Held = { window: 1.5, main: 1, nodes: 150, listeners: 8 }
+/**
+ * The same for the window's and the graphics processes together, in MB as the system counts them: what the map's pictures and
+ * shapes take is in neither count above. It goes up and down by 100 MB and more; over 14 rounds it stayed level (2026-12-26).
+ */
+const MAX_DRAWING_A_ROUND = 40
 const KINDS = Object.keys(MAX_A_ROUND) as Array<keyof Held>
 
 let cdp: CDPSession | undefined
@@ -893,10 +898,11 @@ async function held(): Promise<Held> {
 const text = (h: Held): string => KINDS.map((k) => `${k} ${h[k].toFixed(k === 'nodes' || k === 'listeners' ? 0 : 1)}`).join(', ')
 
 /** What a round adds to each kind: the median step, so one round that caught something under way does not count. */
-const perRound = (levels: Held[]): Held => Object.fromEntries(KINDS.map((k) => {
-  const steps = levels.slice(1).map((h, i) => h[k] - levels[i][k]).sort((a, b) => a - b)
-  return [k, (steps[Math.floor((steps.length - 1) / 2)] + steps[Math.ceil((steps.length - 1) / 2)]) / 2]
-})) as unknown as Held
+const middleStep = (levels: number[]): number => {
+  const steps = levels.slice(1).map((n, i) => n - levels[i]).sort((a, b) => a - b)
+  return (steps[Math.floor((steps.length - 1) / 2)] + steps[Math.ceil((steps.length - 1) / 2)]) / 2
+}
+const perRound = (levels: Held[]): Held => Object.fromEntries(KINDS.map((k) => [k, middleStep(levels.map((h) => h[k]))])) as unknown as Held
 const tooMuch = (levels: Held[]): string[] => {
   const adds = perRound(levels)
   return KINDS.filter((k) => adds[k] > MAX_A_ROUND[k]).map((k) => `${k} grows by ${adds[k].toFixed(1)} a round`)
@@ -912,6 +918,7 @@ test('Everything at once, again and again, and nothing leaks', async () => {
   await handsOn()
 
   const rounds: Held[] = []
+  const drawing: number[] = []
   /** What each action added over the judged rounds. */
   const by: Record<string, Held> = {}
   let before = await held()
@@ -928,6 +935,7 @@ test('Everything at once, again and again, and nothing leaks', async () => {
     }
     rounds.push(before)
     const m = await measure()
+    drawing.push((m.processes.Tab ?? 0) + (m.processes.GPU ?? 0))
     console.log(`[leak] after round ${round}: ${text(before)}; processes ${m.total} MB: ${JSON.stringify(m.processes)}`)
   }
   await modelRan()
@@ -937,8 +945,11 @@ test('Everything at once, again and again, and nothing leaks', async () => {
     console.log(`[leak] ${k} grew most in: ${most.join(', ')}`)
   }
   await test.info().attach('leak.json', { body: JSON.stringify({ rounds, by, memory }, null, 1), contentType: 'application/json' })
-  console.log(`[leak] a round adds: ${text(perRound(last))}`)
+  const drawingAdds = middleStep(drawing.slice(WARM_ROUNDS - 1))
+  console.log(`[leak] a round adds: ${text(perRound(last))}; window and graphics processes ${drawingAdds.toFixed(0)} MB`)
   expect(tooMuch(last)).toEqual([])
+  expect(Math.min(...drawing), 'the processes were measured').toBeGreaterThan(0)
+  expect(drawingAdds, 'MB a round adds to the window and graphics processes').toBeLessThan(MAX_DRAWING_A_ROUND)
 })
 
 // ---- Taken away and given back ----
