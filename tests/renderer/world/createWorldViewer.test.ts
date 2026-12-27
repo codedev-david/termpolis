@@ -2367,7 +2367,7 @@ describe('WP2: a lost WebGL context (R03, R04)', () => {
   })
 
   it('losses long apart, as when a laptop wakes, are each waited out: only one soon after another shows the 2D map', () => {
-    let now = performance.now()
+    let now = Math.ceil(performance.now()) // whole: "exactly" below must not round to just over
     vi.spyOn(performance, 'now').mockImplementation(() => now)
     const graphics: WorldGraphics[] = []
     const { made } = mount3d({ reducedMotion: true, priorLosses: 1, onGraphics: (g) => { graphics.push(g) } })
@@ -2662,11 +2662,22 @@ describe('the first-frame watchdog (look spec 5.3)', () => {
     vi.useFakeTimers()
     const graphics: WorldGraphics[] = []
     const m = mount3d({ reducedMotion: true, onGraphics: (g) => { graphics.push(g) }, ...opts })
-    let counts = { ...m.r.drawnCounts(), presented: 0, software: false, contextLost: false }
+    let counts: ReturnType<typeof m.r.drawnCounts> & { readying?: boolean } = { ...m.r.drawnCounts(), presented: 0, software: false, contextLost: false }
     vi.mocked(m.r.drawnCounts).mockImplementation(() => counts)
     const set = (c: Partial<typeof counts>): void => { counts = { ...counts, ...c } }
     return { ...m, graphics, set }
   }
+
+  it('a first frame that is still using its programs the first time is on its way: no lesser tier meanwhile', () => {
+    const { viewer, r, set } = unpresented()
+    set({ readying: true })
+    vi.advanceTimersByTime(20_000)
+    expect(r.setTier).not.toHaveBeenCalled()
+    set({ readying: undefined })
+    vi.advanceTimersByTime(FIRST_FRAME_MS_HW)
+    expect(r.setTier.mock.calls).toEqual([['low']])
+    viewer.dispose()
+  })
 
   it('steps one tier down each time no frame presents within 4 s on a GPU, and from Flat to the 2D map; a paused view or a hidden page does not count', () => {
     expect(FIRST_FRAME_MS_HW).toBe(4000)

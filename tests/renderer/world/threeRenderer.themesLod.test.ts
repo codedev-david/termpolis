@@ -951,6 +951,59 @@ describe('a renderer that can compile ahead: the first frame, a new world, and a
     })
   })
 
+  it('the first frame, and the first of a new world, use their programs a few at a time too, never all of them in one go', () => {
+    compiles(({ link, more }) => {
+      link(true)
+      const r = createThreeRenderer(h.host, { quality: 'flat', reducedMotion: false })
+      boxCanvas(r.canvas, 800, 600)
+      /** Runs the loop and its timers until a frame is drawn: the longest the window was held. */
+      const heldUntilDrawn = (): number => {
+        const drawn = r.drawnCounts().presented
+        let longest = 0
+        for (let i = 0; i < 200 && r.drawnCounts().presented === drawn; i++) {
+          const from = performance.now()
+          if (vi.getTimerCount() > 0) vi.advanceTimersToNextTimer()
+          else h.frames.step()
+          longest = Math.max(longest, performance.now() - from)
+        }
+        expect(r.drawnCounts().presented).toBeGreaterThan(drawn)
+        return longest
+      }
+      const first = unused(40, 100) // over the 3 s a frame waits for programs to be built
+      h.frames.step()
+      expect(r.drawnCounts().readying, 'the viewer hears that it is under way').toBe(true)
+      expect(heldUntilDrawn(), 'the window held by one at a time').toBeLessThan(200)
+      expect([first(), r.drawnCounts().readying]).toEqual([40, undefined])
+      more()
+      const next = unused(20, 100)
+      r.draw(smallCity(), smallText(), false)
+      expect(heldUntilDrawn()).toBeLessThan(200)
+      expect(next()).toBe(20)
+      r.dispose()
+    })
+  })
+
+  it('a world drawn while the first frame uses its programs has its own waited for', () => {
+    compiles(({ link, more }) => {
+      link(true)
+      const r = createThreeRenderer(h.host, { quality: 'flat', reducedMotion: false })
+      boxCanvas(r.canvas, 800, 600)
+      const used = unused(5, 100)
+      h.frames.step()
+      link(false)
+      more()
+      r.draw(smallCity(), smallText(), false)
+      vi.advanceTimersByTime(1_000)
+      h.frames.step()
+      expect([used(), r.drawnCounts().presented]).toEqual([5, 0])
+      link(true)
+      vi.advanceTimersByTime(1_000)
+      h.frames.step()
+      expect(r.drawnCounts().presented).toBeGreaterThan(0)
+      r.dispose()
+    })
+  })
+
   it('a graphics card so slow that the first uses take over 10 s: the change still waits for each of them', () => {
     compiles(({ link }) => {
       const r = shown('flat')

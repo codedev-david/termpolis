@@ -695,6 +695,7 @@ test.beforeAll(async () => {
   }, { questions: QUESTIONS, folder: project })
   await app.evaluate((_e, { body, noted }) => { (new Function(`return (${body})`)() as (n: number) => void)(noted) }, { body: sample.toString(), noted: NOTED_MS })
   await page.evaluate(sample, NOTED_MS)
+  await page.evaluate(watchMedia) // before the first test: what one opens is still open in the next
   await page.evaluate(() => console.info('[lumopolis] "the start" of the times below'))
   began = Date.now()
   await page.evaluate(() => (window as unknown as { termpolis: { groqSetApiKey(k: string): Promise<unknown> } }).termpolis.groqSetApiKey('gsk_e2e_dummy_not_used_for_network'))
@@ -1056,7 +1057,6 @@ const FLOOD_MB = 800
 test('Everything taken away and given back, and nothing breaks', async () => {
   test.setTimeout(2_700_000)
   const second = makeRepo('second', bigFiles(4))
-  await page.evaluate(watchMedia)
   await page.evaluate(() => (window as unknown as { termpolis: { worldSettingsSet(p: object): Promise<unknown> } }).termpolis.worldSettingsSet({ worldWakeWord: true, handControl: true }))
   await createTerminal(page, 'First', project)
   await home()

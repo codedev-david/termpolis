@@ -338,7 +338,7 @@ export interface ThreeRenderer {
    * camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first, and
    * always null unless RendererOptions.recordShown, test only, is set).
    */
-  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; slabGain: number[]; boxes: number; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; drawnCamera: { pos: [number, number, number]; target: [number, number, number] } | null; perf: RendererPerf; shaderErrors: number; shown: PresentedFrame | null; arrival: 'running' | 'done' }
+  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; slabGain: number[]; boxes: number; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; /** The programs of the frame to come are being used the first time (programsBuilt). */ readying?: boolean; drawnCamera: { pos: [number, number, number]; target: [number, number, number] } | null; perf: RendererPerf; shaderErrors: number; shown: PresentedFrame | null; arrival: 'running' | 'done' }
   /**
    * Reduced motion was switched on or off while the view is open. On: the looping motions stand still at once, and
    * a flight, a pulse or a change under way ends where it was going; the next flights land at once. Off: they move again.
@@ -759,13 +759,15 @@ export interface FirstUse { frame: number; renderMs: number; programs: string[];
 export interface ProgramRelease { frame: number; programs: string[] }
 /** How often a tier change (setTier) or a frame (programsBuilt) looks whether its programs are built. */
 const TIER_POLL_MS = 50
-/** The longest a frame waits for its programs: the first must come before the viewer's FIRST_FRAME_MS_HW is up. */
+/** The longest a frame waits for its programs to be built: the first must come before the viewer's FIRST_FRAME_MS_HW is up. */
 const PROGRAMS_WAIT_MS = 3000
 /** The longest a tier change waits with none of its programs built or used: the map draws on meanwhile, but a computer that needs a lesser tier gets it. */
 const TIER_WAIT_MS = 10_000
+/** A frame that takes longer to draw is logged. */
+const SLOW_FRAME_MS = 1000
 /** A shader program three holds (renderer.info.programs). */
 interface HeldProgram { type: string; name: string; cacheKey: string; isReady(): boolean; getUniforms(): unknown }
-/** The longest a tier change uses programs the first time in one go (the one under way is finished). */
+/** The longest programs are used the first time in one go (the one under way is finished). */
 const FIRST_USE_SLICE_MS = 10
 /** A held program's name in a perf window: its material's type, the head of three's key, a ShaderMaterial's look key, the material's name. */
 function programName(p: HeldProgram): string {
@@ -1498,6 +1500,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The next frame may use programs not built yet: the first one, and the first of a world drawn (programsBuilt). */
   let programsDue = true
   let programsTimer: ReturnType<typeof setTimeout> | undefined
+  /** They are built and now used the first time, a few at a time: each brings the frame nearer (the viewer's watchdog). */
+  let readying = false
   /** Whether the canvas holds a picture worth keeping while programs are built: none before the first, or in a context given back. */
   let pictured = false
   /** A buffer to be fitted as the next frame is drawn (fitBuffer). */
@@ -6020,7 +6024,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
     drawing = true
     const floor = opts.frameFloorMs?.() ?? 0
-    const frameAt = bench || floor > 0 ? performance.now() : 0
+    const frameAt = performance.now()
     try {
       motion = drawFrame()
     } finally {
@@ -6030,6 +6034,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       loopOnly = motion === 'looping'
       if (settleLeft > 0) settleLeft--
       drawnAt = performance.now()
+      if (drawnAt - frameAt > SLOW_FRAME_MS) console.info(`[lumopolis] a frame took ${Math.round(drawnAt - frameAt)} ms to draw at ${look}, ${programsHeld()?.length ?? 0} programs`)
       if (software) putFence()
       idleLeft = motion !== 'still' ? SETTLE_FRAMES : idleLeft - 1
       // A probe's frame is followed by the one that reads its fence.
@@ -6510,6 +6515,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fitStage()
     }
   }
+  /** Whether the GPU is still at the last frame drawn: a program used now would wait for it. */
+  function gpuBusy(): boolean {
+    const gl = fences()
+    return fence !== null && gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED
+  }
+  /** Uses programs the first time (one used before costs nothing) for a slice, each told to `each`: true when none is left. */
+  function runPrograms(each?: (p: HeldProgram) => void): boolean {
+    const from = performance.now()
+    return programsHeld().every((p) => {
+      p.getUniforms()
+      each?.(p)
+      return performance.now() - from < FIRST_USE_SLICE_MS
+    })
+  }
   /** Whether programs are built in the background here, so that a frame can wait for them (programsBuilt). */
   function waitsForPrograms(): boolean {
     return !software && typeof (renderer as { compile?: unknown }).compile === 'function'
@@ -6517,8 +6536,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * Whether the programs of the frame about to be drawn are built. A frame using one that is not waits for it with the
    * window held: 3.4 s for the empty map's first and 2.4 s for the project's (the freeze test, Mac). So they are asked
-   * for, the picture before stays, and the loop wakes once they are built, or after PROGRAMS_WAIT_MS. Drawn in software
-   * nothing is built in the background, and there is nothing to wait for.
+   * for, the picture before stays, and the loop wakes once they are built, or after PROGRAMS_WAIT_MS. Then each is used
+   * here first, a few at a time, as in setTier: all of them first used in the one frame held the window 4.7 s there.
+   * Drawn in software nothing is built in the background, and there is nothing to wait for.
    */
   function programsBuilt(): boolean {
     if (programsTimer !== undefined) return false
@@ -6529,17 +6549,38 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       warm(look)
       return ready()
     }
+    const again = (ms: number): false => {
+      programsTimer = setTimeout(() => { if (check(false)) wake() }, ms)
+      return false
+    }
+    let usedFrom = 0
     const check = (first: boolean): boolean => {
       programsTimer = undefined
       try {
-        // Asked again once built: a world drawn or a tier changed meanwhile may need more.
-        if (waitsForPrograms() && performance.now() < until && !((first || ready()) && ask())) {
-          programsTimer = setTimeout(() => { if (check(false)) wake() }, TIER_POLL_MS)
-          return false
+        if (waitsForPrograms()) {
+          const inTime = performance.now() < until
+          if (!readying) {
+            // Asked again once built: a world drawn or a tier changed meanwhile may need more.
+            if (inTime && !((first || ready()) && ask())) return again(TIER_POLL_MS)
+            const left = inTime ? 0 : programsHeld().filter((p) => !p.isReady()).length
+            if (left) console.info(`[lumopolis] a frame drawn with ${left} programs not built in ${PROGRAMS_WAIT_MS} ms`)
+            usedFrom = performance.now()
+          }
+          const spread = readying
+          readying = true
+          // No limit on the uses: each look uses one more at least, and the frame would only use them all at once.
+          if ((inTime && gpuBusy()) || !runPrograms()) return again(0)
+          if (spread && inTime) { // a world drawn meanwhile may need more
+            if (!ask()) {
+              readying = false
+              return again(TIER_POLL_MS)
+            }
+            if (!runPrograms()) return again(0)
+          }
+          if (spread) console.info(`[lumopolis] programs used the first time in ${Math.round(performance.now() - usedFrom)} ms`)
         }
-        const left = waitsForPrograms() && performance.now() >= until ? programsHeld().filter((p) => !p.isReady()).length : 0
-        if (left) console.info(`[lumopolis] a frame drawn with ${left} programs not built in ${PROGRAMS_WAIT_MS} ms`)
       } catch { /* a compile that fails leaves the cost to the frame, as before */ }
+      readying = false
       programsDue = false
       linkVariants()
       return true
@@ -6584,17 +6625,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       more(met.built, p)
       return false
     }).length === 0
-    /** Uses programs the first time (one used before costs nothing) for a slice, once the last frame is off the GPU: true when none is left. */
     const used = (): boolean => {
       usingFirst = true
-      const gl = fences()
-      if (fence && gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED) return false
-      const from = performance.now()
-      return programsHeld().every((p) => {
-        p.getUniforms()
-        more(met.used, p)
-        return performance.now() - from < FIRST_USE_SLICE_MS
-      })
+      return !gpuBusy() && runPrograms((p) => more(met.used, p))
     }
     const ready = (): boolean => built() && used()
     const check = (): void => {
@@ -6816,7 +6849,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // So does the arrival: one whose time is up is done now.
       if (arrival !== null && arrival.from !== null && arrivalTime(arrival) >= ARRIVAL.end) endArrival()
       return {
-        processShells: shellCount, conduits: edges.size, changing: changes.active(), tier, drawCalls, triangles, frames: frameNo, software, presented, contextLost: renderer.getContext().isContextLost(),
+        processShells: shellCount, conduits: edges.size, changing: changes.active(), tier, drawCalls, triangles, frames: frameNo, software, presented, contextLost: renderer.getContext().isContextLost(), readying: readying || undefined,
         drawnCamera: cameraDrawn ? { pos: [drawnPos.x, drawnPos.y, drawnPos.z], target: [drawnTarget.x, drawnTarget.y, drawnTarget.z] } : null,
         perf: perfNow(), shaderErrors, shown: shownFrame, arrival: arrival === null ? 'done' : 'running',
       buildings: [...nodes.values()].filter((n) => !n.orb).length,

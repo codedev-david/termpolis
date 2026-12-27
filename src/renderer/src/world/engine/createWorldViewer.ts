@@ -1165,7 +1165,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     if (d.contextLost && !lossPending) {
       if (++lostTicks >= 2 && !onTierRequest('down')) return
     } else lostTicks = 0
-    if (!paused && !making?.opens && !restoring && !lossPending && document.visibilityState !== 'hidden') watched += WATCH_TICK_MS
+    // A frame whose programs are being used the first time is on its way: it takes as long as they do.
+    if (!paused && !making?.opens && !restoring && !lossPending && !d.readying && document.visibilityState !== 'hidden') watched += WATCH_TICK_MS
     if (watched >= (d.software ? FIRST_FRAME_MS_SW : FIRST_FRAME_MS_HW) && !onTierRequest('down')) return
     watch = setTimeout(watchTick, WATCH_TICK_MS)
   }
