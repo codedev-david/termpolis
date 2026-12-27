@@ -142,6 +142,8 @@ export interface WorldAppOptions {
   /** Launches with the GPU and its software fallback off, so the page has no WebGL and the pane shows its 2D
    *  list, as on a machine without WebGL. */
   noWebGL?: boolean
+  /** Draw on the machine's own GPU, not in software. An option, not the variable: one set in a spec reaches every spec after it in the worker. */
+  ownGpu?: boolean
   /** Added to the profile's world settings (labelling is always off), e.g. a Quality the map is held at. */
   worldSettings?: Record<string, unknown>
   /** Puts more into the new profile before the app starts. */
@@ -215,7 +217,7 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
       // Task 20) sets TERMPOLIS_PERF_HW=1 to draw on the machine's own GPU: no switch at all.
       ...(opts.noWebGL
         ? ['--disable-gpu', '--disable-software-rasterizer']
-        : process.env.TERMPOLIS_PERF_HW === '1'
+        : opts.ownGpu || process.env.TERMPOLIS_PERF_HW === '1'
           ? []
           : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']),
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),

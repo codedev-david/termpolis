@@ -70,15 +70,7 @@ test.beforeAll(async () => {
   // in 5 (3 of 16 red, median p95 ~31 ms, against 0 of 16 and 16.5-20.4 ms on the same source with no switch). This spec
   // times typing while the probe is pending, not the cost of SwiftShader WebGL, so the bar stays and the launch is the
   // user's. macOS and Windows keep the harness launch (macOS reads red on either; Windows was not measured without it).
-  const hwBefore = process.env.TERMPOLIS_PERF_HW
-  if (process.platform === 'linux') process.env.TERMPOLIS_PERF_HW = '1'
-  let launched: Awaited<ReturnType<typeof launchWorldApp>>
-  try {
-    launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
-  } finally {
-    if (hwBefore === undefined) delete process.env.TERMPOLIS_PERF_HW
-    else process.env.TERMPOLIS_PERF_HW = hwBefore
-  }
+  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ownGpu: process.platform === 'linux', ...(home ? { env: { USERPROFILE: home } } : {}) })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir

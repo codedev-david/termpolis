@@ -649,9 +649,9 @@ test.beforeAll(async () => {
   const shimDir = path.join(work, 'shim')
   fs.mkdirSync(shimDir)
   installMockClaude(shimDir)
-  if (process.platform === 'darwin') process.env.TERMPOLIS_PERF_HW = '1'
   const home = path.join(work, 'home')
   const launched = await launchWorldApp({
+    ownGpu: process.platform === 'darwin',
     seed: (userData) => seedMonthsOfHistory({ home, project, userData }),
     worldSettings: { worldLabelling: true, worldAnswerLocal: true, worldWakeWord: true, worldSpeakAnswers: true, handControl: true, quality: 'auto' },
     env: { ...shims, PATH: `${shimDir}${path.delimiter}${shims.PATH}`, PSExecutionPolicyPreference: 'Bypass', MOCK_CLAUDE_WORLD_ANSWER: '1', TERMPOLIS_TEST_PROJECT_CWD: project, TERMPOLIS_TEST_AGENT_HOME: home,
