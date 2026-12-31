@@ -932,10 +932,10 @@ describe('WorldToolbar in a narrow pane', () => {
   describe('Cloud', () => {
     const cloud = (done: () => void) => <button type="button" data-testid="row" onClick={done}>x</button>
 
-    it('is offered only where there is a folder to ask about, stays in the row of a folded toolbar, and a choice in it shuts it', () => {
+    it('is offered only where there is a folder to ask about, and a choice in it shuts it', () => {
       const r = render(<WorldToolbar {...props()} />)
       expect(screen.queryByTestId('world-cloud')).toBeNull()
-      r.rerender(<WorldToolbar {...props({ compact: true, cloud })} />)
+      r.rerender(<WorldToolbar {...props({ cloud })} />)
       const button = screen.getByTestId('world-cloud')
       expect(button).toBeVisible()
       fireEvent.click(button)
@@ -958,6 +958,66 @@ describe('WorldToolbar in a narrow pane', () => {
     })
   })
 
+  // Two more buttons in the row gave a 480 px pane a third one (Windows, 2026-12-31).
+  describe('Bottlenecks and Cloud in a folded toolbar', () => {
+    const cloud = (done: () => void) => <button type="button" data-testid="row" onClick={done}>x</button>
+    const bottlenecks = { list: [{ id: 'cycle:b1>b2', kind: 'cycle', parts: ['b1', 'b2'], text: 'These parts depend on each other.', evidence: [] } as Bottleneck], more: 0 }
+    const more = (): HTMLElement => screen.getByTestId('world-more')
+    const choose = (id: string): void => { fireEvent.click(more()); fireEvent.click(screen.getByTestId(id)) }
+
+    it('are in the More menu, not in the row', () => {
+      render(<WorldToolbar {...props({ compact: true, bottlenecks, cloud })} />)
+      expect(screen.queryByTestId('world-bottlenecks')).toBeNull()
+      expect(screen.queryByTestId('world-cloud')).toBeNull()
+      fireEvent.click(more())
+      expect(screen.getByTestId('world-more-menu')).toContainElement(screen.getByTestId('world-bottlenecks'))
+      expect(screen.getByTestId('world-more-menu')).toContainElement(screen.getByTestId('world-cloud'))
+    })
+
+    it.each([['world-cloud', 'row'], ['world-bottlenecks', 'world-bottleneck-go']])('%s opens in place of the More menu, under its button, and a choice shuts it with the focus on More', (id, choice) => {
+      render(<WorldToolbar {...props({ compact: true, bottlenecks, cloud })} />)
+      choose(id)
+      expect(screen.queryByTestId('world-more-menu')).toBeNull()
+      expect(document.activeElement).toBe(more())
+      const menu = screen.getByTestId(`${id}-menu`)
+      expect(more().parentElement).toContainElement(menu)
+      expect(more().parentElement).toHaveAttribute('data-world-own-esc')
+      expect(more()).toHaveAttribute('aria-expanded', 'true')
+      expect(more()).toHaveAttribute('aria-controls', menu.id)
+      // A press inside it is no click outside.
+      fireEvent.mouseDown(screen.getByTestId(choice))
+      fireEvent.click(screen.getByTestId(choice))
+      expect(screen.queryByTestId(`${id}-menu`)).toBeNull()
+      expect(more()).toHaveAttribute('aria-expanded', 'false')
+      expect(document.activeElement).toBe(more())
+    })
+
+    it('Esc, a click outside and the More button each shut it', () => {
+      render(<div><button type="button" data-testid="elsewhere">map</button><WorldToolbar {...props({ compact: true, bottlenecks, cloud })} /></div>)
+      const shut = [
+        () => fireEvent.keyDown(screen.getByTestId('row'), { key: 'Escape' }),
+        () => fireEvent.mouseDown(screen.getByTestId('elsewhere')),
+        () => { fireEvent.mouseDown(more()); fireEvent.click(more()) }
+      ]
+      for (const s of shut) {
+        choose('world-cloud')
+        expect(screen.getByTestId('world-cloud-menu')).toBeInTheDocument()
+        s()
+        expect(screen.queryByTestId('world-cloud-menu')).toBeNull()
+        expect(screen.queryByTestId('world-more-menu')).toBeNull()
+      }
+    })
+
+    it('stays open as the toolbar folds and unfolds', () => {
+      const r = render(<WorldToolbar {...props({ cloud })} />)
+      fireEvent.click(screen.getByTestId('world-cloud'))
+      r.rerender(<WorldToolbar {...props({ compact: true, cloud })} />)
+      expect(more().parentElement).toContainElement(screen.getByTestId('world-cloud-menu'))
+      r.rerender(<WorldToolbar {...props({ cloud })} />)
+      expect(screen.getByTestId('world-cloud').parentElement).toContainElement(screen.getByTestId('world-cloud-menu'))
+    })
+  })
+
   describe('Bottlenecks', () => {
     const list: Bottleneck[] = [
       { id: 'loop-call:a.ts:db:3', kind: 'loop-call', parts: ['b1'], text: 'A database call runs inside a loop.', evidence: [] },
@@ -965,10 +1025,10 @@ describe('WorldToolbar in a narrow pane', () => {
     ]
     const menu = (): HTMLElement => screen.getByTestId('world-bottlenecks-menu')
 
-    it('is offered only for a world that was checked, and stays in the row of a folded toolbar', () => {
+    it('is offered only for a world that was checked', () => {
       const r = render(<WorldToolbar {...props()} />)
       expect(screen.queryByTestId('world-bottlenecks')).toBeNull()
-      r.rerender(<WorldToolbar {...props({ compact: true, bottlenecks: { list, more: 0 } })} />)
+      r.rerender(<WorldToolbar {...props({ bottlenecks: { list, more: 0 } })} />)
       expect(screen.getByTestId('world-bottlenecks')).toBeVisible()
       expect(screen.queryByTestId('world-more-menu')).toBeNull()
     })

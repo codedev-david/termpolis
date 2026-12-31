@@ -1,10 +1,10 @@
 // The Lumopolis toolbar: the world switcher, layer toggles, theme, tours, Export, Build it (design worlds),
 // reset, re-layout and close. In a narrow pane (`compact`), or wherever the full toolbar would take more than
 // TOOLBAR_MAX_ROWS rows (wider fonts on Linux, a pane just over the fold), the secondary controls (the layer
-// toggles, the proposal, theme and tours, the 2D map, Reset view and Re-layout) fold into a More menu, so the
-// toolbar keeps to a row or two instead of taking a third of the pane. The close button sits in the top right
-// corner, out of the wrapping rows, so it is never left alone on a row of its own. One popup (Bookmarks, More,
-// Export) is open at a time; Esc shuts it wherever the focus is in the pane, and so does a click outside it.
+// toggles, Bottlenecks and Cloud, the proposal, theme and tours, the 2D map, Reset view and Re-layout) fold into
+// a More menu, so the toolbar keeps to a row or two instead of taking a third of the pane. The close button sits
+// in the top right corner, out of the wrapping rows, so it is never left alone on a row of its own. One popup
+// (Bookmarks, Bottlenecks, Cloud, More, Export) is open at a time; Esc shuts it wherever the focus is in the pane, and so does a click outside it.
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Tour, WorldDoc } from '../../../../shared/world/types'
@@ -203,7 +203,7 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
     }
     const width = bar.clientWidth
     if (crowded) {
-      if (width > crowdedAt.current + (popup === 'more' ? TOOLBAR_UNFOLD_SLACK_PX : 0) || holds !== crowdedFor.current) setCrowded(false)
+      if (width > crowdedAt.current + (popup === 'more' || popup === 'cloud' || popup === 'bottlenecks' ? TOOLBAR_UNFOLD_SLACK_PX : 0) || holds !== crowdedFor.current) setCrowded(false)
     } else if (props.compact !== true && toolbarRows(bar) > TOOLBAR_MAX_ROWS) {
       crowdedAt.current = width
       crowdedFor.current = holds
@@ -357,6 +357,57 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
       >Re-layout</button>
     </>
   )
+  // Bottlenecks and Cloud: in the row, or folded into More, where their menu opens in More's place, under its button.
+  const panelButton = (p: 'bottlenecks' | 'cloud', isOpen: boolean, label: string, title: string): JSX.Element => (
+    <button
+      type="button"
+      aria-expanded={isOpen}
+      aria-controls={isOpen ? idOf(p) : undefined}
+      data-testid={`world-${p}`}
+      className={`${btn} text-[#cccccc]`}
+      // From the More menu the button goes with it: the focus moves to More first.
+      onClick={() => { if (compact) { done('more'); setPopup(p) } else toggle(p) }}
+      title={title}
+    >{label}</button>
+  )
+  const foundButton = found && panelButton('bottlenecks', foundOpen, 'Bottlenecks', 'Places in the code that may slow it down or make it hard to change')
+  const cloudButton = props.cloud && panelButton('cloud', cloudOpen, 'Cloud', 'The cloud services around this app: what is up, slow or failing')
+  const panel = foundOpen ? (
+    <div
+      ref={foundRef}
+      id={idOf('bottlenecks')}
+      role="group"
+      aria-label="Possible bottlenecks"
+      data-testid="world-bottlenecks-menu" data-map-panel
+      className="absolute top-full mt-1 p-2 rounded border border-[#3c3c3c] shadow-xl flex flex-col gap-1 text-xs w-80"
+      style={{ zIndex: 7, background: '#252526', left: foundLeft, maxWidth: `calc(100% - ${FOUND_EDGE * 2}px)`, maxHeight: props.menuMaxHeight, overflowY: 'auto' }}
+    >
+      <p className="text-[#9ca3af] px-1">{found.list.length === 0 ? 'None found in this code.' : 'Possible bottlenecks, worst first.'} {BOTTLENECK_NOTE}</p>
+      {found.list.map((b) => (
+        <button
+          key={b.id}
+          type="button"
+          data-testid="world-bottleneck-go"
+          className="text-left px-1.5 py-1 rounded hover:bg-[#37373d] text-[#cccccc]"
+          onClick={() => { props.onBottleneck?.(b.id); done('bottlenecks') }}
+        >
+          <span className="block font-semibold text-white">{BOTTLENECK_TITLE[b.kind]}</span>
+          <span className="block break-words">{b.text}</span>
+        </button>
+      ))}
+      {found.more > 0 && <p className="text-[#9ca3af] px-1">{found.more} more {found.more === 1 ? 'was found and is' : 'were found and are'} not listed.</p>}
+    </div>
+  ) : cloudOpen && props.cloud ? (
+    <div
+      ref={foundRef}
+      id={idOf('cloud')}
+      role="group"
+      aria-label="Cloud"
+      data-testid="world-cloud-menu" data-map-panel
+      className="absolute top-full mt-1 p-2 rounded border border-[#3c3c3c] shadow-xl text-xs w-96"
+      style={{ zIndex: 7, background: '#252526', left: foundLeft, maxWidth: `calc(100% - ${FOUND_EDGE * 2}px)`, maxHeight: props.menuMaxHeight, overflowY: 'auto' }}
+    >{props.cloud(() => done('cloud'))}</div>
+  ) : null
   return (
     <div
       ref={barRef}
@@ -446,88 +497,38 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
           </div>
         )}
       </div>
-      {found && (
+      {!compact && found && (
         // Not `relative`: its menu is placed against the whole bar, so a narrow pane has room for the text.
         <div data-world-popup="bottlenecks" data-world-own-esc={foundOpen ? '' : undefined}>
-          <button
-            type="button"
-            aria-expanded={foundOpen}
-            aria-controls={foundOpen ? idOf('bottlenecks') : undefined}
-            data-testid="world-bottlenecks"
-            className={`${btn} text-[#cccccc]`}
-            onClick={() => toggle('bottlenecks')}
-            title="Places in the code that may slow it down or make it hard to change"
-          >Bottlenecks</button>
-          {foundOpen && (
-            <div
-              ref={foundRef}
-              id={idOf('bottlenecks')}
-              role="group"
-              aria-label="Possible bottlenecks"
-              data-testid="world-bottlenecks-menu" data-map-panel
-              className="absolute top-full mt-1 p-2 rounded border border-[#3c3c3c] shadow-xl flex flex-col gap-1 text-xs w-80"
-              style={{ zIndex: 7, background: '#252526', left: foundLeft, maxWidth: `calc(100% - ${FOUND_EDGE * 2}px)`, maxHeight: props.menuMaxHeight, overflowY: 'auto' }}
-            >
-              <p className="text-[#9ca3af] px-1">{found.list.length === 0 ? 'None found in this code.' : 'Possible bottlenecks, worst first.'} {BOTTLENECK_NOTE}</p>
-              {found.list.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  data-testid="world-bottleneck-go"
-                  className="text-left px-1.5 py-1 rounded hover:bg-[#37373d] text-[#cccccc]"
-                  onClick={() => { props.onBottleneck?.(b.id); done('bottlenecks') }}
-                >
-                  <span className="block font-semibold text-white">{BOTTLENECK_TITLE[b.kind]}</span>
-                  <span className="block break-words">{b.text}</span>
-                </button>
-              ))}
-              {found.more > 0 && <p className="text-[#9ca3af] px-1">{found.more} more {found.more === 1 ? 'was found and is' : 'were found and are'} not listed.</p>}
-            </div>
-          )}
+          {foundButton}
+          {foundOpen && panel}
         </div>
       )}
-      {props.cloud && (
+      {!compact && props.cloud && (
         <div data-world-popup="cloud" data-world-own-esc={cloudOpen ? '' : undefined}>
-          <button
-            type="button"
-            aria-expanded={cloudOpen}
-            aria-controls={cloudOpen ? idOf('cloud') : undefined}
-            data-testid="world-cloud"
-            className={`${btn} text-[#cccccc]`}
-            onClick={() => toggle('cloud')}
-            title="The cloud services around this app: what is up, slow or failing"
-          >Cloud</button>
-          {cloudOpen && (
-            <div
-              ref={foundRef}
-              id={idOf('cloud')}
-              role="group"
-              aria-label="Cloud"
-              data-testid="world-cloud-menu" data-map-panel
-              className="absolute top-full mt-1 p-2 rounded border border-[#3c3c3c] shadow-xl text-xs w-96"
-              style={{ zIndex: 7, background: '#252526', left: foundLeft, maxWidth: `calc(100% - ${FOUND_EDGE * 2}px)`, maxHeight: props.menuMaxHeight, overflowY: 'auto' }}
-            >{props.cloud(() => done('cloud'))}</div>
-          )}
+          {cloudButton}
+          {cloudOpen && panel}
         </div>
       )}
       {compact && (
         <div
           ref={moreRef}
-          className="relative"
-          data-world-popup="more"
+          // Its own menu hangs from the button; a folded control's menu is placed against the whole bar, as in the row.
+          className={panel ? undefined : 'relative'}
+          data-world-popup={panel ? popup : 'more'}
           // While a popup is open the pane leaves Esc to it (WorldView reads this attribute).
-          data-world-own-esc={more ? '' : undefined}
+          data-world-own-esc={more || panel ? '' : undefined}
         >
           <button
             type="button"
-            aria-expanded={more}
-            aria-controls={more ? idOf('more') : undefined}
+            aria-expanded={more || panel !== null}
+            aria-controls={more ? idOf('more') : panel ? idOf(popup as Popup) : undefined}
             data-testid="world-more"
             className={`${btn} text-[#cccccc] inline-flex items-center gap-1.5`}
-            title="Layers, theme, tours, the 2D map, Reset view and Re-layout"
+            title="Bottlenecks, the cloud, layers, theme, tours, the 2D map, Reset view and Re-layout"
             onClick={() => {
               setMoreSide(sideNow())
-              toggle('more')
+              setPopup((open) => (open === 'more' || panel ? null : 'more'))
             }}
           ><i className="fa-solid fa-ellipsis" aria-hidden="true" />More</button>
           {more && (
@@ -539,10 +540,13 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
               className={`absolute ${moreSide === 'left' ? 'left-0' : 'right-0'} top-full mt-1 p-2 rounded border border-[#3c3c3c] shadow-xl flex flex-wrap items-center gap-2 w-60`}
               style={{ zIndex: 7, background: '#252526', maxHeight: props.menuMaxHeight, overflowY: 'auto' }}
             >
+              {foundButton}
+              {cloudButton}
               {secondary}
               {actions}
             </div>
           )}
+          {panel}
         </div>
       )}
       <div className="flex-1" />
