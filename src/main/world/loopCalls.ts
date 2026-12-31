@@ -88,10 +88,18 @@ function codeOnly(text: string, python: boolean, script: boolean): string {
 
 type Call = Pick<LoopCall, 'kind' | 'call' | 'via'>
 
+/** A lookup table made in this file: `by_repo = {` (in Python alone; elsewhere braces can hold methods), `byRepo = new Map(`. */
+const TABLE = /\b(\w{1,60})(?::[^=\n]{0,120})?[ \t]{0,4}=[ \t]{0,4}new (?:Map|Set|Dictionary|HashMap)\b/g
+const PYTHON_TABLE = /\b(\w{1,60})(?::[^=\n]{0,120})?[ \t]{0,4}=[ \t]{0,4}(?:[{[]|(?:defaultdict|dict)\()/g
+
 /** Every call the patterns name, by the offset it starts at. */
-function callsIn(code: string): Map<number, Call> {
+function callsIn(code: string, python: boolean): Map<number, Call> {
   const out = new Map<number, Call>()
-  for (const m of code.matchAll(CALLS)) out.set(m.index, m[1] !== undefined ? { kind: 'web', call: m[1] } : { kind: 'database', call: m[2] })
+  const tables = new Set(Array.from(code.matchAll(python ? PYTHON_TABLE : TABLE), (m) => m[1]))
+  for (const m of code.matchAll(CALLS)) {
+    if (m[1] !== undefined) out.set(m.index, { kind: 'web', call: m[1] })
+    else if (!tables.has(m[2].split('.', 1)[0])) out.set(m.index, { kind: 'database', call: m[2] })
+  }
   return out
 }
 
@@ -353,7 +361,7 @@ export function loopCalls(file: string, text: string): LoopCall[] {
   let code = codeOnly(text, python, SCRIPT.test(file))
   // `impl Trait for Type {` is no loop.
   if (RUST.test(file)) code = code.replace(/\bimpl\b[^{};]{0,400}?\sfor(?=\s)/g, (m) => `${m.slice(0, -3)}   `)
-  const calls = callsIn(code)
+  const calls = callsIn(code, python)
   if (calls.size === 0) return []
   withHelpers(code, calls, python ? functionsInPython(code) : functionsInBraces(code))
   return python ? inPython(code, calls) : inBraces(code, calls, BARE_HEADER.test(file))

@@ -61,6 +61,12 @@ describe('loopCalls: what is not one', () => {
   it('does not take exec on a statement pattern for a database call', () => {
     expect(at('a.cjs', 'while (x) {\n  const m = statement.exec(src)\n}')).toEqual([])
   })
+  it('does not take a lookup table named after repositories for one', () => {
+    expect(at('a.py', 'by_repo = {v: k for k, v in ids.items()}\nfor h in hooks:\n    name = by_repo.get(h)')).toEqual([])
+    expect(at('a.ts', 'const byRepo: Map<string, Hook[]> = new Map()\nfor (const h of hooks) {\n  byRepo.get(h.repo)\n}')).toEqual([])
+    expect(at('a.ts', 'const userRepo = createRepo(db)\nfor (const id of ids) {\n  await userRepo.findOne(id)\n}')).toEqual(['database 3 in 2'])
+    expect(at('a.ts', 'const myRepo = { find: (id) => load(id) }\nfor (const id of ids) {\n  await myRepo.find(id)\n}')).toEqual(['database 3 in 2'])
+  })
   it('leaves a call outside any loop alone', () => {
     expect(at('a.ts', 'for (const a of as) { use(a) }\nawait fetch(u)')).toEqual([])
     expect(at('a.py', 'for a in b:\n    use(a)\nrequests.get(u)')).toEqual([])
