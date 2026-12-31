@@ -23,6 +23,7 @@ const NOTHING: State = { of: null, info: null, choices: null, picked: '', loadin
 
 export interface WorldCloud extends State {
   snapshot: CloudSnapshot | null
+  /** Runs no command by itself: turning it on only shows the way to choose. */
   turn(on: boolean): void
   /** Lists the subscriptions, and the groups of the one picked. */
   choose(subscription?: string): void
@@ -89,9 +90,8 @@ export function useWorldCloud(root: string | null): WorldCloud {
       if (!mine()) return
       if ('error' in r) { patch({ error: r.error }); return }
       setState((s) => (s.info ? { ...s, info: { ...s.info, on, snapshot: on ? s.info.snapshot : null, busy: false } } : s))
-      if (on) choose()
     })
-  }, [choose, endAll, latest, patch])
+  }, [endAll, latest, patch])
 
   const refresh = useCallback((place?: { subscription: string; groups: string[] }): void => {
     if (root === null) return

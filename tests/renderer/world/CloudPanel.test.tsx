@@ -54,10 +54,13 @@ describe('off', () => {
     expect(api.worldCloudChoices).not.toHaveBeenCalled()
     expect(api.worldCloudRefresh).not.toHaveBeenCalled()
   })
-  it('Turn on asks for the places to choose from', async () => {
+  it('Turn on runs no command by itself: the places to choose from are only listed when asked for', async () => {
     await mount()
     await click('world-cloud-on')
     expect(api.worldCloudOn).toHaveBeenCalledWith(true)
+    expect(api.worldCloudChoices).not.toHaveBeenCalled()
+    expect(api.worldCloudRefresh).not.toHaveBeenCalled()
+    await click('world-cloud-choose')
     expect(at('world-cloud-subscription')).toBeInTheDocument()
   })
 })
