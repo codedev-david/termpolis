@@ -77,7 +77,8 @@ export function createLocalAsker(deps: LocalAskerDeps): LocalAsker {
     })
     try {
       return await Promise.race([deps.client.get(root, { refresh: false, signal }), ran])
-    } catch {
+    } catch (e) {
+      if (!signal.aborted) log(`[brain] the map did not load: ${e instanceof Error ? e.message : String(e)}`)
       return null
     } finally {
       clearTimeout(timer)

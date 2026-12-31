@@ -86,6 +86,10 @@ describe('local asker', () => {
     const broken = setup()
     broken.get.mockRejectedValue(new Error('x'))
     expect(await broken.asker.ask(req('how does it work'))).toMatchObject({ ok: true, tokens: 120 })
+    expect(broken.log).toHaveBeenCalledWith('[brain] the map did not load: x')
+    broken.get.mockRejectedValue('no disk')
+    await broken.asker.ask(req('how does it work'))
+    expect(broken.log).toHaveBeenLastCalledWith('[brain] the map did not load: no disk')
     vi.useFakeTimers()
     const slow = setup({ getTimeoutMs: 20 })
     slow.get.mockImplementation(() => new Promise(() => undefined))
@@ -110,6 +114,16 @@ describe('local asker', () => {
     const p = asker.ask(req('how does it work', 'c0'))
     asker.cancel('c0')
     expect(await p).toMatchObject({ ok: false, cancelled: true })
+  })
+
+  it('a load stopped by a cancel is not reported as a failure', async () => {
+    const { asker, get, log } = setup()
+    // Cancelled before the load began: the client refuses at once.
+    get.mockImplementation(async (_root: string, o: { signal: AbortSignal }) => { o.signal.throwIfAborted(); return null })
+    const p = asker.ask(req('how does it work', 'stop'))
+    asker.cancel('stop')
+    expect(await p).toMatchObject({ ok: false, cancelled: true })
+    expect(log).not.toHaveBeenCalled()
   })
 
   it('refuses a second run of the same askId', async () => {
