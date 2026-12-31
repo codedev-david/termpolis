@@ -3,6 +3,7 @@
 // so it is safe to set as innerHTML. Never pass raw document strings here.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type CSSProperties, type MouseEvent, type Ref } from 'react'
 import type { Evidence } from '../../../../shared/world/types'
+import { BOTTLENECK_PREFIX } from '../../../../shared/world/cardFacts'
 import { cleanRuntimeNames, MAX_RUNTIME_NAMES } from '../../../../shared/world/runtimeNames'
 import { CARD_INSET_PX, CARD_WIDTH_PX, useUiZoom } from './worldPane'
 
@@ -277,6 +278,8 @@ export function WorldCard({ html, onClose, onOpen, onTech, onConfirm, onEvidence
       if (parsed) onEvidence(parsed)
       return
     }
+    const finding = target.closest('[data-bottleneck]')
+    if (finding) { e.preventDefault(); pressed(); onOpen(BOTTLENECK_PREFIX + (finding.getAttribute('data-bottleneck') as string)); return }
     const link = target.closest('[data-node],[data-edge]')
     if (!link) return
     e.preventDefault()

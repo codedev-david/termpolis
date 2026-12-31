@@ -5,12 +5,13 @@
 // pins the 2D path in jsdom, and e2e/world-engine.spec.ts covers the WebGL path.
 import { diffSummary, diffWorlds, riseIds, sameParts } from '../../../../shared/world/diff'
 import { edgeSummary } from '../../../../shared/world/edgeText'
-import type { WorldAction, WorldDoc } from '../../../../shared/world/types'
+import type { Bottleneck, WorldAction, WorldDoc } from '../../../../shared/world/types'
+import { BOTTLENECK_PREFIX } from '../../../../shared/world/cardFacts'
 import { ACTION_GAP_MS, createActionQueue } from './actionQueue'
 import { focusHolds } from './batching'
 import { layoutDragging, onLayoutDragEnd } from './layoutDrag'
 import { createChangeToast } from './changeToast'
-import { buildingCard, edgeCard, escapeHtml, techCard, usesTech, type TourStop } from './cards'
+import { bottleneckCard, buildingCard, edgeCard, escapeHtml, techCard, usesTech, type TourStop } from './cards'
 import { renderFallback } from './fallback2d'
 import { neighbours } from './interaction'
 import { buildSceneModel, DEFAULT_LAYERS, type LayerState } from './sceneModel'
@@ -24,7 +25,8 @@ import { loseOnRestore, registerWebglMember, type WebglHandle } from '../../lib/
 import type { Rect, ZoomTier } from './viewMath'
 import { createTypingHold } from './typingHold'
 
-export type SelectionKind = 'building' | 'edge' | 'district' | 'tech'
+/** `bottleneck`: the id is a finding's (WorldDoc.bottlenecks), never a part's. */
+export type SelectionKind = 'building' | 'edge' | 'district' | 'tech' | 'bottleneck'
 export interface WorldSelection { kind: SelectionKind; id: string }
 
 export type { GestureMove }
@@ -650,12 +652,14 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     if (Object.prototype.hasOwnProperty.call(d.glossary, id)) return 'tech'
     return null
   }
+  const finding = (id: string): Bottleneck | undefined => doc?.bottlenecks?.list.find((b) => b.id === id)
   function kindMatches(id: string, kind: SelectionKind): boolean {
     const d = doc
     if (!d) return false
     if (kind === 'building') return d.buildings.some((b) => b.id === id) || d.externals.some((x) => x.id === id) || planBuildings(d).some((b) => b.id === id)
     if (kind === 'edge') return d.edges.some((e) => e.id === id) || planEdges(d).some((e) => e.id === id)
     if (kind === 'district') return d.districts.some((x) => x.id === id)
+    if (kind === 'bottleneck') return finding(id) !== undefined
     return Object.prototype.hasOwnProperty.call(d.glossary, id)
   }
   function edgeIdSet(d: WorldDoc): Set<string> {
@@ -690,6 +694,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     if (sel.kind === 'district') {
       const ids = d.buildings.filter((b) => b.districtId === sel.id).map((b) => b.id)
       return { focus: groupFocus(ids), frameIds: ids }
+    }
+    if (sel.kind === 'bottleneck') {
+      const parts = finding(sel.id)?.parts ?? []
+      return { focus: groupFocus(parts), frameIds: parts }
     }
     const used = usesTech(d, sel.id)
     return { focus: groupFocus(used), frameIds: used }
@@ -729,6 +737,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     if (sel.kind === 'building') return buildingCard(d, sel.id, r3 ? 'open3d' : 'none', cardOpts)
     if (sel.kind === 'edge') return edgeCard(d, sel.id, cardOpts)
     if (sel.kind === 'tech') return techCard(d, sel.id)
+    if (sel.kind === 'bottleneck') return bottleneckCard(d, sel.id)
     return null
   }
 
@@ -858,7 +867,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       }
     }
     r3.setExploded(exploded)
-    if (selection && kindOf(selection.id)) {
+    if (selection && kindMatches(selection.id, selection.kind)) {
       const { focus } = focusFor(selection)
       r3.setSelected(selection.kind === 'building' || selection.kind === 'edge' ? selection.id : null)
       baseFocus = focus
@@ -1239,9 +1248,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         return
       }
       case 'openCard': {
-        // `tech:<term>` opens a glossary card (a term can share its name with a part).
+        // `tech:<term>` opens a glossary card (a term can share its name with a part), `bottleneck:<id>` a finding's.
         const tech = a.id.startsWith('tech:')
-        await select(tech ? a.id.slice('tech:'.length) : a.id, instant, tech ? 'tech' : undefined)
+        const found = a.id.startsWith(BOTTLENECK_PREFIX)
+        await select(tech ? a.id.slice('tech:'.length) : found ? a.id.slice(BOTTLENECK_PREFIX.length) : a.id, instant, tech ? 'tech' : found ? 'bottleneck' : undefined)
         return
       }
       case 'tour': {
@@ -1660,7 +1670,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     },
     cancelActions,
     on,
-    getSelection: () => (selection ? [selection.id] : []),
+    // A finding is no part of the map: what is selected is the parts it names, so a bookmark or an answer gets those.
+    getSelection: () => (!selection ? [] : selection.kind === 'bottleneck' ? [...(finding(selection.id)?.parts ?? [])] : [selection.id]),
     // A map still opening opens on its overview, which shows every part.
     cameraRegion: () => (making?.opens ? allIds(making.d) : r3 ? r3.visibleIds() : allIds(doc)),
     screenPoint: (id) => { landOpening(); return r3 ? r3.screenPoint(id) : null },

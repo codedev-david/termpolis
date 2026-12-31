@@ -2,7 +2,7 @@
 // inlined) as dist-world/world-viewer.js for the website and the in-app view.
 export { createWorldViewer, hasWebGL } from './createWorldViewer'
 export type { CameraState, GestureMove, SelectionKind, WorldDrawn, WorldDrawnVisual, WorldGraphics, WorldQuality, WorldSelection, WorldViewer, WorldViewerOptions } from './createWorldViewer'
-export { buildingCard, edgeCard, techCard, usesTech, escapeHtml } from './cards'
+export { bottleneckCard, buildingCard, edgeCard, techCard, usesTech, escapeHtml } from './cards'
 export { renderFallback } from './fallback2d'
 export { loadBookmarks, MAX_BOOKMARKS, removeBookmark, saveBookmark } from './bookmarks'
 export type { Bookmark } from './bookmarks'

@@ -35,7 +35,7 @@ import { formatTokens } from '../../../../shared/world/tokens'
 import { sameParts } from '../../../../shared/world/diff'
 import { worldTitle } from '../../../../shared/world/worldTitle'
 import { isRuntimeText, runtimeText } from '../../../../shared/world/runtimeNames'
-import { buildingCard, createWorldViewer, DEFAULT_LAYERS, edgeCard, escapeHtml, hasWebGL, loadBookmarks, removeBookmark, renderFallback, saveBookmark, techCard, THEMES, usesTech, DEFAULT_THEME, normalizeTheme, PALETTES } from '../../world/engine'
+import { bottleneckCard, buildingCard, createWorldViewer, DEFAULT_LAYERS, edgeCard, escapeHtml, hasWebGL, loadBookmarks, removeBookmark, renderFallback, saveBookmark, techCard, THEMES, usesTech, DEFAULT_THEME, normalizeTheme, PALETTES } from '../../world/engine'
 import type { Bookmark, CameraState, LayerState, ThemeName, TierName, WorldDrawn, WorldQuality, WorldViewer, WorldViewerOptions } from '../../world/engine'
 import type { WakeNote } from '../../world/engine/threeRenderer'
 import { exposesWorldProbe } from '../../lib/testAgents'
@@ -66,6 +66,7 @@ import { regroupFollow } from '../../world/engine/createWorldViewer'
 import { renameBookmarkSelections } from '../../world/engine/bookmarks'
 import { composeIdMaps, regroupIdMap } from '../../world/engine/regroupIds'
 import { tourStopText, type TourStop } from '../../world/engine/cards'
+import { BOTTLENECK_PREFIX } from '../../../../shared/world/cardFacts'
 import type { AskPlayer } from './useWorldAsk'
 import type { CardTour } from './WorldCard'
 import type { BuildAgent } from './BuildItDialog'
@@ -231,7 +232,17 @@ const readMap2d = (): boolean => {
 const hasPart = (d: WorldDoc, id: string): boolean =>
   d.buildings.some((b) => b.id === id) || d.externals.some((x) => x.id === id) || d.edges.some((e) => e.id === id) || d.districts.some((x) => x.id === id)
 
-const partCard = (d: WorldDoc, id: string): string | null => buildingCard(d, id) || edgeCard(d, id) || null
+/** The id of the possible bottleneck a card id names, or null for any other card. */
+const findingId = (id: string): string | null => (id.startsWith(BOTTLENECK_PREFIX) ? id.slice(BOTTLENECK_PREFIX.length) : null)
+/** The parts a card is about: a possible bottleneck's own (none once it is no longer found), or the one part. */
+const cardParts = (d: WorldDoc, id: string): string[] => {
+  const finding = findingId(id)
+  return finding === null ? [id] : d.bottlenecks?.list.find((b) => b.id === finding)?.parts ?? []
+}
+const partCard = (d: WorldDoc, id: string): string | null => {
+  const finding = findingId(id)
+  return (finding === null ? buildingCard(d, id) || edgeCard(d, id) : bottleneckCard(d, finding)) || null
+}
 
 /** The files a world's buildings draw, as one comparable string (code-unit order). */
 const filesOf = (d: WorldDoc): string => d.buildings.flatMap((b) => b.members).sort().join('\n')
@@ -1164,6 +1175,13 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     if (tour2dRef.current) setCard(null)
     unlight()
   }, [doc])
+  // An open possible bottleneck keeps its parts lit through a newer world, or puts them out once it is no longer found.
+  useEffect(() => {
+    const id = fallbackIdRef.current
+    if (!flat || doc === null || id === null || findingId(id) === null || cardNowRef.current === null) return
+    setLit2d(shownOn2d(doc, cardParts(doc, id)))
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- only a newer world: opening a finding lights its parts itself
+  }, [doc])
   // Leaving the 2D map (WebGL found or back, or the 3D map chosen) ends its tour too, its card with it.
   useEffect(() => {
     if (flat) return
@@ -1191,7 +1209,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     // A new question or a closed answer stops a tour under way, as it stops the 3D map's.
     cancelActions: () => { if (tour2dRef.current) { setCard(null); unlight() } },
     // The question's context: the part whose card is open, and the whole map, which the 2D view shows at once.
-    getSelection: () => (cardNowRef.current === null || fallbackIdRef.current === null ? [] : [fallbackIdRef.current]),
+    getSelection: () => (cardNowRef.current === null || fallbackIdRef.current === null ? [] : cardParts(docRef.current as WorldDoc, fallbackIdRef.current)),
     cameraRegion: () => {
       const d = docRef.current as WorldDoc
       return [...d.buildings.map((b) => b.id), ...d.externals.map((x) => x.id), ...d.edges.map((e) => e.id)]
@@ -1346,6 +1364,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     fallbackIdRef.current = id
     setTour2d(null)
     unlight()
+    if (findingId(id) !== null) setLit2d(shownOn2d(d, cardParts(d, id)))
     setCard(partCard(d, id))
   }
   /** A technology chip: the glossary card, and every building and line that uses it lit up. */
@@ -1671,6 +1690,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         onBookmark={onBookmark}
         onRemoveBookmark={onRemoveBookmark}
         bookmarkSaveDisabled={!viewer || !doc}
+        bottlenecks={doc && !opening ? doc.bottlenecks : undefined}
+        onBottleneck={(id) => openPart(BOTTLENECK_PREFIX + id)}
         // While the graphics are away the switch shows the 2D map that is on show, and waits for them.
         map2d={shows2d || held3d}
         map2dDisabled={glPaused || upgrading}

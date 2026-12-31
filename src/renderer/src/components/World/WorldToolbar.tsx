@@ -7,7 +7,8 @@
 // Export) is open at a time; Esc shuts it wherever the focus is in the pane, and so does a click outside it.
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { Tour } from '../../../../shared/world/types'
+import type { Tour, WorldDoc } from '../../../../shared/world/types'
+import { BOTTLENECK_NOTE, BOTTLENECK_TITLE } from '../../../../shared/world/cardFacts'
 import { THEMES } from '../../world/engine'
 import type { Bookmark, LayerState, ThemeName, WorldQuality } from '../../world/engine'
 import { ExportMenu } from './ExportMenu'
@@ -50,6 +51,8 @@ export function toolbarRows(bar: HTMLElement): number {
 
 /** The More menu's width in its own px (w-60), to tell which way it fits: times the pane's scale on screen. */
 const MORE_W = 240
+/** The least room between the Bottlenecks menu and the pane's edges, in the pane's own px. */
+const FOUND_EDGE = 8
 
 export interface WorldToolbarProps {
   projectName: string
@@ -90,6 +93,10 @@ export interface WorldToolbarProps {
   onRemoveBookmark: (name: string) => void
   /** Saving needs the 3D camera: off while there is none (no WebGL). */
   bookmarkSaveDisabled?: boolean
+  /** The possible bottlenecks found in this world, worst first; absent (never checked for them): no button. */
+  bottlenecks?: WorldDoc['bottlenecks']
+  /** Opens a finding's card. */
+  onBottleneck?: (id: string) => void
   /** The 2D map is on: a flat SVG map with a list, for screen readers and machines without WebGL. */
   map2d: boolean
   /** The 2D map shows until the 3D map's lost graphics come back: the switch cannot turn it off meanwhile. */
@@ -113,7 +120,7 @@ export interface WorldToolbarProps {
 }
 
 /** The toolbar's popups, one open at a time. */
-type Popup = 'bookmarks' | 'more' | 'export'
+type Popup = 'bookmarks' | 'bottlenecks' | 'more' | 'export'
 
 const THEME_NAMES = Object.keys(THEMES) as ThemeName[]
 const themeLabel = (t: ThemeName): string => t.charAt(0).toUpperCase() + t.slice(1)
@@ -132,15 +139,20 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
   const [crowded, setCrowded] = useState(false)
   const crowdedAt = useRef(0)
   const crowdedFor = useRef('')
-  const holds = [scale, props.projectName, props.proposals.length > 0, props.tours.length > 0, !!props.onExport, !!props.onBuildIt, !!props.onQuality, !!props.handControl].join('|')
+  const holds = [scale, props.projectName, props.proposals.length > 0, props.tours.length > 0, !!props.onExport, !!props.onBuildIt, !!props.onQuality, !!props.handControl, !!props.bottlenecks].join('|')
   const compact = props.compact === true || crowded
   const [popup, setPopup] = useState<Popup | null>(null)
   const menu = popup === 'bookmarks'
   const more = popup === 'more'
+  const found = props.bottlenecks
+  const foundOpen = popup === 'bottlenecks' && found !== undefined
   const ids = useId()
   const idOf = (p: Popup): string => `${ids}-${p}`
   const [moreSide, setMoreSide] = useState<'left' | 'right'>('left')
   const moreRef = useRef<HTMLDivElement>(null)
+  /** Where the Bottlenecks menu starts, in the pane's own px from the bar's left edge. */
+  const [foundLeft, setFoundLeft] = useState(FOUND_EDGE)
+  const foundRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
   const inert = props.inert === true
   useLayoutEffect(() => { (barRef.current as HTMLDivElement).inert = inert }, [inert])
@@ -178,6 +190,14 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
       const side = sideNow()
       if (side !== moreSide) setMoreSide(side)
     }
+    // The Bottlenecks menu starts under its button, pulled left as far as it takes to stay in the pane.
+    if (foundRef.current !== null) {
+      const at = screenRect(bar)
+      const wanted = (screenRect(foundRef.current.parentElement as HTMLElement).left - at.left) / scale
+      const most = (at.width - screenRect(foundRef.current).width) / scale - FOUND_EDGE
+      const left = Math.max(FOUND_EDGE, Math.min(wanted, most))
+      if (left !== foundLeft) setFoundLeft(left)
+    }
     const width = bar.clientWidth
     if (crowded) {
       if (width > crowdedAt.current + (popup === 'more' ? TOOLBAR_UNFOLD_SLACK_PX : 0) || holds !== crowdedFor.current) setCrowded(false)
@@ -190,6 +210,9 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
   // A dialog opened some other way (the palette) shuts the Export menu under it, and a world closed takes it away.
   const exportOff = props.dialogOpen === true || props.onExport === undefined
   useEffect(() => { if (exportOff) setPopup((open) => (open === 'export' ? null : open)) }, [exportOff])
+  // A world that was not checked for bottlenecks takes their menu away, and the next one does not bring it back open.
+  const foundOff = found === undefined
+  useEffect(() => { if (foundOff) setPopup((open) => (open === 'bottlenecks' ? null : open)) }, [foundOff])
   useEffect(() => {
     if (popup === null) return
     // The wrapper is looked up at each event, not once: a folded toolbar that unfolds to look and folds straight
@@ -418,6 +441,46 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
           </div>
         )}
       </div>
+      {found && (
+        // Not `relative`: its menu is placed against the whole bar, so a narrow pane has room for the text.
+        <div data-world-popup="bottlenecks" data-world-own-esc={foundOpen ? '' : undefined}>
+          <button
+            type="button"
+            aria-expanded={foundOpen}
+            aria-controls={foundOpen ? idOf('bottlenecks') : undefined}
+            data-testid="world-bottlenecks"
+            className={`${btn} text-[#cccccc]`}
+            onClick={() => toggle('bottlenecks')}
+            title="Places in the code that may slow it down or make it hard to change"
+          >Bottlenecks</button>
+          {foundOpen && (
+            <div
+              ref={foundRef}
+              id={idOf('bottlenecks')}
+              role="group"
+              aria-label="Possible bottlenecks"
+              data-testid="world-bottlenecks-menu" data-map-panel
+              className="absolute top-full mt-1 p-2 rounded border border-[#3c3c3c] shadow-xl flex flex-col gap-1 text-xs w-80"
+              style={{ zIndex: 7, background: '#252526', left: foundLeft, maxWidth: `calc(100% - ${FOUND_EDGE * 2}px)`, maxHeight: props.menuMaxHeight, overflowY: 'auto' }}
+            >
+              <p className="text-[#9ca3af] px-1">{found.list.length === 0 ? 'None found in this code.' : 'Possible bottlenecks, worst first.'} {BOTTLENECK_NOTE}</p>
+              {found.list.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  data-testid="world-bottleneck-go"
+                  className="text-left px-1.5 py-1 rounded hover:bg-[#37373d] text-[#cccccc]"
+                  onClick={() => { props.onBottleneck?.(b.id); done('bottlenecks') }}
+                >
+                  <span className="block font-semibold text-white">{BOTTLENECK_TITLE[b.kind]}</span>
+                  <span className="block break-words">{b.text}</span>
+                </button>
+              ))}
+              {found.more > 0 && <p className="text-[#9ca3af] px-1">{found.more} more {found.more === 1 ? 'was found and is' : 'were found and are'} not listed.</p>}
+            </div>
+          )}
+        </div>
+      )}
       {compact && (
         <div
           ref={moreRef}

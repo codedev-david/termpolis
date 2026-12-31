@@ -32,7 +32,7 @@ describe('serviceNamesLine', () => {
 describe('CARD_HEADINGS and escapeHtml', () => {
   it('keeps the agreed wording', () => {
     expect(CARD_HEADINGS.whyDone).toBe("Why it's done this way")
-    expect(Object.keys(CARD_HEADINGS)).toHaveLength(18)
+    expect(Object.keys(CARD_HEADINGS)).toHaveLength(21)
   })
   it('escapes in one place, re-exported by the engine', () => {
     expect(engineEscape).toBe(escapeHtml)

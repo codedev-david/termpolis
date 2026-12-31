@@ -1,7 +1,7 @@
 // Inspector cards as HTML strings. Every interpolated value is escaped (attributes too).
 import type { Claim, Evidence, Tour, WorldDoc, WorldEdge } from '../../../../shared/world/types'
 import { NOT_IN_DESIGN } from '../../../../shared/world/reconcile'
-import { AI_NAME, BUILD_STATUS_TEXT as STATUS, RUNS_IN_LABEL, CARD_HEADINGS, NO_WHY_YET, allBuildings, allEdges, direction, edgeFromCode, nodeName, notInDesign, evidenceText, serviceNames as serviceNamesOf, runsIn as runsInOf, sizeNote, type FloorsView } from '../../../../shared/world/cardFacts'
+import { AI_NAME, BOTTLENECK_NOTE, BOTTLENECK_TITLE, BUILD_STATUS_TEXT as STATUS, bottlenecksOf, RUNS_IN_LABEL, CARD_HEADINGS, NO_WHY_YET, allBuildings, allEdges, direction, edgeFromCode, nodeName, notInDesign, evidenceText, serviceNames as serviceNamesOf, runsIn as runsInOf, sizeNote, type FloorsView } from '../../../../shared/world/cardFacts'
 import { edgeItems, edgeSummary } from '../../../../shared/world/edgeText'
 import { escapeHtml as esc } from './html'
 import { safeColor } from '../../../../shared/world/safeColor'
@@ -83,6 +83,25 @@ function edgeList(doc: WorldDoc, edges: WorldEdge[], dir: 'from' | 'to'): string
   return `<ul>${rows.join('')}</ul>`
 }
 
+/** "Possible bottlenecks" of a part: each opens its own card. Nothing when no finding names the part. */
+function bottlenecks(doc: WorldDoc, id: string): string {
+  const { list, more } = bottlenecksOf(doc, id)
+  if (list.length === 0) return ''
+  const rows = list.map((b) => `<li><button type="button" class="lnk" data-bottleneck="${esc(b.id)}">${esc(BOTTLENECK_TITLE[b.kind])}</button> <span class="muted">${esc(b.text)}</span></li>`)
+  return section(CARD_HEADINGS.bottlenecks, `<ul>${rows.join('')}</ul>${more ? `<p class="muted">${esc(more)}</p>` : ''}`)
+}
+
+/** A finding's own card: what was found, the parts it names, and the places in the code to look. '' when the world no longer has it. */
+export function bottleneckCard(doc: WorldDoc, id: string): string {
+  const b = doc.bottlenecks?.list.find((x) => x.id === id)
+  if (!b) return ''
+  const look = b.evidence.map((e) => `<li class="claim"><span class="ctext">${esc(e.ref)}</span> <button class="ev" data-evidence="${esc(JSON.stringify(evidenceOf(e)))}">evidence</button></li>`)
+  return `<h3>${esc(BOTTLENECK_TITLE[b.kind])}</h3><p class="status"><span class="tag">Possible bottleneck</span></p>`
+    + `<p>${esc(b.text)}</p><p class="muted">${esc(BOTTLENECK_NOTE)}</p>`
+    + section(CARD_HEADINGS.parts, `<ul>${b.parts.map((p) => `<li>${nodeLink(doc, p)}</li>`).join('')}</ul>`)
+    + (look.length ? section(CARD_HEADINGS.whereToLook, `<ul class="claims">${look.join('')}</ul>`) : '')
+}
+
 /** `floors` is how the reader can open the floors: only the 3D city opens them on a double-click. */
 export function buildingCard(doc: WorldDoc, id: string, floors: FloorsView = 'none', opts: CardOptions = {}): string {
   const view = viewOf(doc, opts)
@@ -110,6 +129,7 @@ export function buildingCard(doc: WorldDoc, id: string, floors: FloorsView = 'no
     + (parts ? section(CARD_HEADINGS.inside, `<ul>${parts}</ul>`) : '')
     + (big ? section(CARD_HEADINGS.whyBig, `<p>${esc(big)}</p>`) : '')
     + (b.stack.length ? section(CARD_HEADINGS.technology, `<div>${chips(doc, b.stack)}</div>`) : '')
+    + bottlenecks(doc, id)
     + section(CARD_HEADINGS.whyBuilt, claims(b.why, b.id, b.how.length, view))
     + serviceNames(doc, id, view)
     + known(b, view)

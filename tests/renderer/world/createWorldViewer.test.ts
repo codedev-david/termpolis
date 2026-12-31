@@ -4,7 +4,7 @@
 // stand-in renderer (the real one needs a GPU and is covered by e2e/world-engine.spec.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RenderPick, ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import type { WorldDoc } from '../../../src/shared/world/types'
+import type { Bottleneck, WorldDoc } from '../../../src/shared/world/types'
 import { CANVAS_DESCRIPTION, createWorldViewer, FIRST_FRAME_MS_HW, FIRST_FRAME_MS_SW, forgetWebGL, hasWebGL, RESTORE_WAIT_MS, LOSS_FORGET_MS, WORLD_MAP_WEBGL_ID, type WorldGraphics, type WorldQuality, type WorldSelection } from '../../../src/renderer/src/world/engine/createWorldViewer'
 import { resetWebglBudget, webglHeld } from '../../../src/renderer/src/lib/webglBudget'
 import { forgetHardwareWebgl, hasHardwareWebgl } from '../../../src/renderer/src/lib/webglSupport'
@@ -21,6 +21,10 @@ vi.mock('../../../src/renderer/src/world/engine/threeRenderer', () => ({ createT
 
 /** Every viewer setup made: one left running keeps a timer that fires after the file is over. */
 const running: { dispose(): void }[] = []
+
+/** A possible bottleneck over two parts, and the rich world with it. */
+const ring: Bottleneck = { id: 'cycle:b1>b2', kind: 'cycle', parts: ['b1', 'b2'], text: 'A ring.', evidence: [{ kind: 'file', ref: 'a.ts' }] }
+const withRing = (): WorldDoc => ({ ...rich(), bottlenecks: { list: [{ ...ring }], more: 0 } })
 
 type Card = string | null
 
@@ -196,6 +200,20 @@ describe('2D fallback: apply()', () => {
     await viewer.apply({ type: 'openCard', id: 'tech:sqlite' })
     expect(sels.pop()).toEqual({ kind: 'tech', id: 'sqlite' })
     expect(lastCard()).toContain('A small database stored in a single file.')
+  })
+
+  it('openCard "bottleneck:<id>" opens that finding, and the selection names its parts', async () => {
+    const { viewer, sels, lastCard } = setup({ reducedMotion: true, doc: withRing() })
+    await viewer.apply({ type: 'openCard', id: `bottleneck:${ring.id}` })
+    expect(sels.pop()).toEqual({ kind: 'bottleneck', id: ring.id })
+    expect(lastCard()).toContain('Circular dependency')
+    expect(viewer.getSelection()).toEqual(['b1', 'b2'])
+    await viewer.apply({ type: 'openCard', id: 'bottleneck:cycle:gone' })
+    expect(sels).toEqual([])
+    expect(viewer.getSelection()).toEqual(['b1', 'b2'])
+    // A finding is only ever opened by its prefixed id.
+    await viewer.apply({ type: 'openCard', id: ring.id })
+    expect(sels).toEqual([])
   })
 
   it('openCard on a district id selects the district (answers may name districts) and opens no card', async () => {
@@ -894,6 +912,31 @@ describe('WebGL path (stand-in renderer)', () => {
     aim(null)
     click('click', 2, 400, 400)
     expect(sels.pop()).toBeNull()
+  })
+
+  it('an open finding frames and lights its parts, stays lit across a redraw and a newer world that still has it, and closes with one that does not', async () => {
+    const { r, viewer, sels, lastCard } = setup3d()
+    viewer.load(withRing())
+    await viewer.apply({ type: 'openCard', id: `bottleneck:${ring.id}` })
+    expect(r.frame.mock.calls[r.frame.mock.calls.length - 1][0]).toEqual(['b1', 'b2'])
+    expect(r.setSelected).toHaveBeenLastCalledWith(null)
+    const lit = (): { ids: Set<string>; edgeIds: Set<string> } | null => r.setFocus.mock.calls[r.setFocus.mock.calls.length - 1][0]
+    expect([...(lit()?.ids ?? [])]).toEqual(['b1', 'b2'])
+    expect(lit()?.edgeIds.has('e1')).toBe(true)
+    r.setFocus.mockClear()
+    viewer.setLayers({ allLineLabels: true })
+    expect([...(lit()?.ids ?? [])]).toEqual(['b1', 'b2'])
+    const next = withRing()
+    next.generatedAt += 1
+    ;(next.bottlenecks as NonNullable<WorldDoc['bottlenecks']>).list[0].text = 'Still a ring.'
+    viewer.load(next, { animateFrom: withRing() })
+    expect(lastCard()).toContain('Still a ring.')
+    expect([...(lit()?.ids ?? [])]).toEqual(['b1', 'b2'])
+    sels.length = 0
+    viewer.load({ ...rich(), generatedAt: next.generatedAt + 1 }, { animateFrom: next })
+    expect(sels).toEqual([null])
+    expect(lastCard()).toBeNull()
+    expect(lit()).toBeNull()
   })
 
   it('a newer world of the same project keeps the open building, the selection, its card and the camera (film bug 6)', () => {

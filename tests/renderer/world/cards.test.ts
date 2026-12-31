@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { buildingCard, edgeCard, escapeHtml, techCard, tourCard, tourStopText, usesTech } from '../../../src/renderer/src/world/engine/cards'
+import { bottleneckCard, buildingCard, edgeCard, escapeHtml, techCard, tourCard, tourStopText, usesTech } from '../../../src/renderer/src/world/engine/cards'
 import { CARD_HEADINGS } from '../../../src/shared/world/cardFacts'
+import type { Bottleneck } from '../../../src/shared/world/types'
 import { building, claim, edge, minimal, rich } from './helpers'
 
 describe('escapeHtml', () => {
@@ -415,5 +416,58 @@ describe('tourCard', () => {
 describe('tourStopText', () => {
   it('says which stop of how many, then the caption as written: a screen reader reads it as text, never as HTML (T5)', () => {
     expect(tourStopText({ n: 2, of: 3, caption: 'a <b> & c' })).toBe('Stop 2 of 3: a <b> & c')
+  })
+})
+
+describe('possible bottlenecks', () => {
+  const loop: Bottleneck = {
+    id: 'loop-call:a.ts:db:3', kind: 'loop-call', parts: ['b1'], text: 'A database call <runs> inside a loop.',
+    evidence: [{ kind: 'file', ref: 'a.ts:3' }, { kind: 'file', ref: 'a.ts:9' }]
+  }
+  const ring: Bottleneck = { id: 'cycle:b1>b2', kind: 'cycle', parts: ['b1', 'b2'], text: 'These parts depend on each other.', evidence: [{ kind: 'file', ref: 'b.ts' }] }
+  const withFindings = (list: Bottleneck[]) => ({ ...minimal(), bottlenecks: { list, more: 0 } })
+  const dom = (html: string): HTMLElement => Object.assign(document.createElement('div'), { innerHTML: html })
+
+  it("a finding's card says what it is, that it is only possible, the parts it names and where in the code to look", () => {
+    const doc = withFindings([loop, ring])
+    const host = dom(bottleneckCard(doc, loop.id))
+    expect(host.querySelector('h3')?.textContent).toBe('Call in a loop')
+    expect(host.querySelector('.tag')?.textContent).toBe('Possible bottleneck')
+    expect(host.textContent).toContain('A database call <runs> inside a loop.')
+    expect(host.textContent).toContain('nothing was timed')
+    expect([...host.querySelectorAll('[data-node]')].map((n) => n.getAttribute('data-node'))).toEqual(['b1'])
+    const ev = [...host.querySelectorAll('[data-evidence]')]
+    expect(ev.map((e) => JSON.parse(e.getAttribute('data-evidence') as string))).toEqual(loop.evidence)
+    expect(host.textContent).toContain('a.ts:9')
+    expect(dom(bottleneckCard(doc, ring.id)).querySelectorAll('[data-node]')).toHaveLength(2)
+  })
+
+  it('titles each kind in plain words', () => {
+    const title = (kind: Bottleneck['kind']) => dom(bottleneckCard(withFindings([{ ...loop, kind }]), loop.id)).querySelector('h3')?.textContent
+    expect([title('loop-call'), title('cycle'), title('hub'), title('chain')]).toEqual(['Call in a loop', 'Circular dependency', 'Heavily depended on', 'Long chain'])
+  })
+
+  it('is empty for a finding the world no longer has, and for a world never checked', () => {
+    expect(bottleneckCard(withFindings([ring]), loop.id)).toBe('')
+    expect(bottleneckCard(minimal(), loop.id)).toBe('')
+  })
+
+  it("a part's card lists the findings that name it, each a button that opens it, and says nothing when there are none", () => {
+    const doc = withFindings([loop, ring])
+    const ids = (id: string) => [...dom(buildingCard(doc, id)).querySelectorAll('button[data-bottleneck]')].map((b) => b.getAttribute('data-bottleneck'))
+    expect(ids('b1')).toEqual([loop.id, ring.id])
+    expect(ids('b2')).toEqual([ring.id])
+    expect(buildingCard(doc, 'b1')).toContain('<h4>Possible bottlenecks</h4>')
+    expect(buildingCard(doc, 'b1')).toContain('&lt;runs&gt;')
+    expect(buildingCard(withFindings([]), 'b1')).not.toContain('Possible bottlenecks')
+    expect(buildingCard(minimal(), 'b1')).not.toContain('Possible bottlenecks')
+  })
+
+  it('a part with many findings lists the first five and says how many more the toolbar list has', () => {
+    const many = Array.from({ length: 7 }, (_, i) => ({ ...loop, id: `loop-call:a.ts:db:${i}` }))
+    const host = dom(buildingCard(withFindings(many), 'b1'))
+    expect(host.querySelectorAll('[data-bottleneck]')).toHaveLength(5)
+    expect(host.textContent).toContain('2 more are in the Bottlenecks list')
+    expect(dom(buildingCard(withFindings(many.slice(0, 6)), 'b1')).textContent).toContain('1 more is in the Bottlenecks list')
   })
 })

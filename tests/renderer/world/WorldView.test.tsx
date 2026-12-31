@@ -2057,6 +2057,49 @@ describe('WorldView card actions', () => {
     expect((calls[1].ids as string[]).length).toBeGreaterThan(0)
   })
 
+  describe('possible bottlenecks', () => {
+    const ring = { id: 'cycle:b1>b2', kind: 'cycle' as const, parts: ['b1', 'b2'], text: 'These parts depend on each other.', evidence: [] }
+    const checked = (): WorldDoc => ({ ...minimal(), bottlenecks: { list: [ring], more: 0 } })
+    const pick = (): void => {
+      fireEvent.click(screen.getByTestId('world-bottlenecks'))
+      fireEvent.click(screen.getByTestId('world-bottleneck-go'))
+    }
+
+    it('a finding picked in the toolbar opens through the 3D map', async () => {
+      bridge({ worldGet: vi.fn(async () => ok(checked())) })
+      await mount()
+      pick()
+      expect(viewer().apply).toHaveBeenLastCalledWith({ type: 'openCard', id: `bottleneck:${ring.id}` })
+    })
+
+    it('a world never checked offers no list', async () => {
+      bridge()
+      await mount()
+      expect(screen.queryByTestId('world-bottlenecks')).toBeNull()
+    })
+
+    it('on the 2D map it opens the card, lights the parts, and follows a newer world: rebuilt while found, closed once gone', async () => {
+      h.webgl = false
+      const b = bridge({ worldGet: vi.fn(async () => ok(checked())) })
+      await mount()
+      pick()
+      const lit = (): (string | null)[] => [...new Set([...screen.getByTestId('world-fallback').querySelectorAll('[data-lit]')].map((e) => e.getAttribute('data-id')))].sort()
+      expect(screen.getByTestId('world-card')).toHaveTextContent('Circular dependency')
+      expect(lit()).toEqual(['b1', 'b2'])
+      const newer = async (d: WorldDoc): Promise<void> => {
+        b.api.worldGet.mockResolvedValueOnce(ok(d))
+        await b.updated({ root: '/repo', projectKey: 'k' })
+        await settle()
+      }
+      await newer({ ...checked(), generatedAt: 50, bottlenecks: { list: [{ ...ring, text: 'Still a circle.' }], more: 0 } })
+      expect(screen.getByTestId('world-card')).toHaveTextContent('Still a circle.')
+      expect(lit()).toEqual(['b1', 'b2'])
+      await newer({ ...checked(), generatedAt: 60, bottlenecks: { list: [], more: 0 } })
+      expect(screen.queryByTestId('world-card')).toBeNull()
+      expect(lit()).toEqual([])
+    })
+  })
+
   it('a chip opens the glossary card in the 2D list too', async () => {
     h.webgl = false
     const doc = infer()

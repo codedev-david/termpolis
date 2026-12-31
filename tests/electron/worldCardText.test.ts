@@ -260,3 +260,22 @@ svc-a, svc-b`)
     expect(cardText(doc, 'b3')).not.toContain(CARD_HEADINGS.serviceNames)
   })
 })
+
+describe('possible bottlenecks in the text card', () => {
+  const finding = (n: number) => ({ id: `loop-call:a.ts:db:${n}`, kind: 'loop-call' as const, parts: ['b1'], text: `Call ${n} runs inside a loop.`, evidence: [{ kind: 'file' as const, ref: `a.ts:${n}` }] })
+
+  it('lists the findings that name the part with where to look, says they are only possible, and leaves other parts alone', () => {
+    const doc = { ...minimal(), bottlenecks: { list: [finding(3)], more: 0 } }
+    expect(cardText(doc, 'b1')).toContain('Possible bottlenecks:\nFrom reading the code; nothing was timed.\n- Call in a loop: Call 3 runs inside a loop.\n  evidence: file a.ts:3')
+    expect(cardText(doc, 'b2')).not.toContain('Possible bottlenecks')
+    expect(cardText(minimal(), 'b1')).not.toContain('Possible bottlenecks')
+  })
+
+  it('lists five at most, as the card in the app does, and says how many more there are', () => {
+    const doc = { ...minimal(), bottlenecks: { list: [1, 2, 3, 4, 5, 6, 7].map(finding), more: 0 } }
+    const text = cardText(doc, 'b1')
+    expect(text).toContain('Call 5 runs')
+    expect(text).not.toContain('Call 6 runs')
+    expect(text).toContain('2 more are in the Bottlenecks list')
+  })
+})

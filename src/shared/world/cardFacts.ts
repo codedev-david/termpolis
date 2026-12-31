@@ -1,7 +1,7 @@
 // The facts both Lumopolis cards state, gathered once: the HTML card (renderer engine cards.ts) and the
 // plain-text card an agent reads (main cardText.ts) import these, so the two cannot say different things.
 // Pure and ES2020.
-import type { Building, BuildingGrowth, Evidence, WorldDoc, WorldEdge } from './types'
+import type { Bottleneck, Building, BuildingGrowth, Evidence, WorldDoc, WorldEdge } from './types'
 import { edgeActions, edgeItems } from './edgeText'
 
 /** The status pill of a building, in words. */
@@ -192,8 +192,34 @@ export const CARD_HEADINGS = {
   whyDone: "Why it's done this way",
   howOften: 'How often',
   usedInside: 'Used inside',
-  carriesConnections: 'Carries these connections'
+  carriesConnections: 'Carries these connections',
+  bottlenecks: 'Possible bottlenecks',
+  parts: 'Parts',
+  whereToLook: 'Where to look'
 } as const
+
+/** What each kind of finding is called wherever one is shown. */
+export const BOTTLENECK_TITLE: Record<Bottleneck['kind'], string> = {
+  'loop-call': 'Call in a loop',
+  cycle: 'Circular dependency',
+  hub: 'Heavily depended on',
+  chain: 'Long chain'
+}
+/** What an openCard id starts with when it names a finding, as `tech:` does for a technology. */
+export const BOTTLENECK_PREFIX = 'bottleneck:'
+/** Said wherever findings are listed: they come from the code alone. */
+export const BOTTLENECK_NOTE = 'From reading the code; nothing was timed.'
+const BOTTLENECKS_ON_CARD = 5
+
+/** The findings that name a part, worst first, as its card lists them, and the line for the ones left out ('' when none). */
+export function bottlenecksOf(doc: WorldDoc, id: string): { list: Bottleneck[]; more: string } {
+  const all = (doc.bottlenecks?.list ?? []).filter((b) => b.parts.includes(id))
+  const left = all.length - BOTTLENECKS_ON_CARD
+  return {
+    list: all.slice(0, BOTTLENECKS_ON_CARD),
+    more: left > 0 ? `${left} more ${left === 1 ? 'is' : 'are'} in the Bottlenecks list above the map.` : ''
+  }
+}
 
 /** The service names a part goes by while it runs, and whether a person set them. The one rule every output reads. */
 export function serviceNames(doc: WorldDoc, id: string): { names: string[]; handSet: boolean } {

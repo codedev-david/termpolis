@@ -2,7 +2,7 @@
 // cards.ts), gathered by the same helpers (shared/world/cardFacts.ts, edgeText.ts), with each claim
 // followed by its state in brackets and the evidence behind it on the next line.
 import { NOT_IN_DESIGN } from '../../shared/world/reconcile'
-import { AI_NAME, BUILD_STATUS_TEXT, RUNS_IN_LABEL, STATUS_LABEL, techText, CARD_HEADINGS, NO_WHY_YET, allBuildings, allEdges, direction, edgeFromCode, evidenceText, nodeName, notInDesign, runsIn, serviceNamesLine, sizeNote } from '../../shared/world/cardFacts'
+import { AI_NAME, BOTTLENECK_NOTE, BOTTLENECK_TITLE, BUILD_STATUS_TEXT, bottlenecksOf, RUNS_IN_LABEL, STATUS_LABEL, techText, CARD_HEADINGS, NO_WHY_YET, allBuildings, allEdges, direction, edgeFromCode, evidenceText, nodeName, notInDesign, runsIn, serviceNamesLine, sizeNote } from '../../shared/world/cardFacts'
 import { edgeItems, edgeSummary } from '../../shared/world/edgeText'
 import type { Claim, WorldDoc, WorldEdge } from '../../shared/world/types'
 
@@ -25,6 +25,14 @@ const techLine = (doc: WorldDoc, techs: string[]): string[] =>
 
 function edgeLines(doc: WorldDoc, edges: WorldEdge[], dir: 'from' | 'to'): string[] {
   return edges.map((e) => `- ${edgeSummary(e.label)} (${e.id}) ${dir} ${nodeName(doc, e[dir])} (${e[dir]})`)
+}
+
+/** The possible bottlenecks that name the part, only when there are some. */
+function bottleneckLines(doc: WorldDoc, id: string): string[] {
+  const { list, more } = bottlenecksOf(doc, id)
+  if (list.length === 0) return []
+  const rows = list.flatMap((b) => [`- ${BOTTLENECK_TITLE[b.kind]}: ${b.text}`, ...(b.evidence.length ? [`  evidence: ${b.evidence.map(evidenceText).join('; ')}`] : [])])
+  return section(CARD_HEADINGS.bottlenecks, [BOTTLENECK_NOTE, ...rows, ...(more ? [more] : [])])
 }
 
 function buildingText(doc: WorldDoc, id: string): string {
@@ -50,6 +58,7 @@ function buildingText(doc: WorldDoc, id: string): string {
     ...(floors.length ? section(CARD_HEADINGS.inside, floors) : []),
     ...(big ? section(CARD_HEADINGS.whyBig, [big]) : []),
     ...(b.stack.length ? section(CARD_HEADINGS.technology, techLine(doc, b.stack)) : []),
+    ...bottleneckLines(doc, id),
     ...section(CARD_HEADINGS.whyBuilt, claimLines(b.why)),
     ...known(b.claims),
     ...(names ? section(CARD_HEADINGS.serviceNames, [names]) : []),

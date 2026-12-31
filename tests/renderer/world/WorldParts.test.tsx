@@ -5,7 +5,7 @@ import { CARD_CLICK_GRACE_MS, CARD_FADE_PX, WorldCard } from '../../../src/rende
 import { EvidenceView } from '../../../src/renderer/src/components/World/EvidenceView'
 import { WorldEmptyState } from '../../../src/renderer/src/components/World/WorldEmptyState'
 import { UI_FAILED } from '../../../src/renderer/src/components/World/worldTargets'
-import { FOLDER_EMPTY_MESSAGE, FOLDER_UNREADABLE_MESSAGE, FOLDER_UNSUPPORTED_MESSAGE } from '../../../src/shared/world/types'
+import { FOLDER_EMPTY_MESSAGE, FOLDER_UNREADABLE_MESSAGE, FOLDER_UNSUPPORTED_MESSAGE, type Bottleneck } from '../../../src/shared/world/types'
 import { TOOLBAR_FOLD_PX, TOOLBAR_MAX_ROWS, toolbarRows, WorldToolbar, type WorldToolbarProps } from '../../../src/renderer/src/components/World/WorldToolbar'
 import { QUALITY_CHOICES, QUALITY_TITLE } from '../../../src/renderer/src/components/World/qualityChoices'
 import { SOLID_PANEL, UiScaleContext } from '../../../src/renderer/src/components/World/worldPane'
@@ -349,6 +349,13 @@ describe('WorldCard', () => {
       spyH.mockRestore()
       vi.unstubAllGlobals()
     }
+  })
+
+  it("a finding in a part's card opens that finding's own card", () => {
+    const onOpen = vi.fn()
+    render(<WorldCard html={'<h3>T</h3><button type="button" class="lnk" data-bottleneck="cycle:a>b">Circular dependency</button>'} onOpen={onOpen} onClose={vi.fn()} onTech={vi.fn()} onConfirm={vi.fn()} onEvidence={vi.fn()} />)
+    fireEvent.click(screen.getByText('Circular dependency'))
+    expect(onOpen).toHaveBeenCalledWith('bottleneck:cycle:a>b')
   })
 
   it('a chip calls onTech, Confirm calls onConfirm with the part and the claim text, evidence calls onEvidence', () => {
@@ -920,6 +927,90 @@ describe('WorldToolbar in a narrow pane', () => {
     expect(screen.getByTestId('world-bookmarks')).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(screen.getByTestId('world-more'))
     expect(open()).toEqual(['world-more-menu'])
+  })
+
+  describe('Bottlenecks', () => {
+    const list: Bottleneck[] = [
+      { id: 'loop-call:a.ts:db:3', kind: 'loop-call', parts: ['b1'], text: 'A database call runs inside a loop.', evidence: [] },
+      { id: 'cycle:b1>b2', kind: 'cycle', parts: ['b1', 'b2'], text: 'These parts depend on each other.', evidence: [] }
+    ]
+    const menu = (): HTMLElement => screen.getByTestId('world-bottlenecks-menu')
+
+    it('is offered only for a world that was checked, and stays in the row of a folded toolbar', () => {
+      const r = render(<WorldToolbar {...props()} />)
+      expect(screen.queryByTestId('world-bottlenecks')).toBeNull()
+      r.rerender(<WorldToolbar {...props({ compact: true, bottlenecks: { list, more: 0 } })} />)
+      expect(screen.getByTestId('world-bottlenecks')).toBeVisible()
+      expect(screen.queryByTestId('world-more-menu')).toBeNull()
+    })
+
+    it('lists the findings in their order, says they are only possible, and a choice opens one and shuts the menu', () => {
+      const onBottleneck = vi.fn()
+      render(<WorldToolbar {...props({ bottlenecks: { list, more: 12 }, onBottleneck })} />)
+      const button = screen.getByTestId('world-bottlenecks')
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-controls', menu().id)
+      expect(menu()).toHaveTextContent('Possible bottlenecks, worst first')
+      expect(menu()).toHaveTextContent('nothing was timed')
+      const rows = screen.getAllByTestId('world-bottleneck-go')
+      expect(rows.map((r) => r.textContent)).toEqual(['Call in a loopA database call runs inside a loop.', 'Circular dependencyThese parts depend on each other.'])
+      expect(menu()).toHaveTextContent('12 more were found and are not listed.')
+      fireEvent.click(rows[1])
+      expect(onBottleneck).toHaveBeenCalledWith('cycle:b1>b2')
+      expect(screen.queryByTestId('world-bottlenecks-menu')).toBeNull()
+      expect(document.activeElement).toBe(button)
+    })
+
+    it('says when none were found, and when only one is left out', () => {
+      const r = render(<WorldToolbar {...props({ bottlenecks: { list: [], more: 0 } })} />)
+      fireEvent.click(screen.getByTestId('world-bottlenecks'))
+      expect(menu()).toHaveTextContent('None found in this code')
+      expect(menu()).not.toHaveTextContent('not listed')
+      r.rerender(<WorldToolbar {...props({ bottlenecks: { list, more: 1 } })} />)
+      expect(menu()).toHaveTextContent('1 more was found and is not listed.')
+    })
+
+    it('shares the one open popup, and a world that was not checked takes the open menu away for good', () => {
+      const r = render(<WorldToolbar {...props({ bottlenecks: { list, more: 0 } })} />)
+      fireEvent.click(screen.getByTestId('world-bookmarks'))
+      fireEvent.click(screen.getByTestId('world-bottlenecks'))
+      expect(screen.queryByTestId('world-bookmarks-menu')).toBeNull()
+      expect(menu()).toBeInTheDocument()
+      r.rerender(<WorldToolbar {...props()} />)
+      r.rerender(<WorldToolbar {...props({ bottlenecks: { list, more: 0 } })} />)
+      expect(screen.queryByTestId('world-bottlenecks-menu')).toBeNull()
+    })
+
+    it('hangs under its button where there is room, and is pulled back inside a narrow pane, at any pane scale', () => {
+      const rect = (left: number, right: number) => ({ left, right, top: 0, bottom: 20, width: right - left, height: 20, x: left, y: 0, toJSON: () => ({}) }) as DOMRect
+      let bar = rect(100, 1100)
+      let wrap = rect(700, 780)
+      Object.defineProperty(HTMLElement.prototype, 'currentCSSZoom', { value: 1, configurable: true })
+      const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('role') === 'toolbar' ? bar : this.dataset.worldPopup === 'bottlenecks' ? wrap : this.dataset.testid === 'world-bottlenecks-menu' ? rect(0, 320) : rect(0, 0)
+      })
+      try {
+        const view = (scale: number): JSX.Element => <UiScaleContext.Provider value={scale}><WorldToolbar {...props({ bottlenecks: { list, more: 0 } })} /></UiScaleContext.Provider>
+        const r = render(view(1))
+        fireEvent.click(screen.getByTestId('world-bottlenecks'))
+        expect(menu().style.left).toBe('600px')
+        // The pane dragged narrower: 320 wide in a bar of 700 leaves 372 at most.
+        bar = rect(100, 800)
+        r.rerender(view(1))
+        expect(menu().style.left).toBe('372px')
+        // Narrower than the menu: it starts at the pane's edge.
+        bar = rect(100, 400); wrap = rect(300, 380)
+        r.rerender(view(1))
+        expect(menu().style.left).toBe('8px')
+        // Drawn twice as big, the same boxes on screen are half as many of the pane's own pixels.
+        bar = rect(100, 1100); wrap = rect(300, 460)
+        r.rerender(view(2))
+        expect(menu().style.left).toBe('100px')
+      } finally {
+        spy.mockRestore()
+        delete (HTMLElement.prototype as unknown as Record<string, unknown>).currentCSSZoom
+      }
+    })
   })
 
   it('names what each button opens with aria-controls while it is open, and claims no popup role it lacks', () => {
