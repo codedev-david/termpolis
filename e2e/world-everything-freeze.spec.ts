@@ -28,6 +28,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { AZ_GROUP, AZ_SUBSCRIPTION, installStandInAz } from './helpers/standInAz'
+import { watchFlatOut } from './helpers/flatOut'
 import { dismissOverlays, e2eShimEnv, ensureE2eBuild, installMockClaude, quitApp } from './helpers/launch'
 import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar'
@@ -179,6 +180,15 @@ interface Memory { at: number; total: number; processes: Record<string, number>;
 let began = 0
 const done: Done[] = []
 const memory: Memory[] = []
+/** The app's own processes, as last measured. */
+let appPids: number[] = []
+/** What the app started must rest again: once in thirty Mac runs something outside the app took a whole processor for 50 minutes (2026-12-31). */
+const flatOut = watchFlatOut(() => appPids)
+/** Programs the app started that never rested. What the computer does itself is only written down. */
+const neverRested = (): string[] => {
+  for (const p of flatOut.found()) console.log(`[everything] ran flat out, ${p.ours ? 'started by the app' : 'not the app\'s'}: ${p.text}`)
+  return flatOut.found().filter((p) => p.ours).map((p) => `never rested: ${p.text}`)
+}
 
 /** Runs in either process: notes every time the thread did nothing else for longer than `noted`. */
 const sample = (noted: number): void => {
@@ -272,9 +282,10 @@ async function measure(): Promise<Memory> {
       cpu[name] = (cpu[name] ?? 0) + Math.round(m.cpu.percentCPUUsage)
     }
     const w = BrowserWindow.getAllWindows()[0]
-    return { processes, cpu, view: [w.isVisible() ? '' : 'not shown', w.isMinimized() ? 'minimized' : '', w.isFocused() ? '' : 'no focus'].filter(Boolean).join(', ') }
+    return { processes, cpu, pids: a.getAppMetrics().map((m) => m.pid), view: [w.isVisible() ? '' : 'not shown', w.isMinimized() ? 'minimized' : '', w.isFocused() ? '' : 'no focus'].filter(Boolean).join(', ') }
   })
-  const { processes, cpu, view } = await sure(ask)
+  const { processes, cpu, pids, view } = await sure(ask)
+  appPids = pids
   const now = clocks()
   const busyShare = Math.round(100 * (1 - (now.idle - clock.idle) / Math.max(1, now.all - clock.all)))
   clock = now
@@ -762,7 +773,7 @@ const away: Array<{ from: number; to: number }> = []
 /** How long the window, its drawing and main ever stood still, and during what; and that nothing crashed. */
 async function verdict(): Promise<void> {
   crashes.push(...await sure(() => app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone)))
-  problems.push(...crashes)
+  problems.push(...crashes, ...neverRested())
   const main = await sure(() => app.evaluate(() => {
     const s = (globalThis as unknown as { __still: Sampler }).__still
     return { ...s, gaps: [...s.gaps, { at: Date.now(), ms: Date.now() - s.last }] }
@@ -1021,6 +1032,7 @@ test('Everything at once, again and again, and nothing leaks', async () => {
     console.log(`[leak] after round ${round}: ${text(before)}; processes ${m.total} MB: ${JSON.stringify(m.processes)}`)
   }
   await modelRan()
+  const flat = neverRested()
   const last = rounds.slice(WARM_ROUNDS - 1)
   for (const k of KINDS) {
     const most = Object.entries(by).sort((a, b) => b[1][k] - a[1][k]).slice(0, 5).map(([name, h]) => `${name} ${h[k].toFixed(1)}`)
@@ -1029,6 +1041,7 @@ test('Everything at once, again and again, and nothing leaks', async () => {
   await test.info().attach('leak.json', { body: JSON.stringify({ rounds, by, memory }, null, 1), contentType: 'application/json' })
   const drawingAdds = middleStep(drawing.slice(WARM_ROUNDS - 1))
   console.log(`[leak] a round adds: ${text(perRound(last))}; window and graphics processes ${drawingAdds.toFixed(0)} MB`)
+  expect(flat).toEqual([])
   expect(tooMuch(last)).toEqual([])
   expect(Math.min(...drawing), 'the processes were measured').toBeGreaterThan(0)
   expect(drawingAdds, 'MB a round adds to the window and graphics processes').toBeLessThan(MAX_DRAWING_A_ROUND)
