@@ -30,7 +30,7 @@ describe('the cloud layer over IPC', () => {
     const { call, ran } = await setup(empty, false)
     const info = (await call('info', { root: 'C:/Shop' })).data as unknown as { on: boolean; commands: { command: string }[]; place: unknown; snapshot: unknown }
     expect(info).toMatchObject({ on: false, place: null, snapshot: null })
-    expect(info.commands).toHaveLength(9)
+    expect(info.commands).toHaveLength(8)
     expect(info.commands.every((c) => c.command.startsWith('az '))).toBe(true)
     expect(await call('choices', {})).toEqual({ success: false, error: CLOUD_WORDS.off })
     expect(await call('refresh', { root: 'C:/Shop', ...PLACE })).toEqual({ success: false, error: CLOUD_WORDS.off })

@@ -2,7 +2,7 @@
 // here that takes a verb or an address: each builder below is one fixed, read-only command, and azRun.ts runs only what a
 // builder made. The turn-on screen's list comes from the same code, so it cannot differ from what runs.
 
-export type AzCommandId = 'version' | 'accounts' | 'groups' | 'resources' | 'health' | 'sites' | 'deployments' | 'insights' | 'performance'
+export type AzCommandId = 'accounts' | 'groups' | 'resources' | 'health' | 'sites' | 'deployments' | 'insights' | 'performance'
 export interface AzCommand { readonly id: AzCommandId; readonly args: readonly string[] }
 
 const made = new WeakSet<AzCommand>()
@@ -46,7 +46,6 @@ const KQL = [
 
 // The arguments of each command, from values already checked (or, for the list people read, from blanks).
 const ARGS = {
-  version: () => ['version'],
   accounts: () => ['account', 'list', '--query', '[].{id:id,name:name,isDefault:isDefault,state:state}'],
   groups: (s: string) => ['group', 'list', '--subscription', s, '--query', '[].{name:name,location:location}'],
   resources: (s: string, g: string) => ['resource', 'list', '--subscription', s, '--resource-group', g, '--query', '[].{id:id,name:name,type:type,kind:kind,location:location}'],
@@ -57,7 +56,6 @@ const ARGS = {
   performance: (i: string, kql: string) => get(`${INSIGHTS}/v1/apps/${i}/query?query=${kql}`, 'tables[0].{columns:columns[].name,rows:rows}', ['--resource', INSIGHTS]),
 }
 
-export const azVersion = (): AzCommand => make('version', ARGS.version())
 export const azAccounts = (): AzCommand => make('accounts', ARGS.accounts())
 export const azGroups = (s: string): AzCommand => make('groups', ARGS.groups(subscription(s)))
 export const azResources = (s: string, g: string): AzCommand => make('resources', ARGS.resources(subscription(s), group(g)))
@@ -73,7 +71,6 @@ export function describeCommands(): ShownCommand[] {
   const S = '<subscription>', G = '<group>', A = '<app>'
   const line = (args: string[]): string => ['az', ...args, '-o', 'json', '--only-show-errors'].map((a) => (/[\s"'`]/.test(a) ? JSON.stringify(a) : a)).join(' ')
   return [
-    { id: 'version', command: line(ARGS.version()), why: 'Checks that the Azure CLI is installed' },
     { id: 'accounts', command: line(ARGS.accounts()), why: 'Lists your subscriptions, so you can choose one' },
     { id: 'groups', command: line(ARGS.groups(S)), why: 'Lists its resource groups, so you can choose' },
     { id: 'resources', command: line(ARGS.resources(S, G)), why: 'Lists the services in a group: name, type and region' },

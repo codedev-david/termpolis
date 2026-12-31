@@ -27,6 +27,7 @@ import { spawn, type ChildProcess } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { AZ_GROUP, AZ_SUBSCRIPTION, installStandInAz } from './helpers/standInAz'
 import { dismissOverlays, e2eShimEnv, ensureE2eBuild, installMockClaude, quitApp } from './helpers/launch'
 import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar'
@@ -419,6 +420,35 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   'map: planned': toggle('world-layer-planned'),
   'map: every theme': everyOption('world-theme'),
   'map: every quality': everyOption('world-quality'),
+  'map: bottlenecks': async () => {
+    const list = await toolbarControl(page, 'world-bottlenecks')
+    if (await list.isDisabled()) return
+    await list.click()
+    await expect(byId('world-bottlenecks-menu')).toBeVisible()
+    await page.waitForTimeout(600)
+    await press('Escape')
+    await expect(byId('world-bottlenecks-menu')).toHaveCount(0)
+  },
+  'map: read the cloud': async () => {
+    await (await toolbarControl(page, 'world-cloud')).click()
+    const turnOn = byId('world-cloud-on')
+    const refresh = byId('world-cloud-refresh')
+    const choose = byId('world-cloud-choose')
+    await expect(turnOn.or(choose)).toBeVisible()
+    if (await turnOn.isVisible()) await turnOn.click()
+    await expect(choose).toBeVisible()
+    if (await refresh.isVisible()) await refresh.click()
+    else {
+      await choose.click()
+      await byId('world-cloud-subscription').selectOption(AZ_SUBSCRIPTION.id, { timeout: 60_000 })
+      await byId('world-cloud-menu').getByLabel(AZ_GROUP).check({ timeout: 60_000 })
+      await byId('world-cloud-read').click()
+    }
+    await expect(refresh).toBeVisible({ timeout: 120_000 })
+    await expect(byId('world-cloud-menu')).toContainText('As of')
+    await byId('world-cloud-go').first().click()
+    await expect(byId('world-cloud-menu')).toHaveCount(0)
+  },
   'map: a tour': async () => {
     const tours = await toolbarControl(page, 'world-tours')
     if (await tours.isDisabled()) return
@@ -645,7 +675,9 @@ test.beforeAll(async () => {
   writeHands(path.join(work, 'hands.mjpeg'))
   realModel = installModel()
   console.log(`[everything] seed ${SEED}, ${MORE_FILES} more files, ${os.cpus().length} processors, answer model: ${realModel ? 'real' : 'placeholder'}`)
-  const shims = e2eShimEnv('world-everything')
+  const azDir = path.join(work, 'az')
+  fs.mkdirSync(azDir)
+  const shims = installStandInAz(azDir).env(e2eShimEnv('world-everything'))
   const shimDir = path.join(work, 'shim')
   fs.mkdirSync(shimDir)
   installMockClaude(shimDir)

@@ -37,15 +37,14 @@ comparison (the Bicep and Terraform reading knows names only, not enough to say 
 ## The commands
 | # | Command | What for |
 |---|---|---|
-| 1 | `az version` | Is it installed |
-| 2 | `az account list` | The subscriptions to choose from (id, name) |
-| 3 | `az group list` | The resource groups to choose from |
-| 4 | `az resource list` | The services in the chosen group: name, kind, region |
-| 5 | `az rest --method get …/Microsoft.ResourceHealth/availabilityStatuses` | Is each one up |
-| 6 | `az rest --method get …/Microsoft.Web/sites` | Is each app running or stopped |
-| 7 | `az rest --method get …/sites/<app>/deployments` | When it was last deployed |
-| 8 | `az rest --method get …/Microsoft.Insights/components` | Which Application Insights belongs to it |
-| 9 | `az rest --method get https://api.applicationinsights.io/v1/apps/<id>/query` | One fixed question: requests, the slowest operations by name, calls to other services and errors, as counts and times |
+| 1 | `az account list` | The subscriptions to choose from (id, name) |
+| 2 | `az group list` | The resource groups to choose from |
+| 3 | `az resource list` | The services in the chosen group: name, kind, region |
+| 4 | `az rest --method get …/Microsoft.ResourceHealth/availabilityStatuses` | Is each one up |
+| 5 | `az rest --method get …/Microsoft.Web/sites` | Is each app running or stopped |
+| 6 | `az rest --method get …/sites/<app>/deployments` | When it was last deployed |
+| 7 | `az rest --method get …/Microsoft.Insights/components` | Which Application Insights belongs to it |
+| 8 | `az rest --method get https://api.applicationinsights.io/v1/apps/<id>/query` | One fixed question: requests, the slowest operations by name, calls to other services and errors, as counts and times |
 
 `--method get` is fixed text. Never: `az login`, `az account get-access-token`, anything about keys, app settings, connection
 strings or publishing profiles.
@@ -83,7 +82,7 @@ the rest are in the list. Lines to it come only from measured calls.
 
 ## Proof
 Unit tests on recorded-shape output; a real-app test with a stand-in `az` (no live cloud in CI); the freeze and memory tests
-with a refresh running. Then **one real run by David on a read-only role before it ships**: until then, command 9 through
+with a refresh running. Then **one real run by David on a read-only role before it ships**: until then, command 8 through
 `az rest` is unproven (Microsoft's current page shows the POST form; the GET form is from older pages).
 
 ## Calls I made

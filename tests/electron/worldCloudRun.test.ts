@@ -1,7 +1,7 @@
 // Finding and running `az` for the cloud layer: never a shell, never a program in the project, only listed commands.
 import { describe, it, expect, vi } from 'vitest'
 import { createAzRunner, findAz, CloudError, type AzRunDeps } from '../../src/main/world/cloud/azRun'
-import { azVersion, azAccounts, azGroups } from '../../src/main/world/cloud/azCommands'
+import { azAccounts, azGroups } from '../../src/main/world/cloud/azCommands'
 
 const has = (...files: string[]) => async (f: string): Promise<void> => { if (!files.includes(f)) throw new Error('ENOENT') }
 const WBIN = 'C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin'
@@ -40,27 +40,27 @@ describe('createAzRunner', () => {
 
   it('refuses anything that did not come from the list, and starts nothing', async () => {
     const d = deps()
-    await expect(createAzRunner(d).run({ id: 'version', args: ['vm', 'delete'] })).rejects.toThrow(/not on the list/i)
+    await expect(createAzRunner(d).run({ id: 'accounts', args: ['vm', 'delete'] })).rejects.toThrow(/not on the list/i)
     expect(d.exec).not.toHaveBeenCalled()
   })
 
   it('tells the CLI to send no usage data and to install nothing by itself', async () => {
     const d = deps()
-    await createAzRunner(d).run(azVersion())
+    await createAzRunner(d).run(azAccounts())
     expect(vi.mocked(d.exec).mock.calls[0]![2].addEnv).toEqual({ AZURE_CORE_COLLECT_TELEMETRY: 'no', AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no', AZURE_CORE_NO_COLOR: 'yes', AZURE_CORE_LOGIN_EXPERIENCE_V2: 'off' })
   })
 
   it('runs three at a time', async () => {
     let now = 0, most = 0
     const r = createAzRunner(deps({ exec: async () => { most = Math.max(most, ++now); await new Promise((f) => setTimeout(f, 5)); now--; return { stdout: '1', stderr: '' } } }))
-    await Promise.all(Array.from({ length: 9 }, () => r.run(azVersion())))
+    await Promise.all(Array.from({ length: 9 }, () => r.run(azAccounts())))
     expect(most).toBe(3)
   })
 
   it('goes on after a failure', async () => {
     let n = 0
     const r = createAzRunner(deps({ exec: async () => { if (++n <= 5) throw new Error('host gone'); return { stdout: '1', stderr: '' } } }))
-    const got = await Promise.all(Array.from({ length: 7 }, () => kindOf(r.run(azVersion()))))
+    const got = await Promise.all(Array.from({ length: 7 }, () => kindOf(r.run(azAccounts()))))
     expect(got).toEqual(['failed', 'failed', 'failed', 'failed', 'failed', 'ok', 'ok'])
   })
 
@@ -70,7 +70,7 @@ describe('createAzRunner', () => {
     const held = new Promise<void>((f) => { finish = f })
     const exec = vi.fn(async () => { await held; return { stdout: '1', stderr: '' } })
     const r = createAzRunner(deps({ exec }))
-    const runs = Array.from({ length: 5 }, () => kindOf(r.run(azVersion(), c.signal)))
+    const runs = Array.from({ length: 5 }, () => kindOf(r.run(azAccounts(), c.signal)))
     await vi.waitFor(() => expect(exec).toHaveBeenCalledTimes(3))
     c.abort()
     finish()
@@ -97,7 +97,7 @@ describe('createAzRunner', () => {
   })
 
   it('never repeats what the CLI printed: it can hold account names and ids', async () => {
-    const e = await createAzRunner(deps(failing('ERROR: (AuthorizationFailed) client someone@example.com id 123'))).run(azVersion()).catch((x: Error) => x)
+    const e = await createAzRunner(deps(failing('ERROR: (AuthorizationFailed) client someone@example.com id 123'))).run(azAccounts()).catch((x: Error) => x)
     expect((e as Error).message).not.toMatch(/someone|123/)
   })
 })

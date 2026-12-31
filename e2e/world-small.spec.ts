@@ -1,12 +1,13 @@
 import { expect, test } from '@playwright/test'
-import { access, mkdtemp, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSourceRegistry } from '../src/main/world/sources'
 import { createWorldStore } from '../src/main/world/worldStore'
 import { emptyDesignDoc } from '../src/shared/world/designPatch'
 import { validateWorld } from '../src/shared/world/validate'
-import { ensureE2eBuild, quitApp } from './helpers/launch'
+import { e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/launch'
+import { AZ_GROUP, AZ_SUBSCRIPTION, installStandInAz } from './helpers/standInAz'
 import { expectPaneOpens, launchWorldApp, removeDirs, waitArrived } from './helpers/world'
 import { toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
@@ -80,6 +81,72 @@ test('a query inside a loop is listed under Bottlenecks, and choosing it opens i
   } finally {
     await quitApp(app)
     removeDirs([root, userDataDir])
+  }
+})
+
+test('the cloud is read only after it is turned on and asked for, with the listed commands alone, and is gone when it is turned off', async () => {
+  const cli = await mkdtemp(join(tmpdir(), 'termpolis-world-az-'))
+  const az = installStandInAz(cli)
+  const { app, page, userDataDir } = await launchWorldApp({ env: az.env(e2eShimEnv('world-cloud')) })
+  const root = await mkdtemp(join(tmpdir(), 'termpolis-world-cloud-'))
+  try {
+    await mkdir(join(root, 'api'))
+    await writeFile(join(root, 'api', 'package.json'), JSON.stringify({ name: 'shop-api' }))
+    await writeFile(join(root, 'api', 'orders.ts'), 'export const orders = []')
+    await page.evaluate((folder) => {
+      window.dispatchEvent(new CustomEvent('termpolis:openWorld', { detail: { folder } }))
+    }, root)
+    await expectPaneOpens(page)
+    await waitArrived(page)
+    await expect.poll(() => page.evaluate(async (folder) => {
+      const result = await window.termpolis.worldGet(folder)
+      return result.success && result.data && !result.data.provisional ? Object.values(result.data.runtimeNames).flat() : null
+    }, root), { timeout: 60_000 }).toEqual(['shop-api'])
+
+    const menu = page.getByTestId('world-cloud-menu')
+    const open = async () => {
+      await (await toolbarControl(page, 'world-cloud')).click()
+      await expect(menu).toBeVisible()
+    }
+    await open()
+    await expect(menu.getByTestId('world-cloud-commands').locator('li')).toHaveCount(8)
+    await menu.getByTestId('world-cloud-on').click()
+    await expect(menu.getByTestId('world-cloud-choose')).toBeVisible()
+    expect(az.ran(), 'nothing ran before it was asked for').toEqual([])
+
+    await menu.getByTestId('world-cloud-choose').click()
+    await menu.getByTestId('world-cloud-subscription').selectOption(AZ_SUBSCRIPTION.id, { timeout: 60_000 })
+    await menu.getByLabel(AZ_GROUP).check({ timeout: 60_000 })
+    await menu.getByTestId('world-cloud-read').click()
+    await expect(menu).toContainText('As of', { timeout: 60_000 })
+    const rows = menu.getByTestId('world-cloud-go')
+    await expect(rows.first()).toContainText('shop-db')
+    await expect(rows.first()).toContainText('Down')
+    await expect(rows.filter({ hasText: 'shop-api' })).toContainText('Up')
+    await expect(menu.getByTestId('world-cloud-unmatched')).toContainText('shop-db')
+
+    const card = page.getByTestId('world-card')
+    await rows.filter({ hasText: 'shop-api' }).click()
+    await expect(menu).toHaveCount(0)
+    await expect(card).toContainText('In the cloud')
+    await expect(card).toContainText('GET /orders')
+
+    const ran = az.ran()
+    const verbs = new Set(ran.map(({ args }) => args.slice(0, args.findIndex((a) => a.startsWith('-'))).join(' ')))
+    expect([...verbs].sort()).toEqual(['account list', 'group list', 'resource list', 'rest'])
+    for (const { args, cwd } of ran) {
+      if (args[0] === 'rest') expect(args.slice(0, 3)).toEqual(['rest', '--method', 'get'])
+      expect(cwd, 'never in the project').not.toContain('termpolis-world-cloud-')
+    }
+
+    await open()
+    await menu.getByTestId('world-cloud-off').click()
+    await expect(menu.getByTestId('world-cloud-on')).toBeVisible()
+    await expect(card).not.toContainText('In the cloud')
+    expect(az.ran(), 'turning it off runs nothing').toHaveLength(ran.length)
+  } finally {
+    await quitApp(app)
+    removeDirs([root, userDataDir, cli])
   }
 })
 

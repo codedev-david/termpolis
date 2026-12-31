@@ -115,7 +115,7 @@ describe('readCloud', () => {
 
 describe('readChoices', () => {
   it('lists enabled subscriptions, the default first, then the groups of the chosen one', async () => {
-    const r = runner({ version: {}, accounts: [{ id: SUB, name: 'B', isDefault: false, state: 'Enabled' }, { id: AI, name: 'C', isDefault: true, state: 'Enabled' }, { id: 'x', name: 'Old', isDefault: false, state: 'Disabled' }], groups: [{ name: 'z-rg', location: 'eastus' }, { name: 'a-rg', location: 'eastus' }] })
+    const r = runner({ accounts: [{ id: SUB, name: 'B', isDefault: false, state: 'Enabled' }, { id: AI, name: 'C', isDefault: true, state: 'Enabled' }, { id: 'x', name: 'Old', isDefault: false, state: 'Disabled' }], groups: [{ name: 'z-rg', location: 'eastus' }, { name: 'a-rg', location: 'eastus' }] })
     expect(await readChoices(r)).toEqual({ subscriptions: [{ id: AI, name: 'C' }, { id: SUB, name: 'B' }], groups: [] })
     expect(await readChoices(r, SUB)).toEqual({ subscriptions: [{ id: AI, name: 'C' }, { id: SUB, name: 'B' }], groups: ['a-rg', 'z-rg'] })
   })

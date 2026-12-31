@@ -9,7 +9,7 @@ import * as az from '../../src/main/world/cloud/azCommands'
 const SUB = '00000000-1111-2222-3333-444444444444'
 const APP = 'aaaaaaaa-1111-2222-3333-444444444444'
 const all = (): az.AzCommand[] => [
-  az.azVersion(), az.azAccounts(), az.azGroups(SUB), az.azResources(SUB, 'shop-rg'), az.azHealth(SUB, 'shop-rg'), az.azSites(SUB, 'shop-rg'),
+  az.azAccounts(), az.azGroups(SUB), az.azResources(SUB, 'shop-rg'), az.azHealth(SUB, 'shop-rg'), az.azSites(SUB, 'shop-rg'),
   az.azDeployments(SUB, 'shop-rg', 'shop-api'), az.azInsightsApps(SUB, 'shop-rg'), az.azPerformance(APP),
 ]
 const valueOf = (args: readonly string[], flag: string): string => args[args.indexOf(flag) + 1]!
@@ -22,7 +22,7 @@ describe('the closed list of cloud commands', () => {
 
   it('uses only these verbs', () => {
     const verbs = all().map((c) => c.args.slice(0, c.args.findIndex((a) => a.startsWith('-'))).join(' '))
-    expect(verbs).toEqual(['version', 'account list', 'group list', 'resource list', 'rest', 'rest', 'rest', 'rest', 'rest'])
+    expect(verbs).toEqual(['account list', 'group list', 'resource list', 'rest', 'rest', 'rest', 'rest', 'rest'])
   })
 
   it('only ever reads: every rest call is a GET with no body and no headers of its own', () => {
@@ -74,10 +74,10 @@ describe('the closed list of cloud commands', () => {
   })
 
   it('knows its own commands, and not a copy or a changed one', () => {
-    const c = az.azVersion()
+    const c = az.azAccounts()
     expect(az.isListed(c)).toBe(true)
     expect(az.isListed({ ...c })).toBe(false)
-    expect(az.isListed({ id: 'version', args: ['vm', 'delete'] })).toBe(false)
+    expect(az.isListed({ id: 'accounts', args: ['vm', 'delete'] })).toBe(false)
     expect(() => (c.args as string[]).push('--debug')).toThrow()
   })
 
