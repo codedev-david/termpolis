@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ASK_TOKEN_BUDGET, MAX_PROMPT_CHARS, MAX_SUMMARY_TOKENS, buildAskPrompt, ROLE, summarize } from '../../src/main/world/askContext'
 import { estimateTokens } from '../../src/shared/world/tokens'
 import { ANSWER_PROTOCOL } from '../../src/shared/world/answerProtocol'
-import type { Building, Claim, Proposal, WorldDoc, WorldEdge } from '../../src/shared/world/types'
+import type { Bottleneck, Building, Claim, Proposal, WorldDoc, WorldEdge } from '../../src/shared/world/types'
 
 const claim = (text: string, refs: string[] = []): Claim => ({
   text, state: 'inferred', evidence: refs.map((ref) => ({ kind: 'file' as const, ref, excerpt: 'SECRET EXCERPT' }))
@@ -295,5 +295,43 @@ describe('token budget and the active proposal', () => {
     expect(demoted).not.toContain('PROPOSAL')
     expect(demoted).not.toContain('building b1:')
     expect(demoted).toContain('b1: Building 1')
+  })
+})
+
+describe('possible bottlenecks', () => {
+  const found = (i: number, parts: string[]): Bottleneck => ({ id: `f${i}`, kind: 'loop-call', text: `finding ${i} text`, parts, evidence: [{ kind: 'file', ref: `slow${i}.ts:${i}` }] })
+  const withFound = (n: number, list: Bottleneck[]): WorldDoc => doc(n, { bottlenecks: { list, more: 0 } })
+
+  it('are in the prompt with their evidence, as only possible, so "where may this be slow?" is answered from them', () => {
+    const { prompt, labels } = buildAskPrompt(base(withFound(3, [found(1, ['b1', 'b2'])]), { selection: ['b3'] }))
+    expect(prompt).toContain('POSSIBLE BOTTLENECKS (from reading the code; nothing was timed)')
+    const line = prompt.split('\n').find((l) => l.includes('finding 1 text'))!
+    expect(line).toContain('b1, b2')
+    const label = /\[(E\d+)\]/.exec(line)![1]
+    expect(labels[label]).toEqual({ kind: 'file', ref: 'slow1.ts:1' })
+  })
+
+  it('there is no section on a world with none', () => {
+    expect(buildAskPrompt(base(doc(3))).prompt).not.toContain('BOTTLENECKS')
+    expect(buildAskPrompt(base(withFound(3, []))).prompt).not.toContain('BOTTLENECKS')
+  })
+
+  it('those that name a selected part come first, and at most eight are told', () => {
+    const { prompt } = buildAskPrompt(base(withFound(3, [...Array.from({ length: 12 }, (_, i) => found(i, ['b1'])), found(99, ['b2'])]), { selection: ['b2'] }))
+    const told = prompt.split('\n').filter((l) => /finding \d+ text/.test(l))
+    expect(told).toHaveLength(8)
+    expect(told[0]).toContain('finding 99 text')
+  })
+
+  it('outlast the detail of what is merely in view, but not that of what is selected or matched', () => {
+    const d = withFound(60, [found(1, ['b1'])])
+    d.buildings.forEach((b) => { b.how = [claim('x'.repeat(380), [`${b.id}.ts`])] })
+    const ids = d.buildings.map((b) => b.id)
+    const inView = buildAskPrompt(base(d, { selection: ['b60'], cameraRegion: ids })).prompt
+    expect(inView).toContain('finding 1 text')
+    expect(inView).toContain('building b60:')
+    const matched = buildAskPrompt(base(d, { matches: { items: d.buildings, evidence: [] } })).prompt
+    expect(matched).not.toContain('finding 1 text')
+    for (const p of [inView, matched]) expect(estimateTokens(p)).toBeLessThanOrEqual(ASK_TOKEN_BUDGET)
   })
 })

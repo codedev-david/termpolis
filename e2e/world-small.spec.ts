@@ -7,7 +7,7 @@ import { createWorldStore } from '../src/main/world/worldStore'
 import { emptyDesignDoc } from '../src/shared/world/designPatch'
 import { validateWorld } from '../src/shared/world/validate'
 import { ensureE2eBuild, quitApp } from './helpers/launch'
-import { expectPaneOpens, launchWorldApp, removeDirs } from './helpers/world'
+import { expectPaneOpens, launchWorldApp, removeDirs, waitArrived } from './helpers/world'
 import { toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 
@@ -34,6 +34,49 @@ test('one source file makes one district and one part with no lines or tours', a
     const tours = await toolbarControl(page, 'world-tours')
     await expect(tours).toBeDisabled()
     await expect(tours.locator('option')).toHaveText('No tours yet')
+  } finally {
+    await quitApp(app)
+    removeDirs([root, userDataDir])
+  }
+})
+
+test('a query inside a loop is listed under Bottlenecks, and choosing it opens its card with the place to look', async () => {
+  const { app, page, userDataDir } = await launchWorldApp()
+  const root = await mkdtemp(join(tmpdir(), 'termpolis-world-slow-'))
+  try {
+    await writeFile(join(root, 'orders.ts'), [
+      "import { db } from './db'",
+      'export async function totals(ids: string[]) {',
+      '  const out = []',
+      '  for (const id of ids) {',
+      "    out.push(await db.query('select total from orders where id = $1', [id]))",
+      '  }',
+      '  return out',
+      '}'
+    ].join('\n'))
+    await writeFile(join(root, 'db.ts'), 'export const db = { query: async (_sql: string, _args: unknown[]) => 0 }')
+    await page.evaluate((folder) => {
+      window.dispatchEvent(new CustomEvent('termpolis:openWorld', { detail: { folder } }))
+    }, root)
+    await expectPaneOpens(page)
+    await waitArrived(page)
+    // The finished map, not the first one drawn from the listing alone.
+    await expect.poll(() => page.evaluate(async (folder) => {
+      const result = await window.termpolis.worldGet(folder)
+      return result.success && result.data && !result.data.provisional ? (result.data.bottlenecks?.list ?? []).map((b) => b.kind) : null
+    }, root), { timeout: 60_000 }).toEqual(['loop-call'])
+
+    await (await toolbarControl(page, 'world-bottlenecks')).click()
+    const menu = page.getByTestId('world-bottlenecks-menu')
+    await expect(menu).toContainText('nothing was timed')
+    const found = menu.getByTestId('world-bottleneck-go')
+    await expect(found).toHaveCount(1)
+    await expect(found).toContainText('Call in a loop')
+    await found.click()
+    await expect(menu).toHaveCount(0)
+    const card = page.getByTestId('world-card')
+    await expect(card).toContainText('Possible bottleneck')
+    await expect(card).toContainText('orders.ts:5')
   } finally {
     await quitApp(app)
     removeDirs([root, userDataDir])

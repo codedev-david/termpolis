@@ -36,3 +36,10 @@ Unit tests per check, including near misses. Timing on a large listing. A Playwr
 - C# links not seen: extension methods, fully qualified names written in the code, `<Using Include>` in a project file, and `.cshtml` and `.razor` files.
 - A loop making several calls is one finding, not one per call: otherwise a single loop filled the list.
 - The loop check follows a call one step, within one file. A helper in another file is missed.
+
+## Asking and exporting
+
+- **Asking:** a question carries up to eight findings, those about the selected parts first, marked as only possible. They
+  give way before the detail of a selected or matched part does, and outlast the detail of what is merely in view.
+- **Exporting:** an exported page or file does not carry the findings (`src/shared/world/exportSanitize.ts` drops them), so a
+  map sent to someone else does not list the code's weak spots. Kept that way for 2.0.

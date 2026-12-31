@@ -1,12 +1,13 @@
 // Lumopolis ask: builds the prompt for one question about the world (pure, no IO). The world data is
 // untrusted text from the project, so it sits in a fence no content can close; when the prompt
 // would be too long (more than ASK_TOKEN_BUDGET estimated tokens), sections are dropped in this order:
-// the other-names list (OTHER), then the active PROPOSAL, then detail by priority (selection > matches >
-// camera). The role, the answer protocol, the question and the world summary core are never dropped.
+// the other-names list (OTHER), then the active PROPOSAL, then the detail of what is only in the camera's view,
+// then the POSSIBLE BOTTLENECKS, then the rest of the detail (matches before the selection). The role, the answer protocol, the question and the world summary core are never dropped.
 import { ANSWER_PROTOCOL } from '../../shared/world/answerProtocol'
 import { MAX_QUESTION_CHARS } from '../../shared/world/askLimits'
+import { BOTTLENECK_NOTE, BOTTLENECK_TITLE } from '../../shared/world/cardFacts'
 import { estimateTokens } from '../../shared/world/tokens'
-import type { Building, Claim, Evidence, Proposal, WorldDoc, WorldEdge, WorldReadResult } from '../../shared/world/types'
+import type { Bottleneck, Building, Claim, Evidence, Proposal, WorldDoc, WorldEdge, WorldReadResult } from '../../shared/world/types'
 
 /** The most estimated tokens one question's prompt may hold. */
 export const ASK_TOKEN_BUDGET = 3000
@@ -18,6 +19,9 @@ export const MAX_SUMMARY_CHARS = MAX_SUMMARY_TOKENS * 4
 const MAX_PROPOSAL_TITLE = 200
 const MAX_PROPOSAL_NAMES = 600
 const MAX_FIRST_SENTENCE = 300
+const MAX_BOTTLENECKS = 8
+const MAX_BOTTLENECK_CHARS = 300
+const MAX_BOTTLENECK_PARTS = 6
 const MAX_SUMMARY_Q_CHARS = 300
 export const ROLE = 'You explain the software shown in Termpolis Lumopolis. When the evidence does not support an answer, say so plainly instead of guessing.'
 
@@ -121,14 +125,27 @@ function proposalLines(p: Proposal, doc: WorldDoc, lab: Labeller): string[] {
   return lines
 }
 
+/** The findings worth telling: those that name a selected part first, else worst first as the world lists them. */
+function bottlenecksToTell({ doc, selection }: AskInput): Bottleneck[] {
+  const list = doc.bottlenecks?.list ?? []
+  const about = (b: Bottleneck): boolean => b.parts.some((id) => selection.includes(id))
+  return [...list.filter(about), ...list.filter((b) => !about(b))].slice(0, MAX_BOTTLENECKS)
+}
+
+function bottleneckLine(b: Bottleneck, lab: Labeller): string {
+  const ev = b.evidence.slice(0, 1).map((e) => ` [${lab.label(e)}]`).join('')
+  return `${BOTTLENECK_TITLE[b.kind]}: ${clip(b.text, MAX_BOTTLENECK_CHARS)} (parts: ${b.parts.slice(0, MAX_BOTTLENECK_PARTS).join(', ')})${ev}`
+}
+
 type Out = { prompt: string; labels: Record<string, Evidence> }
 const fits = (out: Out): boolean => estimateTokens(out.prompt) <= ASK_TOKEN_BUDGET
 
-function render(input: AskInput, detailed: Detailed[], nameOnly: string[], districts: DistrictMode = 'full', withProposal = false): Out {
+function render(input: AskInput, detailed: Detailed[], nameOnly: string[], districts: DistrictMode = 'full', withProposal = false, slow: Bottleneck[] = []): Out {
   const lab = new Labeller()
   const lines: string[] = []
   if (districts !== 'none') lines.push('DISTRICTS', ...input.doc.districts.map((d) => (districts === 'ids' ? d.id : `${d.id}: ${d.name}`)))
   if (detailed.length > 0) lines.push('', 'DETAIL', ...detailed.flatMap((d) => detailLines(d, lab)))
+  if (slow.length > 0) lines.push('', `POSSIBLE BOTTLENECKS (${BOTTLENECK_NOTE.charAt(0).toLowerCase()}${BOTTLENECK_NOTE.slice(1).replace(/\.$/, '')})`, ...slow.map((b) => bottleneckLine(b, lab)))
   if (withProposal && input.proposal) lines.push('', 'PROPOSAL', ...proposalLines(input.proposal, input.doc, lab))
   if (nameOnly.length > 0) lines.push('', 'OTHER', ...nameOnly)
   const evidence = Object.entries(lab.labels)
@@ -172,13 +189,18 @@ export function buildAskPrompt(input: AskInput): { prompt: string; labels: Recor
   }
   const nameOf = (d: Detailed): string => (d.kind === 'building' ? `${d.item.id}: ${d.item.name}` : `${d.item.id}: ${d.item.from} -> ${d.item.to}`)
   const rest = doc.buildings.filter((b) => !seen.has(b.id)).map((b) => `${b.id}: ${b.name}`)
-  // Drop OTHER first (as many names as no longer fit), then the PROPOSAL, then detail one item at a time.
-  const tries: { n: number; proposal: boolean }[] = [{ n: detailed.length, proposal: true }, { n: detailed.length, proposal: false }]
-  for (let n = detailed.length - 1; n >= 0; n--) tries.push({ n, proposal: false })
+  // Drop OTHER first (as many names as no longer fit), then the PROPOSAL, then detail one item at a time: down to what was
+  // selected or matched with the bottlenecks told, and from there without them.
+  const slow = bottlenecksToTell(input)
+  const asked = new Set([...input.selection, ...input.matches.items.map((i) => i.id)])
+  const wanted = detailed.filter((d) => asked.has(d.item.id)).length
+  const tries: { n: number; proposal: boolean; slow: Bottleneck[] }[] = [{ n: detailed.length, proposal: true, slow }]
+  if (slow.length > 0) for (let n = detailed.length; n >= wanted; n--) tries.push({ n, proposal: false, slow })
+  for (let n = slow.length > 0 ? wanted : detailed.length; n >= 0; n--) tries.push({ n, proposal: false, slow: [] })
   for (const t of tries) {
     if (t.proposal && !input.proposal) continue
     const names = [...detailed.slice(t.n).map(nameOf), ...rest]
-    if (fits(render(input, detailed.slice(0, t.n), [], 'full', t.proposal))) return fitNames(input, detailed.slice(0, t.n), names, 'full', t.proposal)
+    if (fits(render(input, detailed.slice(0, t.n), [], 'full', t.proposal, t.slow))) return fitNames(input, detailed.slice(0, t.n), names, 'full', t.proposal, t.slow)
   }
   // Hard cap: no detail at all; keep as many name lines as fit (priority order), then drop district names, then districts.
   const names = [...detailed.map(nameOf), ...rest]
@@ -189,13 +211,13 @@ export function buildAskPrompt(input: AskInput): { prompt: string; labels: Recor
 }
 
 /** The longest prefix of `names` that keeps the prompt within the budget (zero names if none fit). */
-function fitNames(input: AskInput, detailed: Detailed[], names: string[], mode: DistrictMode, withProposal: boolean): Out {
+function fitNames(input: AskInput, detailed: Detailed[], names: string[], mode: DistrictMode, withProposal: boolean, slow: Bottleneck[] = []): Out {
   let lo = 0
   let hi = names.length
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2)
-    if (fits(render(input, detailed, names.slice(0, mid), mode, withProposal))) lo = mid
+    if (fits(render(input, detailed, names.slice(0, mid), mode, withProposal, slow))) lo = mid
     else hi = mid - 1
   }
-  return render(input, detailed, names.slice(0, lo), mode, withProposal)
+  return render(input, detailed, names.slice(0, lo), mode, withProposal, slow)
 }
