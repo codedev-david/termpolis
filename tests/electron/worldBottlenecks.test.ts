@@ -114,4 +114,26 @@ describe('findBottlenecks', () => {
   it('finds nothing in a map without parts', () => {
     expect(findBottlenecks(input([], []))).toEqual({ list: [], more: 0 })
   })
+
+  it('names the file of a hub that most parts use, and claims only what a link can prove', () => {
+    const ps = names(10)
+    const i = input([...ps, 'hub'], [])
+    i.buildings[10].members = ['m/kinds.ts', 'm/pay.ts']
+    const [hub] = findBottlenecks({ ...i, importsOf: (f) => (f === 'p000.ts' ? ['m/pay.ts'] : f.startsWith('p') ? ['m/kinds.ts', 'm/pay.ts'].slice(0, f < 'p004' ? 2 : 1) : []) }).list
+    expect(hub.text).toBe('10 of the 10 other parts depend on HUB, so a change here can reach them all. Its most used file is kinds.ts, used by 9 of them.')
+    expect(hub.evidence.map((e) => e.ref)).toEqual(['m/kinds.ts', 'p000.ts', 'p001.ts', 'p002.ts', 'p003.ts', 'p004.ts'])
+    expect(findBottlenecks({ ...i, importsOf: (f) => (f.startsWith('p') ? ['m/pay.ts', 'm/kinds.ts'] : []) }).list[0].evidence[0].ref).toBe('m/kinds.ts')
+  })
+  it('says which link of a ring the fewest files make', () => {
+    const i = input(['a', 'b'], [])
+    i.buildings[0].members = ['a1.ts', 'a2.ts']
+    const [ring] = findBottlenecks({ ...i, importsOf: (f) => (f === 'b.ts' ? ['a1.ts', 'a2.ts'] : ['b.ts']) }).list
+    expect(ring.text).toBe('These parts depend on each other in a circle: A, B. The thinnest link is B to A, made by 1 file.')
+    const [even] = findBottlenecks({ ...i, buildings: [i.buildings[0], { id: 'b', name: 'B', members: ['b.ts', 'c.ts'] }], importsOf: (f) => (f < 'b' ? ['b.ts'] : ['a1.ts']) }).list
+    expect(even.text).toContain('The thinnest link is A to B, made by 2 files.')
+  })
+  it('says a change, not a delay, runs along a chain', () => {
+    const ps = names(8)
+    expect(findBottlenecks(input(ps, ps.slice(1).map((p, i) => `${ps[i]}>${p}`))).list[0].text).toBe('8 parts each depend on the next, from P000 to P007: a change at the end can reach the start.')
+  })
 })

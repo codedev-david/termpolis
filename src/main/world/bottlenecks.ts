@@ -95,17 +95,20 @@ export function findBottlenecks(input: BottleneckInput): { list: Bottleneck[]; m
   const home = new Map<string, string>()
   for (const b of buildings) for (const f of b.members) home.set(f, b.id)
 
-  // Part to part, with the first file that makes the link.
-  const via = new Map<string, Map<string, string>>()
+  // Part to part, with the files that make the link.
+  const via = new Map<string, Map<string, Set<string>>>()
+  // Which parts use each file from outside.
+  const users = new Map<string, Set<string>>()
   const usedBy = new Map<string, Set<string>>(ids.map((id) => [id, new Set()]))
   const loops: { kind: LoopCall['kind']; calls: number; found: Bottleneck }[] = []
   for (const b of buildings) {
-    const to = new Map<string, string>()
+    const to = new Map<string, Set<string>>()
     for (const f of [...b.members].sort(cmp)) {
       for (const target of input.importsOf(f)) {
         const other = home.get(target)
         if (other === undefined || other === b.id) continue
-        if (!to.has(other)) to.set(other, f)
+        to.set(other, (to.get(other) ?? new Set()).add(f))
+        users.set(target, (users.get(target) ?? new Set()).add(b.id))
         usedBy.get(other)?.add(b.id)
       }
       // One finding a loop: a loop that makes five calls is one place to look at, not five.
@@ -140,7 +143,8 @@ export function findBottlenecks(input: BottleneckInput): { list: Bottleneck[]; m
     via.set(b.id, to)
   }
   const next = new Map([...via].map(([id, to]) => [id, [...to.keys()].sort(cmp)]))
-  const link = (from: string, to: string): Bottleneck['evidence'][number] => ({ kind: 'file', ref: via.get(from)?.get(to) as string })
+  const madeBy = (from: string, to: string): Set<string> => via.get(from)?.get(to) as Set<string>
+  const link = (from: string, to: string): Bottleneck['evidence'][number] => ({ kind: 'file', ref: [...madeBy(from, to)][0] })
   const say = (parts: readonly string[]): string => {
     const shown = parts.slice(0, SHOWN).map((id) => nameOf.get(id) as string).join(', ')
     return parts.length > SHOWN ? `${shown} and ${parts.length - SHOWN} more` : shown
@@ -153,11 +157,13 @@ export function findBottlenecks(input: BottleneckInput): { list: Bottleneck[]; m
     .map((knot): Bottleneck => {
       const ring = shortestRing(knot, next)
       const rest = knot.length > ring.length ? ` ${knot.length} parts in all are tied together this way.` : ''
+      const [thin] = ring.map((id, i) => ({ id, to: ring[(i + 1) % ring.length] })).map((l) => ({ ...l, n: madeBy(l.id, l.to).size })).sort((a, b) => a.n - b.n)
+      const cut = ` The thinnest link is ${nameOf.get(thin.id)} to ${nameOf.get(thin.to)}, made by ${thin.n} file${thin.n === 1 ? '' : 's'}.`
       return {
         id: `cycle:${ring.join('>')}`,
         kind: 'cycle',
         parts: ring,
-        text: `These parts depend on each other in a circle: ${say(ring)}.${rest}`,
+        text: `These parts depend on each other in a circle: ${say(ring)}.${rest}${cut}`,
         evidence: ring.map((id, i) => link(id, ring[(i + 1) % ring.length]))
       }
     })
@@ -169,13 +175,16 @@ export function findBottlenecks(input: BottleneckInput): { list: Bottleneck[]; m
     .map((id, i) => ({ id, n: counts[i] }))
     .filter((h) => h.n >= hubFrom)
     .sort((a, b) => b.n - a.n || cmp(a.id, b.id))
-    .map(({ id, n }): Bottleneck => ({
-      id: `hub:${id}`,
-      kind: 'hub',
-      parts: [id],
-      text: `${n} of the ${ids.length - 1} other parts depend on ${nameOf.get(id)}, so a change or a slowdown here can reach them all.`,
-      evidence: [...(usedBy.get(id) as Set<string>)].sort(cmp).slice(0, SHOWN).map((from) => link(from, id))
-    }))
+    .map(({ id, n }): Bottleneck => {
+      const [top] = [...users].filter(([f]) => home.get(f) === id).sort((a, b) => b[1].size - a[1].size || cmp(a[0], b[0]))
+      return {
+        id: `hub:${id}`,
+        kind: 'hub',
+        parts: [id],
+        text: `${n} of the ${ids.length - 1} other parts depend on ${nameOf.get(id)}, so a change here can reach them all. Its most used file is ${top[0].slice(top[0].lastIndexOf('/') + 1)}, used by ${top[1].size} of them.`,
+        evidence: [{ kind: 'file', ref: top[0] }, ...[...(usedBy.get(id) as Set<string>)].sort(cmp).slice(0, SHOWN - 1).map((from) => link(from, id))]
+      }
+    })
 
   // Longest run of groups; each group comes after the ones it depends on, so one pass does it.
   const groupOf = new Map<string, number>()
@@ -201,7 +210,7 @@ export function findBottlenecks(input: BottleneckInput): { list: Bottleneck[]; m
       id: `chain:${parts[0]}>${parts[parts.length - 1]}`,
       kind: 'chain',
       parts,
-      text: `${parts.length} parts each depend on the next, from ${nameOf.get(parts[0])} to ${nameOf.get(parts[parts.length - 1])}: a delay at the end can reach the start.`,
+      text: `${parts.length} parts each depend on the next, from ${nameOf.get(parts[0])} to ${nameOf.get(parts[parts.length - 1])}: a change at the end can reach the start.`,
       evidence: evidence.slice(0, SHOWN)
     })
   }
