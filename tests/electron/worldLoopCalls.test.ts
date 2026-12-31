@@ -87,6 +87,38 @@ describe('loopCalls: what is not one', () => {
   })
 })
 
+describe('loopCalls: one call made again until it works, or made later', () => {
+  it('does not take a loop that tries the same call again for one call per item', () => {
+    expect(at('A.cs', 'while (!success && retryIndex <= retryCount)\n{\n  client.SendAsync(req);\n}')).toEqual([])
+    expect(at('A.cs', 'foreach (int delayMs in AlertRetryDelayMs)\n{\n  client.SendAsync(req);\n}')).toEqual([])
+    expect(at('a.ts', 'while (tryCount < max(maxTries, 3)) {\n  await fetch(u)\n}')).toEqual([])
+    expect(at('a.ts', 'for (let i = 0; i < MAX_ATTEMPTS; i++) {\n  await fetch(u)\n}')).toEqual([])
+    expect(at('a.go', 'for attempt := 0; attempt < 3; attempt++ {\n\tdb.QueryRow(q)\n}')).toEqual([])
+    expect(at('a.py', 'for attempt in range(3):\n    requests.get(u)')).toEqual([])
+  })
+  it('names the loop around the tries', () => {
+    expect(at('a.ts', 'for (const u of us) {\n  for (let attempt = 0; attempt < 3; attempt++) {\n    await fetch(u)\n  }\n}')).toEqual(['web 3 in 1'])
+    expect(at('a.py', 'for u in us:\n    for attempt in range(3):\n        requests.get(u)')).toEqual(['web 3 in 1'])
+  })
+  it('still finds a loop over things to be retried, and names that only look like tries', () => {
+    expect(at('a.ts', 'for (const job of retries) {\n  await fetch(job)\n}')).toEqual(['web 2 in 1'])
+    expect(at('a.ts', 'while (retryQueue.length > 0) {\n  await fetch(retryQueue.pop())\n}')).toEqual(['web 2 in 1'])
+    expect(at('A.cs', 'while (queue.TryDequeue(out var item))\n{\n  client.SendAsync(item);\n}')).toEqual(['web 3 in 1'])
+    expect(at('a.ts', 'for (let i = 0; i < entries.length; i++) retry(() => fetch(u))')).toEqual(['web 1 in 1'])
+    expect(at('a.ts', 'for (const u of us) {\n  retry(() => fetch(u))\n}')).toEqual(['web 2 in 1'])
+  })
+  it('does not count a call that waits for a click', () => {
+    expect(at('a.js', "all.forEach(function (b) {\n  b.addEventListener('click', function () {\n    fetch(b.url)\n  })\n})")).toEqual([])
+    expect(at('a.js', "for (const b of all) {\n  $(b).on('click', () => fetch(b.url))\n  fetch(b.icon)\n}")).toEqual(['web 3 in 1'])
+    expect(at('a.tsx', 'rows.map((r) => (\n  <button onClick={() => { void fetch(r.url) }}>Go</button>\n))')).toEqual([])
+    expect(at('a.js', "for (const b of all) {\n  b.on('click', () => {\n    for (const u of b.urls) fetch(u)\n  })\n}")).toEqual(['web 3 in 3'])
+  })
+
+  it('reads a header longer than most', () => {
+    expect(at('a.ts', `for (const u of [${'a, '.repeat(200)}b]) {\n  await fetch(u)\n}`)).toEqual(['web 2 in 1'])
+  })
+})
+
 describe('loopCalls: loops whose header has no brackets around it', () => {
   it('reads a counting loop in Go', () => {
     expect(at('a.go', 'for i := 0; i < n; i++ {\n\tdb.QueryRow(q, i)\n}\ndb.QueryRow(q, 0)')).toEqual(['database 2 in 1'])

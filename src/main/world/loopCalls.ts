@@ -183,6 +183,37 @@ function withHelpers(code: string, calls: Map<number, Call>, fns: Fn[]): void {
 
 const CLOSES: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
 const PER_ITEM = new Set(['map', 'forEach', 'flatMap', 'for_each'])
+/** What is handed to these runs when something happens, not once per item. */
+const LATER = new Set(['addEventListener', 'addListener', 'on', 'once'])
+
+/** A name that counts tries or waits between them. A list of things to be retried is none. */
+const TRIES = new RegExp(
+  [
+    String.raw`[Rr]etr(?:y|ies)(?!\w{0,20}(?:[Qq]ueue|[Ll]ist|[Ii]tems|[Jj]obs))|RETR(?:Y|IES)`,
+    String.raw`[Aa]ttempt|ATTEMPT|\btries\b|[a-z_]Tries\b|\btry_?(?:[Cc]ount|[Ii]ndex|[Nn]um)`,
+    String.raw`[Dd]elay(?!ed)|[Bb]ackoff`
+  ].join('|')
+)
+
+/** Whether a loop makes one call again until it works, by its header: `while (!ok && tries < 3)`, `for attempt in range(3)`. */
+function triesAgain(header: string): boolean {
+  // Of `for (const job of retries)` only the item counts.
+  const each = /\s(?:of|in|:|:=\s{0,4}range)\s/.exec(header)
+  return TRIES.test(each ? header.slice(0, each.index) : header)
+}
+
+/** A loop's header, from the end of its word: what its brackets hold, or the text before its body. */
+function headerAt(code: string, from: number, bareHeader: boolean): string {
+  const rest = code.slice(from, from + 300)
+  if (bareHeader) return rest.split('{', 1)[0]
+  let depth = 0
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '(') depth++
+    else if (rest[i] === ')' && --depth === 0) return rest.slice(0, i)
+    else if (rest[i] === '{' && depth === 0) return '' // do { } has its condition at the end
+  }
+  return rest
+}
 
 /** A bracket still open, and what goes on again when it closes: the line of the nearest loop around it (0 for none), the
  *  loop whose body had not begun, and the loop to go back to after a body with no braces. */
@@ -217,7 +248,8 @@ function inBraces(code: string, calls: Map<number, Call>, bareHeader: boolean): 
   let headed = false
   // Inside a body with no braces: the loop to go back to at its end.
   let after: number | null = null
-  let perItem = 0
+  // What the next bracket holds runs in this loop: a callback run per item, or 0 for one that waits for a click. Null: no such callback.
+  let callback: number | null = null
   const endBare = (): void => {
     if (after !== null) loop = after
     after = null
@@ -240,11 +272,11 @@ function inBraces(code: string, calls: Map<number, Call>, bareHeader: boolean): 
       const body = c === '{' ? pending : 0
       stack.push({ char: c, loop, pending: body ? 0 : pending, after, body })
       if (body) loop = body
-      else if (c === '(' && perItem) loop = perItem
+      else if (c !== '[' && callback !== null) loop = callback
       pending = 0
       headed = false
       after = null
-      perItem = 0
+      callback = null
       open[c]++
     } else if (CLOSES[c]) {
       const want = CLOSES[c]
@@ -268,8 +300,10 @@ function inBraces(code: string, calls: Map<number, Call>, bareHeader: boolean): 
       while (j < code.length && /[\w$]/.test(code[j])) j++
       const word = code.slice(i, j)
       const dotted = code[i - 1] === '.'
-      perItem = dotted && PER_ITEM.has(word) && code[j] === '(' ? line : 0
-      if (!dotted && !pending && startsLoop(code, word, i, j, bareHeader)) pending = line
+      callback = null
+      if (dotted && code[j] === '(') callback = PER_ITEM.has(word) ? line : LATER.has(word) ? 0 : null
+      else if (/^on[A-Z]/.test(word) && code.startsWith('={', j)) callback = 0
+      if (!dotted && !pending && startsLoop(code, word, i, j, bareHeader) && !triesAgain(headerAt(code, j, bareHeader))) pending = line
       i = j - 1
     }
   }
@@ -305,7 +339,7 @@ function inPython(code: string, calls: Map<number, Call>): LoopCall[] {
       const loopLine = at < forAt ? i + 1 : around
       if (loopLine && out.length < MAX_LOOP_CALLS) out.push({ ...call, line: i + 1, loopLine })
     }
-    if (header) loops.push({ indent, line: i + 1 })
+    if (header && !triesAgain(text.split(':', 1)[0])) loops.push({ indent, line: i + 1 })
   })
   return out
 }
