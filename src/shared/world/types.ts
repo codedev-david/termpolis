@@ -70,6 +70,15 @@ export interface Proposal {
   /** Built building ids this proposal takes away: drawn fading. */
   removes?: string[]
 }
+/** Where the code may be slow or badly shaped (main/world/bottlenecks.ts). Code alone proves neither, so the pane always says "possible". */
+export interface Bottleneck {
+  id: string
+  kind: 'loop-call' | 'cycle' | 'hub' | 'chain'
+  /** Building ids: the one it is in, the ring or the chain in order, or the part depended on. */
+  parts: string[]
+  text: string
+  evidence: Evidence[]
+}
 export interface Tour { id: string; title: string; steps: { ids: string[]; caption: string }[] }
 export interface WorldDoc {
   version: 1; projectKey: string; generatedAt: number; sourceRevision: { head: string; dirty: boolean }
@@ -89,6 +98,8 @@ export interface WorldDoc {
    *  store (a note added pending shows only once its design records its op id). Absent when that save added none. */
   annotationOps?: string[]
   layers: { plan: Proposal[]; live?: unknown }       // plan authoring arrives in 2.x; live in §5.11
+  /** Possible bottlenecks, worst first, and how many more there were. Absent on worlds made before they were looked for. */
+  bottlenecks?: { list: Bottleneck[]; more: number }
   /** Estimated tokens the last labelling run spent on model calls (cached replies cost none). Absent on older worlds. */
   labelTokens?: number
   /** A folder walk stopped at its cap: how many files the world maps. Absent when every file was listed. */

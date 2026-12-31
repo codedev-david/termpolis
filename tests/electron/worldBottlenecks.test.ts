@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest'
+import { findBottlenecks, MAX_BOTTLENECKS, type BottleneckInput } from '../../src/main/world/bottlenecks'
+import type { LoopCall } from '../../src/main/world/loopCalls'
+
+/** One file per part, `a` holding `a.ts`; links as `a>b`. */
+function input(parts: string[], links: string[], loops: Record<string, LoopCall[]> = {}): BottleneckInput {
+  const imports: Record<string, string[]> = {}
+  for (const l of links) {
+    const [from, to] = l.split('>')
+    ;(imports[`${from}.ts`] ??= []).push(`${to}.ts`)
+  }
+  return { buildings: parts.map((id) => ({ id, name: id.toUpperCase(), members: [`${id}.ts`] })), importsOf: (f) => imports[f] ?? [], loopsOf: (f) => loops[f] ?? [] }
+}
+const names = (n: number): string[] => Array.from({ length: n }, (_, i) => `p${String(i).padStart(3, '0')}`)
+const kinds = (i: BottleneckInput): string[] => findBottlenecks(i).list.map((b) => `${b.kind}:${b.parts.join(',')}`)
+
+describe('findBottlenecks', () => {
+  it('finds nothing in a tidy project', () => {
+    expect(findBottlenecks(input(['a', 'b', 'c'], ['a>b', 'b>c', 'a>c']))).toEqual({ list: [], more: 0 })
+  })
+  it('names a call in a loop with its file and line', () => {
+    const got = findBottlenecks(input(['a'], [], { 'a.ts': [{ kind: 'database', call: 'db.query', line: 7, loopLine: 5 }] })).list
+    expect(got).toHaveLength(1)
+    expect(got[0]).toMatchObject({ kind: 'loop-call', parts: ['a'], evidence: [{ kind: 'file', ref: 'a.ts:7' }] })
+    expect(got[0].text).toBe('A database call, db.query, may run once for every item of the loop on line 5.')
+  })
+  it('finds a ring, each once, with the import behind every step', () => {
+    const got = findBottlenecks(input(['a', 'b', 'c', 'd'], ['a>b', 'b>c', 'c>a', 'c>d'])).list
+    expect(got.map((b) => [b.kind, b.parts])).toEqual([['cycle', ['a', 'b', 'c']]])
+    expect(got[0].evidence.map((e) => e.ref)).toEqual(['a.ts', 'b.ts', 'c.ts'])
+  })
+  it('does not take a link inside one part for a ring', () => {
+    const i = input(['a'], [])
+    i.buildings[0].members = ['x.ts', 'y.ts']
+    expect(kinds({ ...i, importsOf: (f) => (f === 'x.ts' ? ['y.ts'] : ['x.ts']) })).toEqual([])
+  })
+  it('finds a part far more depended on than the rest', () => {
+    const ps = names(20)
+    expect(kinds(input([...ps, 'hub'], ps.map((p) => `${p}>hub`)))).toEqual(['hub:hub'])
+  })
+  it('does not call a part heavily used in a small project', () => {
+    expect(kinds(input(['a', 'b', 'c', 'd', 'hub'], ['a>hub', 'b>hub', 'c>hub', 'd>hub']))).toEqual([])
+  })
+  it('does not call every part a hub when all are used alike', () => {
+    const ps = names(12)
+    const all = ps.flatMap((a, i) => ps.slice(i + 1).map((b) => `${a}>${b}`))
+    expect(kinds(input(ps, all)).filter((k) => k.startsWith('hub')).length).toBeLessThanOrEqual(1)
+  })
+  it('finds the longest chain, and not a short one', () => {
+    const ps = names(9)
+    const chain = ps.slice(1).map((p, i) => `${ps[i]}>${p}`)
+    expect(kinds(input(ps, chain))).toEqual([`chain:${ps.join(',')}`])
+    expect(kinds(input(ps.slice(0, 5), chain.slice(0, 4)))).toEqual([])
+  })
+  it('counts a ring as one step of a chain, and ends', () => {
+    expect(kinds(input(['a', 'b', 'c'], ['a>b', 'b>a', 'b>c']))).toEqual(['cycle:a,b'])
+  })
+  it('gives the same answer whatever order the parts come in', () => {
+    const ps = names(12)
+    const links = [...ps.map((p) => `${p}>hub`), ...ps.slice(1).map((p, i) => `${ps[i]}>${p}`), 'p003>p001']
+    const one = findBottlenecks(input([...ps, 'hub'], links))
+    const two = findBottlenecks(input(['hub', ...[...ps].reverse()], [...links].reverse()))
+    expect(two).toEqual(one)
+    expect(new Set(one.list.map((b) => b.id)).size).toBe(one.list.length)
+  })
+  it('keeps to a cap and counts the rest', () => {
+    const ps = names(60)
+    const loops = Object.fromEntries(ps.map((p) => [`${p}.ts`, [{ kind: 'web' as const, call: 'fetch', line: 2, loopLine: 1 }]]))
+    const got = findBottlenecks(input(ps, [], loops))
+    expect(got.list).toHaveLength(MAX_BOTTLENECKS)
+    expect(got.more).toBe(60 - MAX_BOTTLENECKS)
+  })
+  it('is quick on a large project', () => {
+    const ps = names(3000)
+    const links = ps.flatMap((p, i) => [1, 2, 7].map((d) => `${p}>${ps[(i + d) % 3000]}`))
+    const t = performance.now()
+    findBottlenecks(input(ps, links))
+    findBottlenecks(input(ps, ps.slice(1).map((p, i) => `${ps[i]}>${p}`)))
+    expect(performance.now() - t).toBeLessThan(2_000)
+  })
+})
