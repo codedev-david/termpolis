@@ -64,7 +64,8 @@ process.stdin.on('data', (d) => {
   buf += d.toString('latin1')
   let m
   while ((m = /\x1b\[(\d+);(\d+)R/.exec(buf))) {
-    buf = buf.slice(m.index + m[0].length)
+    // Only the reply goes: a key typed just before it can be in the same read.
+    buf = buf.slice(0, m.index) + buf.slice(m.index + m[0].length)
     const r = Number(m[2]) - COL0
     if (m[1] === '2' && r >= 1 && r <= sentAt.length) {
       rec.byRound[r - 1]++
@@ -203,6 +204,8 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       floods.push(Math.round(r.floodMs))
     }
     const downMs = Date.now() - downAt
+    // Said here, not after the wait below: a round whose flood never came has no query to be answered.
+    expect(floods.every((ms) => ms > 0), `every round's flood reached the page (ms for each round: ${floods.join(', ')})`).toBe(true)
     const hostDown = head ? (await utilityPid(app, 'termpolis-answers')) === 0 : null
     // Every round's query answered: an answerer behind the floods answers the later ones after the last round. The CPU
     // is measured until then, so it counts the work the floods cost, not only the part done while they ran.
@@ -241,7 +244,6 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     if (head) expect(kills).toBe(7)
     if (head) expect(hostDown, 'the answer host stayed down through every round').toBe(true)
     expect(line.lost).toBe(0)
-    expect(line.floodMs.every((ms) => ms > 0), 'every round saw its sentinel').toBe(true)
     expect(rec.rounds).toBe(rounds)
     expect(rec.byRound).toEqual(Array(rounds).fill(1)) // each round's own query answered, and none twice
     expect(rec.unmatched).toBe(0) // and no reply that answers no round's query

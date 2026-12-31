@@ -36,7 +36,8 @@ process.stdin.on('data', (d) => {
   buf += d.toString('latin1')
   let m
   while ((m = /\x1b\[\d+;\d+R/.exec(buf))) {
-    buf = buf.slice(m.index + m[0].length)
+    // Only the reply goes: a key typed just before it can be in the same read.
+    buf = buf.slice(0, m.index) + buf.slice(m.index + m[0].length)
     replies++
     if (!cprAt) cprAt = Date.now()
   }
