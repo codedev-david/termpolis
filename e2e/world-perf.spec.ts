@@ -2,7 +2,7 @@
  * The 3D map's frame times in CI (look spec §6.2, plan Task 2). Two worlds at 1920x1080: this repository (Termpolis
  * itself) and the generated one of 168 files in 12 folders (world-visual's big world, bigFiles(14)). For each:
  *   - the first frame is fast: the time from the first draw() to the frame that shows it (drawn().perf.firstFrameMs),
- *     held to a ratio of a small warm-up world's first frame in the same launch (FIRST_FRAME_RATIO says why);
+ *     held on macOS to a ratio of a small warm-up world's first frame in the same launch (FIRST_FRAME_RATIO says why);
  *   - a warm-up orbit, then ORBITS counted scripted orbits of 10 s each, a mouse drag of 360° round the city, timed by the app's own frame-time
  *     sampler (window.__worldPerf, the counted frames between begin() and end()). The numbers (the orbit whose p95 is the
  *     median, and every orbit) are written to test-results/world-perf/<os>-<fixture>-<tier>.json and logged as a
@@ -101,6 +101,12 @@ const ORBIT_PER_GL: Record<string, Record<string, number>> = {
  * real hardware. Above it all, the first frame must come before
  * the product's own software watchdog drops the map to 2D (FIRST_FRAME_MS_SW in createWorldViewer.ts). On a GPU the
  * bound is FIRST_FRAME_HARDWARE_MS, wider than the 400 ms target that Task 20 times.
+ *
+ * Since 2026-12-26 (10ffd19c1, ec0219e5e, d7f5d13d2: in software the city is built between frames, a few programs at a
+ * time) the ratio is held on macOS only, over WARM_UP_FLOOR_MS. The warm-up's first frame fell from 231-2740 ms (46
+ * launches of the Linux job) to 100-974 ms (24) while the Termpolis world's did not grow (62-1212 ms), so a quick
+ * warm-up alone took the ratio to 6.18. Linux and Windows hold each world to the runner's own speed instead
+ * (FIRST_FRAME_PER_GL).
  */
 const WARM_UP_FILES = 2
 const FIRST_FRAME_RATIO = 2.7
@@ -131,20 +137,19 @@ const FIRST_FRAME_SW_MS: Record<string, number> = { linux: 3140, windows: 1320 }
  * software, the bulk of a first frame there) is the unit. Two measures, per system, each the worst seen x 1.3, rounded
  * up to 0.1:
  *   - `warm`: the warm-up world's first frame / glMs;
- *   - `median`: the median of the three first frames (the warm-up and both worlds) / glMs.
- * From 16 launches per system on one commit (5c97a9c1): Linux soaks 45740645423 and 45743471773, warm 13.1-22.1 and
- * median 15.2-20.2, so 28.8 and 26.3; Windows soaks 45740654778 and 45743478746, warm 8.9-11.8 and median 5.0-9.6, so
- * 15.4 and 12.6. A 2x first frame on every world doubles both. On Linux the median catches it (2 x 15.2 = 30.4, over
- * 26.3); on Windows the warm-up does (2 x 8.9 = 17.8, over 15.4), where one launch's Termpolis world at 1010 ms spreads
- * the median 1.9x. The median against the runner's whole time (glMs + jsMs, jsMs a fixed allocate, sort and hash job)
- * or against jsMs alone spread 1.9-2.0x on Windows as well, and the warm-up alone spreads 1.7x on Linux, so each
- * system needs both measures to catch a 2x on either.
- * The staged 2x (window.__worldFirstFrameSlowdown, under the worldProbe flag) fails on both: see the look-a1 report.
+ *   - `median`: the median of the three first frames (the warm-up and both worlds) / glMs;
+ *   - `termpolis`, `big`: that world's first frame / glMs, which sees one that costs more for a bigger world alone.
+ * From the soaks 52976182664 (Linux) and 52976185960 (Windows) on 09ce5d324 and the runs of the five days before, 24
+ * Linux and 17 Windows launches: Linux warm 1.50-8.75, median 1.74-8.82, termpolis 0.80-10.80 and big 0.98-9.08;
+ * Windows warm 1.84-7.83, median 0.99-6.12, termpolis 0.83-6.12 and big 0.88-5.98. The bounds before (warm and median
+ * 28.8 and 26.3 on Linux, 15.4 and 12.6 on Windows) were from before the first frame was built in stages.
+ * A first frame now takes one or a few turns, so it spreads more: of the 17 launches per system that drew all three
+ * worlds, a 2x first frame on every world is over a bound in 13 on Linux and 9 on Windows, and a 3x one in 16 and 13.
  * macOS is reported only: 3 launches (soak 45740663763), warm 8.4-12.4 and median 5.2-12.4.
  */
-const FIRST_FRAME_PER_GL: Record<string, { warm: number; median: number }> = {
-  linux: { warm: 28.8, median: 26.3 },
-  windows: { warm: 15.4, median: 12.6 },
+const FIRST_FRAME_PER_GL: Record<string, { warm: number; median: number; worlds: Record<string, number> }> = {
+  linux: { warm: 11.4, median: 11.5, worlds: { termpolis: 14.1, big: 11.9 } },
+  windows: { warm: 10.2, median: 8.0, worlds: { termpolis: 8.0, big: 7.8 } },
 }
 const FIRST_FRAME_WATCHDOG_MS = 15_000
 /**
@@ -413,7 +418,7 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
       const ratio = ms !== null && coldFirstFrameMs ? ms / Math.max(coldFirstFrameMs, WARM_UP_FLOOR_MS) : null
       console.log(
         `world-perf first frame ${fx.label}: ${ms} ms, ${ratio?.toFixed(2)} x the warm-up's ${coldFirstFrameMs} ms (at least ${WARM_UP_FLOOR_MS}) ` +
-          `(${d.software ? `software, limits ${FIRST_FRAME_RATIO} x and ${FIRST_FRAME_WATCHDOG_MS} ms` : `hardware, limit ${FIRST_FRAME_HARDWARE_MS} ms`})`,
+          `(${d.software ? `software, limits ${process.platform === 'darwin' ? `${FIRST_FRAME_RATIO} x and ` : ''}${FIRST_FRAME_WATCHDOG_MS} ms` : `hardware, limit ${FIRST_FRAME_HARDWARE_MS} ms`})`,
       )
       expect(ms, 'no frame was ever drawn').not.toBeNull()
       firstFrames.set(fx.label, { ms: ms as number, software: d.software })
@@ -423,6 +428,8 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
       }
       expect(ms as number, `${fx.label}: the first frame came after the software watchdog's wait`).toBeLessThan(FIRST_FRAME_WATCHDOG_MS)
       expect(coldFirstFrameMs, 'the warm-up world drew no frame').not.toBeNull()
+      // Linux and Windows hold it to the runner's speed, once both worlds are drawn (FIRST_FRAME_PER_GL).
+      if (process.platform !== 'darwin') return
       expect(ratio as number, `${fx.label}: the first frame took ${ratio?.toFixed(2)} x the warm-up world's`).toBeLessThanOrEqual(FIRST_FRAME_RATIO)
     })
 
@@ -501,11 +508,13 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     const bound = FIRST_FRAME_PER_GL[OS_NAME]
     console.log(
       `world-perf first frames against the runner: warm ${per.warm.toFixed(2)}, median ${per.median.toFixed(2)} x glMs ${gl.toFixed(1)} ms ` +
-        `(${bound ? `limits ${bound.warm} and ${bound.median}, ${time} ms per world` : 'reported only'})`,
+        `(${bound ? `limits ${bound.warm} and ${bound.median}, ${time} ms per world` : 'reported only'}); ` +
+        [...firstFrames].map(([label, f]) => `${label} ${(f.ms / gl).toFixed(2)}${bound ? ` (limit ${bound.worlds[label]})` : ''}`).join(', '),
     )
     test.skip(!bound, 'reported only on macOS: FIRST_FRAME_SW_MS and FIRST_FRAME_PER_GL say why')
     for (const [label, f] of firstFrames) {
       expect.soft(f.ms, `${label}: the first frame ${f.ms} ms is over the ${OS_NAME} software time ${time} ms`).toBeLessThanOrEqual(time)
+      expect.soft(f.ms / gl, `${label}: the first frame is ${(f.ms / gl).toFixed(2)} x the runner's glMs, over ${bound.worlds[label]}`).toBeLessThanOrEqual(bound.worlds[label])
     }
     expect.soft(per.warm, `the warm-up's first frame is ${per.warm.toFixed(2)} x the runner's glMs, over ${bound.warm}`).toBeLessThanOrEqual(bound.warm)
     expect.soft(per.median, `the first frames' median is ${per.median.toFixed(2)} x the runner's glMs, over ${bound.median}`).toBeLessThanOrEqual(bound.median)
