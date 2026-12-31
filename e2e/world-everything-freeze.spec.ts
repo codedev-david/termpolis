@@ -1213,7 +1213,9 @@ test('Everything taken away and given back, and nothing breaks', async () => {
 require('fs').writeFileSync(process.argv[2], 'started ' + new Date().toISOString())
 const more = () => { while (Date.now() < end) { if (!process.stdout.write(('line ' + n++ + ' of a long build log ').repeat(3) + '\\n')) return process.stdout.once('drain', more) } console.log('flood over') }
 more()\n`)
-    const before = (await measure()).total
+    // Not the brain: it holds no output, and the model it answers with, up to 1 GB, loads again after part C killed it.
+    const taken = (m: Memory) => m.total - (m.processes['termpolis-brain'] ?? 0)
+    const before = taken(await measure())
     const from = Date.now()
     for (const name of ['Flood 2', 'Flood 3']) await createTerminal(page, name, project)
     const ids = await terminalIds()
@@ -1237,10 +1239,10 @@ more()\n`)
         { message: 'every terminal shows the end of its flood', timeout: 60_000 }).toContain('flood over')
         .catch(async (e: unknown) => { await whereItWent(id, path.join(work, `flood-${i}.txt`)); throw e })
     }
-    const most = memory.filter((m) => m.at >= from).reduce((a, b) => (b.total > a.total ? b : a))
-    console.log(`[breaks] flooded: ${before} MB before, at most ${most.total} MB: ${JSON.stringify(most.processes)}`)
+    const most = memory.filter((m) => m.at >= from).reduce((a, b) => (taken(b) > taken(a) ? b : a))
+    console.log(`[breaks] flooded: ${before} MB before without the brain, at most ${taken(most)} MB: ${JSON.stringify(most.processes)}`)
     // Output nobody had got to yet was once kept without end: 1,900 MB on Linux.
-    expect(most.total - before, 'MB the flood took').toBeLessThan(FLOOD_MB)
+    expect(taken(most) - before, 'MB the flood took').toBeLessThan(FLOOD_MB)
   })
   // Not in the part: what comes next needs one terminal, however the flood went.
   await part('F. two of the flooded terminals closed', async () => {
