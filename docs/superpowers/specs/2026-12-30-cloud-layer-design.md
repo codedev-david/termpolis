@@ -45,7 +45,7 @@ comparison (the Bicep and Terraform reading knows names only, not enough to say 
 | 6 | `az rest --method get …/Microsoft.Web/sites` | Is each app running or stopped |
 | 7 | `az rest --method get …/sites/<app>/deployments` | When it was last deployed |
 | 8 | `az rest --method get …/Microsoft.Insights/components` | Which Application Insights belongs to it |
-| 9 | `az rest --method get https://api.applicationinsights.io/v1/apps/<id>/query` | One fixed question: requests, calls to other services and errors, as counts and times |
+| 9 | `az rest --method get https://api.applicationinsights.io/v1/apps/<id>/query` | One fixed question: requests, the slowest operations by name, calls to other services and errors, as counts and times |
 
 `--method get` is fixed text. Never: `az login`, `az account get-access-token`, anything about keys, app settings, connection
 strings or publishing profiles.

@@ -42,7 +42,7 @@ export async function commandOnPath(
 }
 
 /** The PATH folders fixed on disk, in order, without the current folder. */
-function fixedDirs(env: Readonly<Record<string, string | undefined>>, win: boolean, cwd?: string): string[] {
+export function fixedDirs(env: Readonly<Record<string, string | undefined>>, win: boolean, cwd?: string): string[] {
   const p = win ? win32 : posix
   const key = (dir: string): string => {
     const n = p.normalize(dir).replace(/[\\/]+$/, '')
