@@ -84,6 +84,16 @@ test.describe.serial('Shell Config Files Monaco editor', () => {
       await page.waitForTimeout(500)
     }
 
+    // What Monaco measures as it starts. A character no ordinary font has (U+FF4D, U+FFEB, U+2E31) sends the system
+    // looking through its fonts with the window stood still: 0.2 to 0.9 s on CI's Windows, once per start of the app.
+    await page.evaluate(() => {
+      const w = window as unknown as { __measured: string }
+      w.__measured = ''
+      new MutationObserver((all) => {
+        for (const m of all) for (const n of m.addedNodes) if ((n as HTMLElement).style?.top === '-50000px') w.__measured += n.textContent
+      }).observe(document.body, { childList: true })
+    })
+
     // Settings is tabbed now; the editor only mounts while its own tab is selected.
     await page.locator('[data-testid="settings-tabs"] button:has-text("Shell Config")').click()
     await page.waitForTimeout(300)
@@ -108,6 +118,10 @@ test.describe.serial('Shell Config Files Monaco editor', () => {
 
     const viewLines = page.locator('.monaco-editor .view-lines').first()
     await expect(viewLines).toBeVisible({ timeout: 15000 })
+
+    const measured = await page.evaluate(() => [...new Set((window as unknown as { __measured: string }).__measured)])
+    expect(measured, 'the measuring was seen').toContain('n')
+    expect(measured.filter((c) => c > '\u00ff' && c !== '\u2192')).toEqual([])
 
     // The Loading placeholder text should NOT be present anywhere in the
     // shell-config region.

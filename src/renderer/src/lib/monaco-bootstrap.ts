@@ -7,9 +7,11 @@
 
 import { loader } from '@monaco-editor/react'
 import * as monaco from 'monaco-editor'
+import { FontMeasurements } from 'monaco-editor/editor/browser/config/fontMeasurements.js'
 // Vite-specific `?worker` suffix — bundles editor.worker.js into a CSP-safe
 // blob: worker. Type comes from vite/client.
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker'
-import { configureMonaco } from './monaco-setup'
+import { configureMonaco, measureCommonCharactersOnly } from './monaco-setup'
 
+measureCommonCharactersOnly(FontMeasurements)
 configureMonaco({ loader, monaco, WorkerCtor: EditorWorker as unknown as new () => Worker })

@@ -6,7 +6,8 @@
 // instance — without depending on Vite's runtime worker plumbing.
 
 import { describe, it, expect, vi } from 'vitest'
-import { configureMonaco } from '../../src/renderer/src/lib/monaco-setup'
+import { FontMeasurements } from 'monaco-editor/editor/browser/config/fontMeasurements.js'
+import { configureMonaco, measureCommonCharactersOnly } from '../../src/renderer/src/lib/monaco-setup'
 
 class FakeWorker {
   static instances: FakeWorker[] = []
@@ -79,5 +80,34 @@ describe('configureMonaco', () => {
     configureMonaco(opts)
     const w = scope.MonacoEnvironment.getWorker('x', 'editorWorkerService')
     expect(w).toBeInstanceOf(FakeWorker)
+  })
+})
+
+// Monaco's own measuring code, not a stand-in: a Monaco upgrade that measures another rare character fails here.
+describe('measureCommonCharactersOnly', () => {
+  it('has Monaco measure nothing an ordinary font lacks, and read those widths as two of a common one', () => {
+    let measured = ''
+    // Every character 10 wide: jsdom lays nothing out.
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      const text = this.textContent || this.innerText
+      measured += text
+      return text.length * 10
+    })
+    const font = { fontFamily: 'Consolas', fontWeight: 'normal', fontSize: 13, fontFeatureSettings: '"liga" off, "calt" off', fontVariationSettings: 'normal', lineHeight: 18, letterSpacing: 0, getId: () => 'test', getMassagedFontFamily: () => 'Consolas' }
+    vi.stubGlobal('matchMedia', () => ({ addEventListener() {}, removeEventListener() {} }))
+    try {
+      measureCommonCharactersOnly(FontMeasurements)
+      const info = FontMeasurements.readFontInfo(window, font)
+      expect([...new Set(measured)].filter((c) => c > '\u00ff' && c !== '\u2192')).toEqual([])
+      expect(measured).toContain('n')
+      expect(info).toMatchObject({ isMonospace: true, typicalHalfwidthCharacterWidth: 10, typicalFullwidthCharacterWidth: 20, middotWidth: 10 })
+      // The rare arrow and the rare dot are then never drawn either: Monaco takes the common ones.
+      expect(info.canUseHalfwidthRightwardsArrow).toBe(false)
+      expect(Math.abs(info.wsmiddotWidth - info.spaceWidth)).toBeGreaterThan(Math.abs(info.middotWidth - info.spaceWidth))
+    } finally {
+      width.mockRestore()
+      vi.unstubAllGlobals()
+      FontMeasurements.clearAllFontInfos()
+    }
   })
 })

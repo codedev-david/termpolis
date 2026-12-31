@@ -29,3 +29,19 @@ export function configureMonaco(opts: {
   }
   opts.loader.config({ monaco: opts.monaco })
 }
+
+/** What Monaco measures that no ordinary font has: a fullwidth m, a halfwidth arrow and a word separator dot. */
+const COMMON: Record<string, string> = { '\uff4d': 'nn', '\uffeb': '\u2192\u2192', '\u2e31': '\u00b7\u00b7' }
+
+/**
+ * Keeps Monaco from laying out those three as the first editor is made. For each, the system looks through its fonts
+ * for one that has it, and the window stands still meanwhile: 0.2 to 0.9 s on CI's Windows, the first time only.
+ * Two of a common character stand in: a fullwidth letter is about that wide, and an arrow or a dot that wide makes
+ * Monaco draw the common one. This is no part of Monaco's API: monaco-setup.test.ts runs Monaco's own code.
+ */
+export function measureCommonCharactersOnly(measurements: { _createRequest(chr: string, ...rest: unknown[]): unknown }): void {
+  const create = measurements._createRequest
+  measurements._createRequest = function (chr, ...rest) {
+    return create.call(this, COMMON[chr] ?? chr, ...rest)
+  }
+}
