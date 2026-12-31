@@ -147,6 +147,11 @@ describe('cloudRows', () => {
     expect(rows.map((r) => [r.name, r.status])).toEqual([['a', 'failing'], ['b', 'failing'], ['c', 'stopped'], ['d', 'unknown']])
     expect(rows[0]!.text).toContain('The last deploy failed.')
   })
+  it('gives the names in Azure that a part goes by, once each, and none that is the name already shown', () => {
+    const doc = { ...world(), runtimeNames: { api: ['shop-api', 'shop-worker'], jobs: ['jobs'] } }
+    const rows = cloudRows(doc, snap({ apps: [app('shop-api'), app('jobs')], services: [service('Shop-API'), service('shop-worker'), service('shop-db')] }))
+    expect(Object.fromEntries(rows.map((r) => [r.name, r.names]))).toEqual({ api: ['Shop-API', 'shop-worker'], jobs: [], 'shop-db': [] })
+  })
   it('gives no card to open for a service the map had no room for', () => {
     const services = Array.from({ length: 25 }, (_, i) => service(`s${String(i).padStart(2, '0')}`))
     const rows = cloudRows(world(), snap({ services }))

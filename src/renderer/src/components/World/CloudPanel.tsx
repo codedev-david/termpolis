@@ -28,6 +28,7 @@ function Row({ row, onOpen }: { row: CloudRow; onOpen: (id: string) => void }): 
     <>
       <span className="font-semibold text-white break-words">{row.name}</span>
       <span className={`ml-1.5 px-1.5 rounded-full text-[11px] ${STATUS_CLS[row.status]}`}>{CLOUD_STATUS_TEXT[row.status]}</span>
+      {row.names.length > 0 && <span className={`block break-words ${muted}`}>In Azure: {row.names.join(', ')}</span>}
       <span className="block break-words">{row.text}</span>
     </>
   )

@@ -123,6 +123,12 @@ describe('refreshing', () => {
     expect(api.worldCloudRefresh).toHaveBeenCalledWith({ root: '/repo' })
     expect(at('world-cloud-panel')).toHaveTextContent('shop-db')
   })
+  it('says which Azure name a part was matched by', async () => {
+    api.worldCloudRefresh.mockResolvedValueOnce(ok(snap({ apps: [app('shop-api')] })))
+    await mount()
+    await click('world-cloud-refresh')
+    expect(at('world-cloud-go')).toHaveTextContent('In Azure: shop-api')
+  })
   it('can be stopped, and keeps what was read before when it fails', async () => {
     const run = later<unknown>()
     api.worldCloudRefresh.mockImplementationOnce(() => run.p)

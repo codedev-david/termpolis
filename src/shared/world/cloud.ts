@@ -194,8 +194,9 @@ const SLOW_MS = 1000
 
 export type CloudStatus = 'down' | 'failing' | 'slow' | 'up' | 'stopped' | 'unknown'
 export const CLOUD_STATUS_TEXT: Record<CloudStatus, string> = { down: 'Down', failing: 'Failing', slow: 'Slow', up: 'Up', stopped: 'Stopped', unknown: 'Not known' }
-/** One line of the list. `open`: the part or service whose card it opens, null when it is not on the map. */
-export interface CloudRow { key: string; name: string; status: CloudStatus; text: string; open: string | null; matched: boolean }
+/** One line of the list. `names`: what Azure calls it, where that is not `name`. `open`: the part or service whose card it
+ *  opens, null when it is not on the map. */
+export interface CloudRow { key: string; name: string; names: string[]; status: CloudStatus; text: string; open: string | null; matched: boolean }
 
 /** Everything the snapshot holds, a line per part or unmatched name: down, failing and slow first, then the busiest. */
 export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
@@ -212,7 +213,10 @@ export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
       : is('up') || sum.count > 0 ? 'up'
       : is('stopped') ? 'stopped' : 'unknown'
     const about = apps.length > 0 ? measuredText(sum, 'requests') : services.map((s) => [s.kind, s.region].filter(Boolean).join(', ')).join('; ')
-    return { key, name, status, open, matched, text: `${badDeploy ? 'The last deploy failed. ' : ''}${about}`, busy: sum.count }
+    // An app and the service it runs in mostly share a name, in whatever case.
+    const seen = new Set([name.toLowerCase()])
+    const names = [...services, ...apps].map((x) => x.name).filter((n) => !seen.has(n.toLowerCase()) && seen.add(n.toLowerCase()))
+    return { key, name, names, status, open, matched, text: `${badDeploy ? 'The last deploy failed. ' : ''}${about}`, busy: sum.count }
   }
   const nameOf = new Map(doc.buildings.map((b) => [b.id, b.name]))
   const rows = [
