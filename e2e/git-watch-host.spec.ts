@@ -31,6 +31,7 @@
 import path from 'path'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titleOf } from './helpers/titled'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
 
 const LAT_SAMPLES = 12
@@ -427,8 +428,8 @@ test('git watch host: when the rail reads a write before the new host is ready, 
     }, { timeout: 30_000 }).toBe(true)
     // The terminal's dot: makeRepo stages every file and makes no commit, so it reads "N staged" and nothing untracked.
     const dot = page.locator('[data-testid^="git-dot-"][data-repo="true"]').first()
-    await expect(dot).toHaveAttribute('title', /staged/, { timeout: 30_000 })
-    await expect(dot).not.toHaveAttribute('title', /untracked/)
+    await expect.poll(() => titleOf(dot), { timeout: 30_000 }).toMatch(/staged/)
+    await expect.poll(() => titleOf(dot)).not.toMatch(/untracked/)
     await quiet(app, tag)
     const before = await takeHost(app)
 
@@ -459,7 +460,7 @@ test('git watch host: when the rail reads a write before the new host is ready, 
     // Main must still say the repository changed (the new host's resync), though the rail already shows it.
     await expect.poll(async () => (await heldSends(app!)).filter(([t]) => t >= crash.at).length, { timeout: CRASH_RAIL_MS }).toBeGreaterThan(0)
     const held = (await heldSends(app)).filter(([t]) => t >= crash.at)
-    const dotAtRelease = await dot.getAttribute('title')
+    const dotAtRelease = await titleOf(dot)
     // The dot may already show the write from a read of its own (logged with what led to each, so it is visible why):
     // the dot's assertion is therefore on the read the released git:tree-changed makes it do, not only on what it shows.
     const release = await releaseHeld(app)
@@ -492,8 +493,8 @@ test('git watch host: when the rail reads a write before the new host is ready, 
       .map(([k, t, c]) => `${k} ${(t - crash.at).toFixed(0)} ${cwdId(c)}`)
     const dotReadWhy = dotRead ? readTrigger(all, dotRead[0], dotRead[1], tag) : 'none'
     // Waited for, but judged only after the log and the DOT_READ_MS bar, so a dot that never reads fails there.
-    const dotShown = await expect(dot)
-      .toHaveAttribute('title', /1 untracked/, { timeout: CRASH_RAIL_MS })
+    const dotShown = await expect.poll(() => titleOf(dot), { timeout: CRASH_RAIL_MS })
+      .toMatch(/1 untracked/)
       .then(() => true, () => false)
     const dotMs = dotShown ? Date.now() - killedAt : Number.POSITIVE_INFINITY
     await expect.poll(async () => (await takeHost(app!)).rec !== null, { timeout: CRASH_RAIL_MS }).toBe(true)

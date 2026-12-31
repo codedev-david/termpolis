@@ -22,6 +22,7 @@ import os from 'os'
 import { execFileSync } from 'child_process'
 import { ensureGitOnPath } from '../tests/gitPath'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titleOf } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -137,7 +138,7 @@ test('a terminal created in a repo shows a git dot reporting outstanding work', 
   await expect(dot).toBeVisible({ timeout: 30000 })
   // Amber + pulsing, not merely present: one untracked file is work waiting.
   await expect(dot).toHaveAttribute('data-dirty', 'true')
-  await expect(dot).toHaveAttribute('title', /untracked/)
+  await expect.poll(() => titleOf(dot)).toMatch(/untracked/)
 })
 
 test('a second terminal inherits that repo, so its dot appears without choosing a folder', async () => {
@@ -288,7 +289,7 @@ test('a clean tree with an unpushed commit pulses AND says what is unpushed', as
   // (COUNTS_POLL_MS), so a dirty dot is no sign the commit was seen (HOLD-B #107). The title must say only what
   // is unpushed: nothing modified, staged or untracked rides along.
   const dot = page.locator(anyDot).first()
-  await expect(dot).toHaveAttribute('title', /— 1 to push$/, { timeout: 60000 })
+  await expect.poll(() => titleOf(dot), { timeout: 60000 }).toMatch(/— 1 to push$/)
   await expect(dot).toHaveAttribute('data-dirty', 'true')
 
   await dot.click()

@@ -57,7 +57,7 @@ import os from 'os'
 import { execFileSync } from 'child_process'
 import { ensureGitOnPath } from '../tests/gitPath'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
-import { titled } from './helpers/titled'
+import { titled, titleOf } from './helpers/titled'
 
 // The same executable shellDetector looks for; checked here so a machine without Git for
 // Windows skips cleanly instead of failing in beforeAll on a missing shell.
@@ -214,11 +214,8 @@ describeMaybe('the git mark in a `~`-abbreviated directory', () => {
     // "git did not answer", and on a miss the parse trace says what the parser actually saw.
     const statusDir = page.locator(`${titled('Working directory: ', '^')}`).first()
     try {
-      await expect(statusDir).toHaveAttribute(
-        'title',
-        new RegExp(`^Working directory: ${escapeRegExp(homeRepo!)}$`, 'i'),
-        { timeout: 15000 },
-      )
+      await expect.poll(() => titleOf(statusDir), { timeout: 15000 })
+        .toMatch(new RegExp(`^Working directory: ${escapeRegExp(homeRepo!)}$`, 'i'))
     } catch (e) {
       const parses = await page.evaluate(
         () => (window as unknown as { __termpolis_prompt_parses?: unknown[] }).__termpolis_prompt_parses ?? [],
@@ -232,10 +229,6 @@ describeMaybe('the git mark in a `~`-abbreviated directory', () => {
 
     // Not merely live: reading the untracked file proves git was handed the EXPANDED absolute
     // path and ran there, rather than the mark lighting up for some unrelated reason.
-    await expect(page.locator(`${anyDot}[data-dirty="true"]`).first()).toHaveAttribute(
-      'title',
-      /untracked/,
-      { timeout: 30000 },
-    )
+    await expect.poll(() => titleOf(page.locator(`${anyDot}[data-dirty="true"]`).first()), { timeout: 30000 }).toMatch(/untracked/)
   })
 })
