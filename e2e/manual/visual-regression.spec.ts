@@ -8,6 +8,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir } from '../helpers/launch'
+import { titled } from '../helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -67,7 +68,7 @@ async function createTerminal(name: string) {
 
 /** Helper: click the view mode toggle button */
 async function toggleView() {
-  const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
+  const toggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
   await toggle.click()
   await page.waitForTimeout(500)
 }
@@ -124,7 +125,7 @@ test.describe.serial('Visual Regression', () => {
   })
 
   test('4. settings panel', async () => {
-    const settingsBtn = page.locator('button[title="Settings"]')
+    const settingsBtn = page.locator(`button${titled('Settings')}`)
     await settingsBtn.click()
     await page.waitForTimeout(500)
 
@@ -182,7 +183,7 @@ test.describe.serial('Visual Regression', () => {
   })
 
   test('8. swarm wizard step 1 - agent selection', async () => {
-    const swarmBtn = page.locator('button[title="Swarm Dashboard (Ctrl+Shift+S)"]')
+    const swarmBtn = page.locator(`button${titled('Swarm Dashboard (Ctrl+Shift+S)')}`)
     await swarmBtn.click()
     await page.waitForTimeout(500)
 
@@ -238,7 +239,7 @@ test.describe.serial('Visual Regression', () => {
   })
 
   test('10. sidebar collapsed', async () => {
-    const collapseBtn = page.locator('button[title="Collapse sidebar"]')
+    const collapseBtn = page.locator(`button${titled('Collapse sidebar')}`)
     await collapseBtn.click()
     await page.waitForTimeout(500)
 
@@ -246,7 +247,7 @@ test.describe.serial('Visual Regression', () => {
   })
 
   test('11. sidebar expanded', async () => {
-    const expandBtn = page.locator('button[title="Expand sidebar"]')
+    const expandBtn = page.locator(`button${titled('Expand sidebar')}`)
     await expandBtn.click()
     await page.waitForTimeout(500)
 

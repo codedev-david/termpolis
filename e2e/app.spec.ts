@@ -1,6 +1,7 @@
 ﻿import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
 import { e2eLaunchArgs, dismissOnboarding, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -50,27 +51,27 @@ test('welcome screen shows when no terminals are open', async () => {
 
 test('sidebar shows icon bar with all buttons', async () => {
   // Settings gear icon
-  const settings = page.locator('button[title="Settings"]')
+  const settings = page.locator(`button${titled('Settings')}`)
   await expect(settings).toBeVisible()
 
   // Split/Tab view toggle
-  const viewToggle = page.locator('button[title="Split View"], button[title="Tab View"]')
+  const viewToggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
   await expect(viewToggle).toBeVisible()
 
   // Git Panel button
-  const git = page.locator('button[title="Git Panel"]')
+  const git = page.locator(`button${titled('Git Panel')}`)
   await expect(git).toBeVisible()
 
   // Workflows sidebar section â€” New Workflow create button
-  const workflows = page.locator('button[title="Start Workflow"]')
+  const workflows = page.locator(`button${titled('Start Workflow')}`)
   await expect(workflows).toBeVisible()
 
   // Swarm button
-  const swarm = page.locator('button[title*="Swarm Dashboard"]')
+  const swarm = page.locator(`button${titled('Swarm Dashboard', '*')}`)
   await expect(swarm).toBeVisible()
 
   // Collapse button
-  const collapse = page.locator('button[title="Collapse sidebar"]')
+  const collapse = page.locator(`button${titled('Collapse sidebar')}`)
   await expect(collapse).toBeVisible()
 })
 
@@ -107,12 +108,12 @@ test('sidebar shows Add Terminal button', async () => {
 // â”€â”€ Sidebar Collapse â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 test('sidebar collapses and expands', async () => {
-  const collapse = page.locator('button[title="Collapse sidebar"]')
+  const collapse = page.locator(`button${titled('Collapse sidebar')}`)
   await collapse.click()
   await page.waitForTimeout(300)
 
   // Sidebar should be narrow
-  const expand = page.locator('button[title="Expand sidebar"]')
+  const expand = page.locator(`button${titled('Expand sidebar')}`)
   await expect(expand).toBeVisible()
 
   // Expand it back
@@ -177,7 +178,7 @@ test('can create a new terminal', async () => {
 // â”€â”€ Settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 test('Settings panel opens and shows keybindings', async () => {
-  const settings = page.locator('button[title="Settings"]')
+  const settings = page.locator(`button${titled('Settings')}`)
   await settings.click()
   await page.waitForTimeout(1000)
 
@@ -236,7 +237,7 @@ test('Command Palette opens with Ctrl+K', async () => {
 // â”€â”€ Git Panel â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 test('Git Panel opens from sidebar', async () => {
-  const git = page.locator('button[title="Git Panel"]')
+  const git = page.locator(`button${titled('Git Panel')}`)
   await git.click()
   await page.waitForTimeout(500)
 
@@ -263,14 +264,14 @@ test('Workflow overlay opens and closes', async () => {
   // section. New Workflow opens the author/run overlay; the X button
   // (title="Close workflow") closes it â€” the full-screen overlay has no
   // Escape/backdrop dismiss.
-  const newWf = page.locator('button[title="Start Workflow"]').first()
+  const newWf = page.locator(`button${titled('Start Workflow')}`).first()
   await newWf.click()
   await page.waitForTimeout(500)
 
   const dlg = page.locator('[role="dialog"][aria-label="Workflow"]')
   await expect(dlg).toBeVisible()
 
-  await page.locator('button[title="Close workflow"]').first().click()
+  await page.locator(`button${titled('Close workflow')}`).first().click()
   await expect(dlg).toBeHidden()
 })
 

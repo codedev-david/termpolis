@@ -14,6 +14,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -204,7 +205,7 @@ test.describe.serial('Chrome smoke', () => {
   })
 
   test('2. Sidebar: Settings toggles open and closed', async () => {
-    await clickAndReturn('button[title="Settings"]', 'toggle')
+    await clickAndReturn(`button${titled('Settings')}`, 'toggle')
     const fatal = errors.filter(isFatal)
     expect(fatal, fatal.join('\n')).toEqual([])
   })
@@ -215,26 +216,26 @@ test.describe.serial('Chrome smoke', () => {
     // closes via the overlay's X (title="Close workflow"). The full-screen
     // overlay has no backdrop-dismiss, so drive open/close explicitly.
     await closeAnyOpenModal()
-    await page.locator('button[title="Start Workflow"]').first().click()
+    await page.locator(`button${titled('Start Workflow')}`).first().click()
     const dlg = page.locator('[role="dialog"][aria-label="Workflow"]')
     await expect(dlg).toBeVisible()
-    await page.locator('button[title="Close workflow"]').first().click()
+    await page.locator(`button${titled('Close workflow')}`).first().click()
     await expect(dlg).toBeHidden()
     const fatal = errors.filter(isFatal)
     expect(fatal, fatal.join('\n')).toEqual([])
   })
 
   test('4. Sidebar: Git Panel opens and closes via Escape', async () => {
-    await clickAndReturn('button[title="Git Panel"]', 'escape')
+    await clickAndReturn(`button${titled('Git Panel')}`, 'escape')
     const fatal = errors.filter(isFatal)
     expect(fatal, fatal.join('\n')).toEqual([])
   })
 
   test('5. Sidebar collapse and expand', async () => {
-    const collapseBtn = page.locator('button[title="Collapse sidebar"]').first()
+    const collapseBtn = page.locator(`button${titled('Collapse sidebar')}`).first()
     await collapseBtn.click()
     await page.waitForTimeout(400)
-    const expandBtn = page.locator('button[title="Expand sidebar"]').first()
+    const expandBtn = page.locator(`button${titled('Expand sidebar')}`).first()
     await expandBtn.click()
     await page.waitForTimeout(400)
     const fatal = errors.filter(isFatal)
@@ -259,9 +260,9 @@ test.describe.serial('Chrome smoke', () => {
 
   test('7. Create terminal, toggle split view, toggle back', async () => {
     await createTerminalIfNeeded('Smoke1')
-    await page.locator('button[title="Split View"]').first().click().catch(() => {})
+    await page.locator(`button${titled('Split View')}`).first().click().catch(() => {})
     await page.waitForTimeout(700)
-    await page.locator('button[title="Tab View"]').first().click().catch(() => {})
+    await page.locator(`button${titled('Tab View')}`).first().click().catch(() => {})
     await page.waitForTimeout(700)
     const fatal = errors.filter(isFatal)
     expect(fatal, fatal.join('\n')).toEqual([])
@@ -269,15 +270,15 @@ test.describe.serial('Chrome smoke', () => {
 
   test('8. Per-pane Split Right + Split Down buttons', async () => {
     // Switch to split view first
-    await page.locator('button[title="Split View"]').first().click().catch(() => {})
+    await page.locator(`button${titled('Split View')}`).first().click().catch(() => {})
     await page.waitForTimeout(700)
 
-    const splitRight = page.locator('button[title="Split Right"]').first()
+    const splitRight = page.locator(`button${titled('Split Right')}`).first()
     if (await splitRight.isVisible().catch(() => false)) {
       await splitRight.click()
       await page.waitForTimeout(1500)
     }
-    const splitDown = page.locator('button[title="Split Down"]').first()
+    const splitDown = page.locator(`button${titled('Split Down')}`).first()
     if (await splitDown.isVisible().catch(() => false)) {
       await splitDown.click()
       await page.waitForTimeout(1500)
@@ -304,7 +305,7 @@ test.describe.serial('Chrome smoke', () => {
 
   test('10. Settings pane tabs all render', async () => {
     await closeAnyOpenModal()
-    const gear = page.locator('button[title="Settings"]').first()
+    const gear = page.locator(`button${titled('Settings')}`).first()
     // force: true â€” on macOS CI after the split-pane tests (7-9), an
     // invisible layout ancestor occasionally intercepts pointer events on
     // the sidebar Settings gear even though the button itself is visible,

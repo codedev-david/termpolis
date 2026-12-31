@@ -45,6 +45,7 @@ import path from 'path'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
+import { titled } from './helpers/titled'
 
 const CYCLES = 6
 const TOGGLE_MS = 900
@@ -298,9 +299,9 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
       await page.waitForTimeout(TOGGLE_MS)
 
       // A remount: the pane goes to Split View and back to Tab View.
-      await page.locator('button[title="Split View"]').first().click()
+      await page.locator(`button${titled('Split View')}`).first().click()
       await page.waitForTimeout(TOGGLE_MS)
-      await page.locator('button[title="Tab View"]').first().click()
+      await page.locator(`button${titled('Tab View')}`).first().click()
       await page.waitForTimeout(TOGGLE_MS)
 
       const after = await take(app)

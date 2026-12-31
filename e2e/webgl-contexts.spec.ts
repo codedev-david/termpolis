@@ -21,6 +21,7 @@ import {
   startBlankWatch, stopBlankWatch, type RecordedContext,
 } from './helpers/webglHarness'
 import { HARD_WEBGL_CONTEXTS } from '../src/renderer/src/lib/webglBudget'
+import { titled } from './helpers/titled'
 
 const SHELL = process.platform === 'win32' ? 'powershell' : 'bash'
 /** The most contexts the app may hold at once: Chromium's 16, less a margin of 4 for anything else on the page (the budget's own constant). */
@@ -104,7 +105,7 @@ async function launch(base: string, { terminals = 0, viewMode = 'tabs', spoof = 
 
 /** Activates the profile's workspace and waits until each of its terminals shows its shell's prompt. */
 async function activateWorkspace(page: Page, count: number): Promise<string[]> {
-  const expand = page.locator('button[title="Expand sidebar"]')
+  const expand = page.locator(`button${titled('Expand sidebar')}`)
   if (await expand.isVisible().catch(() => false)) await expand.click()
   await page.locator('aside').getByText(/^WS-webgl-/).first().click()
   await expect.poll(async () => (await terminalIds(page)).length, { timeout: 30_000 }).toBe(count)
@@ -139,8 +140,8 @@ async function setActive(page: Page, id: string): Promise<void> {
 }
 
 async function toSplit(page: Page): Promise<void> {
-  await page.locator('button[title="Split View"]').first().click()
-  await expect(page.locator('button[title="Tab View"]').first()).toBeVisible()
+  await page.locator(`button${titled('Split View')}`).first().click()
+  await expect(page.locator(`button${titled('Tab View')}`).first()).toBeVisible()
 }
 
 /**
@@ -287,7 +288,7 @@ test.describe('WebGL contexts', () => {
 
     // A while drawing, then back to tabs and to split again: panes hide and show, and their addons come and go.
     await page.waitForTimeout(8000)
-    await page.locator('button[title="Tab View"]').first().click()
+    await page.locator(`button${titled('Tab View')}`).first().click()
     await page.waitForTimeout(5000)
     await toSplit(page)
     await page.waitForTimeout(5000)

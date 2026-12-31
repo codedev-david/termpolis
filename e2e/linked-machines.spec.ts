@@ -19,6 +19,7 @@ import { _electron as electron } from 'playwright'
 import fs from 'fs'
 import path from 'path'
 import { e2eLaunchArgs, e2eUserDataDir, dismissOnboarding, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 /** Discard port on loopback: refused instantly, never routed. Still a relay a
  *  link code may name -- plain ws:// is accepted on loopback only. */
@@ -73,7 +74,7 @@ test.afterAll(async () => {
 
 test.describe.serial('Linked machines settings', () => {
   test('1. the Linked machines tab opens and its status arrives', async () => {
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await expect(byId('settings-tabs')).toBeVisible()
     await byId('settings-tab-linked').click()
 

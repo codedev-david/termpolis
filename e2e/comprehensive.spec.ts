@@ -8,6 +8,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -79,7 +80,7 @@ test.describe.serial('1. Fresh Launch', () => {
   })
 
   test('1.4 sidebar content visible', async () => {
-    await expect(page.locator('button[title="Settings"]')).toBeVisible()
+    await expect(page.locator(`button${titled('Settings')}`)).toBeVisible()
   })
 })
 
@@ -90,7 +91,7 @@ test.describe.serial('1. Fresh Launch', () => {
 test.describe.serial('2. Sidebar', () => {
   test('2.1 all icon buttons present', async () => {
     for (const title of ['Settings', 'Git Panel', 'Swarm Dashboard (Ctrl+Shift+S)', 'Collapse sidebar']) {
-      await expect(page.locator(`button[title="${title}"]`)).toBeVisible()
+      await expect(page.locator(`button${titled(title)}`)).toBeVisible()
     }
     // The Workflow Orchestrator (v1.31) replaced the old `title="Workflows"` icon button
     // with a collapsible sidebar SECTION, so assert the section header instead.
@@ -99,7 +100,7 @@ test.describe.serial('2. Sidebar', () => {
   })
 
   test('2.2 view toggle button present', async () => {
-    const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
+    const toggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
     await expect(toggle).toBeVisible()
   })
 
@@ -125,14 +126,14 @@ test.describe.serial('2. Sidebar', () => {
   })
 
   test('2.4 collapse sidebar', async () => {
-    await page.locator('button[title="Collapse sidebar"]').click()
+    await page.locator(`button${titled('Collapse sidebar')}`).click()
     await page.waitForTimeout(400)
-    await expect(page.locator('button[title="Expand sidebar"]')).toBeVisible()
+    await expect(page.locator(`button${titled('Expand sidebar')}`)).toBeVisible()
     await ss('2.4-collapsed')
   })
 
   test('2.5 expand sidebar', async () => {
-    await page.locator('button[title="Expand sidebar"]').click()
+    await page.locator(`button${titled('Expand sidebar')}`).click()
     await page.waitForTimeout(400)
     // By name: the sidebar opens under the resting mouse, and a control under the mouse has no title of its own then.
     await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible()
@@ -317,7 +318,7 @@ const settingsTab = (label: string) =>
 test.describe.serial('5. Settings', () => {
   test('5.1 open settings', async () => {
     await esc()
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await page.waitForTimeout(1000)
     await expect(page.locator('h1:has-text("Settings")')).toBeVisible()
     await ss('5.1-settings-open')
@@ -357,7 +358,7 @@ test.describe.serial('5. Settings', () => {
   })
 
   test('5.7 close settings returns to terminal', async () => {
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await page.waitForTimeout(500)
     // Should see terminal content, not settings
     const settings = page.locator('h1:has-text("Settings")')
@@ -416,7 +417,7 @@ test.describe.serial('6. Command Palette', () => {
 
 test.describe.serial('7. Git Panel', () => {
   test('7.1 opens from sidebar', async () => {
-    await page.locator('button[title="Git Panel"]').click()
+    await page.locator(`button${titled('Git Panel')}`).click()
     await page.waitForTimeout(500)
     await ss('7.1-git-panel-open')
   })
@@ -440,7 +441,7 @@ test.describe.serial('7. Git Panel', () => {
 test.describe.serial('8. Workflows overlay', () => {
   test('8.1 opens from sidebar', async () => {
     // Retired toolbar icon â†’ permanent sidebar section's New Workflow button.
-    await page.locator('button[title="Start Workflow"]').first().click()
+    await page.locator(`button${titled('Start Workflow')}`).first().click()
     await page.waitForTimeout(500)
     await ss('8.1-workflows-open')
   })
@@ -449,7 +450,7 @@ test.describe.serial('8. Workflows overlay', () => {
     const dlg = page.locator('[role="dialog"][aria-label="Workflow"]')
     await expect(dlg).toBeVisible()
     // Close via the X (title="Close workflow"); no Escape/backdrop dismiss.
-    await page.locator('button[title="Close workflow"]').first().click()
+    await page.locator(`button${titled('Close workflow')}`).first().click()
     await expect(dlg).toBeHidden()
   })
 })
@@ -464,7 +465,7 @@ test.describe.serial('9. Split View', () => {
     await esc()
     await esc()
     await page.waitForTimeout(500)
-    const splitBtn = page.locator('button[title="Split View"]')
+    const splitBtn = page.locator(`button${titled('Split View')}`)
     if (await splitBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
       await splitBtn.click({ force: true })
       await page.waitForTimeout(1000)
@@ -479,7 +480,7 @@ test.describe.serial('9. Split View', () => {
   })
 
   test('9.3 toggle back to tab view', async () => {
-    const tabBtn = page.locator('button[title="Tab View"]')
+    const tabBtn = page.locator(`button${titled('Tab View')}`)
     if (await tabBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
       await tabBtn.click()
       await page.waitForTimeout(500)
@@ -650,7 +651,7 @@ test.describe.serial('12. MCP Server', () => {
 
 test.describe.serial('13. Workspace Info', () => {
   test('13.1 info button opens modal', async () => {
-    const info = page.locator('button[title="What are workspaces?"]')
+    const info = page.locator(`button${titled('What are workspaces?')}`)
     if (await info.isVisible().catch(() => false)) {
       await info.click()
       await page.waitForTimeout(500)
@@ -692,7 +693,7 @@ test.describe.serial('14. Keyboard Shortcuts', () => {
     await page.keyboard.press('ControlOrMeta+b')
     await page.waitForTimeout(400)
     // Sidebar should be collapsed
-    const expand = page.locator('button[title="Expand sidebar"]')
+    const expand = page.locator(`button${titled('Expand sidebar')}`)
     const collapsed = await expand.isVisible().catch(() => false)
 
     if (collapsed) {

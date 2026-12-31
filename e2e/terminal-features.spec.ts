@@ -8,6 +8,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -332,7 +333,7 @@ test.describe.serial('Terminal Features', () => {
 
   test('17. sidebar collapse: clicking chevron collapses sidebar', async () => {
     // Find the collapse sidebar button (chevron-left icon)
-    const collapseBtn = page.locator('aside button[title="Collapse sidebar"]')
+    const collapseBtn = page.locator(`aside button${titled('Collapse sidebar')}`)
     await expect(collapseBtn).toBeVisible()
     await collapseBtn.click()
     await page.waitForTimeout(500)
@@ -349,7 +350,7 @@ test.describe.serial('Terminal Features', () => {
 
   test('18. sidebar expand: clicking chevron expands sidebar back', async () => {
     // Find the expand button (chevron-right in collapsed sidebar)
-    const expandBtn = page.locator('aside button[title="Expand sidebar"]')
+    const expandBtn = page.locator(`aside button${titled('Expand sidebar')}`)
     await expect(expandBtn).toBeVisible()
     await expandBtn.click()
     await page.waitForTimeout(500)

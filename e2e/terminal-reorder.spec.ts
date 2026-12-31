@@ -12,6 +12,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, quitApp, ensureE2eBuild, dismissOverlays } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 const LABEL = 'terminal-reorder'
 const NAMES = ['Alpha', 'Bravo', 'Charlie', 'Delta']
@@ -104,7 +105,7 @@ async function idOf(name: string): Promise<string> {
 
 async function setView(mode: 'Split View' | 'Tab View'): Promise<void> {
   // The toggle's title names the view it switches TO.
-  const toggle = page.locator(`button[title="${mode}"]`)
+  const toggle = page.locator(`button${titled(mode)}`)
   if (await toggle.count()) {
     await toggle.click()
     await page.waitForTimeout(500)

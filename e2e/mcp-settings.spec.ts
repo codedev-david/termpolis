@@ -17,6 +17,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { e2eLaunchArgs, dismissOnboarding, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -50,7 +51,7 @@ test.afterAll(async () => {
 
 test.describe.serial('MCP settings', () => {
   test('1. the MCP tab opens and all three reads land', async () => {
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await expect(page.locator('[data-testid="settings-tabs"]')).toBeVisible()
     await page.locator('[data-testid="settings-tab-mcp"]').click()
 

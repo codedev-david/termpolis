@@ -13,6 +13,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, dismissOverlays, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -71,7 +72,7 @@ async function ensureOneTerminal() {
   // times out against whatever is on top — the failure names the terminal, not the panel.
   await dismissOverlays(page)
   if (await page.locator('h1:has-text("Settings")').isVisible().catch(() => false)) {
-    await page.locator('button[title="Settings"]').click().catch(() => {})
+    await page.locator(`button${titled('Settings')}`).click().catch(() => {})
     await page.waitForTimeout(400)
   }
 

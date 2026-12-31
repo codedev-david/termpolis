@@ -8,6 +8,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -80,7 +81,7 @@ test.describe.serial('Themes & Settings', () => {
 
   test('1. settings panel opens via gear icon in sidebar icon bar', async () => {
     // Click the gear icon (Settings button) in the sidebar icon bar
-    const gearBtn = page.locator('button[title="Settings"]')
+    const gearBtn = page.locator(`button${titled('Settings')}`)
     await gearBtn.click()
     await page.waitForTimeout(500)
 
@@ -107,7 +108,7 @@ test.describe.serial('Themes & Settings', () => {
     // some clicks/keys, so don't assume it's still open).
     const heading = page.locator('h1:has-text("Settings")')
     if (!(await heading.isVisible().catch(() => false))) {
-      await page.locator('button[title="Settings"]').click()
+      await page.locator(`button${titled('Settings')}`).click()
       await page.waitForTimeout(500)
     }
     // Settings is tabbed now; the shortcut editor only mounts with its tab selected.
@@ -124,7 +125,7 @@ test.describe.serial('Themes & Settings', () => {
 
   test('5. close settings by clicking gear again', async () => {
     // Click the gear icon again to close settings
-    const gearBtn = page.locator('button[title="Settings"]')
+    const gearBtn = page.locator(`button${titled('Settings')}`)
     await gearBtn.click()
     await page.waitForTimeout(500)
 
@@ -218,7 +219,7 @@ test.describe.serial('Themes & Settings', () => {
 
   test('10. sidebar collapse/expand: icon bar stays visible when collapsed', async () => {
     // Click the collapse button (chevron-left)
-    const collapseBtn = page.locator('button[title="Collapse sidebar"]')
+    const collapseBtn = page.locator(`button${titled('Collapse sidebar')}`)
     await collapseBtn.click()
     await page.waitForTimeout(500)
 
@@ -227,7 +228,7 @@ test.describe.serial('Themes & Settings', () => {
     await expect(aside).toBeVisible()
 
     // The expand button should be visible (chevron-right icon)
-    const expandBtn = page.locator('button[title="Expand sidebar"]')
+    const expandBtn = page.locator(`button${titled('Expand sidebar')}`)
     await expect(expandBtn).toBeVisible()
 
     // The full sidebar content (like "Terminals" section) should NOT be visible

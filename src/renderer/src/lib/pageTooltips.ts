@@ -1,7 +1,8 @@
 // The tooltips of every `title`, drawn in the page. The browser draws its own in a small window it opens and closes each
 // time; on Windows, with every processor busy, the thread that draws the whole app waited for such a window to go, and the
 // picture stood still for seconds. So the title under the mouse is blanked, which opens no window, its words are shown
-// here, and it is given back as soon as the mouse leaves or presses.
+// here, and it is given back as soon as the mouse leaves. A press gives nothing back: the browser would open its own for a
+// title that comes back under a resting mouse.
 
 const SHOW_MS = 500
 const HIDE_MS = 10_000
@@ -33,9 +34,7 @@ export function installPageTooltips(): () => void {
   let text = ''
   /** What stands in for the blank title, for a screen reader. */
   let aria: 'aria-label' | 'aria-description' | null = null
-  /** The control last pressed, its title given back while the mouse is still on it. */
-  let pressed: Element | null = null
-  /** Pressed, or put away by a key: shown again only after the mouse has left. */
+  /** Pressed, or put away by a key: nothing is shown until the mouse has left. */
   let done = false
   let x = 0
   let y = 0
@@ -94,7 +93,7 @@ export function installPageTooltips(): () => void {
     host = null
     text = ''
   }
-  const leave = (): void => { hide(); giveBack(); pressed = null; done = false }
+  const leave = (): void => { hide(); giveBack(); done = false }
 
   const onMove = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') return
@@ -102,9 +101,11 @@ export function installPageTooltips(): () => void {
     x = e.clientX
     y = e.clientY
     const el = titled(e.target)
-    // Not for the control just pressed, redrawn under a mouse that has not moved.
-    if (el === host || (still && el !== null && el === pressed)) return
-    if (!el || el !== pressed) leave()
+    if (el === host) return
+    // What a press puts under a mouse that has not moved stays quiet too.
+    const quiet = done && still
+    leave()
+    done = quiet
     const title = el && read(el)
     if (!el || !title) return
     host = el
@@ -112,32 +113,25 @@ export function installPageTooltips(): () => void {
     blank(el, title)
     if (!done) timer = setTimeout(show, SHOW_MS)
   }
-  const onPress = (): void => {
-    if (!host) return
-    hide()
-    pressed = host
-    giveBack()
-    done = true
-  }
-  const onKey = (): void => { if (host) { done = true; hide() } }
+  const putAway = (): void => { done = true; hide() }
 
   // Pointer events, which a disabled control gets too.
   const on = { capture: true, passive: true }
   document.addEventListener('pointerover', onMove, on)
   document.addEventListener('pointermove', onMove, on)
-  document.addEventListener('pointerdown', onPress, on)
-  document.addEventListener('keydown', onKey, on)
-  document.addEventListener('wheel', onKey, on)
+  document.addEventListener('pointerdown', putAway, on)
+  document.addEventListener('keydown', putAway, on)
+  document.addEventListener('wheel', putAway, on)
   document.documentElement.addEventListener('mouseleave', leave)
-  window.addEventListener('blur', leave)
+  window.addEventListener('blur', putAway)
   return () => {
     leave()
     document.removeEventListener('pointerover', onMove, on)
     document.removeEventListener('pointermove', onMove, on)
-    document.removeEventListener('pointerdown', onPress, on)
-    document.removeEventListener('keydown', onKey, on)
-    document.removeEventListener('wheel', onKey, on)
+    document.removeEventListener('pointerdown', putAway, on)
+    document.removeEventListener('keydown', putAway, on)
+    document.removeEventListener('wheel', putAway, on)
     document.documentElement.removeEventListener('mouseleave', leave)
-    window.removeEventListener('blur', leave)
+    window.removeEventListener('blur', putAway)
   }
 }

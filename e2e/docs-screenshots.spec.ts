@@ -20,6 +20,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { e2eLaunchArgs, e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 const PROJECT_ROOT = path.resolve('.')
 const OUT = path.join(PROJECT_ROOT, 'e2e', 'screenshots', 'docs')
@@ -299,17 +300,17 @@ test('capture all docs screenshots', async () => {
 
   // 06 â€” Split view via sidebar toggle. Confirm the toggle actually applied by
   // waiting for the button title to flip to "Tab View" before capturing.
-  await clickIf('button[title="Split View"]', 2500)
-  await page.locator('button[title="Tab View"]').first()
+  await clickIf(`button${titled('Split View')}`, 2500)
+  await page.locator(`button${titled('Tab View')}`).first()
     .waitFor({ state: 'visible', timeout: 2500 }).catch(() => {})
   await safeWait(800)
   await ss('06-split-view')
   // Revert so later shots look normal
-  await clickIf('button[title="Tab View"]', 1500)
+  await clickIf(`button${titled('Tab View')}`, 1500)
   await safeWait(300)
 
   // 07 â€” Settings panel (top â€” default shell + autocomplete visible)
-  await clickIf('button[title="Settings"]', 2000)
+  await clickIf(`button${titled('Settings')}`, 2000)
   await waitForText('Settings', 2000)
   // Ensure we're at the top
   try {
@@ -335,7 +336,7 @@ test('capture all docs screenshots', async () => {
   await ss('10-agent-capability-ratings')
 
   // Close Settings
-  await clickIf('button[title="Settings"]', 1500)
+  await clickIf(`button${titled('Settings')}`, 1500)
   await safeWait(400)
 
   // 11 â€” Command palette. App listens for `e.key === 'k'` (lowercase); Playwright
@@ -365,7 +366,7 @@ test('capture all docs screenshots', async () => {
 
   // 13 â€” Workflow designer (the New Workflow overlay opens from the permanent
   // Workflows sidebar section; the old toolbar icon + templates modal are gone).
-  await clickIf('button[title="Start Workflow"]', 2500)
+  await clickIf(`button${titled('Start Workflow')}`, 2500)
   await page.locator('[role="dialog"][aria-label="Workflow"]')
     .waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})
   await safeWait(500)
@@ -402,7 +403,7 @@ test('capture all docs screenshots', async () => {
 
   // 17 â€” Git panel. Same story as Workflows â€” sidebar button only opens; close
   // via Escape (GitPanel has its own Escape handler).
-  await clickIf('button[title="Git Panel"]', 2000)
+  await clickIf(`button${titled('Git Panel')}`, 2000)
   await safeWait(800)
   await ss('17-git-panel')
   await pressIf('Escape')
@@ -415,7 +416,7 @@ test('capture all docs screenshots', async () => {
   await page.locator('h2:text-is("Swarm Dashboard")').first()
     .waitFor({ state: 'visible', timeout: 4000 }).catch(() => {})
   await safeWait(400)
-  await clickIf('button[title="Clear all messages and tasks"]', 2000)
+  await clickIf(`button${titled('Clear all messages and tasks')}`, 2000)
   await page.locator('h3:text-is("Clear Swarm")').first()
     .waitFor({ state: 'visible', timeout: 2000 }).catch(() => {})
   await safeWait(500)
@@ -531,7 +532,7 @@ test('capture all docs screenshots', async () => {
 
   // 28 â€” AI Security Center (Settings â†’ AI Security TAB, top of panel).
   await closeModals()
-  await clickIf('button[title="Settings"]', 2500)
+  await clickIf(`button${titled('Settings')}`, 2500)
   await page.locator('[data-testid="settings-tabs"]').first()
     .waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})
   await clickIf('[data-testid="settings-tab-security"]', 2500)
@@ -579,7 +580,7 @@ test('capture all docs screenshots', async () => {
     await ss('30-security-scanner-hit')
   }
   // Close Settings
-  await clickIf('button[title="Settings"]', 1500)
+  await clickIf(`button${titled('Settings')}`, 1500)
   await safeWait(400)
 
   // 31 â€” Past AI Sessions browser (button lives inside the terminal pane).

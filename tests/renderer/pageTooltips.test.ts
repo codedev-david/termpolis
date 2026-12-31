@@ -1,5 +1,5 @@
 // The tooltips drawn in the page, in place of the ones the browser opens a small window of its own for (Windows): the
-// title is blank while the mouse is on it, so no window opens, and it is back the moment the mouse leaves or presses.
+// title is blank while the mouse is on it, pressed or not, so no window opens, and it is back the moment the mouse leaves.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { installPageTooltips } from '../../src/renderer/src/lib/pageTooltips'
 
@@ -50,13 +50,12 @@ describe('page tooltips', () => {
     vi.advanceTimersByTime(500)
     expect(tip()).toBeNull()
   })
-  it('gives the title back the moment the mouse presses, and shows nothing more until the mouse has left', () => {
+  it('a press puts it away and leaves the title blank, for the browser would open its own; nothing more is shown until the mouse has left', () => {
     over(el('save'))
     vi.advanceTimersByTime(500)
     el('save').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
     expect(tip()).toBeNull()
-    expect(el('save').getAttribute('title')).toBe('Save the file')
-    // The next move would open the browser's own: blank again, and still nothing shown.
+    expect(el('save').getAttribute('title')).toBe('')
     move(el('save'))
     expect(el('save').getAttribute('title')).toBe('')
     vi.advanceTimersByTime(2000)
@@ -67,19 +66,32 @@ describe('page tooltips', () => {
     vi.advanceTimersByTime(500)
     expect(tip()).not.toBeNull()
   })
-  it('a press that redraws the control under a still mouse leaves its new title alone', () => {
+  it('a press that gives the control a new title blanks that one too, and it has it once the mouse leaves', async () => {
     over(el('save'))
     el('save').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
     el('save').setAttribute('title', 'Saved')
-    el('save').innerHTML = '<i id="tick"></i>'
-    over(el('tick'))
-    expect(el('save').getAttribute('title')).toBe('Saved')
-    move(el('tick'))
+    await told()
     expect(el('save').getAttribute('title')).toBe('')
+    vi.advanceTimersByTime(500)
+    expect(tip()).toBeNull()
+    over(el('bare'), 90, 90)
+    expect(el('save').getAttribute('title')).toBe('Saved')
+  })
+  it('a control that a press puts under the still mouse is blank and shows nothing until the mouse moves on', () => {
+    over(el('save'))
+    el('save').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    over(el('named'))
+    expect(el('named').getAttribute('title')).toBe('')
+    vi.advanceTimersByTime(500)
+    expect(tip()).toBeNull()
+    over(el('labelled'), 90, 90)
+    vi.advanceTimersByTime(500)
+    expect(tip()).toHaveTextContent('Copies it')
   })
   it.each([
     ['a key', () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))],
     ['the wheel', () => document.dispatchEvent(new WheelEvent('wheel', { bubbles: true }))],
+    ['the window losing the focus', () => window.dispatchEvent(new Event('blur'))],
     ['ten seconds', () => vi.advanceTimersByTime(10_000)],
   ])('%s hides it and leaves the title blank under the mouse', (_, act) => {
     over(el('save'))
@@ -89,13 +101,10 @@ describe('page tooltips', () => {
     expect(tip()).toBeNull()
     expect(el('save').getAttribute('title')).toBe('')
   })
-  it.each([
-    ['the mouse leaving the window', () => document.documentElement.dispatchEvent(new MouseEvent('mouseleave'))],
-    ['the window losing the focus', () => window.dispatchEvent(new Event('blur'))],
-  ])('%s hides it and gives the title back', (_, act) => {
+  it('the mouse leaving the window hides it and gives the title back', () => {
     over(el('save'))
     vi.advanceTimersByTime(500)
-    act()
+    document.documentElement.dispatchEvent(new MouseEvent('mouseleave'))
     expect(tip()).toBeNull()
     expect(el('save').getAttribute('title')).toBe('Save the file')
   })

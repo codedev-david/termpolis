@@ -2,6 +2,7 @@
 import { _electron as electron } from 'playwright'
 import path from 'path'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -67,22 +68,22 @@ test('02 - welcome screen shows on first launch', async () => {
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 test('03 - sidebar icon bar visible', async () => {
-  await expect(page.locator('button[title="Settings"]')).toBeVisible()
+  await expect(page.locator(`button${titled('Settings')}`)).toBeVisible()
   // Workflows retired the toolbar icon (Task 12); it's now a permanent sidebar
   // section whose "New Workflow" button proves the section is present.
-  await expect(page.locator('button[title="Start Workflow"]')).toBeVisible()
-  await expect(page.locator('button[title="Git Panel"]')).toBeVisible()
-  await expect(page.locator('button[title="Swarm Dashboard (Ctrl+Shift+S)"]')).toBeVisible()
-  await expect(page.locator('button[title="Collapse sidebar"]')).toBeVisible()
+  await expect(page.locator(`button${titled('Start Workflow')}`)).toBeVisible()
+  await expect(page.locator(`button${titled('Git Panel')}`)).toBeVisible()
+  await expect(page.locator(`button${titled('Swarm Dashboard (Ctrl+Shift+S)')}`)).toBeVisible()
+  await expect(page.locator(`button${titled('Collapse sidebar')}`)).toBeVisible()
   await screenshot('03-sidebar-icons')
 })
 
 test('04 - sidebar collapse and expand', async () => {
-  await page.locator('button[title="Collapse sidebar"]').click()
+  await page.locator(`button${titled('Collapse sidebar')}`).click()
   await page.waitForTimeout(400)
   await screenshot('04-sidebar-collapsed')
 
-  await page.locator('button[title="Expand sidebar"]').click()
+  await page.locator(`button${titled('Expand sidebar')}`).click()
   await page.waitForTimeout(400)
   await screenshot('04-sidebar-expanded')
 })
@@ -210,7 +211,7 @@ test('13 - right-click context menu', async () => {
 
 test('14 - settings panel opens', async () => {
   await closeAnyModal()
-  await page.locator('button[title="Settings"]').click()
+  await page.locator(`button${titled('Settings')}`).click()
   await page.waitForTimeout(1000)
 
   await expect(page.locator('h1:has-text("Settings")')).toBeVisible()
@@ -247,7 +248,7 @@ test('18 - shell config editor visible', async () => {
 })
 
 test('19 - close settings returns to terminal', async () => {
-  await page.locator('button[title="Settings"]').click()
+  await page.locator(`button${titled('Settings')}`).click()
   await page.waitForTimeout(500)
   await screenshot('19-settings-closed')
 })
@@ -288,7 +289,7 @@ test('21 - command palette filters on typing', async () => {
 
 test('22 - git panel opens from sidebar', async () => {
   await closeAnyModal()
-  await page.locator('button[title="Git Panel"]').click()
+  await page.locator(`button${titled('Git Panel')}`).click()
   await page.waitForTimeout(500)
 
   const gitContent = page.locator('text=Git').first()
@@ -304,7 +305,7 @@ test('22 - git panel opens from sidebar', async () => {
 
 test('23 - workflow designer overlay opens', async () => {
   await closeAnyModal()
-  await page.locator('button[title="Start Workflow"]').click()
+  await page.locator(`button${titled('Start Workflow')}`).click()
   await expect(page.locator('[role="dialog"][aria-label="Workflow"]')).toBeVisible()
   await page.waitForTimeout(500)
 
@@ -318,8 +319,8 @@ test('23 - workflow designer overlay opens', async () => {
 
 test('24 - toggle to split view', async () => {
   await closeAnyModal()
-  const splitToggle = page.locator('button[title="Split View"]')
-  const tabToggle = page.locator('button[title="Tab View"]')
+  const splitToggle = page.locator(`button${titled('Split View')}`)
+  const tabToggle = page.locator(`button${titled('Tab View')}`)
   if (await splitToggle.isVisible({ timeout: 2000 }).catch(() => false)) {
     await splitToggle.click()
     await page.waitForTimeout(1000)
@@ -339,7 +340,7 @@ test('25 - create second terminal for split', async () => {
 })
 
 test('26 - toggle back to tab view', async () => {
-  const toggle = page.locator('button[title="Tab View"]')
+  const toggle = page.locator(`button${titled('Tab View')}`)
   if (await toggle.isVisible().catch(() => false)) {
     await toggle.click()
     await page.waitForTimeout(500)
@@ -451,7 +452,7 @@ test('33 - MCP server returns tools with auth', async () => {
 
 test('34 - workspace info modal opens', async () => {
   await closeAnyModal()
-  const info = page.locator('button[title="What are workspaces?"]')
+  const info = page.locator(`button${titled('What are workspaces?')}`)
   if (await info.isVisible().catch(() => false)) {
     await info.click()
     await page.waitForTimeout(500)

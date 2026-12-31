@@ -17,6 +17,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -60,7 +61,7 @@ test.describe.serial('Shell Config Files Monaco editor', () => {
   test('does not attempt to load Monaco from the CDN', async () => {
     // The fix: loader.config({ monaco }) routes to the bundled module, so
     // the CDN script tag should never be inserted into the document.
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await page.waitForTimeout(500)
 
     const heading = page.locator('h1:has-text("Settings")')
@@ -79,7 +80,7 @@ test.describe.serial('Shell Config Files Monaco editor', () => {
     // serial describe; reopen if it isn't.
     const heading = page.locator('h1:has-text("Settings")')
     if (!(await heading.isVisible().catch(() => false))) {
-      await page.locator('button[title="Settings"]').click()
+      await page.locator(`button${titled('Settings')}`).click()
       await page.waitForTimeout(500)
     }
 

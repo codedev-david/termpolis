@@ -19,6 +19,7 @@ import path from 'path'
 import { dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, quitApp } from './helpers/launch'
 import { EMAILS, chooserShimEnv, makeChooserHome, readMockLog, removeChooserHome, seedRegistry } from './helpers/chooserFixture'
 import type { ChooserHome } from './helpers/chooserFixture'
+import { titled } from './helpers/titled'
 
 type Agent = 'claude' | 'codex' | 'agy'
 
@@ -52,7 +53,7 @@ async function launches(title: string, agent: Agent): Promise<void> {
   const before = new Set((await terminals()).map((t) => t.id))
   const started = starts(agent)
   const clicked = Date.now()
-  await page.locator(`button[title^="${title}"]`).first().click()
+  await page.locator(`button${titled(title, '^')}`).first().click()
   let t: Term | undefined
   await expect.poll(async () => {
     const anyway = page.locator('[data-testid="launch-ask-anyway"]')
@@ -105,7 +106,7 @@ test.beforeAll(async () => {
   page = await app.firstWindow()
   await dismissOnboarding(page)
   await page.waitForLoadState('domcontentloaded')
-  await expect(page.locator('button[title^="Launch Claude Code"]').first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.locator(`button${titled('Launch Claude Code', '^')}`).first()).toBeVisible({ timeout: 30_000 })
 })
 
 // eslint-disable-next-line no-empty-pattern

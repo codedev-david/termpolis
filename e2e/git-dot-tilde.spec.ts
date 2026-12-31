@@ -57,6 +57,7 @@ import os from 'os'
 import { execFileSync } from 'child_process'
 import { ensureGitOnPath } from '../tests/gitPath'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 // The same executable shellDetector looks for; checked here so a machine without Git for
 // Windows skips cleanly instead of failing in beforeAll on a missing shell.
@@ -211,7 +212,7 @@ describeMaybe('the git mark in a `~`-abbreviated directory', () => {
     // has the same echo-then-prompt shape, so pressing it again was never a fresh chance.)
     // Asserting this stage separately tells "the prompt never reached the store" apart from
     // "git did not answer", and on a miss the parse trace says what the parser actually saw.
-    const statusDir = page.locator('[title^="Working directory: "]').first()
+    const statusDir = page.locator(`${titled('Working directory: ', '^')}`).first()
     try {
       await expect(statusDir).toHaveAttribute(
         'title',

@@ -25,6 +25,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 const PROGRAM = `
 const fs = require('fs')
@@ -217,7 +218,7 @@ test.describe.serial('terminal queries with Settings open', () => {
       ;(window as unknown as { __tqXterm?: Element }).__tqXterm = all[0]
       return all.length
     })).toBe(1)
-    await page.locator('button[title="Settings"]').first().click()
+    await page.locator(`button${titled('Settings')}`).first().click()
     await expect(page.locator('h1:has-text("Settings")')).toBeVisible({ timeout: 10_000 })
     await expect(page.locator('.xterm:visible')).toHaveCount(0) // the premise: no pane is visible (keep-alive parks it)
     const from = result().keys.length
@@ -239,7 +240,7 @@ test.describe.serial('terminal queries with Settings open', () => {
 
   test('3. closing Settings shows the same xterm (no new Terminal, no replay) with what was written while parked on screen, and it answers nothing; Settings open is no slower than mounted', async () => {
     expect((await output()).split('\x1b[6n').length - 1).toBeGreaterThanOrEqual(2 * KEYS.length) // the history holds them
-    await page.locator('button[title="Settings"]').first().click()
+    await page.locator(`button${titled('Settings')}`).first().click()
     await expect(page.locator('.xterm:visible')).toHaveCount(1, { timeout: 10_000 })
     await page.waitForTimeout(3000) // a replay's answers, if any, would have arrived
     expect(result().stray, JSON.stringify(result().strays)).toBe(0)

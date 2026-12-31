@@ -33,6 +33,7 @@ import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, m
 import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar'
 import { seedMonthsOfHistory } from './helpers/monthsOfHistory'
 import { attachRendererLogOnFailure, mainLog, rendererLog } from './helpers/rendererLog'
+import { titled } from './helpers/titled'
 import { MODEL } from '../src/shared/brain/config'
 import type { BrainStatus } from '../src/shared/brain/protocol'
 
@@ -550,7 +551,7 @@ const ACTIONS: Record<string, () => Promise<void>> = {
     }
     await handsOn()
   },
-  'panel: context': panel('ControlOrMeta+Shift+E', () => page.getByTitle('Close panel (Ctrl+Shift+E)')),
+  'panel: context': panel('ControlOrMeta+Shift+E', () => page.locator(titled('Close panel (Ctrl+Shift+E)'))),
   'panel: activity': panel('ControlOrMeta+Shift+A', button('Close activity feed')),
   'panel: pins': panel('ControlOrMeta+Shift+B', () => byId('context-pins-panel')),
   'panel: changes': panel('ControlOrMeta+Shift+J', () => page.getByText(/^Changes( \(\d+\))?$/).first()),

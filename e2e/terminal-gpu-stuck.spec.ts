@@ -34,6 +34,7 @@ import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } f
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { GPU_STUCK, type Win } from './helpers/gpuStuck'
 import { makeScratchHome, seedShellHistory, assertScratchHome, psReadLineHistoryPath } from './helpers/shellHistory'
+import { titled } from './helpers/titled'
 
 attachRendererLogOnFailure()
 
@@ -222,13 +223,13 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     sent.push(page.keyboard.press(KEYS[i]))
     if (i === REMOUNT_AFTER - 1) {
       // Split View mounts every terminal pane afresh, on the same shell; clicked from the page so the focus stays put.
-      await page.evaluate(() => {
+      await page.evaluate((splitView) => {
         setTimeout(() => {
           const s = (window as unknown as EchoWin).__typeEcho
           if (s) s.remountAt = performance.now()
-          document.querySelector<HTMLElement>('button[title="Split View"]')?.click()
+          document.querySelector<HTMLElement>(splitView)?.click()
         }, 0)
-      })
+      }, `button${titled('Split View')}`)
     }
     await new Promise((resolve) => setTimeout(resolve, KEY_GAP_MS))
   }
@@ -258,7 +259,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // writes, asked of the shell itself once the burst is over, so a reading can be reproduced.
   const psrl = process.platform === 'win32' ? await readPsReadLine() : null
   if (psrl) console.log(`[typing while the probe is pending] PSREADLINE v=${psrl.version} src=${psrl.source} path=${psrl.path}`)
-  await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
+  await page.evaluate((tabView) => { document.querySelector<HTMLElement>(tabView)?.click() }, `button${titled('Tab View')}`)
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
   const n = lat.length

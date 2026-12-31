@@ -21,6 +21,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { quitApp, ensureE2eBuild, e2eLaunchArgs, e2eUserDataDir } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -254,7 +255,7 @@ test.describe.serial('Permission policy (real session handlers)', () => {
   })
 
   test('8. the microphone tester names the microphones (the media check lets enumerateDevices label them)', async () => {
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await page.locator('[data-testid="settings-tab-voice"]').click()
     const select = page.locator('[data-testid="voice-device-select"]')
     await expect(select).toBeVisible({ timeout: 10000 })

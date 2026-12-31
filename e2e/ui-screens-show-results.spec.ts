@@ -30,6 +30,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -159,7 +160,7 @@ test.describe.serial('UI screens show visible results', () => {
       return false
     })
     if (!hookFired) {
-      const gear = page.locator('button[title="Settings"]').first()
+      const gear = page.locator(`button${titled('Settings')}`).first()
       if (await gear.isVisible().catch(() => false)) await gear.click()
     }
 
@@ -191,7 +192,7 @@ test.describe.serial('UI screens show visible results', () => {
     // Workflows sidebar section; its New Workflow button opens the author/run
     // overlay. This guards the "screen opens but renders nothing" regression:
     // the overlay must show real authoring affordances, not an empty frame.
-    const newBtn = page.locator('button[title="Start Workflow"]').first()
+    const newBtn = page.locator(`button${titled('Start Workflow')}`).first()
     await expect(newBtn).toBeVisible({ timeout: 5000 })
     await newBtn.click()
     await page.waitForTimeout(500)
@@ -203,10 +204,10 @@ test.describe.serial('UI screens show visible results', () => {
     await expect(dlg.locator('input[aria-label="Workflow name"]')).toBeVisible({ timeout: 5000 })
     await expect(dlg.locator('button[aria-label="Design tab"]')).toBeVisible()
     await expect(dlg.locator('button[aria-label="Run tab"]')).toBeVisible()
-    await expect(dlg.locator('button[title="Insert a step"]').first()).toBeVisible()
+    await expect(dlg.locator(`button${titled('Insert a step')}`).first()).toBeVisible()
     await shot('04-workflows-overlay')
     // Leave no overlay open for the next test in this serial suite.
-    await page.locator('button[title="Close workflow"]').first().click()
+    await page.locator(`button${titled('Close workflow')}`).first().click()
     await expect(dlg).toBeHidden()
   })
 

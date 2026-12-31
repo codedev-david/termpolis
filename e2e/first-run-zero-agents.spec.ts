@@ -17,6 +17,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -160,7 +161,7 @@ test.describe.serial('First-run with zero agents installed', () => {
     // Playwright cannot drive — so we use the sidebar swarm icon, which
     // opens the dashboard directly. Purpose is the same: prove the swarm
     // UI is mountable with zero agents installed.
-    const sidebarBtn = page.locator('button[title*="Swarm Dashboard"], button[aria-label*="Swarm"]').first()
+    const sidebarBtn = page.locator(`button${titled('Swarm Dashboard', '*')}, button[aria-label*="Swarm"]`).first()
     await sidebarBtn.click()
     await page.waitForTimeout(800)
     // Some surface of the swarm dashboard must render — header text varies

@@ -19,6 +19,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { dismissOnboarding, e2eLaunchArgs, ensureE2eBuild, quitApp } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 const LABEL = 'accounts-ui'
 const SHIMS = path.resolve('e2e', 'test-shims-accounts')
@@ -80,7 +81,7 @@ test.describe.serial('the in-app account UI', () => {
   })
 
   test('2. Settings ▸ Accounts lists each agent, each with Add account', async () => {
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await expect(page.locator('[data-testid="settings-tabs"]')).toBeVisible()
     await page.locator('[data-testid="settings-tab-accounts"]').click()
     for (const agent of ['claude', 'codex', 'agy']) {

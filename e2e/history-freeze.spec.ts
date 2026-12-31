@@ -14,6 +14,7 @@ import { _electron as electron } from 'playwright'
 import { dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, quitApp } from './helpers/launch'
 import { LONG_TURNS, SESSIONS, seedMonthsOfHistory } from './helpers/monthsOfHistory'
 import { chooserShimEnv, makeChooserHome, readMockLog, removeChooserHome, seedRegistry, type ChooserHome } from './helpers/chooserFixture'
+import { titled } from './helpers/titled'
 
 const LABEL = 'history-freeze'
 const SLOWER = 6
@@ -75,7 +76,7 @@ test.beforeAll(async () => {
   await dismissOnboarding(page)
   await page.waitForLoadState('domcontentloaded')
   // Past AI Sessions sits on an agent's pane.
-  const launch = page.locator('button[title^="Launch Claude Code"]').first()
+  const launch = page.locator(`button${titled('Launch Claude Code', '^')}`).first()
   await expect(launch).toBeVisible({ timeout: 30_000 })
   await launch.click()
   await expect.poll(() => readMockLog(home).some((e) => e.agent === 'claude' && e.event === 'start'), { timeout: 75_000, message: 'the agent started' }).toBe(true)

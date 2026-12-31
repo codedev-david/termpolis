@@ -20,6 +20,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 const WF_NAME = 'E2E Orchestrator'
 
@@ -98,19 +99,19 @@ test('author a Command + Control workflow, run it, and watch both steps go green
   await page.evaluate(c => window.termpolis.workspaceTrust(c), cwd)
 
   // 1. Open the permanent Workflows sidebar section â†’ New Workflow.
-  await page.locator('button[title="Start Workflow"]').click()
+  await page.locator(`button${titled('Start Workflow')}`).click()
   const dialog = page.locator('[role="dialog"][aria-label="Workflow"]')
   await expect(dialog).toBeVisible()
   await dialog.getByLabel('Workflow name').fill(WF_NAME)
 
   // 2. Add a headless Command step running `exit 0` (visible stays unchecked).
-  await dialog.locator('button[title="Insert a step"]').first().click()
+  await dialog.locator(`button${titled('Insert a step')}`).first().click()
   await dialog.getByRole('button', { name: 'Command', exact: true }).click()
   await expect(dialog.locator('[data-testid="step-card"]')).toHaveCount(1)
   await dialog.getByLabel('Inline command').fill('exit 0')
 
   // 3. Add a Control "notify" step after it (last gap = after the command).
-  await dialog.locator('button[title="Insert a step"]').last().click()
+  await dialog.locator(`button${titled('Insert a step')}`).last().click()
   await dialog.getByRole('button', { name: 'Control', exact: true }).click()
   await expect(dialog.locator('[data-testid="step-card"]')).toHaveCount(2)
   await dialog.getByLabel('Control action').selectOption('notify')

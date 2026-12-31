@@ -16,6 +16,7 @@
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
 import { e2eLaunchArgs, dismissOnboarding, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 /** Discard port on loopback: valid to `new URL()`, refused instantly, never routed. */
 const DEAD_RELAY = 'ws://127.0.0.1:9/ws'
@@ -42,7 +43,7 @@ test.afterAll(async () => {
 
 test.describe.serial('Remote settings', () => {
   test('1. the Remote tab opens and its status arrives', async () => {
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await expect(page.locator('[data-testid="settings-tabs"]')).toBeVisible()
     await page.locator('[data-testid="settings-tab-remote"]').click()
 

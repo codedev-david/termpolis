@@ -21,6 +21,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 const LINES = 300
 const PROGRAM = `for (let i = 1; i <= ${LINES}; i++) process.stdout.write('KEEPSCROLL-' + i + '\\r\\n')\nprocess.stdout.write('KEEPSCROLL-' + 'DONE\\r\\n')\n`
@@ -126,24 +127,24 @@ test.describe.serial('a kept-alive pane scrolls from where it is', () => {
   })
 
   test('2. after Settings is opened and closed, the wheel at the bottom keeps the pane at the bottom', async () => {
-    await page.locator('button[title="Settings"]').first().click()
+    await page.locator(`button${titled('Settings')}`).first().click()
     await expect(page.locator('h1:has-text("Settings")')).toBeVisible({ timeout: 10_000 })
     await expect(page.locator('.xterm:visible')).toHaveCount(0)
     await page.waitForTimeout(500)
-    await page.locator('button[title="Settings"]').first().click()
+    await page.locator(`button${titled('Settings')}`).first().click()
     await expect(page.locator('.xterm:visible')).toHaveCount(1, { timeout: 10_000 })
     await page.waitForTimeout(800)
     expectAtBottom(await wheelDown('after Settings'), 'after Settings')
   })
 
   test('3. after Split View and back to Tab View, the wheel at the bottom keeps the pane at the bottom', async () => {
-    await page.locator('button[title="Split View"]').first().click()
-    await expect(page.locator('button[title="Tab View"]')).toHaveCount(1, { timeout: 10_000 })
+    await page.locator(`button${titled('Split View')}`).first().click()
+    await expect(page.locator(`button${titled('Tab View')}`)).toHaveCount(1, { timeout: 10_000 })
     await expect(page.locator('.xterm:visible')).toHaveCount(1, { timeout: 10_000 })
     await page.waitForTimeout(800)
     expectAtBottom(await wheelDown('in Split View'), 'in Split View')
-    await page.locator('button[title="Tab View"]').first().click()
-    await expect(page.locator('button[title="Split View"]')).toHaveCount(1, { timeout: 10_000 })
+    await page.locator(`button${titled('Tab View')}`).first().click()
+    await expect(page.locator(`button${titled('Split View')}`)).toHaveCount(1, { timeout: 10_000 })
     await expect(page.locator('.xterm:visible')).toHaveCount(1, { timeout: 10_000 })
     await page.waitForTimeout(800)
     expectAtBottom(await wheelDown('back in Tab View'), 'back in Tab View')
@@ -158,7 +159,7 @@ test.describe.serial('a kept-alive pane scrolls from where it is', () => {
     await expect.poll(() => page.evaluate(() => ((window as any).__termpolis_test_state?.()?.terminals || []).length), { timeout: 20_000 }).toBe(2)
     const otherId: string = await page.evaluate((id) => (window as any).__termpolis_test_state().terminals.find((t: any) => t.id !== id).id, termId)
     await page.waitForTimeout(1500)
-    await page.locator('button[title="Split View"]').first().click()
+    await page.locator(`button${titled('Split View')}`).first().click()
     await expect(page.locator('[data-pane]')).toHaveCount(2, { timeout: 10_000 })
     await expect(page.locator('.xterm:visible')).toHaveCount(2, { timeout: 10_000 })
     await page.waitForTimeout(800)

@@ -12,6 +12,7 @@
 
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import { e2eLaunchArgs, dismissOnboarding, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 const onRunner = process.env.GITHUB_ACTIONS === 'true'
 
@@ -38,7 +39,7 @@ test.describe.serial('Settings ▸ Processes', () => {
   })
 
   test('1. the tab scans nothing until Scan is pressed', async () => {
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await page.locator('[data-testid="settings-tab-processes"]').click()
     await expect(page.locator('[data-testid="processes-scan"]')).toBeVisible({ timeout: 15_000 })
     await expect(page.locator('[data-testid="processes-waiting"]')).toHaveCount(0)

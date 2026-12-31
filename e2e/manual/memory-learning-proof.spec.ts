@@ -2,6 +2,7 @@ import { test, expect, type ElectronApplication, type Page } from '@playwright/t
 import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
+import { titled } from '../helpers/titled'
 
 // Verification proof for the full-parity Memory & Learning dashboard, run against the
 // REAL production store (~80k memories in %APPDATA%\termpolis). The launch deliberately
@@ -38,7 +39,7 @@ test.afterAll(async () => { await app?.close() })
 
 test('Memory & Learning dashboard renders real data + live graph, and recalls populate SLIs', async () => {
   // open Settings → Memory & Learning
-  await page.locator('button[title="Settings"]').first().click()
+  await page.locator(`button${titled('Settings')}`).first().click()
   await page.locator('[data-testid="settings-tabs"]').waitFor({ state: 'visible', timeout: 15000 })
   await page.locator('[data-testid="settings-tab-memory"]').click()
 

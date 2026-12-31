@@ -11,6 +11,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, e2eUserDataDir, dismissOnboarding, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled, titleOf } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -84,13 +85,13 @@ async function closeTerminalByName(name: string) {
 
 /** Helper: get the current view mode from the toggle button title */
 async function getViewToggleTitle(): Promise<string> {
-  const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
-  return await toggle.getAttribute('title') ?? ''
+  const toggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
+  return titleOf(toggle)
 }
 
 /** Helper: ensure sidebar is expanded */
 async function ensureSidebarExpanded() {
-  const expandBtn = page.locator('button[title="Expand sidebar"]')
+  const expandBtn = page.locator(`button${titled('Expand sidebar')}`)
   if (await expandBtn.isVisible().catch(() => false)) {
     await expandBtn.click()
     await page.waitForTimeout(300)
@@ -99,7 +100,7 @@ async function ensureSidebarExpanded() {
 
 /** Helper: toggle view mode */
 async function toggleView() {
-  const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
+  const toggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
   await toggle.click()
   await page.waitForTimeout(500)
 }
@@ -190,7 +191,7 @@ test.describe.serial('Session Restore', () => {
     await page.waitForTimeout(1000)
 
     // The status bar should show the shell type (PowerShell is the default on Windows)
-    const shellSpan = page.locator('span[title="Shell"]')
+    const shellSpan = page.locator(`span${titled('Shell')}`)
     await expect(shellSpan).toBeVisible({ timeout: 5000 })
     const shellText = await shellSpan.textContent()
     // Should contain a known shell label
@@ -331,7 +332,7 @@ test.describe.serial('Session Restore', () => {
     await ensureSidebarExpanded()
 
     // Open settings
-    const gearBtn = page.locator('button[title="Settings"]')
+    const gearBtn = page.locator(`button${titled('Settings')}`)
     await gearBtn.click()
     await page.waitForTimeout(500)
 
@@ -369,7 +370,7 @@ test.describe.serial('Session Restore', () => {
     await ensureSidebarExpanded()
 
     // Open settings again and verify the shell was preserved
-    const gearBtn2 = page.locator('button[title="Settings"]')
+    const gearBtn2 = page.locator(`button${titled('Settings')}`)
     await gearBtn2.click()
     await page.waitForTimeout(500)
 
@@ -410,7 +411,7 @@ test.describe.serial('Session Restore', () => {
     await ensureSidebarExpanded()
 
     // Click the "+" button to add a custom AI profile
-    const addProfileBtn = page.locator('button[title="Add custom AI profile"]')
+    const addProfileBtn = page.locator(`button${titled('Add custom AI profile')}`)
     await expect(addProfileBtn).toBeVisible({ timeout: 5000 })
     await addProfileBtn.click()
     await page.waitForTimeout(500)

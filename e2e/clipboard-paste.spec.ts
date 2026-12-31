@@ -26,6 +26,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -282,9 +283,9 @@ test.describe.serial('Terminal clipboard (real OS clipboard)', () => {
     await expect.poll(wheelReports, { timeout: 5000 }).toBeGreaterThan(seen)
 
     // Remount every pane with a Settings round trip.
-    await page.locator('button[title="Settings"]').first().click()
+    await page.locator(`button${titled('Settings')}`).first().click()
     await expect(page.locator('h1:has-text("Settings")')).toBeVisible({ timeout: 10000 })
-    await page.locator('button[title="Settings"]').first().click()
+    await page.locator(`button${titled('Settings')}`).first().click()
     await expect(page.locator('h1:has-text("Settings")')).toBeHidden({ timeout: 10000 })
     await expect(term).toBeVisible({ timeout: 10000 })
     await expect.poll(terminalText, { timeout: 10000 }).toContain('MOCK_FULLSCREEN_READY')

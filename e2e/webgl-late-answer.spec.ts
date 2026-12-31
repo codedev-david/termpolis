@@ -24,6 +24,7 @@ import {
   CONTEXT_RECORD_SCRIPT, GPU_SPOOF_LATE_SCRIPT, frameLogCoversSwap, glPanes, probeWorkers, readContexts, releaseLateAnswer, startBlankWatch,
   startFrameLog, stopBlankWatch, stopFrameLog,
 } from './helpers/webglHarness'
+import { titled } from './helpers/titled'
 
 const WIN = process.platform === 'win32'
 const SHELL = WIN ? 'powershell' : 'bash'
@@ -155,7 +156,7 @@ test.describe('WebGL: a hardware answer after the deadline', () => {
     // The deadline passes with the worker's reply held: the app settles on the DOM.
     await expect.poll(() => notes.some((n) => n.includes('terminals render on the DOM (no answer in')), { message: 'the deadline settled the DOM', timeout: 60_000 }).toBe(true)
 
-    const expand = page.locator('button[title="Expand sidebar"]')
+    const expand = page.locator(`button${titled('Expand sidebar')}`)
     if (await expand.isVisible().catch(() => false)) await expand.click()
     await page.locator('aside').getByText(/^WS-webgl-late-/).first().click()
     await expect.poll(async () => (await terminalIds(page)).length, { timeout: 30_000 }).toBe(1)

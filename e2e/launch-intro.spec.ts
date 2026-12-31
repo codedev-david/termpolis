@@ -19,6 +19,7 @@ import path from 'path'
 import { INTRO_BUDGET_MS, INTRO_HARD_CAP_MS, INTRO_TOTAL_MS, NOT_PAINTED_MS, NO_FRAME_LIMIT_MS } from '../src/renderer/src/lib/launchIntro'
 import { UPDATE_RESTART_FILE } from '../src/main/launchIntro'
 import { HOLD_LOAD_ENV, dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, firstWindowWithInitScripts, quitApp } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 const INTRO = '[data-testid="launch-intro"]'
 // The visible intro (its first frame on screen, to detach) is held to the spec's 4.0 s budget. Its
@@ -107,7 +108,7 @@ test.beforeAll(async () => {
     } else {
       expect(detached - span.firstFrameAt, 'gone within the hard cap of its first frame').toBeLessThanOrEqual(INTRO_HARD_CAP_MS + WARM_UP_SLACK_MS)
     }
-    await expect(page.locator('button[title="Settings"]')).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator(`button${titled('Settings')}`)).toBeVisible({ timeout: 30_000 })
     await page.screenshot()
   } finally {
     await quitApp(warm)
@@ -393,7 +394,7 @@ async function relaunch(base: string, options?: LaunchOptions): Promise<Page> {
  * than the whole intro could last, then reads the in-page record of whether the overlay was ever attached.
  */
 async function expectNeverShown(page: Page): Promise<void> {
-  await expect(page.locator('button[title="Settings"]')).toBeVisible({ timeout: 30_000 })
+  await expect(page.locator(`button${titled('Settings')}`)).toBeVisible({ timeout: 30_000 })
   await page.waitForTimeout(INTRO_HARD_CAP_MS + UPPER_SLACK_MS)
   expect(await page.evaluate(() => (window as unknown as { __introSeen?: boolean }).__introSeen)).toBe(false)
 }
@@ -558,7 +559,7 @@ test.describe('launch intro', () => {
     await expect(page.locator(INTRO)).toBeVisible({ timeout: 15_000 })
     await expect(page.locator(INTRO)).toHaveCount(0, { timeout: INTRO_HARD_CAP_MS + 3000 })
     await dismissOnboarding(page)
-    await page.locator('button[title="Settings"]').click()
+    await page.locator(`button${titled('Settings')}`).click()
     await page.getByRole('button', { name: 'General', exact: true }).click()
     const box = page.getByTestId('settings-launch-intro')
     await expect(box).toBeChecked()

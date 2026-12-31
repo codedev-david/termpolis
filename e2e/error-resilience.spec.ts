@@ -8,6 +8,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled, titleOf } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -85,7 +86,7 @@ async function getSidebarTerminalCount(): Promise<number> {
 
 /** Helper: click the view mode toggle button */
 async function toggleView() {
-  const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
+  const toggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
   await toggle.click()
   await page.waitForTimeout(500)
 }
@@ -144,7 +145,7 @@ test.describe.serial('Error Resilience', () => {
 
     // Rapidly toggle between tab and split view 5 times
     for (let i = 0; i < 5; i++) {
-      const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
+      const toggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
       await toggle.click()
       // Minimal delay to simulate rapid clicking
       await page.waitForTimeout(200)
@@ -166,7 +167,7 @@ test.describe.serial('Error Resilience', () => {
     await expect(activeRow).toBeVisible()
 
     // Clean up — ensure we are back in tab view for subsequent tests
-    const toggleTitle = await page.locator('button[title="Split View"], button[title="Tab View"]').getAttribute('title') ?? ''
+    const toggleTitle = await titleOf(page.locator(`button${titled('Split View')}, button${titled('Tab View')}`))
     if (toggleTitle === 'Tab View') {
       await toggleView()
     }

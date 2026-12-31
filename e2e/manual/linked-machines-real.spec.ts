@@ -27,6 +27,7 @@ import fs from 'fs'
 import https from 'https'
 import path from 'path'
 import { e2eLaunchArgs, e2eUserDataDir, dismissOnboarding } from '../helpers/launch'
+import { titled } from '../helpers/titled'
 
 const PRODUCTION_RELAY = 'wss://relay.termpolis.com'
 const PROMPT = 'Reply with exactly the single word PONG and nothing else.'
@@ -280,7 +281,7 @@ async function shoot(inst: Instance, file: string): Promise<void> {
 }
 
 async function openLinkedPane(inst: Instance): Promise<void> {
-  await inst.page.locator('button[title="Settings"]').click()
+  await inst.page.locator(`button${titled('Settings')}`).click()
   await inst.page.locator('[data-testid="settings-tab-linked"]').click()
   await expect(inst.page.locator('[data-testid="linked-enable"]')).toBeVisible({ timeout: 30_000 })
 }

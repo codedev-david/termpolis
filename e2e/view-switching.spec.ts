@@ -8,6 +8,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled, titleOf } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -68,13 +69,13 @@ async function createTerminal(name: string) {
 
 /** Helper: get the current view mode from the toggle button title */
 async function getViewToggleTitle(): Promise<string> {
-  const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
-  return await toggle.getAttribute('title') ?? ''
+  const toggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
+  return titleOf(toggle)
 }
 
 /** Helper: click the view mode toggle button */
 async function toggleView() {
-  const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
+  const toggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
   await toggle.click()
   await page.waitForTimeout(500)
 }
@@ -349,7 +350,7 @@ test.describe.serial('View Switching', () => {
 
     // Click "Split Right" on Foo's pane header
     const fooHeader = page.locator('.bg-\\[\\#2d2d2d\\]').filter({ hasText: 'Foo' }).first()
-    const splitRightBtn = fooHeader.locator('button[title="Split Right"]').first()
+    const splitRightBtn = fooHeader.locator(`button${titled('Split Right')}`).first()
     await splitRightBtn.click()
     await page.waitForTimeout(1500)
 

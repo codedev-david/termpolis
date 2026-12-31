@@ -8,6 +8,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, dismissOverlays, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -112,7 +113,7 @@ async function closeAllTerminals() {
 
 /** Toggle between tab/split view */
 async function toggleView() {
-  const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
+  const toggle = page.locator(`button${titled('Split View')}, button${titled('Tab View')}`)
   await toggle.click()
   await page.waitForTimeout(100)
 }

@@ -29,6 +29,7 @@ import {
   ACCOUNT_IDS, EMAILS, chooserShimEnv, makeChooserHome, readMockLog, readRegistry, removeChooserHome, seedRegistry, setClaudeSignIn, setMockControl, unlinkDir,
 } from './helpers/chooserFixture'
 import type { ChooserHome, MockEvent } from './helpers/chooserFixture'
+import { titled } from './helpers/titled'
 
 type Agent = 'claude' | 'codex' | 'agy'
 
@@ -121,7 +122,7 @@ async function openWorld(label: string, prepare: (home: ChooserHome) => void = (
   const page = await app.firstWindow()
   await dismissOnboarding(page)
   await page.waitForLoadState('domcontentloaded')
-  await expect(page.locator(`button[title^="${LAUNCH_TITLE.claude}"]`).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.locator(`button${titled(LAUNCH_TITLE.claude, '^')}`).first()).toBeVisible({ timeout: 30_000 })
   const w = { app, page, home, userData }
   openWorlds.add(w)
   return w
@@ -170,7 +171,7 @@ const paneOf = (w: World, id: string) => w.page.locator(`[data-terminal-id="${id
 async function launchAgent(w: World, agent: Agent, profile: { title: string; macShell: string } = { title: LAUNCH_TITLE[agent], macShell: 'zsh' }): Promise<string> {
   const before = new Set((await terminalsOf(w.page)).map((t) => t.id))
   const starts = eventsOf(w, agent, 'start').length
-  await w.page.locator(`button[title^="${profile.title}"]`).first().click()
+  await w.page.locator(`button${titled(profile.title, '^')}`).first().click()
   let id = ''
   await expect.poll(async () => {
     // A preferred account that ran out of usage is asked about before the terminal opens (the launch ask).

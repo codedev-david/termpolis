@@ -7,6 +7,7 @@ import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
 import { e2eLaunchArgs, dismissOnboarding, e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
+import { titled } from './helpers/titled'
 
 let app: ElectronApplication
 let page: Page
@@ -90,7 +91,7 @@ async function dismissInstallHint() {
  */
 async function openSidebarInstallHint() {
   await ensureAgentsExpanded()
-  await expect(page.locator('button[title^="Claude Code not installed"]')).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator(`button${titled('Claude Code not installed', '^')}`)).toBeVisible({ timeout: 15_000 })
   await page.locator('button:has-text("Claude Code")').first().click()
   await expect(installHintBackdrop()).toBeVisible({ timeout: 15_000 })
 }
@@ -119,7 +120,7 @@ test.describe.serial('1. Welcome Screen & App Launch', () => {
       await expect(welcome).toBeVisible()
     } else {
       // Terminals may have been restored — sidebar still loads
-      const sidebar = page.locator('button[title="Settings"]')
+      const sidebar = page.locator(`button${titled('Settings')}`)
       await expect(sidebar).toBeVisible()
     }
     await ss('1.1-welcome')
@@ -193,7 +194,7 @@ test.describe.serial('2. Sidebar AI Agents', () => {
   })
 
   test('2.9 + button to add custom AI profile exists', async () => {
-    const addBtn = page.locator('button[title="Add custom AI profile"]')
+    const addBtn = page.locator(`button${titled('Add custom AI profile')}`)
     await expect(addBtn).toBeVisible()
     await ss('2.9-add-profile-btn')
   })
@@ -224,7 +225,7 @@ test.describe.serial('3. Custom AI Profile', () => {
   test('3.1 Add custom AI profile: modal appears with name, command, shell, color fields', async () => {
     // Separate describe block, same page — section 2 may have left InstallHint up.
     await dismissInstallHint()
-    const addBtn = page.locator('button[title="Add custom AI profile"]')
+    const addBtn = page.locator(`button${titled('Add custom AI profile')}`)
     await addBtn.click()
     await page.waitForTimeout(500)
 
@@ -283,7 +284,7 @@ test.describe.serial('3. Custom AI Profile', () => {
     await page.waitForTimeout(300)
 
     // Click the remove button (xmark icon)
-    const removeBtn = page.locator('button[title="Remove profile"]').first()
+    const removeBtn = page.locator(`button${titled('Remove profile')}`).first()
     if (await removeBtn.isVisible().catch(() => false)) {
       await removeBtn.click()
       await page.waitForTimeout(500)
