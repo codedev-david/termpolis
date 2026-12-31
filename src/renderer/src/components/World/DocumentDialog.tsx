@@ -21,8 +21,8 @@ export interface DocumentDialogProps {
   root?: string
   designKey?: string
   projectName: string
-  /** The city as it is on screen, as a PNG data URL; null when there is no 3D map to take it from. */
-  picture: () => string | null
+  /** The city as it is on screen, as a PNG data URL; null when there is no 3D map to take it from, undefined while it is being taken. */
+  picture: string | null | undefined
   onSaved: (file: WorldSavedFile) => void
   onClose: () => void
 }
@@ -32,12 +32,13 @@ const MAX_TITLE = 200
 
 export function DocumentDialog({ root, designKey, projectName, picture, onSaved, onClose }: DocumentDialogProps): JSX.Element {
   const zoom = useUiZoom()
-  // Taken once, when the dialog opens: the view the person asked from.
-  const [png] = useState(picture)
   const box = useRef<HTMLDivElement>(null)
   usePaneDialog(box)
   const [title, setTitle] = useState(() => projectName.slice(0, MAX_TITLE))
-  const [withPicture, setWithPicture] = useState(png !== null)
+  const [wanted, setWanted] = useState(true)
+  const withPicture = wanted && picture !== null
+  /** Save… waits for the picture only when it goes in. */
+  const picturing = withPicture && picture === undefined
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** The id of the save running now; null: none, or it was cancelled. */
@@ -50,13 +51,13 @@ export function DocumentDialog({ root, designKey, projectName, picture, onSaved,
     onClose()
   }
 
-  // Bound only to the Save button, which is disabled while saving or with a blank title.
+  // Bound only to the Save button, which is disabled while saving, while the picture it needs is still being taken, or with a blank title.
   const save = (): void => {
     const id = crypto.randomUUID()
     runRef.current = id
     setSaving(true)
     setError(null)
-    const picturePng = withPicture ? png as string : undefined
+    const picturePng = withPicture ? picture : undefined
     window.termpolis.worldDocument({ documentId: id, root, designKey, title: title.trim(), picturePng }).then(
       (res) => {
         const mine = runRef.current === id
@@ -90,17 +91,18 @@ export function DocumentDialog({ root, designKey, projectName, picture, onSaved,
       </label>
       <div className="flex flex-col gap-1">
         <label className="inline-flex items-center gap-1.5 text-xs">
-          <input type="checkbox" checked={withPicture} disabled={saving || png === null} onChange={(e) => setWithPicture(e.target.checked)} />
+          <input type="checkbox" checked={withPicture} disabled={saving || picture === null} onChange={(e) => setWanted(e.target.checked)} />
           Include the city picture
         </label>
-        {png === null && (
+        {picturing && <p role="status" data-testid="world-document-picturing" className="text-xs text-[#9ca3af] pl-5">Taking the city picture…</p>}
+        {picture === null && (
           <p data-testid="world-document-no-picture" className="text-xs text-[#9ca3af] pl-5">The city picture needs the 3D map on screen.</p>
         )}
       </div>
       {error !== null && <p role="alert" className="text-xs text-[#f48771]">{error}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" className={btnCls} onClick={cancel}>Cancel</button>
-        <button type="button" className={primaryCls} disabled={saving || title.trim() === ''} onClick={save}>{saving ? 'Saving…' : 'Save…'}</button>
+        <button type="button" className={primaryCls} disabled={saving || picturing || title.trim() === ''} onClick={save}>{saving ? 'Saving…' : 'Save…'}</button>
       </div>
     </div>
   )

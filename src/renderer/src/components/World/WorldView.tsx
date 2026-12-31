@@ -1571,13 +1571,18 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   else if (error !== null) empty = 'error'
   else if (!doc) empty = mapping ? 'mapping' : 'loading'
 
-  /** The documentation's city picture, taken when its dialog was asked for; and the frame that will take it. */
-  const pictureRef = useRef<string | null>(null)
+  /** The documentation's city picture (null: there is none; undefined: still being taken), and the frame that will take it. */
+  const [picture, setPicture] = useState<string | null | undefined>(null)
   const pictureFrame = useRef(0)
   useEffect(() => () => cancelAnimationFrame(pictureFrame.current), [])
+  // The documentation dialog closed, however it did: a picture still waited for is dropped, and the cloud is back on the map.
+  useEffect(() => {
+    if (exporting === 'document') return
+    cancelAnimationFrame(pictureFrame.current)
+    setPicturing(false)
+  }, [exporting])
   // Another world (or the home): an open export dialog and the last toast belonged to the one before.
   useEffect(() => {
-    cancelAnimationFrame(pictureFrame.current)
     setExporting(null)
     setSaved(null)
   }, [worldKey])
@@ -1585,7 +1590,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // answered no and main drops the change it held (D3).
   useEffect(() => () => answerRemoval(false), [worldKey])
   /**
-   * Opens an export dialog. The documentation's picture is the city as drawn: WebGL clears the canvas once a frame
+   * Opens an export dialog, at once: the documentation's takes its picture while it is up, as on a busy computer the
+   * frame it needs can be seconds away. The documentation's picture is the city as drawn: WebGL clears the canvas once a frame
    * is on screen, so it is read inside the next frame, after the viewer's own draw (the viewer queues each frame at
    * the start of the one before, so its draw runs first). Without the 3D map (no WebGL, the 2D map, no canvas yet)
    * there is no picture.
@@ -1620,22 +1626,18 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const openExport = (kind: ExportKind): boolean => {
     // The palette can still ask while a dialog is open: that ask is dropped, and the open dialog keeps going.
     if (paneModal) return false
-    cancelAnimationFrame(pictureFrame.current)
-    pictureRef.current = null
-    setPicturing(false)
+    setExporting(kind)
     const canvas = flat ? null : hostRef.current?.querySelector('canvas') ?? null
-    if (kind === 'world' || canvas === null) { setExporting(kind); return true }
+    if (kind === 'world' || canvas === null) { setPicture(null); return true }
+    setPicture(undefined)
     // The map draws only while something moves: a frame is asked for, so there is one to read.
     const take = (): void => {
       viewer?.requestFrame()
       pictureFrame.current = requestAnimationFrame(() => {
-        try {
-          pictureRef.current = canvas.toDataURL('image/png')
-        } catch {
-          pictureRef.current = null
-        }
+        let png: string | null = null
+        try { png = canvas.toDataURL('image/png') } catch { /* The canvas refused: there is no picture. */ }
+        setPicture(png)
         setPicturing(false)
-        setExporting('document')
       })
     }
     if (!loadedRef.current || cloudShown(loadedRef.current) === null) { take(); return true }
@@ -1643,7 +1645,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     setPicturing(true)
     const whenPlain = (): void => {
       // The 2D map took its place, or the map closed: there is no picture to wait for.
-      if (!canvas.isConnected) { setPicturing(false); setExporting('document'); return }
+      if (!canvas.isConnected) { setPicturing(false); setPicture(null); return }
       const held = loadedRef.current
       if (held && cloudShown(held) === null && !viewer?.loading?.()) take()
       else pictureFrame.current = requestAnimationFrame(whenPlain)
@@ -1672,11 +1674,6 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     // The palette has closed: take the focus, so Esc reaches the dialog. A dropped ask leaves the focus alone.
     if (openExportRef.current(pendingExport)) (dialogRef.current as HTMLDivElement).focus()
   }, [pendingExport, home, doc, worldKey, error, openedAs])
-  // Build it takes over from a documentation dialog still waiting for its picture frame.
-  const openBuildIt = (): void => {
-    cancelAnimationFrame(pictureFrame.current)
-    setBuilding(true)
-  }
   const onSaved = (file: WorldSavedFile): void => {
     setNotice(null)
     setSaved(file)
@@ -1712,7 +1709,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         onClose={onClose}
         switcher={<WorldSwitcher entries={entries} onOpen={(t) => openWorld(t)} onHome={goHome} />}
         onExport={doc && doc.provisional !== true && worldKey !== null ? openExport : undefined}
-        onBuildIt={designKey !== null && buildIt && doc ? openBuildIt : undefined}
+        onBuildIt={designKey !== null && buildIt && doc ? () => setBuilding(true) : undefined}
         dialogOpen={dialogOpen}
         menuMaxHeight={stageSize[1] > 0 ? Math.floor(stageSize[1] / scale) - MENU_GAP_PX : undefined}
         inert={(home && homeDialog) || paneModal}
@@ -1899,7 +1896,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
           root={worldRoot ?? undefined}
           designKey={designKey ?? undefined}
           projectName={projectName}
-          picture={() => pictureRef.current}
+          picture={picture}
           onSaved={onSaved}
           onClose={() => setExporting(null)}
         />

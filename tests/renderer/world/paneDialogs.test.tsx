@@ -42,7 +42,7 @@ type Dialog = (onClose: () => void) => JSX.Element
 const dialogs: [string, Dialog, boolean][] = [
   ['Build it', (onClose) => <BuildItDialog designKey="d" title="T" agents={[{ id: 'claude', name: 'Claude Code' }]} onBuilt={vi.fn()} onClose={onClose} />, true],
   ['Export', (onClose) => <ExportDialog onSaved={vi.fn()} onClose={onClose} />, true],
-  ['Document', (onClose) => <DocumentDialog projectName="p" picture={() => null} onSaved={vi.fn()} onClose={onClose} />, true],
+  ['Document', (onClose) => <DocumentDialog projectName="p" picture={null} onSaved={vi.fn()} onClose={onClose} />, true],
   ['Relayout', (onClose) => <RelayoutConfirm zoom={{}} onCancel={onClose} onConfirm={vi.fn()} />, true],
   ['Remove district', (onClose) => <RemoveDistrictConfirm zoom={{}} removals={[{ id: 'c', name: 'Core', buildings: 2 }]} onCancel={onClose} onConfirm={vi.fn()} />, true],
   ['Design', (onClose) => <DesignStart onDrafted={vi.fn()} onClose={onClose} />, false],

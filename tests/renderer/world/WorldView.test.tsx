@@ -2197,8 +2197,9 @@ describe('WorldView card actions', () => {
       fireEvent.click(screen.getByTestId('world-export-document'))
       await frame()
       await frame()
-      // The map is still being drawn without it: nothing is read yet.
+      // The map is still being drawn without it: nothing is read yet, and the dialog is up and says so.
       expect(c.toDataURL).not.toHaveBeenCalled()
+      expect(screen.getByTestId('world-document-picturing')).toBeInTheDocument()
       v.loading.mockReturnValue(false)
       for (let i = 0; i < 4; i++) await frame()
       expect(seen).toEqual([[]])
@@ -2221,7 +2222,18 @@ describe('WorldView card actions', () => {
       return c
     }
 
-    it('a map that goes away while the picture is waited for: the dialog opens without a picture', async () => {
+    it('the dialog closed while the picture is waited for: no picture is taken, and the map gets the cloud back', async () => {
+      const c = await waiting()
+      fireEvent.click(within(screen.getByTestId('world-document-dialog')).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByTestId('world-document-dialog')).toBeNull()
+      expect(orbs(loaded())).toEqual([db])
+      viewer().loading = vi.fn(() => false)
+      for (let i = 0; i < 3; i++) await act(() => new Promise<void>((r) => { requestAnimationFrame(() => r()) }))
+      expect(c.toDataURL).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('world-document-dialog')).toBeNull()
+    })
+
+    it('a map that goes away while the picture is waited for: the dialog has no picture', async () => {
       const c = await waiting()
       c.remove()
       await act(() => new Promise<void>((r) => { requestAnimationFrame(() => r()) }))
@@ -3124,7 +3136,7 @@ describe('WorldView export', () => {
     return c
   }
   const pictureBox = () => screen.getByLabelText('Include the city picture') as HTMLInputElement
-  /** One animation frame: the pane reads the canvas inside the frame after the click, then opens the dialog. */
+  /** One animation frame: the pane reads the canvas inside the frame after the click, for the dialog already open. */
   const nextFrame = () => act(() => new Promise<void>((r) => { requestAnimationFrame(() => r()) }))
 
   it('the home has no Export button', async () => {
@@ -3238,9 +3250,11 @@ describe('WorldView export', () => {
     openMenu('document')
     // The map draws only while something moves: a frame is asked for, so there is one to read.
     expect(viewer().requestFrame).toHaveBeenCalledTimes(1)
-    // WebGL clears the canvas once a frame is shown: nothing is read, and no dialog opens, until the next frame.
+    // WebGL clears the canvas once a frame is shown: nothing is read until the next frame. The dialog never waits for
+    // it: on a busy computer that frame came more than 5 s after the click, and nothing showed until then.
     expect(c.toDataURL).not.toHaveBeenCalled()
-    expect(screen.queryByTestId('world-document-dialog')).toBeNull()
+    expect(screen.getByTestId('world-document-dialog')).toBeInTheDocument()
+    expect(screen.getByTestId('world-document-picturing')).toBeInTheDocument()
     await nextFrame()
     expect(c.toDataURL).toHaveBeenCalledWith('image/png')
     expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('repo')
@@ -3250,6 +3264,22 @@ describe('WorldView export', () => {
     await settle()
     expect(screen.queryByTestId('world-document-dialog')).toBeNull()
     expect(screen.getByTestId('world-notice')).toHaveTextContent('Exported repo documentation.html (0.1 MB)')
+  })
+
+  it('the documentation dialog closed before its picture: none is taken, and the next one takes its own', async () => {
+    bridge(exportApi())
+    await mountWith()
+    const c = canvas(() => PNG)
+    openMenu('document')
+    esc()
+    await nextFrame()
+    expect(c.toDataURL).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('world-document-dialog')).toBeNull()
+    openMenu('document')
+    expect(screen.getByTestId('world-document-picturing')).toBeInTheDocument()
+    await nextFrame()
+    expect(c.toDataURL).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('world-document-picturing')).toBeNull()
   })
 
   it('Esc closes the documentation dialog', async () => {
@@ -3335,10 +3365,12 @@ describe('WorldView export', () => {
 
   it('asking twice before the frame takes one picture and opens one dialog', async () => {
     bridge(exportApi())
-    await mountWith()
+    const m = await mountWith()
     const c = canvas(() => PNG)
     openMenu('document')
-    openMenu('document')
+    // The button is off with the dialog up; the palette can still ask.
+    expect(screen.getByTestId('world-export')).toBeDisabled()
+    await m.again({ exportRequest: { kind: 'document', seq: 1 } })
     await nextFrame()
     expect(c.toDataURL).toHaveBeenCalledTimes(1)
     expect(screen.getAllByTestId('world-document-dialog')).toHaveLength(1)

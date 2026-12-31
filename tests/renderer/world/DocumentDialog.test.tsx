@@ -33,14 +33,14 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve() })
 }
 
-function mount(props: Partial<{ root: string; designKey: string; picture: () => string | null }> = {}) {
+function mount(props: Partial<{ root: string; designKey: string; picture: string | null }> = {}) {
   const onClose = vi.fn()
   const onSaved = vi.fn()
-  const picture = props.picture ?? vi.fn(() => PNG)
-  const utils = render(
-    <DocumentDialog root={'designKey' in props ? undefined : props.root ?? '/repo'} designKey={props.designKey} projectName="termpolis" picture={picture} onClose={onClose} onSaved={onSaved} />,
+  const dialog = (picture: string | null | undefined) => (
+    <DocumentDialog root={'designKey' in props ? undefined : props.root ?? '/repo'} designKey={props.designKey} projectName="termpolis" picture={picture} onClose={onClose} onSaved={onSaved} />
   )
-  return { ...utils, onClose, onSaved, picture }
+  const utils = render(dialog('picture' in props ? props.picture : PNG))
+  return { ...utils, onClose, onSaved, taken: (picture: string | null) => utils.rerender(dialog(picture)) }
 }
 
 const title = () => screen.getByLabelText('Title') as HTMLInputElement
@@ -63,8 +63,7 @@ describe('DocumentDialog', () => {
     expect(pictureBox().checked).toBe(true)
     expect(pictureBox().disabled).toBe(false)
     expect(screen.queryByTestId('world-document-no-picture')).toBeNull()
-    // The picture is taken once, when the dialog opens: the view the person asked from.
-    expect(m.picture).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('world-document-picturing')).toBeNull()
     fireEvent.change(title(), { target: { value: '  Termpolis guide  ' } })
     fireEvent.click(save())
     expect(save()).toHaveTextContent('Saving…')
@@ -85,10 +84,51 @@ describe('DocumentDialog', () => {
 
   it('with no picture to take the checkbox is off and disabled, and says why', () => {
     const api = bridge()
-    mount({ picture: () => null })
+    mount({ picture: null })
     expect(pictureBox().checked).toBe(false)
     expect(pictureBox().disabled).toBe(true)
     expect(screen.getByTestId('world-document-no-picture')).toHaveTextContent('The city picture needs the 3D map on screen.')
+    fireEvent.click(save())
+    expect(api.worldDocument).toHaveBeenCalledWith(expect.objectContaining({ picturePng: undefined }))
+  })
+
+  it('a picture still being taken: the dialog says so, and Save… waits for it', () => {
+    const api = bridge()
+    const m = mount({ picture: undefined })
+    expect(screen.getByTestId('world-document-picturing')).toHaveTextContent('Taking the city picture…')
+    expect(pictureBox().checked).toBe(true)
+    expect(pictureBox().disabled).toBe(false)
+    expect(screen.queryByTestId('world-document-no-picture')).toBeNull()
+    expect(save()).toBeDisabled()
+    // What is typed meanwhile stays.
+    fireEvent.change(title(), { target: { value: 'Guide' } })
+    m.taken(PNG)
+    expect(screen.queryByTestId('world-document-picturing')).toBeNull()
+    expect(save()).toBeEnabled()
+    fireEvent.click(save())
+    expect(api.worldDocument).toHaveBeenCalledWith(expect.objectContaining({ title: 'Guide', picturePng: PNG }))
+  })
+
+  it('a picture still being taken and not wanted: Save… does not wait for it', () => {
+    const api = bridge()
+    const m = mount({ picture: undefined })
+    fireEvent.click(pictureBox())
+    expect(screen.queryByTestId('world-document-picturing')).toBeNull()
+    expect(save()).toBeEnabled()
+    // It comes all the same: the choice stands.
+    m.taken(PNG)
+    expect(pictureBox().checked).toBe(false)
+    fireEvent.click(save())
+    expect(api.worldDocument).toHaveBeenCalledWith(expect.objectContaining({ picturePng: undefined }))
+  })
+
+  it('a picture that could not be taken after all: the checkbox goes off and says why, and Save… goes on without it', () => {
+    const api = bridge()
+    const m = mount({ picture: undefined })
+    m.taken(null)
+    expect(pictureBox().checked).toBe(false)
+    expect(pictureBox().disabled).toBe(true)
+    expect(screen.getByTestId('world-document-no-picture')).toBeInTheDocument()
     fireEvent.click(save())
     expect(api.worldDocument).toHaveBeenCalledWith(expect.objectContaining({ picturePng: undefined }))
   })
@@ -108,7 +148,7 @@ describe('DocumentDialog', () => {
 
   it('a project name longer than that starts cut to 200 characters', () => {
     bridge()
-    render(<DocumentDialog root="/repo" projectName={'n'.repeat(250)} picture={() => null} onSaved={vi.fn()} onClose={vi.fn()} />)
+    render(<DocumentDialog root="/repo" projectName={'n'.repeat(250)} picture={null} onSaved={vi.fn()} onClose={vi.fn()} />)
     expect((title() as HTMLInputElement).value).toBe('n'.repeat(200))
   })
 

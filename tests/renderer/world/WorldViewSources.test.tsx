@@ -556,7 +556,7 @@ describe('WorldView sources', () => {
     }
   })
 
-  it('Build it takes over from a documentation dialog still waiting for its picture', async () => {
+  it('Build it is off while the documentation dialog waits for its picture, as while any dialog is open', async () => {
     bridge(exportBits())
     await mount('/repo')
     switchTo('design:d1')
@@ -566,11 +566,11 @@ describe('WorldView sources', () => {
     screen.getByTestId('world-canvas-host').appendChild(c)
     fireEvent.click(screen.getByTestId('world-export'))
     fireEvent.click(screen.getByTestId('world-export-document'))
-    fireEvent.click(screen.getByTestId('world-build-it-open'))
+    expect(screen.getByTestId('world-build-it-open')).toBeDisabled()
     await act(() => new Promise<void>((r) => { requestAnimationFrame(() => r()) }))
-    expect(c.toDataURL).not.toHaveBeenCalled()
-    expect(screen.queryByTestId('world-document-dialog')).toBeNull()
-    expect(screen.getByRole('dialog', { name: 'Build it' })).toBeInTheDocument()
+    expect(c.toDataURL).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('world-document-dialog')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Build it' })).toBeNull()
   })
 
   it('without a Build it launcher a design shows no Build it button', async () => {

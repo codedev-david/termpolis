@@ -254,7 +254,8 @@ test.describe.serial('Themes & Settings', () => {
 
   test('12. settings panel has reset keybindings option', async () => {
     // Open settings
-    const gearBtn = page.locator('button[title="Settings"]')
+    // By name: test 10 left the mouse where the gear now is, and a control under the mouse has no title of its own then.
+    const gearBtn = page.getByRole('button', { name: 'Settings', exact: true })
     await gearBtn.click()
     await page.waitForTimeout(500)
 
