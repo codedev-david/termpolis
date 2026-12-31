@@ -202,6 +202,9 @@ describe('nothing else can touch a process priority', () => {
 const HOSTS: Array<{ name: string; file: string; host: string; first: string[]; load: () => Promise<unknown> }> = [
   { name: 'memory host', file: 'memoryHost.ts', host: 'memory', first: ["lowerHostPriority({ host: 'memory' })"], load: () => import('../../src/main/memoryHost') },
   { name: 'proc host', file: 'procHost.ts', host: 'proc', first: ['hostRole = procHostRoleFromArgv(process.argv)', 'bootProcHostPriority(hostRole)'], load: () => import('../../src/main/procHost') },
+  // The answer model computes on up to four threads for seconds at a time. At normal priority, on a busy computer with four
+  // processors, it took 43% of them and left the window 3%: the window stood still for 4.5 s (2026-12-31).
+  { name: 'answer model host', file: 'brain/llamaHost.ts', host: 'brain', first: ["lowerHostPriority({ host: 'brain' })"], load: () => import('../../src/main/brain/llamaHost') },
 ]
 
 // EDR-2: the hosts on an interactive path stay at normal priority. The Headroom proxy carries every model reply an

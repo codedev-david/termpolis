@@ -2,8 +2,8 @@
 //
 // DECIDED (David, 2026-11-03): nothing in Termpolis ever sets ANOTHER process's priority, and main never
 // changes its own (main is the thread that echoes keystrokes, and children inherit it). Instead each background
-// host lowers itself as the first thing it does when it starts as a forked utility process: the memory host and
-// the proc host. On Windows a child process inherits a below-normal parent's priority class, so the git commands
+// host lowers itself as the first thing it does when it starts as a forked utility process: the memory host, the
+// proc host, the map's host and the answer model's. On Windows a child process inherits a below-normal parent's priority class, so the git commands
 // the proc host starts run below normal as well, which is the point: they are background reads that must never
 // compete with a typing echo.
 //
@@ -15,7 +15,7 @@
 //
 // Always the calling process (pid 0), never a number that came from somewhere else. Best effort: a refusal is
 // swallowed. Kill switch: TERMPOLIS_NO_HOST_PRIORITY=1 (or true) restores today's behaviour for every host; a
-// comma list of host names (memory, proc) restores it for those alone.
+// comma list of host names (memory, proc, world, brain) restores it for those alone.
 //
 // The os module is a parameter because vi.mock cannot replace a Node builtin (it is a silent no-op), so the
 // tests count calls through a fake. The default is the real module.

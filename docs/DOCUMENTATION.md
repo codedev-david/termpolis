@@ -1144,7 +1144,7 @@ On a system without pkexec, Termpolis asks through `sudo -A` and its own passwor
 Every one of these mechanisms has a switch that puts back the 1.54.4 behaviour, for ruling it out while you chase a problem. Environment variables are read where Termpolis starts:
 
 - `TERMPOLIS_NO_GOVERNOR=1`: no busy watchdog; nothing ever pauses.
-- `TERMPOLIS_NO_HOST_PRIORITY=1`: the background hosts (memory, proc) keep normal process priority. From 1.61.0 it also leaves the terminal process at normal priority instead of above normal. A comma list (`memory`, `proc`, `pty`) keeps it for the hosts it names alone. The Headroom proxy and the remote bridge always run at normal priority: they carry model replies and phone typing.
+- `TERMPOLIS_NO_HOST_PRIORITY=1`: the background hosts (memory, proc, world, brain) keep normal process priority. From 1.61.0 it also leaves the terminal process at normal priority instead of above normal. A comma list (`memory`, `proc`, `pty`) keeps it for the hosts it names alone. The Headroom proxy and the remote bridge always run at normal priority: they carry model replies and phone typing.
 - `TERMPOLIS_NO_DIRECT_TYPING=1`: on Windows, typing and echo go through the main process as before 1.61.0, instead of the direct line between the window and the terminal process.
 - `TERMPOLIS_NO_PTY_HOST=1`: on Windows, shells start in the main process as before 1.55.4, with no separate terminal process (and so no direct line).
 - `TERMPOLIS_CONSOLE_LIST_NORMAL=0`: the console-list helper (the check before typing into an agent on Windows) stays at the below-normal priority it inherits from the proc host, instead of putting itself back to normal.

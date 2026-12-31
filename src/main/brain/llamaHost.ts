@@ -6,6 +6,7 @@
 // starts and says "not ready" (answers then come from the person's own agent, or as the plain extractive answer).
 /* c8 ignore start */
 import { createBrainHandler, type NodeLlamaLike } from './brainHandler'
+import { lowerHostPriority } from '../hostPriority'
 import type { BrainHostIn, BrainHostOut } from '../../shared/brain/protocol'
 
 interface ParentPortLike {
@@ -17,6 +18,9 @@ const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike })
 const LLAMA_MODULE = 'node-llama-cpp'
 
 if (parentPort) {
+  // First, so every thread the model starts has it too (Linux counts it by thread): the window and the terminals go before
+  // an answer. An answer that then takes too long is given from the map's own facts instead (BRAIN_ANSWER_TIMEOUT_MS).
+  lowerHostPriority({ host: 'brain' })
   process.on('unhandledRejection', (reason) => {
     console.error('[brain host] unhandled rejection:', reason)
     process.exit(1)
