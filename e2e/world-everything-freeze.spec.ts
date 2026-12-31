@@ -1082,6 +1082,28 @@ const processes = (): Promise<Array<{ pid: number; name: string }>> => sure(() =
 const terminalIds = (): Promise<string[]> => page.evaluate(() => ((window as unknown as { __termpolis_test_state(): { terminals: Array<{ id: string }> } }).__termpolis_test_state().terminals).map((t) => t.id))
 const typeInto = (id: string, line: string): Promise<void> => page.evaluate(([i, l]) => (window as unknown as { termpolis: { writeToTerminal(id: string, data: string): void } }).termpolis.writeToTerminal(i, `${l}\r`), [id, line])
 
+/** Where a typed line was lost: on the way to main, to the shell, or its output on the way back. */
+const whereItWent = async (id: string, ran: string): Promise<void> => {
+  type Bridge = {
+    writeToTerminal(id: string, data: string): void
+    __testTerminalWrites(): Promise<{ data?: Array<{ id: string; data: string }> }>
+    readTerminalBuffer(id: string, from: number): Promise<unknown>
+  }
+  try {
+    const look = () => page.evaluate(async (i) => {
+      const t = (window as unknown as { termpolis: Bridge }).termpolis
+      const writes = ((await t.__testTerminalWrites()).data ?? []).filter((w) => w.id === i).slice(-5).map((w) => w.data.slice(0, 200))
+      return { writes, buffer: JSON.stringify(await t.readTerminalBuffer(i, 0)).slice(-600) }
+    }, id)
+    console.log(`[breaks] lost line in ${id}: its program ${fs.existsSync(ran) ? fs.readFileSync(ran, 'utf8') : 'never started'}; main has ${JSON.stringify(await look())}`)
+    await typeInto(id, 'echo typed-again')
+    await page.waitForTimeout(5_000)
+    console.log(`[breaks] lost line in ${id}: after typing again, main has ${JSON.stringify(await look())}`)
+  } catch (e) {
+    console.log(`[breaks] lost line in ${id}: could not look: ${String(e)}`)
+  }
+}
+
 const AWAY_ROUNDS = 4
 const SWITCH_ROUNDS = 5
 const FLOOD_MS = 45_000
@@ -1187,13 +1209,14 @@ test('Everything taken away and given back, and nothing breaks', async () => {
   await part('F. three terminals flooded at once while the map is used', async () => {
     const flood = path.join(work, 'flood.js')
     fs.writeFileSync(flood, `const end = Date.now() + ${FLOOD_MS}; let n = 0
+require('fs').writeFileSync(process.argv[2], 'started ' + new Date().toISOString())
 const more = () => { while (Date.now() < end) { if (!process.stdout.write(('line ' + n++ + ' of a long build log ').repeat(3) + '\\n')) return process.stdout.once('drain', more) } console.log('flood over') }
 more()\n`)
     const before = (await measure()).total
     const from = Date.now()
     for (const name of ['Flood 2', 'Flood 3']) await createTerminal(page, name, project)
     const ids = await terminalIds()
-    for (const id of ids) await typeInto(id, `node "${flood}"`)
+    for (const [i, id] of ids.entries()) await typeInto(id, `node "${flood}" "${path.join(work, `flood-${i}.txt`)}"`)
     const asked = Date.now()
     await mapAnswers()
     console.log(`[breaks] flooded: the map was there after ${Date.now() - asked} ms`)
@@ -1208,9 +1231,10 @@ more()\n`)
     console.log(`[breaks] flooded: ${some.length} actions, ${failed(some).length} ran out of time`)
     expect(some.some((d) => !d.error), 'the app still does what it is asked').toBe(true)
     // A shell that never ran it would make this part say nothing.
-    for (const id of ids) {
+    for (const [i, id] of ids.entries()) {
       await expect.poll(() => page.evaluate((i) => (window as unknown as { __termpolis_terminal_lines(id: string): string[] }).__termpolis_terminal_lines(i).slice(-40).join('\n'), id),
         { message: 'every terminal shows the end of its flood', timeout: 60_000 }).toContain('flood over')
+        .catch(async (e: unknown) => { await whereItWent(id, path.join(work, `flood-${i}.txt`)); throw e })
     }
     const most = memory.filter((m) => m.at >= from).reduce((a, b) => (b.total > a.total ? b : a))
     console.log(`[breaks] flooded: ${before} MB before, at most ${most.total} MB: ${JSON.stringify(most.processes)}`)
