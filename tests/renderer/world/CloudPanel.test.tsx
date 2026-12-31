@@ -56,6 +56,7 @@ describe('off', () => {
     expect(at('world-cloud-commands')).toHaveTextContent('az account list')
     expect(at('world-cloud-commands')).toHaveTextContent('Lists your subscriptions')
     expect(at('world-cloud-panel')).toHaveTextContent('work computer')
+    expect(at('world-cloud-panel')).toHaveTextContent('When you ask the map a question, what fits it goes to your agent')
     expect(api.worldCloudChoices).not.toHaveBeenCalled()
     expect(api.worldCloudRefresh).not.toHaveBeenCalled()
   })

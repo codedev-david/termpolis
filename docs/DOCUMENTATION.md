@@ -40,8 +40,9 @@ This document covers installation, the AI Security Center, the share-to-Slack/Te
 29. [Termpolis Remote (phone app)](#29-termpolis-remote-phone-app)
 30. [Linked machines](#30-linked-machines)
 31. [Lumopolis export](#31-lumopolis-export)
-32. [Architecture](#32-architecture)
-33. [Keyboard Shortcut Reference](#33-keyboard-shortcut-reference)
+32. [Lumopolis bottlenecks and cloud](#32-lumopolis-bottlenecks-and-cloud)
+33. [Architecture](#33-architecture)
+34. [Keyboard Shortcut Reference](#34-keyboard-shortcut-reference)
 
 ---
 
@@ -462,7 +463,7 @@ Each row's reset button restores its default, and **Reset All** restores them al
 
 On macOS, `⌘` works wherever a binding says `Ctrl`.
 
-See [§33](#33-keyboard-shortcut-reference) for the complete default list.
+See [§34](#34-keyboard-shortcut-reference) for the complete default list.
 
 ---
 
@@ -1977,7 +1978,50 @@ It needs no script, prints cleanly to PDF, and leaves out the same things as the
 
 ---
 
-## 32. Architecture
+## 32. Lumopolis bottlenecks and cloud
+
+Two buttons in the Lumopolis toolbar look for trouble: **Bottlenecks** in the code, **Cloud** in what is running.
+
+### Bottlenecks
+
+Lists the places where the design may be slow or hard to change. Click one to go to it on the map; a part's card lists its own.
+
+| Finding | What it means |
+|---|---|
+| Call in a loop | A database or web call that may run once for every item of a loop |
+| Circular dependency | Parts that depend on each other in a circle, with the thinnest link to cut |
+| Heavily depended on | A part so many others use that a change to it can reach them all |
+| Long chain | Seven or more parts that each depend on the next |
+
+They come from reading the code. Nothing is timed, so each one is a possible bottleneck, not a proven one, and it names the files it rests on.
+
+### Cloud
+
+Shows the Azure or AWS services around an app on its map: what is up, what was last deployed, and which requests and calls are slow or failing over the last 24 hours. It only reads. It can't start, stop or change anything.
+
+**Before you start.** Install the Azure CLI (`az`) or the AWS CLI (`aws`) and sign in to it yourself. A read-only role is enough. On a work computer, ask first: the CLI opens your saved sign-in each time it runs, and security software may report that. AWS charges your account a little for the counts and times each time you read them.
+
+1. Open a project in Lumopolis and press **Cloud**.
+2. Pick **Azure** or **AWS**. The panel lists every command it can run. Press **Turn on**. Nothing runs yet.
+3. Press **Choose where to look**. For Azure, pick a subscription and its resource groups. For AWS, pick a profile, a region, and its CloudFormation stacks or resource groups.
+4. Press **Read these**. Later, **Refresh** reads the same place again. Nothing refreshes by itself.
+
+**Matching services to code.** A service lands on the part of the code that has its name. The ones without a match are listed in the panel. If one belongs to this app, open that part's card and add the name under **Service names**.
+
+**Where the numbers come from.**
+
+- Azure: requests, slow operations, calls and errors come from Application Insights. An app it doesn't measure shows only whether it is up.
+- AWS: requests, times and failures come from CloudWatch, for Lambda functions and for ECS services behind a load balancer. Calls between services need X-Ray.
+
+When part of an answer is missing, because you may not read it or there was too much, the panel says which part.
+
+**Ask.** A question about the map can use what was read, so "what is failing?" is answered from the last read. What fits the question goes to your agent with it. The rest stays in memory until you turn the cloud off or close Termpolis; see PRIVACY.md, Lumopolis.
+
+A map shows one cloud at a time. Google Cloud isn't supported yet.
+
+---
+
+## 33. Architecture
 
 ```
 ┌─────────────────────────────────────────────────────┐
@@ -2014,7 +2058,7 @@ It needs no script, prints cleanly to PDF, and leaves out the same things as the
 
 ---
 
-## 33. Keyboard Shortcut Reference
+## 34. Keyboard Shortcut Reference
 
 Everything listed in Settings → Keybindings can be rebound there, except the three copy shortcuts. The panel shortcuts (the command palette, the Swarm dashboard and so on) are fixed. Defaults:
 

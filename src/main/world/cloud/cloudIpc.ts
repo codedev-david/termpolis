@@ -64,8 +64,13 @@ function placeOf(reader: CloudReader, { account, region, groups }: Record<string
   try { reader.check(place); return place } catch { return null }
 }
 
-/** Answers what was last read for a project: what a question about it carries. */
-export function registerWorldCloudIpc(ipc: WorldIpcMain, deps: CloudIpcDeps): (root: string) => CloudSnapshot | null {
+export interface WorldCloudLayer {
+  /** What was last read for a project: what a question about it carries. */
+  snapshotOf(root: string): CloudSnapshot | null
+  /** Drops what is kept for a world that left the list: its place, its picture, and a read under way. */
+  forget(key: string): Promise<void>
+}
+export function registerWorldCloudIpc(ipc: WorldIpcMain, deps: CloudIpcDeps): WorldCloudLayer {
   const { clouds, settings, now } = deps
   const snapshots = new Map<string, CloudSnapshot>()
   const running = new Map<string, { cloud: CloudId; stop: AbortController }>()
@@ -142,5 +147,15 @@ export function registerWorldCloudIpc(ipc: WorldIpcMain, deps: CloudIpcDeps): (r
     return ok(run !== undefined)
   })
 
-  return (root) => snapshots.get(deps.keyOf(root)) ?? null
+  return {
+    snapshotOf: (root) => snapshots.get(deps.keyOf(root)) ?? null,
+    forget: async (key) => {
+      running.get(key)?.stop.abort()
+      running.delete(key)
+      snapshots.delete(key)
+      await settings.ready()
+      const { [key]: gone, ...others } = settings.get().cloudPlaces
+      if (gone) settings.set({ cloudPlaces: others })
+    },
+  }
 }

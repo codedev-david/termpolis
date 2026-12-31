@@ -25,10 +25,10 @@ async function setup(run: Run = empty, on = true, runAws: (c: AwsCommand, signal
   const settings = createWorldSettings(file)
   const ran = vi.fn(run), ranAws = vi.fn(runAws)
   const handlers = new Map<string, (e: unknown, a?: unknown) => unknown>()
-  const snapshotOf = registerWorldCloudIpc({ handle: (c, l) => { handlers.set(c, l) } }, { clouds: { azure: azureCloud({ run: ran }), aws: awsCloud({ run: ranAws }) }, settings, keyOf: (r) => r.toLowerCase(), now: () => 7 })
+  const { snapshotOf, forget } = registerWorldCloudIpc({ handle: (c, l) => { handlers.set(c, l) } }, { clouds: { azure: azureCloud({ run: ran }), aws: awsCloud({ run: ranAws }) }, settings, keyOf: (r) => r.toLowerCase(), now: () => 7 })
   const call = (c: string, a?: unknown) => handlers.get(`world:cloud-${c}`)!(null, a) as Promise<{ success: boolean; data?: never; error?: string }>
   if (on) await call('on', { cloud: 'azure', on: true })
-  return { call, ran, ranAws, settings, file, snapshotOf }
+  return { call, ran, ranAws, settings, file, snapshotOf, forget }
 }
 
 describe('the cloud layer over IPC', () => {
@@ -201,6 +201,25 @@ describe('the cloud layer over IPC', () => {
     await call('refresh', { root: 'C:/Shop', ...PLACE })
     await call('on', { cloud: 'aws', on: false })
     expect(snapshotOf('C:/Shop')).toMatchObject({ cloud: 'azure' })
+  })
+
+  it('forgets a world that is removed: its place, its picture and what is being read for it, and no other world\'s', async () => {
+    let hold = false
+    const held: Run = (c, signal) => (hold ? new Promise((_go, no) => signal?.addEventListener('abort', () => no(new CloudError('cancelled')))) : empty(c))
+    const { call, snapshotOf, forget, settings } = await setup(held)
+    await call('refresh', { root: 'C:/Shop', ...PLACE })
+    await call('refresh', { root: 'C:/Other', ...PLACE })
+    hold = true
+    const reading = call('refresh', { root: 'C:/Shop' })
+    await new Promise((r) => setTimeout(r, 5))
+    await forget('c:/shop')
+    expect((await reading).error).toBe(AZURE_WORDS.cancelled)
+    expect(snapshotOf('C:/Shop')).toBeNull()
+    expect((await call('info', { root: 'C:/Shop' })).data).toMatchObject({ place: null, snapshot: null, busy: null })
+    expect(snapshotOf('C:/Other')).not.toBeNull()
+    expect(Object.keys(settings.get().cloudPlaces)).toEqual(['c:/other'])
+    await forget('never/read')
+    expect(Object.keys(settings.get().cloudPlaces)).toEqual(['c:/other'])
   })
 
   it('needs to be told which world', async () => {

@@ -300,7 +300,8 @@ Termpolis itself only makes network requests for the items below:
    by default), Ask and Designer, which go to your chosen agent's provider;
    reading CI results with your GitHub CLI (on by default); cloning a
    repository when you give it an address, and fetching updates when you
-   reopen one. See [Lumopolis](#lumopolis).
+   reopen one; and reading Azure or AWS through your own CLI, only if you turn
+   that on and only when you press a button. See [Lumopolis](#lumopolis).
 
 8. **Voice dictation** (only after you add a Groq key in Settings) — the audio
    you dictate is sent to Groq (`api.groq.com`) for transcription, and the key
@@ -472,6 +473,24 @@ What it reads, runs, sends and keeps:
   never runs `gh`. If **Learn from conversations** is on, Lumopolis also reads
   the end of your recent Claude Code transcripts for the folder to see which
   tests passed. That text stays on your computer.
+- **Cloud (Azure and AWS).** Off by default, each one on its own. When you turn
+  one on (Lumopolis toolbar → **Cloud**) and press a button to choose or read,
+  Lumopolis runs the Azure CLI (`az`) or the AWS CLI (`aws`) you installed and
+  signed in to. The CLI uses the sign-in it has stored for itself; Termpolis
+  never reads it. Only the commands listed in the Cloud panel can run, and all
+  of them only read. AWS charges your account a little for some of them. They
+  read the names, types, regions and state of services, when they were
+  deployed, and counts and times of the last 24 hours: requests, failures, slow
+  operations, calls between services and types of error. They ask for no log
+  lines, no traces and no error messages. What comes back is kept in memory
+  only: it is gone when you turn the cloud off, remove the project or close
+  Termpolis, and it is never put in an exported world. **When you ask the map a
+  question, the rows that fit it (up to eight) go to your agent's provider with
+  the question**, and an answer that quotes them is kept like any other answer.
+  Saved on your computer are only which clouds are on and, for each project,
+  where you last read: the subscription or profile, the region and the names of
+  the groups or stacks. Agents connected to Termpolis cannot read the cloud
+  through it.
 - **Cloned repositories.** Lumopolis contacts a git server when you give it a
   repository address, **and again each time you reopen a repository you cloned
   without a pasted token, to fetch updates** (a repository cloned with a pasted
@@ -1069,6 +1088,8 @@ copies.
   (and *Read CI results with GitHub CLI*) in Settings → Lumopolis. **Remove**
   a project in the Lumopolis home to delete its map, clone and notes, or delete
   `userData/world` to remove everything, including the saved answers.
+- **Stop Lumopolis reading your cloud** — Lumopolis toolbar → Cloud → Azure or
+  AWS → **Turn off**. It is off unless you turned it on.
 - **Stop learning from conversations** — Settings → Memory & Learning →
   *Learn from conversations*.
 - **Cut a phone off** — revoke the device in Settings → Remote, or unpair from

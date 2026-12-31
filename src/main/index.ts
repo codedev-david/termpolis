@@ -3362,7 +3362,7 @@ const agentAsker = createAskRunner({
   agent: () => worldSettings.get().worldAgent,
   runEnv: worldRunEnv,
   primer: (cwd, signal) => askPrimer(cwd, signal),
-  cloud: (root) => cloudSnapshotOf(root),
+  cloud: (root) => worldCloud.snapshotOf(root),
   client: worldClient,
 })
 const localAsker = createLocalAsker({
@@ -3420,7 +3420,7 @@ registerWorldIpc(ipcMain, worldClient, () => mainWindow, withHandControlGate(wor
   homeDir: homedir(),
   userDataDir: worldUserData,
   // Privacy audit B3: removing a world deletes its map, notes and clone or design, only inside userData/world.
-  forget: (key, source, remaining) => forgetWorldData(worldUserData, key, source, remaining),
+  forget: async (key, source, remaining) => { await worldCloud.forget(key); await forgetWorldData(worldUserData, key, source, remaining) },
 })
 // Hand control's camera (handControl.ts): on only from the Termpolis page, with Settings ▸ Lumopolis ▸ Hand control on
 // (and, on macOS, the system's camera permission); it goes off when the setting does, and when the page leaves.
@@ -3439,7 +3439,7 @@ const cloudRunDeps = (find: (...a: Parameters<typeof findAz>) => Promise<CloudPr
   exec: execCaptureOffThread,
   cwd: () => app.getPath('userData'),
 })
-const cloudSnapshotOf = registerWorldCloudIpc(ipcMain, {
+const worldCloud = registerWorldCloudIpc(ipcMain, {
   clouds: { azure: azureCloud(createAzRunner(cloudRunDeps(findAz))), aws: awsCloud(createAwsRunner(cloudRunDeps(findAws))) },
   settings: worldSettings,
   keyOf: graphKeyForRoot,

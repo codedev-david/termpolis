@@ -145,7 +145,7 @@ export function CloudPanel({ cloud, doc, onOpen }: { cloud: WorldCloud; doc: Wor
       {!info && !cloud.error && <p className={muted}>One moment…</p>}
       {here && !here.on && (
         <>
-          <p className="text-[#cccccc]">Shows the {name} services around this app on the map: what is up, what was deployed, and what is slow or failing. It only reads, with the {name} CLI you are signed in to, and changes nothing. What it reads stays in memory and is gone when Termpolis closes.</p>
+          <p className="text-[#cccccc]">Shows the {name} services around this app on the map: what is up, what was deployed, and what is slow or failing. It only reads, with the {name} CLI you are signed in to, and changes nothing. What it reads is kept in memory only and is gone when Termpolis closes. When you ask the map a question, what fits it goes to your agent with the question.</p>
           <p className={muted}>These are the only commands it runs, and only when you ask:</p>
           <ul data-testid="world-cloud-commands" className="flex flex-col gap-1.5">
             {here.commands.map((c) => (
