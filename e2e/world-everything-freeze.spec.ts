@@ -252,23 +252,32 @@ async function sure<T>(ask: () => Promise<T>): Promise<T> {
 }
 
 /** Every processor's time so far: idle, and in all. */
-function clocks(): { idle: number; all: number } {
-  const now = { idle: 0, all: 0 }
+function clocks(): { idle: number; all: number; disk: number; stolen: number } {
+  const now = { idle: 0, all: 0, disk: 0, stolen: 0 }
   for (const { times } of os.cpus()) {
     now.idle += times.idle
     now.all += Object.values(times).reduce((a, b) => a + b, 0)
   }
+  // Linux counts these apart, in hundredths of a second, and Node leaves them out: waiting for the disk, and held back by
+  // the machine a virtual computer runs on. The first is what a full memory does to a real computer, the second is not.
+  if (process.platform === 'linux') {
+    const cpu = fs.readFileSync('/proc/stat', 'utf8').split('\n')[0].split(/\s+/).slice(1).map(Number)
+    now.disk = cpu[4] * 10
+    now.stolen = cpu[7] * 10
+  }
   return now
 }
 /** The same four times a second, to tell an app that held its window from a rented computer that stood still itself. */
-const ticked: Array<{ at: number; idle: number; all: number }> = []
+const ticked: Array<{ at: number } & ReturnType<typeof clocks>> = []
 /** During a gap: how much of its time the computer was given (a virtual one can be paused), and how much of that it was busy. */
 function computerDuring(g: Gap): string {
   const a = ticked.filter((t) => t.at <= g.at - g.ms).at(-1)
   const b = ticked.find((t) => t.at >= g.at) ?? ticked.at(-1)
   if (!a || !b || b.at <= a.at) return ''
   const all = b.all - a.all
-  return `; computer ran ${Math.round(100 * all / ((b.at - a.at) * os.cpus().length))}% of the time, ${Math.round(100 * (1 - (b.idle - a.idle) / Math.max(1, all)))}% busy`
+  const share = (ms: number): number => Math.round(100 * ms / ((b.at - a.at) * os.cpus().length))
+  const lost = process.platform === 'linux' ? `, waited for the disk ${share(b.disk - a.disk)}%, held back ${share(b.stolen - a.stolen)}%` : ''
+  return `; computer ran ${share(all)}% of the time, ${Math.round(100 * (1 - (b.idle - a.idle) / Math.max(1, all)))}% busy${lost}`
 }
 let clock = { idle: 0, all: 0 }
 /** Memory (MB) and processor use (% of one processor, since the last time) of each process, and how busy the computer was (%). */

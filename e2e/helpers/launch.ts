@@ -21,6 +21,7 @@ import { execSync, spawnSync, type ChildProcess } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { escapeOverlay } from './overlayEscape'
 
 /**
  * Args for `electron.launch()`: the built main entry, a private user-data dir, and
@@ -132,7 +133,8 @@ export function installMockClaude(dir: string): void {
  * backdrop corner. `pointer-events-none` overlays are decorative and never intercept.
  */
 export async function dismissOverlays(page: Page, attempts = 4): Promise<void> {
-  const overlay = page.locator('div.fixed.inset-0:not(.pointer-events-none)').first()
+  const shown = 'div.fixed.inset-0:not(.pointer-events-none)'
+  const overlay = page.locator(shown).first()
   for (let i = 0; i < attempts; i++) {
     if (!(await overlay.isVisible({ timeout: 500 }).catch(() => false))) return
     // The agent review's "Not now" / "Disconnect" would decline the agents, so answer it
@@ -150,7 +152,7 @@ export async function dismissOverlays(page: Page, attempts = 4): Promise<void> {
     if (await dismiss.isVisible({ timeout: 500 }).catch(() => false)) {
       await dismiss.click({ timeout: 2000 }).catch(() => {})
     } else {
-      await page.keyboard.press('Escape')
+      if (!(await page.evaluate(escapeOverlay, shown))) continue
       await page.waitForTimeout(200)
       if (await overlay.isVisible({ timeout: 500 }).catch(() => false)) {
         await overlay.click({ position: { x: 5, y: 5 }, timeout: 2000 }).catch(() => {})
