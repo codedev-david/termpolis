@@ -36,6 +36,9 @@ const SPEED = /\b(?:slow(?:er|est|ly|ness)?|bottle-?necks?|latency|response time
 const HISTORY = /\b(?:who (?:wrote|changed|added|made|broke|touched|owns)|when (?:was|did|were)|last (?:commit|change|release|deploy|time)|history|blame|changelog|since (?:when|which|what version)|which (?:commit|pr|pull request|version|release)|git log|regress\w*|used to)\b/i
 const LIVE = /\b(?:right now|currently running|is it running|is (?:the )?(?:build|ci|pipeline|server|service|app) (?:up|down|running|green|red|passing|failing|broken)|status of|how many (?:users|requests|people)|uptime|in production|ci (?:status|result)|build status|latest (?:build|run|release|version))\b/i
 
+/** What the cloud view reads: what is up, deployed or failing. Asked about the code instead ("how is the app shut down"), it stays. */
+const CLOUD = /(?:^(?:so |and )?(?:is|are|what'?s|(?:what|which)(?: [\w.-]+){0,4} (?:is|are)) (?:[\w.-]+ ){0,4}(?:(?<!set |shut )(?:up|down)|offline|degraded|deployed)\b|\b(?:(?:un)?healthy|outages?|(?:runs?|running|deployed|hosted|live) (?:in|on) (?:the )?(?:cloud|azure|aws)|(?:cloud|azure|aws) (?:services|resources)|how many (?:failures|exceptions)|today|yesterday|last (?:night|\d+ (?:hours|days)))\b)/i
+
 /** Why the question's own words send it to the agent (change, diagnosis, history, live), or null. */
 export function askKind(question: string): HandoffReason | null {
   const q = question.replace(/\s+/g, ' ').trim()
@@ -43,7 +46,7 @@ export function askKind(question: string): HandoffReason | null {
   if (DIAGNOSIS.test(q)) return 'diagnosis'
   if (SPEED.test(q)) return 'speed'
   if (HISTORY.test(q)) return 'history'
-  if (LIVE.test(q)) return 'live'
+  if (LIVE.test(q) || CLOUD.test(q)) return 'live'
   return null
 }
 

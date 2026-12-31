@@ -37,7 +37,20 @@ describe('askKind', () => {
     ['what was the last commit', 'history'],
     ['is the build green', 'live'],
     ['what is the status of the pipeline', 'live'],
-    ['how many users do we have', 'live']
+    ['how many users do we have', 'live'],
+    ['is shop-db down?', 'live'],
+    ['which services are down', 'live'],
+    ['is the checkout service healthy?', 'live'],
+    ['is anything unhealthy', 'live'],
+    ['what is deployed?', 'live'],
+    ['is the api deployed in Azure', 'live'],
+    ['what is running in AWS?', 'live'],
+    ['what runs in the cloud', 'live'],
+    ['which cloud services does this app use', 'live'],
+    ['which requests failed today', 'live'],
+    ['how many errors did checkout have', 'speed'],
+    ['how many exceptions did checkout have', 'live'],
+    ['how many calls failed in the last 24 hours', 'live']
   ])('%s goes to the agent as %s', (q, kind) => expect(askKind(q)).toBe(kind))
 
   it.each([
@@ -47,7 +60,15 @@ describe('askKind', () => {
     'show me the terminal host',
     'where do the terminal shells actually run',
     'what makes the proxy fast',
-    'explain how the app is built'
+    'explain how the app is built',
+    'which part talks to Azure',
+    'what does the AWS client do',
+    'how is the cloud panel drawn',
+    'how does the drop-down menu work',
+    'how is the app shut down',
+    'what handles errors',
+    'how does the deploy script work',
+    'where are failed requests retried'
   ])('%s is world content', (q) => expect(askKind(q)).toBeNull())
 })
 
