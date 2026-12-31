@@ -56,6 +56,13 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; padding: 0; background: #1e1e1e; color: #d4d4d4; font-family: 'Segoe UI', system-ui, sans-serif; }
 
+/* A title's tooltip, drawn in the page (lib/pageTooltips.ts): over everything, and never under the mouse itself. */
+.page-tooltip {
+  position: fixed; z-index: 2147483647; pointer-events: none; max-width: min(420px, 90vw); padding: 4px 8px;
+  border: 1px solid #3c3c3c; border-radius: 4px; background: #1e1e1e; color: #d4d4d4; box-shadow: 0 4px 12px rgb(0 0 0 / 0.4);
+  font-size: 12px; line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere;
+}
+
 /* Fade-in animation for modals and overlays */
 @keyframes fadeIn {
   from { opacity: 0; }

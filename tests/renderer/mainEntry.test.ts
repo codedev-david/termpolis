@@ -16,6 +16,7 @@ const h = vi.hoisted(() => {
     sync: vi.fn(async () => { order.push('syncConsent') }),
     seed: vi.fn(() => { order.push('seedAuto') }),
     router: vi.fn(() => { order.push('router') }),
+    tooltips: vi.fn(() => { order.push('tooltips') }),
     warm: vi.fn((_Worker: unknown) => { order.push('warmWebgl') }),
     answer: vi.fn(() => ({ any: null, atMs: null })),
   }
@@ -30,6 +31,7 @@ vi.mock('../../src/renderer/src/App', () => ({ default: () => null }))
 vi.mock('../../src/renderer/src/lib/autoModel', () => ({ seedAutoDefault: h.seed }))
 vi.mock('../../src/renderer/src/lib/messageRoute', () => ({ applyRouterSettings: h.router }))
 vi.mock('../../src/renderer/src/lib/webglSupport', () => ({ warmHardwareWebgl: h.warm, anyWebglAnswer: h.answer }))
+vi.mock('../../src/renderer/src/lib/pageTooltips', () => ({ installPageTooltips: h.tooltips }))
 vi.mock('../../src/renderer/src/lib/webglProbe.worker?worker', () => ({ default: h.Probe }))
 
 type Flagged = { termpolisTestFlags?: Record<string, boolean>; __termpolis_webgl_answer?: unknown }
@@ -48,7 +50,7 @@ describe('the renderer entry point', () => {
     root.id = 'root'
     document.body.appendChild(root)
     await import('../../src/renderer/src/main')
-    expect(h.order).toEqual(['bridge', 'initSentry', 'syncConsent', 'seedAuto', 'router', 'createRoot', 'render', 'warmWebgl'])
+    expect(h.order).toEqual(['bridge', 'initSentry', 'syncConsent', 'seedAuto', 'router', 'tooltips', 'createRoot', 'render', 'warmWebgl'])
     expect(h.createRoot).toHaveBeenCalledWith(root)
     expect(h.warm).toHaveBeenCalledWith(h.Probe)
     // The bridge's writer goes to main's app log, and is quiet on a page with no preload.

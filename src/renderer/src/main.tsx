@@ -15,6 +15,7 @@ import App from './App'
 import { seedAutoDefault } from './lib/autoModel'
 import { applyRouterSettings } from './lib/messageRoute'
 import { anyWebglAnswer, warmHardwareWebgl } from './lib/webglSupport'
+import { installPageTooltips } from './lib/pageTooltips'
 import { exposesWorldProbe } from './lib/testAgents'
 // Vite's `?worker` suffix bundles the probe as its own worker file, as monaco-bootstrap.ts does for Monaco's.
 import WebglProbeWorker from './lib/webglProbe.worker?worker'
@@ -50,6 +51,9 @@ function startApp(): void {
   seedAutoDefault()
   // v1.56.0: tell main which Claude terminals get a model per message (Settings › Default Models).
   applyRouterSettings()
+
+  // Tooltips drawn in the page: the browser's own open a window each, which could stop the picture (lib/pageTooltips.ts).
+  installPageTooltips()
 
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>

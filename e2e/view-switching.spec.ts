@@ -108,6 +108,20 @@ async function closeTerminalByName(name: string) {
 // ════════════════════════════════════════════════════════════
 
 test.describe.serial('View Switching', () => {
+  // Drawn in the page, not by the browser, whose own opens a small window each time (lib/pageTooltips.ts).
+  test('a title shows as a tooltip in the page, and is back when the mouse has left', async () => {
+    const toggle = page.locator('button[title="Split View"], button[title="Tab View"]')
+    const title = await toggle.getAttribute('title') ?? ''
+    const box = (await toggle.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await expect(page.locator('.page-tooltip')).toHaveText(title)
+    await expect(toggle).toHaveCount(0)
+    await expect(page.getByRole('button', { name: title, exact: true })).toHaveCount(1)
+    await page.mouse.move(box.x + box.width / 2, box.y + 300)
+    await expect(page.locator('.page-tooltip')).toHaveCount(0)
+    await expect(toggle).toHaveCount(1)
+  })
+
 
   test('1. create two terminals via Add Terminal flow', async () => {
     await createTerminal('Alpha')
