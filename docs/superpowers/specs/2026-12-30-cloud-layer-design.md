@@ -69,7 +69,7 @@ the rest are in the list. Lines to it come only from measured calls.
 - **On the map**: a slow part glows (the engine's existing heat), and a line's width follows its measured rate.
 - **On a card**: "In the cloud": up or down, last deploy, requests a minute, time for the slowest 5 %, errors by kind.
 - **Errors say what to do**: not installed, signed out (`az login`, which the person runs), no access, timed out.
-- A question ("why is checkout slow?") carries the matched numbers with evidence of kind `metric` or `deploy`.
+- A question ("why is checkout slow?") carries the matched numbers with evidence of kind `metric` or `deploy`. At most eight parts or services go with it: the selected ones, then the matched ones, then what is down, failing or slow. Questions about what is slow or failing always go to the person's agent, because the small model on this computer answers from the map alone.
 
 ## Parts
 | File | Job |

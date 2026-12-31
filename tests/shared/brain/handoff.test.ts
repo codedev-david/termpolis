@@ -26,6 +26,12 @@ describe('askKind', () => {
     ['why does the proxy keep crashing', 'diagnosis'],
     ['what is wrong with the relay', 'diagnosis'],
     ['the terminal is not working', 'diagnosis'],
+    ['where may this app be slow?', 'speed'],
+    ['which part is the slowest', 'speed'],
+    ['show me the bottlenecks', 'speed'],
+    ['any performance problems in checkout?', 'speed'],
+    ['what is the latency of the payment calls', 'speed'],
+    ['which part has the most errors', 'speed'],
     ['who wrote the proxy', 'history'],
     ['when was the memory host added', 'history'],
     ['what was the last commit', 'history'],
@@ -68,7 +74,7 @@ describe('routeOf', () => {
   it('hands off a part with nothing written down', () => expect(routeOf('what is the proxy', retrieval(), false)).toEqual({ route: 'agent', reason: 'no-facts' }))
   it('has plain words for every reason', () => {
     for (const w of Object.values(HANDOFF_WORDS)) expect(w).toMatch(/^[a-z]/)
-    expect(Object.keys(HANDOFF_WORDS).length).toBe(10)
+    expect(Object.keys(HANDOFF_WORDS).length).toBe(11)
   })
 })
 

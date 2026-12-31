@@ -2,10 +2,11 @@
 // untrusted text from the project, so it sits in a fence no content can close; when the prompt
 // would be too long (more than ASK_TOKEN_BUDGET estimated tokens), sections are dropped in this order:
 // the other-names list (OTHER), then the active PROPOSAL, then the detail of what is only in the camera's view,
-// then the POSSIBLE BOTTLENECKS, then the rest of the detail (matches before the selection). The role, the answer protocol, the question and the world summary core are never dropped.
+// then the POSSIBLE BOTTLENECKS, then what the CLOUD measured, then the rest of the detail (matches before the selection). The role, the answer protocol, the question and the world summary core are never dropped.
 import { ANSWER_PROTOCOL } from '../../shared/world/answerProtocol'
 import { MAX_QUESTION_CHARS } from '../../shared/world/askLimits'
 import { BOTTLENECK_NOTE, BOTTLENECK_TITLE } from '../../shared/world/cardFacts'
+import { CLOUD_STATUS_TEXT, cloudOf, cloudRows, whenText, type CloudRow, type CloudSnapshot } from '../../shared/world/cloud'
 import { estimateTokens } from '../../shared/world/tokens'
 import type { Bottleneck, Building, Claim, Evidence, Proposal, WorldDoc, WorldEdge, WorldReadResult } from '../../shared/world/types'
 
@@ -22,6 +23,9 @@ const MAX_FIRST_SENTENCE = 300
 const MAX_BOTTLENECKS = 8
 const MAX_BOTTLENECK_CHARS = 300
 const MAX_BOTTLENECK_PARTS = 6
+const MAX_CLOUD_ROWS = 8
+const MAX_CLOUD_DETAIL = 3
+const MAX_CLOUD_NAME = 80
 const MAX_SUMMARY_Q_CHARS = 300
 export const ROLE = 'You explain the software shown in Termpolis Lumopolis. When the evidence does not support an answer, say so plainly instead of guessing.'
 
@@ -34,6 +38,8 @@ export interface AskInput {
   summary: string
   /** The design proposal the person is looking at; absent when none is active. */
   proposal?: Proposal
+  /** What was last read of the person's cloud for this project; absent or null when nothing was. */
+  cloud?: CloudSnapshot | null
 }
 
 function clip(s: string, max: number): string {
@@ -137,15 +143,55 @@ function bottleneckLine(b: Bottleneck, lab: Labeller): string {
   return `${BOTTLENECK_TITLE[b.kind]}: ${clip(b.text, MAX_BOTTLENECK_CHARS)} (parts: ${b.parts.slice(0, MAX_BOTTLENECK_PARTS).join(', ')})${ev}`
 }
 
+/** The cloud's rows worth telling: the selected part or service first (a line stands for the part that calls), then the
+ *  matched parts, then as the list has them: what is down, failing or slow before the rest. */
+function cloudToTell({ doc, selection, matches, cloud }: AskInput): CloudRow[] {
+  if (!cloud) return []
+  const callers = doc.edges.filter((e) => selection.includes(e.id)).map((e) => e.from)
+  const chosen = (r: CloudRow): boolean => callers.includes(r.key) || selection.some((id) => id === r.key || id.startsWith(`cloud:${r.key}>`))
+  const matched = new Set(matches.items.map((i) => i.id))
+  const rank = (r: CloudRow): number => (chosen(r) ? 0 : matched.has(r.key) ? 1 : 2)
+  return cloudRows(doc, cloud).sort((a, z) => rank(a) - rank(z)).slice(0, MAX_CLOUD_ROWS)
+}
+
+/** A name the cloud gave, on one line and of a bounded length. */
+const cloudName = (s: string): string => clip(s.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim(), MAX_CLOUD_NAME)
+/** A moment with its day and year, whenever the question is asked. */
+const fullTime = (at: number): string => whenText(at, 0)
+
+function cloudLines(r: CloudRow, { doc, cloud }: AskInput, lab: Labeller): string[] {
+  const about = cloudOf(doc, cloud as CloudSnapshot, r.key)
+  const apps = about?.apps ?? []
+  const measured = r.key.startsWith('app:') ? [r.name] : apps.map((a) => a.name)
+  const ev = measured.map((a) => ` [${lab.label({ kind: 'metric', ref: `Application Insights: ${cloudName(a)}` })}]`).join('')
+  const timed = (name: string, m: { count: number; failed: number; p95Ms: number }): string =>
+    `${cloudName(name)} ${m.p95Ms.toLocaleString('en-US')} ms (${m.count.toLocaleString('en-US')} times${m.failed > 0 ? `, ${m.failed.toLocaleString('en-US')} failed` : ''})`
+  const detail = (tag: string, list: string[]): string[] => (list.length === 0 ? [] : [`  ${tag}: ${list.slice(0, MAX_CLOUD_DETAIL).join('; ')}`])
+  return [
+    `${r.matched ? `${r.key}: ` : ''}${cloudName(r.name)}: ${CLOUD_STATUS_TEXT[r.status]}. ${clip(r.text.replace(/\s+/g, ' '), 300)}${ev}`,
+    ...apps.flatMap((a) => [
+      ...detail('slowest', a.operations.map((o) => timed(o.name, o))),
+      ...detail('calls', a.calls.map((c) => timed(c.target, c))),
+      ...detail('errors', a.errors.map((e) => `${cloudName(e.type)} ${e.count.toLocaleString('en-US')} times`))
+    ]),
+    ...(about?.services ?? []).flatMap((s) => (s.deployedAt === undefined ? [] : [`  ${cloudName(s.name)} last deployed ${fullTime(s.deployedAt)}${s.deployFailed ? ', which failed' : ''} [${lab.label({ kind: 'deploy', ref: `Azure: ${cloudName(s.name)}` })}]`]))
+  ]
+}
+
+/** What gives way when the prompt is too long, besides the detail and the names. */
+interface Extras { proposal: boolean; slow: Bottleneck[]; cloud: CloudRow[] }
+const NO_EXTRAS: Extras = { proposal: false, slow: [], cloud: [] }
+
 type Out = { prompt: string; labels: Record<string, Evidence> }
 const fits = (out: Out): boolean => estimateTokens(out.prompt) <= ASK_TOKEN_BUDGET
 
-function render(input: AskInput, detailed: Detailed[], nameOnly: string[], districts: DistrictMode = 'full', withProposal = false, slow: Bottleneck[] = []): Out {
+function render(input: AskInput, detailed: Detailed[], nameOnly: string[], districts: DistrictMode, { proposal: withProposal, slow, cloud }: Extras): Out {
   const lab = new Labeller()
   const lines: string[] = []
   if (districts !== 'none') lines.push('DISTRICTS', ...input.doc.districts.map((d) => (districts === 'ids' ? d.id : `${d.id}: ${d.name}`)))
   if (detailed.length > 0) lines.push('', 'DETAIL', ...detailed.flatMap((d) => detailLines(d, lab)))
   if (slow.length > 0) lines.push('', `POSSIBLE BOTTLENECKS (${BOTTLENECK_NOTE.charAt(0).toLowerCase()}${BOTTLENECK_NOTE.slice(1).replace(/\.$/, '')})`, ...slow.map((b) => bottleneckLine(b, lab)))
+  if (cloud.length > 0 && input.cloud) lines.push('', `CLOUD (read from Azure ${fullTime(input.cloud.at)}; the last 24 hours${input.cloud.problems.length > 0 ? '; some of it could not be read' : ''})`, ...cloud.flatMap((r) => cloudLines(r, input, lab)))
   if (withProposal && input.proposal) lines.push('', 'PROPOSAL', ...proposalLines(input.proposal, input.doc, lab))
   if (nameOnly.length > 0) lines.push('', 'OTHER', ...nameOnly)
   const evidence = Object.entries(lab.labels)
@@ -190,34 +236,35 @@ export function buildAskPrompt(input: AskInput): { prompt: string; labels: Recor
   const nameOf = (d: Detailed): string => (d.kind === 'building' ? `${d.item.id}: ${d.item.name}` : `${d.item.id}: ${d.item.from} -> ${d.item.to}`)
   const rest = doc.buildings.filter((b) => !seen.has(b.id)).map((b) => `${b.id}: ${b.name}`)
   // Drop OTHER first (as many names as no longer fit), then the PROPOSAL, then detail one item at a time: down to what was
-  // selected or matched with the bottlenecks told, and from there without them.
+  // selected or matched with the bottlenecks and the cloud told, the same without the bottlenecks, and from there without either.
   const slow = bottlenecksToTell(input)
+  const cloud = cloudToTell(input)
   const asked = new Set([...input.selection, ...input.matches.items.map((i) => i.id)])
   const wanted = detailed.filter((d) => asked.has(d.item.id)).length
-  const tries: { n: number; proposal: boolean; slow: Bottleneck[] }[] = [{ n: detailed.length, proposal: true, slow }]
-  if (slow.length > 0) for (let n = detailed.length; n >= wanted; n--) tries.push({ n, proposal: false, slow })
-  for (let n = slow.length > 0 ? wanted : detailed.length; n >= 0; n--) tries.push({ n, proposal: false, slow: [] })
+  const tries: (Extras & { n: number })[] = input.proposal ? [{ n: detailed.length, proposal: true, slow, cloud }] : []
+  if (slow.length > 0) for (let n = detailed.length; n >= wanted; n--) tries.push({ n, proposal: false, slow, cloud })
+  if (cloud.length > 0) for (let n = slow.length > 0 ? wanted : detailed.length; n >= wanted; n--) tries.push({ n, proposal: false, slow: [], cloud })
+  for (let n = slow.length + cloud.length > 0 ? wanted : detailed.length; n >= 0; n--) tries.push({ n, ...NO_EXTRAS })
   for (const t of tries) {
-    if (t.proposal && !input.proposal) continue
     const names = [...detailed.slice(t.n).map(nameOf), ...rest]
-    if (fits(render(input, detailed.slice(0, t.n), [], 'full', t.proposal, t.slow))) return fitNames(input, detailed.slice(0, t.n), names, 'full', t.proposal, t.slow)
+    if (fits(render(input, detailed.slice(0, t.n), [], 'full', t))) return fitNames(input, detailed.slice(0, t.n), names, 'full', t)
   }
   // Hard cap: no detail at all; keep as many name lines as fit (priority order), then drop district names, then districts.
   const names = [...detailed.map(nameOf), ...rest]
   for (const mode of ['full', 'ids'] as const) {
-    if (fits(render(input, [], [], mode))) return fitNames(input, [], names, mode, false)
+    if (fits(render(input, [], [], mode, NO_EXTRAS))) return fitNames(input, [], names, mode, NO_EXTRAS)
   }
-  return fitNames(input, [], names, 'none', false)
+  return fitNames(input, [], names, 'none', NO_EXTRAS)
 }
 
 /** The longest prefix of `names` that keeps the prompt within the budget (zero names if none fit). */
-function fitNames(input: AskInput, detailed: Detailed[], names: string[], mode: DistrictMode, withProposal: boolean, slow: Bottleneck[] = []): Out {
+function fitNames(input: AskInput, detailed: Detailed[], names: string[], mode: DistrictMode, extras: Extras): Out {
   let lo = 0
   let hi = names.length
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2)
-    if (fits(render(input, detailed, names.slice(0, mid), mode, withProposal, slow))) lo = mid
+    if (fits(render(input, detailed, names.slice(0, mid), mode, extras))) lo = mid
     else hi = mid - 1
   }
-  return render(input, detailed, names.slice(0, lo), mode, withProposal, slow)
+  return render(input, detailed, names.slice(0, lo), mode, extras)
 }

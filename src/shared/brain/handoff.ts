@@ -5,13 +5,14 @@
 import type { Retrieval } from './retrieve'
 
 export type HandoffReason =
-  | 'change' | 'diagnosis' | 'history' | 'live' | 'not-found' | 'unknown-word' | 'no-facts'
+  | 'change' | 'diagnosis' | 'speed' | 'history' | 'live' | 'not-found' | 'unknown-word' | 'no-facts'
   | 'ambiguous' | 'no-route' | 'unclear'
 
 /** The plain words the answer's note gives for each reason ("Answered by your agent: ..."). */
 export const HANDOFF_WORDS: Record<HandoffReason, string> = {
   change: 'it changes the code, which only your agent does',
   diagnosis: 'it asks what is wrong, which needs your agent to look',
+  speed: 'it asks what is slow or failing, which your agent weighs up',
   history: 'it asks about the project\'s history, which the map does not keep',
   live: 'it asks about something live, which the map does not see',
   'not-found': 'the map does not say',
@@ -30,6 +31,8 @@ const CHANGE = new RegExp(`^\\s*${OPENING}(?:${CHANGE_VERBS})\\b`, 'i')
 const CHANGE_LATER = new RegExp(`\\bhow (?:do|can|should|would|could|to) (?:i |we |you )?(?:${CHANGE_VERBS})\\b`, 'i')
 
 const DIAGNOSIS = /\b(?:why (?:is|are|does|did|was|were|isn'?t|aren'?t|won'?t|doesn'?t|didn'?t|can'?t|am i)\b[^.?!]*\b(?:fail\w*|broken|break\w*|slow|crash\w*|error\w*|bug\w*|wrong|stuck|hang\w*|freez\w*|lag\w*|not working|(?:isn'?t|doesn'?t|won'?t|not) work\w*)|what'?s wrong|what is wrong|not working|doesn'?t work|isn'?t working|stack ?trace|exception|error message|failing|keeps? (?:failing|crashing)|root cause)\b/i
+/** What is slow, or fails most: what was found in the code and what the cloud measured go with a question to the agent only. */
+const SPEED = /\b(?:slow(?:er|est|ly|ness)?|bottle-?necks?|latency|response times?|(?:performance|speed) (?:issues?|problems?)|(?:most|many) errors|(?:error|failure) rates?)\b/i
 const HISTORY = /\b(?:who (?:wrote|changed|added|made|broke|touched|owns)|when (?:was|did|were)|last (?:commit|change|release|deploy|time)|history|blame|changelog|since (?:when|which|what version)|which (?:commit|pr|pull request|version|release)|git log|regress\w*|used to)\b/i
 const LIVE = /\b(?:right now|currently running|is it running|is (?:the )?(?:build|ci|pipeline|server|service|app) (?:up|down|running|green|red|passing|failing|broken)|status of|how many (?:users|requests|people)|uptime|in production|ci (?:status|result)|build status|latest (?:build|run|release|version))\b/i
 
@@ -38,6 +41,7 @@ export function askKind(question: string): HandoffReason | null {
   const q = question.replace(/\s+/g, ' ').trim()
   if (CHANGE.test(q) || CHANGE_LATER.test(q)) return 'change'
   if (DIAGNOSIS.test(q)) return 'diagnosis'
+  if (SPEED.test(q)) return 'speed'
   if (HISTORY.test(q)) return 'history'
   if (LIVE.test(q)) return 'live'
   return null

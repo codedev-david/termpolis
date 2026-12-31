@@ -50,7 +50,8 @@ function placeOf(subscription: unknown, groups: unknown): CloudPlace | null {
   } catch { return null }
 }
 
-export function registerWorldCloudIpc(ipc: WorldIpcMain, deps: CloudIpcDeps): void {
+/** Answers what was last read for a project: what a question about it carries. */
+export function registerWorldCloudIpc(ipc: WorldIpcMain, deps: CloudIpcDeps): (root: string) => CloudSnapshot | null {
   const { az, settings, now } = deps
   const snapshots = new Map<string, CloudSnapshot>()
   const running = new Map<string, AbortController>()
@@ -118,4 +119,6 @@ export function registerWorldCloudIpc(ipc: WorldIpcMain, deps: CloudIpcDeps): vo
     run?.abort()
     return ok(run !== undefined)
   })
+
+  return (root) => snapshots.get(deps.keyOf(root)) ?? null
 }

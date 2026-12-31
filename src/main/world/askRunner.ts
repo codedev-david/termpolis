@@ -1,6 +1,7 @@
 // Lumopolis ask runner: one question about a stored world, answered by the user's own agent run
 // hidden and read-only through runHeadless. A second ask for the same root cancels the first.
 import { parseAnswer } from '../../shared/world/answerProtocol'
+import type { CloudSnapshot } from '../../shared/world/cloud'
 import { itemsForEvidence } from '../../shared/world/evidenceLinks'
 import { estimateTokens } from '../../shared/world/tokens'
 import type { AskNoMemory, AskRequest, AskResult, CitedEvidence, Evidence, WorldDoc, WorldReadResult } from '../../shared/world/types'
@@ -22,6 +23,8 @@ export interface AskRunnerDeps {
   /** The memory primer for the project folder; null for none. A failure never blocks a question. `signal` fires when the ask
    *  is cancelled or the step runs out, and the primer stops reading then. Throw memoryUnavailable to say why there is none. */
   primer(cwd: string, signal?: AbortSignal): Promise<string | null>
+  /** What was last read of the person's cloud for this project (never read for a question); null for nothing. */
+  cloud?(root: string): CloudSnapshot | null
   timeoutMs?: number
   /** How long loading the stored world may take before the ask gives up. Default 15 s. */
   getTimeoutMs?: number
@@ -163,6 +166,7 @@ export function createAskRunner(deps: AskRunnerDeps): AskRunner {
       const proposal = req.proposalId === undefined ? undefined : doc.layers.plan.find((p) => p.id === req.proposalId)
       const { prompt, labels } = buildAskPrompt({
         question: req.question, doc, selection: req.selection, cameraRegion: req.cameraRegion, matches, summary: req.summary,
+        cloud: deps.cloud?.(root) ?? null,
         ...(proposal ? { proposal } : {})
       })
       const agent = deps.agent()

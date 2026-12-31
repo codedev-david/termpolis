@@ -15,7 +15,7 @@ const okRes = (output: string): ExecResult => ({ ok: true, output, primerChars: 
 
 function setup(
   exec: (req: ExecRequest) => Promise<ExecResult>, doc: WorldDoc | null = DOC, timeoutMs?: number, getTimeoutMs?: number,
-  over: Partial<Pick<Parameters<typeof createAskRunner>[0], 'agent' | 'runEnv' | 'primer' | 'prepTimeoutMs' | 'log' | 'compileWaitMs'>> = {}
+  over: Partial<Pick<Parameters<typeof createAskRunner>[0], 'agent' | 'runEnv' | 'primer' | 'prepTimeoutMs' | 'log' | 'compileWaitMs' | 'cloud'>> = {}
 ) {
   const execFn = vi.fn(exec)
   const client = {
@@ -49,6 +49,15 @@ describe('createAskRunner', () => {
     expect(task(execFn)).not.toContain('PROPOSAL')
     await runner.ask(REQ)
     expect(task(execFn)).not.toContain('PROPOSAL')
+  })
+
+  it('a question carries what was last read of the cloud for its own project', async () => {
+    const cloud = vi.fn((root: string) => root === REQ.root ? { at: 0, services: [{ id: '/s/db', name: 'shop-db', kind: 'SQL database', region: 'eastus', state: 'down' as const }], apps: [], problems: [] } : null)
+    const { runner, execFn } = setup(async () => okRes('hi'), DOC, undefined, undefined, { cloud })
+    await runner.ask(REQ)
+    expect(execFn.mock.calls[0][0].task).toContain('shop-db: Down')
+    await runner.ask({ ...REQ, root: 'C:/other' })
+    expect(execFn.mock.calls[1][0].task).not.toContain('CLOUD (')
   })
 
   it('passes write:false, noRemember:true, cwd=root', async () => {

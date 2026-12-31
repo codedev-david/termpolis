@@ -3358,6 +3358,7 @@ const agentAsker = createAskRunner({
   agent: () => worldSettings.get().worldAgent,
   runEnv: worldRunEnv,
   primer: (cwd, signal) => askPrimer(cwd, signal),
+  cloud: (root) => cloudSnapshotOf(root),
   client: worldClient,
 })
 const localAsker = createLocalAsker({
@@ -3429,7 +3430,7 @@ registerHandControlIpc(ipcMain, {
 // asks where to save (Documents by default; in a test run TERMPOLIS_TEST_WORLD_SAVE_FILE can answer instead) and
 // writes one offline page or the documentation. Show in folder and Open take only a file exported here.
 // The cloud layer: the person's own Azure CLI, listed read-only commands, only when asked and only while it is on.
-registerWorldCloudIpc(ipcMain, {
+const cloudSnapshotOf = registerWorldCloudIpc(ipcMain, {
   az: createAzRunner({
     find: () => findAz({ ...process.env, PATH: getExtendedPath() }, process.platform, assertRunnableFile, process.cwd()),
     exec: execCaptureOffThread,

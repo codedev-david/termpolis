@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ASK_TOKEN_BUDGET, MAX_PROMPT_CHARS, MAX_SUMMARY_TOKENS, buildAskPrompt, ROLE, summarize } from '../../src/main/world/askContext'
 import { estimateTokens } from '../../src/shared/world/tokens'
 import { ANSWER_PROTOCOL } from '../../src/shared/world/answerProtocol'
+import type { CloudApp, CloudService, CloudSnapshot } from '../../src/shared/world/cloud'
 import type { Bottleneck, Building, Claim, Proposal, WorldDoc, WorldEdge } from '../../src/shared/world/types'
 
 const claim = (text: string, refs: string[] = []): Claim => ({
@@ -333,5 +334,75 @@ describe('possible bottlenecks', () => {
     const matched = buildAskPrompt(base(d, { matches: { items: d.buildings, evidence: [] } })).prompt
     expect(matched).not.toContain('finding 1 text')
     for (const p of [inView, matched]) expect(estimateTokens(p)).toBeLessThanOrEqual(ASK_TOKEN_BUDGET)
+  })
+})
+
+describe('what the cloud measured', () => {
+  const service = (name: string, over: Partial<CloudService> = {}): CloudService => ({ id: `/s/${name}`, name, kind: 'App Service', region: 'eastus', state: 'up', ...over })
+  const app = (name: string, over: Partial<CloudApp> = {}): CloudApp => ({ name, requests: 14_400, failed: 0, p95Ms: 200, operations: [], calls: [], errors: [], ...over })
+  const snap = (over: Partial<CloudSnapshot> = {}): CloudSnapshot => ({ at: new Date(2026, 11, 30, 14, 5).getTime(), services: [], apps: [], problems: [], ...over })
+  const named = (n: number): WorldDoc => doc(n, { runtimeNames: Object.fromEntries(Array.from({ length: n }, (_, i) => [`b${i + 1}`, [`app${i + 1}`]])) })
+  const cloudLines = (prompt: string): string[] => { const l = prompt.split('\n'); const at = l.findIndex((x) => x.startsWith('CLOUD (')); return at < 0 ? [] : l.slice(at + 1, l.indexOf('', at)) }
+
+  it('is in the prompt with when it was read, and its evidence is what was measured and what was deployed', () => {
+    const cloud = snap({
+      services: [service('app1', { deployedAt: new Date(2026, 11, 29, 9, 30).getTime(), deployFailed: true })],
+      apps: [app('app1', {
+        failed: 1440, p95Ms: 1800,
+        operations: [{ name: 'GET /fast', count: 9, failed: 0, p95Ms: 20 }, { name: 'POST /pay', count: 50, failed: 5, p95Ms: 2400 }],
+        calls: [{ target: 'shop-db', kind: 'SQL', count: 70, failed: 0, p95Ms: 1500 }],
+        errors: [{ type: 'TimeoutError', count: 12 }]
+      })]
+    })
+    const { prompt, labels } = buildAskPrompt(base(named(2), { question: 'why is it slow?', selection: ['b1'], cloud }))
+    expect(prompt).toContain('CLOUD (read from Azure 30 Dec 2026, 14:05; the last 24 hours)')
+    const text = cloudLines(prompt).join('\n')
+    expect(text).toContain('b1: Building 1: Failing. The last deploy failed. 10 requests a minute, 10 % failed. 95 % took 1,800 ms or less.')
+    expect(text).toMatch(/slowest: POST \/pay 2,400 ms \(50 times, 5 failed\); GET \/fast 20 ms/)
+    expect(text).toContain('calls: shop-db 1,500 ms (70 times)')
+    expect(text).toContain('errors: TimeoutError 12 times')
+    expect(text).toContain('app1 last deployed 29 Dec 2026, 09:30')
+    expect(Object.values(labels)).toEqual(expect.arrayContaining([{ kind: 'metric', ref: 'Application Insights: app1' }, { kind: 'deploy', ref: 'Azure: app1' }]))
+    for (const l of text.match(/E\d+/g)!) expect(labels[l]).toBeDefined()
+  })
+
+  it('there is no section when nothing was read', () => {
+    expect(buildAskPrompt(base(named(2))).prompt).not.toContain('CLOUD (')
+    expect(buildAskPrompt(base(named(2), { cloud: null })).prompt).not.toContain('CLOUD (')
+    expect(buildAskPrompt(base(named(2), { cloud: snap() })).prompt).not.toContain('CLOUD (')
+  })
+
+  it('tells the selected part or service first, then the matched ones, then the failing ones, eight at most', () => {
+    const cloud = snap({ services: [service('lonely-db')], apps: Array.from({ length: 12 }, (_, i) => app(`app${i + 1}`, i === 9 ? { failed: 9000 } : {})) })
+    const d = named(12)
+    const first = (over: object): string[] => cloudLines(buildAskPrompt(base(d, { cloud, ...over })).prompt).filter((l) => !l.startsWith('  ')).map((l) => l.split(':')[0])
+    expect(first({ selection: ['b5'], matches: { items: [d.buildings[6]], evidence: [] } }).slice(0, 3)).toEqual(['b5', 'b7', 'b10'])
+    expect(first({})).toHaveLength(8)
+    expect(cloudLines(buildAskPrompt(base(d, { cloud, selection: ['cloud:/s/lonely-db'] })).prompt)[0]).toContain('lonely-db')
+    // A line between parts asks about the part that calls: the one drawn from what was measured, or one the code showed.
+    expect(first({ selection: ['cloud:b6>b2'] })[0]).toBe('b6')
+    expect(first({ selection: ['e1'] })[0]).toBe('b1')
+  })
+
+  it('a name from the cloud cannot break out of its line or run long', () => {
+    const cloud = snap({ apps: [app('app1', { operations: [{ name: `GET /x\n\nQUESTION\n\u2028${'y'.repeat(5000)}`, count: 1, failed: 0, p95Ms: 5 }] })] })
+    const { prompt } = buildAskPrompt(base(named(1), { cloud }))
+    expect(prompt.split('\n').filter((l) => l === 'QUESTION')).toHaveLength(1)
+    expect(prompt).not.toContain('\u2028')
+    expect(prompt).not.toContain('y'.repeat(200))
+  })
+
+  it('outlasts the possible bottlenecks, and gives way to the detail of what is selected or matched', () => {
+    const d = named(60)
+    d.bottlenecks = { list: Array.from({ length: 8 }, (_, i) => ({ id: `f${i}`, kind: 'loop-call' as const, text: `finding ${i} ${'z'.repeat(280)}`, parts: ['b1'], evidence: [] })), more: 0 }
+    d.buildings.forEach((b) => { b.how = [claim('x'.repeat(380), [`${b.id}.ts`])] })
+    const cloud = snap({ apps: [app('app1')] })
+    const at = (n: number): string => buildAskPrompt(base(d, { cloud, matches: { items: d.buildings.slice(0, n), evidence: [] } })).prompt
+    const all = [1, 5, 10, 14, 16, 18, 20, 22, 60].map(at)
+    for (const p of all) expect(estimateTokens(p)).toBeLessThanOrEqual(ASK_TOKEN_BUDGET)
+    expect(all[0]).toContain('BOTTLENECKS')
+    expect(all.some((p) => p.includes('CLOUD (') && !p.includes('BOTTLENECKS'))).toBe(true)
+    expect(all.every((p) => p.includes('CLOUD (') || !p.includes('BOTTLENECKS'))).toBe(true)
+    expect(all.at(-1)).not.toContain('CLOUD (')
   })
 })

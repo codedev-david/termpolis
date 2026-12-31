@@ -19,10 +19,10 @@ async function setup(run: Run = empty, on = true) {
   const settings = createWorldSettings(file)
   const ran = vi.fn(run)
   const handlers = new Map<string, (e: unknown, a?: unknown) => unknown>()
-  registerWorldCloudIpc({ handle: (c, l) => { handlers.set(c, l) } }, { az: { run: ran }, settings, keyOf: (r) => r.toLowerCase(), now: () => 7 })
+  const snapshotOf = registerWorldCloudIpc({ handle: (c, l) => { handlers.set(c, l) } }, { az: { run: ran }, settings, keyOf: (r) => r.toLowerCase(), now: () => 7 })
   const call = (c: string, a?: unknown) => handlers.get(`world:cloud-${c}`)!(null, a) as Promise<{ success: boolean; data?: never; error?: string }>
   if (on) await call('on', { on: true })
-  return { call, ran, settings, file }
+  return { call, ran, settings, file, snapshotOf }
 }
 
 describe('the cloud layer over IPC', () => {
@@ -99,9 +99,14 @@ describe('the cloud layer over IPC', () => {
   })
 
   it('forgets every snapshot when it is turned off', async () => {
-    const { call } = await setup()
+    const { call, snapshotOf } = await setup()
+    expect(snapshotOf('C:/Shop')).toBeNull()
     await call('refresh', { root: 'C:/Shop', ...PLACE })
+    // What a question about this project carries, and no other project's.
+    expect(snapshotOf('C:/Shop')).toMatchObject({ at: 7 })
+    expect(snapshotOf('C:/Other')).toBeNull()
     await call('on', { on: false })
+    expect(snapshotOf('C:/Shop')).toBeNull()
     await call('on', { on: true })
     expect((await call('info', { root: 'C:/Shop' })).data).toMatchObject({ place: PLACE, snapshot: null })
   })
