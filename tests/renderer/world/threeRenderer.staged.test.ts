@@ -61,20 +61,22 @@ function made(over: StageOpts = {}): ThreeRenderer {
  * linked once the test says so of all asked for so far (link), and is gone once the material is freed: as three.js, get answers {} for it then.
  * Asked for after made(), whose draw compiles too.
  */
-function pendingCompiles(during: (root: THREE.Object3D, target: THREE.Scene) => void = () => {}): { link: () => void; asked: () => number; reads: () => number; used: () => number; done: () => void } {
+function pendingCompiles(during: (root: THREE.Object3D, target: THREE.Scene) => void = () => {}): { link: () => void; asked: () => number; reads: () => number; used: () => number; lose: () => void; done: () => void } {
   const proto = FakeWebGLRenderer.prototype as unknown as Record<string, unknown>
   const programs = new Map<THREE.Material, { isReady: () => boolean; getUniforms: () => void }>()
   const used = new Set<THREE.Material>()
   let linked = 0
   let asked = 0
   let reads = 0
+  let context = 0
   proto.compile = vi.fn((root: THREE.Object3D, _cam: THREE.Camera, target: THREE.Scene) => {
     during(root, target)
     const n = asked++
+    const its = context
     const all = new Set<THREE.Material>()
     root.traverse((o) => { const m = (o as THREE.Mesh).material; if (m) for (const x of ([] as THREE.Material[]).concat(m)) all.add(x) })
     for (const m of all) {
-      programs.set(m, { isReady: () => n < linked, getUniforms: () => { used.add(m) } })
+      programs.set(m, { isReady: () => n < linked, getUniforms: () => { if (its !== context) throw new TypeError("Cannot read properties of null (reading 'trim')"); used.add(m) } })
       m.addEventListener('dispose', () => programs.delete(m))
     }
     return all
@@ -82,7 +84,7 @@ function pendingCompiles(during: (root: THREE.Object3D, target: THREE.Scene) => 
   proto.getRenderTarget = () => null
   proto.setRenderTarget = () => {}
   proto.properties = { get: (m: THREE.Material) => { reads++; return programs.has(m) ? { currentProgram: programs.get(m) } : {} } }
-  return { link: () => { linked = asked }, asked: () => asked, reads: () => reads, used: () => used.size, done: () => { for (const k of ['compile', 'properties', 'getRenderTarget', 'setRenderTarget']) delete proto[k] } }
+  return { link: () => { linked = asked }, asked: () => asked, reads: () => reads, used: () => used.size, lose: () => { context++; programs.clear() }, done: () => { for (const k of ['compile', 'properties', 'getRenderTarget', 'setRenderTarget']) delete proto[k] } }
 }
 /** Timer tasks (faked) one at a time until `done`, or `most` of them. */
 function tasks(done: () => boolean, most = 500): number {
@@ -400,7 +402,7 @@ describe('a world built off the scene (prepare)', () => {
         r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, vi.fn())
         pass(50)
         expect(slices).toEqual([])
-        gpu.contextLost = true // it gives no fences either
+        gpu.contextLost = true // a fence it gives never signals
         rendererOf().domElement.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
         pass(50)
         expect(slices.length).toBeGreaterThan(0)
@@ -408,6 +410,44 @@ describe('a world built off the scene (prepare)', () => {
         r.dispose()
       }
     })
+
+    // The graphics process killed while a world was being made ready (rc.18's Mac run): the build went on with the
+    // programs and a fence of the context that was gone, threw, and was never ready, so the 3D map never came back.
+    for (const [when, away] of [['between two of its tasks', 0], ['for a while', 100]] as const) {
+      it(`a context lost and given back ${when}, as its programs are used, leaves the build ready, on nothing of the old one`, () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        card(5)
+        const built: THREE.Group[] = []
+        const r = made({ stageWorld: (g) => built.push(g) })
+        const c = pendingCompiles()
+        try {
+          const ready = vi.fn()
+          r.prepare({ model: rich(), text: smallText(), allEdgeLabels: false }, ready)
+          for (let i = 0; i < 2_000 && c.asked() === 0; i++) pass(1)
+          c.link()
+          for (let i = 0; i < 2_000 && c.used() === 0; i++) pass(1)
+          expect(c.used()).toBe(1)
+          expect(ready).not.toHaveBeenCalled()
+
+          gpu.contextLost = true
+          c.lose()
+          rendererOf().domElement.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+          pass(away)
+          gpu.contextLost = false
+          c.lose()
+          rendererOf().domElement.dispatchEvent(new Event('webglcontextrestored'))
+          // Well inside STAGE_GPU_WAIT_MS (5 s): no dead fence is waited on.
+          for (let i = 0; i < 1_000 && ready.mock.calls.length === 0; i++) { pass(1); c.link() }
+
+          expect(ready).toHaveBeenCalledTimes(1)
+          r.draw(rich(), smallText(), false)
+          expect(worldOf(sceneOf()), 'the world made ready is the one drawn').toBe(built[built.length - 1])
+        } finally {
+          c.done()
+          r.dispose()
+        }
+      })
+    }
   })
 
   describe('drawn in software, while the GPU still draws the last frame', () => {

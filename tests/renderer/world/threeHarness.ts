@@ -99,8 +99,9 @@ const SYNC_GPU_COMMANDS_COMPLETE = 0x9117
 /** The fence calls of a context with fences (gpu.fences.on). */
 const fenceCalls = (): Record<string, unknown> => ({
   SYNC_STATUS, SIGNALED, UNSIGNALED, SYNC_GPU_COMMANDS_COMPLETE,
-  fenceSync: (condition: number, flags: number): FakeSync | null => {
-    if (gpu.contextLost) return null
+  fenceSync: (condition: number, flags: number): FakeSync => {
+    // Chromium gives a fence while the context is lost too: one that never signals, also once the context is back.
+    if (gpu.contextLost) return { at: Infinity, condition, flags }
     const f = { at: performance.now(), condition, flags }
     gpu.fences.made.push(f)
     gpu.fences.live.add(f)

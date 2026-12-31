@@ -1118,6 +1118,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The context came back with nothing on it: the last world drawn is built again, by the host or here. */
   const onContextRestored = (): void => {
     lost = false
+    // A build under way holds programs of the context that is gone: used, they throw, and it would never be ready.
+    if (stage && !stage.done) {
+      const { model, text, all, ready } = stage
+      dropStage()
+      startStage(model, text, all, ready)
+    }
     pictured = false
     programsDue = true
     bufferCap = readCap()
@@ -2163,10 +2169,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function stageHeld(s: Stage, next: () => void): boolean {
     const gl = fences()
-    if (typeof gl.fenceSync !== 'function' || s.held >= STAGE_GPU_WAIT_MS) return false
+    // A lost context gives a fence too, one that never signals, not even once the context is back.
+    if (typeof gl.fenceSync !== 'function' || s.held >= STAGE_GPU_WAIT_MS || gl.isContextLost()) return false
     if (s.fence === null) {
       s.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
-      if (s.fence === null) return false // the context is lost
       gl.flush()
       s.timer = setTimeout(next, 0) // a GPU with nothing to do has answered by then
       return true
@@ -2275,6 +2281,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const unused = new Set<{ getUniforms: () => unknown }>()
     const use = (): void => {
       if (stageHeld(s, use)) return
+      if (renderer.getContext().isContextLost()) { finish(); return } // its programs are gone: the draw compiles them
       for (const p of unused) {
         unused.delete(p)
         p.getUniforms()
