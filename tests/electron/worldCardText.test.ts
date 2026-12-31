@@ -278,4 +278,10 @@ describe('possible bottlenecks in the text card', () => {
     expect(text).not.toContain('Call 6 runs')
     expect(text).toContain('2 more are in the Bottlenecks list')
   })
+
+  it('says nothing of evidence for a finding that has none', () => {
+    const text = cardText({ ...minimal(), bottlenecks: { list: [{ ...finding(3), evidence: [] }], more: 0 } }, 'b1')
+    expect(text).toContain('- Call in a loop: Call 3 runs inside a loop.')
+    expect(text).not.toContain('evidence: file a.ts:3')
+  })
 })

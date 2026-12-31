@@ -40,6 +40,9 @@ const CALLS = new RegExp(CALL.source, 'g')
 const SCRIPT = /\.[cm]?[jt]sx?$/
 const BRACES = /\.(?:[cm]?[jt]sx?|go|rs|java|cs|swift|kt)$/
 const PYTHON = /\.py$/
+/** Languages whose loops have no brackets around their header: `for x in xs {`. */
+const BARE_HEADER = /\.(?:go|rs|swift)$/
+const RUST = /\.rs$/
 
 /** The text with comments and strings blanked, every offset and newline kept. */
 function codeOnly(text: string, python: boolean, script: boolean): string {
@@ -125,7 +128,7 @@ function functionsInBraces(code: string): Fn[] {
     const after = m[1] !== undefined ? code.slice(m.index + m[0].length, m.index + m[0].length + 600).search(/[{;]/) : code.slice(m.index + m[0].length, m.index + m[0].length + 60).search(/\S/)
     const from = m.index + m[0].length + after
     const to = after < 0 || code[from] !== '{' ? undefined : ends.get(from)
-    if (to !== undefined) out.push({ name, at: m.index + m[0].indexOf(name), from, to })
+    if (to !== undefined) out.push({ name, at: m.index + (m[1] !== undefined ? m[0].length - name.length : m[0].indexOf(name)), from, to })
   }
   return out
 }
@@ -181,15 +184,29 @@ function withHelpers(code: string, calls: Map<number, Call>, fns: Fn[]): void {
 const CLOSES: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
 const PER_ITEM = new Set(['map', 'forEach', 'flatMap', 'for_each'])
 
-/** A bracket still open. `loop`: the line of the nearest loop around what it holds, 0 for none. */
+/** A bracket still open, and what goes on again when it closes: the line of the nearest loop around it (0 for none), the
+ *  loop whose body had not begun, and the loop to go back to after a body with no braces. */
 interface Open {
   char: string
   loop: number
-  /** Set on the bracket holding a loop's header: that loop's line. */
-  header: number
+  pending: number
+  after: number | null
+  /** The loop whose body this bracket was taken to open, 0 for none. */
+  body: number
 }
 
-function inBraces(code: string, calls: Map<number, Call>): LoopCall[] {
+/** Whether `word`, at `from` to `to`, starts a loop here. */
+function startsLoop(code: string, word: string, from: number, to: number, bareHeader: boolean): boolean {
+  if (word !== 'for' && word !== 'foreach' && word !== 'while' && word !== 'do' && word !== 'loop' && word !== 'repeat') return false
+  // The end of `do { } while (x)` and `repeat { } while x`.
+  if (word === 'while' && /\}[ \t]{0,20}$/.test(code.slice(Math.max(0, from - 21), from))) return false
+  const rest = code.slice(to, to + 60)
+  if (word === (bareHeader ? 'loop' : 'do') || (bareHeader && word === 'repeat')) return /^\s*\{/.test(rest)
+  // A name or a label (`for: x`) and Rust's `for<'a>` are none; nor, where a header has brackets, is a word of a page's text.
+  return bareHeader ? (word === 'for' || word === 'while') && /^\s*[^\s:,=)};<]/.test(rest) : /^\s*(?:await\s*)?\(/.test(rest)
+}
+
+function inBraces(code: string, calls: Map<number, Call>, bareHeader: boolean): LoopCall[] {
   const out: LoopCall[] = []
   const stack: Open[] = []
   const open: Record<string, number> = { '(': 0, '[': 0, '{': 0 }
@@ -198,38 +215,36 @@ function inBraces(code: string, calls: Map<number, Call>): LoopCall[] {
   // A loop word was read and its body has not begun: the loop's line. `headed`: its (header) has closed.
   let pending = 0
   let headed = false
-  // Inside a body with no braces: the loop to go back to at its end, and how deep it began.
-  let bare: { outer: number; depth: number; begun: boolean } | null = null
+  // Inside a body with no braces: the loop to go back to at its end.
+  let after: number | null = null
   let perItem = 0
   const endBare = (): void => {
-    if (bare) loop = bare.outer
-    bare = null
+    if (after !== null) loop = after
+    after = null
   }
   for (let i = 0; i < code.length && out.length < MAX_LOOP_CALLS; i++) {
     const c = code[i]
     if (c === '\n') {
       line++
-      if (bare?.begun && stack.length === bare.depth) endBare()
+      endBare()
       continue
     }
     if (c === ' ' || c === '\t' || c === '\r') continue
-    if (pending && headed && c !== '{') {
-      bare = { outer: bare ? bare.outer : loop, depth: stack.length, begun: false }
+    if (headed && c !== '{') {
+      after ??= loop
       loop = pending
       pending = 0
       headed = false
     }
-    if (bare) bare.begun = true
     if (c === '(' || c === '[' || c === '{') {
-      const top: Open = { char: c, loop, header: 0 }
-      if (c === '(' && pending && !headed) top.header = pending
-      else if (c === '{' && pending) {
-        loop = pending
-        pending = 0
-        headed = false
-      } else if (c === '(' && perItem) loop = perItem
+      const body = c === '{' ? pending : 0
+      stack.push({ char: c, loop, pending: body ? 0 : pending, after, body })
+      if (body) loop = body
+      else if (c === '(' && perItem) loop = perItem
+      pending = 0
+      headed = false
+      after = null
       perItem = 0
-      stack.push(top)
       open[c]++
     } else if (CLOSES[c]) {
       const want = CLOSES[c]
@@ -239,15 +254,13 @@ function inBraces(code: string, calls: Map<number, Call>): LoopCall[] {
         top = stack.pop() as Open
         open[top.char]--
       } while (top.char !== want)
-      if (bare && stack.length < bare.depth) bare = null
       loop = top.loop
-      if (top.header) {
-        pending = top.header
-        headed = true
-      }
+      after = top.after
+      // `range []int{1, 2} {`: those braces held a list, and the body is still to come.
+      pending = bareHeader && top.body && /^[ \t]{0,20}\{/.test(code.slice(i + 1, i + 22)) ? top.body : top.pending
+      headed = !bareHeader && pending > 0
     } else if (c === ';') {
-      if (bare && stack.length === bare.depth) endBare()
-      if (pending && !stack.some((o) => o.header === pending)) pending = 0
+      endBare()
     } else if (/[A-Za-z_$]/.test(c)) {
       const call = calls.get(i)
       if (call && loop) out.push({ ...call, line, loopLine: loop })
@@ -256,11 +269,7 @@ function inBraces(code: string, calls: Map<number, Call>): LoopCall[] {
       const word = code.slice(i, j)
       const dotted = code[i - 1] === '.'
       perItem = dotted && PER_ITEM.has(word) && code[j] === '(' ? line : 0
-      if (!dotted && !pending && (word === 'for' || word === 'foreach' || word === 'while' || word === 'loop' || word === 'do')) {
-        const next = /\S/.exec(code.slice(j, j + 40))?.[0] ?? ''
-        // `do` and `loop` are loops only before their brace; an object's `for:` key is none.
-        if (word === 'do' || word === 'loop' ? next === '{' : !':,=)};'.includes(next) || next === '') pending = line
-      }
+      if (!dotted && !pending && startsLoop(code, word, i, j, bareHeader)) pending = line
       i = j - 1
     }
   }
@@ -307,9 +316,11 @@ export function loopCalls(file: string, text: string): LoopCall[] {
   if (!python && !BRACES.test(file)) return []
   // Most files name no such call: they cost one search.
   if (!CALL.test(text)) return []
-  const code = codeOnly(text, python, SCRIPT.test(file))
+  let code = codeOnly(text, python, SCRIPT.test(file))
+  // `impl Trait for Type {` is no loop.
+  if (RUST.test(file)) code = code.replace(/\bimpl\b[^{};]{0,400}?\sfor(?=\s)/g, (m) => `${m.slice(0, -3)}   `)
   const calls = callsIn(code)
   if (calls.size === 0) return []
   withHelpers(code, calls, python ? functionsInPython(code) : functionsInBraces(code))
-  return python ? inPython(code, calls) : inBraces(code, calls)
+  return python ? inPython(code, calls) : inBraces(code, calls, BARE_HEADER.test(file))
 }

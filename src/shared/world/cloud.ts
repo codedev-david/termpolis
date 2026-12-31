@@ -220,7 +220,7 @@ export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
   }
   const nameOf = new Map(doc.buildings.map((b) => [b.id, b.name]))
   const rows = [
-    ...Object.entries(match.parts).map(([id, p]) => row(id, nameOf.get(id) ?? id, id, true, snap.services.filter((s) => p.services.includes(s.id)), snap.apps.filter((a) => p.apps.includes(a.name)))),
+    ...Object.entries(match.parts).map(([id, p]) => row(id, nameOf.get(id)!, id, true, snap.services.filter((s) => p.services.includes(s.id)), snap.apps.filter((a) => p.apps.includes(a.name)))),
     ...snap.services.filter((s) => match.unmatched.services.includes(s.id)).map((s) => row(ORB_PREFIX + s.id, s.name, drawn.has(ORB_PREFIX + s.id) ? ORB_PREFIX + s.id : null, false, [s], [])),
     ...snap.apps.filter((a) => match.unmatched.apps.includes(a.name)).map((a) => row(`app:${a.name}`, a.name, null, false, [], [a])),
   ]

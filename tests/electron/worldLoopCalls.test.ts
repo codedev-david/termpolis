@@ -87,6 +87,68 @@ describe('loopCalls: what is not one', () => {
   })
 })
 
+describe('loopCalls: loops whose header has no brackets around it', () => {
+  it('reads a counting loop in Go', () => {
+    expect(at('a.go', 'for i := 0; i < n; i++ {\n\tdb.QueryRow(q, i)\n}\ndb.QueryRow(q, 0)')).toEqual(['database 2 in 1'])
+    expect(at('a.go', 'for i := 0; i < len(ids); i++ {\n\tif ok {\n\t\tdb.QueryRow(q, i)\n\t}\n}\ndb.QueryRow(q, 0)')).toEqual(['database 3 in 1'])
+  })
+  it('reads a header with calls and closures in it', () => {
+    expect(at('a.go', 'for _, id := range ids(db.Query(q)) {\n\tdb.QueryRow(q, id)\n}\ndb.QueryRow(q, 0)')).toEqual(['database 2 in 1'])
+    expect(at('a.rs', 'for u in all().iter().filter(|u| { u.ok }) {\n  client.execute(u);\n}\nclient.execute(last);')).toEqual(['database 2 in 1'])
+    expect(at('a.rs', 'while let Some(u) = next() {\n  client.execute(u);\n}\nclient.execute(last);')).toEqual(['database 2 in 1'])
+    expect(at('a.swift', 'for (k, v) in all {\n  client.execute(v)\n}\nclient.execute(last)')).toEqual(['database 2 in 1'])
+  })
+  it('reads a loop over a list written in its header, and one that never ends', () => {
+    expect(at('a.go', 'for _, id := range []int{1, 2} {\n\tdb.QueryRow(q, id)\n}\ndb.QueryRow(q, 0)')).toEqual(['database 2 in 1'])
+    expect(at('a.go', 'for {\n\tdb.QueryRow(q, id)\n}')).toEqual(['database 2 in 1'])
+    expect(at('a.swift', 'repeat {\n  client.execute(q)\n} while more')).toEqual(['database 2 in 1'])
+    expect(at('a.swift', 'do {\n  try client.execute(q)\n} catch { }')).toEqual([])
+  })
+  it('does not take a Rust trait for a loop', () => {
+    expect(at('a.rs', "impl<'a, T> Repo<T> for Store<'a> {\n  fn one(&self) {\n    client.execute(q);\n  }\n}")).toEqual([])
+    expect(at('a.rs', "fn run<F>(f: F) where F: for<'a> Fn(&'a str) {\n  client.execute(q);\n}")).toEqual([])
+  })
+  it('does not take the end of a repeat for the start of a loop', () => {
+    expect(at('a.swift', 'repeat {\n  n += 1\n} while n < 3\nif ok {\n  client.execute(q)\n}')).toEqual([])
+    expect(at('a.ts', 'do {\n  await fetch(u)\n} while (more)\nfetch(last)')).toEqual(['web 2 in 1'])
+  })
+  it('does not take a word of the page for a loop', () => {
+    expect(at('a.tsx', 'const a = <p>Waiting for {name}</p>\nfunction go() {\n  fetch(u)\n}')).toEqual([])
+    expect(at('a.tsx', 'const a = <p>Waiting for you</p>\nfunction go() {\n  fetch(u)\n}')).toEqual([])
+  })
+  it('reads loop, do and for await', () => {
+    expect(at('a.rs', 'loop {\n  client.execute(q);\n}')).toEqual(['database 2 in 1'])
+    expect(at('a.ts', 'for await (const u of us) {\n  fetch(u)\n}')).toEqual(['web 2 in 1'])
+    expect(at('a.ts', 'const loop = 1\nif (x) {\n  fetch(u)\n}\nx = y.do')).toEqual([])
+  })
+})
+
+describe('loopCalls: awkward text', () => {
+  it('reads loops with no braces inside one another', () => {
+    expect(at('a.ts', 'for (const a of as) for (const b of a) fetch(b);\nfetch(last);')).toEqual(['web 1 in 1'])
+    expect(at('a.ts', 'for (const a of as)\n  for (const b of a)\n    fetch(b);\nfetch(last);')).toEqual(['web 3 in 2'])
+    expect(at('a.ts', 'for (;;) x()\nfor (;;) { fetch(u) }')).toEqual(['web 2 in 2'])
+  })
+  it('reads past a comment block, closed or not', () => {
+    expect(at('a.ts', '/* for (x) {\n fetch(a) */\nfor (const u of us) {\n  fetch(u)\n}')).toEqual(['web 4 in 3'])
+    expect(at('a.ts', 'for (const u of us) {\n  fetch(u)\n  /* fetch(a)')).toEqual(['web 2 in 1'])
+    expect(at('a.ts', 'for (const u of us) {\n  fetch(u)\n  // fetch(a)')).toEqual(['web 2 in 1'])
+    expect(at('a.py', 'for u in us:\n  requests.get(u)\n  """\n  requests.get(a)')).toEqual(['web 2 in 1'])
+  })
+  it('reads past characters and strings with quotes and brackets in them', () => {
+    expect(at('A.java', "for (Order o : orders) {\n  char a = '}', b = '\\'';\n  statement.executeQuery(sql);\n}")).toEqual(['database 3 in 1'])
+    expect(at('a.ts', "for (const u of us) {\n  log('it\\'s }')\n  fetch(u)\n}")).toEqual(['web 3 in 1'])
+    expect(at('a.ts', "for (const u of us) {\n  log('open }\n  fetch(u)\n}")).toEqual(['web 3 in 1'])
+  })
+  it('does not take a statement, or a function with no body, for one that makes a call', () => {
+    expect(at('a.ts', 'if(x) {\n  fetch(u)\n}\nfor (const y of ys) {\n  if(y) go()\n}')).toEqual([])
+    expect(at('a.ts', 'declare function load(u: string): void;\nfor (const u of us) {\n  load(u)\n}\nfetch(x)')).toEqual([])
+  })
+  it('does not take a function with a one-letter name for a call of itself', () => {
+    expect(at('a.ts', 'for (const u of us) {\n  function f() {\n    fetch(u)\n  }\n}')).toEqual(['web 3 in 1'])
+  })
+})
+
 describe('loopCalls: bounds', () => {
   it('survives brackets that do not match', () => {
     expect(at('a.ts', '}})\nfor (const u of us) {\n  fetch(u)\n}')).toEqual(['web 3 in 2'])

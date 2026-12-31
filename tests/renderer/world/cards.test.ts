@@ -513,4 +513,20 @@ describe('in the cloud', () => {
     expect(t).not.toContain('op2')
     expect(t).toContain('and 3 more')
   })
+
+  it('says when a deploy was, which app is which, and leaves out a list with nothing in it', () => {
+    const bare = { requests: 14400, failed: 0, p95Ms: 30, operations: [], calls: [], errors: [] }
+    const doc = { ...world(), runtimeNames: { b1: ['shop-api', 'shop-jobs'] } }
+    const service = { kind: 'Web app', region: 'eastus', state: 'up' as const }
+    const t = text(buildingCard(withCloud(doc, snap({
+      services: [{ ...service, id: '/x/1', name: 'shop-api', deployedAt: new Date(2020, 0, 2, 3, 4).getTime() }, { ...service, id: '/x/2', name: 'shop-jobs', deployFailed: true }],
+      apps: [{ ...bare, name: 'shop-api', errors: [{ type: 'Oops', count: 1, last: new Date(2020, 0, 2, 3, 4).getTime() }] }, { ...bare, name: 'shop-jobs' }],
+    })), 'b1'))
+    expect(t).toContain('Last deployed 2 Jan 2020, 03:04.')
+    expect(t).not.toContain('That deploy failed.')
+    expect(t).toContain('The last deploy failed.')
+    expect(t).toMatch(/shop-api10 requests a minute.*shop-jobs10 requests a minute/)
+    expect(t).toContain('Oops 1 time, last 2 Jan 2020, 03:04')
+    expect(t).not.toContain('Slowest')
+  })
 })

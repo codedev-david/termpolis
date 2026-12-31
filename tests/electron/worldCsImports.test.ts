@@ -97,4 +97,24 @@ describe('C# links', () => {
     for (const piece of ['namespace ', 'using ', 'delegate ', 'class ', 'A ', 'A   (', '"', '@"', '"""', '{', "'", '/*', '[A', '\n    '])
       linear((n) => fill(piece, n), (x) => scanLangImports('a.cs', x), 40_000, piece)
   })
+
+  it('reads on after a string with an escaped quote in it', () => {
+    const decl = 'namespace S; class Order { } class Said { }'
+    expect(links({ 'a.cs': 'namespace S; class A { string s = "a \\" Said "; Order o; }', 'Order.cs': decl })).toEqual({ 'a.cs': ['Order.cs'] })
+    expect(links({ 'a.cs': 'namespace S; class A { string s = "a \\" Said "; }', 'Order.cs': decl })).toEqual({})
+  })
+
+  it('a full name links only to the type of that very namespace', () => {
+    const elsewhere = { 'Other.cs': 'namespace Other; class Order { }' }
+    expect(links({ 'a.cs': 'using O = Shop.Order;', ...elsewhere })).toEqual({})
+    expect(links({ 'a.cs': 'using O = Shop.Order;', ...elsewhere, 'Shop.cs': 'namespace Shop; class Order { }' })).toEqual({ 'a.cs': ['Shop.cs'] })
+  })
+
+  it('reads the first 600 names of a file, and does without a file that was not read', () => {
+    const many = Array.from({ length: 600 }, (_, i) => `N${i} n${i};`).join(' ')
+    const decl = 'namespace S; class Last { }'
+    expect(links({ 'a.cs': `namespace S; class A { Last l; ${many} }`, 'Last.cs': decl })).toEqual({ 'a.cs': ['Last.cs'] })
+    expect(links({ 'a.cs': `namespace S; class A { ${many} Last l; }`, 'Last.cs': decl })).toEqual({})
+    expect(resolveLangImports(['a.cs'], new Map(), []).size).toBe(0)
+  })
 })

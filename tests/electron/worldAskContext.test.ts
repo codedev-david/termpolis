@@ -405,4 +405,16 @@ describe('what the cloud measured', () => {
     expect(all.every((p) => p.includes('CLOUD (') || !p.includes('BOTTLENECKS'))).toBe(true)
     expect(all.at(-1)).not.toContain('CLOUD (')
   })
+
+  it('tells an app that is no part of the map by its own name, with its own evidence', () => {
+    const { prompt, labels } = buildAskPrompt(base(named(1), { cloud: snap({ apps: [app('stranger')] }) }))
+    expect(cloudLines(prompt)).toEqual([expect.stringMatching(/^stranger: .* 10 requests a minute.* \[E\d+\]$/)])
+    expect(Object.values(labels)).toContainEqual({ kind: 'metric', ref: 'Application Insights: stranger' })
+  })
+
+  it('says a deploy failed only when it did, and that some of the cloud could not be read', () => {
+    const { prompt } = buildAskPrompt(base(named(1), { cloud: snap({ services: [service('app1', { deployedAt: new Date(2026, 11, 29, 9, 30).getTime() })], problems: [{ part: 'health', kind: 'no-access' }] }) }))
+    expect(prompt).toContain('CLOUD (read from Azure 30 Dec 2026, 14:05; the last 24 hours; some of it could not be read)')
+    expect(cloudLines(prompt).join('\n')).toMatch(/app1 last deployed 29 Dec 2026, 09:30 \[E\d+\]/)
+  })
 })

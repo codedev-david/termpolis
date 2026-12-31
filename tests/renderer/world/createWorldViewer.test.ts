@@ -2348,6 +2348,14 @@ describe('load with statusOnly', () => {
     expect(r.draw).toHaveBeenCalledTimes(2)
     expect(r.restyle).not.toHaveBeenCalled()
   })
+
+  it('a possible bottleneck the newer world no longer has names no part', async () => {
+    const { viewer } = setup3dMoving(withRing())
+    await viewer.apply({ type: 'openCard', id: `bottleneck:${ring.id}` })
+    expect(viewer.getSelection()).toEqual(['b1', 'b2'])
+    viewer.load(restatused(), { statusOnly: true })
+    expect(viewer.getSelection()).toEqual([])
+  })
 })
 
 describe('read-only viewer', () => {

@@ -1,6 +1,6 @@
 // The cloud snapshot over the map (src/shared/world/cloud.ts): pure, never changes the stored world, never guesses a match.
 import { describe, it, expect } from 'vitest'
-import { cloudOf, cloudRows, cloudShown, matchCloud, whenText, withCloud, type CloudApp, type CloudService, type CloudSnapshot } from '../../src/shared/world/cloud'
+import { cloudLineText, cloudOf, cloudRows, cloudShown, matchCloud, whenText, withCloud, type CloudApp, type CloudService, type CloudSnapshot } from '../../src/shared/world/cloud'
 import type { Building, WorldDoc, WorldEdge } from '../../src/shared/world/types'
 
 const building = (id: string): Building => ({ id, districtId: 'd', name: id, techLabel: '', process: 'node', floors: [], stack: [], how: [], why: [], status: 'built', members: [], claims: [], nameState: 'observed' })
@@ -27,6 +27,11 @@ describe('matchCloud', () => {
   })
   it('is not fooled by names every object has', () => {
     expect(matchCloud(world(), snap({ apps: [app('constructor'), app('__proto__')] })).parts).toEqual({})
+  })
+
+  it('ignores the names of a part the map no longer has', () => {
+    const doc = { ...world(), runtimeNames: { gone: ['shop-old'] } }
+    expect(matchCloud(doc, snap({ apps: [app('shop-old')] }))).toEqual({ parts: {}, unmatched: { apps: ['shop-old'], services: [] } })
   })
 })
 
@@ -88,6 +93,27 @@ describe('withCloud', () => {
     const s = snap({ apps: [app('shop-api', { calls: [call('shop-db')] })], services: [service('shop-db'), service('b')] })
     expect(withCloud(world(), s)).toEqual(withCloud(world(), s))
   })
+
+  it('orders equally busy services by name, whatever order they came in, and keeps two of one name', () => {
+    const got = withCloud(world(), snap({ services: [service('b'), service('a'), service('c'), service('a', { id: '/y/a' })] }))
+    expect(got.externals.slice(1).map((x) => x.id)).toEqual(['cloud:/x/a', 'cloud:/y/a', 'cloud:/x/b', 'cloud:/x/c'])
+  })
+
+  it('draws no line to a service there was no room for', () => {
+    const services = Array.from({ length: 25 }, (_, i) => service(`s${String(i).padStart(2, '0')}`))
+    // 24 busier ones leave no room for s24, which is called least.
+    const calls = services.map((s, i) => call(s.name, 1000 - i))
+    const got = withCloud(world(), snap({ services, apps: [app('shop-api', { calls })] }))
+    expect(got.edges.filter((e) => e.id.startsWith('cloud:'))).toHaveLength(24)
+    expect(got.edges.some((e) => e.to === 'cloud:/x/s24')).toBe(false)
+  })
+
+  it('measures a two-way line whichever end calls', () => {
+    const doc = { ...world(), edges: [{ ...edge('web>api', 'web', 'api'), twoWay: true }] }
+    const got = withCloud(doc, snap({ apps: [app('shop-api', { calls: [call('shop-web')] })] }))
+    expect((got.layers.live as Record<string, unknown>)['web>api']).toEqual({ rate: 20, latencyMs: 40 })
+    expect(got.edges).toHaveLength(1)
+  })
 })
 
 describe('cloudOf', () => {
@@ -101,6 +127,10 @@ describe('cloudOf', () => {
   })
   it('knows an orb it drew', () => {
     expect(cloudOf(world(), snap({ services: [service('shop-db')] }), 'cloud:/x/shop-db')!.services[0]!.name).toBe('shop-db')
+  })
+
+  it('knows nothing of a service that is not in the snapshot', () => {
+    expect(cloudOf(world(), snap({ services: [service('shop-db')] }), 'cloud:/x/other')).toBeNull()
   })
 })
 
@@ -161,6 +191,13 @@ describe('cloudRows', () => {
     const rows = cloudRows(world(), snap({ apps: [app('shop-api', { requests: 0, failed: 0, p95Ms: 0 })] }))
     expect(rows[0]).toMatchObject({ status: 'unknown', text: 'No requests in the last 24 hours.' })
   })
+
+  it('does not round a few failures down to none', () => {
+    expect(cloudRows(world(), snap({ apps: [app('shop-api', { failed: 1 })] }))[0]!.text).toContain(', under 1 % failed.')
+  })
+  it('keeps two lines of one name', () => {
+    expect(cloudRows(world(), snap({ apps: [app('same', { requests: 0, failed: 0 })], services: [service('same')] })).map((r) => r.key)).toEqual(['cloud:/x/same', 'app:same'])
+  })
 })
 
 describe('whenText', () => {
@@ -169,5 +206,16 @@ describe('whenText', () => {
     expect(whenText(at, at + 60_000)).toBe('14:05')
     expect(whenText(at, at + 86_400_000)).toBe('30 Dec, 14:05')
     expect(whenText(at, new Date(2027, 11, 30, 15).getTime())).toBe('30 Dec 2026, 14:05')
+  })
+})
+
+describe('cloudLineText', () => {
+  it('says what was measured on a line of the code, and nothing for one that was not measured', () => {
+    const calls = [{ target: 'shop-api', kind: 'HTTP', count: 28800, failed: 0, p95Ms: 40 }]
+    const doc = withCloud({ ...world(), edges: [edge('web>api', 'web', 'api'), edge('web>jobs', 'web', 'jobs')] }, snap({ apps: [app('shop-web', { calls })] }))
+    expect(cloudLineText(doc, 'web>api')).toBe('20 calls a minute. 95 % took 40 ms or less.')
+    expect(cloudLineText(doc, 'web>jobs')).toBeNull()
+    // Services alone measure no line at all.
+    expect(cloudLineText(withCloud(world(), snap({ services: [service('shop-api')] })), 'web>api')).toBeNull()
   })
 })

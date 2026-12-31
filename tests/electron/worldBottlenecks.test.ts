@@ -93,4 +93,25 @@ describe('findBottlenecks', () => {
     findBottlenecks(input(ps, ps.slice(1).map((p, i) => `${ps[i]}>${p}`)))
     expect(performance.now() - t).toBeLessThan(2_000)
   })
+
+  it('names the first file that makes a link when several do', () => {
+    const buildings = [{ id: 'a', name: 'A', members: ['a2.ts', 'a1.ts'] }, { id: 'b', name: 'B', members: ['b.ts'] }]
+    const got = findBottlenecks({ buildings, importsOf: (f) => (f === 'b.ts' ? ['a1.ts'] : ['b.ts']), loopsOf: () => [] }).list
+    expect(got.map((b) => b.evidence.map((e) => e.ref))).toEqual([['a1.ts', 'b.ts']])
+  })
+  it('names six calls of a loop and counts the others', () => {
+    const calls = names(8).map((call, i): LoopCall => ({ kind: 'web', call, line: i + 2, loopLine: 1 }))
+    expect(findBottlenecks(input(['a'], [], { 'a.ts': calls })).list[0].text).toBe('Each item of the loop on line 1 may make up to 8 web calls: p000, p001, p002, p003, p004, p005 and 2 more.')
+  })
+  it('lists the larger ring first, and equal ones by name', () => {
+    expect(kinds(input(['a', 'b', 'c', 'd', 'x', 'y', 'z'], ['c>d', 'd>c', 'a>b', 'b>a', 'x>y', 'y>z', 'z>x']))).toEqual(['cycle:x,y,z', 'cycle:a,b', 'cycle:c,d'])
+  })
+  it('lists the part most depended on first, and equal ones by name', () => {
+    const ps = names(20)
+    const links = ps.flatMap((p, i) => [`${p}>hub2`, `${p}>hub1`, ...(i === 0 ? [] : [`${p}>few`])])
+    expect(kinds(input([...ps, 'few', 'hub2', 'hub1'], links))).toEqual(['hub:hub1', 'hub:hub2', 'hub:few'])
+  })
+  it('finds nothing in a map without parts', () => {
+    expect(findBottlenecks(input([], []))).toEqual({ list: [], more: 0 })
+  })
 })

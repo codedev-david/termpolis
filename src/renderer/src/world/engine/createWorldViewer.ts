@@ -696,7 +696,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       return { focus: groupFocus(ids), frameIds: ids }
     }
     if (sel.kind === 'bottleneck') {
-      const parts = finding(sel.id)?.parts ?? []
+      const { parts } = finding(sel.id) as Bottleneck
       return { focus: groupFocus(parts), frameIds: parts }
     }
     const used = usesTech(d, sel.id)

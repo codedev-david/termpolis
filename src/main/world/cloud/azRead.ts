@@ -33,7 +33,7 @@ function kindOf(type: string, kind: string): string {
   const t = type.toLowerCase()
   if (t === 'microsoft.web/sites' && /functionapp/i.test(kind)) return 'Function app'
   if (Object.prototype.hasOwnProperty.call(KINDS, t)) return KINDS[t]!
-  const last = (type.split('/').pop() ?? '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+  const last = type.split('/').pop()!.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
   return last.charAt(0).toUpperCase() + last.slice(1)
 }
 const HEALTH: Record<string, CloudState> = { available: 'up', degraded: 'degraded', unavailable: 'down' }

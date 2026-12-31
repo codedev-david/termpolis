@@ -122,6 +122,34 @@ describe('the cloud layer over IPC', () => {
     expect((await late).success).toBe(false)
     expect((await call('info', { root: 'C:/Shop' })).data).toMatchObject({ snapshot: null })
   })
+
+  it('gives the choices, asks for groups only once a subscription is chosen, and answers a failure in its own words', async () => {
+    let boom = false
+    const { call, ran } = await setup(async (c) => {
+      if (boom) throw new Error('secret detail')
+      return c.id === 'accounts' ? [{ id: SUB, name: 'Shop', isDefault: true, state: 'Enabled' }] : [{ name: 'shop-rg' }]
+    })
+    const subscriptions = [{ id: SUB, name: 'Shop' }]
+    expect(await call('choices', {})).toEqual({ success: true, data: { subscriptions, groups: [] } })
+    expect(ran.mock.calls.map(([c]) => c.id)).toEqual(['accounts'])
+    expect(await call('choices', { subscription: SUB })).toEqual({ success: true, data: { subscriptions, groups: ['shop-rg'] } })
+    boom = true
+    expect(await call('choices', {})).toEqual({ success: false, error: CLOUD_WORDS.failed })
+  })
+
+  it('needs to be told which world', async () => {
+    const { call } = await setup()
+    expect(await call('info', {})).toEqual({ success: false, error: 'root required' })
+    expect(await call('cancel', {})).toEqual({ success: true, data: false })
+  })
+
+  it('holds the last eight snapshots', async () => {
+    const { call, snapshotOf } = await setup()
+    for (let i = 0; i < 9; i++) await call('refresh', { root: `C:/w${i}`, ...PLACE })
+    expect(snapshotOf('C:/w0')).toBeNull()
+    expect(snapshotOf('C:/w1')).toMatchObject({ at: 7 })
+    expect(snapshotOf('C:/w8')).toMatchObject({ at: 7 })
+  })
 })
 
 describe('the cloud settings on disk', () => {

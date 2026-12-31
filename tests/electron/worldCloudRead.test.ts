@@ -111,6 +111,44 @@ describe('readCloud', () => {
     await expect(read({}, []).got).rejects.toThrow(/group/i)
     await expect(read({}, ['a', 'b', 'c', 'd', 'e', 'f']).got).rejects.toThrow(/group/i)
   })
+
+  it('notes a failure it has no word for as a failure', async () => {
+    expect((await read({ health: new Error('boom') }).got).problems).toEqual([{ part: 'health', kind: 'failed' }])
+  })
+
+  it('leaves the state unknown for a health word it does not know, and an app that is stopped stays stopped', async () => {
+    const at = (type: string, name: string, state: string) => ({ id: `${rid(type, name)}/providers/Microsoft.ResourceHealth/availabilityStatuses/current`, state })
+    // Health answers last here, so it would overwrite what the app itself said.
+    const health = new Promise((go) => setTimeout(() => go(page([at('Microsoft.Sql/servers', 'shop-db', 'Unknown'), at('Microsoft.Web/sites', 'shop-jobs', 'Available')])), 20))
+    const snap = await read({ health }).got
+    expect(by(snap.services, 'shop-db').state).toBe('unknown')
+    expect(by(snap.services, 'shop-jobs').state).toBe('stopped')
+  })
+
+  it('never puts a name the command list refuses into a command, and says that part is missing', async () => {
+    const bad = 'x" & calc'
+    const { r, got } = read({ sites: page([{ id: rid('Microsoft.Web/sites', bad), name: bad, state: 'Running' }]), insights: page([{ id: 'a', name: 'a', appId: bad }, { id: 'b', name: 'b' }]) })
+    const snap = await got
+    expect(snap.problems).toEqual([{ part: 'deployments', kind: 'failed' }, { part: 'performance', kind: 'failed' }])
+    expect(r.ran.map((c) => c.id).filter((id) => id === 'deployments' || id === 'performance')).toEqual([])
+    expect(snap.services).toHaveLength(4)
+  })
+
+  it('says nothing of failure when the last deploy went well', async () => {
+    const api = by((await read({ deployments: page([{ at: '2026-12-29T09:00:00Z', status: 4 }]) }).got).services, 'shop-api')
+    expect(api.deployedAt).toBe(Date.parse('2026-12-29T09:00:00Z'))
+    expect(api.deployFailed).toBeUndefined()
+  })
+
+  it('skips rows it cannot use, and reads the others', async () => {
+    const rows = [null, 'x', ['role', '', '', '', 5, 0, 1, null], ['role', 'idle', '', '', 0, 0, 0, null], ['new-thing', 'a', 'n', '', 3, 0, 1, null], ['error', 'a', 'Oops', '', 3, 0, 0, null]]
+    expect((await read({ performance: { columns: COLUMNS, rows } }).got).apps).toEqual([{ name: 'a', requests: 0, failed: 0, p95Ms: 0, operations: [], calls: [], errors: [{ type: 'Oops', count: 3 }] }])
+  })
+
+  it('keeps two services of one name', async () => {
+    const one = (g: string) => ({ id: rid('Microsoft.Storage/storageAccounts', 'same', g), name: 'same', type: 'Microsoft.Storage/storageAccounts', kind: null, location: 'eastus' })
+    expect((await read({ resources: [one('a'), one('b')] }).got).services.map((s) => s.id)).toEqual([one('a').id.toLowerCase(), one('b').id.toLowerCase()])
+  })
 })
 
 describe('readChoices', () => {
@@ -118,5 +156,10 @@ describe('readChoices', () => {
     const r = runner({ accounts: [{ id: SUB, name: 'B', isDefault: false, state: 'Enabled' }, { id: AI, name: 'C', isDefault: true, state: 'Enabled' }, { id: 'x', name: 'Old', isDefault: false, state: 'Disabled' }], groups: [{ name: 'z-rg', location: 'eastus' }, { name: 'a-rg', location: 'eastus' }] })
     expect(await readChoices(r)).toEqual({ subscriptions: [{ id: AI, name: 'C' }, { id: SUB, name: 'B' }], groups: [] })
     expect(await readChoices(r, SUB)).toEqual({ subscriptions: [{ id: AI, name: 'C' }, { id: SUB, name: 'B' }], groups: ['a-rg', 'z-rg'] })
+  })
+
+  it('lists subscriptions by name when none is the default', async () => {
+    const one = (id: string, name: string) => ({ id, name, isDefault: false, state: 'Enabled' })
+    expect((await readChoices(runner({ accounts: [one('2', 'B'), one('1', 'A'), one('3', 'C')] }))).subscriptions.map((s) => s.name)).toEqual(['A', 'B', 'C'])
   })
 })
