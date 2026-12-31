@@ -14,6 +14,11 @@ it('exports the count of files too large to read', () => {
   expect(sanitizeWorld({ ...minimal(), filesTooLarge: 2 }, posix).filesTooLarge).toBe(2)
 })
 
+it('never exports where the code may be weak', () => {
+  const doc = { ...minimal(), bottlenecks: { list: [{ id: 'hub:x', kind: 'hub' as const, parts: ['x'], text: 't', evidence: [] }], more: 0 } }
+  expect('bottlenecks' in sanitizeWorld(doc, design)).toBe(false)
+})
+
 describe('relativePath', () => {
   it('turns a Windows path inside the project into a project-relative one', () => {
     expect(relativePath('C:\\Users\\dev\\repo\\src\\a.ts', win)).toBe('src/a.ts')

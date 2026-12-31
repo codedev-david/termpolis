@@ -26,6 +26,23 @@ describe('validateWorld', () => {
     expect(cleaned.ok && cleaned.doc).not.toHaveProperty('filesTooLarge')
   })
 
+  it('keeps well-formed possible bottlenecks and leaves out the whole field otherwise, never the world', () => {
+    const id = fresh().buildings[0].id
+    const good = { id: 'hub:x', kind: 'hub', parts: [id], text: 't', evidence: [{ kind: 'file', ref: 'a/b.ts:3' }] }
+    const read = (bottlenecks: unknown): Any => {
+      const r = validateWorld({ ...fresh(), bottlenecks }) as Any
+      expect(r.ok).toBe(true)
+      return r.doc.bottlenecks
+    }
+    expect(read({ list: [good], more: 2 })).toEqual({ list: [good], more: 2 })
+    expect(read({ list: [], more: 0 })).toEqual({ list: [], more: 0 })
+    const bad: unknown[] = [null, 'x', { list: 'x', more: 0 }, { list: [], more: -1 }, { list: [null], more: 0 }, { list: Array(500).fill(good), more: 0 }]
+    for (const over of [{ id: 1 }, { kind: 'slow' }, { parts: [] }, { parts: ['nobody'] }, { text: 5 }, { evidence: 'x' }, { evidence: [{ kind: 'file', ref: '../../out.ts' }] }, { evidence: [{ kind: 'memory', ref: 'a.ts' }] }]) {
+      bad.push({ list: [{ ...good, ...over }], more: 0 })
+    }
+    for (const b of bad) expect(read(b)).toBeUndefined()
+  })
+
   it('runtimeHandSet is kept only as a list of strings', () => {
     const kept = validateWorld({ ...fresh(), runtimeHandSet: ['b1'] })
     expect(kept.ok && kept.doc.runtimeHandSet).toEqual(['b1'])

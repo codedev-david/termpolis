@@ -182,6 +182,23 @@ const checkClaims = (ctx: Ctx, p: string, field: string, v: unknown): void => {
   })
 }
 
+const BOTTLENECK_KINDS = new Set(['loop-call', 'cycle', 'hub', 'chain'])
+/** Well over what a compile keeps (main/world/bottlenecks.ts), so a list this long was not made by one. */
+const BOTTLENECKS_READ = 200
+
+/** Whether `v` is a compile's list of possible bottlenecks, each naming parts of this world and files inside the project. */
+function areBottlenecks(ctx: Ctx, v: unknown, nodes: ReadonlySet<string>): boolean {
+  if (!isRecord(v) || !Array.isArray(v.list) || v.list.length > BOTTLENECKS_READ || !Number.isInteger(v.more) || (v.more as number) < 0) return false
+  const own: Ctx = { ...ctx, errors: [] }
+  return v.list.every((b) => {
+    if (!isRecord(b) || !isStr(b.id) || !isStr(b.text) || !BOTTLENECK_KINDS.has(b.kind as string)) return false
+    if (!Array.isArray(b.parts) || b.parts.length === 0 || !b.parts.every((p) => nodes.has(p as string))) return false
+    if (!Array.isArray(b.evidence) || !b.evidence.every((ev) => isRecord(ev) && ev.kind === 'file')) return false
+    for (const ev of b.evidence) checkEvidence(own, 'bottleneck', ev)
+    return own.errors.length === 0
+  })
+}
+
 /** A world saved before claims and name states existed still loads: a missing list is empty, a missing name state observed. */
 const fillClaims = (ctx: Ctx, p: string, rec: Rec): void => {
   if (!has(rec, 'claims')) rec.claims = []
@@ -451,9 +468,10 @@ export function validateWorld(
   const badRead = badCount(doc.filesRead)
   const badListed = badCount(doc.filesListed)
   const badTooling = badCount(doc.toolingFolders)
+  const badBottlenecks = doc.bottlenecks !== undefined && !areBottlenecks(ctx, doc.bottlenecks, nodes)
   const badProvisional = doc.provisional !== undefined && doc.provisional !== true
   const badNewer = doc.savedByNewer !== undefined && doc.savedByNewer !== true
-  if ((doc.labelTokens !== undefined && !isNum(doc.labelTokens)) || badHand || badOps || badCapped || badUnreadable || badTooLarge || badNested || badRead || badListed || badTooling || badProvisional || badNewer || cargo || processes) {
+  if ((doc.labelTokens !== undefined && !isNum(doc.labelTokens)) || badHand || badOps || badCapped || badUnreadable || badTooLarge || badNested || badRead || badListed || badTooling || badBottlenecks || badProvisional || badNewer || cargo || processes) {
     const rest: Record<string, unknown> = { ...doc }
     if (cargo) rest.cargo = cargo
     if (processes) rest.processes = processes
@@ -467,6 +485,7 @@ export function validateWorld(
     if (badRead) delete rest.filesRead
     if (badListed) delete rest.filesListed
     if (badTooling) delete rest.toolingFolders
+    if (badBottlenecks) delete rest.bottlenecks
     if (badProvisional) delete rest.provisional
     if (badNewer) delete rest.savedByNewer
     return { ok: true, doc: rest as unknown as WorldDoc, ...dropped }

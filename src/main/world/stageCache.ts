@@ -6,6 +6,7 @@
 // so main can load the store without pulling the compiler in.
 import type { Boundary } from './detectors/common'
 import type { Grouping } from './group'
+import type { LoopCall } from './loopCalls'
 
 export interface StageFile {
   /** Content hash of the text the scan saw (length plus two FNV-1a seeds). */
@@ -23,6 +24,8 @@ export interface StageFile {
   pkg?: string
   /** A Kotlin file's top-level declarations, when it has any. */
   decls?: string[]
+  /** Database and web calls made inside a loop (loopCalls.ts); absent when none, and for a test file. */
+  loops?: LoopCall[]
 }
 
 /**
@@ -32,9 +35,9 @@ export interface StageFile {
  * fix reaches worlds that already exist. 11: packages and apps can seed districts together,
  * package locks are excluded, and oversized reads are recorded. 12 (ls11): kin families, the exact-tie rule
  * and the building-cap repair change groupings, and the grouping now carries the repair's input and moves
- * (`grouping.cap`), which the background post-pass (worldHost.ts, refine.ts) reads and replaces.
+ * (`grouping.cap`), which the background post-pass (worldHost.ts, refine.ts) reads and replaces. 13: calls made in a loop.
  */
-export const STAGE_CACHE_VERSION = 12
+export const STAGE_CACHE_VERSION = 13
 
 export interface StageCache {
   /** STAGE_CACHE_VERSION of the compiler that wrote it; any other value is no cache. */
@@ -96,6 +99,10 @@ function isGroupingCap(v: unknown): boolean {
   )
 }
 
+function isLoopCall(v: unknown): v is LoopCall {
+  return isObj(v) && (v.kind === 'database' || v.kind === 'web') && isStr(v.call) && isInt(v.line) && isInt(v.loopLine) && (v.via === undefined || isInt(v.via))
+}
+
 function isStageFile(v: unknown): v is StageFile {
   return (
     isObj(v) &&
@@ -106,7 +113,8 @@ function isStageFile(v: unknown): v is StageFile {
     (v.names === undefined || strings(v.names)) &&
     (v.refs === undefined || strings(v.refs)) &&
     (v.pkg === undefined || isStr(v.pkg)) &&
-    (v.decls === undefined || strings(v.decls))
+    (v.decls === undefined || strings(v.decls)) &&
+    (v.loops === undefined || (Array.isArray(v.loops) && v.loops.every(isLoopCall)))
   )
 }
 

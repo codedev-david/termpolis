@@ -33,6 +33,8 @@ import { layoutWorld } from './layout'
 import { overlayPlan } from './planOverlay'
 import { cleanRuntimeNames } from '../../shared/world/runtimeNames'
 import { readTestSources, RUNS_GRACE_MS, RUNS_WAIT_MS, statusFor, TEST_FILE, testClaims, type TestRun } from './testStatus'
+import { findBottlenecks } from './bottlenecks'
+import { loopCalls } from './loopCalls'
 import { isStageCache, STAGE_CACHE_VERSION, type StageCache, type StageFile } from './stageCache'
 import { SOURCE_TOO_LARGE, type SourceText, cappedReads, eachLimit, READ_CONCURRENCY } from './readCap'
 
@@ -898,6 +900,7 @@ export function scanFile(f: string, text: SourceText): StageFile | null {
   const found = serviceNames(f, text)
   const packages = packageImports(f, text)
   const lang = scanLangImports(f, text)
+  const loops = isTestSource(f) ? [] : loopCalls(f, text)
   return {
     hash: contentHash(text),
     boundaries: detectBoundaries(f, text),
@@ -906,7 +909,8 @@ export function scanFile(f: string, text: SourceText): StageFile | null {
     ...(found.length > 0 ? { names: found } : {}),
     ...(lang && lang.refs.length > 0 ? { refs: lang.refs } : {}),
     ...(lang?.pkg !== undefined ? { pkg: lang.pkg } : {}),
-    ...(lang?.decls !== undefined ? { decls: lang.decls } : {})
+    ...(lang?.decls !== undefined ? { decls: lang.decls } : {}),
+    ...(loops.length > 0 ? { loops } : {})
   }
 }
 
@@ -1271,6 +1275,13 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
     ...ext.edges
   ]).sort((a, z) => cmp(a.id, z.id))
 
+  // Where the project may be slow or badly shaped. Only what the project ships counts: a test may loop and reach anywhere.
+  const bottlenecks = findBottlenecks({
+    buildings: buildings.map((b) => ({ id: b.id, name: b.name, members: b.members.filter((m) => !isTestSource(m)) })),
+    importsOf: (f) => (snap.fileImports[f] ?? []).flatMap((spec) => resolveImport(f, spec, filesOf()) ?? []),
+    loopsOf: (f) => entries.get(f)?.loops ?? []
+  })
+
   // The builtin definition of every technology a chip shows (it wins over a model's).
   for (const t of [...buildings.flatMap((b) => [...b.stack, ...b.floors.flatMap((f) => f.tech)]), ...edges.flatMap((e) => e.tech)]) {
     if (Object.hasOwn(BUILTIN_TECH, t)) glossary[t] = BUILTIN_TECH[t]
@@ -1326,6 +1337,7 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
     tours: buildTours(g, labels),
     layout,
     runtimeNames,
+    bottlenecks,
     layers: { plan: [] },
     labelTokens: labels.tokens,
     ...filesNotes(snap, root, files.length),

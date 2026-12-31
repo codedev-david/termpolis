@@ -1506,6 +1506,45 @@ describe('compileWorldStaged', () => {
     expect(out.doc).toEqual((await staged(moved)).doc)
   })
 
+  describe('possible bottlenecks', () => {
+    const LOOP = 'for (const id of ids) {\n  await db.query(id)\n}\n'
+    const loopsIn = (doc: WorldDoc): string[] => (doc.bottlenecks?.list ?? []).filter((b) => b.kind === 'loop-call').map((b) => b.evidence[0].ref)
+
+    it('a call made in a loop is found, with the part it is in; one only a test makes is not', async () => {
+      const { doc } = await staged({ ...FIXTURE, 'src/main/loop.ts': LOOP, 'src/main/loop.test.ts': LOOP, 'tests/helpers/fill.ts': LOOP })
+      expect(loopsIn(doc)).toEqual(['src/main/loop.ts:2'])
+      const [found] = (doc.bottlenecks as NonNullable<WorldDoc['bottlenecks']>).list
+      expect(doc.buildings.find((b) => b.id === found.parts[0])?.members).toContain('src/main/loop.ts')
+      expect(validateWorld(JSON.parse(JSON.stringify(doc)))).toMatchObject({ ok: true, doc: { bottlenecks: doc.bottlenecks } })
+    })
+
+    it('a world with none says it looked and found none', async () => {
+      expect((await staged(FIXTURE)).doc.bottlenecks).toEqual({ list: [], more: 0 })
+    })
+
+    it('a loop that comes or goes shows on the next compile and never regroups the map', async () => {
+      const before = { ...FIXTURE, 'src/main/loop.ts': '\n' }
+      const first = await staged(before)
+      const added = await staged({ ...before, 'src/main/loop.ts': LOOP }, { cache: first.cache, changed: ['src/main/loop.ts'] })
+      expect(loopsIn(added.doc)).toEqual(['src/main/loop.ts:2'])
+      expect(added.cache.structureHash).toBe(first.cache.structureHash)
+      expect(added.cache.grouping?.districts).toBe(first.cache.grouping?.districts)
+      const kept = await staged({ ...before, 'src/main/loop.ts': LOOP }, { cache: added.cache, changed: [] })
+      expect(loopsIn(kept.doc)).toEqual(['src/main/loop.ts:2'])
+      const gone = await staged(before, { cache: kept.cache, changed: ['src/main/loop.ts'] })
+      expect(loopsIn(gone.doc)).toEqual([])
+    })
+
+    it('a cache whose loops are torn is no cache', async () => {
+      const { cache } = await staged({ ...FIXTURE, 'src/main/loop.ts': LOOP })
+      expect(isStageCache(JSON.parse(JSON.stringify(cache)))).toBe(true)
+      for (const loops of ['x', [null], [{ kind: 'disk', call: 'a', line: 1, loopLine: 1 }], [{ kind: 'web', call: 'a', line: '1', loopLine: 1 }], [{ kind: 'web', call: 'a', line: 1, loopLine: 1, via: 'x' }]]) {
+        const torn = { ...cache, files: { ...cache.files, 'src/main/loop.ts': { ...cache.files['src/main/loop.ts'], loops } } }
+        expect(isStageCache(torn)).toBe(false)
+      }
+    })
+  })
+
   it('a cache from an older compiler version is no cache: every file is read and grouped afresh', async () => {
     const first = await staged(FIXTURE)
     expect(first.cache.version).toBe(STAGE_CACHE_VERSION)
