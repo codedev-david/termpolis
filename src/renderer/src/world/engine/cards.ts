@@ -2,7 +2,7 @@
 import type { Claim, Evidence, Tour, WorldDoc, WorldEdge } from '../../../../shared/world/types'
 import { NOT_IN_DESIGN } from '../../../../shared/world/reconcile'
 import { AI_NAME, BOTTLENECK_NOTE, BOTTLENECK_TITLE, BUILD_STATUS_TEXT as STATUS, bottlenecksOf, RUNS_IN_LABEL, CARD_HEADINGS, NO_WHY_YET, allBuildings, allEdges, direction, edgeFromCode, nodeName, notInDesign, evidenceText, serviceNames as serviceNamesOf, runsIn as runsInOf, sizeNote, type FloorsView } from '../../../../shared/world/cardFacts'
-import { CLOUD_STATE_TEXT, cloudLineText, cloudOf, cloudShown, measuredText, whenText, type CloudTiming } from '../../../../shared/world/cloud'
+import { CLOUD_STATE_TEXT, callText, cloudLineText, cloudOf, cloudShown, measuredText, requestsText, whenText, type CloudTiming } from '../../../../shared/world/cloud'
 import { edgeItems, edgeSummary } from '../../../../shared/world/edgeText'
 import { escapeHtml as esc } from './html'
 import { safeColor } from '../../../../shared/world/safeColor'
@@ -109,9 +109,9 @@ function cloud(doc: WorldDoc, id: string): string {
     + muted([s.kind, s.region].filter(Boolean).join(', '))
     + (s.deployedAt ? muted(deployed(s.deployedAt) + (s.deployFailed ? ' That deploy failed.' : '')) : s.deployFailed ? muted('The last deploy failed.') : ''))
   const apps = c.apps.map((a) => (c.apps.length > 1 ? `<p><b>${esc(a.name)}</b></p>` : '')
-    + `<p>${esc(measuredText({ count: a.requests, failed: a.failed, p95Ms: a.p95Ms }, 'requests'))}</p>`
+    + `<p>${esc(requestsText(a))}</p>`
     + list('Slowest work', a.operations, (o) => [o.name, timing(o)])
-    + list('Slowest calls to others', a.calls, (o) => [o.target, timing(o)])
+    + list('Slowest calls to others', a.calls, (o) => [o.target, callText(snap.cloud, o, 'times')])
     + list('Errors', a.errors, (e) => [e.type, `${e.count.toLocaleString('en-US')} ${e.count === 1 ? 'time' : 'times'}${e.last ? `, last ${whenText(e.last, now)}` : ''}`]))
   return section(CARD_HEADINGS.cloud, services.join('') + apps.join('') + muted(`${c.apps.length > 0 ? 'The last 24 hours, as' : 'As'} of ${whenText(snap.at, now)}.`))
 }

@@ -2103,11 +2103,11 @@ describe('WorldView card actions', () => {
 
   describe('the cloud layer', () => {
     const db = 'cloud:/x/shop-db'
-    const snap = (name = 'shop-db', at = 5): CloudSnapshot => ({ at, services: [{ id: `/x/${name}`, name, kind: 'SQL database', region: 'eastus', state: 'down' }], apps: [], problems: [] })
-    const info = (over: Partial<CloudInfo> = {}): CloudInfo => ({ on: true, commands: [], place: { subscription: 's1', groups: ['shop'] }, snapshot: snap(), busy: false, ...over })
+    const snap = (name = 'shop-db', at = 5): CloudSnapshot => ({ cloud: 'azure', at, services: [{ id: `/x/${name}`, name, kind: 'SQL database', region: 'eastus', state: 'down' }], apps: [], problems: [] })
+    const info = (over: Partial<CloudInfo> = {}): CloudInfo => ({ clouds: [{ id: 'azure', on: true, commands: [] }, { id: 'aws', on: false, commands: [] }], place: { cloud: 'azure', account: 's1', groups: ['shop'] }, snapshot: snap(), busy: null, ...over })
     const cloudApi = (over: Record<string, unknown> = {}) => ({
       worldCloudInfo: vi.fn(async () => ok(info())),
-      worldCloudOn: vi.fn(async (on: boolean) => ok(on)),
+      worldCloudOn: vi.fn(async (_cloud: string, on: boolean) => ok(on)),
       worldCloudRefresh: vi.fn(async () => ok(snap('shop-queue', 9))),
       worldCloudCancel: vi.fn(async () => ok(true)),
       ...over,
@@ -2131,7 +2131,7 @@ describe('WorldView card actions', () => {
     })
 
     it('a world with nothing read is drawn once, as it always was', async () => {
-      bridge(cloudApi({ worldCloudInfo: vi.fn(async () => ok(info({ on: false, snapshot: null }))) }))
+      bridge(cloudApi({ worldCloudInfo: vi.fn(async () => ok(info({ clouds: [], snapshot: null }))) }))
       await mount()
       expect(viewer().load).toHaveBeenCalledTimes(1)
     })

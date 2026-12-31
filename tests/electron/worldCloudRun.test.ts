@@ -1,6 +1,7 @@
 // Finding and running `az` for the cloud layer: never a shell, never a program in the project, only listed commands.
 import { describe, it, expect, vi } from 'vitest'
-import { createAzRunner, findAz, CloudError, type AzRunDeps } from '../../src/main/world/cloud/azRun'
+import { createAzRunner, findAz } from '../../src/main/world/cloud/azRun'
+import { CloudError, type CloudRunDeps } from '../../src/main/world/cloud/cloudRun'
 import { azAccounts, azGroups } from '../../src/main/world/cloud/azCommands'
 
 const has = (...files: string[]) => async (f: string): Promise<void> => { if (!files.includes(f)) throw new Error('ENOENT') }
@@ -23,11 +24,11 @@ describe('findAz', () => {
   })
 })
 
-const deps = (over: Partial<AzRunDeps> = {}): AzRunDeps => ({
+const deps = (over: Partial<CloudRunDeps> = {}): CloudRunDeps => ({
   find: async () => ({ bin: '/usr/bin/az', args: [] }), cwd: () => '/data',
   exec: vi.fn(async () => ({ stdout: '{"ok":1}', stderr: '' })), ...over,
 })
-const failing = (stderr: string, error: object = { message: 'Command failed', code: 1 }): Partial<AzRunDeps> => ({ exec: async () => ({ stdout: '', stderr, error: error as never }) })
+const failing = (stderr: string, error: object = { message: 'Command failed', code: 1 }): Partial<CloudRunDeps> => ({ exec: async () => ({ stdout: '', stderr, error: error as never }) })
 const kindOf = (p: Promise<unknown>): Promise<string> => p.then(() => 'ok', (e: unknown) => (e instanceof CloudError ? e.kind : `not a CloudError: ${String(e)}`))
 
 describe('createAzRunner', () => {
@@ -92,7 +93,7 @@ describe('createAzRunner', () => {
     ['too-much', failing('', { message: 'stdout maxBuffer length exceeded', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })],
     ['failed', failing('ERROR: something else')],
     ['bad-output', { exec: async () => ({ stdout: 'not json', stderr: '' }) }],
-  ] as [string, Partial<AzRunDeps>][])('says %s', async (kind, over) => {
+  ] as [string, Partial<CloudRunDeps>][])('says %s', async (kind, over) => {
     expect(await kindOf(createAzRunner(deps(over)).run(azGroups('00000000-1111-2222-3333-444444444444')))).toBe(kind)
   })
 

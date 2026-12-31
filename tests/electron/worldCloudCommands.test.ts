@@ -93,20 +93,25 @@ describe('the closed list of cloud commands', () => {
 })
 
 describe('no other way to the cloud', () => {
-  it('only azRun.ts names the program', () => {
+  it('only azRun.ts and awsRun.ts name the programs', () => {
     const src = join(__dirname, '..', '..', 'src')
     const files = (dir: string): string[] => readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? files(p) : /\.(ts|tsx|cjs|mjs|js)$/.test(n) ? [p] : [] })
     const named: string[] = []
+    // 'aws' is also what the app calls that cloud: these name the cloud, never a program.
+    const CLOUD_NAMED = ['shared/world/cloud.ts', 'main/index.ts', 'main/world/cloud/cloudIpc.ts', 'main/world/cloud/awsRead.ts', 'renderer/src/components/World/CloudPanel.tsx', 'renderer/src/components/World/useWorldCloud.ts']
     for (const f of files(src)) {
       const text = readFileSync(f, 'utf8')
-      if (!/\baz(\.cmd|\.exe)?\b|azure\.cli/.test(text)) continue
+      if (!/\b(az|aws)\b|azure\.cli/i.test(text)) continue
       const sf = ts.createSourceFile(f, text, ts.ScriptTarget.Latest, true)
       const visit = (n: ts.Node): void => {
-        if (ts.isStringLiteralLike(n) && /^(az(\.cmd|\.exe|\.bat)?|azure\.cli)$/i.test(n.text)) named.push(relative(src, f).split(sep).join('/'))
+        if (ts.isStringLiteralLike(n) && /^((az|aws)(\.cmd|\.exe|\.bat)?|azure\.cli)$/i.test(n.text)) {
+          const at = relative(src, f).split(sep).join('/')
+          if (n.text.toLowerCase() !== 'aws' || !CLOUD_NAMED.includes(at)) named.push(at)
+        }
         ts.forEachChild(n, visit)
       }
       visit(sf)
     }
-    expect([...new Set(named)].filter((f) => !['main/world/cloud/azRun.ts', 'main/world/cloud/azCommands.ts'].includes(f))).toEqual([])
+    expect([...new Set(named)].filter((f) => !/^main\/world\/cloud\/(az|aws)(Run|Commands)\.ts$/.test(f))).toEqual([])
   }, 30_000)
 })

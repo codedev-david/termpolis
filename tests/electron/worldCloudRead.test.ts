@@ -1,8 +1,8 @@
 // The cloud layer's reader: what the listed commands print becomes one CloudSnapshot. The outputs here have the shapes
 // Microsoft documents for each command after its --query; no live cloud is asked.
 import { describe, it, expect } from 'vitest'
-import { readCloud, readChoices } from '../../src/main/world/cloud/azRead'
-import { CloudError } from '../../src/main/world/cloud/azRun'
+import { azureCloud } from '../../src/main/world/cloud/azRead'
+import { CloudError } from '../../src/main/world/cloud/cloudRun'
 import type { AzCommand, AzCommandId } from '../../src/main/world/cloud/azCommands'
 
 const SUB = '00000000-1111-2222-3333-444444444444'
@@ -40,11 +40,11 @@ const runner = (answers: Answers): { run: (c: AzCommand) => Promise<unknown>; ra
 }
 const read = (over: Answers = {}, groups = ['shop-rg']) => {
   const r = runner({ ...GOOD, ...over })
-  return { r, got: readCloud(r, { subscription: SUB, groups }, () => 1000) }
+  return { r, got: azureCloud(r).read({ cloud: 'azure', account: SUB, groups }, () => 1000) }
 }
 const by = <T extends { name: string }>(list: T[], name: string): T => list.find((s) => s.name === name)!
 
-describe('readCloud', () => {
+describe('reading Azure', () => {
   it('lists the services with their state, last deploy and plain kind, leaving out plumbing', async () => {
     const snap = await read().got
     expect(snap.at).toBe(1000)
@@ -151,15 +151,17 @@ describe('readCloud', () => {
   })
 })
 
-describe('readChoices', () => {
+describe('choosing in Azure', () => {
+  const NONE = { regions: [], region: '', problems: [] }
+
   it('lists enabled subscriptions, the default first, then the groups of the chosen one', async () => {
     const r = runner({ accounts: [{ id: SUB, name: 'B', isDefault: false, state: 'Enabled' }, { id: AI, name: 'C', isDefault: true, state: 'Enabled' }, { id: 'x', name: 'Old', isDefault: false, state: 'Disabled' }], groups: [{ name: 'z-rg', location: 'eastus' }, { name: 'a-rg', location: 'eastus' }] })
-    expect(await readChoices(r)).toEqual({ subscriptions: [{ id: AI, name: 'C' }, { id: SUB, name: 'B' }], groups: [] })
-    expect(await readChoices(r, SUB)).toEqual({ subscriptions: [{ id: AI, name: 'C' }, { id: SUB, name: 'B' }], groups: ['a-rg', 'z-rg'] })
+    expect(await azureCloud(r).choices()).toEqual({ ...NONE, accounts: [{ id: AI, name: 'C' }, { id: SUB, name: 'B' }], groups: [] })
+    expect(await azureCloud(r).choices(SUB)).toEqual({ ...NONE, accounts: [{ id: AI, name: 'C' }, { id: SUB, name: 'B' }], groups: ['a-rg', 'z-rg'] })
   })
 
   it('lists subscriptions by name when none is the default', async () => {
     const one = (id: string, name: string) => ({ id, name, isDefault: false, state: 'Enabled' })
-    expect((await readChoices(runner({ accounts: [one('2', 'B'), one('1', 'A'), one('3', 'C')] }))).subscriptions.map((s) => s.name)).toEqual(['A', 'B', 'C'])
+    expect((await azureCloud(runner({ accounts: [one('2', 'B'), one('1', 'A'), one('3', 'C')] })).choices()).accounts.map((s) => s.name)).toEqual(['A', 'B', 'C'])
   })
 })

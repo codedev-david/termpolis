@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { access, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,7 +7,7 @@ import { createWorldStore } from '../src/main/world/worldStore'
 import { emptyDesignDoc } from '../src/shared/world/designPatch'
 import { validateWorld } from '../src/shared/world/validate'
 import { e2eShimEnv, ensureE2eBuild, quitApp } from './helpers/launch'
-import { AZ_GROUP, AZ_SUBSCRIPTION, installStandInAz } from './helpers/standInAz'
+import { AWS_PROFILE, AWS_REGION, AWS_STACK, AZ_GROUP, AZ_SUBSCRIPTION, installStandInAws, installStandInAz, type StandIn } from './helpers/standInCloud'
 import { expectPaneOpens, launchWorldApp, removeDirs, waitArrived } from './helpers/world'
 import { toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
@@ -84,10 +84,12 @@ test('a query inside a loop is listed under Bottlenecks, and choosing it opens i
   }
 })
 
-test('the cloud is read only after it is turned on and asked for, with the listed commands alone, and is gone when it is turned off', async () => {
-  const cli = await mkdtemp(join(tmpdir(), 'termpolis-world-az-'))
-  const az = installStandInAz(cli)
-  const { app, page, userDataDir } = await launchWorldApp({ env: az.env(e2eShimEnv('world-cloud')) })
+/** A project the cloud answers name, open on the map, with a stand-in for each cloud's CLI. */
+async function withCloudWorld(body: (page: Page, clis: { az: StandIn; aws: StandIn }) => Promise<void>): Promise<void> {
+  const cli = await mkdtemp(join(tmpdir(), 'termpolis-world-cli-'))
+  const az = installStandInAz(join(cli, 'az'))
+  const aws = installStandInAws(join(cli, 'aws'))
+  const { app, page, userDataDir } = await launchWorldApp({ env: aws.env(az.env(e2eShimEnv('world-cloud'))) })
   const root = await mkdtemp(join(tmpdir(), 'termpolis-world-cloud-'))
   try {
     await mkdir(join(root, 'api'))
@@ -102,27 +104,45 @@ test('the cloud is read only after it is turned on and asked for, with the liste
       const result = await window.termpolis.worldGet(folder)
       return result.success && result.data && !result.data.provisional ? Object.values(result.data.runtimeNames).flat() : null
     }, root), { timeout: 60_000 }).toEqual(['shop-api'])
+    await body(page, { az, aws })
+  } finally {
+    await quitApp(app)
+    removeDirs([root, userDataDir, cli])
+  }
+}
 
+for (const { cloud, account, group, commands, ran: verbs, card: said } of [
+  { cloud: 'azure', account: AZ_SUBSCRIPTION.id, group: AZ_GROUP, commands: 8, ran: ['account list', 'group list', 'resource list', 'rest --method'], card: 'GET /orders' },
+  { cloud: 'aws', account: AWS_PROFILE, group: `${AWS_STACK} (stack)`, commands: 12, ran: [
+    'cloudformation list-stack-resources', 'cloudformation list-stacks', 'cloudwatch describe-alarms', 'cloudwatch get-metric-data', 'configure get', 'configure list-profiles',
+    'ecs describe-services', 'rds describe-db-instances', 'resource-groups list-groups', 'xray get-service-graph',
+  ], card: 'shop-db' },
+] as const) {
+  test(`${cloud} is read only after it is turned on and asked for, with the listed commands alone, and is gone when it is turned off`, () => withCloudWorld(async (page, { az, aws }) => {
+    const [cli, other] = cloud === 'azure' ? [az, aws] : [aws, az]
     const menu = page.getByTestId('world-cloud-menu')
     const open = async () => {
       await (await toolbarControl(page, 'world-cloud')).click()
       await expect(menu).toBeVisible()
     }
     await open()
-    await expect(menu.getByTestId('world-cloud-commands').locator('li')).toHaveCount(8)
+    await menu.getByTestId(`world-cloud-tab-${cloud}`).click()
+    await expect(menu.getByTestId('world-cloud-commands').locator('li')).toHaveCount(commands)
     await menu.getByTestId('world-cloud-on').click()
     await expect(menu.getByTestId('world-cloud-choose')).toBeVisible()
-    expect(az.ran(), 'nothing ran before it was asked for').toEqual([])
+    expect(cli.ran(), 'nothing ran before it was asked for').toEqual([])
 
     await menu.getByTestId('world-cloud-choose').click()
-    await menu.getByTestId('world-cloud-subscription').selectOption(AZ_SUBSCRIPTION.id, { timeout: 60_000 })
-    await menu.getByLabel(AZ_GROUP).check({ timeout: 60_000 })
+    await menu.getByTestId('world-cloud-account').selectOption(account, { timeout: 60_000 })
+    await menu.getByLabel(group).check({ timeout: 60_000 })
+    if (cloud === 'aws') await expect(menu.getByTestId('world-cloud-region')).toHaveValue(AWS_REGION)
     await menu.getByTestId('world-cloud-read').click()
     await expect(menu).toContainText('As of', { timeout: 60_000 })
+    await expect(menu.getByRole('alert')).toHaveCount(0)
     const rows = menu.getByTestId('world-cloud-go')
     await expect(rows.first()).toContainText('shop-db')
     await expect(rows.first()).toContainText('Down')
-    // It is running, but the stand-in says its last deploy failed (status 3).
+    // It is running, but the stand-in says its last deploy failed.
     await expect(rows.filter({ hasText: 'shop-api' })).toContainText('Failing')
     await expect(rows.filter({ hasText: 'shop-api' })).toContainText('The last deploy failed.')
     await expect(menu.getByTestId('world-cloud-unmatched')).toContainText('shop-db')
@@ -131,11 +151,10 @@ test('the cloud is read only after it is turned on and asked for, with the liste
     await rows.filter({ hasText: 'shop-api' }).click()
     await expect(menu).toHaveCount(0)
     await expect(card).toContainText('In the cloud')
-    await expect(card).toContainText('GET /orders')
+    await expect(card).toContainText(said)
 
-    const ran = az.ran()
-    const verbs = new Set(ran.map(({ args }) => args.slice(0, args.findIndex((a) => a.startsWith('-'))).join(' ')))
-    expect([...verbs].sort()).toEqual(['account list', 'group list', 'resource list', 'rest'])
+    const ran = cli.ran()
+    expect([...new Set(ran.map(({ args }) => args.slice(0, 2).join(' ')))].sort()).toEqual([...verbs])
     for (const { args, cwd } of ran) {
       if (args[0] === 'rest') expect(args.slice(0, 3)).toEqual(['rest', '--method', 'get'])
       expect(cwd, 'never in the project').not.toContain('termpolis-world-cloud-')
@@ -145,12 +164,10 @@ test('the cloud is read only after it is turned on and asked for, with the liste
     await menu.getByTestId('world-cloud-off').click()
     await expect(menu.getByTestId('world-cloud-on')).toBeVisible()
     await expect(card).not.toContainText('In the cloud')
-    expect(az.ran(), 'turning it off runs nothing').toHaveLength(ran.length)
-  } finally {
-    await quitApp(app)
-    removeDirs([root, userDataDir, cli])
-  }
-})
+    expect(cli.ran(), 'turning it off runs nothing').toHaveLength(ran.length)
+    expect(other.ran(), 'the other cloud was never asked').toEqual([])
+  }))
+}
 
 test('an empty design opens in the scene with a hint', async () => {
   const { app, page, userDataDir } = await launchWorldApp()

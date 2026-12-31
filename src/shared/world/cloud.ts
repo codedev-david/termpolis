@@ -3,6 +3,21 @@
 
 import type { WorldDoc, WorldEdge } from './types'
 
+export type CloudId = 'azure' | 'aws'
+export const CLOUD_IDS: readonly CloudId[] = ['azure', 'aws']
+export const CLOUD_NAMES: Record<CloudId, string> = { azure: 'Azure', aws: 'AWS' }
+/** What measured or told it, as its evidence names it. */
+export const CLOUD_SOURCES: Record<CloudId, { requests: string; calls: string; deploys: string }> = {
+  azure: { requests: 'Application Insights', calls: 'Application Insights', deploys: 'Azure' },
+  aws: { requests: 'Amazon CloudWatch', calls: 'AWS X-Ray', deploys: 'AWS' },
+}
+export const isCloudId = (v: unknown): v is CloudId => CLOUD_IDS.includes(v as CloudId)
+/** Where a world's cloud is read: an Azure subscription and its resource groups, or an AWS profile, a region, and its
+ *  stacks ("stack/x") and resource groups ("group/x"). */
+export interface CloudPlace { cloud: CloudId; account: string; region?: string; groups: string[] }
+/** A group's name as people read it. An Azure name never holds a slash. */
+export const groupText = (id: string): string => id.replace(/^stack\/(.*)$/, '$1 (stack)').replace(/^group\/(.*)$/, '$1 (resource group)')
+
 export type CloudState = 'up' | 'degraded' | 'down' | 'stopped' | 'unknown'
 export interface CloudService {
   /** The cloud's own id, lower case. */
@@ -11,25 +26,27 @@ export interface CloudService {
   deployedAt?: number; deployFailed?: true
 }
 export interface CloudTiming { count: number; failed: number; p95Ms: number }
-/** One app as Application Insights measured it over the last 24 hours. Names, counts and times only. */
+/** One app as its cloud measured it over the last 24 hours. Names, counts and times only. `unmeasured`: its own requests
+ *  were not, so its zeros mean "not known". */
 export interface CloudApp {
-  name: string; requests: number; failed: number; p95Ms: number
+  name: string; requests: number; failed: number; p95Ms: number; unmeasured?: true
   operations: (CloudTiming & { name: string })[]
   calls: (CloudTiming & { target: string; kind: string })[]
   errors: { type: string; count: number; last?: number }[]
 }
 /** A part of the answer that is missing or cut short, and why ('more': there was more than is read). */
 export interface CloudProblem { part: string; kind: string }
-export interface CloudSnapshot { at: number; services: CloudService[]; apps: CloudApp[]; problems: CloudProblem[] }
-export interface CloudChoices { subscriptions: { id: string; name: string }[]; groups: string[] }
-/** What the window shows of the cloud layer for one world: whether it is on, the commands it may run, and what it last read. */
+export interface CloudSnapshot { cloud: CloudId; at: number; services: CloudService[]; apps: CloudApp[]; problems: CloudProblem[] }
+/** `regions` is empty for a cloud whose groups are not chosen by region; `region` is the one `groups` were listed in. */
+export interface CloudChoices { accounts: { id: string; name: string }[]; regions: string[]; region: string; groups: string[]; problems: CloudProblem[] }
+/** What the window shows of the cloud layer for one world: each cloud, whether it is on and the commands it may run, and
+ *  what was last read. */
 export interface CloudInfo {
-  on: boolean
-  commands: { command: string; why: string }[]
-  place: { subscription: string; groups: string[] } | null
+  clouds: { id: CloudId; on: boolean; commands: { command: string; why: string }[] }[]
+  place: CloudPlace | null
   snapshot: CloudSnapshot | null
-  /** A refresh is running for this world. */
-  busy: boolean
+  /** The cloud a refresh is reading for this world now, or null. */
+  busy: CloudId | null
 }
 export const MAX_CLOUD_GROUPS = 5
 
@@ -76,10 +93,10 @@ const perMinute = (count: number): number => Math.round((count / MINUTES) * 100)
 const rateText = (rate: number): string => (rate >= 1 ? `${Math.round(rate)} a minute` : `${Math.max(1, Math.round(rate * 60))} an hour`)
 const many = (n: number): string => n.toLocaleString('en-US')
 
-/** The snapshot each drawn world was made with. Beside the world and never in it, so nothing that stores or exports a world
- *  can carry it. */
-const shownWith = new WeakMap<WorldDoc, CloudSnapshot>()
-export const cloudShown = (doc: WorldDoc): CloudSnapshot | null => shownWith.get(doc) ?? null
+/** The snapshot each drawn world was made with, and what it measured on the lines the code already showed. Beside the world
+ *  and never in it, so nothing that stores or exports a world can carry it. */
+const shownWith = new WeakMap<WorldDoc, { snap: CloudSnapshot; lines: Map<string, string> }>()
+export const cloudShown = (doc: WorldDoc): CloudSnapshot | null => shownWith.get(doc)?.snap ?? null
 
 /** The world with the snapshot drawn over it: how busy and how slow its parts are, the services around them, and lines for
  *  the calls that were measured. The world passed in is never changed, and is returned as it is when nothing was read. */
@@ -90,7 +107,8 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
   const partOfName = partsByName(doc)
   const free = new Set(match.unmatched.services)
   const serviceByName = new Map(snap.services.filter((s) => free.has(s.id)).map((s) => [s.name.toLowerCase(), s]))
-  const live: Record<string, { rate: number; latencyMs: number }> = {}
+  const live: Record<string, { rate?: number; latencyMs: number }> = {}
+  const lines = new Map<string, string>()
 
   // What each part calls, added up per target: another part, or a service of the snapshot. A target is a host name, whose
   // first label is the service's own name. One that is neither (a payment provider, say) is not drawn.
@@ -99,7 +117,7 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
   for (const a of snap.apps) {
     const from = partOfApp.get(a.name)
     if (from === undefined) continue
-    live[from] = { rate: perMinute(a.requests) + (live[from]?.rate ?? 0), latencyMs: Math.max(a.p95Ms, live[from]?.latencyMs ?? 0) }
+    if (!a.unmeasured) live[from] = { rate: perMinute(a.requests) + (live[from]?.rate ?? 0), latencyMs: Math.max(a.p95Ms, live[from]?.latencyMs ?? 0) }
     for (const c of a.calls) {
       const host = c.target.toLowerCase().replace(/:\d+$/, ''), first = host.split('.')[0]!
       const service = serviceByName.get(host) ?? serviceByName.get(first)
@@ -126,11 +144,12 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
     const known = doc.edges.find((e) => (e.from === c.from && e.to === c.to) || (e.twoWay && e.from === c.to && e.to === c.from))
     const id = known?.id ?? `${ORB_PREFIX}${c.from}>${c.to}`
     const rate = perMinute(c.count)
-    live[id] = { rate, latencyMs: c.p95Ms }
-    if (known) continue
+    // X-Ray traces a sample of the calls: how many it saw says nothing of how often they are made.
+    live[id] = snap.cloud === 'aws' ? { latencyMs: c.p95Ms } : { rate, latencyMs: c.p95Ms }
+    if (known) { lines.set(id, callText(snap.cloud, c)); continue }
     edges.push({
-      id, from: c.from, to: c.to, cargo: 'cloud', label: 'calls', tech: [], why: [], rate: rateText(rate), twoWay: false, claims: [],
-      how: [{ text: `Called ${many(c.count)} times in the last 24 hours, ${many(c.failed)} of them failed. 95 % took ${many(c.p95Ms)} ms or less.`, state: 'verified', evidence: [...c.apps].map((a) => ({ kind: 'metric' as const, ref: `Application Insights: ${a}` })) }],
+      id, from: c.from, to: c.to, cargo: 'cloud', label: 'calls', tech: [], why: [], rate: snap.cloud === 'aws' ? `${many(c.count)} traced` : rateText(rate), twoWay: false, claims: [],
+      how: [{ text: snap.cloud === 'aws' ? callText('aws', c) : `Called ${many(c.count)} times in the last 24 hours, ${many(c.failed)} of them failed. 95 % took ${many(c.p95Ms)} ms or less.`, state: 'verified', evidence: [...c.apps].map((a) => ({ kind: 'metric' as const, ref: `${CLOUD_SOURCES[snap.cloud].calls}: ${a}` })) }],
     })
   }
 
@@ -149,7 +168,7 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
     out.externals = [...doc.externals, ...orbs.map((o) => ({ ...o, kind: 'service' as const, fog: false }))]
     out.layout = { ...doc.layout, positions: { ...doc.layout.positions, ...Object.fromEntries(orbs.map((o, i) => [o.id, at(i)])) } }
   }
-  shownWith.set(out, snap)
+  shownWith.set(out, { snap, lines })
   return out
 }
 
@@ -188,13 +207,21 @@ export function measuredText(m: { count: number; failed: number; p95Ms: number }
   return `${rateText(perMinute(m.count)).replace(' ', ` ${what} `)}${failed}. 95 % took ${many(m.p95Ms)} ms or less.`
 }
 
+/** An app's own requests. */
+export const requestsText = (a: Pick<CloudApp, 'requests' | 'failed' | 'p95Ms' | 'unmeasured'>): string =>
+  a.unmeasured ? 'Its requests were not measured.' : measuredText({ count: a.requests, failed: a.failed, p95Ms: a.p95Ms }, 'requests')
+
+/** Calls from one to another. Of AWS only those X-Ray traced are known, a sample: never made into a rate or a share. */
+export const callText = (cloud: CloudId, c: CloudTiming, what = 'calls'): string => (cloud === 'azure' ? measuredText(c, what)
+  : `${many(c.count)} ${c.count === 1 ? 'call' : 'calls'} traced in the last 24 hours${c.failed > 0 ? `, ${many(c.failed)} of them failed` : ''}. 95 % of those took ${many(c.p95Ms)} ms or less.`)
+
 /** From here on a part counts as failing, and as slow. */
 const FAILING_SHARE = 0.05
 const SLOW_MS = 1000
 
 export type CloudStatus = 'down' | 'failing' | 'slow' | 'up' | 'stopped' | 'unknown'
 export const CLOUD_STATUS_TEXT: Record<CloudStatus, string> = { down: 'Down', failing: 'Failing', slow: 'Slow', up: 'Up', stopped: 'Stopped', unknown: 'Not known' }
-/** One line of the list. `names`: what Azure calls it, where that is not `name`. `open`: the part or service whose card it
+/** One line of the list. `names`: what the cloud calls it, where that is not `name`. `open`: the part or service whose card it
  *  opens, null when it is not on the map. */
 export interface CloudRow { key: string; name: string; names: string[]; status: CloudStatus; text: string; open: string | null; matched: boolean }
 
@@ -212,7 +239,10 @@ export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
       : sum.p95Ms >= SLOW_MS ? 'slow'
       : is('up') || sum.count > 0 ? 'up'
       : is('stopped') ? 'stopped' : 'unknown'
-    const about = apps.length > 0 ? measuredText(sum, 'requests') : services.map((s) => [s.kind, s.region].filter(Boolean).join(', ')).join('; ')
+    const kinds = services.map((s) => [s.kind, s.region].filter(Boolean).join(', ')).join('; ')
+    const about = apps.length === 0 ? kinds
+      : apps.every((a) => a.unmeasured) ? `${kinds ? `${kinds}. ` : ''}${requestsText({ requests: 0, failed: 0, p95Ms: 0, unmeasured: true })}`
+      : measuredText(sum, 'requests')
     // An app and the service it runs in mostly share a name, in whatever case.
     const seen = new Set([name.toLowerCase()])
     const names = [...services, ...apps].map((x) => x.name).filter((n) => !seen.has(n.toLowerCase()) && seen.add(n.toLowerCase()))
@@ -231,7 +261,5 @@ export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
 
 /** What was measured on a line the code already showed; null for any other (a measured line says it in its own claim). */
 export function cloudLineText(doc: WorldDoc, id: string): string | null {
-  if (!cloudShown(doc) || id.startsWith(ORB_PREFIX)) return null
-  const m = (doc.layers.live as Record<string, { rate: number; latencyMs: number }> | undefined)?.[id]
-  return m ? measuredText({ count: m.rate * MINUTES, failed: 0, p95Ms: m.latencyMs }, 'calls') : null
+  return shownWith.get(doc)?.lines.get(id) ?? null
 }

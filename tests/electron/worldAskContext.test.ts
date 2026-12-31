@@ -340,7 +340,7 @@ describe('possible bottlenecks', () => {
 describe('what the cloud measured', () => {
   const service = (name: string, over: Partial<CloudService> = {}): CloudService => ({ id: `/s/${name}`, name, kind: 'App Service', region: 'eastus', state: 'up', ...over })
   const app = (name: string, over: Partial<CloudApp> = {}): CloudApp => ({ name, requests: 14_400, failed: 0, p95Ms: 200, operations: [], calls: [], errors: [], ...over })
-  const snap = (over: Partial<CloudSnapshot> = {}): CloudSnapshot => ({ at: new Date(2026, 11, 30, 14, 5).getTime(), services: [], apps: [], problems: [], ...over })
+  const snap = (over: Partial<CloudSnapshot> = {}): CloudSnapshot => ({ cloud: 'azure', at: new Date(2026, 11, 30, 14, 5).getTime(), services: [], apps: [], problems: [], ...over })
   const named = (n: number): WorldDoc => doc(n, { runtimeNames: Object.fromEntries(Array.from({ length: n }, (_, i) => [`b${i + 1}`, [`app${i + 1}`]])) })
   const cloudLines = (prompt: string): string[] => { const l = prompt.split('\n'); const at = l.findIndex((x) => x.startsWith('CLOUD (')); return at < 0 ? [] : l.slice(at + 1, l.indexOf('', at)) }
 
@@ -364,6 +364,23 @@ describe('what the cloud measured', () => {
     expect(text).toContain('app1 last deployed 29 Dec 2026, 09:30')
     expect(Object.values(labels)).toEqual(expect.arrayContaining([{ kind: 'metric', ref: 'Application Insights: app1' }, { kind: 'deploy', ref: 'Azure: app1' }]))
     for (const l of text.match(/E\d+/g)!) expect(labels[l]).toBeDefined()
+  })
+
+  it('names AWS and what measured it there, and claims no measured requests where there were none', () => {
+    const calls = [{ target: 'shop-db', kind: 'SQL', count: 70, failed: 0, p95Ms: 1500 }]
+    const cloud = snap({
+      cloud: 'aws', services: [service('app1', { deployedAt: new Date(2026, 11, 29, 9, 30).getTime() })],
+      apps: [app('app1', { calls }), app('app2', { requests: 0, p95Ms: 0, unmeasured: true, calls })]
+    })
+    const { prompt, labels } = buildAskPrompt(base(named(2), { cloud }))
+    expect(prompt).toContain('CLOUD (read from AWS 30 Dec 2026, 14:05; the last 24 hours)')
+    expect(prompt).not.toMatch(/Azure|Application Insights/)
+    const text = cloudLines(prompt).join('\n')
+    expect(text).toMatch(/b1: .* 10 requests a minute.* \[E\d+\]/)
+    expect(text).toMatch(/b2: .*Its requests were not measured\.$/m)
+    expect(text).toMatch(/calls traced: shop-db 1,500 ms \(70 times\) \[E\d+\]/)
+    const refs = Object.values(labels).filter((e) => e.kind === 'metric' || e.kind === 'deploy').map((e) => e.ref)
+    expect(refs.sort()).toEqual(['AWS X-Ray: app1', 'AWS X-Ray: app2', 'AWS: app1', 'Amazon CloudWatch: app1'])
   })
 
   it('there is no section when nothing was read', () => {

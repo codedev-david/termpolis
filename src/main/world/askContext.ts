@@ -6,7 +6,7 @@
 import { ANSWER_PROTOCOL } from '../../shared/world/answerProtocol'
 import { MAX_QUESTION_CHARS } from '../../shared/world/askLimits'
 import { BOTTLENECK_NOTE, BOTTLENECK_TITLE } from '../../shared/world/cardFacts'
-import { CLOUD_STATUS_TEXT, cloudOf, cloudRows, whenText, type CloudRow, type CloudSnapshot } from '../../shared/world/cloud'
+import { CLOUD_NAMES, CLOUD_SOURCES, CLOUD_STATUS_TEXT, cloudOf, cloudRows, whenText, type CloudApp, type CloudRow, type CloudSnapshot } from '../../shared/world/cloud'
 import { estimateTokens } from '../../shared/world/tokens'
 import type { Bottleneck, Building, Claim, Evidence, Proposal, WorldDoc, WorldEdge, WorldReadResult } from '../../shared/world/types'
 
@@ -162,8 +162,10 @@ const fullTime = (at: number): string => whenText(at, 0)
 function cloudLines(r: CloudRow, { doc, cloud }: AskInput, lab: Labeller): string[] {
   const about = cloudOf(doc, cloud as CloudSnapshot, r.key)
   const apps = about?.apps ?? []
-  const measured = r.key.startsWith('app:') ? [r.name] : apps.map((a) => a.name)
-  const ev = measured.map((a) => ` [${lab.label({ kind: 'metric', ref: `Application Insights: ${cloudName(a)}` })}]`).join('')
+  const from = CLOUD_SOURCES[(cloud as CloudSnapshot).cloud]
+  const measured = r.key.startsWith('app:') ? (cloud as CloudSnapshot).apps.filter((a) => a.name === r.name) : apps
+  const metric = (source: string, a: CloudApp): string => ` [${lab.label({ kind: 'metric', ref: `${source}: ${cloudName(a.name)}` })}]`
+  const ev = measured.filter((a) => !a.unmeasured).map((a) => metric(from.requests, a)).join('')
   const timed = (name: string, m: { count: number; failed: number; p95Ms: number }): string =>
     `${cloudName(name)} ${m.p95Ms.toLocaleString('en-US')} ms (${m.count.toLocaleString('en-US')} times${m.failed > 0 ? `, ${m.failed.toLocaleString('en-US')} failed` : ''})`
   const detail = (tag: string, list: string[]): string[] => (list.length === 0 ? [] : [`  ${tag}: ${list.slice(0, MAX_CLOUD_DETAIL).join('; ')}`])
@@ -171,10 +173,11 @@ function cloudLines(r: CloudRow, { doc, cloud }: AskInput, lab: Labeller): strin
     `${r.matched ? `${r.key}: ` : ''}${cloudName(r.name)}: ${CLOUD_STATUS_TEXT[r.status]}. ${clip(r.text.replace(/\s+/g, ' '), 300)}${ev}`,
     ...apps.flatMap((a) => [
       ...detail('slowest', a.operations.map((o) => timed(o.name, o))),
-      ...detail('calls', a.calls.map((c) => timed(c.target, c))),
+      // A sample, where another tool saw them than the one that counted the requests.
+      ...(from.calls === from.requests ? detail('calls', a.calls.map((c) => timed(c.target, c))) : detail('calls traced', a.calls.map((c) => timed(c.target, c))).map((l) => l + metric(from.calls, a))),
       ...detail('errors', a.errors.map((e) => `${cloudName(e.type)} ${e.count.toLocaleString('en-US')} times`))
     ]),
-    ...(about?.services ?? []).flatMap((s) => (s.deployedAt === undefined ? [] : [`  ${cloudName(s.name)} last deployed ${fullTime(s.deployedAt)}${s.deployFailed ? ', which failed' : ''} [${lab.label({ kind: 'deploy', ref: `Azure: ${cloudName(s.name)}` })}]`]))
+    ...(about?.services ?? []).flatMap((s) => (s.deployedAt === undefined ? [] : [`  ${cloudName(s.name)} last deployed ${fullTime(s.deployedAt)}${s.deployFailed ? ', which failed' : ''} [${lab.label({ kind: 'deploy', ref: `${from.deploys}: ${cloudName(s.name)}` })}]`]))
   ]
 }
 
@@ -191,7 +194,7 @@ function render(input: AskInput, detailed: Detailed[], nameOnly: string[], distr
   if (districts !== 'none') lines.push('DISTRICTS', ...input.doc.districts.map((d) => (districts === 'ids' ? d.id : `${d.id}: ${d.name}`)))
   if (detailed.length > 0) lines.push('', 'DETAIL', ...detailed.flatMap((d) => detailLines(d, lab)))
   if (slow.length > 0) lines.push('', `POSSIBLE BOTTLENECKS (${BOTTLENECK_NOTE.charAt(0).toLowerCase()}${BOTTLENECK_NOTE.slice(1).replace(/\.$/, '')})`, ...slow.map((b) => bottleneckLine(b, lab)))
-  if (cloud.length > 0 && input.cloud) lines.push('', `CLOUD (read from Azure ${fullTime(input.cloud.at)}; the last 24 hours${input.cloud.problems.length > 0 ? '; some of it could not be read' : ''})`, ...cloud.flatMap((r) => cloudLines(r, input, lab)))
+  if (cloud.length > 0 && input.cloud) lines.push('', `CLOUD (read from ${CLOUD_NAMES[input.cloud.cloud]} ${fullTime(input.cloud.at)}; the last 24 hours${input.cloud.problems.length > 0 ? '; some of it could not be read' : ''})`, ...cloud.flatMap((r) => cloudLines(r, input, lab)))
   if (withProposal && input.proposal) lines.push('', 'PROPOSAL', ...proposalLines(input.proposal, input.doc, lab))
   if (nameOnly.length > 0) lines.push('', 'OTHER', ...nameOnly)
   const evidence = Object.entries(lab.labels)

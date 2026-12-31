@@ -15,7 +15,7 @@ import type { RouteDecision } from '../../../shared/taskRouter'
 import type { ModelCatalog } from '../lib/modelCatalog'
 import type { AskRequest, AskResult, BuildItResult, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldExportAiInfo, WorldExportInfo, WorldExportProgressEvent, WorldFolderPick, WorldProgressEvent, WorldSaveCancelled, WorldSavedFile, WorldUpdatedEvent } from '../../../shared/world/types'
 import type { CloneNeedsLogin, RepoAccess } from '../../../shared/world/repoAccess'
-import type { CloudChoices, CloudInfo, CloudSnapshot } from '../../../shared/world/cloud'
+import type { CloudChoices, CloudId, CloudInfo, CloudPlace, CloudSnapshot } from '../../../shared/world/cloud'
 import type { AnswerPalette } from '../../../shared/terminalQueries'
 
 export type ShellType = 'bash' | 'zsh' | 'cmd' | 'powershell' | 'gitbash'
@@ -843,13 +843,13 @@ export interface TermpolisAPI {
   worldSettingsGet: () => Promise<IpcResponse<{ worldLabelling: boolean; worldSpeakAnswers: boolean; worldAnswerLocal: boolean; worldWakeWord?: boolean; worldCiResults: boolean; worldAgent: 'claude' | 'codex' | 'gemini'; worldOpened: boolean; worldHintDismissed: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat'; handControl?: boolean }>>
   /** Lumopolis settings: apply a patch (only known fields are kept) and answer the new settings. */
   worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldAnswerLocal?: boolean; worldWakeWord?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat'; handControl?: boolean }) => Promise<IpcResponse<{ worldLabelling: boolean; worldSpeakAnswers: boolean; worldCiResults: boolean; worldAgent: 'claude' | 'codex' | 'gemini'; worldOpened: boolean; worldHintDismissed: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat'; handControl?: boolean }>>
-  /** The cloud layer: whether it is on, the commands it may run, and what it last read for this world. Runs nothing. */
+  /** The cloud layer: each cloud, whether it is on, the commands it may run, and what it last read for this world. Runs nothing. */
   worldCloudInfo: (root: string) => Promise<IpcResponse<CloudInfo>>
-  worldCloudOn: (on: boolean) => Promise<IpcResponse<boolean>>
-  /** The subscriptions, and with one named its resource groups. */
-  worldCloudChoices: (subscription?: string) => Promise<IpcResponse<CloudChoices>>
+  worldCloudOn: (cloud: CloudId, on: boolean) => Promise<IpcResponse<boolean>>
+  /** The accounts, and with one named its regions and groups. */
+  worldCloudChoices: (req: { cloud: CloudId; account?: string; region?: string }) => Promise<IpcResponse<CloudChoices>>
   /** Reads the chosen groups, or the ones chosen last time. */
-  worldCloudRefresh: (req: { root: string; subscription?: string; groups?: string[] }) => Promise<IpcResponse<CloudSnapshot>>
+  worldCloudRefresh: (req: { root: string } & Partial<CloudPlace>) => Promise<IpcResponse<CloudSnapshot>>
   worldCloudCancel: (root: string) => Promise<IpcResponse<boolean>>
   worldHandCamera: (on: boolean) => Promise<IpcResponse<{ on: boolean }>>
   /** "Hey Lumo": one 80 ms frame (1280 samples, 16 kHz) of the open microphone. Main drops it unless the setting is on; nothing is kept. */

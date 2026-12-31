@@ -474,7 +474,7 @@ describe('possible bottlenecks', () => {
 })
 
 describe('in the cloud', () => {
-  const snap = (over: Partial<CloudSnapshot> = {}): CloudSnapshot => ({ at: Date.now(), services: [], apps: [], problems: [], ...over })
+  const snap = (over: Partial<CloudSnapshot> = {}): CloudSnapshot => ({ cloud: 'azure', at: Date.now(), services: [], apps: [], problems: [], ...over })
   const world = () => ({ ...minimal(), runtimeNames: { b1: ['shop-api'], b2: ['shop-web'] } })
   const time = { failed: 0, p95Ms: 30 }
   const full = snap({
@@ -505,6 +505,12 @@ describe('in the cloud', () => {
     expect(buildingCard(doc, 'b2')).not.toContain(CARD_HEADINGS.cloud)
     expect(buildingCard(world(), 'b1')).not.toContain(CARD_HEADINGS.cloud)
     expect(edgeCard(world(), line.id)).not.toContain(CARD_HEADINGS.cloud)
+  })
+  it('says of a service on AWS that its calls were traced, and that its requests were not measured', () => {
+    const t = text(buildingCard(withCloud(world(), { ...full, cloud: 'aws', apps: [{ ...full.apps[0]!, requests: 0, failed: 0, p95Ms: 0, unmeasured: true }] }), 'b1'))
+    expect(t).toContain('Its requests were not measured.')
+    expect(t).not.toContain('No requests')
+    expect(t).toContain('28,800 calls traced in the last 24 hours. 95 % of those took 30 ms or less.')
   })
   it('lists at most five of the slowest and says how many more there are', () => {
     const operations = Array.from({ length: 8 }, (_, i) => ({ name: `op${i}`, count: 1, failed: 0, p95Ms: i }))

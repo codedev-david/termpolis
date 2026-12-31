@@ -180,7 +180,7 @@ describe('registerWorldIpc', () => {
 
   it('world:settings-set can not turn the cloud layer on: only its own screen does', async () => {
     const { invoke, settings } = setup()
-    await invoke('world:settings-set', { worldCloud: true, cloudPlaces: { a: {} } })
+    await invoke('world:settings-set', { worldClouds: ['azure', 'aws'], cloudPlaces: { a: {} } })
     expect(settings.set).toHaveBeenLastCalledWith({})
   })
 

@@ -1,6 +1,6 @@
 // The cloud snapshot over the map (src/shared/world/cloud.ts): pure, never changes the stored world, never guesses a match.
 import { describe, it, expect } from 'vitest'
-import { cloudLineText, cloudOf, cloudRows, cloudShown, matchCloud, whenText, withCloud, type CloudApp, type CloudService, type CloudSnapshot } from '../../src/shared/world/cloud'
+import { callText, cloudLineText, cloudOf, cloudRows, cloudShown, matchCloud, requestsText, whenText, withCloud, type CloudApp, type CloudService, type CloudSnapshot } from '../../src/shared/world/cloud'
 import type { Building, WorldDoc, WorldEdge } from '../../src/shared/world/types'
 
 const building = (id: string): Building => ({ id, districtId: 'd', name: id, techLabel: '', process: 'node', floors: [], stack: [], how: [], why: [], status: 'built', members: [], claims: [], nameState: 'observed' })
@@ -13,7 +13,7 @@ const world = (): WorldDoc => ({
 })
 const app = (name: string, over: Partial<CloudApp> = {}): CloudApp => ({ name, requests: 14400, failed: 144, p95Ms: 800, operations: [], calls: [], errors: [], ...over })
 const service = (name: string, over: Partial<CloudService> = {}): CloudService => ({ id: `/x/${name}`, name, kind: 'Web app', region: 'eastus', state: 'up', ...over })
-const snap = (over: Partial<CloudSnapshot> = {}): CloudSnapshot => ({ at: 5, services: [], apps: [], problems: [], ...over })
+const snap = (over: Partial<CloudSnapshot> = {}): CloudSnapshot => ({ cloud: 'azure', at: 5, services: [], apps: [], problems: [], ...over })
 const freeze = <T>(o: T): T => { if (o && typeof o === 'object') { Object.values(o).forEach(freeze); Object.freeze(o) } return o }
 
 describe('matchCloud', () => {
@@ -116,6 +116,41 @@ describe('withCloud', () => {
   })
 })
 
+describe('a cloud that sees only a sample of the calls, and not every request', () => {
+  const aws = (over: Partial<CloudSnapshot> = {}): CloudSnapshot => snap({ cloud: 'aws', ...over })
+  const call = (target: string, over: object = {}) => ({ target, kind: 'HTTP', count: 1200, failed: 2, p95Ms: 40, ...over })
+  const unmeasured = (name: string, over: Partial<CloudApp> = {}): CloudApp => app(name, { requests: 0, failed: 0, p95Ms: 0, unmeasured: true, ...over })
+  const TRACED = '1,200 calls traced in the last 24 hours, 2 of them failed. 95 % of those took 40 ms or less.'
+
+  it('says its calls were traced, by X-Ray, and never makes a rate of them', () => {
+    const got = withCloud(world(), aws({ apps: [app('shop-api', { calls: [call('shop-db')] }), app('shop-web', { calls: [call('shop-api')] })], services: [service('shop-db')] }))
+    const line = got.edges.find((e) => e.id === 'cloud:api>cloud:/x/shop-db')!
+    expect(line.rate).toBe('1,200 traced')
+    expect(line.how).toEqual([{ text: TRACED, state: 'verified', evidence: [{ kind: 'metric', ref: 'AWS X-Ray: shop-api' }] }])
+    expect((got.layers.live as Record<string, unknown>)[line.id]).toEqual({ latencyMs: 40 })
+    expect((got.layers.live as Record<string, unknown>)['web>api']).toEqual({ latencyMs: 40 })
+    expect(cloudLineText(got, 'web>api')).toBe(TRACED)
+  })
+  it('tells one call from many', () => {
+    expect(callText('aws', call('x', { count: 1, failed: 0 }))).toBe('1 call traced in the last 24 hours. 95 % of those took 40 ms or less.')
+    expect(callText('azure', call('x', { count: 28800, failed: 0 }))).toBe('20 calls a minute. 95 % took 40 ms or less.')
+  })
+  it('gives a part whose requests were not measured no rate, and says so instead of none', () => {
+    const got = withCloud(world(), aws({ apps: [unmeasured('shop-api', { calls: [call('shop-db')] })], services: [service('shop-db')] }))
+    expect(got.layers.live).toEqual({ 'cloud:api>cloud:/x/shop-db': { latencyMs: 40 } })
+    expect(requestsText(unmeasured('x'))).toBe('Its requests were not measured.')
+    const rows = cloudRows(world(), aws({ apps: [unmeasured('shop-api')], services: [service('shop-api', { kind: 'ECS service' })] }))
+    expect(rows[0]).toMatchObject({ status: 'up', text: 'ECS service, eastus. Its requests were not measured.' })
+    expect(cloudRows(world(), aws({ apps: [unmeasured('shop-api')] }))[0]).toMatchObject({ status: 'unknown', text: 'Its requests were not measured.' })
+  })
+  it('adds up only what was measured when a part is several services', () => {
+    const doc = { ...world(), runtimeNames: { api: ['shop-api', 'shop-worker'] } }
+    const s = aws({ apps: [unmeasured('shop-worker'), app('shop-api', { failed: 0 })] })
+    expect(cloudRows(doc, s)[0]!.text).toBe('10 requests a minute. 95 % took 800 ms or less.')
+    expect(withCloud(doc, s).layers.live).toEqual({ api: { rate: 10, latencyMs: 800 } })
+  })
+})
+
 describe('cloudOf', () => {
   it('gathers what a card shows about one part, its slowest and most frequent first', () => {
     const s = snap({ services: [service('shop-api', { deployedAt: 9 })], apps: [app('shop-api', { operations: [{ name: 'a', count: 1, failed: 0, p95Ms: 5 }, { name: 'b', count: 1, failed: 0, p95Ms: 50 }], errors: [{ type: 'E1', count: 1 }, { type: 'E2', count: 9 }] })] })
@@ -177,7 +212,7 @@ describe('cloudRows', () => {
     expect(rows.map((r) => [r.name, r.status])).toEqual([['a', 'failing'], ['b', 'failing'], ['c', 'stopped'], ['d', 'unknown']])
     expect(rows[0]!.text).toContain('The last deploy failed.')
   })
-  it('gives the names in Azure that a part goes by, once each, and none that is the name already shown', () => {
+  it('gives the names in the cloud that a part goes by, once each, and none that is the name already shown', () => {
     const doc = { ...world(), runtimeNames: { api: ['shop-api', 'shop-worker'], jobs: ['jobs'] } }
     const rows = cloudRows(doc, snap({ apps: [app('shop-api'), app('jobs')], services: [service('Shop-API'), service('shop-worker'), service('shop-db')] }))
     expect(Object.fromEntries(rows.map((r) => [r.name, r.names]))).toEqual({ api: ['Shop-API', 'shop-worker'], jobs: [], 'shop-db': [] })

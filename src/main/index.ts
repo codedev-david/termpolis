@@ -386,7 +386,11 @@ import { createCloneHostGuard, dialogConfirm, guardSource } from './world/cloneH
 import { promises as dnsPromises } from 'node:dns'
 import { registerWorldExportIpc } from './world/exportIpc'
 import { registerWorldCloudIpc } from './world/cloud/cloudIpc'
+import { awsCloud } from './world/cloud/awsRead'
+import { createAwsRunner, findAws } from './world/cloud/awsRun'
+import { azureCloud } from './world/cloud/azRead'
 import { createAzRunner, findAz } from './world/cloud/azRun'
+import type { CloudProgram, CloudRunDeps } from './world/cloud/cloudRun'
 import { resolveExportAssets, resolvePageAiAssets } from './world/export'
 import { lumopolisNonce, registerLumopolisIpc } from './world/lumopolisOpen'
 import { createAskRunner, citedLabels } from './world/askRunner'
@@ -3429,13 +3433,14 @@ registerHandControlIpc(ipcMain, {
 // Lumopolis export (world/exportIpc.ts): the renderer names a world; main loads it without a background refresh,
 // asks where to save (Documents by default; in a test run TERMPOLIS_TEST_WORLD_SAVE_FILE can answer instead) and
 // writes one offline page or the documentation. Show in folder and Open take only a file exported here.
-// The cloud layer: the person's own Azure CLI, listed read-only commands, only when asked and only while it is on.
+// The cloud layer: the person's own Azure and AWS CLIs, listed read-only commands, only when asked and only while that cloud is on.
+const cloudRunDeps = (find: (...a: Parameters<typeof findAz>) => Promise<CloudProgram | null>): CloudRunDeps => ({
+  find: () => find({ ...process.env, PATH: getExtendedPath() }, process.platform, assertRunnableFile, process.cwd()),
+  exec: execCaptureOffThread,
+  cwd: () => app.getPath('userData'),
+})
 const cloudSnapshotOf = registerWorldCloudIpc(ipcMain, {
-  az: createAzRunner({
-    find: () => findAz({ ...process.env, PATH: getExtendedPath() }, process.platform, assertRunnableFile, process.cwd()),
-    exec: execCaptureOffThread,
-    cwd: () => app.getPath('userData'),
-  }),
+  clouds: { azure: azureCloud(createAzRunner(cloudRunDeps(findAz))), aws: awsCloud(createAwsRunner(cloudRunDeps(findAws))) },
   settings: worldSettings,
   keyOf: graphKeyForRoot,
   now: () => Date.now(),
