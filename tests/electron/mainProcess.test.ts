@@ -395,7 +395,10 @@ const capturedShortcuts: Record<string, Function> = {}
 let capturedAppUserModelId: string | undefined
 let gitCacheMod: typeof import('../../src/main/gitCache')
 
+const printedAtStart: string[] = []
+
 beforeAll(async () => {
+  const printed = (['log', 'info', 'warn', 'error'] as const).map((k) => vi.spyOn(console, k).mockImplementation((...a: unknown[]) => { printedAtStart.push(a.map(String).join(' ')) }))
   vi.resetModules()
   // Re-apply mocks after resetModules
   await import('../../src/main/index')
@@ -412,6 +415,7 @@ beforeAll(async () => {
     capturedShortcuts[call[0]] = call[1]
   }
   capturedAppUserModelId = (app.setAppUserModelId as any).mock.calls[0]?.[0]
+  for (const p of printed) p.mockRestore()
 })
 
 beforeEach(() => {
@@ -427,6 +431,14 @@ beforeEach(() => {
 // =========================================================================
 // What spawnTerminal's 9th argument is for a fresh terminal: the direct typing line is Windows-only (1.61.0).
 const DIRECT_SPAWN = process.platform === 'win32' ? { base: 0 } : undefined
+
+describe('what starting prints', () => {
+  // On Linux an app's output can land in the system journal, and this key opens every tool the server has.
+  it('never has the key to the MCP server in it', () => {
+    expect(printedAtStart.length).toBeGreaterThan(0)
+    expect(printedAtStart.filter((line) => line.includes('fake-token'))).toEqual([])
+  })
+})
 
 describe('app identity', () => {
   it('declares the AppUserModelID matching build.appId so Windows shows our taskbar icon', () => {

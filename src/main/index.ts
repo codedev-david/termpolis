@@ -6308,7 +6308,6 @@ async function semanticPoolOptions(
       } catch { /* ignore */ }
     })
     mcpServer = startMcpServer(mcpHandlers)
-    console.log(`MCP auth token: ${getMcpAuthToken()}`)
 
     // ── Workflow Orchestrator: deterministic local automation engine ──
     // Deps are built from the SAME substrate the app already trusts: managed
