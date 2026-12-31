@@ -204,7 +204,7 @@ describe('a draft never hangs before its agent runs (DSN-F1)', () => {
 
   it('a run environment that never answers ends the draft in the error, with nothing run or saved, and says so in the log', async () => {
     const log = vi.fn()
-    const { designer, execFn, registry } = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: never, prepTimeoutMs: 40, log })
+    const { designer, execFn, registry } = setup(async () => okRes(reply('', DRAFT_OPS)), { runEnv: never, makeDir: async () => undefined, prepTimeoutMs: 40, log })
     const began = Date.now()
     expect(await failure(designer.draft('A shop', 'draft:t1'))).toBe(DESIGN_AGENT_FAILED)
     expect(Date.now() - began).toBeLessThan(5_000)
