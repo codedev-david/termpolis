@@ -98,7 +98,7 @@ export function findBottlenecks(input: BottleneckInput): { list: Bottleneck[]; m
   // Part to part, with the first file that makes the link.
   const via = new Map<string, Map<string, string>>()
   const usedBy = new Map<string, Set<string>>(ids.map((id) => [id, new Set()]))
-  const loops: Bottleneck[] = []
+  const loops: { kind: LoopCall['kind']; calls: number; found: Bottleneck }[] = []
   for (const b of buildings) {
     const to = new Map<string, string>()
     for (const f of [...b.members].sort(cmp)) {
@@ -108,14 +108,32 @@ export function findBottlenecks(input: BottleneckInput): { list: Bottleneck[]; m
         if (!to.has(other)) to.set(other, f)
         usedBy.get(other)?.add(b.id)
       }
+      // One finding a loop: a loop that makes five calls is one place to look at, not five.
+      const byLoop = new Map<string, LoopCall[]>()
       for (const c of input.loopsOf(f)) {
-        const what = c.kind === 'database' ? 'database' : 'web'
+        const key = `${c.kind}:${c.loopLine}`
+        const same = byLoop.get(key)
+        if (same) same.push(c)
+        else byLoop.set(key, [c])
+      }
+      for (const [key, calls] of byLoop) {
+        const { kind, loopLine } = calls[0]
+        const names = [...new Set(calls.map((c) => c.call))]
+        const shown = names.slice(0, SHOWN).join(', ') + (names.length > SHOWN ? ` and ${names.length - SHOWN} more` : '')
+        const refs = new Set(calls.flatMap((c) => (c.via === undefined ? [c.line] : [c.line, c.via])))
         loops.push({
-          id: `loop-call:${f}:${c.line}:${c.call}`,
-          kind: 'loop-call',
-          parts: [b.id],
-          text: `A ${what} call, ${c.call}, may run once for every item of the loop on line ${c.loopLine}.`,
-          evidence: [{ kind: 'file', ref: `${f}:${c.line}` }, ...(c.via !== undefined ? [{ kind: 'file' as const, ref: `${f}:${c.via}` }] : [])]
+          kind,
+          calls: calls.length,
+          found: {
+            id: `loop-call:${f}:${key}`,
+            kind: 'loop-call',
+            parts: [b.id],
+            text:
+              calls.length === 1
+                ? `A ${kind} call, ${shown}, may run once for every item of the loop on line ${loopLine}.`
+                : `Each item of the loop on line ${loopLine} may make up to ${calls.length} ${kind} calls: ${shown}.`,
+            evidence: [...refs].slice(0, SHOWN).map((line) => ({ kind: 'file', ref: `${f}:${line}` }))
+          }
         })
       }
     }
@@ -190,8 +208,8 @@ export function findBottlenecks(input: BottleneckInput): { list: Bottleneck[]; m
 
   // The shapes are few and capped, so they are never crowded out by a project full of loops.
   const shapes = [...cycles.slice(0, MAX_CYCLES), ...hubs.slice(0, MAX_HUBS), ...chains]
-  const database = loops.filter((l) => l.text.startsWith('A database'))
-  const inOrder = [...database, ...loops.filter((l) => !l.text.startsWith('A database'))]
+  // Database calls before web calls, then the loop that makes the most.
+  const inOrder = loops.sort((x, y) => cmp(x.kind, y.kind) || y.calls - x.calls).map((l) => l.found)
   const list = [...inOrder.slice(0, MAX_BOTTLENECKS - shapes.length), ...shapes]
   return { list, more: loops.length + cycles.length + hubs.length + chains.length - list.length }
 }

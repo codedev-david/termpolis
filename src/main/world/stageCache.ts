@@ -18,11 +18,11 @@ export interface StageFile {
   packages?: string[]
   /** OpenTelemetry service names declared in the file, when any. */
   names?: string[]
-  /** Python, Go, Rust, Java and Kotlin imports, tagged and not yet resolved (langImports.ts); absent when none. */
+  /** Python, Go, Rust, Java, Kotlin and C# imports, tagged and not yet resolved (langImports.ts); absent when none. */
   refs?: string[]
   /** The package a Java or Kotlin file declares, when it declares one. */
   pkg?: string
-  /** A Kotlin file's top-level declarations, when it has any. */
+  /** A Kotlin or C# file's top-level declarations, when it has any. */
   decls?: string[]
   /** Database and web calls made inside a loop (loopCalls.ts); absent when none, and for a test file. */
   loops?: LoopCall[]
@@ -35,7 +35,7 @@ export interface StageFile {
  * fix reaches worlds that already exist. 11: packages and apps can seed districts together,
  * package locks are excluded, and oversized reads are recorded. 12 (ls11): kin families, the exact-tie rule
  * and the building-cap repair change groupings, and the grouping now carries the repair's input and moves
- * (`grouping.cap`), which the background post-pass (worldHost.ts, refine.ts) reads and replaces. 13: calls made in a loop.
+ * (`grouping.cap`), which the background post-pass (worldHost.ts, refine.ts) reads and replaces. 13: calls made in a loop, C# links.
  */
 export const STAGE_CACHE_VERSION = 13
 

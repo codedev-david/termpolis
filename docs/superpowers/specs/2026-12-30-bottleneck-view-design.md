@@ -32,5 +32,7 @@ Measured slowness. That comes from the cloud layer (Application Insights), which
 Unit tests per check, including near misses. Timing on a large listing. A Playwright test of the list in the real app, and the freeze and memory tests rerun with it on.
 
 ## Found while building
-- The world resolves imports for JS/TS, Python, Go, Rust, Java and Kotlin (`langImports.ts`), not C#. Checks 2 to 4 need C# imports (`using` plus namespaces) before they say much about a .NET repository. In scope for 2.0.
+- The world resolved imports for JS/TS, Python, Go, Rust, Java and Kotlin, not C#, so checks 2 to 4 said little about a .NET repository. C# links are now read too (`langImports.ts`): a `using` opens a namespace, and the type names a file uses say which of its files it needs.
+- C# links not seen: extension methods, fully qualified names written in the code, `<Using Include>` in a project file, and `.cshtml` and `.razor` files.
+- A loop making several calls is one finding, not one per call: otherwise a single loop filled the list.
 - The loop check follows a call one step, within one file. A helper in another file is missed.

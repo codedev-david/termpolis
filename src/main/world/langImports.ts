@@ -11,14 +11,14 @@
 import { stripComments } from './detectors'
 
 /** Files whose imports this module reads. */
-export const LANG_FILE = /\.(?:py|go|rs|java|kt)$/
+export const LANG_FILE = /\.(?:py|go|rs|java|kt|cs)$/
 
-/** What a scan found: tagged import references, and the package a Java or Kotlin file declares. */
+/** What a scan found: tagged import references, the package a Java or Kotlin file declares, and the names it declares. */
 export interface LangScan {
-  /** `py:f:<dots><module>:<names>`, `py:i:<module>`, `go:<path>`, `rs:m:<name>`, `rs:u:<a::b>` or `jv:<a.b.C>`. */
+  /** `py:f:<dots><module>:<names>`, `py:i:<module>`, `go:<path>`, `rs:m:<name>`, `rs:u:<a::b>`, `jv:<a.b.C>`, or C#'s `cs:<kind>:<name>`. */
   refs: string[]
   pkg?: string
-  /** A Kotlin file's top-level names (functions, properties, classes, objects), so `import a.b.helper` finds its file. */
+  /** A Kotlin file's top-level names (functions, properties, classes, objects), so `import a.b.helper` finds its file; a C# file's top-level types with their namespace. */
   decls?: string[]
 }
 
@@ -372,14 +372,98 @@ function scanJvm(text: string, kotlin: boolean): LangScan {
   return { refs, ...(pkg === undefined ? {} : { pkg }), ...(names.length > 0 ? { decls: names } : {}) }
 }
 
+// ── C# ──────────────────────────────────────────────────────────────────────────────────────────
+
+/** A C# file records at most this many of the type names it uses, and this many it declares. */
+const MAX_CS_NAMES = 600
+
+/** C# text with comments, preprocessor lines, strings (verbatim and raw ones too) and characters blanked, offsets kept. */
+function blankCs(text: string): string {
+  const parts: string[] = []
+  let from = 0
+  const past = (needle: string, at: number): number => {
+    const e = text.indexOf(needle, at)
+    return e < 0 ? text.length : e + needle.length
+  }
+  const OPEN = /\/\/|\/\*|"{3,}|\$?@\$?"|"|'|^[ \t]*#/gm
+  for (let m = OPEN.exec(text); m; m = OPEN.exec(text)) {
+    const [at, body] = [m.index, OPEN.lastIndex]
+    let end: number
+    if (m[0] === '/*') end = past('*/', body)
+    else if (m[0] === '//' || m[0].endsWith('#')) end = past('\n', body) - 1
+    else if (m[0].startsWith('"""')) end = past(m[0], body)
+    else if (m[0].includes('@')) {
+      // A doubled quote is a quote inside the string.
+      end = past('"', body)
+      while (text[end] === '"') end = past('"', end + 1)
+    } else {
+      end = body
+      while (end < text.length && text[end] !== m[0] && text[end] !== '\n') end += text[end] === '\\' ? 2 : 1
+      end++
+    }
+    end = Math.min(text.length, Math.max(end, body))
+    parts.push(text.slice(from, at), text.slice(at, end).replace(/[^\n]/g, ' '))
+    from = OPEN.lastIndex = end
+  }
+  parts.push(text.slice(from))
+  return parts.join('')
+}
+
+const CS_USING = /^[ \t]*(global[ \t]+)?using[ \t]+(static[ \t]+)?(?:(\w+)[ \t]*=[ \t]*)?(?:global::)?([A-Za-z_][\w.]*)[ \t]*;/gm
+const CS_SHAPE =
+  /[{};]|\bnamespace\s+([A-Za-z_][\w.]*)|\b(?:class|struct|interface|enum|record(?:\s+(?:class|struct))?)\s+([A-Z_]\w*)|\bdelegate\s[^;(){}]{0,200}?([A-Z_]\w*)(?:<[^<>()]{0,200}>)?\(/g
+const CS_NAME = /(?<![\w.@])[A-Z]\w*/g
+/** What follows a name that is a property, a member being set, or a method being called, not a type. */
+const CS_NOT_TYPE = /\s{0,40}(?:=(?!=)|\{\s{0,40}(?:get|set|init|private|protected|internal)\b|(\())/y
+
+/**
+ * A C# file's namespaces, usings and the type names it uses, and the top-level types it declares (with their namespace).
+ * A `using` opens a whole namespace, so the names are what says which of its files this one needs.
+ */
+function scanCs(text: string): LangScan {
+  const t = blankCs(text)
+  const refs = new Set<string>()
+  for (const [, global, fixed, alias, name] of t.matchAll(CS_USING)) refs.add(`cs:${fixed || alias ? 'q' : global ? 'g' : 'u'}:${name}`)
+  const decls = new Set<string>()
+  // One entry per open brace: the namespace it opened, or null for any other. `file` is a `namespace X;` for the whole file.
+  const open: (string | null)[] = []
+  let file = ''
+  let pending: string | null = null
+  const here = (): string => [file, ...open].filter(Boolean).join('.')
+  for (const [token, space, type, delegate] of t.matchAll(CS_SHAPE)) {
+    if (token === '{') {
+      open.push(pending)
+      if (pending !== null) refs.add(`cs:n:${here()}`)
+      pending = null
+    } else if (token === '}') open.pop()
+    else if (token === ';') {
+      if (pending !== null) refs.add(`cs:n:${(file = pending)}`)
+      pending = null
+    } else if (space !== undefined) pending = space
+    else if (!open.includes(null) && decls.size < MAX_CS_NAMES) decls.add([here(), type ?? delegate].filter(Boolean).join('.'))
+  }
+  const names = new Set<string>()
+  for (const m of t.matchAll(CS_NAME)) {
+    CS_NOT_TYPE.lastIndex = m.index + m[0].length
+    const after = CS_NOT_TYPE.exec(t)
+    // `new X(`, `[X(` and `: X(` name a type; any other `X(` is a call.
+    if (after && !(after[1] && /(?:\bnew|[[:])\s?$/.test(t.slice(Math.max(0, m.index - 5), m.index)))) continue
+    names.add(m[0])
+    if (names.size >= MAX_CS_NAMES) break
+  }
+  if (names.size > 0) refs.add(`cs:t:${[...names].join(',')}`)
+  return { refs: [...refs], ...(decls.size > 0 ? { decls: [...decls] } : {}) }
+}
+
 /** `text` without a leading byte-order mark, which Windows editors write and `^` does not skip. */
 const noBom = (text: string): string => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
 
-/** The tagged imports (and a Java or Kotlin package) of a Python, Go, Rust, Java or Kotlin file; null for any other. */
+/** The tagged imports (and a Java or Kotlin package) of a Python, Go, Rust, Java, Kotlin or C# file; null for any other. */
 export function scanLangImports(file: string, source: string): LangScan | null {
   const ext = LANG_FILE.exec(file)?.[0]
   if (ext === undefined) return null
   const text = noBom(source)
+  if (ext === '.cs') return scanCs(text)
   if (ext === '.java' || ext === '.kt') return scanJvm(text, ext === '.kt')
   const refs = ext === '.py' ? scanPython(text) : ext === '.go' ? scanGo(text) : scanRust(text)
   return { refs: [...new Set(refs)] }
@@ -571,6 +655,61 @@ export function resolveLangImports(
     return []
   }
 
+  // C#: a type name links to the file that declares it, in the nearest namespace the file can see: its own, those around
+  // it, then the ones it opens. Of several files with that type the one named after it in the nearest folder stands.
+  const csTypes = new Map<string, { ns: string; file: string }[]>()
+  const csGlobals: { dir: string; ns: string }[] = []
+  for (const f of files) {
+    if (!f.endsWith('.cs')) continue
+    for (const full of scans.get(f)?.decls ?? []) {
+      const cut = full.lastIndexOf('.')
+      const name = full.slice(cut + 1)
+      const type = { ns: full.slice(0, Math.max(0, cut)), file: f }
+      const list = csTypes.get(name)
+      if (list) list.push(type)
+      else csTypes.set(name, [type])
+    }
+    // A global using counts for its whole project: the folder it stands in, or the one above `Properties`.
+    for (const r of scans.get(f)?.refs ?? []) if (r.startsWith('cs:g:')) csGlobals.push({ dir: dirOf(f).replace(/(?:^|\/)Properties$/, ''), ns: r.slice(5) })
+  }
+  const sharedFolders = (a: string, b: string): number => {
+    const [x, y] = [dirOf(a).split('/'), dirOf(b).split('/')]
+    let n = 0
+    while (n < x.length && n < y.length && x[n] === y[n]) n++
+    return n
+  }
+  const csharp = (importer: string, refs: readonly string[]): string[] => {
+    const tagged = (tag: string): string[] => refs.filter((r) => r.startsWith(tag)).map((r) => r.slice(5))
+    // How near each namespace is, nearest first.
+    const near = new Map<string, number>()
+    const see = (ns: string, rank: number): void => void near.set(ns, Math.min(rank, near.get(ns) ?? Infinity))
+    for (const own of tagged('cs:n:')) {
+      const segs = own.split('.')
+      for (let k = segs.length; k > 0; k--) see(segs.slice(0, k).join('.'), segs.length - k)
+    }
+    for (const ns of tagged('cs:u:')) see(ns, 1000)
+    for (const g of csGlobals) if (g.dir === '' || importer.startsWith(`${g.dir}/`)) see(g.ns, 1000)
+    see('', 2000)
+    const find = (name: string, rankOf: (ns: string) => number | undefined): string | null => {
+      let best: { file: string; key: number[] } | null = null
+      for (const { ns, file } of csTypes.get(name) ?? []) {
+        const rank = rankOf(ns)
+        if (rank === undefined) continue
+        const key = [rank, file === importer ? 0 : 1, -sharedFolders(importer, file), stem(file) === name ? 0 : 1]
+        const at = best ? key.findIndex((k, i) => k !== best!.key[i]) : 0
+        if (!best || (at >= 0 && key[at] < best.key[at])) best = { file, key }
+      }
+      return best?.file ?? null
+    }
+    const hits: (string | null)[] = tagged('cs:q:').map((full) => {
+      const cut = full.lastIndexOf('.')
+      return find(full.slice(cut + 1), (ns) => (ns === full.slice(0, Math.max(0, cut)) ? 0 : undefined))
+    })
+    const seen = (ns: string): number | undefined => near.get(ns)
+    for (const list of tagged('cs:t:')) for (const name of list.split(',')) hits.push(find(name, seen) ?? find(`${name}Attribute`, seen))
+    return hits.filter((h): h is string => h !== null)
+  }
+
   // A Go or JVM import reads the same from every file, a Python import from every file in one folder: each is resolved once.
   const once = new Map<string, string[]>()
   const shared = (ref: string, by: (r: string) => string[]): string[] => {
@@ -587,6 +726,7 @@ export function resolveLangImports(
       const hits = tag === 'py:' ? shared(`${dirOf(f)}\0${ref}`, () => python(f, ref)) : tag === 'go:' ? shared(ref, go) : tag === 'rs:' ? rust(f, ref) : tag === 'jv:' ? shared(ref, jvm) : []
       for (const h of hits) if (h !== f) specs.add(relativeSpec(f, h))
     }
+    if (f.endsWith('.cs')) for (const h of csharp(f, refs)) if (h !== f) specs.add(relativeSpec(f, h))
     if (specs.size > 0) out.set(f, [...specs])
   }
   return out

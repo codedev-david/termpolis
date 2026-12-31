@@ -24,6 +24,21 @@ describe('findBottlenecks', () => {
     expect(got[0]).toMatchObject({ kind: 'loop-call', parts: ['a'], evidence: [{ kind: 'file', ref: 'a.ts:7' }] })
     expect(got[0].text).toBe('A database call, db.query, may run once for every item of the loop on line 5.')
   })
+  it('says a loop once, however many calls it makes, the busiest loop first', () => {
+    const db = (call: string, line: number, loopLine: number): LoopCall => ({ kind: 'database', call, line, loopLine })
+    const got = findBottlenecks(
+      input(['a'], [], {
+        'a.ts': [db('one', 2, 1), db('repo.get', 12, 10), db('save', 13, 10), db('save', 15, 10), { ...db('save', 16, 10), via: 40 }, db('drop', 17, 10), { kind: 'web', call: 'fetch', line: 14, loopLine: 10 }]
+      })
+    ).list
+    expect(got.map((b) => b.text)).toEqual([
+      'Each item of the loop on line 10 may make up to 5 database calls: repo.get, save, drop.',
+      'A database call, one, may run once for every item of the loop on line 1.',
+      'A web call, fetch, may run once for every item of the loop on line 10.'
+    ])
+    expect(got[0].evidence.map((e) => e.ref)).toEqual(['a.ts:12', 'a.ts:13', 'a.ts:15', 'a.ts:16', 'a.ts:40', 'a.ts:17'])
+    expect(new Set(got.map((b) => b.id)).size).toBe(3)
+  })
   it('finds a ring, each once, with the import behind every step', () => {
     const got = findBottlenecks(input(['a', 'b', 'c', 'd'], ['a>b', 'b>c', 'c>a', 'c>d'])).list
     expect(got.map((b) => [b.kind, b.parts])).toEqual([['cycle', ['a', 'b', 'c']]])
