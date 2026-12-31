@@ -1613,9 +1613,9 @@ describe('preload — workflow orchestrator bridge', () => {
       [() => api.worldDocumentCancel('d1'), 'world:document-cancel', { documentId: 'd1' }],
       [() => api.worldShowFile('C:/x/a.html'), 'world:show-file', { path: 'C:/x/a.html' }],
       [() => api.worldCloudInfo('C:/r'), 'world:cloud-info', { root: 'C:/r' }],
-      [() => api.worldCloudOn(true), 'world:cloud-on', { on: true }],
-      [() => api.worldCloudChoices('s'), 'world:cloud-choices', { subscription: 's' }],
-      [() => api.worldCloudRefresh({ root: 'C:/r', subscription: 's', groups: ['g'] }), 'world:cloud-refresh', { root: 'C:/r', subscription: 's', groups: ['g'] }],
+      [() => api.worldCloudOn('aws', true), 'world:cloud-on', { cloud: 'aws', on: true }],
+      [() => api.worldCloudChoices({ cloud: 'aws', account: 'a', region: 'r' }), 'world:cloud-choices', { cloud: 'aws', account: 'a', region: 'r' }],
+      [() => api.worldCloudRefresh({ root: 'C:/r', cloud: 'azure', account: 's', groups: ['g'] }), 'world:cloud-refresh', { root: 'C:/r', cloud: 'azure', account: 's', groups: ['g'] }],
       [() => api.worldCloudCancel('C:/r'), 'world:cloud-cancel', { root: 'C:/r' }],
       [() => api.worldOpenFile('C:/x/a.html'), 'world:open-file', { path: 'C:/x/a.html' }],
     ]
