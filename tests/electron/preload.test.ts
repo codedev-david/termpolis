@@ -1612,6 +1612,11 @@ describe('preload — workflow orchestrator bridge', () => {
       [() => api.worldDocument({ documentId: 'd1', designKey: 'design:a', title: 'Shop' }), 'world:document', { documentId: 'd1', designKey: 'design:a', title: 'Shop' }],
       [() => api.worldDocumentCancel('d1'), 'world:document-cancel', { documentId: 'd1' }],
       [() => api.worldShowFile('C:/x/a.html'), 'world:show-file', { path: 'C:/x/a.html' }],
+      [() => api.worldCloudInfo('C:/r'), 'world:cloud-info', { root: 'C:/r' }],
+      [() => api.worldCloudOn(true), 'world:cloud-on', { on: true }],
+      [() => api.worldCloudChoices('s'), 'world:cloud-choices', { subscription: 's' }],
+      [() => api.worldCloudRefresh({ root: 'C:/r', subscription: 's', groups: ['g'] }), 'world:cloud-refresh', { root: 'C:/r', subscription: 's', groups: ['g'] }],
+      [() => api.worldCloudCancel('C:/r'), 'world:cloud-cancel', { root: 'C:/r' }],
       [() => api.worldOpenFile('C:/x/a.html'), 'world:open-file', { path: 'C:/x/a.html' }],
     ]
     for (const [call, channel, args] of calls) {

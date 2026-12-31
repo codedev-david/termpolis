@@ -178,6 +178,12 @@ describe('registerWorldIpc', () => {
     expect(settings.set).toHaveBeenLastCalledWith({})
   })
 
+  it('world:settings-set can not turn the cloud layer on: only its own screen does', async () => {
+    const { invoke, settings } = setup()
+    await invoke('world:settings-set', { worldCloud: true, cloudPlaces: { a: {} } })
+    expect(settings.set).toHaveBeenLastCalledWith({})
+  })
+
   it('world:settings-set allowlists Hand control (handControl) as a boolean', async () => {
     const { invoke, settings } = setup()
     await invoke('world:settings-set', { handControl: true })

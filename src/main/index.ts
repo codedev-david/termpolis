@@ -385,6 +385,8 @@ import { watchScreenLock } from './screenLock'
 import { createCloneHostGuard, dialogConfirm, guardSource } from './world/cloneHostGuard'
 import { promises as dnsPromises } from 'node:dns'
 import { registerWorldExportIpc } from './world/exportIpc'
+import { registerWorldCloudIpc } from './world/cloud/cloudIpc'
+import { createAzRunner, findAz } from './world/cloud/azRun'
 import { resolveExportAssets, resolvePageAiAssets } from './world/export'
 import { lumopolisNonce, registerLumopolisIpc } from './world/lumopolisOpen'
 import { createAskRunner, citedLabels } from './world/askRunner'
@@ -3426,6 +3428,17 @@ registerHandControlIpc(ipcMain, {
 // Lumopolis export (world/exportIpc.ts): the renderer names a world; main loads it without a background refresh,
 // asks where to save (Documents by default; in a test run TERMPOLIS_TEST_WORLD_SAVE_FILE can answer instead) and
 // writes one offline page or the documentation. Show in folder and Open take only a file exported here.
+// The cloud layer: the person's own Azure CLI, listed read-only commands, only when asked and only while it is on.
+registerWorldCloudIpc(ipcMain, {
+  az: createAzRunner({
+    find: () => findAz({ ...process.env, PATH: getExtendedPath() }, process.platform, assertRunnableFile, process.cwd()),
+    exec: execCaptureOffThread,
+    cwd: () => app.getPath('userData'),
+  }),
+  settings: worldSettings,
+  keyOf: graphKeyForRoot,
+  now: () => Date.now(),
+})
 registerWorldExportIpc(ipcMain, {
   getWorld: (root) => worldClient.get(root, { refresh: false }),
   loadDesign: (key) => worldDesignStore.load(key),

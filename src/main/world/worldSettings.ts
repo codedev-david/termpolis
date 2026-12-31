@@ -52,14 +52,29 @@ export interface WorldSettings {
    * the toolbar's own button does, each time, and main refuses the camera while this is off (handControl.ts).
    */
   handControl: boolean
+  /**
+   * The cloud layer (docs/superpowers/specs/2026-12-30-cloud-layer-design.md): Lumopolis may run its listed, read-only `az`
+   * commands when asked to. OFF by default; only a literal `true` turns it on, and only cloudIpc.ts sets it, from the
+   * screen that lists the commands.
+   */
+  worldCloud: boolean
+  /** Which subscription and resource groups each world's cloud was read from last, by project key. */
+  cloudPlaces: Record<string, CloudPlace>
 }
+
+export interface CloudPlace { subscription: string; groups: string[] }
+const placesOf = (v: unknown): Record<string, CloudPlace> =>
+  Object.fromEntries(Object.entries(v && typeof v === 'object' && !Array.isArray(v) ? v : {}).filter((e): e is [string, CloudPlace] => {
+    const p = e[1] as Partial<CloudPlace> | null
+    return typeof p?.subscription === 'string' && Array.isArray(p.groups) && p.groups.every((g) => typeof g === 'string')
+  }))
 
 /** What the 3D map draws (look spec §5): picked by the frame times ('auto'), or the tier chosen. */
 export type WorldQuality = 'auto' | 'high' | 'low' | 'flat'
 const QUALITIES: readonly string[] = ['auto', 'high', 'low', 'flat']
 export const isWorldQuality = (v: unknown): v is WorldQuality => typeof v === 'string' && QUALITIES.includes(v)
 
-export const DEFAULT_WORLD_SETTINGS: Readonly<WorldSettings> = { worldLabelling: true, worldSpeakAnswers: false, worldAnswerLocal: true, worldWakeWord: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false }
+export const DEFAULT_WORLD_SETTINGS: Readonly<WorldSettings> = { worldLabelling: true, worldSpeakAnswers: false, worldAnswerLocal: true, worldWakeWord: false, worldCiResults: true, worldAgent: 'claude', worldOpened: false, worldHintDismissed: false, showFrameRate: false, quality: 'auto', handControl: false, worldCloud: false, cloudPlaces: {} }
 
 /** The file name under userData. */
 export const WORLD_SETTINGS_FILE = 'world-settings.json'
@@ -79,7 +94,7 @@ function parse(text: string): WorldSettings | null {
   const parsed: unknown = JSON.parse(text)
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const rec = parsed as Record<string, unknown>
-  return { worldLabelling: rec.worldLabelling !== false, worldSpeakAnswers: rec.worldSpeakAnswers === true, worldAnswerLocal: rec.worldAnswerLocal !== false, worldWakeWord: rec.worldWakeWord === true, worldCiResults: rec.worldCiResults !== false, worldAgent: isExecAgent(rec.worldAgent) ? rec.worldAgent : 'claude', worldOpened: rec.worldOpened === true, worldHintDismissed: rec.worldHintDismissed === true, showFrameRate: rec.showFrameRate === true, quality: isWorldQuality(rec.quality) ? rec.quality : 'auto', handControl: rec.handControl === true }
+  return { worldLabelling: rec.worldLabelling !== false, worldSpeakAnswers: rec.worldSpeakAnswers === true, worldAnswerLocal: rec.worldAnswerLocal !== false, worldWakeWord: rec.worldWakeWord === true, worldCiResults: rec.worldCiResults !== false, worldAgent: isExecAgent(rec.worldAgent) ? rec.worldAgent : 'claude', worldOpened: rec.worldOpened === true, worldHintDismissed: rec.worldHintDismissed === true, showFrameRate: rec.showFrameRate === true, quality: isWorldQuality(rec.quality) ? rec.quality : 'auto', handControl: rec.handControl === true, worldCloud: rec.worldCloud === true, cloudPlaces: placesOf(rec.cloudPlaces) }
 }
 
 let tmpCounter = 0
@@ -155,6 +170,8 @@ export function createWorldSettings(file: string | (() => string)): WorldSetting
       if (typeof patch?.showFrameRate === 'boolean') next.showFrameRate = patch.showFrameRate
       if (isWorldQuality(patch?.quality)) next.quality = patch.quality
       if (typeof patch?.handControl === 'boolean') next.handControl = patch.handControl
+      if (typeof patch?.worldCloud === 'boolean') next.worldCloud = patch.worldCloud
+      if (patch?.cloudPlaces) next.cloudPlaces = placesOf(patch.cloudPlaces)
       settings = { ...settings, ...next }
       if (!loaded) early = { ...early, ...next }
       queueWrite()

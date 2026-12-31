@@ -22,6 +22,15 @@ export interface CloudApp {
 export interface CloudProblem { part: string; kind: string }
 export interface CloudSnapshot { at: number; services: CloudService[]; apps: CloudApp[]; problems: CloudProblem[] }
 export interface CloudChoices { subscriptions: { id: string; name: string }[]; groups: string[] }
+/** What the window shows of the cloud layer for one world: whether it is on, the commands it may run, and what it last read. */
+export interface CloudInfo {
+  on: boolean
+  commands: { command: string; why: string }[]
+  place: { subscription: string; groups: string[] } | null
+  snapshot: CloudSnapshot | null
+  /** A refresh is running for this world. */
+  busy: boolean
+}
 export const MAX_CLOUD_GROUPS = 5
 
 const MINUTES = 24 * 60

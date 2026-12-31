@@ -20,10 +20,12 @@ const GUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const GROUP = /^[\p{L}\p{N}_(][\p{L}\p{N}_().-]{0,89}$/u
 const APP = /^[a-z0-9][a-z0-9-]{0,59}$/i
 
-const subscription = (s: string): string => { if (!GUID.test(s)) throw new Error('Not an Azure subscription id'); return s }
-const group = (g: string): string => { if (!GROUP.test(g)) throw new Error('Not an Azure resource group name'); return g }
-const app = (a: string): string => { if (!APP.test(a)) throw new Error('Not an Azure app name'); return a }
-const insightsId = (i: string): string => { if (!GUID.test(i)) throw new Error('Not an Application Insights id'); return i }
+/** What reaches these came from the window or the cloud: a RegExp alone would read a number as its text. */
+const fits = (rx: RegExp, v: unknown): boolean => typeof v === 'string' && rx.test(v)
+const subscription = (s: string): string => { if (!fits(GUID, s)) throw new Error('Not an Azure subscription id'); return s }
+const group = (g: string): string => { if (!fits(GROUP, g)) throw new Error('Not an Azure resource group name'); return g }
+const app = (a: string): string => { if (!fits(APP, a)) throw new Error('Not an Azure app name'); return a }
+const insightsId = (i: string): string => { if (!fits(GUID, i)) throw new Error('Not an Application Insights id'); return i }
 
 const get = (url: string, query: string, more: string[] = []): string[] => ['rest', '--method', 'get', '--url', url, ...more, '--query', query]
 const arm = (s: string, g: string, path: string, version: string): string =>
