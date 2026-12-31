@@ -1347,7 +1347,11 @@ more()\n`)
     await page.reload()
     await cameBack('loaded again')
     // The page first: once it is dead there is no Playwright page to take a picture of.
+    // The reply to this can be lost (see `sure`), and asking again could kill the page that came back. Main says if it died.
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer() })
+      .catch((e: Error) => { if (!/context was destroyed/.test(e.message)) throw e })
+    await expect.poll(() => sure(() => app.evaluate(() => (globalThis as unknown as { __gone: string[] }).__gone.filter((g) => g.startsWith('window: ')).length)),
+      { message: 'the page\'s process died', timeout: 60_000 }).toBe(1)
     await cameBack('its process dead')
     const shot = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toPNG().toString('base64')).catch(() => '')
     if (shot) await test.info().attach('after its process died.png', { body: Buffer.from(shot, 'base64'), contentType: 'image/png' })
