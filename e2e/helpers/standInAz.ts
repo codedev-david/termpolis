@@ -46,16 +46,20 @@ export interface StandInAz {
 
 /** Makes one in `dir`, a folder of its own. */
 export function installStandInAz(dir: string): StandInAz {
-  const log = path.join(dir, 'ran.jsonl')
+  // A file a run: several run at once, and on Windows Python's append writes over another's line.
+  const log = path.join(dir, 'ran')
+  fs.mkdirSync(log)
   const data = path.join(dir, 'answers.json')
   fs.writeFileSync(data, JSON.stringify(ANSWERS))
   // JSON.stringify gives a string Python reads the same way.
   const program = [
     '#!/usr/bin/env python3',
-    'import json, os, sys',
+    'import json, os, sys, time',
     'args = sys.argv[1:]',
-    `with open(${JSON.stringify(log)}, "a", encoding="utf-8") as f:`,
-    '    f.write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\\n")',
+    `ran = os.path.join(${JSON.stringify(log)}, f"{time.time_ns()}-{os.getpid()}")`,
+    'with open(ran, "w", encoding="utf-8") as f:',
+    '    json.dump({"args": args, "cwd": os.getcwd()}, f)',
+    'os.rename(ran, ran + ".json")',
     'said = " ".join(args)',
     `with open(${JSON.stringify(data)}, encoding="utf-8") as f:`,
     '    answer = next((a for find, a in json.load(f) if find in said), None)',
@@ -81,6 +85,6 @@ export function installStandInAz(dir: string): StandInAz {
   return {
     // On Linux and macOS the app looks in the shim folder before it looks at PATH.
     env: (shims) => ({ ...shims, PATH: `${bin}${path.delimiter}${shims.PATH}`, TERMPOLIS_TEST_SHIM_DIR: `${bin}${path.delimiter}${shims.TERMPOLIS_TEST_SHIM_DIR}` }),
-    ran: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { args: string[]; cwd: string }) : []),
+    ran: () => fs.readdirSync(log).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(fs.readFileSync(path.join(log, f), 'utf8')) as { args: string[]; cwd: string }),
   }
 }
