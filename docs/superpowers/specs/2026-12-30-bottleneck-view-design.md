@@ -1,0 +1,36 @@
+# Lumopolis: possible bottlenecks (2.0)
+
+**Why:** David wants the map to show where a codebase may be slow or badly shaped, as part of the 2.0 launch.
+**Honesty rule:** code alone cannot prove something is slow. Every finding says "possible" and shows the file and line, or the parts, it rests on.
+
+## What it finds
+1. **Call in a loop:** a database or web call inside a loop body (one trip per item).
+2. **Circular dependency:** buildings that depend on each other in a ring, from resolved file imports.
+3. **Heavily depended on:** a building many others depend on, judged against the rest of the same project.
+4. **Long chain:** a long run of buildings that each depend on the next; rings count as one step.
+
+## How
+- The loop check runs on the text the boundary pass already reads (`compile.ts scanFile`), stored per file in the stage cache. No second read.
+- The other three are a pure function over the grouping and the resolved imports, run once per compile, linear in files and links.
+- The result is an optional field on `WorldDoc`, capped, with a count of what was left out. Older worlds lack it and still open.
+- Loop findings must not enter the structure hash: an edited loop must not regroup the map.
+
+## What the person sees
+- A toolbar button opens a list, worst first. Choosing one focuses and highlights its parts and shows the evidence.
+- A building's card names its own findings.
+- Nothing is drawn or animated until the list is used. A resting map stays at rest (rule A2.1).
+
+## Approaches considered
+- **Per-function call graph:** more precise, but the world does not load symbols, and loading them costs memory on every map. Rejected while memory is the open problem.
+- **Ask the model to review the code:** no fixed evidence, slow, costs tokens. Rejected.
+- **Detectors plus the links already held (chosen):** cheap, repeatable, testable.
+
+## Not in this piece
+Measured slowness. That comes from the cloud layer (Application Insights), which can later mark a possible finding as seen in real use.
+
+## Proof
+Unit tests per check, including near misses. Timing on a large listing. A Playwright test of the list in the real app, and the freeze and memory tests rerun with it on.
+
+## Found while building
+- The world resolves imports for JS/TS, Python, Go, Rust, Java and Kotlin (`langImports.ts`), not C#. Checks 2 to 4 need C# imports (`using` plus namespaces) before they say much about a .NET repository. In scope for 2.0.
+- The loop check follows a call one step, within one file. A helper in another file is missed.
