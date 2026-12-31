@@ -1450,10 +1450,14 @@ describe("annotate is one transaction: the store's claim first, the design file 
     // The design save waits once the store's claim is written pending.
     let fail: (err: Error) => void = () => undefined
     const held = new Promise<void>((_, reject) => { fail = reject })
-    const hung = setup(noRun, { store: { ...real, save: () => held } })
+    let saving: () => void = () => undefined
+    const reached = new Promise<void>((resolve) => { saving = resolve })
+    const hung = setup(noRun, { store: { ...real, save: () => { saving(); return held } } })
     const run = hung.designer.annotate('design:id1', 'api', person(runtimeText(['after-name'])))
     const file = join(dir, 'world', 'annotations', `${createHash('sha256').update('design:id1').digest('hex')}.json`)
-    await vi.waitFor(async () => expect(await readFile(file, 'utf8')).toContain('after-name'), { timeout: 4000, interval: 5 })
+    // Not by reading the file over and over: on Windows a file being read cannot be replaced, so the reads failed the write.
+    await reached
+    expect(await readFile(file, 'utf8')).toContain('after-name')
     // D7-4: the design and its notes are read together in the folder's queue, so the read waits for the transaction.
     let read: WorldDoc | null = null
     const reader = fresh().then((d) => { read = d })
