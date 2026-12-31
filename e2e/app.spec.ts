@@ -120,7 +120,8 @@ test('sidebar collapses and expands', async () => {
   await page.waitForTimeout(300)
 
   // Settings should be visible again
-  const settings = page.locator('button[title="Settings"]')
+  // By name: the sidebar opens under the resting mouse, and a control under the mouse has no title of its own then.
+  const settings = page.getByRole('button', { name: 'Settings', exact: true })
   await expect(settings).toBeVisible()
 })
 

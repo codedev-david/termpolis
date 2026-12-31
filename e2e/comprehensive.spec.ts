@@ -134,7 +134,8 @@ test.describe.serial('2. Sidebar', () => {
   test('2.5 expand sidebar', async () => {
     await page.locator('button[title="Expand sidebar"]').click()
     await page.waitForTimeout(400)
-    await expect(page.locator('button[title="Settings"]')).toBeVisible()
+    // By name: the sidebar opens under the resting mouse, and a control under the mouse has no title of its own then.
+    await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible()
     await ss('2.5-expanded')
   })
 
