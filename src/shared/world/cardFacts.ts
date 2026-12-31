@@ -194,6 +194,7 @@ export const CARD_HEADINGS = {
   usedInside: 'Used inside',
   carriesConnections: 'Carries these connections',
   bottlenecks: 'Possible bottlenecks',
+  cloud: 'In the cloud',
   parts: 'Parts',
   whereToLook: 'Where to look'
 } as const

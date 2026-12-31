@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, waitFor, cleanup, within } from '@testing-library/react'
+import type { CloudInfo, CloudSnapshot } from '../../../src/shared/world/cloud'
 import type { WorldDoc, WorldEntry, WorldProgressEvent, WorldUpdatedEvent } from '../../../src/shared/world/types'
 import type { WorldSelection, WorldViewerOptions } from '../../../src/renderer/src/world/engine'
 import { buildingCard, edgeCard, PALETTES } from '../../../src/renderer/src/world/engine'
@@ -2097,6 +2098,143 @@ describe('WorldView card actions', () => {
       await newer({ ...checked(), generatedAt: 60, bottlenecks: { list: [], more: 0 } })
       expect(screen.queryByTestId('world-card')).toBeNull()
       expect(lit()).toEqual([])
+    })
+  })
+
+  describe('the cloud layer', () => {
+    const db = 'cloud:/x/shop-db'
+    const snap = (name = 'shop-db', at = 5): CloudSnapshot => ({ at, services: [{ id: `/x/${name}`, name, kind: 'SQL database', region: 'eastus', state: 'down' }], apps: [], problems: [] })
+    const info = (over: Partial<CloudInfo> = {}): CloudInfo => ({ on: true, commands: [], place: { subscription: 's1', groups: ['shop'] }, snapshot: snap(), busy: false, ...over })
+    const cloudApi = (over: Record<string, unknown> = {}) => ({
+      worldCloudInfo: vi.fn(async () => ok(info())),
+      worldCloudOn: vi.fn(async (on: boolean) => ok(on)),
+      worldCloudRefresh: vi.fn(async () => ok(snap('shop-queue', 9))),
+      worldCloudCancel: vi.fn(async () => ok(true)),
+      ...over,
+    })
+    const click = async (id: string): Promise<void> => { fireEvent.click(screen.getByTestId(id)); await settle() }
+    const loaded = (): WorldDoc => viewer().load.mock.calls.at(-1)![0]
+    const orbs = (d: WorldDoc): string[] => d.externals.map((x) => x.id).filter((id) => id.startsWith('cloud:'))
+
+    it('puts what was read on the 3D map in place, and takes it off again when turned off', async () => {
+      bridge(cloudApi())
+      await mount()
+      const first = loaded()
+      expect(orbs(first)).toEqual([db])
+      await click('world-cloud')
+      await click('world-cloud-refresh')
+      expect(orbs(loaded())).toEqual(['cloud:/x/shop-queue'])
+      expect(viewer().load.mock.calls.at(-1)![1]).toEqual({ animateFrom: first, regrouped: true })
+      await click('world-cloud-off')
+      expect(orbs(loaded())).toEqual([])
+      expect(loaded().externals).toEqual(minimal().externals)
+    })
+
+    it('a world with nothing read is drawn once, as it always was', async () => {
+      bridge(cloudApi({ worldCloudInfo: vi.fn(async () => ok(info({ on: false, snapshot: null }))) }))
+      await mount()
+      expect(viewer().load).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps what was read on a newer world', async () => {
+      const b = bridge(cloudApi())
+      await mount()
+      b.api.worldGet.mockResolvedValueOnce(ok({ ...minimal(), generatedAt: 50 }))
+      await b.updated({ root: '/repo', projectKey: 'k' })
+      await settle()
+      expect(loaded().generatedAt).toBe(50)
+      expect(orbs(loaded())).toEqual([db])
+    })
+
+    it('a row picked opens its card on the 3D map and shuts the list', async () => {
+      bridge(cloudApi())
+      await mount()
+      await click('world-cloud')
+      await click('world-cloud-go')
+      expect(viewer().apply).toHaveBeenLastCalledWith({ type: 'openCard', id: db })
+      expect(screen.queryByTestId('world-cloud-menu')).toBeNull()
+    })
+
+    it('on the 2D map: the service is drawn, its card opens, and closes when the layer is turned off', async () => {
+      h.webgl = false
+      bridge(cloudApi())
+      await mount()
+      expect(screen.getByTestId('world-fallback').querySelector(`[data-id="${db}"]`)).not.toBeNull()
+      await click('world-cloud')
+      await click('world-cloud-go')
+      expect(screen.getByTestId('world-card')).toHaveTextContent('In the cloud')
+      await click('world-cloud')
+      await click('world-cloud-off')
+      expect(screen.queryByTestId('world-card')).toBeNull()
+      expect(screen.getByTestId('world-fallback').querySelector(`[data-id="${db}"]`)).toBeNull()
+    })
+
+    it('a refresh that ends during a tour waits for the tour, so the tour is not cut short', async () => {
+      const run = deferred<Res<CloudSnapshot>>()
+      bridge(cloudApi({ worldCloudRefresh: vi.fn(() => run.promise) }))
+      await mount()
+      await click('world-cloud')
+      await click('world-cloud-refresh')
+      act(() => viewer().opts.onTourStop({ n: 1, of: 2, caption: 'Here' }))
+      await act(async () => { run.resolve(ok(snap('shop-queue', 9))) })
+      expect(orbs(loaded())).toEqual([db])
+      act(() => viewer().opts.onTourStop(null))
+      expect(orbs(loaded())).toEqual(['cloud:/x/shop-queue'])
+    })
+
+    it('the documentation picture is taken without it, and the map gets it back', async () => {
+      bridge(cloudApi())
+      await mount()
+      const v = viewer()
+      v.loading = vi.fn(() => false)
+      const seen: string[][] = []
+      const c = document.createElement('canvas')
+      c.toDataURL = vi.fn(() => { seen.push(orbs(loaded())); return 'data:image/png;base64,AAAA' }) as never
+      screen.getByTestId('world-canvas-host').appendChild(c)
+      const frame = () => act(() => new Promise<void>((r) => { requestAnimationFrame(() => r()) }))
+      v.loading.mockReturnValue(true)
+      fireEvent.click(screen.getByTestId('world-export'))
+      fireEvent.click(screen.getByTestId('world-export-document'))
+      await frame()
+      await frame()
+      // The map is still being drawn without it: nothing is read yet.
+      expect(c.toDataURL).not.toHaveBeenCalled()
+      v.loading.mockReturnValue(false)
+      for (let i = 0; i < 4; i++) await frame()
+      expect(seen).toEqual([[]])
+      expect(screen.getByTestId('world-document-dialog')).toBeInTheDocument()
+      expect(orbs(loaded())).toEqual([db])
+    })
+
+    /** The documentation was asked for, and its picture still waits for the map without the cloud. */
+    const waiting = async (): Promise<HTMLCanvasElement> => {
+      bridge(cloudApi())
+      await mount()
+      viewer().loading = vi.fn(() => true)
+      const c = document.createElement('canvas')
+      c.toDataURL = vi.fn(() => 'data:image/png;base64,AAAA') as never
+      screen.getByTestId('world-canvas-host').appendChild(c)
+      fireEvent.click(screen.getByTestId('world-export'))
+      fireEvent.click(screen.getByTestId('world-export-document'))
+      await act(() => new Promise<void>((r) => { requestAnimationFrame(() => r()) }))
+      expect(orbs(loaded())).toEqual([])
+      return c
+    }
+
+    it('a map that goes away while the picture is waited for: the dialog opens without a picture', async () => {
+      const c = await waiting()
+      c.remove()
+      await act(() => new Promise<void>((r) => { requestAnimationFrame(() => r()) }))
+      expect(screen.getByTestId('world-document-dialog')).toBeInTheDocument()
+      expect(screen.getByTestId('world-document-no-picture')).toBeInTheDocument()
+      expect(orbs(loaded())).toEqual([db])
+    })
+
+    it('is offered only for a world with a folder', async () => {
+      const b = bridge(cloudApi())
+      await mount({ root: '' })
+      expect(screen.queryByTestId('world-cloud')).toBeNull()
+      expect(b.api.worldCloudInfo).not.toHaveBeenCalled()
     })
   })
 

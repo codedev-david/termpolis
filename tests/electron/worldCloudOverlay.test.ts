@@ -1,6 +1,6 @@
 // The cloud snapshot over the map (src/shared/world/cloud.ts): pure, never changes the stored world, never guesses a match.
 import { describe, it, expect } from 'vitest'
-import { cloudOf, matchCloud, withCloud, type CloudApp, type CloudService, type CloudSnapshot } from '../../src/shared/world/cloud'
+import { cloudOf, cloudRows, cloudShown, matchCloud, whenText, withCloud, type CloudApp, type CloudService, type CloudSnapshot } from '../../src/shared/world/cloud'
 import type { Building, WorldDoc, WorldEdge } from '../../src/shared/world/types'
 
 const building = (id: string): Building => ({ id, districtId: 'd', name: id, techLabel: '', process: 'node', floors: [], stack: [], how: [], why: [], status: 'built', members: [], claims: [], nameState: 'observed' })
@@ -101,5 +101,68 @@ describe('cloudOf', () => {
   })
   it('knows an orb it drew', () => {
     expect(cloudOf(world(), snap({ services: [service('shop-db')] }), 'cloud:/x/shop-db')!.services[0]!.name).toBe('shop-db')
+  })
+})
+
+describe('the snapshot stays beside the world it is drawn over', () => {
+  const s = snap({ apps: [app('shop-api')] })
+  it('is remembered for the drawn world, and for no other', () => {
+    const doc = world(), got = withCloud(doc, s)
+    expect(cloudShown(got)).toBe(s)
+    expect(cloudShown(doc)).toBeNull()
+    expect(cloudShown({ ...got })).toBeNull()
+  })
+  it('cannot be saved or exported with the world: nothing of it is in the world itself but the drawn numbers', () => {
+    const got = withCloud(world(), snap({ apps: [app('shop-api', { errors: [{ type: 'SecretError', count: 3 }], operations: [{ name: 'GET /private', count: 1, failed: 0, p95Ms: 1 }] })] }))
+    expect(JSON.stringify(got)).not.toMatch(/SecretError|private/)
+  })
+  it('is there for the cards even when it adds nothing to the picture', () => {
+    const doc = world(), only = snap({ services: [service('shop-api')] })
+    const got = withCloud(doc, only)
+    expect(got).not.toBe(doc)
+    expect(got).toEqual(doc)
+    expect(cloudShown(got)).toBe(only)
+  })
+})
+
+describe('cloudRows', () => {
+  it('lists worst first: down, failing, slow, then the rest by how busy they are', () => {
+    const doc = world()
+    const rows = cloudRows(doc, snap({
+      apps: [app('shop-api', { failed: 0, p95Ms: 20 }), app('shop-jobs', { failed: 1440, p95Ms: 20 }), app('shop-web', { failed: 0, p95Ms: 2500 }), app('busy', { requests: 99999, failed: 0, p95Ms: 3 })],
+      services: [service('shop-db', { state: 'down' }), service('shop-api')],
+    }))
+    expect(rows.map((r) => [r.name, r.status, r.open, r.matched])).toEqual([
+      ['shop-db', 'down', 'cloud:/x/shop-db', false],
+      ['jobs', 'failing', 'jobs', true],
+      ['web', 'slow', 'web', true],
+      ['busy', 'up', null, false],
+      ['api', 'up', 'api', true],
+    ])
+    expect(rows[1]!.text).toBe('10 requests a minute, 10 % failed. 95 % took 20 ms or less.')
+    expect(rows[0]!.text).toBe('Web app, eastus')
+  })
+  it('counts a failed last deploy and a service with problems as failing, and says so', () => {
+    const rows = cloudRows(world(), snap({ services: [service('a', { deployFailed: true }), service('b', { state: 'degraded' }), service('c', { state: 'stopped' }), service('d', { state: 'unknown' })] }))
+    expect(rows.map((r) => [r.name, r.status])).toEqual([['a', 'failing'], ['b', 'failing'], ['c', 'stopped'], ['d', 'unknown']])
+    expect(rows[0]!.text).toContain('The last deploy failed.')
+  })
+  it('gives no card to open for a service the map had no room for', () => {
+    const services = Array.from({ length: 25 }, (_, i) => service(`s${String(i).padStart(2, '0')}`))
+    const rows = cloudRows(world(), snap({ services }))
+    expect(rows.filter((r) => r.open === null).map((r) => r.name)).toEqual(['s24'])
+  })
+  it('does not call an app without a request healthy or failing', () => {
+    const rows = cloudRows(world(), snap({ apps: [app('shop-api', { requests: 0, failed: 0, p95Ms: 0 })] }))
+    expect(rows[0]).toMatchObject({ status: 'unknown', text: 'No requests in the last 24 hours.' })
+  })
+})
+
+describe('whenText', () => {
+  const at = new Date(2026, 11, 30, 14, 5).getTime()
+  it('is the time today, and the day with it otherwise', () => {
+    expect(whenText(at, at + 60_000)).toBe('14:05')
+    expect(whenText(at, at + 86_400_000)).toBe('30 Dec, 14:05')
+    expect(whenText(at, new Date(2027, 11, 30, 15).getTime())).toBe('30 Dec 2026, 14:05')
   })
 })

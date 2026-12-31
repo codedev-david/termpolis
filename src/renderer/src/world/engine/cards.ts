@@ -2,6 +2,7 @@
 import type { Claim, Evidence, Tour, WorldDoc, WorldEdge } from '../../../../shared/world/types'
 import { NOT_IN_DESIGN } from '../../../../shared/world/reconcile'
 import { AI_NAME, BOTTLENECK_NOTE, BOTTLENECK_TITLE, BUILD_STATUS_TEXT as STATUS, bottlenecksOf, RUNS_IN_LABEL, CARD_HEADINGS, NO_WHY_YET, allBuildings, allEdges, direction, edgeFromCode, nodeName, notInDesign, evidenceText, serviceNames as serviceNamesOf, runsIn as runsInOf, sizeNote, type FloorsView } from '../../../../shared/world/cardFacts'
+import { CLOUD_STATE_TEXT, cloudLineText, cloudOf, cloudShown, measuredText, whenText, type CloudTiming } from '../../../../shared/world/cloud'
 import { edgeItems, edgeSummary } from '../../../../shared/world/edgeText'
 import { escapeHtml as esc } from './html'
 import { safeColor } from '../../../../shared/world/safeColor'
@@ -91,6 +92,30 @@ function bottlenecks(doc: WorldDoc, id: string): string {
   return section(CARD_HEADINGS.bottlenecks, `<ul>${rows.join('')}</ul>${more ? `<p class="muted">${esc(more)}</p>` : ''}`)
 }
 
+const CLOUD_LINES = 5
+/** "In the cloud": what the last refresh said about a part or a service beside the map. Nothing when no refresh is shown, or
+ *  it said nothing about this one. */
+function cloud(doc: WorldDoc, id: string): string {
+  const snap = cloudShown(doc)
+  const c = snap && cloudOf(doc, snap, id)
+  if (!snap || !c) return ''
+  const now = Date.now()
+  const muted = (text: string): string => `<p class="muted">${esc(text)}</p>`
+  const list = <T,>(title: string, rows: T[], line: (r: T) => [string, string]): string => rows.length === 0 ? ''
+    : `<p>${esc(title)}</p><ul>${rows.slice(0, CLOUD_LINES).map(line).map(([name, about]) => `<li>${esc(name)} <span class="muted">${esc(about)}</span></li>`).join('')}</ul>${rows.length > CLOUD_LINES ? muted(`and ${rows.length - CLOUD_LINES} more`) : ''}`
+  const timing = (t: CloudTiming): string => measuredText(t, 'times')
+  const deployed = (at: number): string => { const w = whenText(at, now); return `Last deployed ${w.includes(',') ? '' : 'today, '}${w}.` }
+  const services = c.services.map((s) => `<p><b>${esc(s.name)}</b> <span class="tag cloud-${esc(s.state)}">${esc(CLOUD_STATE_TEXT[s.state])}</span></p>`
+    + muted([s.kind, s.region].filter(Boolean).join(', '))
+    + (s.deployedAt ? muted(deployed(s.deployedAt) + (s.deployFailed ? ' That deploy failed.' : '')) : s.deployFailed ? muted('The last deploy failed.') : ''))
+  const apps = c.apps.map((a) => (c.apps.length > 1 ? `<p><b>${esc(a.name)}</b></p>` : '')
+    + `<p>${esc(measuredText({ count: a.requests, failed: a.failed, p95Ms: a.p95Ms }, 'requests'))}</p>`
+    + list('Slowest work', a.operations, (o) => [o.name, timing(o)])
+    + list('Slowest calls to others', a.calls, (o) => [o.target, timing(o)])
+    + list('Errors', a.errors, (e) => [e.type, `${e.count.toLocaleString('en-US')} ${e.count === 1 ? 'time' : 'times'}${e.last ? `, last ${whenText(e.last, now)}` : ''}`]))
+  return section(CARD_HEADINGS.cloud, services.join('') + apps.join('') + muted(`${c.apps.length > 0 ? 'The last 24 hours, as' : 'As'} of ${whenText(snap.at, now)}.`))
+}
+
 /** A finding's own card: what was found, the parts it names, and the places in the code to look. '' when the world no longer has it. */
 export function bottleneckCard(doc: WorldDoc, id: string): string {
   const b = doc.bottlenecks?.list.find((x) => x.id === id)
@@ -108,6 +133,8 @@ export function buildingCard(doc: WorldDoc, id: string, floors: FloorsView = 'no
   const b = allBuildings(doc).find((x) => x.id === id)
   if (!b) {
     const x = doc.externals.find((e) => e.id === id)
+    const measured = x ? cloud(doc, id) : ''
+    if (x && measured) return `<h3>${esc(x.name)}</h3>${measured}`
     return x ? `<h3>${esc(x.name)}</h3><span class="tag status-external">Outside the project</span>${section(CARD_HEADINGS.whatItIs, `<p>${esc(x.kind)}${x.fog ? ' · not fully known' : ''}</p>`)}` : ''
   }
   const edges = allEdges(doc)
@@ -129,6 +156,7 @@ export function buildingCard(doc: WorldDoc, id: string, floors: FloorsView = 'no
     + (parts ? section(CARD_HEADINGS.inside, `<ul>${parts}</ul>`) : '')
     + (big ? section(CARD_HEADINGS.whyBig, `<p>${esc(big)}</p>`) : '')
     + (b.stack.length ? section(CARD_HEADINGS.technology, `<div>${chips(doc, b.stack)}</div>`) : '')
+    + cloud(doc, id)
     + bottlenecks(doc, id)
     + section(CARD_HEADINGS.whyBuilt, claims(b.why, b.id, b.how.length, view))
     + serviceNames(doc, id, view)
@@ -150,6 +178,7 @@ export function edgeCard(doc: WorldDoc, id: string, opts: CardOptions = {}): str
     : title !== e.label.trim() ? `<p>${esc(e.label)}</p>` : ''
   // Which way it runs, right under its ends; the half of the sentence about the line back opens that line.
   const d = direction(doc, e)
+  const measured = cloudLineText(doc, id)
   const back = d.reverseId !== undefined ? `<button type="button" class="lnk link-edge" data-edge="${esc(d.reverseId)}">${esc(d.link)}</button>` : esc(d.link)
   return `<h3>${esc(title)}</h3><p class="muted">${nodeLink(doc, e.from)} → ${nodeLink(doc, e.to)}</p>`
     + section(CARD_HEADINGS.direction, `<p>${esc(d.before)}${back}${esc(d.after)}</p>`)
@@ -160,6 +189,7 @@ export function edgeCard(doc: WorldDoc, id: string, opts: CardOptions = {}): str
     + (e.tech.length ? section(CARD_HEADINGS.technology, `<div>${chips(doc, e.tech)}</div>`) : '')
     + section(CARD_HEADINGS.whyDone, claims(e.why, e.id, e.how.length, view, `<p class="muted">${NO_WHY_YET}</p>`))
     + known(e, view)
+    + (measured ? section(CARD_HEADINGS.cloud, `<p>${esc(measured)}</p>`) : '')
     + (e.rate ? section(CARD_HEADINGS.howOften, `<p>${esc(e.rate)}</p>`) : '')
 }
 

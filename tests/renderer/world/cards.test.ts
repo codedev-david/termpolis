@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { bottleneckCard, buildingCard, edgeCard, escapeHtml, techCard, tourCard, tourStopText, usesTech } from '../../../src/renderer/src/world/engine/cards'
 import { CARD_HEADINGS } from '../../../src/shared/world/cardFacts'
+import { withCloud, type CloudSnapshot } from '../../../src/shared/world/cloud'
 import type { Bottleneck } from '../../../src/shared/world/types'
 import { building, claim, edge, minimal, rich } from './helpers'
 
@@ -469,5 +470,47 @@ describe('possible bottlenecks', () => {
     expect(host.querySelectorAll('[data-bottleneck]')).toHaveLength(5)
     expect(host.textContent).toContain('2 more are in the Bottlenecks list')
     expect(dom(buildingCard(withFindings(many.slice(0, 6)), 'b1')).textContent).toContain('1 more is in the Bottlenecks list')
+  })
+})
+
+describe('in the cloud', () => {
+  const snap = (over: Partial<CloudSnapshot> = {}): CloudSnapshot => ({ at: Date.now(), services: [], apps: [], problems: [], ...over })
+  const world = () => ({ ...minimal(), runtimeNames: { b1: ['shop-api'], b2: ['shop-web'] } })
+  const time = { failed: 0, p95Ms: 30 }
+  const full = snap({
+    services: [{ id: '/x/shop-api', name: 'shop-api', kind: 'Web app', region: 'eastus', state: 'degraded', deployedAt: Date.now(), deployFailed: true }, { id: '/x/db', name: 'shop-db', kind: 'SQL server', region: 'westus', state: 'up' }],
+    apps: [{ name: 'shop-api', requests: 14400, failed: 144, p95Ms: 800, operations: [{ name: 'GET /<b>', count: 3, ...time }], calls: [{ target: 'shop-db.database.windows.net', kind: 'SQL', count: 28800, ...time }], errors: [{ type: 'Timeout', count: 7 }] }],
+  })
+  const text = (html: string): string => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent ?? '' }
+
+  it('a part says whether it is up, its last deploy, its requests, its slowest work and its errors, all escaped', () => {
+    const html = buildingCard(withCloud(world(), full), 'b1')
+    expect(html).toContain(`<h4>${CARD_HEADINGS.cloud}</h4>`)
+    const t = text(html)
+    for (const s of ['shop-api', 'Having problems', 'Web app, eastus', 'Last deployed today', 'That deploy failed.', '10 requests a minute, 1 % failed. 95 % took 800 ms or less.', 'GET /<b>', 'shop-db.database.windows.net', 'Timeout', '7 times', 'as of ']) expect(t).toContain(s)
+    expect(html).not.toContain('GET /<b>')
+  })
+  it('a service beside the map has its own facts instead of "Outside the project"', () => {
+    const t = text(buildingCard(withCloud(world(), full), 'cloud:/x/db'))
+    expect(t).toContain('shop-db')
+    expect(t).toContain('SQL server, westus')
+    expect(t).toContain('Up')
+    expect(t).not.toContain('Outside the project')
+  })
+  it('a line of the code that was measured says so; a part nothing was read about has no such section', () => {
+    const doc = withCloud(world(), snap({ apps: [{ ...full.apps[0]!, calls: [{ target: 'shop-web', kind: 'HTTP', count: 28800, ...time }] }] }))
+    const line = doc.edges.find((e) => e.from === 'b1' && e.to === 'b2')!
+    expect(line.id.startsWith('cloud:')).toBe(false)
+    expect(text(edgeCard(doc, line.id))).toContain('In the cloud20 calls a minute. 95 % took 30 ms or less.')
+    expect(buildingCard(doc, 'b2')).not.toContain(CARD_HEADINGS.cloud)
+    expect(buildingCard(world(), 'b1')).not.toContain(CARD_HEADINGS.cloud)
+    expect(edgeCard(world(), line.id)).not.toContain(CARD_HEADINGS.cloud)
+  })
+  it('lists at most five of the slowest and says how many more there are', () => {
+    const operations = Array.from({ length: 8 }, (_, i) => ({ name: `op${i}`, count: 1, failed: 0, p95Ms: i }))
+    const t = text(buildingCard(withCloud(world(), snap({ apps: [{ ...full.apps[0]!, operations }] })), 'b1'))
+    expect(t).toContain('op7')
+    expect(t).not.toContain('op2')
+    expect(t).toContain('and 3 more')
   })
 })

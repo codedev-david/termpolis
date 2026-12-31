@@ -929,6 +929,35 @@ describe('WorldToolbar in a narrow pane', () => {
     expect(open()).toEqual(['world-more-menu'])
   })
 
+  describe('Cloud', () => {
+    const cloud = (done: () => void) => <button type="button" data-testid="row" onClick={done}>x</button>
+
+    it('is offered only where there is a folder to ask about, stays in the row of a folded toolbar, and a choice in it shuts it', () => {
+      const r = render(<WorldToolbar {...props()} />)
+      expect(screen.queryByTestId('world-cloud')).toBeNull()
+      r.rerender(<WorldToolbar {...props({ compact: true, cloud })} />)
+      const button = screen.getByTestId('world-cloud')
+      expect(button).toBeVisible()
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-controls', screen.getByTestId('world-cloud-menu').id)
+      expect(button.parentElement).toHaveAttribute('data-world-own-esc')
+      fireEvent.click(screen.getByTestId('row'))
+      expect(screen.queryByTestId('world-cloud-menu')).toBeNull()
+      expect(document.activeElement).toBe(button)
+    })
+
+    it('shares the one open popup, and a world without a folder takes the open menu away for good', () => {
+      const r = render(<WorldToolbar {...props({ cloud })} />)
+      fireEvent.click(screen.getByTestId('world-bookmarks'))
+      fireEvent.click(screen.getByTestId('world-cloud'))
+      expect(screen.queryByTestId('world-bookmarks-menu')).toBeNull()
+      expect(screen.getByTestId('world-cloud-menu')).toBeInTheDocument()
+      r.rerender(<WorldToolbar {...props()} />)
+      r.rerender(<WorldToolbar {...props({ cloud })} />)
+      expect(screen.queryByTestId('world-cloud-menu')).toBeNull()
+    })
+  })
+
   describe('Bottlenecks', () => {
     const list: Bottleneck[] = [
       { id: 'loop-call:a.ts:db:3', kind: 'loop-call', parts: ['b1'], text: 'A database call runs inside a loop.', evidence: [] },

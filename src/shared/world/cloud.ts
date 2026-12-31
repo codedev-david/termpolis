@@ -76,10 +76,15 @@ const perMinute = (count: number): number => Math.round((count / MINUTES) * 100)
 const rateText = (rate: number): string => (rate >= 1 ? `${Math.round(rate)} a minute` : `${Math.max(1, Math.round(rate * 60))} an hour`)
 const many = (n: number): string => n.toLocaleString('en-US')
 
+/** The snapshot each drawn world was made with. Beside the world and never in it, so nothing that stores or exports a world
+ *  can carry it. */
+const shownWith = new WeakMap<WorldDoc, CloudSnapshot>()
+export const cloudShown = (doc: WorldDoc): CloudSnapshot | null => shownWith.get(doc) ?? null
+
 /** The world with the snapshot drawn over it: how busy and how slow its parts are, the services around them, and lines for
- *  the calls that were measured. The world passed in is never changed, and is returned as it is when nothing is added. */
+ *  the calls that were measured. The world passed in is never changed, and is returned as it is when nothing was read. */
 export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
-  if (!snap) return doc
+  if (!snap || (snap.services.length === 0 && snap.apps.length === 0)) return doc
   const match = matchCloud(doc, snap)
   const partOfApp = new Map(Object.entries(match.parts).flatMap(([id, p]) => p.apps.map((a) => [a, id] as const)))
   const partOfName = partsByName(doc)
@@ -128,9 +133,9 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
       how: [{ text: `Called ${many(c.count)} times in the last 24 hours, ${many(c.failed)} of them failed. 95 % took ${many(c.p95Ms)} ms or less.`, state: 'verified', evidence: [...c.apps].map((a) => ({ kind: 'metric' as const, ref: `Application Insights: ${a}` })) }],
     })
   }
-  if (Object.keys(live).length === 0 && orbs.length === 0) return doc
 
-  const out: WorldDoc = { ...doc, layers: { ...doc.layers, live } }
+  const out: WorldDoc = { ...doc }
+  if (Object.keys(live).length > 0) out.layers = { ...doc.layers, live }
   if (edges.length > 0) {
     out.edges = [...doc.edges, ...edges]
     out.cargo = { ...doc.cargo, cloud: { shape: 'sphere', color: '#5aa9ff', label: 'Measured calls' } }
@@ -144,6 +149,7 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
     out.externals = [...doc.externals, ...orbs.map((o) => ({ ...o, kind: 'service' as const, fog: false }))]
     out.layout = { ...doc.layout, positions: { ...doc.layout.positions, ...Object.fromEntries(orbs.map((o, i) => [o.id, at(i)])) } }
   }
+  shownWith.set(out, snap)
   return out
 }
 
@@ -161,4 +167,67 @@ export function cloudOf(doc: WorldDoc, snap: CloudSnapshot, id: string): { servi
     services: snap.services.filter((s) => part.services.includes(s.id)),
     apps: snap.apps.filter((a) => part.apps.includes(a.name)).map((a) => ({ ...a, operations: slowest(a.operations), calls: slowest(a.calls), errors: [...a.errors].sort((x, y) => y.count - x.count) })),
   }
+}
+
+export const CLOUD_STATE_TEXT: Record<CloudState, string> = { up: 'Up', degraded: 'Having problems', down: 'Down', stopped: 'Stopped', unknown: 'State not known' }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** A moment on this computer's clock: the time when it was today, otherwise the day too. */
+export function whenText(at: number, now: number): string {
+  const d = new Date(at), n = new Date(now)
+  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  if (d.toDateString() === n.toDateString()) return time
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === n.getFullYear() ? '' : ` ${d.getFullYear()}`}, ${time}`
+}
+
+/** "10 requests a minute, 1 % failed. 95 % took 800 ms or less." */
+export function measuredText(m: { count: number; failed: number; p95Ms: number }, what: string): string {
+  if (m.count <= 0) return `No ${what} in the last 24 hours.`
+  const share = (m.failed / m.count) * 100
+  const failed = m.failed <= 0 ? '' : `, ${share < 1 ? 'under 1' : Math.round(share)} % failed`
+  return `${rateText(perMinute(m.count)).replace(' ', ` ${what} `)}${failed}. 95 % took ${many(m.p95Ms)} ms or less.`
+}
+
+/** From here on a part counts as failing, and as slow. */
+const FAILING_SHARE = 0.05
+const SLOW_MS = 1000
+
+export type CloudStatus = 'down' | 'failing' | 'slow' | 'up' | 'stopped' | 'unknown'
+export const CLOUD_STATUS_TEXT: Record<CloudStatus, string> = { down: 'Down', failing: 'Failing', slow: 'Slow', up: 'Up', stopped: 'Stopped', unknown: 'Not known' }
+/** One line of the list. `open`: the part or service whose card it opens, null when it is not on the map. */
+export interface CloudRow { key: string; name: string; status: CloudStatus; text: string; open: string | null; matched: boolean }
+
+/** Everything the snapshot holds, a line per part or unmatched name: down, failing and slow first, then the busiest. */
+export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
+  const match = matchCloud(doc, snap)
+  const drawn = new Set(withCloud(doc, snap).externals.map((x) => x.id))
+  const row = (key: string, name: string, open: string | null, matched: boolean, services: CloudService[], apps: CloudApp[]): CloudRow & { busy: number } => {
+    const sum = { count: 0, failed: 0, p95Ms: 0 }
+    for (const a of apps) { sum.count += a.requests; sum.failed += a.failed; sum.p95Ms = Math.max(sum.p95Ms, a.p95Ms) }
+    const is = (state: CloudState): boolean => services.some((s) => s.state === state)
+    const badDeploy = services.some((s) => s.deployFailed)
+    const status: CloudStatus = is('down') ? 'down'
+      : is('degraded') || badDeploy || (sum.count > 0 && sum.failed / sum.count >= FAILING_SHARE) ? 'failing'
+      : sum.p95Ms >= SLOW_MS ? 'slow'
+      : is('up') || sum.count > 0 ? 'up'
+      : is('stopped') ? 'stopped' : 'unknown'
+    const about = apps.length > 0 ? measuredText(sum, 'requests') : services.map((s) => [s.kind, s.region].filter(Boolean).join(', ')).join('; ')
+    return { key, name, status, open, matched, text: `${badDeploy ? 'The last deploy failed. ' : ''}${about}`, busy: sum.count }
+  }
+  const nameOf = new Map(doc.buildings.map((b) => [b.id, b.name]))
+  const rows = [
+    ...Object.entries(match.parts).map(([id, p]) => row(id, nameOf.get(id) ?? id, id, true, snap.services.filter((s) => p.services.includes(s.id)), snap.apps.filter((a) => p.apps.includes(a.name)))),
+    ...snap.services.filter((s) => match.unmatched.services.includes(s.id)).map((s) => row(ORB_PREFIX + s.id, s.name, drawn.has(ORB_PREFIX + s.id) ? ORB_PREFIX + s.id : null, false, [s], [])),
+    ...snap.apps.filter((a) => match.unmatched.apps.includes(a.name)).map((a) => row(`app:${a.name}`, a.name, null, false, [], [a])),
+  ]
+  const rank = (s: CloudStatus): number => { const i = ['down', 'failing', 'slow'].indexOf(s); return i < 0 ? 3 : i }
+  return rows.sort((a, z) => rank(a.status) - rank(z.status) || z.busy - a.busy || (a.name < z.name ? -1 : a.name > z.name ? 1 : 0))
+    .map(({ busy: _busy, ...r }) => r)
+}
+
+/** What was measured on a line the code already showed; null for any other (a measured line says it in its own claim). */
+export function cloudLineText(doc: WorldDoc, id: string): string | null {
+  if (!cloudShown(doc) || id.startsWith(ORB_PREFIX)) return null
+  const m = (doc.layers.live as Record<string, { rate: number; latencyMs: number }> | undefined)?.[id]
+  return m ? measuredText({ count: m.rate * MINUTES, failed: 0, p95Ms: m.latencyMs }, 'calls') : null
 }

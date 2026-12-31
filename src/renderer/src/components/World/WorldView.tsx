@@ -27,7 +27,7 @@
 // E2E only (TERMPOLIS_TEST_WORLD_PROBE): window.__termpolis_world, a read-only probe of the map
 // (a part's place on screen, what is drawn), so a spec can click a building and see a layer change
 // without guessing at the 3D scene. Off in every normal run.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { BuildItResult, Evidence, Tour, WorldAction, WorldDoc, WorldSavedFile } from '../../../../shared/world/types'
 import type { DistrictRemoval } from '../../../../shared/world/designPatch'
@@ -68,6 +68,9 @@ import { composeIdMaps, regroupIdMap } from '../../world/engine/regroupIds'
 import { tourStopText, type TourStop } from '../../world/engine/cards'
 import { BOTTLENECK_PREFIX } from '../../../../shared/world/cardFacts'
 import type { AskPlayer } from './useWorldAsk'
+import { CloudPanel } from './CloudPanel'
+import { useWorldCloud } from './useWorldCloud'
+import { cloudShown, withCloud, type CloudSnapshot } from '../../../../shared/world/cloud'
 import type { CardTour } from './WorldCard'
 import type { BuildAgent } from './BuildItDialog'
 import { CONFIRM_FAILED, NAMES_FAILED, RELAYOUT_FAILED, UI_FAILED, type OpenTarget } from './worldTargets'
@@ -568,6 +571,17 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const askBusyRef = useRef(false)
   /** askBusyRef as state: a yes held back while the pane opens, and the offer of a held 3D map, wait for the answer under way (OPENHANG, OF-8), and the map shows the world at work (setWorking). */
   const [askBusy, setAskBusy] = useState(false)
+  /** The cloud services read around this project. They go on top of the world as drawn, never into `doc`, which is what is saved, asked about and exported. */
+  const cloud = useWorldCloud(worldRoot)
+  const cloudOnMapRef = useRef<CloudSnapshot | null>(null)
+  // A refresh that ends while a tour or an answer plays waits for it, as a regrouped world does; turning the layer off never waits.
+  if (cloud.snapshot === null || !(touringRef.current || askBusy)) cloudOnMapRef.current = cloud.snapshot
+  /** The documentation's picture is being taken: the map is drawn without the cloud services, which are never exported. */
+  const [picturing, setPicturing] = useState(false)
+  const cloudOnMap = picturing ? null : cloudOnMapRef.current
+  const mapDoc = useMemo(() => (doc ? withCloud(doc, cloudOnMap) : null), [doc, cloudOnMap])
+  const mapDocRef = useRef<WorldDoc | null>(null)
+  mapDocRef.current = mapDoc
   const heldDocRef = useRef<WorldDoc | null>(null)
   /** The doc a status-only push brought (CI's late answer, WP4b fix round 1, M6): the viewer restyles it in place. */
   const statusOnlyRef = useRef<WorldDoc | null>(null)
@@ -1081,11 +1095,12 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   }, [rateShown, viewer])
 
   useEffect(() => {
-    if (!viewer || !doc) return
+    if (!viewer || !doc || !mapDoc) return
     const held = loadedRef.current
     // The same world marked as one a newer Termpolis saved (refused) is drawn again, so its open card loses Confirm and Edit.
-    if (held && held.projectKey === doc.projectKey && held.generatedAt === doc.generatedAt && held.savedByNewer === doc.savedByNewer) return
-    loadedRef.current = doc
+    const same = held !== null && held.projectKey === doc.projectKey && held.generatedAt === doc.generatedAt && held.savedByNewer === doc.savedByNewer
+    if (same && cloudShown(held) === cloudShown(mapDoc)) return
+    loadedRef.current = mapDoc
     // The same project grows from the world it showed: new parts rise, changed ones pulse. The viewer
     // keeps the camera, the open building and the selection across it (a labelled follow-up, a
     // watched change), so nothing is opened again here; a Re-layout, which moves the parts, closes the
@@ -1094,11 +1109,12 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const statusOnly = statusOnlyRef.current === doc
     statusOnlyRef.current = null
     // A regrouped world (ls11) is drawn in place: the camera, the open building and the selection stay.
-    const regrouped = regroupedDocsRef.current.has(doc)
+    // So is the same world with other cloud services on it.
+    const regrouped = same || regroupedDocsRef.current.has(doc)
     if (held !== null && held.projectKey === doc.projectKey) {
-      viewer.load(doc, { animateFrom: held, ...(statusOnly ? { statusOnly: true as const } : {}), ...(regrouped ? { regrouped: true as const } : {}) })
-    } else viewer.load(doc)
-  }, [viewer, doc])
+      viewer.load(mapDoc, { animateFrom: held, ...(statusOnly ? { statusOnly: true as const } : {}), ...(regrouped ? { regrouped: true as const } : {}) })
+    } else viewer.load(mapDoc)
+  }, [viewer, doc, mapDoc])
 
   // A regrouped world held back while a tour played (above) loads once the tour ended, unless an answer still runs
   // (its end lets it go then, askLink.setBusy).
@@ -1124,19 +1140,19 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     return viewer.on('hover', (id) => { probeHoverRef.current = id })
   }, [viewer])
   useEffect(() => {
-    if (!viewer || !doc || !exposesWorldProbe()) return
+    if (!viewer || !mapDoc || !exposesWorldProbe()) return
     const w = window as unknown as { __termpolis_world?: WorldProbe }
-    const positions = doc.layout.positions
+    const positions = mapDoc.layout.positions
     const probe: WorldProbe = {
       screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), wakes: () => viewer.wakeNotes?.() ?? [],
-      cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, generatedAt: () => (viewer.loading?.() ? -1 : doc.generatedAt), apply: (a) => viewer.apply(a),
+      cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, generatedAt: () => (viewer.loading?.() ? -1 : mapDoc.generatedAt), apply: (a) => viewer.apply(a),
       selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current, cameraRegion: () => viewer.cameraRegion(),
       holdLoops: (held) => viewer.holdLoops(held), loopState: () => viewer.loopState(), setBloom: (on) => viewer.setBloom(on), coverage: () => viewer.coverage(), lineReach: () => viewer.lineReach(),
       requestFrame: () => viewer.requestFrame(),
     }
     w.__termpolis_world = probe
     return () => { if (w.__termpolis_world === probe) delete w.__termpolis_world }
-  }, [viewer, doc])
+  }, [viewer, mapDoc])
 
   // A tour waiting for the complete world (whenComplete) goes once the doc is no first map: it was loaded just above.
   useEffect(() => {
@@ -1161,9 +1177,9 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // its part is gone).
   useEffect(() => {
     const id = fallbackIdRef.current
-    if ((viewer && !shows2d) || !doc || id === null) return
-    setCard((c) => (c === null ? null : partCard(doc, id)))
-  }, [viewer, shows2d, doc])
+    if ((viewer && !shows2d) || !mapDoc || id === null) return
+    setCard((c) => (c === null ? null : partCard(mapDoc, id)))
+  }, [viewer, shows2d, mapDoc])
 
   // The 2D map's tour ends when its parts change (a newer world with other parts, or none), as the 3D map's does on a
   // load; a world with the same parts (a status change) keeps it. Lit parts go with it.
@@ -1209,9 +1225,9 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     // A new question or a closed answer stops a tour under way, as it stops the 3D map's.
     cancelActions: () => { if (tour2dRef.current) { setCard(null); unlight() } },
     // The question's context: the part whose card is open, and the whole map, which the 2D view shows at once.
-    getSelection: () => (cardNowRef.current === null || fallbackIdRef.current === null ? [] : cardParts(docRef.current as WorldDoc, fallbackIdRef.current)),
+    getSelection: () => (cardNowRef.current === null || fallbackIdRef.current === null ? [] : cardParts(mapDocRef.current as WorldDoc, fallbackIdRef.current)),
     cameraRegion: () => {
-      const d = docRef.current as WorldDoc
+      const d = mapDocRef.current as WorldDoc
       return [...d.buildings.map((b) => b.id), ...d.externals.map((x) => x.id), ...d.edges.map((e) => e.id)]
     },
   }))
@@ -1252,7 +1268,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   }
   const onBookmark = (b: Bookmark): void => {
     if (!viewer) return
-    const d = docRef.current as WorldDoc
+    const d = mapDocRef.current as WorldDoc
     // A part the world no longer has is skipped.
     const ids = b.selection.filter((id) => hasPart(d, id))
     armedRef.current = false
@@ -1333,7 +1349,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
    * the 3D map; a tour with none shows nothing.
    */
   const startTour2d = (steps: Tour['steps'], title?: string): void => {
-    const stops = steps.filter((st) => shownOn2d(docRef.current as WorldDoc, st.ids).length > 0)
+    const stops = steps.filter((st) => shownOn2d(mapDocRef.current as WorldDoc, st.ids).length > 0)
     if (stops.length > 0) showStop2d(stops, 0, title)
   }
   /** `title`: the tour's, which names the card's tour controls ("Tour: How a request flows"); an answer's tour has none. */
@@ -1342,13 +1358,13 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     fallbackIdRef.current = null
     setTour2d({ stops, i, ...(title !== undefined ? { title } : {}) })
     setCard(`<p class="tour-caption">${escapeHtml(stops[i].caption)}</p>`)
-    setLit2d(shownOn2d(docRef.current as WorldDoc, stops[i].ids))
+    setLit2d(shownOn2d(mapDocRef.current as WorldDoc, stops[i].ids))
   }
   /** Lights parts on the 2D map, for an answer: a tour under way ends first, its card with it, as on the 3D map. */
   const light2d = (ids: string[]): void => {
     if (tour2dRef.current) setCard(null)
     setTour2d(null)
-    setLit2d(shownOn2d(docRef.current as WorldDoc, ids))
+    setLit2d(shownOn2d(mapDocRef.current as WorldDoc, ids))
   }
   const resetView = (): void => {
     armedRef.current = true
@@ -1360,7 +1376,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const openPart = (id: string): void => {
     armedRef.current = false
     if (viewer && !shows2d) { void viewer.apply({ type: 'openCard', id }); return }
-    const d = docRef.current as WorldDoc
+    const d = mapDocRef.current as WorldDoc
     fallbackIdRef.current = id
     setTour2d(null)
     unlight()
@@ -1370,7 +1386,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   /** A technology chip: the glossary card, and every building and line that uses it lit up. */
   const openTech = (techId: string): void => {
     armedRef.current = false
-    const d = docRef.current as WorldDoc
+    const d = mapDocRef.current as WorldDoc
     if (viewer && !shows2d) {
       void viewer.apply({ type: 'openCard', id: 'tech:' + techId })
       void viewer.apply({ type: 'highlight', ids: usesTech(d, techId) })
@@ -1523,7 +1539,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const projectName = worldTitle(entries, { root: worldRoot, designKey })
   // The lit parts drawn on the 2D map (its list and its picture), and the first lit item of the list scrolled into view.
   const fallbackRef = useRef<HTMLDivElement>(null)
-  const fallbackHtml = flat && doc ? renderFallback(doc, projectName, { planned: layers.planned, proposal }, PALETTES[theme]) : null
+  const fallbackHtml = flat && mapDoc ? renderFallback(mapDoc, projectName, { planned: layers.planned, proposal }, PALETTES[theme]) : null
   useEffect(() => {
     const on = new Set(lit2d)
     for (const el of Array.from(fallbackRef.current?.querySelectorAll('[data-id]') ?? [])) el.toggleAttribute('data-lit', on.has(el.getAttribute('data-id') as string))
@@ -1606,18 +1622,33 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     if (paneModal) return false
     cancelAnimationFrame(pictureFrame.current)
     pictureRef.current = null
+    setPicturing(false)
     const canvas = flat ? null : hostRef.current?.querySelector('canvas') ?? null
     if (kind === 'world' || canvas === null) { setExporting(kind); return true }
     // The map draws only while something moves: a frame is asked for, so there is one to read.
-    viewer?.requestFrame()
-    pictureFrame.current = requestAnimationFrame(() => {
-      try {
-        pictureRef.current = canvas.toDataURL('image/png')
-      } catch {
-        pictureRef.current = null
-      }
-      setExporting('document')
-    })
+    const take = (): void => {
+      viewer?.requestFrame()
+      pictureFrame.current = requestAnimationFrame(() => {
+        try {
+          pictureRef.current = canvas.toDataURL('image/png')
+        } catch {
+          pictureRef.current = null
+        }
+        setPicturing(false)
+        setExporting('document')
+      })
+    }
+    if (!loadedRef.current || cloudShown(loadedRef.current) === null) { take(); return true }
+    // What was read of the cloud is never exported: the map is drawn without it first, and gets it back after the picture.
+    setPicturing(true)
+    const whenPlain = (): void => {
+      // The 2D map took its place, or the map closed: there is no picture to wait for.
+      if (!canvas.isConnected) { setPicturing(false); setExporting('document'); return }
+      const held = loadedRef.current
+      if (held && cloudShown(held) === null && !viewer?.loading?.()) take()
+      else pictureFrame.current = requestAnimationFrame(whenPlain)
+    }
+    pictureFrame.current = requestAnimationFrame(whenPlain)
     return true
   }
   // The palette's ask below runs it from an effect: through a ref, so the effect runs on the world's state only.
@@ -1692,6 +1723,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         bookmarkSaveDisabled={!viewer || !doc}
         bottlenecks={doc && !opening ? doc.bottlenecks : undefined}
         onBottleneck={(id) => openPart(BOTTLENECK_PREFIX + id)}
+        cloud={doc && worldRoot !== null && !opening ? (done) => <CloudPanel cloud={cloud} doc={doc} onOpen={(id) => { done(); openPart(id) }} /> : undefined}
         // While the graphics are away the switch shows the 2D map that is on show, and waits for them.
         map2d={shows2d || held3d}
         map2dDisabled={glPaused || upgrading}
@@ -1777,7 +1809,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             onHome={goHome}
           />
         )}
-        {legendShown && doc && <WorldLegend doc={doc} processes={layers.processes} open={legendOpen} bottom={below / scale} solid={solid} onToggle={() => setLegendChoice(!legendOpen)} />}
+        {legendShown && mapDoc && <WorldLegend doc={mapDoc} processes={layers.processes} open={legendOpen} bottom={below / scale} solid={solid} onToggle={() => setLegendChoice(!legendOpen)} />}
         {confirmRelayout && <RelayoutConfirm zoom={zoom} onCancel={() => setConfirmRelayout(false)} onConfirm={relayout} />}
         {removing !== null && removalShown && <RemoveDistrictConfirm zoom={zoom} removals={removing.removals} onCancel={() => answerRemoval(false)} onConfirm={() => answerRemoval(true)} />}
         {(repoUpdate || busy || notice || saved || recompileShown) && (

@@ -117,10 +117,12 @@ export interface WorldToolbarProps {
   compact?: boolean
   /** Hand control's toggle, when Settings has it on: always in the row (never folded into More), so its off switch is always in view. */
   handControl?: ReactNode
+  /** The Cloud popup's content, for a world with a folder; `done` shuts the popup after a choice in it. */
+  cloud?: (done: () => void) => ReactNode
 }
 
 /** The toolbar's popups, one open at a time. */
-type Popup = 'bookmarks' | 'bottlenecks' | 'more' | 'export'
+type Popup = 'bookmarks' | 'bottlenecks' | 'cloud' | 'more' | 'export'
 
 const THEME_NAMES = Object.keys(THEMES) as ThemeName[]
 const themeLabel = (t: ThemeName): string => t.charAt(0).toUpperCase() + t.slice(1)
@@ -139,18 +141,19 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
   const [crowded, setCrowded] = useState(false)
   const crowdedAt = useRef(0)
   const crowdedFor = useRef('')
-  const holds = [scale, props.projectName, props.proposals.length > 0, props.tours.length > 0, !!props.onExport, !!props.onBuildIt, !!props.onQuality, !!props.handControl, !!props.bottlenecks].join('|')
+  const holds = [scale, props.projectName, props.proposals.length > 0, props.tours.length > 0, !!props.onExport, !!props.onBuildIt, !!props.onQuality, !!props.handControl, !!props.bottlenecks, !!props.cloud].join('|')
   const compact = props.compact === true || crowded
   const [popup, setPopup] = useState<Popup | null>(null)
   const menu = popup === 'bookmarks'
   const more = popup === 'more'
   const found = props.bottlenecks
   const foundOpen = popup === 'bottlenecks' && found !== undefined
+  const cloudOpen = popup === 'cloud' && props.cloud !== undefined
   const ids = useId()
   const idOf = (p: Popup): string => `${ids}-${p}`
   const [moreSide, setMoreSide] = useState<'left' | 'right'>('left')
   const moreRef = useRef<HTMLDivElement>(null)
-  /** Where the Bottlenecks menu starts, in the pane's own px from the bar's left edge. */
+  /** Where the Bottlenecks or Cloud menu (only one is ever open) starts, in the pane's own px from the bar's left edge. */
   const [foundLeft, setFoundLeft] = useState(FOUND_EDGE)
   const foundRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
@@ -190,7 +193,7 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
       const side = sideNow()
       if (side !== moreSide) setMoreSide(side)
     }
-    // The Bottlenecks menu starts under its button, pulled left as far as it takes to stay in the pane.
+    // The Bottlenecks or Cloud menu starts under its button, pulled left as far as it takes to stay in the pane.
     if (foundRef.current !== null) {
       const at = screenRect(bar)
       const wanted = (screenRect(foundRef.current.parentElement as HTMLElement).left - at.left) / scale
@@ -213,6 +216,8 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
   // A world that was not checked for bottlenecks takes their menu away, and the next one does not bring it back open.
   const foundOff = found === undefined
   useEffect(() => { if (foundOff) setPopup((open) => (open === 'bottlenecks' ? null : open)) }, [foundOff])
+  const cloudOff = props.cloud === undefined
+  useEffect(() => { if (cloudOff) setPopup((open) => (open === 'cloud' ? null : open)) }, [cloudOff])
   useEffect(() => {
     if (popup === null) return
     // The wrapper is looked up at each event, not once: a folded toolbar that unfolds to look and folds straight
@@ -478,6 +483,30 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
               ))}
               {found.more > 0 && <p className="text-[#9ca3af] px-1">{found.more} more {found.more === 1 ? 'was found and is' : 'were found and are'} not listed.</p>}
             </div>
+          )}
+        </div>
+      )}
+      {props.cloud && (
+        <div data-world-popup="cloud" data-world-own-esc={cloudOpen ? '' : undefined}>
+          <button
+            type="button"
+            aria-expanded={cloudOpen}
+            aria-controls={cloudOpen ? idOf('cloud') : undefined}
+            data-testid="world-cloud"
+            className={`${btn} text-[#cccccc]`}
+            onClick={() => toggle('cloud')}
+            title="The cloud services around this app: what is up, slow or failing"
+          >Cloud</button>
+          {cloudOpen && (
+            <div
+              ref={foundRef}
+              id={idOf('cloud')}
+              role="group"
+              aria-label="Cloud"
+              data-testid="world-cloud-menu" data-map-panel
+              className="absolute top-full mt-1 p-2 rounded border border-[#3c3c3c] shadow-xl text-xs w-96"
+              style={{ zIndex: 7, background: '#252526', left: foundLeft, maxWidth: `calc(100% - ${FOUND_EDGE * 2}px)`, maxHeight: props.menuMaxHeight, overflowY: 'auto' }}
+            >{props.cloud(() => done('cloud'))}</div>
           )}
         </div>
       )}
