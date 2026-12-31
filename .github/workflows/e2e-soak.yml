@@ -276,6 +276,9 @@ jobs:
             env -u DISPLAY WAYLAND_DISPLAY=wayland-e2e XDG_SESSION_TYPE=wayland "${run[@]}"
           elif [ "$RUNNER_OS" = Linux ]; then
             xvfb-run --auto-servernum "${run[@]}"
+          elif [ "$RUNNER_OS" = macOS ]; then
+            # As in test.yml's e2e-everything: at the priority a person's app has.
+            bash scripts/run-unclamped.sh "${run[@]}"
           else
             "${run[@]}"
           fi

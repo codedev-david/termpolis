@@ -964,7 +964,11 @@ jobs:
           TERMPOLIS_E2E_PREBUILT: '1'
         run: |
           run=(npx playwright test e2e/world-everything-freeze.spec.ts -g "nothing ${{ matrix.test }}" --reporter=list)
-          if [ "$RUNNER_OS" = Linux ]; then xvfb-run --auto-servernum "${run[@]}"; else "${run[@]}"; fi
+          # The Mac runner holds back everything it starts, for seconds at a time once the memory is full; a person's app
+          # is not (scripts/run-unclamped.sh).
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run --auto-servernum "${run[@]}"
+          elif [ "$RUNNER_OS" = macOS ]; then bash scripts/run-unclamped.sh "${run[@]}"
+          else "${run[@]}"; fi
       - name: Upload what was measured
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
