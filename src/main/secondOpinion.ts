@@ -210,6 +210,14 @@ function psNativeArg(a: string): string {
   return PS_WHITESPACE.test(a) ? a.replace(/(\\+)$/, '$1$1') : a
 }
 
+/** Loads the two modules the script below (and an npm `.ps1` shim) takes its commands from, by their own path in
+ *  Windows. Left to find Get-Content itself, 5.1 reads every module on PSModulePath unless its cache of them is there,
+ *  and saves that cache only some 10 s into a session, which these runs never reach: with many modules installed every
+ *  question waited for the whole search, over 20 s on a GitHub Windows machine (2026-12-31). A module that can't be
+ *  loaded this way is found the slow way, as before. */
+const PS_LOAD_MODULES = `Import-Module -ErrorAction SilentlyContinue -Name ${['Management', 'Utility']
+  .map((m) => `($PSHOME + '\\Modules\\Microsoft.PowerShell.${m}\\Microsoft.PowerShell.${m}.psd1')`).join(',')}`
+
 /**
  * Resolve the actual process to spawn for a review. PURE — no fs/spawn — so the argv shaping
  * (the security-sensitive part) is unit-tested. On other platforms the binary is spawned
@@ -236,6 +244,7 @@ export function secondOpinionSpawnPlan(isWindows: boolean, bin: string, args: st
     const psArgs = args.map((a) => (a === promptToken ? '$p' : psQuote(a === '' ? '""' : psNativeArg(a)))).join(' ')
     const script = [
       "$ErrorActionPreference='Stop'",
+      PS_LOAD_MODULES,
       // [string]: an empty file gives no pipeline output at all, which would pass NO argument.
       '$p = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $env:TP_SO_FILE)',
       `if ($p -notmatch '^[^"]*\\s') { $p = ' ' + $p }`,

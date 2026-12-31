@@ -279,6 +279,8 @@ describe('secondOpinionSpawnPlan', () => {
     const script = cmdArgs[cmdArgs.length - 1]
     expect(script).toBe([
       "$ErrorActionPreference='Stop'",
+      // By path, so 5.1 never searches every installed module for Get-Content (secondOpinionSpawnPlan.win.test.ts).
+      String.raw`Import-Module -ErrorAction SilentlyContinue -Name ($PSHOME + '\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1'),($PSHOME + '\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')`,
       // [string] keeps an empty file an (empty) argument instead of no argument at all.
       '$p = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $env:TP_SO_FILE)',
       // PowerShell 5.1 only wraps an argument in quotes when it sees whitespace ahead of the

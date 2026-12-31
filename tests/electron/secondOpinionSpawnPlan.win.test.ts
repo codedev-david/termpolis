@@ -49,6 +49,24 @@ describe.runIf(process.platform === 'win32')('secondOpinionSpawnPlan on real Win
     expect(r.argv, r.stderr).toEqual([prompt, '--after'])
   }, 60_000)
 
+  it("reads the prompt without searching the person's modules", () => {
+    // Get-Content lives in a module that 5.1 finds by reading every module on PSModulePath, unless its cache of them is there. It
+    // saves that cache only some 10 s into a session, which a run like this never reaches, so with many modules installed EVERY
+    // question waited for the whole search: 45 s with 300 of them, over 20 s on a GitHub Windows machine (rc.18). A module that
+    // offers a Get-Content of its own shows whether a search was made.
+    const mods = join(dir, 'modules')
+    const mod = join(mods, 'Tp.Reader')
+    mkdirSync(mod, { recursive: true })
+    writeFileSync(join(mod, 'Tp.Reader.psd1'), "@{ RootModule='Tp.Reader.psm1'; ModuleVersion='1.0'; FunctionsToExport=@('Get-Content') }\n")
+    writeFileSync(join(mod, 'Tp.Reader.psm1'), "function Get-Content { 'found by a search' }\n")
+    const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PSMODULEPATH') ?? 'PSModulePath'
+    const r = run('modules', process.execPath, [printer, PROMPT_TOKEN], 'the prompt itself', {
+      [key]: `${mods};${process.env[key] ?? ''}`,
+      PSModuleAnalysisCachePath: join(dir, 'no-module-cache'),
+    })
+    expect(r.argv, r.stderr).toEqual(['the prompt itself'])
+  }, 60_000)
+
   it('pads only a prompt whose first quote comes before any whitespace, so it still arrives whole', () => {
     const prompt = '"quoted-first" then text'
     const r = run('pad', process.execPath, [printer, PROMPT_TOKEN], prompt)
