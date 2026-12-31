@@ -169,7 +169,12 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
       hush()
       if (!ask(q)) { waiting.current = null; reject(new Error('not taken')) }
     }),
-    cancel: () => { waiting.current = null; cancel() },
+    // Only a question the conversation asked: one typed before "Hey Lumo" was heard goes on to its answer.
+    cancel: () => {
+      if (waiting.current === null) return
+      waiting.current = null
+      cancel()
+    },
   }
   useEffect(() => {
     const w = waiting.current

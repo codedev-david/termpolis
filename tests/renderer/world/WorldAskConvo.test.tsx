@@ -295,6 +295,46 @@ describe('WorldAsk conversation', () => {
     expect(wake.closes).toBeGreaterThan(0)
     expect(screen.queryByTestId('wake-light')).toBeNull()
   })
+  it.each(['hears nothing', 'is stopped'])('a typed question is still answered when "Hey Lumo" starts a conversation meanwhile that %s', async (how) => {
+    wakeOn = true
+    let land: (r: unknown) => void = () => undefined
+    ask = vi.fn(() => new Promise((r) => { land = r }))
+    ;(window as any).termpolis.worldAsk = ask
+    await renderAsk()
+    const input = screen.getByPlaceholderText('Ask about this project…') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'what is auth' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await settle()
+    act(() => detected?.())
+    await settle()
+    expect(screen.getByTestId('convo-state')).toHaveAttribute('data-phase', 'listening')
+    if (how === 'hears nothing') {
+      const spy = vi.spyOn(performance, 'now')
+      for (let t = 5000; t < 15000; t += 100) { spy.mockReturnValue(t); act(() => mon.onLevel?.(0)) }
+      spy.mockRestore()
+    } else {
+      fireEvent.click(within(screen.getByTestId('convo-bar')).getByRole('button', { name: 'Stop the conversation' }))
+    }
+    expect(screen.queryByTestId('convo-state')).toBeNull()
+    expect((window as any).termpolis.worldAskCancel).not.toHaveBeenCalled()
+    expect(screen.getByTestId('world-ask-thinking')).toBeInTheDocument()
+    await act(async () => { land(okRes((ask.mock.calls[0][0] as AskRequest).askId, 'It is the auth service.')) })
+    await settle()
+    expect(screen.queryByTestId('world-ask-thinking')).toBeNull()
+    expect(screen.getAllByText(/It is the auth service\./).length).toBeGreaterThan(0)
+  })
+  it('a question the conversation itself asked is put away when it is stopped', async () => {
+    ask = vi.fn(() => new Promise(() => undefined))
+    ;(window as any).termpolis.worldAsk = ask
+    await renderAsk()
+    fireEvent.click(talk())
+    speakThenFallSilent()
+    await act(async () => { vm.sink?.('what is auth') })
+    await settle()
+    fireEvent.click(within(screen.getByTestId('convo-bar')).getByRole('button', { name: 'Stop the conversation' }))
+    expect((window as any).termpolis.worldAskCancel).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('world-ask-thinking')).toBeNull()
+  })
   it('a viewer-less bar never opens the wake microphone', async () => {
     wakeOn = true
     render(<WorldAsk viewer={null} root="r" voice={voice} />)

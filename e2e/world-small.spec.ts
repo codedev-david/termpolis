@@ -122,7 +122,9 @@ test('the cloud is read only after it is turned on and asked for, with the liste
     const rows = menu.getByTestId('world-cloud-go')
     await expect(rows.first()).toContainText('shop-db')
     await expect(rows.first()).toContainText('Down')
-    await expect(rows.filter({ hasText: 'shop-api' })).toContainText('Up')
+    // It is running, but the stand-in says its last deploy failed (status 3).
+    await expect(rows.filter({ hasText: 'shop-api' })).toContainText('Failing')
+    await expect(rows.filter({ hasText: 'shop-api' })).toContainText('The last deploy failed.')
     await expect(menu.getByTestId('world-cloud-unmatched')).toContainText('shop-db')
 
     const card = page.getByTestId('world-card')
