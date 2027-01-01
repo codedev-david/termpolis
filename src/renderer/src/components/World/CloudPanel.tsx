@@ -73,7 +73,7 @@ function Choose({ of, cloud }: { of: CloudId; cloud: WorldCloud }): JSX.Element 
   const { choices, account, loading } = cloud
   const words = PLACE[of]
   useEffect(() => setGroups([]), [account, cloud.region])
-  if (choices && choices.accounts.length === 0) return <p className={muted}>{words.noAccount}</p>
+  if (!loading && !cloud.error && choices?.accounts.length === 0) return <p className={muted}>{words.noAccount}</p>
   const regions = choices?.regions ?? []
   const region = cloud.region || (choices?.region ?? '')
   const listed = account !== '' && !loading && choices !== null && (regions.length === 0 || region !== '')
@@ -121,6 +121,9 @@ export function CloudPanel({ cloud, doc, onOpen }: { cloud: WorldCloud; doc: Wor
   const snapshot = cloud.snapshot?.cloud === of ? cloud.snapshot : null
   const rows = snapshot ? cloudRows(doc, snapshot) : []
   const busy = reading !== null
+  // The list of accounts or of groups did not come, or has nothing in it: the same is asked again, not the first question.
+  const { choices } = cloud
+  const again = choosing !== null && !cloud.loading && (!choices || choices.accounts.length === 0 || (cloud.error !== null && choices.groups.length === 0))
   const turn = (on: boolean): void => { setTab(of); cloud.turn(of, on) }
   return (
     <div data-testid="world-cloud-panel" className="flex flex-col gap-2 px-1">
@@ -170,7 +173,7 @@ export function CloudPanel({ cloud, doc, onOpen }: { cloud: WorldCloud; doc: Wor
             {busy
               ? <button type="button" data-testid="world-cloud-stop" className={button} onClick={cloud.cancel}>Stop</button>
               : place && <button type="button" data-testid="world-cloud-refresh" className={main} onClick={() => cloud.refresh()}>Refresh</button>}
-            {!busy && <button type="button" data-testid="world-cloud-choose" className={button} onClick={() => cloud.choose(of)}>{place ? 'Look somewhere else' : 'Choose where to look'}</button>}
+            {!busy && <button type="button" data-testid="world-cloud-choose" className={button} onClick={() => (again ? cloud.choose(of, cloud.account || undefined, cloud.region || undefined) : cloud.choose(of))}>{again ? 'Try again' : place ? 'Look somewhere else' : 'Choose where to look'}</button>}
             {choosing && !busy && place && <button type="button" className={button} onClick={cloud.stopChoosing}>Cancel</button>}
             <span role="status" className={muted}>{busy ? `Reading ${name}…` : snapshot ? `As of ${whenText(snapshot.at, Date.now())}` : ''}</span>
           </div>

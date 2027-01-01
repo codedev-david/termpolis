@@ -160,6 +160,11 @@ describe('choosing in Azure', () => {
     expect(await azureCloud(r).choices(SUB)).toEqual({ ...NONE, accounts: [{ id: AI, name: 'C' }, { id: SUB, name: 'B' }], groups: ['a-rg', 'z-rg'] })
   })
 
+  it('an empty list is how the CLI says it is signed out; one with none enabled is an account without a subscription', async () => {
+    await expect(azureCloud(runner({ accounts: [] })).choices()).rejects.toMatchObject({ name: 'CloudError', kind: 'signed-out' })
+    expect(await azureCloud(runner({ accounts: [{ id: 'x', name: 'Old', isDefault: true, state: 'Disabled' }] })).choices()).toEqual({ ...NONE, accounts: [], groups: [] })
+  })
+
   it('lists subscriptions by name when none is the default', async () => {
     const one = (id: string, name: string) => ({ id, name, isDefault: false, state: 'Enabled' })
     expect((await azureCloud(runner({ accounts: [one('2', 'B'), one('1', 'A'), one('3', 'C')] })).choices()).accounts.map((s) => s.name)).toEqual(['A', 'B', 'C'])

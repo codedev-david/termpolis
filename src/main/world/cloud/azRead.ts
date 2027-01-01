@@ -2,7 +2,7 @@
 import type { CloudApp, CloudChoices, CloudPlace, CloudService, CloudSnapshot, CloudState, CloudTiming } from '../../../shared/world/cloud'
 import { azAccounts, azDeployments, azGroups, azHealth, azInsightsApps, azPerformance, azResources, azSites, describeCommands, type AzCommand } from './azCommands'
 import { byName, checkGroups, gapKeeper, isRec, num, recs, str, time, type CloudReader } from './cloudAnswer'
-import type { CloudRunner } from './cloudRun'
+import { CloudError, type CloudRunner } from './cloudRun'
 
 const MAX_SERVICES = 500
 const MAX_APPS = 30
@@ -31,6 +31,8 @@ const HEALTH_TAIL = /\/providers\/microsoft\.resourcehealth\/.*$/i
 
 async function readChoices(az: CloudRunner<AzCommand>, subscription?: string, signal?: AbortSignal): Promise<CloudChoices> {
   const [accounts, groups] = await Promise.all([az.run(azAccounts(), signal), subscription ? az.run(azGroups(subscription), signal) : []])
+  // Signed out, `az account list` does not fail: it answers with an empty list.
+  if (Array.isArray(accounts) && accounts.length === 0) throw new CloudError('signed-out')
   const enabled = recs(accounts).filter((a) => a.state === 'Enabled' && str(a.id) && str(a.name))
     .sort((a, z) => Number(z.isDefault === true) - Number(a.isDefault === true) || byName({ name: str(a.name) }, { name: str(z.name) }))
     .map((a) => ({ id: str(a.id), name: str(a.name) }))
