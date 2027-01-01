@@ -694,6 +694,63 @@ function inView(p: V): boolean {
 const ring = (tag: string, x: number, z: number, height: number): ReturnType<typeof bldg>[] =>
   Array.from({ length: 8 }, (_, k) => bldg(`${tag}${k}`, [x + 6 * Math.cos((k * Math.PI) / 4), 0, z + 6 * Math.sin((k * Math.PI) / 4)], { floors: 10, height }))
 
+describe('threeRenderer framing of several parts', () => {
+  // A possible bottleneck's two parts, a district's, a tour stop's: framed by their middles alone, two tall neighbours
+  // had the camera in among the towers, neither of them to be seen whole.
+  it.each([[800, 600], [360, 600], [800, 240]])('shows tall neighbours whole, from the ground to their names, in a view %i x %i px', async (w, tall) => {
+    const host = makeHost(w, tall)
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, w, tall)
+    r.draw({
+      districts: [district('d', [0, 0, 0], 600)],
+      buildings: [bldg('p', [-8, 0, 0], { floors: 20, height: 60 }), bldg('q', [8, 0, 0], { floors: 8, height: 24 }), bldg('s', [0, 0, -14], { floors: 20, height: 60 })],
+      conduits: [conduit('e', [-8, 60, 0], [8, 24, 0])],
+      orbs: [],
+    }, smallText(), false)
+    h.frames.step()
+    for (const ids of [['p', 'q'], ['p', 'q', 'e'], ['p', 'q', 's']]) {
+      await r.frame(ids, true)
+      h.frames.step()
+      for (const p of [[-8, 0, 0], [-8, 63, 0], [8, 0, 0], [8, 27, 0], ...(ids.includes('s') ? [[0, 0, -14], [0, 63, -14]] : [])] as V[]) expect(inView(p), `${ids} ${p}`).toBe(true)
+      const y = ((1 - new THREE.Vector3(-8, 63, 0).project(cameraOf()).y) / 2) * tall
+      expect(y).toBeGreaterThanOrEqual(16 - 0.5)
+    }
+    r.dispose()
+    host.remove()
+  })
+
+  it.each([['straight behind', 0, 'qp'], ['nearly behind', 2, 'pq'], ['a little to the left behind', -2, 'qp']])('looks from the side at two parts one %s the other, so neither hides the other', async (_, x, [one, two]) => {
+    const r = drawn({ districts: [district('d', [0, 0, 0], 60)], buildings: [bldg('p', [0, 0, 8]), bldg('q', [x, 0, -8])], conduits: [], orbs: [] })
+    const before = r.getCamera()
+    await r.frame([one, 'gone', two], true) // a part that is not on this map is passed over
+    h.frames.step()
+    // The nearer of the two sides: never swung round to the back.
+    const now = r.getCamera()
+    expect([0, 2].reduce((n, i) => n + (before.pos[i] - before.target[i]) * (now.pos[i] - now.target[i]), 0)).toBeGreaterThan(0)
+    const across = ([px, , pz]: V): number => { const c = r.getCamera(); const s = [c.pos[0] - c.target[0], c.pos[2] - c.target[2]]; return (px * s[1] - pz * s[0]) / Math.hypot(...s) }
+    expect(Math.abs(across([0, 0, 8]) - across([x, 0, -8]))).toBeCloseTo(Math.hypot(x, 16), 3)
+    // Two that already stand side by side are seen from where the camera is: it does not turn for them again.
+    const turned = r.getCamera()
+    await r.frame([two, one], true)
+    expect(Math.hypot(...r.getCamera().pos.map((v, i) => v - turned.pos[i]))).toBeLessThan(1e-3)
+    r.dispose()
+  })
+
+  it('never stands further off than the overview for a tall pair in a small city', async () => {
+    const host = makeHost(800, 48)
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 48)
+    r.draw({ districts: [district('d', [0, 0, 0], 20)], buildings: [bldg('p', [-8, 0, 0], { height: 60 }), bldg('q', [8, 0, 0], { height: 60 })], conduits: [], orbs: [] }, smallText(), false)
+    h.frames.step()
+    const off = (): number => { const c = r.getCamera(); return Math.hypot(...c.pos.map((v, i) => v - c.target[i])) }
+    const whole = off()
+    await r.frame(['p', 'q'], true)
+    expect(off()).toBeLessThanOrEqual(whole + 1e-3)
+    r.dispose()
+    host.remove()
+  })
+})
+
 describe('threeRenderer line framing', () => {
   it.each([120, 60, 48])("frames a line's close-up with room for both end names over their buildings, in a view %i px tall (F5, M3)", async (tall) => {
     const short = makeHost(800, tall)

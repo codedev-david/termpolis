@@ -3523,7 +3523,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     const c = pts.reduce((s, p) => s.add(p), new THREE.Vector3()).divideScalar(pts.length)
     const spread = Math.max(...pts.map((p) => p.distanceTo(c)))
-    return shotAt(c, Math.max(30, spread * 2.2), from)
+    return shotOfAll(ids, c, Math.max(30, spread * 2.2) * Math.hypot(1, 0.5), from)
   }
   function frame(ids: string[], instant: boolean, around?: string[]): Promise<void> {
     const from = camera.position.clone().sub(controls.target)
@@ -3552,6 +3552,31 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       recheck = false
     }
     retier(false) // the overview fitted again: a camera left where it is is tiered at once for it (world-hang :127)
+  }
+
+  /**
+   * Several parts and lines together, looking at `target`: each part whole, from the ground to its name, and each
+   * line's middle. Never closer than `least`, and no further off than the overview unless `least` is. Two parts of
+   * which one would hide the other are looked at from the side instead.
+   */
+  function shotOfAll(ids: string[], target: THREE.Vector3, least: number, from: THREE.Vector3): Shot {
+    const h = sideOf(from)
+    const parts = ids.flatMap((id) => nodes.get(id)?.group.position ?? [])
+    if (parts.length === 2) {
+      const [dx, dz] = [parts[1].x - parts[0].x, parts[1].z - parts[0].z]
+      const across = dx * h.z - dz * h.x
+      if (Math.abs(across) < FLOOR_W) h.copy(sideOf(new THREE.Vector3(dz, 0, -dx).multiplyScalar(across > 0 ? -1 : 1)))
+    }
+    const dir = new THREE.Vector3(h.x, 0.5, h.z).normalize()
+    const pts: V3[] = []
+    const names: V3[] = []
+    for (const id of ids) {
+      const n = nodes.get(id)
+      const mid = edges.get(id)?.curve.getPoint(0.5)
+      if (n) { pts.push(n.group.position.toArray()); names.push([n.anchor.x, n.anchor.y + 3, n.anchor.z]) } else if (mid) pts.push(mid.toArray())
+    }
+    const fitAt = (all: V3[]): { dist: number } => ({ dist: Math.max(least, Math.min(overviewDist, fitDistance(all, target.toArray(), dir.toArray(), fitFov(), fitAspect(), CLOSE_UP_MARGIN))) })
+    return { pos: target.clone().addScaledVector(dir, withNameRoom(pts.concat(names), names, dir, fitAt).dist), target }
   }
 
   /**
