@@ -559,7 +559,7 @@ test.describe.serial('10. Help Modal', () => {
 
 test.describe.serial('11. Status Bar', () => {
   test('11.1 shows copyright', async () => {
-    await expect(page.locator('text=2026 Termpolis').first()).toBeVisible()
+    await expect(page.locator(`text=${new Date().getFullYear()} Termpolis`).first()).toBeVisible()
   })
 
   test('11.2 shows MCP indicator', async () => {
