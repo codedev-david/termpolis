@@ -111,7 +111,7 @@ describe('WorldAsk', () => {
   it('is disabled and greyed while the viewer is null', () => {
     render(<WorldAsk viewer={null} root="r" />)
     expect(input()).toBeDisabled()
-    fireEvent.click(screen.getByText('Where is memory stored?'))
+    fireEvent.click(screen.getByText('How does data move through it?'))
     expect(ask).not.toHaveBeenCalled()
   })
 
@@ -214,15 +214,15 @@ describe('WorldAsk', () => {
     const v = makeViewer()
     render(<WorldAsk viewer={v as never} root="r" />)
     await settle()
-    for (const q of ['How does it all fit together?', 'What happens when I press Enter in a terminal?', 'Where is memory stored?', "What isn't tested?"]) {
+    for (const q of ['How does it all fit together?', 'How does data move through it?', 'What could make it slow?', "What isn't tested?"]) {
       expect(screen.getByText(q)).toBeInTheDocument()
     }
     fireEvent.change(input(), { target: { value: 'x' } })
-    expect(screen.queryByText('Where is memory stored?')).toBeNull()
+    expect(screen.queryByText('How does data move through it?')).toBeNull()
     fireEvent.change(input(), { target: { value: '' } })
-    fireEvent.click(screen.getByText('Where is memory stored?'))
+    fireEvent.click(screen.getByText('How does data move through it?'))
     await settle()
-    expect(ask.mock.calls[0][0].question).toBe('Where is memory stored?')
+    expect(ask.mock.calls[0][0].question).toBe('How does data move through it?')
     expect(screen.queryByText("What isn't tested?")).toBeNull()
   })
 
@@ -1452,7 +1452,7 @@ describe('WorldAsk on a design', () => {
     await settle()
     const box = screen.getByPlaceholderText('Change the design…') as HTMLInputElement
     expect(box).not.toBeDisabled()
-    expect(screen.queryByRole('button', { name: 'Where is memory stored?' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'How does data move through it?' })).toBeNull()
     fireEvent.change(box, { target: { value: 'add Payments' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await settle()

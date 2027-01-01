@@ -2,7 +2,7 @@
 import type { Claim, Evidence, Tour, WorldDoc, WorldEdge } from '../../../../shared/world/types'
 import { NOT_IN_DESIGN } from '../../../../shared/world/reconcile'
 import { AI_NAME, BOTTLENECK_NOTE, BOTTLENECK_TITLE, BUILD_STATUS_TEXT as STATUS, bottlenecksOf, RUNS_IN_LABEL, CARD_HEADINGS, NO_WHY_YET, allBuildings, allEdges, direction, edgeFromCode, nodeName, notInDesign, evidenceText, serviceNames as serviceNamesOf, runsIn as runsInOf, sizeNote, type FloorsView } from '../../../../shared/world/cardFacts'
-import { CLOUD_STATE_TEXT, callText, cloudLineText, cloudOf, cloudShown, measuredText, requestsText, whenText, type CloudTiming } from '../../../../shared/world/cloud'
+import { CLOUD_STATE_TEXT, CLOUD_STATUS_TEXT, callText, cloudLineText, cloudOf, cloudShown, cloudStatus, measuredText, requestsText, whenText, type CloudService, type CloudTiming } from '../../../../shared/world/cloud'
 import { edgeItems, edgeSummary } from '../../../../shared/world/edgeText'
 import { escapeHtml as esc } from './html'
 import { safeColor } from '../../../../shared/world/safeColor'
@@ -105,9 +105,15 @@ function cloud(doc: WorldDoc, id: string): string {
     : `<p>${esc(title)}</p><ul>${rows.slice(0, CLOUD_LINES).map(line).map(([name, about]) => `<li>${esc(name)} <span class="muted">${esc(about)}</span></li>`).join('')}</ul>${rows.length > CLOUD_LINES ? muted(`and ${rows.length - CLOUD_LINES} more`) : ''}`
   const timing = (t: CloudTiming): string => measuredText(t, 'times')
   const deployed = (at: number): string => { const w = whenText(at, now); return `Last deployed ${w.includes(',') ? '' : 'today, '}${w}.` }
-  const services = c.services.map((s) => `<p><b>${esc(s.name)}</b> <span class="tag cloud-${esc(s.state)}">${esc(CLOUD_STATE_TEXT[s.state])}</span></p>`
+  // A service that runs may still be failing at what it does: then its own app says so.
+  const tag = (s: CloudService): [string, string] => {
+    if (s.state !== 'up') return [s.state, CLOUD_STATE_TEXT[s.state]]
+    const status = cloudStatus([s], c.services.length === 1 ? c.apps : c.apps.filter((a) => a.name.toLowerCase() === s.name.toLowerCase()))
+    return [status, CLOUD_STATUS_TEXT[status]]
+  }
+  const services = c.services.map((s) => { const [cls, word] = tag(s); return `<p><b>${esc(s.name)}</b> <span class="tag cloud-${esc(cls)}">${esc(word)}</span></p>`
     + muted([s.kind, s.region].filter(Boolean).join(', '))
-    + (s.deployedAt ? muted(deployed(s.deployedAt) + (s.deployFailed ? ' That deploy failed.' : '')) : s.deployFailed ? muted('The last deploy failed.') : ''))
+    + (s.deployedAt ? muted(deployed(s.deployedAt) + (s.deployFailed ? ' That deploy failed.' : '')) : s.deployFailed ? muted('The last deploy failed.') : '') })
   const apps = c.apps.map((a) => (c.apps.length > 1 ? `<p><b>${esc(a.name)}</b></p>` : '')
     + `<p>${esc(requestsText(a))}</p>`
     + list('Slowest work', a.operations, (o) => [o.name, timing(o)])

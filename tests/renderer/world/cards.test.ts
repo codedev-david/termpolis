@@ -490,6 +490,18 @@ describe('in the cloud', () => {
     for (const s of ['shop-api', 'Having problems', 'Web app, eastus', 'Last deployed today', 'That deploy failed.', '10 requests a minute, 1 % failed. 95 % took 800 ms or less.', 'GET /<b>', 'shop-db.database.windows.net', 'Timeout', '7 times', 'as of ']) expect(t).toContain(s)
     expect(html).not.toContain('GET /<b>')
   })
+  it('a service that runs is not called up when the requests to it fail, are slow or log errors', () => {
+    const up = { kind: 'Web app', region: 'eastus', state: 'up' as const }
+    const quiet = { requests: 1000, failed: 0, p95Ms: 30, operations: [], calls: [], errors: [] }
+    const tags = (apps: object[], services: object[] = [{ ...up, id: '/x/1', name: 'shop-api' }]): string[] =>
+      [...buildingCard(withCloud({ ...world(), runtimeNames: { b1: ['shop-api', 'Shop-Jobs', 'shop-ins'] } }, snap({ services, apps } as never)), 'b1').matchAll(/class="tag cloud-(\w+)">([^<]+)</g)].map((m) => `${m[1]} ${m[2]}`)
+    expect(tags([{ ...quiet, name: 'shop-api', failed: 110 }])).toEqual(['failing Failing'])
+    expect(tags([{ ...quiet, name: 'shop-ins', p95Ms: 3900 }])).toEqual(['slow Slow']) // the only service: whatever the app is called
+    expect(tags([{ ...quiet, name: 'shop-api', errors: [{ type: 'Oops', count: 2 }] }])).toEqual(['errors Logging errors'])
+    expect(tags([{ ...quiet, name: 'shop-api' }])).toEqual(['up Up'])
+    // Of two, only the one whose app it is.
+    expect(tags([{ ...quiet, name: 'shop-api' }, { ...quiet, name: 'shop-jobs', failed: 500 }], [{ ...up, id: '/x/1', name: 'shop-api' }, { ...up, id: '/x/2', name: 'Shop-Jobs' }])).toEqual(['up Up', 'failing Failing'])
+  })
   it('a service beside the map has its own facts instead of "Outside the project"', () => {
     const t = text(buildingCard(withCloud(world(), full), 'cloud:/x/db'))
     expect(t).toContain('shop-db')

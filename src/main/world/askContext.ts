@@ -163,14 +163,14 @@ function cloudLines(r: CloudRow, { doc, cloud }: AskInput, lab: Labeller): strin
   const about = cloudOf(doc, cloud as CloudSnapshot, r.key)
   const apps = about?.apps ?? []
   const from = CLOUD_SOURCES[(cloud as CloudSnapshot).cloud]
-  const measured = r.key.startsWith('app:') ? (cloud as CloudSnapshot).apps.filter((a) => a.name === r.name) : apps
+  const measured = r.key.startsWith('app:') ? (cloud as CloudSnapshot).apps.filter((a) => a.name === r.names[0]) : apps
   const metric = (source: string, a: CloudApp): string => ` [${lab.label({ kind: 'metric', ref: `${source}: ${cloudName(a.name)}` })}]`
   const ev = measured.filter((a) => !a.unmeasured).map((a) => metric(from.requests, a)).join('')
   const timed = (name: string, m: { count: number; failed: number; p95Ms: number }): string =>
     `${cloudName(name)} ${m.p95Ms.toLocaleString('en-US')} ms (${m.count.toLocaleString('en-US')} times${m.failed > 0 ? `, ${m.failed.toLocaleString('en-US')} failed` : ''})`
   const detail = (tag: string, list: string[]): string[] => (list.length === 0 ? [] : [`  ${tag}: ${list.slice(0, MAX_CLOUD_DETAIL).join('; ')}`])
   return [
-    `${r.matched ? `${r.key}: ` : ''}${cloudName(r.name)}: ${CLOUD_STATUS_TEXT[r.status]}. ${clip(r.text.replace(/\s+/g, ' '), 300)}${ev}`,
+    `${r.matched ? `${r.key}: ` : ''}${cloudName(r.part ?? r.names[0]!)}: ${CLOUD_STATUS_TEXT[r.status]}. ${clip(r.text.replace(/\s+/g, ' '), 300)}${ev}`,
     ...apps.flatMap((a) => [
       ...detail('slowest', a.operations.map((o) => timed(o.name, o))),
       // A sample, where another tool saw them than the one that counted the requests.

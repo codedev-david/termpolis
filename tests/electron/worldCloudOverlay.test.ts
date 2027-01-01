@@ -224,36 +224,43 @@ describe('cloudRows', () => {
       apps: [app('shop-api', { failed: 0, p95Ms: 20 }), app('shop-jobs', { failed: 1440, p95Ms: 20 }), app('shop-web', { failed: 0, p95Ms: 2500 }), app('busy', { requests: 99999, failed: 0, p95Ms: 3 })],
       services: [service('shop-db', { state: 'down' }), service('shop-api')],
     }))
-    expect(rows.map((r) => [r.name, r.status, r.open, r.matched])).toEqual([
+    expect(rows.map((r) => [r.names[0], r.status, r.open, r.matched])).toEqual([
       ['shop-db', 'down', 'cloud:/x/shop-db', false],
-      ['jobs', 'failing', 'jobs', true],
-      ['web', 'slow', 'web', true],
+      ['shop-jobs', 'failing', 'jobs', true],
+      ['shop-web', 'slow', 'web', true],
       ['busy', 'up', null, false],
-      ['api', 'up', 'api', true],
+      ['shop-api', 'up', 'api', true],
     ])
     expect(rows[1]!.text).toBe('10 requests a minute, 10 % failed. 95 % took 20 ms or less.')
     expect(rows[0]!.text).toBe('Web app, eastus')
   })
   it('counts a failed last deploy and a service with problems as failing, and says so', () => {
     const rows = cloudRows(world(), snap({ services: [service('a', { deployFailed: true }), service('b', { state: 'degraded' }), service('c', { state: 'stopped' }), service('d', { state: 'unknown' })] }))
-    expect(rows.map((r) => [r.name, r.status])).toEqual([['a', 'failing'], ['b', 'failing'], ['c', 'stopped'], ['d', 'unknown']])
+    expect(rows.map((r) => [r.names[0], r.status])).toEqual([['a', 'failing'], ['b', 'failing'], ['c', 'stopped'], ['d', 'unknown']])
     expect(rows[0]!.text).toContain('The last deploy failed.')
   })
-  it('gives the names in the cloud that a part goes by, once each, and none that is the name already shown', () => {
+  it('gives the names in the cloud that a part goes by, once each, and the part\'s own in the code', () => {
     const doc = { ...world(), runtimeNames: { api: ['shop-api', 'shop-worker'], jobs: ['jobs'] } }
     const rows = cloudRows(doc, snap({ apps: [app('shop-api'), app('jobs')], services: [service('Shop-API'), service('shop-worker'), service('shop-db')] }))
-    expect(Object.fromEntries(rows.map((r) => [r.name, r.names]))).toEqual({ api: ['Shop-API', 'shop-worker'], jobs: [], 'shop-db': [] })
+    expect(rows.map((r) => [r.part, r.names]).sort()).toEqual([[null, ['shop-db']], ['api', ['Shop-API', 'shop-worker']], ['jobs', ['jobs']]])
   })
   it('gives no card to open for a service the map had no room for', () => {
     const services = Array.from({ length: 25 }, (_, i) => service(`s${String(i).padStart(2, '0')}`))
     const rows = cloudRows(world(), snap({ services }))
-    expect(rows.filter((r) => r.open === null).map((r) => r.name)).toEqual(['s24'])
+    expect(rows.filter((r) => r.open === null).map((r) => r.names[0])).toEqual(['s24'])
   })
   it('does not call an app without a request healthy or failing', () => {
     const rows = cloudRows(world(), snap({ apps: [app('shop-api', { requests: 0, failed: 0, p95Ms: 0 })] }))
     expect(rows[0]).toMatchObject({ status: 'unknown', text: 'No requests in the last 24 hours.' })
   })
 
+  it('says that an app logs errors, ahead of a slow one and behind a failing one', () => {
+    const errors = [{ type: 'A', count: 1200 }, { type: 'B', count: 34 }]
+    const rows = cloudRows(world(), snap({ apps: [app('slow', { p95Ms: 2000, requests: 90000 }), app('logs', { errors, p95Ms: 2000 }), app('fails', { failed: 7200, errors }), app('one', { errors: [{ type: 'A', count: 1 }], requests: 10, failed: 0 })] }))
+    expect(rows.map((r) => [r.names[0], r.status])).toEqual([['fails', 'failing'], ['logs', 'errors'], ['one', 'errors'], ['slow', 'slow']])
+    expect(rows[1]!.text).toMatch(/ms or less\. 1,234 errors\.$/)
+    expect(rows[2]!.text).toMatch(/ 1 error\.$/)
+  })
   it('does not round a few failures down to none', () => {
     expect(cloudRows(world(), snap({ apps: [app('shop-api', { failed: 1 })] }))[0]!.text).toContain(', under 1 % failed.')
   })

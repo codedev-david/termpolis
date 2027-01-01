@@ -50,8 +50,8 @@ export interface WorldAskProps {
 
 const SUGGESTIONS = [
   'How does it all fit together?',
-  'What happens when I press Enter in a terminal?',
-  'Where is memory stored?',
+  'How does data move through it?',
+  'What could make it slow?',
   "What isn't tested?"
 ]
 

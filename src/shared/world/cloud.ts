@@ -266,55 +266,73 @@ export const requestsText = (a: Pick<CloudApp, 'requests' | 'failed' | 'p95Ms' |
 export const callText = (cloud: CloudId, c: CloudTiming, what = 'calls'): string => (cloud === 'azure' ? measuredText(c, what)
   : `${many(c.count)} ${c.count === 1 ? 'call' : 'calls'} traced in the last 24 hours${c.failed > 0 ? `, ${many(c.failed)} of them failed` : ''}. 95 % of those took ${many(c.p95Ms)} ms or less.`)
 
-export type CloudStatus = 'down' | 'failing' | 'slow' | 'up' | 'stopped' | 'unknown'
-export const CLOUD_STATUS_TEXT: Record<CloudStatus, string> = { down: 'Down', failing: 'Failing', slow: 'Slow', up: 'Up', stopped: 'Stopped', unknown: 'Not known' }
-/** One line of the list. `names`: what the cloud calls it, where that is not `name`. `open`: the part or service whose card it
- *  opens, null when it is not on the map. `trouble`: what its sign on the map says, null when it needs none. */
-export interface CloudRow { key: string; name: string; names: string[]; status: CloudStatus; text: string; open: string | null; matched: boolean; trouble: Trouble | null }
+export type CloudStatus = 'down' | 'failing' | 'errors' | 'slow' | 'up' | 'stopped' | 'unknown'
+export const CLOUD_STATUS_TEXT: Record<CloudStatus, string> = { down: 'Down', failing: 'Failing', errors: 'Logging errors', slow: 'Slow', up: 'Up', stopped: 'Stopped', unknown: 'Not known' }
+/** What the apps measured between them: all their requests and errors, and the slowest time of any. */
+const summed = (apps: CloudApp[]): { count: number; failed: number; p95Ms: number; errors: number } => {
+  const sum = { count: 0, failed: 0, p95Ms: 0, errors: 0 }
+  for (const a of apps) {
+    sum.count += a.requests; sum.failed += a.failed; sum.p95Ms = Math.max(sum.p95Ms, a.p95Ms)
+    for (const e of a.errors) sum.errors += e.count
+  }
+  return sum
+}
+const isFailing = (m: { count: number; failed: number }): boolean => m.count > 0 && m.failed / m.count >= FAILING_SHARE
+const errorsText = (n: number): string => `${many(n)} ${n === 1 ? 'error' : 'errors'}`
 
-/** Everything the snapshot holds, a line per part or unmatched name: down, failing and slow first, then the busiest. */
+/** How services and the apps in them are doing, in a word: the worst that is known of any. One that runs is not up when what it does goes wrong. */
+export function cloudStatus(services: CloudService[], apps: CloudApp[]): CloudStatus {
+  const sum = summed(apps)
+  const is = (state: CloudState): boolean => services.some((s) => s.state === state)
+  return is('down') ? 'down'
+    : is('degraded') || services.some((s) => s.deployFailed) || isFailing(sum) ? 'failing'
+    : sum.errors > 0 ? 'errors'
+    : sum.p95Ms >= SLOW_MS ? 'slow'
+    : is('up') || sum.count > 0 ? 'up'
+    : is('stopped') ? 'stopped' : 'unknown'
+}
+
+/** One line of the list. `names`: what the cloud calls it, one or more. `part`: the name of the part of the code it is, null
+ *  when it matched none. `open`: the part or service whose card it opens, null when it is not on the map. `trouble`: what its
+ *  sign on the map says, null when it needs none. */
+export interface CloudRow { key: string; names: string[]; part: string | null; status: CloudStatus; text: string; open: string | null; matched: boolean; trouble: Trouble | null }
+
+/** Everything the snapshot holds, a line per part or unmatched name: what is in trouble first, then the busiest. */
 export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
   const match = matchCloud(doc, snap)
   const drawn = new Set(withCloud(doc, snap).externals.map((x) => x.id))
-  const row = (key: string, name: string, open: string | null, matched: boolean, services: CloudService[], apps: CloudApp[]): CloudRow & { busy: number } => {
-    const sum = { count: 0, failed: 0, p95Ms: 0 }
-    for (const a of apps) { sum.count += a.requests; sum.failed += a.failed; sum.p95Ms = Math.max(sum.p95Ms, a.p95Ms) }
+  const row = (key: string, part: string | null, open: string | null, matched: boolean, services: CloudService[], apps: CloudApp[]): CloudRow & { busy: number } => {
+    const sum = summed(apps)
     const is = (state: CloudState): boolean => services.some((s) => s.state === state)
     const badDeploy = services.some((s) => s.deployFailed)
-    const failing = sum.count > 0 && sum.failed / sum.count >= FAILING_SHARE
-    const errors = apps.reduce((n, a) => n + a.errors.reduce((m, e) => m + e.count, 0), 0)
+    const failing = isFailing(sum)
     const trouble = troubleOf([
       is('down') && { level: 'bad', text: CLOUD_STATE_TEXT.down },
       is('degraded') && { level: 'bad', text: CLOUD_STATE_TEXT.degraded },
       badDeploy && { level: 'bad', text: 'Last deploy failed' },
       failing && { level: 'bad', text: `${Math.round((sum.failed / sum.count) * 100)} % failing` },
-      errors > 0 && { level: 'bad', text: `${many(errors)} ${errors === 1 ? 'error' : 'errors'}` },
+      sum.errors > 0 && { level: 'bad', text: errorsText(sum.errors) },
       // What fails in AWS is counted as the server's own errors. Azure counts a missing page too, so a few there say nothing.
       snap.cloud === 'aws' && sum.failed > 0 && !failing && { level: 'warn', text: `${many(sum.failed)} failed` },
       sum.p95Ms >= SLOW_MS && { level: 'warn', text: `Slow: ${seconds(sum.p95Ms)}` },
     ])
-    const status: CloudStatus = is('down') ? 'down'
-      : is('degraded') || badDeploy || failing ? 'failing'
-      : sum.p95Ms >= SLOW_MS ? 'slow'
-      : is('up') || sum.count > 0 ? 'up'
-      : is('stopped') ? 'stopped' : 'unknown'
     const kinds = services.map((s) => [s.kind, s.region].filter(Boolean).join(', ')).join('; ')
     const about = apps.length === 0 ? kinds
       : apps.every((a) => a.unmeasured) ? `${kinds ? `${kinds}. ` : ''}${requestsText({ requests: 0, failed: 0, p95Ms: 0, unmeasured: true })}`
       : measuredText(sum, 'requests')
     // An app and the service it runs in mostly share a name, in whatever case.
-    const seen = new Set([name.toLowerCase()])
+    const seen = new Set<string>()
     const names = [...services, ...apps].map((x) => x.name).filter((n) => !seen.has(n.toLowerCase()) && seen.add(n.toLowerCase()))
-    return { key, name, names, status, open, matched, trouble, text: `${badDeploy ? 'The last deploy failed. ' : ''}${about}`, busy: sum.count }
+    return { key, names, part, status: cloudStatus(services, apps), open, matched, trouble, text: `${badDeploy ? 'The last deploy failed. ' : ''}${about}${sum.errors > 0 ? ` ${errorsText(sum.errors)}.` : ''}`, busy: sum.count }
   }
   const nameOf = new Map(doc.buildings.map((b) => [b.id, b.name]))
   const rows = [
     ...Object.entries(match.parts).map(([id, p]) => row(id, nameOf.get(id)!, id, true, snap.services.filter((s) => p.services.includes(s.id)), snap.apps.filter((a) => p.apps.includes(a.name)))),
-    ...snap.services.filter((s) => match.unmatched.services.includes(s.id)).map((s) => row(ORB_PREFIX + s.id, s.name, drawn.has(ORB_PREFIX + s.id) ? ORB_PREFIX + s.id : null, false, [s], [])),
-    ...snap.apps.filter((a) => match.unmatched.apps.includes(a.name)).map((a) => row(`app:${a.name}`, a.name, null, false, [], [a])),
+    ...snap.services.filter((s) => match.unmatched.services.includes(s.id)).map((s) => row(ORB_PREFIX + s.id, null, drawn.has(ORB_PREFIX + s.id) ? ORB_PREFIX + s.id : null, false, [s], [])),
+    ...snap.apps.filter((a) => match.unmatched.apps.includes(a.name)).map((a) => row(`app:${a.name}`, null, null, false, [], [a])),
   ]
-  const rank = (s: CloudStatus): number => { const i = ['down', 'failing', 'slow'].indexOf(s); return i < 0 ? 3 : i }
-  return rows.sort((a, z) => rank(a.status) - rank(z.status) || z.busy - a.busy || (a.name < z.name ? -1 : a.name > z.name ? 1 : 0))
+  const rank = (s: CloudStatus): number => { const i = ['down', 'failing', 'errors', 'slow'].indexOf(s); return i < 0 ? 4 : i }
+  return rows.sort((a, z) => rank(a.status) - rank(z.status) || z.busy - a.busy || (a.names[0]! < z.names[0]! ? -1 : a.names[0]! > z.names[0]! ? 1 : 0))
     .map(({ busy: _busy, ...r }) => r)
 }
 

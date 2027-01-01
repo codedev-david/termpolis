@@ -8,7 +8,7 @@ const button = 'text-xs px-2 py-1 rounded border border-[#3c3c3c] text-[#cccccc]
 const main = 'text-xs px-2 py-1 rounded bg-[#0e639c] text-white hover:bg-[#1177bb] disabled:opacity-50 disabled:hover:bg-[#0e639c]'
 const muted = 'text-[#9ca3af]'
 const STATUS_CLS: Record<CloudStatus, string> = {
-  down: 'bg-[#7f1d1d] text-[#fecaca]', failing: 'bg-[#7c2d12] text-[#fed7aa]', slow: 'bg-[#451a03] text-[#fbbf24]',
+  down: 'bg-[#7f1d1d] text-[#fecaca]', failing: 'bg-[#7c2d12] text-[#fed7aa]', errors: 'bg-[#7c2d12] text-[#fed7aa]', slow: 'bg-[#451a03] text-[#fbbf24]',
   up: 'bg-[#14532d] text-[#4ade80]', stopped: 'bg-[#334155] text-[#cbd5e1]', unknown: 'bg-[#334155] text-[#cbd5e1]',
 }
 
@@ -41,13 +41,13 @@ const placeText = (p: CloudPlace): string => {
   return p.cloud === 'aws' ? `Profile ${p.account}, ${p.region}: ${groups}` : `Resource ${p.groups.length === 1 ? 'group' : 'groups'}: ${groups}`
 }
 
-function Row({ of, row, onOpen }: { of: CloudId; row: CloudRow; onOpen: (id: string) => void }): JSX.Element {
+function Row({ row, onOpen }: { row: CloudRow; onOpen: (id: string) => void }): JSX.Element {
   const { open } = row
   const text = (
     <>
-      <span className="font-semibold text-white break-words">{row.name}</span>
+      <span className="font-semibold text-white break-words">{row.names.join(', ')}</span>
       <span className={`ml-1.5 px-1.5 rounded-full text-[11px] ${STATUS_CLS[row.status]}`}>{CLOUD_STATUS_TEXT[row.status]}</span>
-      {row.names.length > 0 && <span className={`block break-words ${muted}`}>In {CLOUD_NAMES[of]}: {row.names.join(', ')}</span>}
+      {row.part !== null && <span className={`block break-words ${muted}`}>In the code: {row.part}</span>}
       <span className="block break-words">{row.text}</span>
     </>
   )
@@ -179,10 +179,10 @@ export function CloudPanel({ cloud, doc, onOpen }: { cloud: WorldCloud; doc: Wor
             <>
               <Problems of={of} list={snapshot.problems} />
               {rows.length === 0 && <p className={muted}>Nothing was found there.</p>}
-              <div className="flex flex-col gap-0.5 text-xs">{rows.map((r) => <Row key={r.key} of={of} row={r} onOpen={onOpen} />)}</div>
+              <div className="flex flex-col gap-0.5 text-xs">{rows.map((r) => <Row key={r.key} row={r} onOpen={onOpen} />)}</div>
               {rows.some((r) => !r.matched) && (
                 <p data-testid="world-cloud-unmatched" className={`${muted} break-words`}>
-                  Not matched to a part of the code: {rows.filter((r) => !r.matched).map((r) => r.name).join(', ')}. If one of these is a part of this app, open that part&apos;s card and add the name under Service names.
+                  Not matched to a part of the code: {rows.filter((r) => !r.matched).map((r) => r.names[0]).join(', ')}. If one of these is a part of this app, open that part&apos;s card and add the name under Service names.
                 </p>
               )}
             </>

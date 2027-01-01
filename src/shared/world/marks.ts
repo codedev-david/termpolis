@@ -19,8 +19,14 @@ const RANK: Record<MarkLevel, number> = { bad: 0, warn: 1, hint: 2 }
 export function marksOf(doc: WorldDoc, bottlenecks: boolean): WorldMark[] {
   const marks = new Map<string, WorldMark>()
   const snap = cloudShown(doc)
-  if (snap) for (const r of cloudRows(doc, snap)) if (r.trouble && r.open !== null) marks.set(r.open, { id: r.open, name: r.name, ...r.trouble })
   const ends = new Map([...doc.buildings, ...doc.externals].map((x) => [x.id, x.name]))
+  if (snap) for (const r of cloudRows(doc, snap)) {
+    if (r.open === null) continue
+    // A sign has room for one name: as the cloud calls it, so the signs, the panel and the cloud's own pages say the same.
+    const name = `${r.names[0]}${r.names.length > 1 ? ` +${r.names.length - 1}` : ''}`
+    ends.set(r.open, name)
+    if (r.trouble) marks.set(r.open, { id: r.open, name, ...r.trouble })
+  }
   const lines = new Map(doc.edges.map((e) => [e.id, `${ends.get(e.from)} ${e.twoWay ? '↔' : '→'} ${ends.get(e.to)}`]))
   for (const [id, t] of lineTroubles(doc)) marks.set(id, { id, name: lines.get(id)!, ...t })
   if (bottlenecks) {

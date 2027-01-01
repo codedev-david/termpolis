@@ -188,11 +188,11 @@ describe('refreshing', () => {
     expect(api.worldCloudRefresh).toHaveBeenCalledWith({ root: '/repo' })
     expect(at('world-cloud-panel')).toHaveTextContent('shop-db')
   })
-  it('says which Azure name a part was matched by', async () => {
+  it('calls a part by its name in Azure, and says which part of the code that is', async () => {
     api.worldCloudRefresh.mockResolvedValueOnce(ok(snap({ apps: [app('shop-api')] })))
     await mount()
     await click('world-cloud-refresh')
-    expect(at('world-cloud-go')).toHaveTextContent('In Azure: shop-api')
+    expect(at('world-cloud-go')).toHaveTextContent(/^shop-api.*In the code: Desktop app/)
   })
   it('can be stopped, and keeps what was read before when it fails', async () => {
     const run = later<unknown>()
@@ -260,7 +260,7 @@ describe('what was read', () => {
   it('lists worst first, in words as well as colour, and a line opens its card', async () => {
     await show(snap({ services: [service('shop-api'), service('shop-db', { state: 'down' })], apps: [app('unknown-app')] }))
     const rows = screen.getAllByTestId('world-cloud-go')
-    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('shop-dbDown'), expect.stringContaining('Desktop appUp')])
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('shop-dbDown'), 'shop-apiUpIn the code: Desktop appWeb app, eastus'])
     fireEvent.click(rows[0]!)
     expect(onOpen).toHaveBeenCalledWith('cloud:/x/shop-db')
     // Not on the map: there is no card to open, so it is not a button; how to match it is said once.
@@ -328,7 +328,7 @@ describe('two clouds', () => {
     await click('world-cloud-read')
     expect(api.worldCloudRefresh).toHaveBeenCalledWith({ root: '/repo', cloud: 'aws', account: 'shop-ro', region: 'eu-west-1', groups: ['stack/shop-eu-west-1', 'group/web'] })
     expect(at('world-cloud-panel')).toHaveTextContent('Profile shop-ro, eu-west-1: shop-eu-west-1 (stack), web (resource group)')
-    expect(at('world-cloud-go')).toHaveTextContent('In AWS: shop-api')
+    expect(at('world-cloud-go')).toHaveTextContent(/^shop-api.*In the code: Desktop app/)
   })
 
   it('a profile with no region of its own asks for one first', async () => {

@@ -143,8 +143,9 @@ const CARD_CSS = `
 .world-card-body .status-proposed{background:#1e293b;color:#93c5fd}
 .world-card-body .status-external{background:#334155;color:#e2e8f0}
 .world-card-body .cloud-up{background:#14532d;color:#4ade80}
-.world-card-body .cloud-degraded{background:#7c2d12;color:#fed7aa}
+.world-card-body :is(.cloud-degraded,.cloud-failing,.cloud-errors){background:#7c2d12;color:#fed7aa}
 .world-card-body .cloud-down{background:#7f1d1d;color:#fecaca}
+.world-card-body .cloud-slow{background:#451a03;color:#fbbf24}
 .world-card-body ul.claims{list-style:none;padding-left:0}
 .world-card-body .claim .state{display:inline-block;padding:0 6px;border-radius:99px;font-size:12px;background:#334155;color:#cbd5e1}
 .world-card-body .claim[data-state=verified] .state{background:#14532d;color:#4ade80}
