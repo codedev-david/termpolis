@@ -617,7 +617,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })
       console.info(`[lumopolis] 3D renderer made in ${Math.round(performance.now() - made)} ms`)
-    } catch {
+    } catch (e) {
+      console.warn('[lumopolis] the 3D map could not be made, the 2D one is shown:', String(e))
       // createThreeRenderer frees what it made before rethrowing; this also covers a throw from
       // setTheme after it returned. Whatever it appended (canvas, label layer) goes before the 2D list.
       try { r3?.dispose() } catch { /* already half torn down */ }

@@ -2052,7 +2052,11 @@ describe('WebGL path (stand-in renderer)', () => {
       host.appendChild(document.createElement('canvas'))
       throw new Error('no context')
     })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { host, item, sels } = setup()
+    // Said in the log: a flat map with no reason given can't be looked into.
+    expect(warn).toHaveBeenCalledWith('[lumopolis] the 3D map could not be made, the 2D one is shown:', 'Error: no context')
+    warn.mockRestore()
     expect(host.querySelector('canvas')).toBeNull()
     item('building', 'b1').click()
     expect(sels.pop()).toEqual({ kind: 'building', id: 'b1' })
