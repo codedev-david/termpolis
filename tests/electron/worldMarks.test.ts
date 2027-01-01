@@ -52,8 +52,8 @@ describe('marksOf: the cloud', () => {
 
   it('marks a line whose calls fail or are slow', () => {
     const line = (cloud: 'azure' | 'aws', over: object) => marks({ cloud, apps: [app('web', { calls: [call('api', over)] })] })
-    expect(line('azure', { failed: 120 })).toEqual([{ id: 'web>api', name: '', level: 'bad', text: '12 % of calls failed' }])
-    expect(line('azure', { p95Ms: 1500 })).toEqual([{ id: 'web>api', name: '', level: 'warn', text: 'Slow calls: 1.5 s' }])
+    expect(line('azure', { failed: 120 })).toEqual([{ id: 'web>api', name: 'WEB → API', level: 'bad', text: '12 % of calls failed' }])
+    expect(line('azure', { p95Ms: 1500 })).toEqual([{ id: 'web>api', name: 'WEB → API', level: 'warn', text: 'Slow calls: 1.5 s' }])
     expect(line('azure', { failed: 120, p95Ms: 1500 })[0]!.text).toBe('12 % of calls failed · Slow calls: 1.5 s')
     expect(line('azure', { failed: 49 })).toEqual([])
     expect(line('azure', { count: 0, failed: 0 })).toEqual([])
@@ -65,7 +65,7 @@ describe('marksOf: the cloud', () => {
     const doc = world({ edges: [edge('both', 'web', 'api', true)] })
     const bad = { calls: [call('api', { failed: 500 })] }, slow = { calls: [call('web', { p95Ms: 3000 })] }
     for (const apps of [[app('web', bad), app('api', slow)], [app('api', slow), app('web', bad)]]) {
-      expect(marks({ apps }, doc)).toEqual([{ id: 'both', name: '', level: 'bad', text: '50 % of calls failed' }])
+      expect(marks({ apps }, doc)).toEqual([{ id: 'both', name: 'WEB ↔ API', level: 'bad', text: '50 % of calls failed' }])
     }
     expect((withCloud(doc, snap({ apps: [app('web', bad), app('api', { calls: [call('web')] })] })).layers.live as Record<string, unknown>).both).toMatchObject({ trouble: 'bad' })
   })

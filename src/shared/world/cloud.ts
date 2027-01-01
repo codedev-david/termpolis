@@ -55,6 +55,10 @@ const MAX_ORBS = 24
 const ORB_PREFIX = 'cloud:'
 const RING_GAP = 30
 const RING_Y = 12
+/** How far a service stands from everything else on the map. */
+const ORB_ROOM = 16
+/** Places on one ring: enough for every service. */
+const RING_PLACES = 32
 
 /** Which part each measured app and each service belongs to. Ids are building ids, app names and service ids. */
 export interface CloudMatch {
@@ -117,6 +121,33 @@ const callTrouble = (cloud: CloudId, c: CloudTiming): Trouble | null => troubleO
 ])
 /** The lines of a drawn world whose calls fail or are slow, by line id. */
 export const lineTroubles = (doc: WorldDoc): ReadonlyMap<string, Trouble> => shownWith.get(doc)?.troubles ?? new Map()
+
+/** Where each service stands: on a ring just outside the parts, beside the part that calls it most, so its line is short;
+ *  one that no part calls stands at the back. A ring outside everything takes those the first has no room for. Worked
+ *  out in the order of their ids, so a service that is called more or less often stays where it is. */
+function placesBeside(doc: WorldDoc, ids: string[], calls: { from: string; to: string; count: number }[]): Record<string, [number, number, number]> {
+  const at = doc.layout.positions
+  const taken = Object.values(at).map((p) => [p[0], p[2]] as const)
+  const reach = (ps: (readonly number[] | undefined)[]): number => Math.max(0, ...ps.map((p) => (p ? Math.hypot(p[0]!, p[2]!) : 0))) + RING_GAP
+  const inner = reach(doc.buildings.map((b) => at[b.id]))
+  const ring = (radius: number): [number, number][] => Array.from({ length: RING_PLACES }, (_, i) => {
+    const angle = (2 * Math.PI * (i + 0.5)) / RING_PLACES
+    return [Math.round(radius * Math.cos(angle) * 100) / 100, Math.round(radius * Math.sin(angle) * 100) / 100]
+  })
+  const away = (a: readonly [number, number], b: readonly [number, number]): number => Math.hypot(a[0] - b[0], a[1] - b[1])
+  // The outer ring clears the inner one too, and is wide enough for its own places.
+  const outer = Math.max(reach(Object.values(at)), inner + ORB_ROOM, (ORB_ROOM * RING_PLACES) / 6)
+  const free = [...ring(inner), ...ring(outer)].filter((p) => taken.every((t) => away(p, t) >= ORB_ROOM))
+  const out: Record<string, [number, number, number]> = {}
+  for (const id of [...ids].sort()) {
+    const most = calls.filter((c) => c.to === id).sort((a, z) => z.count - a.count)[0]
+    const by = most && at[most.from]
+    const near = by ? ([by[0], by[2]] as const) : ([0, -inner] as const)
+    const place = free.filter((p) => Object.values(out).every((o) => away(p, [o[0], o[2]]) >= ORB_ROOM)).sort((a, z) => away(a, near) - away(z, near))[0]!
+    out[id] = [place[0], RING_Y, place[1]]
+  }
+  return out
+}
 
 /** The world with the snapshot drawn over it: how busy and how slow its parts are, the services around them, and lines for
  *  the calls that were measured. The world passed in is never changed, and is returned as it is when nothing was read. */
@@ -185,13 +216,8 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
     out.cargo = { ...doc.cargo, cloud: { shape: 'sphere', color: '#5aa9ff', label: 'Measured calls' } }
   }
   if (orbs.length > 0) {
-    const far = Math.max(0, ...Object.values(doc.layout.positions).map((p) => Math.hypot(p[0], p[2])))
-    const at = (i: number): [number, number, number] => {
-      const angle = (2 * Math.PI * (i + 0.5)) / orbs.length
-      return [Math.round((far + RING_GAP) * Math.cos(angle) * 100) / 100, RING_Y, Math.round((far + RING_GAP) * Math.sin(angle) * 100) / 100]
-    }
     out.externals = [...doc.externals, ...orbs.map((o) => ({ ...o, kind: 'service' as const, fog: false }))]
-    out.layout = { ...doc.layout, positions: { ...doc.layout.positions, ...Object.fromEntries(orbs.map((o, i) => [o.id, at(i)])) } }
+    out.layout = { ...doc.layout, positions: { ...doc.layout.positions, ...placesBeside(doc, orbs.map((o) => o.id), [...calls.values()]) } }
   }
   shownWith.set(out, { snap, lines, troubles })
   return out

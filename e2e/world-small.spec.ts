@@ -154,7 +154,8 @@ for (const { cloud, account, group, commands, ran: verbs, card: said } of [
     await expect(menu.getByTestId('world-cloud-unmatched')).toContainText('shop-db')
 
     // Both are signed on the 3D map itself, in words, and a sign opens its part.
-    const sign = (name: string): Locator => page.locator('.lw-mark').filter({ hasText: name })
+    // By its whole name: a line's sign names both of its ends ("shop-api → shop-db").
+    const sign = (name: string): Locator => page.locator('.lw-mark').filter({ has: page.getByText(name, { exact: true }) })
     await expect(sign('shop-db')).toContainText('Down')
     await expect(sign('shop-api')).toHaveCount(1)
 

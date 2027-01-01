@@ -7,7 +7,7 @@ import type { WorldDoc } from './types'
 
 /** `hint`: a possible bottleneck, which the code alone suggests. */
 export type MarkLevel = Trouble['level'] | 'hint'
-/** `id`: a part, a cloud service or a line of the map. `name`: what it is called, '' for a line. */
+/** `id`: a part, a cloud service or a line of the map. `name`: what it is called; a line is called by its two ends. */
 export interface WorldMark { id: string; name: string; level: MarkLevel; text: string }
 export const MARK_COLORS: Record<MarkLevel, string> = { bad: '#ff5c6c', warn: '#ffb547', hint: '#c39bff' }
 /** More signs than this hide the map they are about; the panel and the list hold them all. */
@@ -20,7 +20,9 @@ export function marksOf(doc: WorldDoc, bottlenecks: boolean): WorldMark[] {
   const marks = new Map<string, WorldMark>()
   const snap = cloudShown(doc)
   if (snap) for (const r of cloudRows(doc, snap)) if (r.trouble && r.open !== null) marks.set(r.open, { id: r.open, name: r.name, ...r.trouble })
-  for (const [id, t] of lineTroubles(doc)) marks.set(id, { id, name: '', ...t })
+  const ends = new Map([...doc.buildings, ...doc.externals].map((x) => [x.id, x.name]))
+  const lines = new Map(doc.edges.map((e) => [e.id, `${ends.get(e.from)} ${e.twoWay ? '↔' : '→'} ${ends.get(e.to)}`]))
+  for (const [id, t] of lineTroubles(doc)) marks.set(id, { id, name: lines.get(id)!, ...t })
   if (bottlenecks) {
     const names = new Map(doc.buildings.map((b) => [b.id, b.name]))
     const said = new Set<string>()

@@ -58,7 +58,7 @@ describe('withCloud', () => {
     const orb = got.externals.find((x) => x.name === 'shop-db')!
     expect(orb).toEqual({ id: 'cloud:/x/shop-db', name: 'shop-db', kind: 'service', fog: false })
     const [x, , z] = got.layout.positions[orb.id]!
-    expect(Math.hypot(x, z)).toBeGreaterThan(90)
+    expect(Math.hypot(x, z)).toBeGreaterThan(50) // beyond the farthest part
     const line = got.edges.find((e) => e.to === orb.id)!
     expect(line).toMatchObject({ from: 'api', cargo: 'cloud', rate: '20 a minute', twoWay: false })
     expect(line.how).toEqual([{ text: 'Called 28,800 times in the last 24 hours, 2 of them failed. 95 % took 40 ms or less.', state: 'verified', evidence: [{ kind: 'metric', ref: 'Application Insights: shop-api' }] }])
@@ -87,6 +87,33 @@ describe('withCloud', () => {
     expect(names).toHaveLength(24)
     expect(names[0]).toBe('s39')
     expect(names[1]).toBe('s00')
+  })
+
+  const placed = (got: WorldDoc, name: string): [number, number] => {
+    const [x, , z] = got.layout.positions[`cloud:/x/${name}`]!
+    return [x, z]
+  }
+  const away = (a: [number, number], b: [number, number]): number => Math.hypot(a[0] - b[0], a[1] - b[1])
+
+  it('stands a service beside the part that calls it most, so its line is short', () => {
+    const apps = [app('shop-api', { calls: [call('q', 5)] }), app('shop-jobs', { calls: [call('q', 900), call('db', 7)] })]
+    const got = withCloud(world(), snap({ apps, services: [service('q'), service('db'), service('unused')] }))
+    for (const name of ['q', 'db']) expect(away(placed(got, name), [30, 40])).toBeLessThan(45)
+    expect(away(placed(got, 'unused'), [30, 40])).toBeGreaterThan(90) // no part calls it: at the back, out of the way
+    // How busy it is moves nothing: the next read shows the same map.
+    const busier = [app('shop-api', { calls: [call('q', 5)] }), app('shop-jobs', { calls: [call('q', 901), call('db', 70000)] })]
+    expect(withCloud(world(), snap({ apps: busier, services: [service('q'), service('db'), service('unused')] })).layout).toEqual(got.layout)
+  })
+
+  it('never stands a service on another thing, also when there is no room near the parts', () => {
+    const doc = world()
+    const ring = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`e${i}`, [80 * Math.cos(i / 20 * 6.2832), 4, 80 * Math.sin(i / 20 * 6.2832)]]))
+    doc.layout = { ...doc.layout, positions: { ...doc.layout.positions, ...ring } as typeof doc.layout.positions }
+    const services = Array.from({ length: 24 }, (_, i) => service(`s${i}`))
+    const got = withCloud(doc, snap({ services }))
+    const all = Object.entries(got.layout.positions)
+    const near = all.flatMap(([id, p], i) => !id.startsWith('cloud:') ? [] : all.filter((_, k) => k !== i).map(([, q]) => away([p[0], p[2]], [q[0], q[2]])))
+    expect(Math.min(...near)).toBeGreaterThanOrEqual(16)
   })
 
   it('makes the same picture from the same snapshot', () => {

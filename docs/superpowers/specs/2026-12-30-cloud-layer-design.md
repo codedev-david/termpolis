@@ -100,7 +100,8 @@ same way. The turn-on screen says so in plain words. On David's laptop none of t
 2. No match: it is listed under "Not matched to a part", with how to add its name on the right card. Never guessed.
 
 A service that a matched part calls, or that is in the group, is drawn as an orb outside the map, at most 24, busiest first;
-the rest are in the list. Lines to it come only from measured calls.
+the rest are in the list. Lines to it come only from measured calls. It stands on a ring just outside the parts, beside the
+part that calls it most, so its line is short; one that no part calls stands at the back. The sign on a line names both ends.
 
 ## What people see
 - **Cloud** in the toolbar. Off: what it does, the table above, the work-computer note, **Turn on**. On: which cloud, the
