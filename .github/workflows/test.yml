@@ -1147,7 +1147,8 @@ jobs:
       # default width, and 1440x900 dragged to 480 px. Its blocking form runs on Linux and Windows, not on macOS:
       # 768x1024 (the pane over the terminals), 1366x768, 1920x1080 and a software-rendered 3840x2160, with 4K
       # also dragged to 640 and 480. On a Windows laptop the reduced form took 270 s (one size) and the full 833 s.
-      # The everything-at-once spec has a job of its own, e2e-everything.
+      # The everything-at-once spec has jobs of its own, e2e-everything, and is left out by its file: left out by a title, one of
+      # its tests still ran here too, at the low priority the runner starts things with, and stood still 4.8 s (run-unclamped.sh).
       - name: Lumopolis world specs (macOS)
         timeout-minutes: 50
         env:
@@ -1156,7 +1157,7 @@ jobs:
           # open fails at 20 s with a dump, Try again's outcome and, when its retry stalls too, one extra launch.
           # OF-3's cause is not known yet, so every push watches for the next natural stall and keeps its evidence.
           TERMPOLIS_E2E_OF3_CAPTURE: '1'
-        run: npx playwright test e2e/world --grep-invert "Everything at once" --reporter=list
+        run: npx playwright test e2e/world --grep-invert world-everything-freeze --reporter=list
       - name: Upload Lumopolis screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
