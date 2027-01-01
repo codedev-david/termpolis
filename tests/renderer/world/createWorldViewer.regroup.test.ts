@@ -299,6 +299,11 @@ describe('load with regrouped, on the 2D list (no WebGL)', () => {
     return { viewer, host, cards, sels, click }
   }
 
+  it('showAll has nothing to move', () => {
+    const { viewer } = flat(before())
+    expect(() => { viewer.showAll() }).not.toThrow()
+  })
+
   it('a selected building the regroup took away follows the one that took most of its files', async () => {
     const a = before()
     const { viewer, cards, sels, click } = flat(a)

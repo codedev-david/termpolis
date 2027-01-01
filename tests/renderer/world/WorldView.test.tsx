@@ -18,7 +18,7 @@ vi.mock('../../../src/renderer/src/world/engine', async (importOriginal) => {
       const selectCbs = new Set<(s: WorldSelection | null) => void>()
       const v = {
         host, opts,
-        load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(), setMarks: vi.fn(),
+        load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(), setMarks: vi.fn(), showAll: vi.fn(),
         apply: vi.fn(async () => undefined), play: vi.fn(async () => undefined), cancelActions: vi.fn(),
         on: vi.fn((ev: string, cb: (s: WorldSelection | null) => void) => {
           if (ev !== 'select') return () => undefined
@@ -2146,6 +2146,24 @@ describe('WorldView card actions', () => {
       await click('world-cloud-off')
       expect(orbs(loaded())).toEqual([])
       expect(loaded().externals).toEqual(minimal().externals)
+    })
+
+    it('a place read for the first time is shown whole, once; what was read before, and the same place again, move nothing', async () => {
+      const place = { cloud: 'azure' as const, account: 's1', groups: ['shop'] }
+      bridge(cloudApi({ worldCloudChoices: vi.fn(async () => ok({ accounts: [{ id: 's1', name: 'Mine' }], regions: [], region: '', groups: place.groups, problems: [] })) }))
+      await mount()
+      await click('world-cloud')
+      await click('world-cloud-refresh')
+      expect(viewer().showAll).not.toHaveBeenCalled()
+      await click('world-cloud-choose')
+      fireEvent.change(screen.getByTestId('world-cloud-account'), { target: { value: 's1' } })
+      await settle()
+      fireEvent.click(screen.getByLabelText('shop'))
+      await click('world-cloud-read')
+      expect(viewer().showAll).toHaveBeenCalledTimes(1)
+      expect(viewer().showAll.mock.invocationCallOrder[0], 'after the world it shows was given').toBeGreaterThan(viewer().load.mock.invocationCallOrder.at(-1)!)
+      await click('world-cloud-refresh')
+      expect(viewer().showAll).toHaveBeenCalledTimes(1)
     })
 
     it('a world with nothing read is drawn once, as it always was', async () => {

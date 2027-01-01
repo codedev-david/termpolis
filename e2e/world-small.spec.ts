@@ -153,6 +153,9 @@ for (const { cloud, account, group, commands, ran: verbs, card: said } of [
     await expect(rows.filter({ hasText: 'shop-api' })).toContainText('The last deploy failed.')
     await expect(menu.getByTestId('world-cloud-unmatched')).toContainText('shop-db')
 
+    // The map has flown out to what was read. No sign is drawn under the open panel, so it is shut first.
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
     // Both are signed on the 3D map itself, in words, and a sign opens its part.
     // By its whole name: a line's sign names both of its ends ("shop-api → shop-db").
     const sign = (name: string): Locator => page.locator('.lw-mark').filter({ has: page.getByText(name, { exact: true }) })
@@ -160,6 +163,7 @@ for (const { cloud, account, group, commands, ran: verbs, card: said } of [
     await expect(sign('shop-api')).toHaveCount(1)
 
     const card = page.getByTestId('world-card')
+    await open()
     await rows.filter({ hasText: 'shop-api' }).click()
     await expect(menu).toHaveCount(0)
     await expect(card).toContainText('In the cloud')

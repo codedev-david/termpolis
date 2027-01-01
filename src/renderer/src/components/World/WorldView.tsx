@@ -1122,6 +1122,13 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       viewer.load(mapDoc, { animateFrom: held, ...(statusOnly ? { statusOnly: true as const } : {}), ...(regrouped ? { regrouped: true as const } : {}) })
     } else viewer.load(mapDoc)
   }, [viewer, doc, mapDoc])
+  // A new place's services stand outside the project's own parts, so mostly outside the view: the map flies out to show them, once.
+  const shownFreshRef = useRef<CloudSnapshot | null>(null)
+  useEffect(() => {
+    if (!viewer || cloudOnMap === null || cloudOnMap !== cloud.fresh || shownFreshRef.current === cloudOnMap) return
+    shownFreshRef.current = cloudOnMap
+    viewer.showAll()
+  }, [viewer, cloudOnMap, cloud.fresh])
 
   // A regrouped world held back while a tour played (above) loads once the tour ended, unless an answer still runs
   // (its end lets it go then, askLink.setBusy).

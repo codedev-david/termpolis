@@ -2008,7 +2008,7 @@ Shows the Azure or AWS services around an app on its map: what is up, what was l
 3. Press **Choose where to look**. For Azure, pick a subscription and its resource groups. For AWS, pick a profile, a region, and its CloudFormation stacks or resource groups.
 4. Press **Read these**. Later, **Refresh** reads the same place again. Nothing refreshes by itself.
 
-**Signs on the 3D map.** A sign stands over each part or service in trouble and says what is wrong, such as its error count or how slow it is. One over a line names both ends, as in "shop-api → shop-db". Click it to open the card. The map shows the 24 worst; the panel lists them all. The 2D map has no signs.
+**Signs on the 3D map.** When a place is read for the first time, the map flies out to show everything that was read, unless a part is open. A sign stands over each part or service in trouble and says what is wrong, such as its error count or how slow it is. One over a line names both ends, as in "shop-api → shop-db". Click it to open the card. The map shows the 24 worst; the panel lists them all. The 2D map has no signs.
 
 | Colour | What it means |
 |---|---|

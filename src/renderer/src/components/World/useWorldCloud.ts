@@ -21,9 +21,11 @@ interface State {
   /** The cloud being read now. */
   reading: CloudId | null
   error: string | null
+  /** The first reading of a place the person just chose, not a refresh of it or one read before the pane was opened. */
+  fresh: CloudSnapshot | null
 }
 const NOT_CHOOSING = { choosing: null, account: '', region: '', choices: null, loading: false }
-const NOTHING: State = { of: null, info: null, ...NOT_CHOOSING, reading: null, error: null }
+const NOTHING: State = { of: null, info: null, ...NOT_CHOOSING, reading: null, error: null, fresh: null }
 
 export interface WorldCloud extends State {
   /** What was last read, while its cloud is on. */
@@ -113,7 +115,7 @@ export function useWorldCloud(root: string | null): WorldCloud {
       if (!mine()) return
       if ('error' in r) { patch({ reading: null, error: r.error }); return }
       turns.current.choose++
-      setState((s) => ({ ...s, ...NOT_CHOOSING, reading: null, info: s.info && { ...s.info, snapshot: r.data, place: place ?? s.info.place } }))
+      setState((s) => ({ ...s, ...NOT_CHOOSING, reading: null, fresh: place ? r.data : s.fresh, info: s.info && { ...s.info, snapshot: r.data, place: place ?? s.info.place } }))
     })
   }, [root, latest, patch])
 

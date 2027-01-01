@@ -72,6 +72,8 @@ export interface WorldViewer {
   setLabelScale(s: number): void
   /** The signs over parts and lines in trouble, worst first; they stay through a load. Ignored without WebGL. */
   setMarks(marks: readonly WorldMark[]): void
+  /** Once the newest world given is drawn, flies out to all of it, unless a part is open: for parts that came outside the view. Ignored without WebGL. */
+  showAll(): void
   /** Runs one action now: camera flight, highlight, flow pulse, card open, tour, proposal reveal or reset. */
   apply(a: WorldAction): Promise<void>
   play(actions: WorldAction[]): Promise<void>
@@ -1645,6 +1647,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     },
     setMarks(marks) {
       if (!disposed) r3?.setMarks(marks)
+    },
+    showAll() {
+      if (disposed) return
+      if (coming()) { void drawn(Infinity).then((ok) => { if (ok) this.showAll() }); return }
+      if (selection === null && exploded === null) void r3?.overview(reduced)
     },
     setTheme(t) {
       const known = normalizeTheme(t)
