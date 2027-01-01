@@ -97,6 +97,10 @@ export interface WorldToolbarProps {
   bottlenecks?: WorldDoc['bottlenecks']
   /** Opens a finding's card. */
   onBottleneck?: (id: string) => void
+  /** Whether the parts of the findings have signs on the 3D map. */
+  bottlenecksOnMap?: boolean
+  /** The list was opened, or its box asks for the signs or takes them away; absent (no 3D map): no box. */
+  onBottlenecksOnMap?: (on: boolean | 'opened') => void
   /** The 2D map is on: a flat SVG map with a list, for screen readers and machines without WebGL. */
   map2d: boolean
   /** The 2D map shows until the 3D map's lost graphics come back: the switch cannot turn it off meanwhile. */
@@ -370,6 +374,8 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
       title={title}
     >{label}</button>
   )
+  const { onBottlenecksOnMap } = props
+  useEffect(() => { if (foundOpen) onBottlenecksOnMap?.('opened') }, [foundOpen, onBottlenecksOnMap])
   const foundButton = found && panelButton('bottlenecks', foundOpen, 'Bottlenecks', 'Places in the code that may slow it down or make it hard to change')
   const cloudButton = props.cloud && panelButton('cloud', cloudOpen, 'Cloud', 'The cloud services around this app: what is up, slow or failing')
   const panel = foundOpen ? (
@@ -383,6 +389,12 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
       style={{ zIndex: 7, background: '#252526', left: foundLeft, maxWidth: `calc(100% - ${FOUND_EDGE * 2}px)`, maxHeight: props.menuMaxHeight, overflowY: 'auto' }}
     >
       <p className="text-[#9ca3af] px-1">{found.list.length === 0 ? 'None found in this code.' : 'Possible bottlenecks, worst first.'} {BOTTLENECK_NOTE}</p>
+      {found.list.length > 0 && onBottlenecksOnMap && (
+        <label className="flex items-center gap-1.5 px-1 py-0.5 text-[#cccccc]">
+          <input type="checkbox" checked={props.bottlenecksOnMap === true} onChange={(e) => onBottlenecksOnMap(e.target.checked)} />
+          Show them on the map
+        </label>
+      )}
       {found.list.map((b) => (
         <button
           key={b.id}

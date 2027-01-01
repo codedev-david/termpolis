@@ -24,7 +24,7 @@ function fakeViewer() {
       return () => { graphics.delete(cb) }
     }),
     load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(),
-    setLabelScale: vi.fn(), setPanels: vi.fn(),
+    setLabelScale: vi.fn(), setMarks: vi.fn(), setPanels: vi.fn(),
     apply: vi.fn(async () => undefined), play: vi.fn(async () => undefined), resetView: vi.fn(), setPaused: vi.fn(), cancelActions: vi.fn(), dispose: vi.fn(),
   }
 }

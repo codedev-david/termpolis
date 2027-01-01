@@ -1,4 +1,5 @@
 // Pure description of what to draw. No Three.js: the renderer (Task 12) consumes a SceneModel.
+import { MARK_COLORS } from '../../../../shared/world/marks'
 import { NOT_IN_DESIGN } from '../../../../shared/world/reconcile'
 import type { Building, Claim, Proposal, WorldDoc, WorldEdge } from '../../../../shared/world/types'
 
@@ -44,7 +45,7 @@ export interface SceneModel {
 }
 
 /** What the live layer knows about one building or line, keyed by its id. */
-export type LiveRecord = Record<string, { rate?: number; latencyMs?: number }>
+export type LiveRecord = Record<string, { rate?: number; latencyMs?: number; trouble?: 'bad' | 'warn' }>
 
 const FLOOR_HEIGHT = 3
 const MIN_DISTRICT_RADIUS = 6
@@ -58,16 +59,17 @@ const HEAT_FULL_MS = 1000
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
-/** `doc.layers.live` as a record of `{rate?, latencyMs?}` when it is shaped right; an empty one otherwise (never throws). */
+/** `doc.layers.live` as a record of `{rate?, latencyMs?, trouble?}` when it is shaped right; an empty one otherwise (never throws). */
 export function liveOf(doc: WorldDoc): LiveRecord {
   const raw = doc.layers.live
   if (!isRecord(raw)) return {}
   const out: LiveRecord = {}
   for (const [id, v] of Object.entries(raw)) {
     if (!isRecord(v)) continue
-    const rec: { rate?: number; latencyMs?: number } = {}
+    const rec: LiveRecord[string] = {}
     if (finite(v.rate) && v.rate >= 0) rec.rate = v.rate
     if (finite(v.latencyMs) && v.latencyMs >= 0) rec.latencyMs = v.latencyMs
+    if (v.trouble === 'bad' || v.trouble === 'warn') rec.trouble = v.trouble
     out[id] = rec
   }
   return out
@@ -114,19 +116,20 @@ const edgeClaims = (e: WorldEdge): Claim[] => [...e.how, ...e.why, ...e.claims]
 /**
  * Width, colour and dash of a conduit. Width grows with the traffic: the live rate, else the number in
  * `edge.rate`, else 1 (clamp(0.04 + 0.02 * log2(1 + rate), 0.04, 0.2)). Colour comes from the document's
- * cargo map. Dashed marks a guess or a plan: a line that touches a proposed part, or that has claims and
+ * cargo map, but a line that fails is red and a slow one amber. Dashed marks a guess or a plan: a line that touches a proposed part, or that has claims and
  * none of them is seen (observed or verified), or that is mostly inferred. A line with no claims is solid.
  * `live` is keyed by edge id.
  */
 export function conduitStyle(doc: WorldDoc, edge: WorldEdge, live?: LiveRecord, proposedIds?: ReadonlySet<string>): { width: number; color: string; dashed: boolean } {
   const parsed = Number.parseFloat(/\d+(?:\.\d+)?/.exec(edge.rate)?.[0] ?? '')
-  const rate = live?.[edge.id]?.rate ?? (Number.isFinite(parsed) ? parsed : 1)
+  const now = live?.[edge.id]
+  const rate = now?.rate ?? (Number.isFinite(parsed) ? parsed : 1)
   const width = Math.min(WIDTH_MAX, Math.max(WIDTH_MIN, 0.04 + 0.02 * Math.log2(1 + rate)))
   const cargo = doc.cargo[edge.cargo]
   const claims = edgeClaims(edge)
   const guess = claims.length > 0 && (isMostlyInferred(edge) || !claims.some((c) => c.state === 'observed' || c.state === 'verified'))
   const planned = proposedIds !== undefined && (proposedIds.has(edge.from) || proposedIds.has(edge.to))
-  return { width, color: cargo ? cargo.color : FALLBACK_COLOR, dashed: planned || guess }
+  return { width, color: now?.trouble ? MARK_COLORS[now.trouble] : cargo ? cargo.color : FALLBACK_COLOR, dashed: planned || guess }
 }
 
 type Linked = Proposal & { reconcile: NonNullable<Proposal['reconcile']> }

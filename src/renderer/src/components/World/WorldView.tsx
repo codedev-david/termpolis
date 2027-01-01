@@ -71,6 +71,7 @@ import type { AskPlayer } from './useWorldAsk'
 import { CloudPanel } from './CloudPanel'
 import { useWorldCloud } from './useWorldCloud'
 import { cloudShown, withCloud, type CloudSnapshot } from '../../../../shared/world/cloud'
+import { marksOf } from '../../../../shared/world/marks'
 import type { CardTour } from './WorldCard'
 import type { BuildAgent } from './BuildItDialog'
 import { CONFIRM_FAILED, NAMES_FAILED, RELAYOUT_FAILED, UI_FAILED, type OpenTarget } from './worldTargets'
@@ -580,6 +581,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const [picturing, setPicturing] = useState(false)
   const cloudOnMap = picturing ? null : cloudOnMapRef.current
   const mapDoc = useMemo(() => (doc ? withCloud(doc, cloudOnMap) : null), [doc, cloudOnMap])
+  /** The signs over the parts of the possible bottlenecks: null until the list was first opened, which shows them. */
+  const [hints, setHints] = useState<boolean | null>(null)
+  const onHints = useCallback((on: boolean | 'opened') => setHints((was) => (on === 'opened' ? was ?? true : on)), [])
+  const marks = useMemo(() => (mapDoc ? marksOf(mapDoc, hints === true && !picturing) : []), [mapDoc, hints, picturing])
+  const markLevels = useMemo(() => new Set(marks.map((m) => m.level)), [marks])
   const mapDocRef = useRef<WorldDoc | null>(null)
   mapDocRef.current = mapDoc
   const heldDocRef = useRef<WorldDoc | null>(null)
@@ -941,6 +947,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // toolbar popup (data-map-panel) hangs from the toolbar over the map, so it is a panel of its own; it opens
   // and shuts in the toolbar's own render, so a change anywhere in the pane hands the panels over again too.
   useEffect(() => { viewer?.setLabelScale(scale) }, [viewer, scale])
+  useEffect(() => { viewer?.setMarks(marks) }, [viewer, marks])
   const handPanels = useCallback((): void => {
     const stage = stageRef.current as HTMLDivElement
     const panels = Array.from(stage.children).filter((el) => el !== hostRef.current) as HTMLElement[]
@@ -1720,6 +1727,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         bookmarkSaveDisabled={!viewer || !doc}
         bottlenecks={doc && !opening ? doc.bottlenecks : undefined}
         onBottleneck={(id) => openPart(BOTTLENECK_PREFIX + id)}
+        bottlenecksOnMap={hints === true}
+        onBottlenecksOnMap={viewer && !shows2d ? onHints : undefined}
         cloud={doc && worldRoot !== null && !opening ? (done) => <CloudPanel cloud={cloud} doc={doc} onOpen={(id) => { done(); openPart(id) }} /> : undefined}
         // While the graphics are away the switch shows the 2D map that is on show, and waits for them.
         map2d={shows2d || held3d}
@@ -1806,7 +1815,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             onHome={goHome}
           />
         )}
-        {legendShown && mapDoc && <WorldLegend doc={mapDoc} processes={layers.processes} open={legendOpen} bottom={below / scale} solid={solid} onToggle={() => setLegendChoice(!legendOpen)} />}
+        {legendShown && mapDoc && <WorldLegend doc={mapDoc} processes={layers.processes} marks={viewer && !shows2d ? markLevels : undefined} open={legendOpen} bottom={below / scale} solid={solid} onToggle={() => setLegendChoice(!legendOpen)} />}
         {confirmRelayout && <RelayoutConfirm zoom={zoom} onCancel={() => setConfirmRelayout(false)} onConfirm={relayout} />}
         {removing !== null && removalShown && <RemoveDistrictConfirm zoom={zoom} removals={removing.removals} onCancel={() => answerRemoval(false)} onConfirm={() => answerRemoval(true)} />}
         {(repoUpdate || busy || notice || saved || recompileShown) && (

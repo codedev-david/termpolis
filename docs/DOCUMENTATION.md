@@ -1993,6 +1993,8 @@ Lists the places where the design may be slow or hard to change. Click one to go
 | Heavily depended on | A part so many others use that a change to it can reach them all |
 | Long chain | Seven or more parts that each depend on the next |
 
+On the 3D map, each part in the list gets a violet sign once you open the list. Clear **Show them on the map** to take the signs away.
+
 They come from reading the code. Nothing is timed, so each one is a possible bottleneck, not a proven one, and it names the files it rests on.
 
 ### Cloud
@@ -2005,6 +2007,16 @@ Shows the Azure or AWS services around an app on its map: what is up, what was l
 2. Pick **Azure** or **AWS**. The panel lists every command it can run. Press **Turn on**. Nothing runs yet.
 3. Press **Choose where to look**. For Azure, pick a subscription and its resource groups. For AWS, pick a profile, a region, and its CloudFormation stacks or resource groups.
 4. Press **Read these**. Later, **Refresh** reads the same place again. Nothing refreshes by itself.
+
+**Signs on the 3D map.** A sign stands over each part or service in trouble and says what is wrong, such as its error count or how slow it is. Click it to open the card. The map shows the 24 worst; the panel lists them all. The 2D map has no signs.
+
+| Colour | What it means |
+|---|---|
+| Red | Down, failing or logging errors |
+| Amber | Slow |
+| Violet | A possible bottleneck in the code |
+
+A line between two parts turns red when its calls fail and amber when they are slow.
 
 **Matching services to code.** A service lands on the part of the code that has its name. The ones without a match are listed in the panel. If one belongs to this app, open that part's card and add the name under **Service names**.
 

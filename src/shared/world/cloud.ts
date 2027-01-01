@@ -95,8 +95,28 @@ const many = (n: number): string => n.toLocaleString('en-US')
 
 /** The snapshot each drawn world was made with, and what it measured on the lines the code already showed. Beside the world
  *  and never in it, so nothing that stores or exports a world can carry it. */
-const shownWith = new WeakMap<WorldDoc, { snap: CloudSnapshot; lines: Map<string, string> }>()
+const shownWith = new WeakMap<WorldDoc, { snap: CloudSnapshot; lines: Map<string, string>; troubles: Map<string, Trouble> }>()
 export const cloudShown = (doc: WorldDoc): CloudSnapshot | null => shownWith.get(doc)?.snap ?? null
+
+/** From here on a part counts as failing, and as slow. */
+const FAILING_SHARE = 0.05
+const SLOW_MS = 1000
+/** What is wrong with a part or a line, in the few words its sign on the map has room for. `bad`: it fails or logs errors; `warn`: it is slow. */
+export interface Trouble { level: 'bad' | 'warn'; text: string }
+const TROUBLES_SAID = 2
+/** The worst of `found` (worst first), or null when nothing is wrong. */
+const troubleOf = (found: (Trouble | false)[]): Trouble | null => {
+  const all = found.filter((t): t is Trouble => t !== false)
+  return all.length === 0 ? null : { level: all.some((t) => t.level === 'bad') ? 'bad' : 'warn', text: all.slice(0, TROUBLES_SAID).map((t) => t.text).join(' · ') }
+}
+const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`
+/** Calls that fail or are slow. Of AWS only a traced sample is known, so its own numbers are said, never a share. */
+const callTrouble = (cloud: CloudId, c: CloudTiming): Trouble | null => troubleOf([
+  c.count > 0 && c.failed / c.count >= FAILING_SHARE && { level: 'bad', text: cloud === 'aws' ? `${many(c.failed)} of ${many(c.count)} traced calls failed` : `${Math.round((c.failed / c.count) * 100)} % of calls failed` },
+  c.p95Ms >= SLOW_MS && { level: 'warn', text: `Slow calls: ${seconds(c.p95Ms)}` },
+])
+/** The lines of a drawn world whose calls fail or are slow, by line id. */
+export const lineTroubles = (doc: WorldDoc): ReadonlyMap<string, Trouble> => shownWith.get(doc)?.troubles ?? new Map()
 
 /** The world with the snapshot drawn over it: how busy and how slow its parts are, the services around them, and lines for
  *  the calls that were measured. The world passed in is never changed, and is returned as it is when nothing was read. */
@@ -107,8 +127,9 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
   const partOfName = partsByName(doc)
   const free = new Set(match.unmatched.services)
   const serviceByName = new Map(snap.services.filter((s) => free.has(s.id)).map((s) => [s.name.toLowerCase(), s]))
-  const live: Record<string, { rate?: number; latencyMs: number }> = {}
+  const live: Record<string, { rate?: number; latencyMs: number; trouble?: Trouble['level'] }> = {}
   const lines = new Map<string, string>()
+  const troubles = new Map<string, Trouble>()
 
   // What each part calls, added up per target: another part, or a service of the snapshot. A target is a host name, whose
   // first label is the service's own name. One that is neither (a payment provider, say) is not drawn.
@@ -146,6 +167,10 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
     const rate = perMinute(c.count)
     // X-Ray traces a sample of the calls: how many it saw says nothing of how often they are made.
     live[id] = snap.cloud === 'aws' ? { latencyMs: c.p95Ms } : { rate, latencyMs: c.p95Ms }
+    // A two-way line is called from both ends: it shows the worse of the two.
+    const now = callTrouble(snap.cloud, c), before = troubles.get(id)
+    const worse = now && before?.level !== 'bad' ? now : before
+    if (worse) { troubles.set(id, worse); live[id]!.trouble = worse.level }
     if (known) { lines.set(id, callText(snap.cloud, c)); continue }
     edges.push({
       id, from: c.from, to: c.to, cargo: 'cloud', label: 'calls', tech: [], why: [], rate: snap.cloud === 'aws' ? `${many(c.count)} traced` : rateText(rate), twoWay: false, claims: [],
@@ -168,7 +193,7 @@ export function withCloud(doc: WorldDoc, snap: CloudSnapshot | null): WorldDoc {
     out.externals = [...doc.externals, ...orbs.map((o) => ({ ...o, kind: 'service' as const, fog: false }))]
     out.layout = { ...doc.layout, positions: { ...doc.layout.positions, ...Object.fromEntries(orbs.map((o, i) => [o.id, at(i)])) } }
   }
-  shownWith.set(out, { snap, lines })
+  shownWith.set(out, { snap, lines, troubles })
   return out
 }
 
@@ -215,15 +240,11 @@ export const requestsText = (a: Pick<CloudApp, 'requests' | 'failed' | 'p95Ms' |
 export const callText = (cloud: CloudId, c: CloudTiming, what = 'calls'): string => (cloud === 'azure' ? measuredText(c, what)
   : `${many(c.count)} ${c.count === 1 ? 'call' : 'calls'} traced in the last 24 hours${c.failed > 0 ? `, ${many(c.failed)} of them failed` : ''}. 95 % of those took ${many(c.p95Ms)} ms or less.`)
 
-/** From here on a part counts as failing, and as slow. */
-const FAILING_SHARE = 0.05
-const SLOW_MS = 1000
-
 export type CloudStatus = 'down' | 'failing' | 'slow' | 'up' | 'stopped' | 'unknown'
 export const CLOUD_STATUS_TEXT: Record<CloudStatus, string> = { down: 'Down', failing: 'Failing', slow: 'Slow', up: 'Up', stopped: 'Stopped', unknown: 'Not known' }
 /** One line of the list. `names`: what the cloud calls it, where that is not `name`. `open`: the part or service whose card it
- *  opens, null when it is not on the map. */
-export interface CloudRow { key: string; name: string; names: string[]; status: CloudStatus; text: string; open: string | null; matched: boolean }
+ *  opens, null when it is not on the map. `trouble`: what its sign on the map says, null when it needs none. */
+export interface CloudRow { key: string; name: string; names: string[]; status: CloudStatus; text: string; open: string | null; matched: boolean; trouble: Trouble | null }
 
 /** Everything the snapshot holds, a line per part or unmatched name: down, failing and slow first, then the busiest. */
 export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
@@ -234,8 +255,20 @@ export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
     for (const a of apps) { sum.count += a.requests; sum.failed += a.failed; sum.p95Ms = Math.max(sum.p95Ms, a.p95Ms) }
     const is = (state: CloudState): boolean => services.some((s) => s.state === state)
     const badDeploy = services.some((s) => s.deployFailed)
+    const failing = sum.count > 0 && sum.failed / sum.count >= FAILING_SHARE
+    const errors = apps.reduce((n, a) => n + a.errors.reduce((m, e) => m + e.count, 0), 0)
+    const trouble = troubleOf([
+      is('down') && { level: 'bad', text: CLOUD_STATE_TEXT.down },
+      is('degraded') && { level: 'bad', text: CLOUD_STATE_TEXT.degraded },
+      badDeploy && { level: 'bad', text: 'Last deploy failed' },
+      failing && { level: 'bad', text: `${Math.round((sum.failed / sum.count) * 100)} % failing` },
+      errors > 0 && { level: 'bad', text: `${many(errors)} ${errors === 1 ? 'error' : 'errors'}` },
+      // What fails in AWS is counted as the server's own errors. Azure counts a missing page too, so a few there say nothing.
+      snap.cloud === 'aws' && sum.failed > 0 && !failing && { level: 'warn', text: `${many(sum.failed)} failed` },
+      sum.p95Ms >= SLOW_MS && { level: 'warn', text: `Slow: ${seconds(sum.p95Ms)}` },
+    ])
     const status: CloudStatus = is('down') ? 'down'
-      : is('degraded') || badDeploy || (sum.count > 0 && sum.failed / sum.count >= FAILING_SHARE) ? 'failing'
+      : is('degraded') || badDeploy || failing ? 'failing'
       : sum.p95Ms >= SLOW_MS ? 'slow'
       : is('up') || sum.count > 0 ? 'up'
       : is('stopped') ? 'stopped' : 'unknown'
@@ -246,7 +279,7 @@ export function cloudRows(doc: WorldDoc, snap: CloudSnapshot): CloudRow[] {
     // An app and the service it runs in mostly share a name, in whatever case.
     const seen = new Set([name.toLowerCase()])
     const names = [...services, ...apps].map((x) => x.name).filter((n) => !seen.has(n.toLowerCase()) && seen.add(n.toLowerCase()))
-    return { key, name, names, status, open, matched, text: `${badDeploy ? 'The last deploy failed. ' : ''}${about}`, busy: sum.count }
+    return { key, name, names, status, open, matched, trouble, text: `${badDeploy ? 'The last deploy failed. ' : ''}${about}`, busy: sum.count }
   }
   const nameOf = new Map(doc.buildings.map((b) => [b.id, b.name]))
   const rows = [

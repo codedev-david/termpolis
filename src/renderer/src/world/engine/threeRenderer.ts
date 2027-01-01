@@ -11,6 +11,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
+import { MARK_COLORS, type WorldMark } from '../../../../shared/world/marks'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import { BACKDROP_ORDER, batchCapacity, batchRank, buildingNamesShown, districtsOf, endHeight, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, poolChanges, programOf, buildRibbons, RIBBON_STATE, SELECT_ORDER, writeRibbonState, type RibbonLine, slabKey, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type PartKind, type Slab } from './batching'
 import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSignals'
@@ -93,8 +94,8 @@ export interface RendererOptions {
    */
   ladder?: boolean
   reducedMotion: boolean
-  /** An edge's floating label was clicked. */
-  onEdgeLabel?: (edgeId: string) => void
+  /** An edge's floating label, or a trouble sign (its part's or line's id), was clicked. */
+  onEdgeLabel?: (id: string) => void
   /**
    * Pixels on the right of the view that a panel covers (the legend): the overview and close-ups
    * frame the city in the rest, and the picture's centre moves to the middle of the rest.
@@ -289,6 +290,8 @@ export interface ThreeRenderer {
   setFocus(focus: RenderFocus | null): void
   /** The selected building or line (its card is open), or null. */
   setSelected(id: string | null): void
+  /** The signs over parts and lines in trouble, worst first. They stay through a draw; one whose part is not drawn is hidden. */
+  setMarks(marks: readonly WorldMark[]): void
   setExploded(id: string | null): void
   /**
    * Flies to frame the given node and edge ids. Resolves when the flight lands. With `around`, a
@@ -465,12 +468,19 @@ const CSS = `
 .lw-floor i{font-style:normal;opacity:.7}
 .lw-edge{font:calc(12px * var(--lw-s)) ${DISPLAY_FONT};padding:.17em .58em;border-radius:2px;background:linear-gradient(180deg,rgba(6,26,42,.92),rgba(2,10,18,.88));border:1px solid;white-space:nowrap;pointer-events:auto;cursor:pointer;text-shadow:var(--lw-halo)}
 .lw-edge:hover{background:rgba(30,41,59,.95)}
+.lw-mark{font:600 calc(12px * var(--lw-s)) ${DISPLAY_FONT};padding:.2em .6em;border-radius:3px;background:rgba(2,8,16,.94);color:#f4f8fc;border:1px solid;border-left-width:4px;white-space:nowrap;pointer-events:auto;cursor:pointer}
+.lw-mark:hover{background:rgba(30,41,59,.97)}
+.lw-mark b{font-weight:600;margin-right:.5em;opacity:.85}
 .lw-labels.lw-glide>*{will-change:transform}
 .lw-proc{font:calc(12px * var(--lw-s)) ${MONO_FONT};padding:.08em .58em;border-radius:2px;background:rgba(3,7,18,.8);border:1px dashed;white-space:nowrap;text-shadow:var(--lw-halo)}
 `
 
 const FLOOR_W = 5
 export { BUFFER_SETTLE_MS } from './bufferFit'
+/** A trouble beacon's half height: this share of its distance, so it reads from far out, between these world sizes. */
+const MARK_SHARE = 0.014
+const MARK_MIN = 0.7
+const MARK_MAX = 4
 /** A changed part's outline shell is this much larger than the building. */
 export const OUTLINE_SCALE = 1.08
 /** No table yet: the stage marks of a renderer with no world drawn (the dust and the tier's share; no disc is built). */
@@ -3384,6 +3394,77 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     world.add(selRing)
   }
 
+  // ---------------- signs over parts and lines in trouble ----------------
+  let marks: readonly WorldMark[] = []
+  /** Made with the first sign, so a map without one draws nothing more. Outside `world`: a redraw keeps them. */
+  let drawnMarks: { mesh: THREE.InstancedMesh; signs: Map<string, { o: CSS2DObject; color: THREE.Color }> } | null = null
+  function dropMarks(): void {
+    if (!drawnMarks) return
+    const { mesh, signs } = drawnMarks
+    drawnMarks = null
+    scene.remove(mesh, ...[...signs.values()].map((s) => s.o))
+    mesh.geometry.dispose()
+    ;(mesh.material as THREE.Material).dispose()
+    mesh.dispose()
+  }
+  function setMarks(next: readonly WorldMark[]): boolean {
+    if (deepEqual(marks, next)) return false
+    marks = next
+    dropMarks()
+    if (next.length > 0) {
+      const mesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthWrite: false, fog: false }), next.length)
+      mesh.name = 'marks'
+      mesh.frustumCulled = false // its instances move; three keeps the bounds of the first frame
+      scene.add(mesh)
+      const signs = new Map<string, { o: CSS2DObject; color: THREE.Color }>()
+      for (const m of next) {
+        const el = document.createElement('div')
+        el.className = 'lw-mark'
+        el.dataset.part = m.id
+        el.style.borderColor = MARK_COLORS[m.level]
+        if (m.name !== '') el.appendChild(document.createElement('b')).textContent = m.name
+        el.append(m.text)
+        el.addEventListener('click', (ev) => { ev.stopPropagation(); opts.onEdgeLabel?.(m.id) })
+        const o = new CSS2DObject(el)
+        o.visible = false
+        scene.add(o)
+        signs.set(m.id, { o, color: new THREE.Color(MARK_COLORS[m.level]) })
+      }
+      drawnMarks = { mesh, signs }
+    }
+    wake()
+    return true
+  }
+  const markAt = new THREE.Vector3()
+  const markTurn = new THREE.Quaternion()
+  const markSize = new THREE.Vector3()
+  const markM = new THREE.Matrix4()
+  /** Stands each beacon and sign over its part as it is drawn now, larger from far away; returns the signs of those drawn. */
+  function placeMarks(): Map<string, CSS2DObject> {
+    const on = new Map<string, CSS2DObject>()
+    if (!drawnMarks) return on
+    const { mesh, signs } = drawnMarks
+    for (const [id, { o, color }] of signs) {
+      const n = nodes.get(id)
+      const line = edges.get(id)
+      if (n) {
+        n.group.getWorldPosition(markAt)
+        markAt.y += n.height
+      } else if (line) line.label.getWorldPosition(markAt)
+      else continue
+      const size = Math.min(MARK_MAX, Math.max(MARK_MIN, markAt.distanceTo(camera.position) * MARK_SHARE))
+      markAt.y += size * 2
+      mesh.setMatrixAt(on.size, markM.compose(markAt, markTurn, markSize.set(size * 0.7, size, size * 0.7)))
+      mesh.setColorAt(on.size, color)
+      o.position.copy(markAt).y += size * 2
+      on.set(id, o)
+    }
+    mesh.count = on.size
+    mesh.instanceMatrix.needsUpdate = true
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+    return on
+  }
+
   function placeRing(): void {
     lightOrbs()
     if (!selRing) return
@@ -5417,6 +5498,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (targets.has(n.id) && n.group.visible) for (const l of n.labels) want.push({ o: l.o, id: l.key, tier: 0, nudge: true, pin: 'edge', rec: l, stack: true })
     }
     const lit = [...edges.values()].filter((e) => e.focus)
+    // A sign stands beside the lit lines' names; it says its part's name, which is then not shown a second time.
+    const marksOn = placeMarks()
+    for (const [id, o] of marksOn) want.push({ o, id: 'm:' + id, tier: 1, nudge: true })
     const near = (e: EdgeRec): number => e.label.getWorldPosition(labelAt).distanceTo(camera.position)
     for (const e of lit.sort((a, b) => near(a) - near(b))) {
       want.push({ o: e.label, id: 'e:' + e.id, tier: 1, group: 'line', nudge: true, ...(targets.has(e.id) ? { avoid: lineBoxes(e) } : {}) })
@@ -5426,7 +5510,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const named = ranked.filter((n) => buildingNamesShown(n.id, tier, districtOf))
     const budget = nameBudget(named.length, camera.position.distanceTo(controls.target) / overviewDist)
     named.forEach((n, rank) => {
-      if (targets.has(n.id) || !n.group.visible) return
+      if (targets.has(n.id) || marksOn.has(n.id) || !n.group.visible) return
       for (const l of n.labels) {
         if (l.lit) want.push({ o: l.o, id: l.key, tier: 2, nudge: true, rec: l })
         // A name already on show keeps its place a little past the budget, so a zoom does not flicker it.
@@ -6077,6 +6161,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (l.kind === 'district' && l.o.element.classList.contains('lw-on-solid') !== onSolid.has(l.key)) l.o.element.classList.toggle('lw-on-solid')
       if (!l.o.visible || l.kind === 'floor' || l.kind === 'proc') continue
       l.o.element.style.opacity = String(opacities.get(l) as number) // every name shown was found legible (layLabels)
+    }
+    for (const [id, { o }] of drawnMarks?.signs ?? []) {
+      const at = shown.get('m:' + id)
+      o.visible = at !== undefined
+      if (at) nudgeLabel(o.element, at)
     }
     for (const e of edges.values()) {
       e.label.visible = shown.has('e:' + e.id)
@@ -6803,6 +6892,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         return true
       })
     },
+    setMarks(next) { named('setMarks', () => setMarks(next)) },
     setExploded(id) { named('setExploded', () => setExploded(id)) },
     frame: (ids, instant, around) => noteFlight('frame', () => frame(ids, instant, around)),
     // The home view (its free area has no card), from wherever the camera is: any framing is dropped.
@@ -7061,6 +7151,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       renderer.domElement.remove()
       labelRenderer.domElement.remove()
       movePose(() => changes.stop())
+      dropMarks()
       cancelAnimationFrame(raf)
       raf = 0
       dropProbe()

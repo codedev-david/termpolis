@@ -670,7 +670,7 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
   let tier: TierName = start === 'auto' ? 'high' : start
   const r = {
     canvas,
-    draw: vi.fn(), restyle: vi.fn(() => false), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(), setFocus: vi.fn(), setSelected: vi.fn(), setExploded: vi.fn(),
+    draw: vi.fn(), restyle: vi.fn(() => false), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(), setMarks: vi.fn(), setFocus: vi.fn(), setSelected: vi.fn(), setExploded: vi.fn(),
     getCamera: vi.fn(() => ({ pos: [1, 2, 3] as [number, number, number], target: [4, 5, 6] as [number, number, number] })), flyTo: vi.fn(async () => undefined), gestureMove: vi.fn(),
     frame: vi.fn(async () => undefined), overview: vi.fn(async () => undefined), pulse: vi.fn(async () => undefined),
     stopPulses: vi.fn(), pick: vi.fn(() => hit), setCursor: vi.fn(), setHovered: vi.fn(), visibleIds: vi.fn(() => ['b1']), isShown: vi.fn((id: string) => id !== 'b1'),
@@ -1220,12 +1220,12 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(lastFocus()).toMatchObject({ hover: true, held: false })
   })
 
-  it('keeps the hover while the pointer is on a lit connection label, and ends it when the pointer leaves the label', () => {
+  it.each(['lw-edge', 'lw-mark'])('keeps the hover while the pointer is on a label or sign on the map (%s), and ends it when the pointer leaves it', (cls) => {
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frames.push(cb); return frames.length })
     const { aim, at, r, host } = setup3d()
     const label = document.createElement('div')
-    label.className = 'lw-edge'
+    label.className = cls
     const inner = document.createElement('span')
     label.appendChild(inner)
     host.appendChild(label)
@@ -1249,7 +1249,7 @@ describe('WebGL path (stand-in renderer)', () => {
     aim({ kind: 'node', id: 'b2' })
     at('pointermove'); for (const f of frames.splice(0)) f(0)
     r.setHovered.mockClear()
-    leave(r.canvas, outside.appendChild(Object.assign(document.createElement('div'), { className: 'lw-edge' }))) // a label not in this map
+    leave(r.canvas, outside.appendChild(Object.assign(document.createElement('div'), { className: cls }))) // a label not in this map
     expect(r.setHovered).toHaveBeenLastCalledWith(null)
     outside.remove()
   })
@@ -1884,13 +1884,18 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(r.setPanels).toHaveBeenCalledWith([legend])
     v.setLabelScale(1.5)
     expect(r.setLabelScale).toHaveBeenCalledWith(1.5)
+    const marks = [{ id: 'b1', name: 'Shop', level: 'bad' as const, text: '14 errors' }]
+    v.setMarks(marks)
+    expect(r.setMarks).toHaveBeenLastCalledWith(marks)
     v.dispose()
     v.setPanels([])
     v.setLabelScale(2)
     expect(r.setPanels).toHaveBeenCalledTimes(1)
     expect(r.setLabelScale).toHaveBeenCalledTimes(1)
+    v.setMarks([])
+    expect(r.setMarks).toHaveBeenCalledTimes(1)
     const flat = createWorldViewer(document.createElement('div'))
-    expect(() => { flat.setPanels([legend]); flat.setLabelScale(2) }).not.toThrow()
+    expect(() => { flat.setPanels([legend]); flat.setLabelScale(2); flat.setMarks(marks) }).not.toThrow()
   })
 
   it('a redraw keeps the open building or line lit and selected, and draws nothing before a world is loaded', () => {

@@ -5,6 +5,7 @@
 // pins the 2D path in jsdom, and e2e/world-engine.spec.ts covers the WebGL path.
 import { diffSummary, diffWorlds, riseIds, sameParts } from '../../../../shared/world/diff'
 import { edgeSummary } from '../../../../shared/world/edgeText'
+import type { WorldMark } from '../../../../shared/world/marks'
 import type { Bottleneck, WorldAction, WorldDoc } from '../../../../shared/world/types'
 import { BOTTLENECK_PREFIX } from '../../../../shared/world/cardFacts'
 import { ACTION_GAP_MS, createActionQueue } from './actionQueue'
@@ -69,6 +70,8 @@ export interface WorldViewer {
   setPanels(els: readonly HTMLElement[]): void
   /** How many times their base size the map's labels are drawn: 1, more on a big screen (uiScale). Ignored without WebGL. */
   setLabelScale(s: number): void
+  /** The signs over parts and lines in trouble, worst first; they stay through a load. Ignored without WebGL. */
+  setMarks(marks: readonly WorldMark[]): void
   /** Runs one action now: camera flight, highlight, flow pulse, card open, tour, proposal reveal or reset. */
   apply(a: WorldAction): Promise<void>
   play(actions: WorldAction[]): Promise<void>
@@ -1037,7 +1040,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   }
   const onPointerLeave = (e: MouseEvent): void => {
     const to = e.relatedTarget as Element | null
-    const label = to && typeof to.closest === 'function' ? to.closest('.lw-edge') : null
+    const label = to && typeof to.closest === 'function' ? to.closest('.lw-edge, .lw-mark') : null
     if (label && container.contains(label) && hovered !== null) {
       label.addEventListener('pointerleave', onLabelLeave, { once: true })
       return
@@ -1639,6 +1642,9 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     },
     setLabelScale(s) {
       if (!disposed) r3?.setLabelScale(s)
+    },
+    setMarks(marks) {
+      if (!disposed) r3?.setMarks(marks)
     },
     setTheme(t) {
       const known = normalizeTheme(t)

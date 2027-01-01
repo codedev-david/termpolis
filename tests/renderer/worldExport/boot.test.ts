@@ -33,7 +33,7 @@ const fakeViewer = () => {
       return () => { graphics.delete(cb) }
     }),
     drawn: vi.fn(() => ({ ...DRAWN, perf: { ...DRAWN.perf } })),
-    load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(),
+    load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(), setMarks: vi.fn(),
     apply: vi.fn(async () => undefined), play: vi.fn(async () => undefined), resetView: vi.fn(), setPaused: vi.fn(), cancelActions: vi.fn(), dispose: vi.fn(),
   }
 }

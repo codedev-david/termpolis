@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, waitFor, cleanup, within } from '@testing-library/react'
 import type { CloudInfo, CloudSnapshot } from '../../../src/shared/world/cloud'
+import type { WorldMark } from '../../../src/shared/world/marks'
 import type { WorldDoc, WorldEntry, WorldProgressEvent, WorldUpdatedEvent } from '../../../src/shared/world/types'
 import type { WorldSelection, WorldViewerOptions } from '../../../src/renderer/src/world/engine'
 import { buildingCard, edgeCard, PALETTES } from '../../../src/renderer/src/world/engine'
@@ -17,7 +18,7 @@ vi.mock('../../../src/renderer/src/world/engine', async (importOriginal) => {
       const selectCbs = new Set<(s: WorldSelection | null) => void>()
       const v = {
         host, opts,
-        load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(),
+        load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(), setMarks: vi.fn(),
         apply: vi.fn(async () => undefined), play: vi.fn(async () => undefined), cancelActions: vi.fn(),
         on: vi.fn((ev: string, cb: (s: WorldSelection | null) => void) => {
           if (ev !== 'select') return () => undefined
@@ -2065,6 +2066,23 @@ describe('WorldView card actions', () => {
       fireEvent.click(screen.getByTestId('world-bottlenecks'))
       fireEvent.click(screen.getByTestId('world-bottleneck-go'))
     }
+
+    it('the parts found get signs once the list was opened, which stay until the box is cleared, for good', async () => {
+      bridge({ worldGet: vi.fn(async () => ok(checked())) })
+      await mount()
+      const signs = (): string[] => (viewer().setMarks.mock.lastCall![0] as WorldMark[]).map((m) => `${m.id} ${m.level}`)
+      expect(signs()).toEqual([])
+      pick()
+      expect(signs()).toEqual(['b1 hint', 'b2 hint'])
+      if (screen.getByTestId('world-legend-toggle').getAttribute('aria-expanded') === 'false') fireEvent.click(screen.getByTestId('world-legend-toggle'))
+      expect(screen.getAllByTestId('world-legend-mark').map((x) => x.textContent)).toEqual(['Possible bottleneck in the code'])
+      fireEvent.click(screen.getByTestId('world-bottlenecks'))
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Show them on the map' }))
+      expect(signs()).toEqual([])
+      fireEvent.click(screen.getByTestId('world-bottlenecks'))
+      fireEvent.click(screen.getByTestId('world-bottlenecks'))
+      expect(signs()).toEqual([])
+    })
 
     it('a finding picked in the toolbar opens through the 3D map', async () => {
       bridge({ worldGet: vi.fn(async () => ok(checked())) })

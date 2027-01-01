@@ -106,6 +106,8 @@ the rest are in the list. Lines to it come only from measured calls.
 - **Cloud** in the toolbar. Off: what it does, the table above, the work-computer note, **Turn on**. On: which cloud, the
   subscription or profile and region, the groups, **Refresh**, "as of 14:05", and the services worst first: down, failing, slow, then the rest.
 - **On the map**: a slow part glows (the engine's existing heat), and a line's width follows its measured rate.
+- **Signs on the 3D map** (2026-12-31): a red or amber sign, with words, over each failing or slow part, service and line (`marks.ts`, `setMarks`). At most
+  24, worst first; they stand still, show far out, and open the card. Failing lines are red, slow ones amber. The 2D map has none in 2.0.
 - **On a card**: "In the cloud": up or down, last deploy, requests a minute, time for the slowest 5 %, errors by kind.
 - **Errors say what to do**: not installed, signed out (`az login` or `aws sso login`, which the person runs), no access, timed out.
 - A question ("why is checkout slow?") carries the matched numbers with evidence of kind `metric` or `deploy`. At most eight parts or services go with it: the selected ones, then the matched ones, then what is down, failing or slow. Questions about what is slow or failing always go to the person's agent, because the small model on this computer answers from the map alone.

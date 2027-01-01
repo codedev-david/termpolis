@@ -4,6 +4,7 @@
 // Everything is text from the world doc rendered by React (escaped); colours only go into styles.
 // Layout and colours are inline styles so the panel looks the same whatever CSS the build ships.
 import type { CSSProperties } from 'react'
+import { MARK_COLORS, type MarkLevel } from '../../../../shared/world/marks'
 import type { WorldDoc } from '../../../../shared/world/types'
 import { useUiZoom } from './worldPane'
 
@@ -18,7 +19,11 @@ export interface WorldLegendProps {
   bottom?: number
   /** The map is drawn in software or at Low or Flat: the legend is opaque, with no blur of the map behind it (worldChrome). */
   solid?: boolean
+  /** The kinds of sign shown over the map now: each is explained. */
+  marks?: ReadonlySet<MarkLevel>
 }
+
+const MARK_WORDS: [MarkLevel, string][] = [['bad', 'Failing, down or logging errors'], ['warn', 'Slow'], ['hint', 'Possible bottleneck in the code']]
 
 const EDGE = 12
 const WIDTH = 220
@@ -129,7 +134,7 @@ function CargoShape({ shape, color }: { shape: 'cube' | 'sphere' | 'octa' | 'tet
   )
 }
 
-export function WorldLegend({ doc, processes, open, onToggle, bottom = 0, solid = false }: WorldLegendProps): JSX.Element {
+export function WorldLegend({ doc, processes, open, onToggle, bottom = 0, solid = false, marks }: WorldLegendProps): JSX.Element {
   const zoom = useUiZoom()
   const { shown: cargo, more } = busiestCargo(doc)
   const procs = usedKeys(doc.processes, new Set(doc.buildings.map((b) => b.process)))
@@ -147,6 +152,14 @@ export function WorldLegend({ doc, processes, open, onToggle, bottom = 0, solid 
       </button>
       {open && (
         <div data-testid="world-legend-body">
+          {marks && marks.size > 0 && (
+            <>
+              <b className="world-overline" style={HEAD}>Signs on the map</b>
+              {MARK_WORDS.filter(([level]) => marks.has(level)).map(([level, words]) => (
+                <div key={level} data-testid="world-legend-mark"><Item swatch={{ width: 9, height: 9, borderRadius: 1, transform: 'rotate(45deg)', background: MARK_COLORS[level] }}>{words}</Item></div>
+              ))}
+            </>
+          )}
           {cargo.length > 0 && (
             <>
               <b className="world-overline" style={HEAD}>What&apos;s moving on the lines</b>

@@ -1033,6 +1033,29 @@ describe('WorldToolbar in a narrow pane', () => {
       expect(screen.queryByTestId('world-more-menu')).toBeNull()
     })
 
+    it('opening the list asks for the signs, and its box takes them off the map and puts them back', () => {
+      const onBottlenecksOnMap = vi.fn()
+      const view = (on: boolean): JSX.Element => <WorldToolbar {...props({ bottlenecks: { list, more: 0 }, bottlenecksOnMap: on, onBottlenecksOnMap })} />
+      const { rerender } = render(view(false))
+      expect(onBottlenecksOnMap).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId('world-bottlenecks'))
+      expect(onBottlenecksOnMap.mock.calls).toEqual([['opened']])
+      rerender(view(true))
+      const box = screen.getByRole('checkbox', { name: 'Show them on the map' })
+      expect(box).toBeChecked()
+      fireEvent.click(box)
+      rerender(view(false))
+      expect(box).not.toBeChecked()
+      fireEvent.click(box)
+      expect(onBottlenecksOnMap.mock.calls).toEqual([['opened'], [false], [true]])
+    })
+
+    it('no box to show them when none was found', () => {
+      render(<WorldToolbar {...props({ bottlenecks: { list: [], more: 0 }, onBottlenecksOnMap: vi.fn() })} />)
+      fireEvent.click(screen.getByTestId('world-bottlenecks'))
+      expect(screen.queryByRole('checkbox', { name: 'Show them on the map' })).toBeNull()
+    })
+
     it('lists the findings in their order, says they are only possible, and a choice opens one and shuts the menu', () => {
       const onBottleneck = vi.fn()
       render(<WorldToolbar {...props({ bottlenecks: { list, more: 12 }, onBottleneck })} />)

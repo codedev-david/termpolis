@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { useState } from 'react'
 import { rightInset } from '../../../src/renderer/src/world/engine/viewMath'
 import type { WorldDoc } from '../../../src/shared/world/types'
+import type { MarkLevel } from '../../../src/shared/world/marks'
 import { WorldLegend, LEGEND_ASIDE_PX, LEGEND_MAX_CARGO, LEGEND_RESERVE, LEGEND_CHIP_RESERVE, legendDefaultOpen, legendMaxHeight, legendReserve, legendReserveFrom, legendReserveScaled } from '../../../src/renderer/src/components/World/WorldLegend'
 import { SOLID_PANEL, WorldPaneOpening, worldPaneStyle, WORLD_OPENING_BACKGROUND } from '../../../src/renderer/src/components/World/worldPane'
 import { THEMES } from '../../../src/renderer/src/world/engine'
@@ -13,6 +14,20 @@ function Legend({ doc, processes, start = true }: { doc: WorldDoc; processes: bo
   const [open, setOpen] = useState(start)
   return <WorldLegend doc={doc} processes={processes} open={open} onToggle={() => setOpen((o) => !o)} />
 }
+
+describe('the signs on the map', () => {
+  const words = (levels: ReadonlySet<MarkLevel>): string[] => {
+    const { unmount } = render(<WorldLegend doc={minimal()} processes={false} open onToggle={() => {}} marks={levels} />)
+    const out = screen.queryAllByTestId('world-legend-mark').map((x) => x.textContent ?? '')
+    unmount()
+    return out
+  }
+  it('says what each sign shown means, worst first, and nothing when there is none', () => {
+    expect(words(new Set())).toEqual([])
+    expect(words(new Set<MarkLevel>(['hint', 'warn', 'bad']))).toEqual(['Failing, down or logging errors', 'Slow', 'Possible bottleneck in the code'])
+    expect(words(new Set<MarkLevel>(['warn']))).toEqual(['Slow'])
+  })
+})
 
 describe('the legend state', () => {
   it('starts expanded from 732 px and as a chip below it, and reserves only what it covers', () => {

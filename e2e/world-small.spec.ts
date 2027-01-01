@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { access, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -78,6 +78,12 @@ test('a query inside a loop is listed under Bottlenecks, and choosing it opens i
     const card = page.getByTestId('world-card')
     await expect(card).toContainText('Possible bottleneck')
     await expect(card).toContainText('orders.ts:5')
+    // Opening the list put a sign over the part on the map, and its box takes it away.
+    const signs = page.locator('.lw-mark')
+    await expect(signs.first()).toContainText('Possible: call in a loop')
+    await (await toolbarControl(page, 'world-bottlenecks')).click()
+    await menu.getByLabel('Show them on the map').uncheck()
+    await expect(signs).toHaveCount(0)
   } finally {
     await quitApp(app)
     removeDirs([root, userDataDir])
@@ -147,6 +153,11 @@ for (const { cloud, account, group, commands, ran: verbs, card: said } of [
     await expect(rows.filter({ hasText: 'shop-api' })).toContainText('The last deploy failed.')
     await expect(menu.getByTestId('world-cloud-unmatched')).toContainText('shop-db')
 
+    // Both are signed on the 3D map itself, in words, and a sign opens its part.
+    const sign = (name: string): Locator => page.locator('.lw-mark').filter({ hasText: name })
+    await expect(sign('shop-db')).toContainText('Down')
+    await expect(sign('shop-api')).toHaveCount(1)
+
     const card = page.getByTestId('world-card')
     await rows.filter({ hasText: 'shop-api' }).click()
     await expect(menu).toHaveCount(0)
@@ -164,6 +175,7 @@ for (const { cloud, account, group, commands, ran: verbs, card: said } of [
     await menu.getByTestId('world-cloud-off').click()
     await expect(menu.getByTestId('world-cloud-on')).toBeVisible()
     await expect(card).not.toContainText('In the cloud')
+    await expect(page.locator('.lw-mark')).toHaveCount(0)
     expect(cli.ran(), 'turning it off runs nothing').toHaveLength(ran.length)
     expect(other.ran(), 'the other cloud was never asked').toEqual([])
   }))

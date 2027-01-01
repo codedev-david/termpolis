@@ -17,6 +17,7 @@
 
 ## What the person sees
 - A toolbar button opens a list, worst first. Choosing one focuses and highlights its parts and shows the evidence.
+- Opening the list puts a violet sign over each part named in it, on the 3D map (2026-12-31). A box in the list takes them away for good.
 - A building's card names its own findings.
 - Nothing is drawn or animated until the list is used. A resting map stays at rest (rule A2.1).
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildSceneModel, conduitStyle, DEFAULT_LAYERS, heatMix, HEAT_COLOR, isMostlyInferred, lookOf } from '../../../src/renderer/src/world/engine/sceneModel'
+import { buildSceneModel, conduitStyle, DEFAULT_LAYERS, heatMix, HEAT_COLOR, isMostlyInferred, liveOf, lookOf } from '../../../src/renderer/src/world/engine/sceneModel'
 import { NOT_IN_DESIGN } from '../../../src/shared/world/reconcile'
 import { building, claim, edge, minimal, rich } from './helpers'
 
@@ -160,6 +160,14 @@ describe('conduitStyle', () => {
   it('derives colour from cargo, and falls back for unknown cargo', () => {
     expect(conduitStyle(doc, edge('a', 'b1', 'b2')).color).toBe('#6aa9ff')
     expect(conduitStyle(doc, edge('a', 'b1', 'b2', { cargo: 'nope' })).color).toBe('#94a3b8')
+  })
+  it('a failing line is red and a slow one amber, whatever it carries; another trouble is not drawn', () => {
+    const colour = (trouble: unknown): string => {
+      const d = rich()
+      d.layers.live = { a: { trouble } }
+      return conduitStyle(d, edge('a', 'b1', 'b2'), liveOf(d)).color
+    }
+    expect([colour('bad'), colour('warn'), colour('odd'), colour(undefined)]).toEqual(['#ff5c6c', '#ffb547', '#6aa9ff', '#6aa9ff'])
   })
   it('width grows with the parsed rate and with live rate, within 0.04..0.2', () => {
     const w = (rate: string, live?: Record<string, { rate?: number }>) => conduitStyle(doc, edge('a', 'b1', 'b2', { rate }), live).width
