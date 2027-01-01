@@ -55,6 +55,10 @@ describe('off', () => {
     expect(at('world-cloud-panel')).toHaveTextContent('only reads')
     expect(at('world-cloud-commands')).toHaveTextContent('az account list')
     expect(at('world-cloud-commands')).toHaveTextContent('Lists your subscriptions')
+    // One press away, so the first thing read is what it does and the button is in sight, not a page of commands.
+    expect(at('world-cloud-commands')).not.toBeVisible()
+    await act(async () => { fireEvent.click(screen.getByText(/^See the .*commands? it runs/)) })
+    expect(at('world-cloud-commands')).toBeVisible()
     expect(at('world-cloud-panel')).toHaveTextContent('work computer')
     expect(at('world-cloud-panel')).toHaveTextContent('When you ask the map a question, what fits it goes to your agent')
     expect(api.worldCloudChoices).not.toHaveBeenCalled()
@@ -346,7 +350,7 @@ describe('two clouds', () => {
     expect(at('world-cloud-panel')).toHaveTextContent('This region has none you can read.')
     api.worldCloudChoices.mockResolvedValueOnce(ok(choices({ accounts: [] })))
     await click('world-cloud-choose')
-    expect(at('world-cloud-panel')).toHaveTextContent('The AWS CLI has no profile on this computer')
+    expect(at('world-cloud-panel')).toHaveTextContent('The AWS CLI has no profile on this computer. Set one up in a terminal with "aws configure sso" or "aws configure", then try again.')
   })
 
   it('a list that could not be read is not called empty', async () => {

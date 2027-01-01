@@ -2004,7 +2004,7 @@ Shows the Azure or AWS services around an app on its map: what is up, what was l
 **Before you start.** Install the Azure CLI (`az`) or the AWS CLI (`aws`) and sign in to it yourself. A read-only role is enough. On a work computer, ask first: the CLI opens your saved sign-in each time it runs, and security software may report that. AWS charges your account a little for the counts and times each time you read them.
 
 1. Open a project in Lumopolis and press **Cloud**.
-2. Pick **Azure** or **AWS**. The panel lists every command it can run. Press **Turn on**. Nothing runs yet.
+2. Pick **Azure** or **AWS**. To read every command it can run, open **See the commands it runs**. Press **Turn on**. Nothing runs yet.
 3. Press **Choose where to look**. For Azure, pick a subscription and its resource groups. For AWS, pick a profile, a region, and its CloudFormation stacks or resource groups.
 4. Press **Read these**. Later, **Refresh** reads the same place again. Nothing refreshes by itself.
 

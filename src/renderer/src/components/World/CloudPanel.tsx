@@ -34,7 +34,7 @@ const Problems = ({ of, list }: { of: CloudId; list: CloudProblem[] }): JSX.Elem
 /** What each cloud calls where it is read. */
 const PLACE: Record<CloudId, { account: string; groups: string; noAccount: string; noGroups: string }> = {
   azure: { account: 'Subscription', groups: 'Resource groups', noAccount: 'This Azure account has no subscription to read.', noGroups: 'This subscription has none you can read.' },
-  aws: { account: 'Profile', groups: 'Stacks and resource groups', noAccount: 'The AWS CLI has no profile on this computer. Set one up in it first.', noGroups: 'This region has none you can read.' },
+  aws: { account: 'Profile', groups: 'Stacks and resource groups', noAccount: 'The AWS CLI has no profile on this computer. Set one up in a terminal with "aws configure sso" or "aws configure", then try again.', noGroups: 'This region has none you can read.' },
 }
 const placeText = (p: CloudPlace): string => {
   const groups = p.groups.map(groupText).join(', ')
@@ -146,18 +146,20 @@ export function CloudPanel({ cloud, doc, onOpen }: { cloud: WorldCloud; doc: Wor
       {here && !here.on && (
         <>
           <p className="text-[#cccccc]">Shows the {name} services around this app on the map: what is up, what was deployed, and what is slow or failing. It only reads, with the {name} CLI you are signed in to, and changes nothing. What it reads is kept in memory only and is gone when Termpolis closes. When you ask the map a question, what fits it goes to your agent with the question.</p>
-          <p className={muted}>These are the only commands it runs, and only when you ask:</p>
-          <ul data-testid="world-cloud-commands" className="flex flex-col gap-1.5">
-            {here.commands.map((c) => (
-              <li key={c.command}>
-                <span className="block text-[#cccccc]">{c.why}</span>
-                <code className={`block break-all text-[11px] ${muted}`}>{c.command}</code>
-              </li>
-            ))}
-          </ul>
           {of === 'aws' && <p className="text-[#fbbf24]">AWS charges your account a little for the counts and times, each time you read them.</p>}
           <p className="text-[#fbbf24]">On a work computer, ask first: the {name} CLI opens your saved {name} sign-in each time it runs, and security software may report that.</p>
           <div><button type="button" data-testid="world-cloud-on" className={main} onClick={() => turn(true)}>Turn on</button></div>
+          <details>
+            <summary className={`cursor-pointer ${muted}`}>See the commands it runs: only these {here.commands.length}, and only when you ask</summary>
+            <ul data-testid="world-cloud-commands" className="mt-1.5 flex flex-col gap-1.5">
+              {here.commands.map((c) => (
+                <li key={c.command}>
+                  <span className="block text-[#cccccc]">{c.why}</span>
+                  <code className={`block break-all text-[11px] ${muted}`}>{c.command}</code>
+                </li>
+              ))}
+            </ul>
+          </details>
         </>
       )}
       {here?.on && (
