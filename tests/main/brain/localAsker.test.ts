@@ -4,6 +4,7 @@ import { emptyCounters } from '../../../src/shared/brain/protocol'
 import type { AskRequest, AskResult } from '../../../src/shared/world/types'
 import { summarize } from '../../../src/main/world/askContext'
 import { citedLabels } from '../../../src/main/world/askRunner'
+import { HOST_STOPPED_MESSAGE } from '../../../src/main/world/hostStopped'
 import { chainWorld } from '../../fixtures/brain/commandWorlds'
 
 const req = (question: string, askId = 'a1'): AskRequest => ({ askId, root: 'C:/repo', question, selection: [], cameraRegion: [], summary: '' })
@@ -98,6 +99,25 @@ describe('local asker', () => {
     expect(await p).toMatchObject({ ok: true, tokens: 120 })
     expect(slow.log).toHaveBeenCalledWith('[brain] the map did not load in 20 ms')
     vi.useRealTimers()
+  })
+
+  it('loads the map once more when its host stopped under the question, and answers it here', async () => {
+    const { asker, inner, get } = setup()
+    get.mockRejectedValueOnce(new Error(HOST_STOPPED_MESSAGE))
+    expect(await asker.ask(req('how does the orders service save orders'))).toMatchObject({ ok: true, answeredBy: 'local', tokens: 0 })
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(inner.ask).not.toHaveBeenCalled()
+  })
+
+  it('tries once more, not for ever, and only when the host stopped', async () => {
+    const dead = setup()
+    dead.get.mockRejectedValue(new Error(HOST_STOPPED_MESSAGE))
+    expect(await dead.asker.ask(req('how does it work'))).toMatchObject({ ok: true, tokens: 120 })
+    expect(dead.get).toHaveBeenCalledTimes(2)
+    const broken = setup()
+    broken.get.mockRejectedValue(new Error('x'))
+    await broken.asker.ask(req('how does it work'))
+    expect(broken.get).toHaveBeenCalledTimes(1)
   })
 
   it('passes the question on, without a toast, when the local answer throws', async () => {

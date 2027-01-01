@@ -9,6 +9,7 @@ import { isMissingCli, type ExecAgent, type ExecDeps, type ExecRequest, type Exe
 import { isSafeModelId } from '../modelCatalog'
 import { ISOLATION_SETUP_FAILED } from '../readOnlyIsolation'
 import { LUMOPOLIS_RUN } from './agentProfile'
+import { onceMoreIfStopped } from './hostStopped'
 import { buildAskPrompt, summarize } from './askContext'
 import type { WorldClient } from './worldClient'
 
@@ -137,12 +138,14 @@ export function createAskRunner(deps: AskRunnerDeps): AskRunner {
       try {
         // No background refresh from here: a refreshed world landing mid-answer would wipe the answer.
         const getMs = deps.getTimeoutMs ?? DEFAULT_GET_TIMEOUT_MS
-        doc = await bounded((signal) => deps.client.get(root, { refresh: false, signal }), getMs, ctl.signal, 'loading the map', log)
+        const load = (): Promise<WorldDoc | null> =>
+          onceMoreIfStopped(() => bounded((signal) => deps.client.get(root, { refresh: false, signal }), getMs, ctl.signal, 'loading the map', log))
+        doc = await load()
         // No world saved yet while one is being compiled (its first map may be on screen): the ask waits for it.
         const whenCompiled = deps.client.whenCompiled
         if (!doc && whenCompiled) {
           const waited = await bounded(() => whenCompiled(root), deps.compileWaitMs ?? DEFAULT_COMPILE_WAIT_MS, ctl.signal, 'waiting for the map', log)
-          doc = await bounded((signal) => deps.client.get(root, { refresh: false, signal }), getMs, ctl.signal, 'loading the map', log)
+          doc = await load()
           // The compile it waited on saved nothing: the map failed, not "not mapped yet" (fix round 2, m1).
           if (!doc && waited === true) throw new Error('the compile saved no world')
         }

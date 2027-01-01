@@ -17,6 +17,7 @@ import { parseAnswer } from '../../shared/world/answerProtocol'
 import type { AskRequest, AskResult, WorldDoc } from '../../shared/world/types'
 import type { summarize as summarizeFn } from '../world/askContext'
 import type { AskRunner, citedLabels as citedLabelsFn } from '../world/askRunner'
+import { onceMoreIfStopped } from '../world/hostStopped'
 import type { WorldClient } from '../world/worldClient'
 import type { BrainClient } from './brainClient'
 import type { SmartScorer } from './smartScores'
@@ -68,7 +69,7 @@ export function createLocalAsker(deps: LocalAskerDeps): LocalAsker {
     return indexed
   }
 
-  const loadDoc = async (root: string, signal: AbortSignal): Promise<WorldDoc | null> => {
+  const loadOnce = async (root: string, signal: AbortSignal): Promise<WorldDoc | null> => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const ran = new Promise<null>((resolve) => {
       const ms = deps.getTimeoutMs ?? DEFAULT_LOCAL_GET_TIMEOUT_MS
@@ -77,11 +78,17 @@ export function createLocalAsker(deps: LocalAskerDeps): LocalAsker {
     })
     try {
       return await Promise.race([deps.client.get(root, { refresh: false, signal }), ran])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  const loadDoc = async (root: string, signal: AbortSignal): Promise<WorldDoc | null> => {
+    try {
+      return await onceMoreIfStopped(() => loadOnce(root, signal))
     } catch (e) {
       if (!signal.aborted) log(`[brain] the map did not load: ${e instanceof Error ? e.message : String(e)}`)
       return null
-    } finally {
-      clearTimeout(timer)
     }
   }
 

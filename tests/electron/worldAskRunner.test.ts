@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { agentMissingMessage, createAskRunner, DEFAULT_COMPILE_WAIT_MS, DEFAULT_PREP_TIMEOUT_MS } from '../../src/main/world/askRunner'
 import type { AskRequest, WorldDoc } from '../../src/shared/world/types'
 import type { ExecRequest, ExecResult } from '../../src/main/headlessExec'
+import { HOST_STOPPED_MESSAGE } from '../../src/main/world/hostStopped'
 import { ISOLATION_SETUP_FAILED } from '../../src/main/readOnlyIsolation'
 
 const DOC = {
@@ -485,6 +486,28 @@ describe('createAskRunner', () => {
       client.get.mockRejectedValueOnce('gone')
       expect(await runner.ask({ ...REQ, askId: 'a2' })).toEqual({ askId: 'a2', ok: false, error: MAP_FAILED })
       expect(log).toHaveBeenLastCalledWith('[world] ask: loading the map failed: gone')
+    })
+
+    it('a host that stopped under the question is asked once more, and the question is answered', async () => {
+      const { runner, client } = setup(async () => okRes('x'))
+      client.get.mockRejectedValueOnce(new Error(HOST_STOPPED_MESSAGE))
+      expect(await runner.ask(REQ)).toMatchObject({ ok: true })
+      expect(client.get).toHaveBeenCalledTimes(2)
+    })
+
+    it('so is one that stopped after the wait for the first map', async () => {
+      const { runner, client } = setup(async () => okRes('x'))
+      Object.assign(client, { whenCompiled: vi.fn(async () => true) })
+      client.get.mockResolvedValueOnce(null as never).mockRejectedValueOnce(new Error(HOST_STOPPED_MESSAGE))
+      expect(await runner.ask(REQ)).toMatchObject({ ok: true })
+      expect(client.get).toHaveBeenCalledTimes(3)
+    })
+
+    it('a host that stops every time is not started again and again', async () => {
+      const { runner, client } = setup(async () => okRes('x'))
+      client.get.mockRejectedValue(new Error(HOST_STOPPED_MESSAGE))
+      expect(await runner.ask(REQ)).toEqual({ askId: 'a1', ok: false, error: MAP_FAILED })
+      expect(client.get).toHaveBeenCalledTimes(2)
     })
 
     it('a host that does not answer in time shows plain copy (15 s by default)', async () => {

@@ -23,13 +23,12 @@ import type { CiAnswer } from './worldRuns'
 import { shownAsIs, shownError } from './windowError'
 import { WORLD_SAVE_FAILED, worldFileName } from './worldStore'
 import { createLlmGate, GATE_SETTLE_GRACE_MS, type LlmGate } from './llmGate'
+import { HOST_STOPPED_MESSAGE } from './hostStopped'
 import { LABEL_ANSWER_LIMIT_MS, LABEL_CALL_TIMEOUT_MS } from './label'
 import { linkedPlanStamp, planStamp } from '../../shared/world/reconcile'
 import { TYPING_PULSE_MS } from './typingGate'
 
-/** SIGNED OFF 2026-11-27 (signoff-decisions.md) (M6): what a call says when the world host exited, did not start or did not answer in time. Which of
- *  them, and the exit code or the call, goes to the log only. */
-export const HOST_STOPPED_MESSAGE = 'Lumopolis stopped responding. Try again.'
+export { HOST_STOPPED_MESSAGE }
 
 /** The error for a host that stopped answering: logged as `detail`, shown with fixed words. */
 const hostStopped = (detail: string): Error => {
