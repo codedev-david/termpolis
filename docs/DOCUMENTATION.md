@@ -1166,6 +1166,8 @@ Window switches are `localStorage` keys set to `0` (for example from the develop
 
 ### Lumopolis
 
+**The window stops for a few seconds when the computer's memory is completely full.** Once no memory is left, every program has to wait for the system to free some, and Termpolis waits with them. In our tests on Mac and Linux machines with full memory, Termpolis's window usually stopped for one to two seconds at a time, and in rare cases for longer, and a small, nearly empty program beside it stopped too. It carries on by itself. To end it, close whatever is using the memory: Activity Monitor (macOS), Task Manager (Windows) or the system monitor (Linux) shows which program that is.
+
 **The city's rings, dust and pulses stopped moving.** On a computer with no graphics card Lumopolis can use, it draws the city in software. When two frames in a row each take the computer more than an eighth of a second, the looping motions (the opening turn, the rings, the packets on the lines, the fog, the dust and the pulses) pause where they are, as they do under reduced motion, so the city doesn't keep the computer busy. Hovering, clicking, cards and flights still work and are drawn as you use them. The motions carry on from where they paused once a frame takes a tenth of a second or less.
 
 ### Session corruption & reset
