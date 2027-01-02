@@ -14,7 +14,8 @@
  *   4. Actions at random (SEED) for RANDOM_MS.
  *   5. The same with every processor kept busy by something else, as during a build.
  *   6. The same while the computer's memory fills up little by little and stays nearly full; then freed, and filled as fast as it
- *      goes. The limit is the same as ever: on Windows the app's memory is kept off the disk (src/main/keepInMemory.ts).
+ *      goes. The limit is the same as ever, but every program waits for the computer then, so only the time Termpolis itself worked
+ *      counts (e2e/helpers/judgedStop.ts). On Windows the app's memory is kept off the disk (src/main/keepInMemory.ts).
  *   7. Everything off: the camera, the microphone and the models' processes are let go.
  *   8. The verdict: how long the window, its drawing and the main process ever stood still, and during which action; no crash.
  *      Memory and how busy the computer was are printed.
@@ -29,6 +30,7 @@ import os from 'os'
 import path from 'path'
 import { AWS_PROFILE, AWS_STACK, AZ_GROUP, AZ_SUBSCRIPTION, installStandInAws, installStandInAz } from './helpers/standInCloud'
 import { watchFlatOut } from './helpers/flatOut'
+import { judgedMs, type Stretch, type Work } from './helpers/judgedStop'
 import { dismissOverlays, e2eShimEnv, ensureE2eBuild, installMockClaude, quitApp } from './helpers/launch'
 import { BIG_AREAS, bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl as toolbarOnce } from './helpers/worldToolbar'
@@ -48,6 +50,9 @@ const RANDOM_MS = 150_000
 const BUSY_MS = 60_000
 /** What the memory filler leaves free. */
 const LEFT_FREE = 1_000_000_000
+/** The memory counts as full from this much before that, until this long after it is given back: what went to disk is still read back then. */
+const NEARLY_FULL = 1_000_000_000
+const READ_BACK_MS = 15_000
 /** The little by little of part 6: 128 MB this often. */
 const FILL_EVERY_MS = 500
 const SEED = Number(process.env.TERMPOLIS_E2E_SEED ?? 20261223)
@@ -95,14 +100,19 @@ function denseFiles(): Record<string, string> {
  * That is read once: a Mac makes room by moving memory to disk, so asked again it always has more to give, until the filler
  * holds as much as the whole computer has. Windows and Linux end up with the same: what was free, less `left`.
  */
-const fill = (left: number, everyMs: number): void => {
+const fill = (left: number, everyMs: number, nearly: number): void => {
   const held: Buffer[] = []
   const all = require('os').totalmem()
   const free = () => process.platform === 'darwin'
     ? Number(require('child_process').execFileSync('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) / 100 * all
     : require('os').freemem()
   const most = process.platform === 'darwin' ? free() - left : Infinity
+  let near = false
   const more = () => {
+    if (!near && (free() < left + nearly || held.length * 134_217_728 > most - nearly)) {
+      near = true
+      console.log(`nearly full at ${Date.now()}`)
+    }
     if (free() > left && held.length * 134_217_728 < most) {
       held.push(require('crypto').randomFillSync(Buffer.allocUnsafe(134_217_728)))
       setTimeout(more, everyMs)
@@ -279,22 +289,38 @@ function computerDuring(g: Gap): string {
   const lost = process.platform === 'linux' ? `, waited for the disk ${share(b.disk - a.disk)}%, held back ${share(b.stolen - a.stolen)}%` : ''
   return `; computer ran ${share(all)}% of the time, ${Math.round(100 * (1 - (b.idle - a.idle) / Math.max(1, all)))}% busy${lost}`
 }
+/** When the memory was full: from the filler's first sign of it until what went to disk was read back. */
+const memoryFull: Stretch[] = []
+/** In main, four times a second: the processor time main and the window have used so far. */
+const watchWork = () => app.evaluate(({ app: a, BrowserWindow }) => {
+  const worked: Work[] = ((globalThis as unknown as { __worked: Work[] }).__worked = [])
+  setInterval(() => {
+    const all = a.getAppMetrics()
+    const used = (pid?: number) => all.find((m) => m.pid === pid)?.cpu.cumulativeCPUUsage ?? null
+    worked.push({ at: Date.now(), main: used(process.pid), window: used(BrowserWindow.getAllWindows()[0]?.webContents.getOSProcessId()) })
+  }, 250)
+})
 let clock = { idle: 0, all: 0 }
-/** Memory (MB) and processor use (% of one processor, since the last time) of each process, and how busy the computer was (%). */
+let used: { at: number; sec: Record<number, number> } = { at: 0, sec: {} }
+/** Memory (MB) and processor use (% of the computer's, since the last time) of each process, and how busy the computer was (%). */
 async function measure(): Promise<Memory> {
   const ask = () => app.evaluate(({ app: a, BrowserWindow }) => {
     const processes: Record<string, number> = {}
-    const cpu: Record<string, number> = {}
+    // Not percentCPUUsage: that is since anyone last asked, and watchWork asks all the time.
+    const ran: Array<{ pid: number; name: string; sec: number }> = []
     for (const m of a.getAppMetrics()) {
       const name = m.name ?? m.serviceName ?? m.type
       processes[name] = (processes[name] ?? 0) + Math.round(m.memory.workingSetSize / 1024)
-      cpu[name] = (cpu[name] ?? 0) + Math.round(m.cpu.percentCPUUsage)
+      ran.push({ pid: m.pid, name, sec: m.cpu.cumulativeCPUUsage ?? 0 })
     }
     const w = BrowserWindow.getAllWindows()[0]
-    return { processes, cpu, pids: a.getAppMetrics().map((m) => m.pid), view: [w.isVisible() ? '' : 'not shown', w.isMinimized() ? 'minimized' : '', w.isFocused() ? '' : 'no focus'].filter(Boolean).join(', ') }
+    return { processes, ran, at: Date.now(), view: [w.isVisible() ? '' : 'not shown', w.isMinimized() ? 'minimized' : '', w.isFocused() ? '' : 'no focus'].filter(Boolean).join(', ') }
   })
-  const { processes, cpu, pids, view } = await sure(ask)
-  appPids = pids
+  const { processes, ran, at, view } = await sure(ask)
+  appPids = ran.map((p) => p.pid)
+  const cpu: Record<string, number> = {}
+  for (const p of ran) cpu[p.name] = (cpu[p.name] ?? 0) + Math.round(100_000 * Math.max(0, p.sec - (used.sec[p.pid] ?? 0)) / (Math.max(1, at - used.at) * os.cpus().length))
+  used = { at, sec: Object.fromEntries(ran.map((p) => [p.pid, p.sec])) }
   const now = clocks()
   const busyShare = Math.round(100 * (1 - (now.idle - clock.idle) / Math.max(1, now.all - clock.all)))
   clock = now
@@ -753,6 +779,7 @@ test.beforeAll(async () => {
   }, { questions: QUESTIONS, folder: project })
   await app.evaluate((_e, { body, noted }) => { (new Function(`return (${body})`)() as (n: number) => void)(noted) }, { body: sample.toString(), noted: NOTED_MS })
   await page.evaluate(sample, NOTED_MS)
+  await watchWork()
   await page.evaluate(watchMedia) // before the first test: what one opens is still open in the next
   await page.evaluate(() => console.info('[lumopolis] "the start" of the times below'))
   began = Date.now()
@@ -792,7 +819,13 @@ async function verdict(): Promise<void> {
   const win = await page.evaluate(read)
   // Out of view nothing is drawn, and need not be: such a gap counts from when the window was back.
   win.frames = win.frames.map((g) => ({ ...g, ms: Math.max(0, Math.min(g.ms, ...away.filter((w) => w.from < g.at && w.to > g.at - g.ms).map((w) => g.at - w.to))) }))
-  const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${who} stood still ${g.ms} ms: ${during(g)}${computerDuring(g)}`)
+  const worked = await sure(() => app.evaluate(() => (globalThis as unknown as { __worked: Work[] }).__worked))
+  const counted = (who: string, g: Gap) => judgedMs(g, who === 'main' ? 'main' : 'window', memoryFull, worked)
+  const line = (who: string, g: Gap) => {
+    const ms = counted(who, g)
+    return `${who} stood still ${g.ms} ms${ms < g.ms ? ` (${Math.round(ms)} count, the memory was full)` : ''}: ${during(g)}${computerDuring(g)}`
+  }
+  const table = (who: string, gaps: Gap[]) => [...gaps].sort((a, b) => b.ms - a.ms).slice(0, 15).map((g) => `[everything] ${line(who, g)}`)
   console.log([...table('main', main.gaps), ...table('window', win.gaps), ...table('drawing', win.frames), ...[...win.slow].sort((a, b) => b.ms - a.ms).slice(0, 10).map((f) => `[everything] a frame took ${f.ms} ms: ${during(f)}; ${f.scripts.join(' | ')}`), `[everything] ${win.draws} frames drawn`].join('\n'))
   // What the map did, on the log's own clock.
   console.log(rendererLog().filter((l) => l.includes('[lumopolis]')).slice(0, 60).map((l) => `[everything] ${l}`).join('\n'))
@@ -807,8 +840,8 @@ async function verdict(): Promise<void> {
   console.log(pick.map((m) => `[everything] memory ${m.total} MB: ${JSON.stringify(m.processes)}`).join('\n'))
   await test.info().attach('everything.json', { body: JSON.stringify({ seed: SEED, main, win, done, memory }, null, 1), contentType: 'application/json' })
   expect(Math.min(main.ticks, win.ticks), 'both samplers ran').toBeGreaterThan(2_000)
-  const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => g.ms >= MAX_GAP_MS)
-  problems.push(...froze.map((g) => `${g.who} stood still ${g.ms} ms: ${during(g)}${computerDuring(g)}`))
+  const froze = [...main.gaps.map((g) => ({ ...g, who: 'main' })), ...win.gaps.map((g) => ({ ...g, who: 'window' })), ...win.frames.map((g) => ({ ...g, who: 'drawing' }))].filter((g) => counted(g.who, g) >= MAX_GAP_MS)
+  problems.push(...froze.map((g) => line(g.who, g)))
   mapOpened()
 }
 
@@ -823,9 +856,16 @@ async function withMemoryFull(name: string, everyMs: number): Promise<void> {
   const before = freeMB()
   const from = Date.now()
   let filledAt = 0
-  const filler = spawn(process.execPath, ['-e', `(${fill.toString()})(${LEFT_FREE}, ${everyMs})`], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const filler = spawn(process.execPath, ['-e', `(${fill.toString()})(${LEFT_FREE}, ${everyMs}, ${NEARLY_FULL})`], { stdio: ['ignore', 'pipe', 'inherit'] })
   busy.push(filler)
-  filler.stdout.once('data', (said) => { filledAt = Date.now(); console.log(`[everything] ${name}: ${String(said).trim()}`) })
+  const full: Stretch = { from: Infinity, to: Infinity }
+  memoryFull.push(full)
+  filler.stdout.on('data', (said) => {
+    const near = /nearly full at (\d+)/.exec(String(said))
+    if (near) full.from = Number(near[1])
+    if (/took \d+ MB/.test(String(said))) filledAt = Date.now()
+    console.log(`[everything] ${name}: ${String(said).trim()}`)
+  })
   const some: Done[] = []
   while (!filledAt && filler.exitCode === null && Date.now() - from < 240_000) some.push(...await atRandom(1_000))
   expect(filledAt, `the memory was filled (the filler's exit code: ${filler.exitCode})`).toBeGreaterThan(0)
@@ -837,6 +877,7 @@ async function withMemoryFull(name: string, everyMs: number): Promise<void> {
   expect(after.some((d) => !d.error), `${name}: the app still does what it is asked`).toBe(true)
   filler.kill()
   await expect.poll(() => filler.signalCode ?? filler.exitCode, { message: 'the memory is given back', timeout: 60_000 }).not.toBeNull()
+  full.to = Date.now() + READ_BACK_MS
 }
 
 // One test on purpose: after a failed test Playwright starts the app again, and the verdict must be about the app all of this was done in.
