@@ -35,7 +35,16 @@ async function mcp(name: string, args: Record<string, unknown>): Promise<any> {
   })
   const body = await res.json()
   expect(body.error, `${name} answered`).toBeUndefined()
-  return JSON.parse(body.result.content[0].text)
+  // The answer is its first line: a note to the agent can follow it.
+  return JSON.parse(body.result.content[0].text.split('\n')[0])
+}
+
+/** What a terminal printed, one line of it starting with `line`: the command typed does not, however it is wrapped. */
+async function expectPrinted(terminalId: string, line: string, message: string): Promise<void> {
+  await expect.poll(async () => (await mcp('read_output', { terminalId })).output
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/[\r\n]+/), { message, timeout: 30_000 })
+    .toContainEqual(expect.stringMatching(new RegExp(`^${line}\\s*$`)))
 }
 
 // Asked through main: Playwright lets go of a page whose process died, though the app loads it again. What is asked
@@ -115,7 +124,7 @@ test.describe.serial('a page loaded again', () => {
     await dismissOverlays(page)
     const { terminalId: worker } = await mcp('create_terminal', { name: 'Codex (Build UI)', shell, cwd: os.tmpdir() })
     await mcp('run_command', { terminalId: worker, command: 'echo said-by-the-worker' })
-    await expect.poll(async () => (await mcp('read_output', { terminalId: worker })).output, { timeout: 30_000 }).toMatch(/said-by-the-worker[\s\S]*said-by-the-worker/)
+    await expectPrinted(worker, 'said-by-the-worker', 'it runs what is typed')
 
     await page.locator('button:has-text("+ Add Terminal")').first().click()
     await page.locator('h2:has-text("New Terminal")').locator('..').locator('input').first().fill('just opened')
@@ -133,8 +142,7 @@ test.describe.serial('a page loaded again', () => {
       expect(s.terminals.find((t) => t.name === 'just opened')?.hidden, `${how}: the user's own does not`).toBeFalsy()
       expect(s.swarmAgents.find((a) => a.terminalId === worker), `${how}: and is still a worker`).toMatchObject({ agentName: 'Codex', role: 'Build UI' })
       await mcp('run_command', { terminalId: worker, command: `echo after-${how}` })
-      await expect.poll(async () => (await mcp('read_output', { terminalId: worker })).output, { message: `${how}: it runs what is typed`, timeout: 30_000 })
-        .toMatch(new RegExp(`after-${how}[\\s\\S]*after-${how}`))
+      await expectPrinted(worker, `after-${how}`, `${how}: it runs what is typed`)
     }
     await same('reload', before.terminals.map((t) => t.id))
 
