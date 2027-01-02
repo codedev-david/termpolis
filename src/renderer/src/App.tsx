@@ -66,7 +66,8 @@ import type { ShellInfo } from './types'
 import { testDelay, isClaudeCommand, exposesWebglProbe } from './lib/testAgents'
 import { webglHeld } from './lib/webglBudget'
 import { launchAgents } from './lib/agentLaunch'
-import { startBridgeForAgent, stopBridgeForAgent } from './lib/swarmBridgeManager'
+import { stopBridgeForAgent } from './lib/swarmBridgeManager'
+import { addMcpTerminal, noteLiveSession, restoreTerminals, resumeLiveSession } from './lib/liveSession'
 import { noteSwarmStop, osNotify, pruneBanners, pruneChooser, pruneStops, showLimit, watchTerminal } from './lib/limitWatch'
 import { isStopCarried } from './lib/swarmStopReports'
 import { liveRestartDeps, noteConductorClosed, pruneSwarmRestarts } from './lib/swarmRestart'
@@ -189,7 +190,7 @@ export default function App() {
   const codeGraphHidden = showWorld && isCodeGraphNotice(memoryNotice)
   const swarmCompletionSummary = useTerminalStore(s => s.swarmCompletionSummary)
   // Closing the swarm-complete dialog keeps the summary, so the dashboard's Review tab stays.
-  const swarmCompleteDialog = useSwarmCompleteDialog(swarmCompletionSummary)
+  const swarmCompleteDialog = useSwarmCompleteDialog()
   const [swarmReviewRequest, setSwarmReviewRequest] = useState(0)
   const [showCloseConfirm, setShowCloseConfirm] = useState(false)
   // Whether the tour shows at this launch, read once on the first render. The launch reviews
@@ -241,12 +242,12 @@ export default function App() {
         // Migration defaults already applied by sessionStore.loadSession in main process
         // Migrate old 'grid' viewMode to 'split'
         const resolvedVm = (vm as string) === 'grid' ? 'split' as const : vm
+        const restored = restoreTerminals(saved)
         useTerminalStore.setState({
-          terminals: saved,
+          ...restored,
           workspaces,
           defaultShell: ds,
           viewMode: resolvedVm,
-          activeTerminalId: saved[0]?.id ?? null,
           // withReservedDefaults forces the reserved copy hotkeys (Ctrl+Shift+C/K/Q)
           // back to their fixed defaults, so a stale persisted combo can't survive upgrade.
           keybindings: withReservedDefaults(kb),
@@ -256,12 +257,13 @@ export default function App() {
           aiProfiles: ap ?? [],
           promptTemplates: pt ?? [],
           agentRatingOverrides: aro ?? {},
-          paneTree: resolvedVm === 'split' ? buildPaneTree(saved.filter(t => !t.hidden).map(t => t.id)) : null,
+          paneTree: resolvedVm === 'split' ? buildPaneTree(restored.terminals.filter(t => !t.hidden).map(t => t.id)) : null,
         })
         // Loose terminals are never restored at launch, because saving a group of
         // terminals is a WORKSPACE's job now (see WorkspaceList). `session:load` lists only
         // those still running, when it is the page that was loaded again, so there is
-        // nothing to spawn and no agent to re-launch here.
+        // nothing to spawn and no agent to re-launch here; its swarm goes on where the last page left it.
+        if (res.data.live) resumeLiveSession(res.data.live)
         setRestoring(false)
       } else {
         setRestoring(false)
@@ -287,6 +289,9 @@ export default function App() {
     return () => { delete w.__termpolis_webgl }
   }, [])
 
+  // From the restore on, main knows what this page holds, for a page loaded again in its place.
+  useEffect(() => (restoring ? undefined : noteLiveSession()), [restoring])
+
   // Expose agent check for close confirmation dialog in main process
   useEffect(() => {
     (window as any).__termpolis_has_agents = () => {
@@ -301,8 +306,7 @@ export default function App() {
         swarmAgents: s.swarmAgents,
         swarmCompletionSummary: s.swarmCompletionSummary,
         swarmNotification: s.swarmNotification,
-        // The launch's session restore has answered (it replaces the terminal list, so a terminal added before it is
-        // dropped): what e2e helpers wait on before they add one.
+        // The session restore has answered: what e2e helpers wait on before they add or look for a terminal.
         sessionRestored: loaded.current,
       }
     }
@@ -725,53 +729,8 @@ export default function App() {
 
   // Listen for MCP server events (AI agent created/closed terminals)
   useEffect(() => {
-    const TERMINAL_COLORS = ['#22D3EE', '#81C784', '#FFB74D', '#E57373', '#BA68C8', '#4DB6AC', '#FF8A65']
-    const unsubCreated = window.mcpEvents?.onTerminalCreated((data) => {
-      const store = useTerminalStore.getState()
-      const color = TERMINAL_COLORS[store.terminals.length % TERMINAL_COLORS.length]
-      const terminal = {
-        id: data.id,
-        name: data.name,
-        color,
-        shellType: data.shell as any,
-        cwd: data.cwd,
-        ...getTerminalDefaults(),
-      }
-      if (data.remote) {
-        // A paired phone opened this one for the user, so it is theirs like any other: in the
-        // sidebar, in the saved session that the phone's list is read from, and an AI terminal
-        // when the phone launched an agent in it. As a hidden swarm worker it was in neither
-        // place, and vanished from the phone the moment the user left it.
-        addTerminal({ ...terminal, ...(data.agentCommand ? { agentCommand: data.agentCommand } : {}), ...(data.agentAccountId ? { agentAccountId: data.agentAccountId } : {}) })
-        return
-      }
-      addTerminal({ ...terminal, isSwarm: true, hidden: true })
-
-      // Extract agent name and role from terminal name (e.g. "Claude (Build UI)" → agent: "Claude", role: "Build UI")
-      const nameMatch = data.name.match(/^(.+?)\s*\((.+)\)$/)
-      const agentName = nameMatch ? nameMatch[1].trim() : data.name
-      const role = nameMatch ? nameMatch[2].trim() : 'Agent'
-
-      // Add to swarmAgents list so the dashboard shows them
-      const updatedStore = useTerminalStore.getState()
-      const newAgent = { terminalId: data.id, agentName, role, status: 'starting' as const }
-      updatedStore.setSwarmAgents([...updatedStore.swarmAgents, newAgent])
-
-      // Auto-trust is now handled by the polling loop below — it watches the
-      // terminal buffer for the actual trust-prompt pattern and sends the
-      // dismiss character as soon as it appears. The old timer-based approach
-      // (fire at 10s + 15s) missed prompts that arrived early or late and sent
-      // noise into agents that didn't need it.
-      const isClaudeAgent = /claude/i.test(agentName)
-
-      // Start bridge for non-MCP agents (output monitoring + signal detection)
-      // Claude Code has native MCP, but others (Codex, Gemini) need the bridge
-      if (!isClaudeAgent) {
-        startBridgeForAgent(data.id, agentName)
-      }
-
-      // Status detection is handled by the agent status polling effect below
-    })
+    // Trust prompts and status are handled by the polling loop below, which reads each terminal's own output.
+    const unsubCreated = window.mcpEvents?.onTerminalCreated(addMcpTerminal)
     const unsubClosed = window.mcpEvents?.onTerminalClosed((terminalId) => {
       // The conductor closed it: it knows, so a restart offer it was on says nothing of it (swarmRestart.ts).
       noteConductorClosed(terminalId)
@@ -788,7 +747,7 @@ export default function App() {
       unsubClosed?.()
       unsubRemote()
     }
-  }, [addTerminal, removeTerminal])
+  }, [removeTerminal])
 
   // Poll swarm agent terminals for real-time status detection
   useEffect(() => {

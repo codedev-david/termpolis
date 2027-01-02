@@ -136,6 +136,9 @@ const api: TermpolisAPI = {
   saveSession: (data) =>
     ipcRenderer.send('session:save', data),
 
+  noteLiveSession: (page) =>
+    ipcRenderer.send('session:live', page),
+
   exportTerminal: (opts) =>
     ipcRenderer.invoke('terminal:export', opts),
 

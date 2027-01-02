@@ -13,6 +13,8 @@ import type { SignInInput, SignInStartRequest, SignInState } from '../../../shar
 import type { LimitLook } from '../../../shared/accountLimits'
 import type { RouteDecision } from '../../../shared/taskRouter'
 import type { ModelCatalog } from '../lib/modelCatalog'
+import type { ConductorSnapshot } from '../lib/conductorManager'
+import type { SwarmAgentEntry, SwarmCompletionSummary } from '../store/terminalStore'
 import type { AskRequest, AskResult, BuildItResult, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldExportAiInfo, WorldExportInfo, WorldExportProgressEvent, WorldFolderPick, WorldProgressEvent, WorldSaveCancelled, WorldSavedFile, WorldUpdatedEvent } from '../../../shared/world/types'
 import type { CloneNeedsLogin, RepoAccess } from '../../../shared/world/repoAccess'
 import type { CloudChoices, CloudId, CloudInfo, CloudPlace, CloudSnapshot } from '../../../shared/world/cloud'
@@ -150,6 +152,33 @@ export interface SessionData {
   userWorkflows?: WorkflowTemplate[]
   agentRatingOverrides?: Record<string, Record<string, number>>
   allowAppMouseControl?: boolean
+}
+
+/** A terminal an agent or a paired phone opened. `remote`: a phone did, so it is the user's own terminal, not a swarm
+ *  worker. `agentCommand`: the agent the phone launched in it. */
+export interface McpTerminal {
+  id: string
+  name: string
+  shell: string
+  cwd: string
+  remote?: boolean
+  agentCommand?: string
+  agentAccountId?: string
+}
+
+/** What this page holds that a page loaded again in its place would lack (lib/liveSession.ts). */
+export interface LivePage {
+  terminals: TerminalSession[]
+  swarmActive: boolean
+  swarmAgents: SwarmAgentEntry[]
+  swarmCompletionSummary: SwarmCompletionSummary | null
+  conductor: ConductorSnapshot | null
+}
+
+/** What main kept for a page loaded again: the last one's note, and the terminals opened since that no page showed. */
+export interface LiveSession {
+  page: LivePage | null
+  created: McpTerminal[]
 }
 
 export interface HistoryEntry {
@@ -612,8 +641,9 @@ export interface TermpolisAPI {
   searchHistory: (query: string) => Promise<IpcResponse<HistoryEntry[]>>
   getHomedir: () => Promise<IpcResponse<string>>
   getMcpConfigPath: () => Promise<IpcResponse<string>>
-  loadSession: () => Promise<IpcResponse<SessionData>>
+  loadSession: () => Promise<IpcResponse<SessionData & { live?: LiveSession }>>
   saveSession: (data: SessionData) => void
+  noteLiveSession: (page: LivePage) => void
   completionPathEntries: (dirPath: string) => Promise<IpcResponse<{ name: string; isDir: boolean }[]>>
   completionPathCommands: () => Promise<IpcResponse<string[]>>
   completionEnvVars: () => Promise<IpcResponse<Record<string, string>>>
@@ -1937,9 +1967,7 @@ declare global {
       onConfirmClose: (cb: () => void) => () => void
     }
     mcpEvents: {
-      /** `remote`: a paired phone opened it, so it is the user's own terminal, not a swarm
-       *  worker. `agentCommand`: the agent the phone launched in it. */
-      onTerminalCreated: (cb: (data: { id: string; name: string; shell: string; cwd: string; remote?: boolean; agentCommand?: string; agentAccountId?: string }) => void) => () => void
+      onTerminalCreated: (cb: (data: McpTerminal) => void) => () => void
       onTerminalClosed: (cb: (terminalId: string) => void) => () => void
       /** PHONE1645: a paired phone wrote to that terminal; absent on an older preload. */
       onRemoteInput?: (cb: (terminalId: string) => void) => () => void

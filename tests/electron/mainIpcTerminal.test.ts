@@ -1426,6 +1426,45 @@ describe('session IPC', () => {
     expect(await invoke('session:load')).toEqual({ success: false, error: 'Unexpected token in JSON' })
   })
 
+  // A page saves a second after a change, and never the hidden terminals: what a page loaded again was missing.
+  it('session:load gives a page loaded again what the last one noted, hidden terminals and the swarm with them', async () => {
+    mockLoadRestoreSession.mockReturnValue({ terminals: [], viewMode: 'tabs' } as any)
+    mockHasTerminal.mockImplementation((id: string) => id !== 'ended')
+    const noted = { terminals: [{ id: 'mine' }, { id: 'worker', hidden: true, isSwarm: true }, { id: 'ended' }], swarmActive: true }
+    fire('session:live', noted)
+    const { data } = await invoke('session:load')
+    expect(data.terminals).toEqual([{ id: 'mine' }, { id: 'worker', hidden: true, isSwarm: true }])
+    expect(data.live.page).toEqual(noted)
+    expect(mockSaveSession).not.toHaveBeenCalled()
+  })
+
+  it('a terminal still starting when its page is loaded again is ended: no page would ever show it', async () => {
+    mockDetectAvailableShells.mockResolvedValue([{ type: 'bash', executable: '/bin/bash' }])
+    mockLoadRestoreSession.mockReturnValue({ terminals: [] } as any)
+    fire('session:live', { terminals: [] })
+    let started: () => void = () => {}
+    mockSpawnTerminal.mockImplementationOnce((() => new Promise<void>((resolve) => { started = resolve })) as any)
+    const creating = invoke('terminal:create', { id: 'starting', shellType: 'bash', cwd: '/w' })
+    await vi.waitFor(() => expect(mockSpawnTerminal).toHaveBeenCalled())
+    await invoke('session:load')
+    started()
+    expect((await creating).success).toBe(false)
+    expect(mockKillTerminal).toHaveBeenCalledWith('starting')
+  })
+
+  it('a terminal that started and was never shown before its page was loaded again is ended too', async () => {
+    mockDetectAvailableShells.mockResolvedValue([{ type: 'bash', executable: '/bin/bash' }])
+    mockLoadRestoreSession.mockReturnValue({ terminals: [] } as any)
+    mockHasTerminal.mockReturnValue(true)
+    expect((await invoke('terminal:create', { id: 'shown', shellType: 'bash', cwd: '/w' })).success).toBe(true)
+    expect((await invoke('terminal:create', { id: 'unshown', shellType: 'bash', cwd: '/w' })).success).toBe(true)
+    fire('session:live', { terminals: [{ id: 'shown' }] })
+    mockKillTerminal.mockClear()
+    const { data } = await invoke('session:load')
+    expect(data.terminals).toEqual([{ id: 'shown' }])
+    expect(mockKillTerminal.mock.calls).toEqual([['unshown']])
+  })
+
   it('session:save persists the payload', () => {
     const data = { terminals: [{ id: 'z' }] }
     fire('session:save', data)

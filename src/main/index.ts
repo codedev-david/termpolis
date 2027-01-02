@@ -732,6 +732,7 @@ import {
   stopRemoteBridgeHost,
 } from './remoteHost'
 import { createRemoteTerminals } from './remoteTerminals'
+import { createLiveSession, type CreatedTerminal, type LivePage } from './liveSession'
 import { loadRemoteSettings } from './remoteSettings'
 import {
   linkedInitForRemote,
@@ -769,6 +770,7 @@ const mcpCreatedTerminals = new Set<string>()
 
 // The terminals of those a paired phone opened, until the saved session lists them.
 const remoteTerminals = createRemoteTerminals()
+const liveSession = createLiveSession()
 
 // Every terminal a phone opened, and the agent each one was opened to start, until
 // that agent is typed. A phone's agent asks before it acts unless the desktop user
@@ -1324,6 +1326,7 @@ ipcMain.handle('router:learn', async (_, opts: { prompt?: unknown; label?: unkno
 })
 
 ipcMain.handle('terminal:create', async (_, { id, shellType, cwd, extraPaths, claudeHeadroom, accountId, limitWatch, autoModel, codexRoute }) => {
+  const askedBy = liveSession.reloads()
   try {
     const shells = await detectAvailableShells()
     const shell = shells.find(s => s.type === shellType) ?? shells[0]
@@ -1376,6 +1379,12 @@ ipcMain.handle('terminal:create', async (_, { id, shellType, cwd, extraPaths, cl
         reject(e)
       }
     })
+    // The page that asked was loaded again while the shell started: this answer reaches nobody.
+    if (liveSession.reloads() !== askedBy) {
+      endTerminal(id)
+      return err('The window was loaded again')
+    }
+    liveSession.opened(id)
     return ok(codexBaseUrl ? { codexBaseUrl } : undefined)
   } catch (e: any) {
     return err(e.message ?? 'Failed to create terminal')
@@ -1451,30 +1460,34 @@ ipcMain.handle('terminal:baseline-ready', async (_, { id }: { id?: unknown } = {
   return ok(await terminalBaselineReady(id).catch(() => 'timeout' as const))
 })
 
+function endTerminal(id: string): void {
+  killTerminal(id)
+  terminalOutputBuffers.delete(id)
+  remoteNoteTerminalClosed(id)
+  // Closing from the desktop frees the MCP slot too. Only close_terminal used to, so every
+  // agent or phone terminal closed by hand counted against MAX_MCP_TERMINALS until a restart.
+  mcpCreatedTerminals.delete(id)
+  remoteTerminals.remove(id)
+  phoneTerminals.delete(id)
+  phoneLaunches.delete(id)
+  phoneAccounts.delete(id)
+  forgetTerminalAccount(id)
+  forgetTerminal(id)
+  try { detachWatchers(id) } catch {}
+  if (recentlyAuditedTerminals.has(id)) {
+    recentlyAuditedTerminals.delete(id)
+    aiSecurityAppend({ agent: 'unknown', event: 'terminal_close', terminalId: id }).catch(() => {})
+  }
+  aiTerminalFlag.delete(id)
+  aiInputStaging.delete(id)
+  try { clearEgress(id) } catch {}
+  try { reportedEgressViolations.delete(id) } catch {}
+  try { clearSensitiveReadCount(id) } catch {}
+}
+
 ipcMain.handle('terminal:kill', async (_, { id }) => {
   try {
-    killTerminal(id)
-    terminalOutputBuffers.delete(id)
-    remoteNoteTerminalClosed(id)
-    // Closing from the desktop frees the MCP slot too. Only close_terminal used to, so every
-    // agent or phone terminal closed by hand counted against MAX_MCP_TERMINALS until a restart.
-    mcpCreatedTerminals.delete(id)
-    remoteTerminals.remove(id)
-    phoneTerminals.delete(id)
-    phoneLaunches.delete(id)
-    phoneAccounts.delete(id)
-    forgetTerminalAccount(id)
-    forgetTerminal(id)
-    try { detachWatchers(id) } catch {}
-    if (recentlyAuditedTerminals.has(id)) {
-      recentlyAuditedTerminals.delete(id)
-      aiSecurityAppend({ agent: 'unknown', event: 'terminal_close', terminalId: id }).catch(() => {})
-    }
-    aiTerminalFlag.delete(id)
-    aiInputStaging.delete(id)
-    try { clearEgress(id) } catch {}
-    try { reportedEgressViolations.delete(id) } catch {}
-    try { clearSensitiveReadCount(id) } catch {}
+    endTerminal(id)
     return ok()
   } catch (e: any) { return err(e.message) }
 })
@@ -1813,12 +1826,17 @@ ipcMain.handle('fs:mcp-config-path', () =>
 
 // The one caller that must NOT see the stored terminals: this is the boot restore,
 // and every launch starts with a clean terminal list (workspaces own "which
-// terminals are open"); a page loaded again gets those still running. Everything else in main still reads loadSession() so it can
-// see what the session actually holds.
+// terminals are open"); a page loaded again gets those still running, hidden ones too (liveSession.ts). Everything
+// else in main still reads loadSession() so it can see what the session actually holds.
 ipcMain.handle('session:load', async () => {
-  try { return ok(loadRestoreSession((id) => hasTerminal(id))) }
-  catch (e: any) { return err(e.message) }
+  try {
+    const session = liveSession.restore(loadRestoreSession((id) => hasTerminal(id)), (id) => hasTerminal(id))
+    for (const id of liveSession.takeLost((t) => hasTerminal(t))) endTerminal(id)
+    return ok(session)
+  } catch (e: any) { return err(e.message) }
 })
+
+ipcMain.on('session:live', (_, page: LivePage) => liveSession.note(page))
 
 ipcMain.on('session:save', (_, data: SessionData) => {
   try {
@@ -5225,10 +5243,13 @@ async function semanticPoolOptions(
         }
         // Notify renderer to add the terminal to the store. A phone's terminal goes in the
         // sidebar as the user's own; an agent's becomes a hidden swarm worker.
-        mainWindow?.webContents.send('mcp:terminal-created', {
+        const created: CreatedTerminal = {
           id, name, shell: shellType, cwd: resolvedCwd,
           ...(remote ? { remote: true, ...(remote.agentCommand ? { agentCommand: remote.agentCommand } : {}), ...(remote.accountId ? { agentAccountId: remote.accountId } : {}) } : {}),
-        })
+        }
+        // Sent to a page that is being loaded again, this reaches nobody: the next page gets it as it loads.
+        liveSession.created(created)
+        mainWindow?.webContents.send('mcp:terminal-created', created)
         return id
       },
       remoteAccounts: () => remoteAccountList(),

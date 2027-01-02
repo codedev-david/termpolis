@@ -156,3 +156,43 @@ describe('App: terminals created over MCP', () => {
     expect(api.saveSession.mock.calls.at(-1)?.[0].terminals).toEqual([])
   })
 })
+
+// The page loaded again while its terminals run on: its process died, or "Reload app".
+describe('App: a page loaded again', () => {
+  const running = (id: string, more = {}) => ({ id, name: id, color: '#fff', shellType: 'bash', cwd: '/repo', fontSize: 14, theme: 'dark', fontFamily: 'mono', ...more })
+
+  it('has its hidden workers back, and the one opened while no page was there, and notes them all', async () => {
+    const api = bridge()
+    api.noteLiveSession = vi.fn()
+    api.loadSession.mockResolvedValue({
+      success: true,
+      data: {
+        terminals: [running('w1', { hidden: true, isSwarm: true }), running('mine')], workspaces: [],
+        live: {
+          page: { terminals: [], swarmActive: false, swarmAgents: [{ terminalId: 'w1', agentName: 'Claude', role: 'Docs', status: 'working' }], swarmCompletionSummary: null, conductor: null },
+          created: [{ id: 'w2', name: 'Claude (UI)', shell: 'bash', cwd: '/repo' }],
+        },
+      },
+    })
+    render(<App />)
+    await settle()
+
+    expect(useTerminalStore.getState().terminals.map(t => [t.id, !!t.hidden])).toEqual([['w1', true], ['mine', false], ['w2', true]])
+    expect(useTerminalStore.getState().activeTerminalId).toBe('mine')
+    expect(useTerminalStore.getState().swarmAgents.map(a => a.terminalId)).toEqual(['w1', 'w2'])
+    expect(api.noteLiveSession.mock.calls.at(-1)?.[0].terminals.map((t: { id: string }) => t.id)).toEqual(['w1', 'mine', 'w2'])
+  })
+
+  it('notes nothing before the session is read: an empty page must not overwrite what main holds', async () => {
+    const api = bridge()
+    api.noteLiveSession = vi.fn()
+    let answer: (v: unknown) => void = () => {}
+    api.loadSession.mockReturnValue(new Promise(r => { answer = r }))
+    render(<App />)
+    await settle()
+    expect(api.noteLiveSession).not.toHaveBeenCalled()
+    await act(async () => answer({ success: true, data: { terminals: [running('mine')], workspaces: [] } }))
+    await settle()
+    expect(api.noteLiveSession.mock.calls[0][0].terminals.map((t: { id: string }) => t.id)).toEqual(['mine'])
+  })
+})

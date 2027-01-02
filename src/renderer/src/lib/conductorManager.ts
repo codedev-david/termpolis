@@ -58,6 +58,7 @@ let launch: LaunchBaseline = { outputOffset: 0, taskIds: new Set(), messageIds: 
  *  store held at the launch, which a swarm before left running, has been there since before it. */
 let workerSpans: Array<{ id: string; entered: number; left: number }> = []
 let stopNotingWorkers: () => void = () => {}
+const launchedListeners = new Set<() => void>()
 
 /** How much of the conductor's last output an exit report quotes, at most. */
 const EXIT_REPORT_MAX_CHARS = 2000
@@ -67,6 +68,49 @@ const WORKER_CLOSE_MARGIN_MS = 2000
 
 export function getConductorState(): ConductorState {
   return { ...conductorState }
+}
+
+/** All a page needs to watch this swarm on from where another left it. */
+export interface ConductorSnapshot {
+  state: ConductorState
+  startedAt: number
+  outputOffset: number
+  taskIds: string[]
+  messageIds: string[]
+  workers: Array<{ id: string; entered: number; left: number }>
+}
+
+/** Calls `cb` each time a conductor has been given its task: nothing in the store changes then. */
+export function onConductorLaunched(cb: () => void): () => void {
+  launchedListeners.add(cb)
+  return () => { launchedListeners.delete(cb) }
+}
+
+/** The swarm as it stands, or null when no other page could go on with it: there is none, or its launch, which this page
+ *  was still carrying out step by step, never handed the conductor its task. */
+export function conductorSnapshot(): ConductorSnapshot | null {
+  const { status } = conductorState
+  if (status !== 'done' && status !== 'error' && !(status === 'running' && monitoringInterval)) return null
+  return {
+    state: { ...conductorState },
+    startedAt: monitoringStartTime,
+    outputOffset: launch.outputOffset,
+    taskIds: [...launch.taskIds],
+    messageIds: [...launch.messageIds],
+    workers: workerSpans.map((span) => ({ ...span })),
+  }
+}
+
+/** Goes on with the swarm of the page this one replaced. The store must have the terminals back first. */
+export function resumeConductor(snapshot: ConductorSnapshot): void {
+  conductorState = { ...snapshot.state }
+  launch = { outputOffset: snapshot.outputOffset, taskIds: new Set(snapshot.taskIds), messageIds: new Set(snapshot.messageIds) }
+  workerSpans = snapshot.workers.map((span) => ({ ...span }))
+  followWorkers()
+  traceWatchedFor = null
+  watchConductorTrace()
+  monitoringStartTime = snapshot.startedAt
+  if (conductorState.status === 'running') startMonitoring(snapshot.startedAt)
 }
 
 // Step 1: Check if Claude Code is installed
@@ -411,9 +455,9 @@ async function readLaunchBaseline(terminalId: string): Promise<LaunchBaseline> {
 }
 
 // Monitoring loop
-function startMonitoring(): void {
+function startMonitoring(startedAt = Date.now()): void {
   if (monitoringInterval) clearInterval(monitoringInterval)
-  monitoringStartTime = Date.now()
+  monitoringStartTime = startedAt
   let stallWarned = false
   let exitNoted = false
 
@@ -644,6 +688,7 @@ function startMonitoring(): void {
       })
     }
   }, testDelay(15000))
+  for (const cb of launchedListeners) cb()
 }
 
 /** STEP 8's message: swarm_send_message(from='conductor', type='result', content='SWARM COMPLETE:
@@ -661,17 +706,24 @@ function isSwarmComplete(
  *  created it, and removes it as it closes; the monitor, looking every 15 seconds, could miss one
  *  that opened and closed between two looks. */
 function noteWorkers(): void {
+  workerSpans = useTerminalStore.getState().terminals.filter(isWorker).map(({ id }) => ({ id, entered: -Infinity, left: Infinity }))
+  followWorkers()
+}
+
+const isWorker = (t: TerminalSession): boolean => !!t.isSwarm && !t.isConductor
+
+/** Keeps workerSpans with the store: at once, for what changed since they were noted, and on every change after. */
+function followWorkers(): void {
   stopNotingWorkers()
-  const workers = (terminals: TerminalSession[]): string[] => terminals.filter((t) => t.isSwarm && !t.isConductor).map((t) => t.id)
-  workerSpans = workers(useTerminalStore.getState().terminals).map((id) => ({ id, entered: -Infinity, left: Infinity }))
-  stopNotingWorkers = useTerminalStore.subscribe((s, prev) => {
-    if (s.terminals === prev.terminals) return
+  const look = (terminals: TerminalSession[]): void => {
     const now = Date.now()
-    const there = new Set(workers(s.terminals))
+    const there = new Set(terminals.filter(isWorker).map((t) => t.id))
     // A span still open ends when its terminal is gone; a terminal with none open starts one.
     for (const span of workerSpans) if (span.left === Infinity && !there.delete(span.id)) span.left = now
     for (const id of there) workerSpans.push({ id, entered: now, left: Infinity })
-  })
+  }
+  look(useTerminalStore.getState().terminals)
+  stopNotingWorkers = useTerminalStore.subscribe((s, prev) => { if (s.terminals !== prev.terminals) look(s.terminals) })
 }
 
 /** Whether a worker's terminal was in the store at `time`, or had left it at most

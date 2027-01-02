@@ -210,6 +210,12 @@ describe('preload: termpolis API', () => {
     expect(mockIpcRenderer.send).toHaveBeenCalledWith('session:save', data)
   })
 
+  it('noteLiveSession sends session:live', () => {
+    const live = { terminals: [], swarmActive: false }
+    exposed.termpolis.noteLiveSession(live)
+    expect(mockIpcRenderer.send).toHaveBeenCalledWith('session:live', live)
+  })
+
   it('exportTerminal invokes terminal:export', async () => {
     await exposed.termpolis.exportTerminal({ content: 'x', defaultFilename: 'f.txt' })
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('terminal:export', { content: 'x', defaultFilename: 'f.txt' })

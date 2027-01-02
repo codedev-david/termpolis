@@ -191,6 +191,7 @@ vi.mock('../../src/main/terminalManager', () => ({
   // terminal:read-buffer hands a replaying pane the pty's size; no pty is known here.
   getTerminalSize: vi.fn(() => null),
   computeWindowsPty: vi.fn(() => undefined),
+  hasTerminal: vi.fn(() => false),
 }))
 vi.mock('../../src/main/shellDetector', () => ({ detectAvailableShells: M.detectAvailableShells }))
 vi.mock('../../src/main/sessionStore', () => ({
@@ -1212,6 +1213,15 @@ describe('MCP tool handlers', () => {
     expect(mockWebContents.send).toHaveBeenCalledWith('mcp:terminal-created', {
       id: 'mock-uuid', name: 'agent-2', shell: 'powershell', cwd: '/repo',
     })
+  })
+
+  // The send above reaches no page while it is being loaded again: the next one gets the terminal as it loads.
+  it('createTerminal\'s terminal is given to a page loaded before any page showed it', async () => {
+    const { hasTerminal } = await import('../../src/main/terminalManager')
+    vi.mocked(hasTerminal).mockReturnValueOnce(true)
+    await mcp().createTerminal('agent-3', 'powershell', '/repo')
+    const { data } = await invoke('session:load')
+    expect(data.live.created).toContainEqual({ id: 'mock-uuid', name: 'agent-3', shell: 'powershell', cwd: '/repo' })
   })
 
   describe('a terminal a paired phone opened', () => {

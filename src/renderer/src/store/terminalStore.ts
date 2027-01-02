@@ -105,6 +105,15 @@ function dropConversationsFor(conversations: ConversationIndex[], terminalId: st
 
 export type SwarmAgentStatus = 'starting' | 'thinking' | 'waiting_for_input' | 'working' | 'idle' | 'errored' | 'completed' | 'blocked'
 
+export interface SwarmCompletionSummary {
+  message: string
+  tasks: Array<{ id: string; title: string; status: string; result?: string }>
+  projectCwd?: string | null
+  preSwarmSha?: string | null
+  /** Its dialog was closed (useSwarmCompleteDialog). */
+  closed?: boolean
+}
+
 export interface SwarmAgentEntry {
   terminalId: string
   agentName: string
@@ -148,7 +157,7 @@ interface TerminalStore {
   // agent launches with recalled context — so the silent (system-prompt / hook)
   // priming for Claude is actually visible to the user.
   memoryNotice: string | null
-  swarmCompletionSummary: { message: string; tasks: Array<{ id: string; title: string; status: string; result?: string }>; projectCwd?: string | null; preSwarmSha?: string | null } | null
+  swarmCompletionSummary: SwarmCompletionSummary | null
   agentRatingOverrides: AgentRatingOverrides
   /** Settings ▸ Accounts as main last answered it (accounts:list): what the account chips, the
    *  switch dialog and the sidebar's Launch on ▸ read. null until it is first read. */
@@ -230,7 +239,7 @@ interface TerminalStore {
   setLaunchingAgent: (name: string | null) => void
   setSwarmNotification: (notification: { message: string; type: 'success' | 'error' } | null) => void
   setMemoryNotice: (message: string | null) => void
-  setSwarmCompletionSummary: (summary: { message: string; tasks: Array<{ id: string; title: string; status: string; result?: string }>; projectCwd?: string | null; preSwarmSha?: string | null } | null) => void
+  setSwarmCompletionSummary: (summary: SwarmCompletionSummary | null) => void
   setAgentRatingOverrides: (overrides: AgentRatingOverrides) => void
   setAccountsView: (view: AccountsView | null) => void
   setAccountByHand: (terminalId: string, byHand: boolean) => void
