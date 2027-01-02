@@ -7,7 +7,7 @@ import { DEFAULT_KEYBINDINGS } from '../../src/renderer/src/lib/keybindings'
 import type { TerminalSession, PaneNode } from '../../src/renderer/src/types'
 import type { ConversationTurn } from '../../src/renderer/src/lib/conversationParser'
 import type { AIProfile, PromptTemplate } from '../../src/renderer/src/types'
-import type { SwarmAgentEntry } from '../../src/renderer/src/store/terminalStore'
+import type { SwarmAgentEntry } from '../../src/renderer/src/types'
 
 function makeTerminal(overrides: Partial<TerminalSession> = {}): TerminalSession {
   return {

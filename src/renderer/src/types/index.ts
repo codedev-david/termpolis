@@ -13,8 +13,6 @@ import type { SignInInput, SignInStartRequest, SignInState } from '../../../shar
 import type { LimitLook } from '../../../shared/accountLimits'
 import type { RouteDecision } from '../../../shared/taskRouter'
 import type { ModelCatalog } from '../lib/modelCatalog'
-import type { ConductorSnapshot } from '../lib/conductorManager'
-import type { SwarmAgentEntry, SwarmCompletionSummary } from '../store/terminalStore'
 import type { AskRequest, AskResult, BuildItResult, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldExportAiInfo, WorldExportInfo, WorldExportProgressEvent, WorldFolderPick, WorldProgressEvent, WorldSaveCancelled, WorldSavedFile, WorldUpdatedEvent } from '../../../shared/world/types'
 import type { CloneNeedsLogin, RepoAccess } from '../../../shared/world/repoAccess'
 import type { CloudChoices, CloudId, CloudInfo, CloudPlace, CloudSnapshot } from '../../../shared/world/cloud'
@@ -152,6 +150,55 @@ export interface SessionData {
   userWorkflows?: WorkflowTemplate[]
   agentRatingOverrides?: Record<string, Record<string, number>>
   allowAppMouseControl?: boolean
+}
+
+export type SwarmAgentStatus = 'starting' | 'thinking' | 'waiting_for_input' | 'working' | 'idle' | 'errored' | 'completed' | 'blocked'
+
+export interface SwarmAgentEntry {
+  terminalId: string
+  agentName: string
+  role: string
+  status: SwarmAgentStatus
+  /** One-line summary of what the agent is doing */
+  summary?: string
+}
+
+export interface SwarmCompletionSummary {
+  message: string
+  tasks: Array<{ id: string; title: string; status: string; result?: string }>
+  projectCwd?: string | null
+  preSwarmSha?: string | null
+  /** Its dialog was closed (useSwarmCompleteDialog). */
+  closed?: boolean
+}
+
+export interface ConductorState {
+  terminalId: string | null
+  status: 'idle' | 'starting' | 'authenticating' | 'ready' | 'running' | 'error' | 'done'
+  error: string | null
+  cwd: string | null
+  preSwarmSha: string | null
+  /** The id this launch's `claude -p` was started with (`--session-id`), whose transcript Trace
+   *  follows. Null until sendTask launches it. */
+  sessionId: string | null
+  /** The task sendTask handed it: a conductor run again on another account at its limit gets it
+   *  again, when it can't resume (§9). */
+  taskDescription?: string
+  /** The account it was run again on (§9); until then, the one Termpolis's environment gives it. */
+  accountId?: string
+  /** The run on now is a resume of its earlier conversation (§9): one whose transcript turns out not to be there is run once more
+   *  as a new session (SWARM-R3-5). Cleared once that has been tried, so it cannot loop. */
+  resumed?: boolean
+}
+
+/** All a page needs to watch this swarm on from where another left it. */
+export interface ConductorSnapshot {
+  state: ConductorState
+  startedAt: number
+  outputOffset: number
+  taskIds: string[]
+  messageIds: string[]
+  workers: Array<{ id: string; entered: number; left: number }>
 }
 
 /** A terminal an agent or a paired phone opened. `remote`: a phone did, so it is the user's own terminal, not a swarm

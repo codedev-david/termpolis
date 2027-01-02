@@ -9,26 +9,7 @@ import { CONDUCTOR_CLAUDE_HOME_FILE } from '../../../shared/conductorFiles'
 import { unofferedLoginOwner } from '../../../shared/accountLimits'
 import { recordSwarmError } from './sentry'
 import { stopAllBridges } from './swarmBridgeManager'
-import type { TerminalSession } from '../types'
-
-interface ConductorState {
-  terminalId: string | null
-  status: 'idle' | 'starting' | 'authenticating' | 'ready' | 'running' | 'error' | 'done'
-  error: string | null
-  cwd: string | null
-  preSwarmSha: string | null
-  /** The id this launch's `claude -p` was started with (`--session-id`), whose transcript Trace
-   *  follows. Null until sendTask launches it. */
-  sessionId: string | null
-  /** The task sendTask handed it: a conductor run again on another account at its limit gets it
-   *  again, when it can't resume (§9). */
-  taskDescription?: string
-  /** The account it was run again on (§9); until then, the one Termpolis's environment gives it. */
-  accountId?: string
-  /** The run on now is a resume of its earlier conversation (§9): one whose transcript turns out not to be there is run once more
-   *  as a new session (SWARM-R3-5). Cleared once that has been tried, so it cannot loop. */
-  resumed?: boolean
-}
+import type { ConductorSnapshot, ConductorState, TerminalSession } from '../types'
 
 /** What Claude Code prints, and exits 1 on, for a session it was told to resume that has no transcript. */
 const NO_CONVERSATION = /No conversation found with session ID/
@@ -68,16 +49,6 @@ const WORKER_CLOSE_MARGIN_MS = 2000
 
 export function getConductorState(): ConductorState {
   return { ...conductorState }
-}
-
-/** All a page needs to watch this swarm on from where another left it. */
-export interface ConductorSnapshot {
-  state: ConductorState
-  startedAt: number
-  outputOffset: number
-  taskIds: string[]
-  messageIds: string[]
-  workers: Array<{ id: string; entered: number; left: number }>
 }
 
 /** Calls `cb` each time a conductor has been given its task: nothing in the store changes then. */

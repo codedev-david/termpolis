@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { v4 as uuid } from 'uuid'
-import type { TerminalSession, Workspace, ViewMode, ShellType, PaneNode, AIProfile, PromptTemplate, WorkflowRun, WorkflowRunEvent, WorkflowListItem, StepResult, CustomKeybinding } from '../types'
+import type { TerminalSession, Workspace, ViewMode, ShellType, PaneNode, AIProfile, PromptTemplate, WorkflowRun, WorkflowRunEvent, WorkflowListItem, StepResult, CustomKeybinding, SwarmAgentEntry, SwarmAgentStatus, SwarmCompletionSummary } from '../types'
 import { DEFAULT_KEYBINDINGS, isReservedAction, type KeybindingMap } from '../lib/keybindings'
 import { DEFAULT_VOICE_SETTINGS, type VoiceSettings } from '../lib/voice/voiceTypes'
 import type { ConversationIndex, ConversationTurn } from '../lib/conversationParser'
@@ -101,26 +101,6 @@ export const MAX_CONVERSATION_TURNS = 200
 // Shared by the manual action and the automatic terminal-close path so the two can never drift.
 function dropConversationsFor(conversations: ConversationIndex[], terminalId: string): ConversationIndex[] {
   return conversations.filter(c => c.terminalId !== terminalId)
-}
-
-export type SwarmAgentStatus = 'starting' | 'thinking' | 'waiting_for_input' | 'working' | 'idle' | 'errored' | 'completed' | 'blocked'
-
-export interface SwarmCompletionSummary {
-  message: string
-  tasks: Array<{ id: string; title: string; status: string; result?: string }>
-  projectCwd?: string | null
-  preSwarmSha?: string | null
-  /** Its dialog was closed (useSwarmCompleteDialog). */
-  closed?: boolean
-}
-
-export interface SwarmAgentEntry {
-  terminalId: string
-  agentName: string
-  role: string
-  status: SwarmAgentStatus
-  /** One-line summary of what the agent is doing */
-  summary?: string
 }
 
 interface TerminalStore {
